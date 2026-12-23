@@ -417,9 +417,10 @@ fn a_site_changes_its_schema_the_project_pulls_it_and_the_next_build_contains_it
     );
     // `wp spacepress migrate` (what a deploy runs) says the same.
     let migrated = site.php(
-        "wpCliStub(); \\SpacePress\\Wp\\Runtime::plugin()->cli(['migrate']); return json_decode(implode(\"\\n\", WP_CLI::$lines), true);",
+        "[$code, $printed] = wpCliCapture(static fn () => \\SpacePress\\Wp\\Runtime::plugin()->cli(['migrate'])); return ['exit' => $code] + $printed;",
         &serde_json::Value::Null,
     );
+    assert_eq!(migrated["exit"], 0, "{migrated}");
     assert_eq!(
         migrated["data"]["runtimeSchema"]["kept"],
         serde_json::json!(["articles.subtitle", "articles.mood", "events", "banner"]),

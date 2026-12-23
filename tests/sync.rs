@@ -1929,6 +1929,57 @@ fn a_draft_that_lost_its_header_gets_it_back_and_resolves() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
+/// `resolve <uid> --only <kinds>` looks for the conflict in those kinds alone.
+#[test]
+fn resolve_writes_only_the_kinds_named_by_only() {
+    let (project, site) = setup();
+    std::fs::write(
+        project.join("content/notes/hello.md"),
+        "---\ntitle: Hello\n---\n\nBody.\n",
+    )
+    .unwrap();
+    assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(0));
+    let id = site.rows("notes")[0]["id"].as_i64().unwrap();
+    let file = read(&project, "content/notes/hello.md");
+    let uid = file.lines().find_map(|l| l.strip_prefix("uid: ")).unwrap().to_string();
+    let local = file.replace("title: Hello", "title: Local");
+    std::fs::write(project.join("content/notes/hello.md"), &local).unwrap();
+    let (s, _) = site.call(
+        "PATCH",
+        &format!("/notes/{id}"),
+        Some(serde_json::json!({"title": "Remote"})),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(5));
+    let draft = format!(".sp/conflicts/{uid}.md");
+    let header: String = read(&project, &draft)
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let resolution = format!("{header}{}", file.replace("title: Hello", "title: Agreed"));
+    std::fs::write(project.join(&draft), &resolution).unwrap();
+
+    for (only, reason) in [
+        ("snippets", format!("no synced record of snippets has uid {uid}")),
+        ("nothing", "--only nothing: no such synced collection".to_string()),
+    ] {
+        let out = sync(&project, &site, &["resolve", &uid, "--only", only]);
+        assert_eq!(out.status.code(), Some(1), "{only}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains(&reason), "{said}");
+        assert_eq!(site.rows("notes")[0]["title"], "Remote", "{only}");
+        assert_eq!(read(&project, "content/notes/hello.md"), local, "{only}");
+        assert_eq!(read(&project, &draft), resolution, "{only}");
+    }
+    let out = sync(&project, &site, &["resolve", &uid, "--only", "snippets,notes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(site.rows("notes")[0]["title"], "Agreed");
+    assert!(read(&project, "content/notes/hello.md").contains("title: Agreed"));
+    assert!(!project.join(&draft).exists());
+    let _ = std::fs::remove_dir_all(&project);
+}
+
 #[test]
 fn a_file_restored_while_the_site_is_read_is_not_trashed() {
     let (project, site) = setup();

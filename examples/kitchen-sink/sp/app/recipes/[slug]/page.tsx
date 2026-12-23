@@ -13,6 +13,7 @@ export default async function Recipe({ params, db }: PageProps) {
     <article>
       <h1>{item.title}</h1>
       <p>Serves {item.servings}</p>
+      {item.tested && <p className="tested">{item.tested.current ? "Tested in our kitchen" : "Changed since we last tested it"}</p>}
       {/* The kitchen-policy plugin's beforeCreate hook wrote this notice when the recipe was created. */}
       {item.excerpt && <p role="note">{item.excerpt}</p>}
       <Content value={item.content} />

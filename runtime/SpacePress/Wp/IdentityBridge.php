@@ -166,8 +166,10 @@ final class IdentityBridge implements Issuer {
 			: untrailingslashit( home_url( '/identity' ) );
 
 		return array(
-			'issuer' => $issuer,
-			'guests' => $guests,
+			'issuer'    => $issuer,
+			'guests'    => $guests,
+			// The sign-in providers `auth.signIn({ provider })` may go straight to.
+			'providers' => class_exists( \SpacePress\Identity\Providers::class ) ? array_keys( \SpacePress\Identity\Providers::config() ) : array(),
 		);
 	}
 

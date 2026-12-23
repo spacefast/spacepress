@@ -358,9 +358,9 @@ fn convert(
             refuse_pages(&*fs, &root.join(dir), &format!("/{dir}"), &mut report.errors)?;
         }
     }
-    let converted = convert_pages(&*fs, &root, report, &mut sources)?;
     // The 0.8 client entry wherever `runtime.client` puts it, pages or not.
     let resolved_client = client_entry(&*fs, &root, config.as_ref());
+    let converted = convert_pages(&*fs, &root, resolved_client.as_deref(), report, &mut sources)?;
     // 0.8 served `client/` as a single-page app when the capsule had no pages.
     let client_app = if converted.is_empty() && !has_pages(&*fs, &root) {
         resolved_client.clone()
@@ -480,9 +480,11 @@ fn convert(
         &transformed.get_paths,
         &mut report.errors,
     );
-    // A static file never replaces a generated client file; that would be a silent drop.
-    for path in client_files.keys() {
-        if static_files.files.remove(path).is_some() {
+    // A static file never replaces a different generated client file; that would be a silent drop.
+    // A stylesheet the client imports from content/ is both, with the same text.
+    for (path, text) in &client_files {
+        if static_files.files.get(path).is_some_and(|carried| carried != text) {
+            static_files.files.remove(path);
             let name = path.trim_start_matches("public/").to_string();
             static_files.carried.retain(|c| *c != name);
             report.errors.push(
@@ -688,6 +690,9 @@ fn collect_sources(
     out: &mut BTreeMap<PathBuf, String>,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), Failure> {
+    if let Some(link) = link(fs, root, path) {
+        return Err(omitted::symlink(link));
+    }
     let absolute = fs.canonicalize(&root.join(path)).map_err(|e| {
         fail(
             "",
@@ -741,6 +746,26 @@ const CONFIG_FILES: &[&str] = &[
 /// The selected 0.8 config: its file name, parsed value and text.
 type SpaceConfig = (&'static str, serde_json::Value, String);
 
+/// The first symbolic link on the way from the root to `path`, the file itself included. What is behind
+/// one is never read: it can be outside the project.
+fn link(fs: &dyn Fs, root: &Path, path: &Path) -> Option<String> {
+    let mut at = root.to_path_buf();
+    for part in path.components() {
+        match part {
+            std::path::Component::Normal(name) => at.push(name),
+            std::path::Component::ParentDir => _ = at.pop(),
+            _ => continue,
+        }
+        // Outside the root is the caller's to refuse; a path can also climb out and come back.
+        if let Some(inside) = at.strip_prefix(root).ok().filter(|p| !p.as_os_str().is_empty())
+            && fs.is_symlink(&at)
+        {
+            return Some(slash(inside));
+        }
+    }
+    None
+}
+
 /// The first of `CONFIG_FILES` the capsule has, parsed. An executable Spacefast config is refused.
 fn space_config(fs: &dyn Fs, root: &Path) -> Result<Option<SpaceConfig>, Failure> {
     if fs.is_file(&root.join("spacefast.config.ts")) {
@@ -752,6 +777,9 @@ fn space_config(fs: &dyn Fs, root: &Path) -> Result<Option<SpaceConfig>, Failure
     let Some(name) = CONFIG_FILES.iter().find(|f| fs.is_file(&root.join(f))) else {
         return Ok(None);
     };
+    if let Some(link) = link(fs, root, Path::new(name)) {
+        return Err(omitted::symlink(link));
+    }
     let text = fs.read_to_string(&root.join(name)).map_err(io)?;
     let value = serde_json::from_str(&strip_jsonc(&text))
         .map_err(|e| fail(&format!("/{name}"), format!("cannot read {name}: {e}")))?;
@@ -785,25 +813,34 @@ fn server_entry(config: Option<&SpaceConfig>, entries: &mut Vec<Entry>) -> Resul
     Ok(PathBuf::from(server))
 }
 
-/// The 0.8 config's `runtime.client`, else `client/index.tsx`, when that file exists.
-fn client_entry(fs: &dyn Fs, root: &Path, config: Option<&SpaceConfig>) -> Option<PathBuf> {
-    let client = config
-        .and_then(|(_, value, _)| value.pointer("/runtime/client")?.as_str())
-        .map_or("client/index.tsx", |c| c.trim_start_matches("./"));
-    let path = PathBuf::from(client);
-    let inside = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-    (inside && fs.is_file(&root.join(&path)) && !fs.is_symlink(&root.join(&path))).then_some(path)
+/// The 0.8 config's `runtime.client`, else `client/index.tsx`.
+fn client_path(config: Option<&serde_json::Value>) -> PathBuf {
+    config
+        .and_then(|value| value.pointer("/runtime/client")?.as_str())
+        .map_or("client/index.tsx", |c| c.trim_start_matches("./"))
+        .into()
 }
 
-/// Whether `pages/` holds anything 0.8 routed as a page.
+/// [`client_path`], when that file exists and no link leads to it.
+fn client_entry(fs: &dyn Fs, root: &Path, config: Option<&SpaceConfig>) -> Option<PathBuf> {
+    let path = client_path(config.map(|(_, value, _)| value));
+    let inside = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    (inside && fs.is_file(&root.join(&path)) && link(fs, root, &path).is_none()).then_some(path)
+}
+
+/// Whether `pages/` holds anything 0.8 routed as a page. A link there is one `convert_pages` refused.
 fn has_pages(fs: &dyn Fs, root: &Path) -> bool {
-    let mut stack = vec![root.join("pages")];
+    let pages = root.join("pages");
+    if fs.is_symlink(&pages) {
+        return true;
+    }
+    let mut stack = vec![pages];
     while let Some(dir) = stack.pop() {
         for path in fs.read_dir(&dir).unwrap_or_default() {
-            if fs.is_dir(&path) {
-                stack.push(path);
-            } else if pages::routed(&path) {
+            if fs.is_symlink(&path) || (!fs.is_dir(&path) && pages::routed(&path)) {
                 return true;
+            } else if fs.is_dir(&path) {
+                stack.push(path);
             }
         }
     }
@@ -865,6 +902,7 @@ struct ConvertedPage {
 fn convert_pages(
     fs: &dyn Fs,
     root: &Path,
+    client: Option<&Path>,
     report: &mut Report,
     sources: &mut BTreeMap<PathBuf, String>,
 ) -> Result<BTreeMap<PathBuf, ConvertedPage>, Failure> {
@@ -945,6 +983,9 @@ fn convert_pages(
                     report
                         .errors
                         .push(fail(&at, format!("{}: {}", omitted::PAGES, error.reason)));
+                    if error.reason.starts_with(omitted::SYMLINK) {
+                        omitted::refuse_link(&mut report.errors, error.pointer_file());
+                    }
                     continue;
                 }
                 report.entries.push(crate::config::entry(
@@ -973,26 +1014,24 @@ fn convert_pages(
             Err(e) => report.errors.push(e),
         }
     }
-    let client = root.join("client/index.tsx");
-    if !out.is_empty() && fs.is_file(&client) {
-        let text = fs.read_to_string(&client).map_err(io)?;
-        match pages::layout(&text, "/client/index.tsx") {
+    if let Some(client) = client.filter(|_| !out.is_empty()) {
+        let text = fs.read_to_string(&root.join(client)).map_err(io)?;
+        let at = pages::at(client);
+        match pages::layout(&text, &at) {
             Ok(Some(source)) => {
-                report.entries.push(crate::config::entry(
-                    "/client/index.tsx",
-                    "mapped",
-                    "Layout becomes sp/app/layout.tsx",
-                ));
+                report
+                    .entries
+                    .push(crate::config::entry(&at, "mapped", "Layout becomes sp/app/layout.tsx"));
                 out.insert(
                     Path::new(pages::APP).join("layout.tsx"),
                     ConvertedPage {
-                        origin: PathBuf::from("client/index.tsx"),
+                        origin: client.to_path_buf(),
                         source,
                     },
                 );
             }
             Ok(None) => {}
-            Err(e) => report.errors.push(e),
+            Err(e) => report.errors.push(e.located(slash(client), 1, 1)),
         }
     }
     Ok(out)
@@ -1010,7 +1049,10 @@ fn refuse_pages(fs: &dyn Fs, path: &Path, at: &str, errors: &mut Vec<Failure>) -
         if fs.is_dir(&path) && !fs.is_symlink(&path) {
             refuse_pages(fs, &path, &at, errors)?;
         } else {
-            let text = fs.read_to_string(&path).unwrap_or_default();
+            let text = match fs.is_symlink(&path) {
+                true => String::new(),
+                false => fs.read_to_string(&path).unwrap_or_default(),
+            };
             errors.push(fail(&at, pages::reason(&text, "a 0.8 page, layout or island file")));
         }
     }

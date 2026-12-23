@@ -93,7 +93,7 @@ function passing(e: unknown): boolean {
 
 /**
  * Uploads `file` and resolves to the stored file. `fields` are extra text fields of the multipart
- * request (`alt`). Rejects with the last error `send` gave, or with `signal`'s reason.
+ * request (`alt`, `title`). Rejects with the last error `send` gave, or with `signal`'s reason.
  */
 export async function sendFile(send: SpacePressUploadSend, file: Blob, options: SpacePressUploadOptions = {}, fields: Record<string, string> = {}): Promise<unknown> {
   const { signal, onProgress } = options;

@@ -110,6 +110,33 @@ test('without the platform package the launcher downloads, verifies and caches t
   assert.equal((await exec(launcher, ['build'], { env: { ...env, SP_OFFLINE: '1', SP_RELEASE_BASE_URL: 'http://127.0.0.1:1/' } })).stdout, `fixture compiler ${target}: build\n`);
 });
 
+test('every subpath the packed package exports resolves in a project without path aliases', async (t) => {
+  const { tarball, project, install } = await setup(t);
+  await install(tarball, '--omit=optional');
+  const installed = join(project, 'node_modules/spacepress');
+  const files = (entry) => (typeof entry === 'string' ? [entry] : Object.values(entry));
+  for (const file of Object.values(metadata.exports).flatMap(files)) await access(join(installed, file));
+  const resolved = await exec(process.execPath, ['--input-type=module', '-e', `console.log(JSON.stringify(['styles', 'interactive', 'ui'].map((name) => import.meta.resolve('spacepress/' + name))))`], { cwd: project });
+  assert.deepEqual(JSON.parse(resolved.stdout).map((url) => url.split('/node_modules/spacepress/')[1]), ['types/stubs/styles.mjs', 'types/stubs/interactive.mjs', 'ui/index.mjs']);
+
+  const tsc = process.env.TSC || 'tsc';
+  if (await exec(tsc, ['--version']).then(() => false, () => true)) return t.diagnostic('tsc is not installed: declarations not type-checked');
+  await writeFile(join(project, 'app.tsx'), `import { defineStyle, editorial } from 'spacepress/styles';
+import { useSignal } from 'spacepress/interactive';
+import { Tabs } from 'spacepress/ui';
+export const style = defineStyle(editorial);
+export const count = () => useSignal(0);
+export const tabs = Tabs({ items: [{ id: 'a', label: 'A', content: 'x' }] });
+// @ts-expect-error a tab needs a label
+export const wrong = Tabs({ items: [{ id: 'a', content: 'x' }] });
+`);
+  // The starter's own options for this one file, without its path aliases.
+  const { compilerOptions } = JSON.parse(await readFile(join(repo, 'packages/create-spacepress/template/tsconfig.json'), 'utf8'));
+  await writeFile(join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: { ...compilerOptions, types: [], rootDirs: undefined, paths: undefined }, files: ['app.tsx'] }));
+  await exec(tsc, ['-p', project], { cwd: project })
+    .catch((error) => assert.fail(error.stdout));
+});
+
 test('every downloadable target has a platform package, and package.json pins each at this version', async () => {
   for (const target of Object.values(targets)) assert.ok(platformPackages[target], target);
   // Linux gets the static musl build, so one package runs on every glibc and on Alpine.

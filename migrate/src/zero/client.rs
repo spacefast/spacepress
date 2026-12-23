@@ -168,6 +168,10 @@ impl Walk<'_> {
         if !self.seen.insert(relative.to_path_buf()) {
             return target;
         }
+        if let Some(link) = super::link(self.fs, self.root, relative) {
+            super::omitted::refuse_link(&mut self.errors, link);
+            return target;
+        }
         let at = super::pages::at(relative);
         let text = match self.fs.read_to_string(&self.root.join(relative)) {
             Ok(t) => t,

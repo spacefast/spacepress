@@ -8,7 +8,7 @@ use SpacePress\Viewer;
 
 /**
  * Where {@see ResumableUpload} puts a finished file: a private bucket or the media library.
- * A spec is what the uploader said about the file: `filename`, and `key` or `alt` where they apply.
+ * A spec is what the uploader said about the file: `filename`, and `key`, `alt` or `title` where they apply.
  */
 interface UploadTarget {
 

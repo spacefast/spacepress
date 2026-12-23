@@ -2050,7 +2050,13 @@ fn remove_empty_parents(path: &Path, stop: &Path) {
 }
 
 /// `spacepress sync resolve <uid>`: the edited conflict file becomes the record on both sides.
-pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) -> Result<(), String> {
+pub fn resolve(
+    project: &Path,
+    client: &Client,
+    uid: &str,
+    only: &Option<Vec<String>>,
+    report: &mut Report,
+) -> Result<(), String> {
     let path = project.join(super::CONFLICTS).join(format!("{uid}.md"));
     let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", report.rel(&path)))?;
     let draft = bytes_digest(&raw);
@@ -2064,7 +2070,7 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
         .ok_or("the site's schema has no site id")?
         .to_string();
     let mut bases = Bases::load(project)?;
-    for c in collections(&schema, project, &None)? {
+    for c in collections(&schema, project, only)? {
         let (files, _) = read_files(&c, report, true);
         let remote = pull(client, &c).map_err(|p| report.problem("site", &p))?;
         let in_files = files.get(uid);
@@ -2194,7 +2200,10 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
         report.written(&path);
         return Ok(());
     }
-    Err(format!("no synced record has uid {uid}"))
+    Err(match only {
+        Some(only) => format!("no synced record of {} has uid {uid}", only.join(", ")),
+        None => format!("no synced record has uid {uid}"),
+    })
 }
 
 #[cfg(test)]

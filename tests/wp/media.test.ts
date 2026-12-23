@@ -667,11 +667,12 @@ test("on MariaDB, workers racing on one upload write each part once and store on
 
 test("on MariaDB, uploads finishing at once never store more than the bucket's quota", async () => {
   probe();
-  const used = () => Number(sql("SELECT COALESCE(SUM(f.size), 0) AS n FROM wp_sp__files f LEFT JOIN wp_sp__file_state s ON s.id = f.id WHERE f.bucket = 'decks' AND (s.retired = 0 OR s.retired IS NULL)")[0].n);
-  const before = used();
+  const used = () => Number(sql("SELECT COALESCE(SUM(f.size), 0) AS n FROM wp_sp__files f LEFT JOIN wp_sp__file_state s ON s.id = f.id WHERE f.app = 'blog' AND f.bucket = 'decks' AND (s.retired = 0 OR s.retired IS NULL)")[0].n);
+  // An empty app: with rows to lock, reading the used bytes would already make the uploads wait for each other.
+  sql("UPDATE wp_sp__files SET app = 'parked' WHERE app = 'blog'");
   const bytes = pdf("q".repeat(50_000));
   // Room for one file and a half: each of the four fits alone.
-  const quota = before + Math.floor(bytes.length * 1.5);
+  const quota = Math.floor(bytes.length * 1.5);
   muPlugin("spacepress-test-quota", `<?php\nadd_filter('sp_files_bucket_quota_bytes', fn ($q, $name) => $name === 'decks' ? ${quota} : $q, 10, 2);\n// Asked for between the check and the insert: time for the others to check too.\nadd_filter('sp_private_dir', function ($dir) { usleep(40000); return $dir; });\n`);
   const begun: string[] = [];
   try {
@@ -690,10 +691,29 @@ test("on MariaDB, uploads finishing at once never store more than the bucket's q
     const whole = Array.from({ length: 2 }, () => uploadDeck(bytes));
     const last = await Promise.all([...uploads.map((u) => send(u.address, half, bytes.slice(half)).then((r) => r.status)), ...whole.map((r) => r.then((x) => x.status))]);
     assert.ok(last.every((status) => [200, 201, 413].includes(status)), JSON.stringify(last));
-    assert.ok(last.filter((status) => status < 300).length <= 1, JSON.stringify(last));
+    assert.equal(last.filter((status) => status < 300).length, 1, JSON.stringify(last));
     assert.ok(used() <= quota, `${used()} of ${quota}`);
   } finally {
     removeMuPlugin("spacepress-test-quota");
+    sql("UPDATE wp_sp__files SET app = 'blog' WHERE app = 'parked'");
     await Promise.all(begun.map((address) => part(`/tus/${address}`, "DELETE", {})));
   }
+});
+
+test("on MariaDB, uploads at once don't fail over the expired ones they remove", async () => {
+  probe();
+  // In a small table MariaDB reads many rows to find a few, and locks what it reads.
+  sql("DELETE FROM wp_sp__uploads");
+  const statuses: number[] = [];
+  for (let round = 0; round < 12; round++) {
+    sql(`INSERT INTO wp_sp__uploads (id, app, target, userId, visitor, open, spec, size, received, resultId, expiresAt) SELECT SHA2(CONCAT('${round}-', seq), 256), 'blog', '', 1, '', 0, '{}', 1, 1, 1, 1 FROM seq_1_to_400`);
+    statuses.push(...await Promise.all(Array.from({ length: 16 }, async (_, i) => {
+      const form = new FormData();
+      form.append("file", new Blob([pdf(`${round} ${i}`)], { type: "application/pdf" }), "small.pdf");
+      return (await part("", "POST", { "idempotency-key": crypto.randomUUID() }, form)).status;
+    })));
+    assert.ok(Number(sql("SELECT COUNT(*) AS n FROM wp_sp__uploads WHERE expiresAt = 1")[0].n) < 400);
+    sql("DELETE FROM wp_sp__uploads WHERE expiresAt = 1");
+  }
+  assert.deepEqual(statuses.filter((status) => status !== 201), []);
 });

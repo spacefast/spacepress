@@ -26,7 +26,8 @@ use function SpacePress\db;
  *   DELETE     …/tus/{id}   → 204: forgets an unfinished upload
  *
  * The caller names the upload with a random secret, sent in a header. The {id} in its address is a hash of
- * that, because addresses are logged: it takes parts, but only the secret gets the stored file back. The row
+ * that, because addresses are logged: alone it only says where the upload stands. Adding or removing parts takes
+ * the secret or the account that began the upload, and only the secret gets the stored file back later. The row
  * in `sp__uploads` belongs to one account and is locked for each write, so one worker at a time appends, and
  * the last part, the stored file and the finished mark commit together. The bytes wait in the private files directory.
  */
@@ -43,7 +44,11 @@ final class ResumableUpload {
 	private const BLOCK          = 1_048_576;
 	private const SITE_BYTES     = 10_737_418_240;
 	private const MAX_UNFINISHED = 500;
-	private const NO_STORE       = array( 'Cache-Control' => 'private, no-store' );
+	/** Uploads begun without a byte. Many people can share one address. */
+	private const MAX_EMPTY = 2000;
+	/** Bytes of names and texts one upload stores. */
+	private const MAX_SPEC = 4096;
+	private const NO_STORE = array( 'Cache-Control' => 'private, no-store' );
 
 	public static function register(): void {
 		\SpacePress\SystemTables::register(
@@ -72,6 +77,9 @@ final class ResumableUpload {
 		$row = self::row( $target, $id, $viewer, in_array( $method, array( 'PATCH', 'DELETE' ), true ) );
 		if ( null === $row ) {
 			throw self::missing();
+		}
+		if ( in_array( $method, array( 'PATCH', 'DELETE' ), true ) && 0 === self::user( $viewer ) && self::row_id( $target, self::key( $headers ) ?? '' ) !== $id ) {
+			throw new HttpError( 403, 'forbidden', "Send the upload's id as Idempotency-Key" );
 		}
 		if ( 'DELETE' === $method ) {
 			if ( null === $row['resultId'] ) {
@@ -114,7 +122,8 @@ final class ResumableUpload {
 					return self::finished( $target, $row, $size, $digest );
 				}
 				$stored = null !== $store ? $store() : $target->store( $path, $size, $sha256, $spec, $viewer );
-				self::save( $id, $spec, $size, $size, $digest, $stored );
+				// The end of a long name says what type it has.
+				self::save( $id, array( 'filename' => mb_substr( $spec['filename'], -200, null, 'UTF-8' ) ), $size, $size, $digest, $stored );
 				// Parts of the same upload that an earlier attempt sent.
 				Storage::connection()->afterCommit( static fn () => self::unlink( $id ) );
 				Storage::connection()->afterCommit( static fn () => self::sweep() );
@@ -143,8 +152,11 @@ final class ResumableUpload {
 			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/digest' );
 		}
 		$spec = array( 'filename' => $meta['filename'] ?? 'upload' ) + array_intersect_key( $meta, array_flip( array( 'key', 'alt' ) ) );
-		$id   = self::row_id( $target, $name );
-		$row  = self::claim( $target, $id, $viewer );
+		if ( strlen( self::encode( $spec ) ) > self::MAX_SPEC ) {
+			throw new HttpError( 400, 'invalid_input', 'Upload-Metadata is too long' );
+		}
+		$id  = self::row_id( $target, $name );
+		$row = self::claim( $target, $id, $viewer );
 		$target->check( null === $row['resultId'] ? $size : null, $spec, $viewer );
 		$headers = array( 'Location' => Facade::url( '/' . implode( '/', array_map( 'rawurlencode', explode( '/', $target->name() ) ) ) . '/tus/' . $id ) );
 		if ( null !== $row['resultId'] ) {
@@ -188,11 +200,7 @@ final class ResumableUpload {
 		$row = self::save( $row['id'], $row['spec'], $row['size'], $offset + $length, $row['digest'] ) + $row;
 		try {
 			if ( $row['received'] === $row['size'] ) {
-				$file = self::finish( $target, $row, $viewer );
-				$key  = self::key( $headers );
-
-				// Without the secret the caller begins again to get the file, as after a lost answer.
-				return self::state( $row, 200, null !== $key && self::row_id( $target, $key ) === $row['id'] ? array( 'file' => $file ) : array() );
+				return self::state( $row, 200, array( 'file' => self::finish( $target, $row, $viewer ) ) );
 			}
 			if ( 0 === $offset && $length > 0 ) {
 				$target->start( $path );
@@ -336,7 +344,7 @@ final class ResumableUpload {
 		$expires = self::now() + ( null !== $result ? self::DONE_TTL : ( $received > 0 ? self::PART_TTL : self::EMPTY_TTL ) );
 		self::run(
 			'UPDATE {uploads} SET `spec` = ?, `size` = ?, `received` = ?, `digest` = ?, `resultId` = ?, `expiresAt` = ? WHERE `id` = ?',
-			array( json_encode( $spec, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE ), $size, $received, $digest, $result, $expires, $id )
+			array( self::encode( $spec ), $size, $received, $digest, $result, $expires, $id )
 		);
 
 		return array(
@@ -347,6 +355,10 @@ final class ResumableUpload {
 			'resultId'  => $result,
 			'expiresAt' => $expires,
 		);
+	}
+
+	private static function encode( array $spec ): string {
+		return (string) json_encode( $spec, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE );
 	}
 
 	private static function target_id( string $name ): string {
@@ -370,16 +382,16 @@ final class ResumableUpload {
 	}
 
 	/**
-	 * Limits what unfinished uploads take together: the visitor's, the site's, and the bucket's quota. A plain
-	 * read, so parts that arrive at the same moment can pass it together. What is stored never exceeds a
-	 * quota: {@see Files::upload()} checks that under the quota lock.
+	 * Limits what unfinished uploads take together, a visitor's and the site's, and refuses a file that does not
+	 * fit in the quota next to the stored ones. Other people's parts don't count there: they may never be
+	 * finished. A plain read, so requests at the same moment can pass it together. What is stored never
+	 * exceeds a quota: {@see Files::upload()} checks that under the quota lock.
 	 */
 	private static function require_room( UploadTarget $target, array $row, int $received, int $more ): void {
 		$other = self::run(
-			'SELECT COALESCE(SUM(`received`), 0) AS site, COALESCE(SUM(CASE WHEN `open` = 1 THEN `received` ELSE 0 END), 0) AS open, COALESCE(SUM(CASE WHEN `visitor` = ? THEN `received` ELSE 0 END), 0) AS own, COALESCE(SUM(CASE WHEN `visitor` = ? AND `received` > 0 THEN 1 ELSE 0 END), 0) AS n,'
-			. ' COALESCE(SUM(CASE WHEN `app` = ? AND `target` = ? THEN `received` ELSE 0 END), 0) AS target, COALESCE(SUM(CASE WHEN `app` = ? AND `target` <> ? THEN `received` ELSE 0 END), 0) AS files'
+			'SELECT COALESCE(SUM(`received`), 0) AS site, COALESCE(SUM(CASE WHEN `open` = 1 THEN `received` ELSE 0 END), 0) AS open, COALESCE(SUM(CASE WHEN `visitor` = ? THEN `received` ELSE 0 END), 0) AS own, COALESCE(SUM(CASE WHEN `visitor` = ? AND `received` > 0 THEN 1 ELSE 0 END), 0) AS n, COALESCE(SUM(CASE WHEN `visitor` = ? AND `received` = 0 THEN 1 ELSE 0 END), 0) AS begun'
 			. ' FROM {uploads} WHERE `resultId` IS NULL AND `expiresAt` >= ? AND `id` <> ?',
-			array( $row['visitor'], $row['visitor'], db()->schema()->name(), self::target_id( $target->name() ), db()->schema()->name(), self::target_id( 'media' ), self::now(), $row['id'] )
+			array( $row['visitor'], $row['visitor'], $row['visitor'], self::now(), $row['id'] )
 		)[0];
 		$mine  = $received + $more;
 		$limit = (int) apply_filters( 'sp_uploads_partial_bytes', self::SITE_BYTES );
@@ -395,32 +407,32 @@ final class ResumableUpload {
 				throw self::busy();
 			}
 		}
-		if ( (int) $other['n'] >= self::MAX_UNFINISHED ) {
+		// A row without a size was made by this request: a begun upload always goes on.
+		if ( (int) $other['n'] >= self::MAX_UNFINISHED || ( 0 === $row['size'] && (int) $other['begun'] >= self::MAX_EMPTY ) ) {
 			throw self::busy();
 		}
-		$target->room( (int) $other['target'] + $mine, (int) $other['files'] + $mine );
+		$target->room( $mine );
 	}
 
-	/** Remove expired uploads, those that still have parts first. Every upload does this, so it keeps up with them. Stored files stay. */
-	public static function sweep( int $most = 50 ): void {
+	/**
+	 * Remove expired uploads, those that still have parts first. Every upload removes a few, the hourly run many.
+	 * Stored files stay. One row at a time by its key: locking many at once also locks the gaps between
+	 * them, where another upload's new row may be waiting, and MySQL would end one of the two as a deadlock.
+	 */
+	public static function sweep( int $most = 10 ): void {
 		// While the parts' directory is unavailable, a row that has parts is all that still knows of them.
 		$where = '`expiresAt` < ?' . ( null === WpFiles::parts_root() ? ' AND (`received` = 0 OR `resultId` IS NOT NULL)' : '' );
 		try {
-			$ids = array_column( self::run( "SELECT `id` FROM {uploads} WHERE $where ORDER BY (`resultId` IS NOT NULL), `expiresAt` LIMIT $most", array( self::now() ) ), 'id' );
-			if ( array() === $ids ) {
-				return;
-			}
-			db()->transaction(
-				static function () use ( $ids, $where ): void {
-					$in = static fn ( array $some ): string => implode( ', ', array_fill( 0, count( $some ), '?' ) );
-					// Again under the rows' locks: an upload may have continued meanwhile.
-					$old = array_column( self::run( 'SELECT `id` FROM {uploads} WHERE `id` IN (' . $in( $ids ) . ") AND $where FOR UPDATE", array( ...$ids, self::now() ) ), 'id' );
-					if ( array() !== $old ) {
-						array_map( self::unlink( ... ), $old );
-						self::run( 'DELETE FROM {uploads} WHERE `id` IN (' . $in( $old ) . ')', $old );
+			foreach ( self::run( "SELECT `id` FROM {uploads} WHERE $where ORDER BY (`resultId` IS NOT NULL), `expiresAt` LIMIT $most", array( self::now() ) ) as $old ) {
+				db()->transaction(
+					static function () use ( $old, $where ): void {
+						// Again under the row's lock: its upload may have continued meanwhile.
+						if ( self::run( "SELECT `id` FROM {uploads} WHERE `id` = ? AND $where FOR UPDATE", array( $old['id'], self::now() ) ) !== array() ) {
+							self::forget( $old['id'] );
+						}
 					}
-				}
-			);
+				);
+			}
 		} catch ( \Throwable $e ) {
 			error_log( '[spacepress] Could not remove expired uploads: ' . $e->getMessage() );
 		}

@@ -200,9 +200,10 @@ export async function sendFile(send, file, options = {}, fields = {}) {
             offset = undefined;
             if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
                 progress(0);
-                return stored(await whole().catch((refusal)=>{
-                    throw statusOf(refusal) === 413 ? e : refusal;
-                }));
+                return await whole().then(stored).catch((refusal)=>{
+                    if (signal?.aborted) throw signal.reason;
+                    throw passing(refusal) || codeOf(refusal) === "payload_too_large" ? e : refusal;
+                });
             }
             if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
             if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {
@@ -2280,8 +2281,9 @@ export function createClient(SCHEMA, options = {}) {
         };
         const from = currentSid();
         let visitor = !held();
+        const anonymous = visitor;
         if (unasked) await askSession();
-        const guest = ()=>currentSid() === guestSid && guestFromSid === from;
+        const guest = ()=>anonymous && currentSid() === guestSid && guestFromSid === from;
         const send = async ({ path, method, headers, body, signal })=>{
             if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
             const answer = ()=>request(method, route + path, {
@@ -2294,12 +2296,12 @@ export function createClient(SCHEMA, options = {}) {
             try {
                 return await answer();
             } catch (e) {
-                if (!authOpts.guests || hasAuthHeader || !(e instanceof SpacePressError)) throw e;
-                if (!visitor && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+                if (hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+                if (!visitor && currentSid() === from && e.code === "session_changed" && (await auth.me())?.role === "guest") {
                     visitor = true;
                     return answer();
                 }
-                if (!visitor || !bearerExpired(e)) throw e;
+                if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
                 if (!held()) await startGuest(from).catch(()=>undefined);
                 if (!guest()) throw e;
                 visitor = false;

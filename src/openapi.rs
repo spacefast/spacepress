@@ -1186,6 +1186,11 @@ impl Builder<'_> {
         let header = |name: &str, required: bool, description: &str| json!({ "name": name, "in": "header", "required": required, "description": description, "schema": { "type": "string" } });
         let integer = || json!({ "type": "integer", "minimum": 0 });
         let version = header("Tus-Resumable", true, "`1.0.0`.");
+        let secret = header(
+            "Idempotency-Key",
+            false,
+            "The `uploadId` the upload was begun with. Required for one begun signed out.",
+        );
         let upload = path_param(
             "uploadId",
             "The upload's address: the `id` the site answered when it began, also in `Location`.",
@@ -1244,19 +1249,19 @@ impl Builder<'_> {
             .ok(200, state())
             .errors(&[404, 409, 410, 413, 422]),
         );
-        self.paths.add(&one, "patch", Op::new(tag, format!("{id}.uploadPart"), "Send the next part", "Appends one part. A part before the last answers 204 with the new `Upload-Offset`; the last one stores the file. With the `uploadId` in `Idempotency-Key` it answers the file; without it, begin the upload again to get it. POST with `X-HTTP-Method-Override: PATCH` does the same.")
+        self.paths.add(&one, "patch", Op::new(tag, format!("{id}.uploadPart"), "Send the next part", "Appends one part. A part before the last answers 204 with the new `Upload-Offset`; the last one stores the file and answers it. If that answer is lost, begin the upload again to get the file. POST with `X-HTTP-Method-Override: PATCH` does the same.")
             .rule(rule)
             .params([
                 version.clone(),
                 upload.clone(),
                 header("Upload-Offset", true, "Where this part begins: the offset the site has."),
                 header("Upload-Checksum", false, "`sha256 ` and the part's base64 SHA-256 digest."),
-                upload_key(),
+                secret.clone(),
             ])
             .body(json!({ "required": true, "content": { "application/offset+octet-stream": { "schema": { "type": "string", "format": "binary" } } } }))
             .ok(200, state())
             .no_content("The part arrived. `Upload-Offset` says where the next one begins.")
-            .errors(&[404, 409, 410, 412, 413, 415, 429, 460, 503]));
+            .errors(&[403, 404, 409, 410, 412, 413, 415, 429, 460, 503]));
         self.paths.add(
             &one,
             "delete",
@@ -1264,12 +1269,12 @@ impl Builder<'_> {
                 tag,
                 format!("{id}.cancelUpload"),
                 "Forget an unfinished upload",
-                "Removes the parts of an unfinished upload. A stored file stays. An upload begun with an account needs that account; one begun signed out needs none.",
+                "Removes the parts of an unfinished upload. A stored file stays. An upload begun with an account needs that account; one begun signed out needs its `uploadId`.",
             )
             .rule(&Access::anyone())
-            .params([version, upload])
+            .params([version, upload, secret])
             .ok(204, json!({ "description": "Forgotten." }))
-            .errors(&[404, 409, 412]),
+            .errors(&[403, 404, 409, 412]),
         );
     }
 

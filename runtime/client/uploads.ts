@@ -208,9 +208,10 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
       if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
         // No room for parts, and none sent: as one request, unless the server can't take that much at once.
         progress(0);
-        return stored(await whole().catch((refusal) => {
-          throw statusOf(refusal) === 413 ? e : refusal;
-        }));
+        return await whole().then(stored).catch((refusal) => {
+          if (signal?.aborted) throw signal.reason;
+          throw passing(refusal) || codeOf(refusal) === "payload_too_large" ? e : refusal;
+        });
       }
       if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
       if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {

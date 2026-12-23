@@ -34,6 +34,14 @@ add_filter( 'sp_files_space_quota_bytes', static function ( $quota ) {
 } );
 // A request can say which address it comes from, and a plugin can refuse files as they arrive.
 add_action( 'init', static function () { $_SERVER['REMOTE_ADDR'] = $_SERVER['HTTP_X_TEST_ADDRESS'] ?? $_SERVER['REMOTE_ADDR'] ?? ''; }, 0 );
+$renamed = static function ( $file ) {
+	if ( get_option( 'sp_test_media_renamed' ) ) {
+		$file['name'] = 'x-' . $file['name'];
+	}
+	return $file;
+};
+add_filter( 'wp_handle_upload_prefilter', $renamed );
+add_filter( 'wp_handle_sideload_prefilter', $renamed );
 add_filter( 'wp_handle_upload_prefilter', static function ( $file ) {
 	if ( get_option( 'sp_test_media_refused' ) ) {
 		$file['error'] = 'Refused by a plugin: ' . $file['name'] . ' ' . $file['type'] . ' ' . $file['size'] . ' ' . filesize( $file['tmp_name'] );
@@ -284,13 +292,25 @@ eq( 'the database holds no usable upload id', (int) $wp->scalar( 'SELECT COUNT(*
 
 // The address of the parts is in access logs: it says where the upload stands, and never gives the file.
 $seen = upload_send( 'GET', upload_url( 'files/open', $guest ) );
-$same = upload_send( 'PATCH', upload_url( 'files/open', $guest ), upload_part_headers( array(), strlen( $text ), '' ) );
-eq( 'the address of an upload never gives its file away', array( $seen['status'], $seen['data']['offset'], $seen['data']['file'] ?? null, $same['data']['file'] ?? null ), array( 200, strlen( $text ), null, null ) );
-$blind = $id();
-upload_begin( 'files/open', $blind, $text, array(), array( 'digest' => str_repeat( '0', 64 ) ) );
-$wp->exec( 'UPDATE {prefix}sp__uploads SET digest = NULL WHERE id = ?', array( basename( upload_url( 'files/open', $blind ) ) ) );
-$last = upload_send( 'PATCH', upload_url( 'files/open', $blind ), upload_part_headers( array(), 0, $text ), $text );
-eq( 'nor to whoever sends the last part with the address alone', array( $last['status'], $last['data']['offset'], $last['data']['file'] ?? null ), array( 200, strlen( $text ), null ) );
+eq( 'the address of an upload never gives its file away', array( $seen['status'], $seen['data']['offset'], $seen['data']['file'] ?? null ), array( 200, strlen( $text ), null ) );
+$theirs = $id();
+upload_begin( 'files/open', $theirs, $text, array() );
+upload_part( 'files/open', $theirs, 0, substr( $text, 0, 16 ), array() );
+$rest = strtoupper( substr( $text, 16 ) );
+eq(
+	'who knows only the address cannot finish or remove the upload of someone signed out',
+	array(
+		$brief( upload_send( 'PATCH', upload_url( 'files/open', $theirs ), upload_part_headers( array(), 16, $rest ), $rest ) ),
+		$brief( upload_send( 'PATCH', upload_url( 'files/open', $theirs ), array( 'Idempotency-Key' => $id() ) + upload_part_headers( array(), 16, $rest ), $rest ) ),
+		$brief( upload_send( 'DELETE', upload_url( 'files/open', $theirs ), array( 'Tus-Resumable' => '1.0.0' ) ) ),
+		upload_begin( 'files/open', $theirs, $text, array() )['data']['offset'],
+	),
+	array( array( 403, 'forbidden' ), array( 403, 'forbidden' ), array( 403, 'forbidden' ), 16 )
+);
+eq( 'who began it can', upload_send( 'DELETE', upload_url( 'files/open', $theirs ), array( 'Tus-Resumable' => '1.0.0', 'Idempotency-Key' => $theirs ) )['status'], 204 );
+$owned = $id();
+upload_begin( 'files/docs', $owned, $text, $alice );
+eq( 'an account proves whose upload it is without the secret', upload_send( 'PATCH', upload_url( 'files/docs', $owned ), upload_part_headers( $alice, 0, $text ), $text )['data']['file']['size'] ?? null, strlen( $text ) );
 eq( 'nor does it begin the upload', array( $brief( upload_begin( 'files/open', basename( upload_url( 'files/open', $guest ) ), $text, array() ) ), upload_begin( 'files/open', $guest, $text, array() )['data']['file']['id'] ), array( array( 201, '0' ), $guests['data']['file']['id'] ) );
 eq( 'an address belongs to its bucket', $brief( upload_send( 'GET', 'files/docs/tus/' . basename( upload_url( 'files/open', $guest ) ) ) ), array( 404, 'upload_not_found' ) );
 
@@ -318,7 +338,7 @@ $twenty = str_repeat( 'q', 20 );
 $quota  = $id();
 upload_begin( 'files/small', $quota, $twenty, $alice );
 upload_part( 'files/small', $quota, 0, substr( $twenty, 0, 15 ), $alice );
-eq( 'parts already here count towards the quota', $brief( upload_begin( 'files/small', $id(), $twenty, $bob ) ), array( 413, 'quota_exceeded' ) );
+eq( "parts someone left do not block another person's upload", array( upload_begin( 'files/small', $id(), $twenty, $bob )['status'], $brief( upload_begin( 'files/small', $id(), str_repeat( 'q', 31 ), $bob ) ) ), array( 201, array( 413, 'quota_exceeded' ) ) );
 upload_multipart( 'files/small', $id(), str_repeat( 'w', 12 ), $bob );
 eq( 'a quota filled meanwhile stops the upload', array( $brief( upload_part( 'files/small', $quota, 15, substr( $twenty, 15 ), $alice ) ), $files( 'small' ) ), array( array( 413, 'quota_exceeded' ), 1 ) );
 upload_send( 'DELETE', upload_url( 'files/small', $quota ), $alice + array( 'Tus-Resumable' => '1.0.0' ) );
@@ -328,7 +348,7 @@ $waiting = $id();
 upload_begin( 'files/docs', $waiting, $text, $alice );
 upload_part( 'files/docs', $waiting, 0, substr( $text, 0, 30 ), $alice );
 update_option( 'sp_test_space_quota', (string) ( Files::storage()->usedBytes( null ) + 60 ) );
-eq( 'parts in one bucket count towards the space quota of another', $brief( upload_begin( 'files/other', $id(), $text, $bob ) ), array( 413, 'quota_exceeded' ) );
+eq( "nor do they in another bucket under the space's quota", array( upload_begin( 'files/other', $id(), $text, $bob )['status'], $brief( upload_begin( 'files/other', $id(), str_repeat( 'q', 61 ), $bob ) ) ), array( 201, array( 413, 'quota_exceeded' ) ) );
 delete_option( 'sp_test_space_quota' );
 update_option( 'sp_test_partial_bytes', '200' );
 eq( 'one visitor cannot fill the site with unfinished parts', $brief( upload_begin( 'files/other', $id(), $text, $alice ) ), array( 429, 'too_many_uploads' ) );
@@ -344,14 +364,55 @@ foreach ( array( '10.1.0.1', '10.1.0.2', '10.1.0.3', '10.1.0.4' ) as $address ) 
 	$codes[] = 201 === $begun['status'] ? upload_part( 'files/open', $one_of, 0, substr( $sixty, 0, 49 ), $from( $address ) )['status'] : $begun['status'];
 }
 eq( 'signed-out visitors cannot take the room of people with an account', array( $codes, upload_begin( 'files/docs', $id(), $sixty, $alice )['status'], upload_begin( 'media', $id(), $sixty, $alice, array( 'filename' => 'a.png' ) )['status'] ), array( array( 204, 429, 429, 429 ), 201, 201 ) );
+$wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
+add_role( 'sp_guest', 'Guest', array( 'read' => true ) );
+$wp->addUser( 'gail', 'sp_guest' );
+$gail = $wp->browserSession( 'gail' );
+$hers = $id();
+upload_begin( 'files/open', $hers, $sixty, $gail );
+eq( 'guests share that half with them', array( upload_part( 'files/open', $hers, 0, substr( $sixty, 0, 49 ), $gail )['status'], $brief( upload_begin( 'files/open', $id(), $sixty, $from( '10.1.0.9' ) ) ), upload_begin( 'files/docs', $id(), $sixty, $alice )['status'] ), array( 204, array( 429, 'too_many_uploads' ), 201 ) );
 delete_option( 'sp_test_partial_bytes' );
 $wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
-for ( $i = 0; $i < 500; $i++ ) {
-	$wp->exec( "INSERT INTO {prefix}sp__uploads (id, app, target, userId, visitor, open, spec, size, received, expiresAt) SELECT ?, app, target, 0, visitor, 1, '{}', 41, 0, ? FROM {prefix}sp__uploads WHERE userId = 0 LIMIT 1", array( hash( 'sha256', "empty $i" ), time() + ( $i < 40 ? -100 : 3500 ) ) );
-}
+$empties = static function ( string $label, int $count, int $expires ) use ( $wp ): void {
+	for ( $i = 0; $i < $count; $i += 100 ) {
+		$rows = implode( ' UNION ALL ', array_fill( 0, 100, "SELECT ? AS id, ? AS e" ) );
+		$give = array();
+		for ( $n = $i; $n < $i + 100; $n++ ) {
+			array_push( $give, hash( 'sha256', "$label $n" ), time() + $expires );
+		}
+		$wp->exec( "INSERT INTO {prefix}sp__uploads (id, app, target, userId, visitor, open, spec, size, received, expiresAt) SELECT n.id, u.app, u.target, 0, u.visitor, 1, '{}', 41, 0, n.e FROM ($rows) n JOIN (SELECT * FROM {prefix}sp__uploads WHERE userId = 0 AND resultId IS NOT NULL LIMIT 1) u ON 1 = 1", $give );
+	}
+};
 $empty = static fn (): int => (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}sp__uploads WHERE resultId IS NULL AND received = 0' );
-$were  = $empty();
-eq( 'uploads without bytes do not block the next person at their address, and are forgotten after an hour', array( $were, upload_begin( 'files/open', $id(), $text, array() )['status'], $empty() ), array( 500, 201, 461 ) );
+$empties( 'live', 1900, 3500 );
+$empties( 'expired', 100, -100 );
+eq( 'uploads without bytes do not block the next person at their address, and expired ones are forgotten', array( $empty(), upload_begin( 'files/open', $id(), $text, array() )['status'], $empty() < 2000 ), array( 2000, 201, true ) );
+$going = $id();
+upload_begin( 'files/open', $going, $text, array() );
+$empties( 'more', 100, 3500 );
+eq( 'they have a limit of their own, which stops neither a begun upload nor another address', array( $brief( upload_begin( 'files/open', $id(), $text, array() ) ), upload_part( 'files/open', $going, 0, substr( $text, 0, 16 ), array() )['status'], upload_begin( 'files/open', $id(), $text, $from( '10.1.0.8' ) )['status'] ), array( array( 429, 'too_many_uploads' ), 204, 201 ) );
+$wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
+
+$timed   = $id();
+$begun   = strtotime( upload_begin( 'files/docs', $timed, $text, $alice )['headers']['upload-expires'] ) - time();
+$started = strtotime( upload_part( 'files/docs', $timed, 0, substr( $text, 0, 16 ), $alice )['headers']['upload-expires'] ) - time();
+check( 'an upload without bytes is kept for an hour, one with bytes for a day', abs( $begun - 3600 ) < 30 && abs( $started - 86_400 ) < 30, array( $begun, $started ) );
+eq( 'a row keeps only short names', array( $brief( upload_begin( 'files/docs', $id(), $text, $alice, array( 'filename' => str_repeat( "\x01", 4000 ) ) ) ), upload_begin( 'files/docs', $id(), $text, $alice, array( 'filename' => str_repeat( '猫', 200 ) . '.txt' ) )['status'] ), array( array( 400, 'invalid_input' ), 201 ) );
+// PHP drops a body over post_max_size whole. Its warning goes to the log, as on a real site.
+$quiet = sys_get_temp_dir() . '/sp-quiet-' . bin2hex( random_bytes( 6 ) );
+mkdir( $quiet );
+file_put_contents( "$quiet/quiet.ini", "display_startup_errors=0\ndisplay_errors=0\n" );
+$wp->stopServer();
+putenv( "PHP_INI_SCAN_DIR=:$quiet" );
+$wp->startServer( 4 );
+$huge = str_repeat( 'h', wp_convert_hr_to_bytes( (string) ini_get( 'post_max_size' ) ) + 1000 );
+eq( 'a whole file over post_max_size is refused as too large', array( $brief( upload_multipart( 'files/docs', $id(), $huge, $alice ) ), $brief( upload_multipart( 'media', $id(), $huge, $alice ) ) ), array( array( 413, 'payload_too_large' ), array( 413, 'payload_too_large' ) ) );
+unset( $huge );
+putenv( 'PHP_INI_SCAN_DIR' );
+unlink( "$quiet/quiet.ini" );
+rmdir( $quiet );
+$wp->stopServer();
+$wp->startServer( 4 );
 $wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
 
 // ================================================================ workers at the same time
@@ -418,8 +479,9 @@ for ( $i = 0; $i < 120; $i++ ) {
 $records = static fn (): int => (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}sp__uploads WHERE expiresAt < ?', array( time() ) );
 upload_multipart( 'files/docs', $id(), 'small', $alice );
 eq( 'a small upload cleans up too, expired parts first', array( $here( $late ), $records() < 120 ), array( false, true ) );
-ResumableUpload::sweep( 1000 );
-eq( 'the hourly run clears the rest', $records(), 0 );
+$left = $records();
+do_action( \SpacePress\Wp\Jobs\ActionSchedulerQueue::MAINTAIN );
+eq( 'the hourly run clears the rest at once', array( $left > 50, $records() ), array( true, 0 ) );
 
 // Without the directory the bytes are in, only what has none may be forgotten.
 $away = $id();
@@ -488,6 +550,13 @@ update_option( 'sp_test_media_fails', '1' );
 $broken = upload_part( 'media', $media, 50, substr( $picture, 50 ), $alice );
 delete_option( 'sp_test_media_fails' );
 eq( 'without hard links a commit that fails keeps the parts', array( $broken['status'] >= 500, upload_begin( 'media', $media, $picture, $alice, $name )['data']['offset'] ), array( true, 50 ) );
+update_option( 'sp_test_media_renamed', '1' );
+$twice = $id();
+upload_begin( 'media', $twice, $picture, $alice, array( 'filename' => 'pic.png' ) );
+$once = upload_part( 'media', $twice, 0, $picture, $alice )['data']['file'];
+delete_option( 'sp_test_media_renamed' );
+eq( 'a plugin on both upload filters runs once for one file, as it does for a multipart one', basename( (string) get_attached_file( $once['id'] ) ), 'x-pic.png' );
+wp_delete_attachment( $once['id'], true );
 $done = upload_part( 'media', $media, 50, substr( $picture, 50 ), $alice );
 $item = $done['data']['file'];
 eq( 'the last part answers the media item', array( $done['status'], $item['mime'], $item['width'], $item['height'], $item['alt'], $library() - $count ), array( 200, 'image/png', 40, 30, 'A "quiet" harbour', 1 ) );

@@ -381,9 +381,8 @@ final class Files {
 	/**
 	 * Enforce optional bucket-level (`$bucket['quotaBytes']` / `sp_files_bucket_quota_bytes`)
 	 * and space-level (`sp_files_space_quota_bytes`) byte quotas before storing `$incoming_bytes`.
-	 * `$space_bytes` counts more than `$incoming_bytes` towards the space: parts waiting in other buckets.
 	 */
-	public static function checkQuota( array $bucket, string $name, int $incoming_bytes, ?FileStorage $storage = null, bool $for_update = false, ?int $space_bytes = null ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
+	public static function checkQuota( array $bucket, string $name, int $incoming_bytes, ?FileStorage $storage = null, bool $for_update = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
 		$quotas       = self::quotas( $bucket, $name );
 		$bucket_quota = $quotas['bucket'];
 		$space_quota  = $quotas['space'];
@@ -398,9 +397,8 @@ final class Files {
 			}
 		}
 		if ( null !== $space_quota ) {
-			$used        = $indexed->usedBytes( null, $for_update );
-			$space_bytes = $space_bytes ?? $incoming_bytes;
-			if ( $space_bytes > $space_quota || $used > ( $space_quota - $space_bytes ) ) {
+			$used = $indexed->usedBytes( null, $for_update );
+			if ( $incoming_bytes > $space_quota || $used > ( $space_quota - $incoming_bytes ) ) {
 				throw new HttpError( 413, 'quota_exceeded', "Space file quota of $space_quota bytes exceeded", '/size' );
 			}
 		}
@@ -495,6 +493,11 @@ final class Files {
 	public static function upload_field( array $files ): array {
 		$file = $files['file'] ?? null;
 		if ( ! is_array( $file ) || is_array( $file['error'] ?? null ) ) {
+			$most = wp_convert_hr_to_bytes( (string) ini_get( 'post_max_size' ) );
+			if ( $most > 0 && (int) ( $_SERVER['CONTENT_LENGTH'] ?? 0 ) > $most ) {
+				// PHP drops a body over its limit whole, with the file in it.
+				throw new HttpError( 413, 'payload_too_large', 'The upload is larger than this server accepts' );
+			}
 			throw HttpError::invalidInput( 'Send the file as multipart/form-data field "file"', '/file' );
 		}
 		$err = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );

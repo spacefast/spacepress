@@ -33,7 +33,8 @@ so progress moves once per part.
 The caller's random `uploadId` names the upload, so it exists before the first answer arrives and can be
 stored beside the file. It is a secret: with it, someone signed out gets the stored file back. So it travels
 in a header, never in an address, which servers log. The site keeps only its hash, and that hash is the
-upload's address: it takes parts and says where the upload stands, but never answers the file. A row in `sp__uploads` holds the account, size
+upload's address, which alone only says where the upload stands. Adding a part or cancelling takes the secret,
+or the account that began the upload. A row in `sp__uploads` holds the account, size
 and received bytes; its row lock (SQLite: the write transaction) lets one worker write at a time, and
 the part, the stored file and the finished mark commit together. A failed commit costs one part. A row
 instead of `flock()` also works when PHP runs on several machines with shared files.
@@ -57,9 +58,13 @@ the rest from people who have one. When there is no room and nothing was sent, t
 one request.
 
 What is stored never exceeds a quota: the commit checks it under the quota lock, for every kind of upload.
-Unfinished parts count towards it only approximately, to refuse early what would not fit later. Parts that
-arrive at the same moment can pass that check together, and a whole file may take the room they hoped for.
-Reserving it instead would let an abandoned upload block a bucket for a day.
+Before that, an upload is refused early when its own size does not fit next to the stored files. Other people's
+unfinished parts are not counted, because an abandoned upload would then block a bucket for a day. So stored files and
+parts together can take more disk than the quota: about twice as much when one upload waits, more when several
+do, up to the limits above.
+
+An upload without bytes takes no room, but a row. One visitor can have 2000 of them, enough for many people behind
+one address. A row stores at most 4 KB of names and alt text.
 
 An upload expires 24 hours after its last part, or an hour after it began when none came. Every upload and the
 existing hourly maintenance remove expired ones, those with bytes first. Stored files are never removed. The

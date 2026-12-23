@@ -1529,7 +1529,17 @@ final class Facade {
 		// Core takes a raw body as a string. It gets one byte, and the real file before it looks at it.
 		$request->set_body( '-' );
 		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => $alt ) );
-		$swap     = static function ( array $file ) use ( $path, $filename ): array {
+		$hook     = 'wp_handle_sideload_prefilter';
+		$sideload = $GLOBALS['wp_filter'][ $hook ] ?? null;
+		$restore  = static function () use ( $hook, $sideload ): void {
+			remove_all_filters( $hook );
+			if ( null !== $sideload ) {
+				$GLOBALS['wp_filter'][ $hook ] = $sideload;
+			}
+		};
+		$swap     = static function ( array $file ) use ( $path, $filename, $restore ): array {
+			// Only for this file: a plugin may sideload one of its own while core stores it.
+			$restore();
 			@unlink( $file['tmp_name'] );
 
 			// A visitor's upload, so what a site checks uploads with sees it, as it sees a multipart one.
@@ -1544,7 +1554,14 @@ final class Facade {
 				)
 			);
 		};
-		$response = Hooks::with( 'wp_handle_sideload_prefilter', $swap, PHP_INT_MIN, 1, static fn () => self::run( $request ) );
+		// A multipart upload never runs the sideload filter. A plugin on both would handle this file twice.
+		unset( $GLOBALS['wp_filter'][ $hook ] );
+		add_filter( $hook, $swap );
+		try {
+			$response = self::run( $request );
+		} finally {
+			$restore();
+		}
 		if ( 500 === $response->get_status() && 'rest_upload_sideload_error' === ( $response->get_data()['code'] ?? null ) ) {
 			throw HttpError::invalidInput( (string) $response->get_data()['message'], '/file' );
 		}

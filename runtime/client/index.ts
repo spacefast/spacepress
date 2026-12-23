@@ -2498,22 +2498,23 @@ export function createClient(options: ClientOptions = {}): Client {
     const from = currentSid();
     /** Someone signed out stays that until the end, also when another write makes them a guest meanwhile. */
     let visitor = !held();
+    const anonymous = visitor;
     // Whose session this is comes before the upload: not knowing it is no dropped connection.
     if (unasked) await askSession();
-    const guest = () => currentSid() === guestSid && guestFromSid === from;
+    const guest = () => anonymous && currentSid() === guestSid && guestFromSid === from;
     const send: SpacePressUploadSend = async ({ path, method, headers, body, signal }) => {
       if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
       const answer = () => request<{ data?: unknown } | null>(method, route + path, { headers, form: body, signal, raw: true, anonymous: visitor }).then((a) => a?.data);
       try {
         return await answer();
       } catch (e) {
-        if (!authOpts.guests || hasAuthHeader || !(e instanceof SpacePressError)) throw e;
-        if (!visitor && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+        if (hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+        if (!visitor && currentSid() === from && e.code === "session_changed" && (await auth.me())?.role === "guest") {
           // Begun in an earlier call, before this visitor became a guest: it is finished as it was begun.
           visitor = true;
           return answer();
         }
-        if (!visitor || !bearerExpired(e)) throw e;
+        if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
         // The bucket takes nobody signed out, so nothing was begun: the whole upload is the guest's.
         if (!held()) await startGuest(from).catch(() => undefined);
         if (!guest()) throw e;

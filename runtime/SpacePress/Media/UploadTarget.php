@@ -22,13 +22,8 @@ interface UploadTarget {
 	 */
 	public function check( ?int $size, array $spec, Viewer $viewer ): void;
 
-	/**
-	 * Refuse the bytes when the quota has no room for them.
-	 *
-	 * @param int $target_bytes bytes not stored yet for this target, these included
-	 * @param int $app_bytes    the same for every private bucket of the app
-	 */
-	public function room( int $target_bytes, int $app_bytes ): void;
+	/** Refuse this many bytes of one file when the quota has no room for them next to the stored files. */
+	public function room( int $bytes ): void;
 
 	/** Refuse a file whose first part already shows a type that will not be accepted. */
 	public function start( string $path ): void;

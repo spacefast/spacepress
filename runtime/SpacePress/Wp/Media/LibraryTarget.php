@@ -31,7 +31,7 @@ final class LibraryTarget implements UploadTarget {
 		}
 	}
 
-	public function room( int $target_bytes, int $app_bytes ): void {
+	public function room( int $bytes ): void {
 	}
 
 	public function start( string $path ): void {

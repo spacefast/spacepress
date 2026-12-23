@@ -30,8 +30,8 @@ final class BucketTarget implements UploadTarget {
 		}
 	}
 
-	public function room( int $target_bytes, int $app_bytes ): void {
-		Files::checkQuota( $this->bucket, $this->bucket_name, $target_bytes, space_bytes: $app_bytes );
+	public function room( int $bytes ): void {
+		Files::checkQuota( $this->bucket, $this->bucket_name, $bytes );
 	}
 
 	public function start( string $path ): void {

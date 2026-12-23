@@ -6709,7 +6709,7 @@ fn the_openapi_document_describes_what_the_api_answers() {
         check("GET", &format!("{route}/tus"), None, &[], b"", 200);
         let begun = check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
         let one = format!("{route}/tus/{}", begun["data"]["id"].as_str().unwrap());
-        check("DELETE", &one, None, &[tus], b"", 409);
+        check("DELETE", &one, None, &[tus, ("Idempotency-Key", id)], b"", 409);
         check("DELETE", &one, Some("author"), &[tus], b"", 204);
         check("GET", &one, Some("author"), &[], b"", 404);
         check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);

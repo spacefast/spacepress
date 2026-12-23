@@ -68,7 +68,7 @@ async function write(page) {
     }
   }
   const live = wanted && page.live;
-  if (wanted && !live) console.warn(`${page.route}: PHP can't run its getStaticProps, so its data stays as in this build${all.length ? ", and other addresses answer 404" : ""}.`);
+  if (wanted && !live) console.warn(`${page.route}: its getStaticProps only runs before the build, so its data stays as in this build${all.length ? ", and other addresses answer 404" : ""}.`);
   // JSON in a literal can hold these words, so look only outside it.
   const code = body.replace(/"(?:\\.|[^"\\])*"/g, '""');
   const used = ["notFound", "redirect"].filter((name) => code.includes(`${name}(`));

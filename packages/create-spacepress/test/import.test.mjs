@@ -710,6 +710,7 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   const directory = await app(t, {
     'lib/cms.js': 'const KEY = process.env.CMS_KEY; export const get = async (id) => ({ v: `${id}${KEY.length}` });',
     'pages/index.js': `import { get } from "../lib/cms"; ${view}export async function getStaticProps() { return { props: await get("home"), revalidate: 60 }; }`,
+    'next.config.js': 'module.exports = { rewrites: async () => [{ source: "/also/here", destination: "/" }] };',
     'pages/fixed.js': `${view}export const getStaticProps = () => ({ props: { v: 1 } });`,
     'pages/off.js': `${view}export const getStaticProps = () => ({ props: { v: 1 }, revalidate: false });`,
     'pages/open/[id].js': `import { get } from "../../lib/cms"; ${view}${list('fallback: "blocking"')}export const getStaticProps = async ({ params }) => params.id === "b" ? { notFound: true, revalidate: 9 } : { props: await get(params.id) };`,
@@ -732,6 +733,10 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   assert.deepEqual([seconds, path], ['60', '"/"']);
   // The build's answer is there in fixed props, which the build can render.
   assert.match(home, /return <HomePage json="?\{?"\{\\"pageProps\\":\{\\"v\\":\\"home8\\"\}/);
+  // A rewrite shows the same page at an address with an answer of its own.
+  const also = await read('also/here');
+  assert.match(also, /path: "\/also\/here" \}/);
+  assert.equal(/from "(.*)\/data\/pages\/index\.js"/.exec(also)[1], '../../../components');
   assert.match(open, /"a": -1,\n {2}"b": 9,/);
   assert.match(open, /seconds: fresh\[params\["id"\]\] \?\? 0, path: `\/open\/\$\{params\["id"\]\}`/);
   assert.doesNotMatch(open, /if \(!fresh/);
@@ -746,12 +751,14 @@ test('a loader PHP can\'t run stays as at the build, and the report says why', a
   const { importApp } = await import('../lib/import/index.mjs');
   const directory = await app(t, {
     'pages/index.js': 'import { readFileSync } from "node:fs"; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => ({ props: { v: readFileSync("package.json", "utf8").length }, revalidate: 5 });',
+    'node_modules/cms-kit/package.json': '{"main":"index.js"}', 'node_modules/cms-kit/index.js': 'exports.get = () => 1;',
+    'pages/kit.js': 'import { get } from "cms-kit"; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => ({ props: { v: get() }, revalidate: 5 });',
     'pages/kept.js': 'let count = 0; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => { count += 1; return { props: { v: count }, revalidate: 5 }; };',
   }, only);
   await rm(join(directory, 'app'), { recursive: true, force: true });
-  // Stands in for the compiler: it refuses Node's file system in server code, as the real one does.
+  // Stands in for the compiler: it refuses Node's file system and the package's own code, as the real one does.
   const bin = join(directory, 'compiler.mjs');
-  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync } from "node:fs"; const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst bad = existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"));\nconsole.log(JSON.stringify({ diagnostics: bad ? [{ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } }] : [] })); process.exit(bad ? 1 : 0);\n`, { mode: 0o755 });
+  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync } from "node:fs"; const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst kit = "sp/components/data/pages/kit.js"; const bad = [];\nif (existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"))) bad.push({ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } });\nif (existsSync(process.argv[3] + "/" + kit)) bad.push({ severity: "error", message: "can't read this package", location: { file: "/else/where/node_modules/cms-kit/index.js", line: 1 } });\nconsole.log(JSON.stringify({ diagnostics: bad })); process.exit(bad.length ? 1 : 0);\n`, { mode: 0o755 });
   const before = process.env.SP_BIN;
   process.env.SP_BIN = bin;
   t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
@@ -762,6 +769,7 @@ test('a loader PHP can\'t run stays as at the build, and the report says why', a
   assert.equal(code, 0, said);
   const { notes } = JSON.parse(said);
   assert.match(notes.find(({ at }) => at === 'pages/index.js').reason, /stays as it was at the last build.*PHP can't run its getStaticProps: can't import node:fs/);
+  assert.match(notes.find(({ at }) => at === 'pages/kit.js').reason, /PHP can't run its getStaticProps: can't read this package/);
   assert.match(notes.find(({ at }) => at === 'pages/kept.js').reason, /stays as it was at the last build/);
   assert.doesNotMatch(await readFile(join(directory, 'data/pages.mjs'), 'utf8'), /live:/);
 });

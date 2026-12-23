@@ -194,7 +194,7 @@ $cron();
 eq( 'an answer without revalidate stays for ever', array( $get( '/' )['text'], $option( $home )['until'] ), array( 'for ever', null ) );
 
 // A path the build didn't list is loaded on its first request, and kept.
-$say( array( '/posts/a' => $props( 'post a' ), '/posts/big' => $props( str_repeat( 'x', 200000 ) ), '/posts/caf%C3%A9' => $props( 'coffee' ) ) );
+$say( array( '/posts/a' => $props( 'post a' ) ) );
 $count = count( $asked() );
 eq( 'an unlisted path is loaded at once', $get( '/posts/a/' )['text'], 'post a' );
 $get( '/posts/a/' );
@@ -205,8 +205,21 @@ $expire( $slot( '/posts/a' ) );
 eq( 'it is refreshed like the others', $get( '/posts/a/' )['text'], 'post a' );
 $cron();
 eq( 'in the background', $get( '/posts/a/' )['text'], 'post a, again' );
-$say( array( '/posts/a' => array( 500, array() ), '/posts/big' => $props( str_repeat( 'x', 200000 ) ), '/posts/caf%C3%A9' => $props( 'coffee' ) ) );
-eq( 'a path that never loaded is an error, not an empty page', ( static function () use ( $say, $get ) { $say( array( '/posts/broken' => array( 500, array() ) ) ); return $get( '/posts/broken/' )['status']; } )(), 500 );
+$say( array( '/posts/broken' => array( 500, array() ) ) );
+eq( 'a path that never loaded is an error, not an empty page', $get( '/posts/broken/' )['status'], 500 );
+
+$say( array( '/posts/caf%C3%A9' => $props( 'coffee' ) ) );
+eq( 'an address with other letters loads', $get( '/posts/caf%C3%A9/' )['text'], 'coffee' );
+$say( array( '/posts/caf%C3%A9' => $props( 'more coffee' ) ) );
+update_option( 'test_purges', array(), false );
+$expire( $slot( '/posts/café' ) );
+$get( '/posts/caf%C3%A9/' );
+$cron();
+eq( 'and refreshes', $get( '/posts/caf%C3%A9/' )['text'], 'more coffee' );
+check( 'and is purged as browsers write it', in_array( '/posts/caf%C3%A9/', (array) $option( 'test_purges' ), true ), $option( 'test_purges' ) );
+
+$count = count( $asked() );
+eq( 'a loader whose address is not set on the site fails, and asks nobody', array( $get( '/posts/unset/' )['status'], count( $asked() ) - $count ), array( 500, 0 ) );
 
 // What visitors can store is bounded.
 $before = $names();

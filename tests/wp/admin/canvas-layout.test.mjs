@@ -47,6 +47,10 @@ const cases = {
   'container queries see the wrapper': [
     '.box{container-type:inline-size;max-width:500px}@container (max-width:600px){#first{font-size:30px}}',
     (title, content) => `<div class="box">${title}${content}</div>`],
+  'a page placed straight into a content grid': [
+    '.content{display:grid;grid-template-columns:1fr min(600px,100%) 1fr}.content>*{grid-column:2}',
+    (title, content) => `<header>${title}</header><div class="content"><div>${content}</div></div>`,
+    (title, slot) => `<header>${title}</header><div class="content">${slot}</div>`],
   'a raised wrapper does not cover its article': [
     '.raised{position:relative;z-index:10;background:rgb(9,9,9)}',
     (title, content) => `<div class="raised">${title}${content}</div>`],
@@ -75,7 +79,7 @@ test('the canvas draws a page where its public layout does', async (t) => {
   }).outputFiles[0].text;
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  for (const [name, [css, page]] of Object.entries(cases)) {
+  for (const [name, [css, page, layout = page]] of Object.entries(cases)) {
     for (const width of [1100, 390]) {
       await t.test(`${name} at ${width}px`, async () => {
         const tab = await browser.newPage({ viewport: { width, height: 800 } });
@@ -92,7 +96,7 @@ test('the canvas draws a page where its public layout does', async (t) => {
           // The module never styles the document it runs in. In the editor this document is the iframe's.
           const layout = new Function('document', source + ';return layout;')({});
           layout.mountCanvasStyles(document.body, html, []);
-        }, [module, page('<h1 data-sp-title class="headline">Title</h1>', '<div data-sp-page-slot></div>')]);
+        }, [module, layout('<h1 data-sp-title class="headline">Title</h1>', '<div data-sp-page-slot></div>')]);
         await tab.waitForFunction(() => document.getAnimations().every((animation) => animation.playState === 'finished'));
         assert.deepEqual(await tab.evaluate(measure), expected);
         // Focus section keeps the blocks at their width without the chrome. A slide takes the full width.
@@ -111,4 +115,25 @@ test('the canvas draws a page where its public layout does', async (t) => {
       });
     }
   }
+  await t.test('blank space, reveal effects and a node React removes', async () => {
+    const tab = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    await tab.setContent(`<!doctype html><style>[data-reveal]{opacity:0}main{padding:50px}</style><body class="editor-styles-wrapper"><div class="is-root-container">${blocks}</div></body>`);
+    const seen = await tab.evaluate(([source]) => {
+      const layout = new Function('document', source + ';return layout;')({});
+      layout.mountCanvasStyles(document.body, '<main data-reveal><div data-sp-page-slot></div></main>', []);
+      const list = document.querySelector('.is-root-container');
+      const main = document.querySelector('main').getBoundingClientRect();
+      const text = document.querySelector('#first').getBoundingClientRect();
+      // React removes a node that something already put back under the body.
+      document.body.append(list);
+      document.body.removeChild(list);
+      return {
+        blank: document.elementFromPoint(main.left + 5, main.top + 5).localName,
+        opacity: getComputedStyle(document.querySelector('main')).opacity,
+        text: text.width > 0, removed: !list.isConnected,
+      };
+    }, [module]);
+    assert.deepEqual(seen, { blank: 'body', opacity: '1', text: true, removed: true });
+    await tab.close();
+  });
 });

@@ -154,7 +154,8 @@ function move( node: HTMLElement, parent: Mover, before: Node | null ) {
 	const { anchorNode, anchorOffset = 0, focusNode, focusOffset = 0 } = selection ?? {};
 	if ( parent.moveBefore && node.isConnected && parent.isConnected ) parent.moveBefore( node, before );
 	else parent.insertBefore( node, before );
-	if ( focused && doc.activeElement !== focused ) focused.focus( { preventScroll: true } );
+	// The canvas can keep an active element while the user types elsewhere in the admin.
+	if ( focused && doc.hasFocus() && doc.activeElement !== focused ) focused.focus( { preventScroll: true } );
 	if ( anchorNode && focusNode && node.contains( anchorNode ) && node.contains( focusNode ) ) {
 		selection?.setBaseAndExtent( anchorNode, anchorOffset, focusNode, focusOffset );
 	}
@@ -168,7 +169,8 @@ function move( node: HTMLElement, parent: Mover, before: Node | null ) {
 function adopt( body: HTMLElement, origins: Map< Node, Comment > ) {
 	const { removeChild, insertBefore } = body;
 	body.removeChild = function < T extends Node >( child: T ) {
-		return ( origins.has( child ) ? child.parentNode!.removeChild( child ) : removeChild.call( this, child ) ) as T;
+		const parent = child.parentNode;
+		return ( parent && parent !== this && origins.has( child ) ? parent.removeChild( child ) : removeChild.call( this, child ) ) as T;
 	};
 	body.insertBefore = function < T extends Node >( node: T, before: Node | null ) {
 		return insertBefore.call( this, node, before && origins.get( before ) || before ) as T;
@@ -189,8 +191,8 @@ function buildLayout( doc: Document, html: string, component: boolean ) {
 	root.dataset.spLayout = '';
 	// The site's own `body` rules lay out its children, as they do in public.
 	root.style.display = 'contents';
+	// Holds the blocks, and takes what the site gives a wrapper's children, such as a grid column.
 	const page = doc.createElement( 'div' );
-	page.hidden = true;
 	const wrappers = new Set< Node >();
 	for ( let part = slots[ 0 ].parentElement; part; part = part.parentElement ) wrappers.add( part );
 	function fill( source: ParentNode, target: HTMLElement ) {
@@ -270,7 +272,8 @@ function mountSiteLayout( body: HTMLElement, html: string, component: boolean, i
 			const origin = doc.createComment( '' );
 			element.before( origin );
 			origins.set( element, origin );
-			move( element, place.parentNode as Mover, place );
+			if ( place === page ) move( element, page, null );
+			else move( element, place.parentNode as Mover, place );
 			const forget = answerTo( element, parts.slice( -1 ) );
 			return () => {
 				forget();
@@ -298,9 +301,12 @@ function mountSiteLayout( body: HTMLElement, html: string, component: boolean, i
 // `:where` adds no specificity, so the editor's own `!important` rules still hide or
 // resize a part. Inherited values come from the wrapper.
 const NESTED = `
-	:where([data-sp-nested]) { all: unset !important; display: block !important; position: relative !important }
+	:where([data-sp-nested]) { all: unset !important; display: block !important; position: relative !important; pointer-events: auto !important }
 	:where(.editor-visual-editor__post-title-wrapper[data-sp-nested]) { display: contents !important }
 	:where([data-sp-nested])::before, :where([data-sp-nested])::after { content: none !important }
+	/* A click beside the blocks is a click on the canvas. A reveal effect has no script here to end it. */
+	[data-sp-wrapper] { pointer-events: none; opacity: 1 !important; visibility: visible !important }
+	[data-sp-layout] button[data-sp-image] { pointer-events: auto }
 	body[data-sp-focus] [data-sp-part] { display: none !important }
 	body[data-sp-focus="deck"] [data-sp-wrapper] {
 		display: block !important; width: 100% !important; max-width: none !important;
@@ -344,11 +350,26 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 			const unpaint = paintBackdrop( doc );
 			unmount = () => { unpaint(); release?.(); };
 		};
-		if ( ! pending ) project();
+		update();
+	}
+	// Moving a field during IME input would commit its characters twice.
+	let composing = false;
+	function update() {
+		if ( pending || composing ) return;
+		project?.();
+		project = undefined;
 	}
 	function settled() {
-		if ( --pending === 0 ) project?.();
+		pending--;
+		update();
 	}
+	function compose( event: Event ) {
+		composing = event.type === 'compositionstart';
+		// Let Gutenberg store the text first.
+		if ( ! composing ) setTimeout( update );
+	}
+	doc.addEventListener( 'compositionstart', compose );
+	doc.addEventListener( 'compositionend', compose );
 	const canvas = doc.createElement( 'style' );
 	canvas.textContent = NESTED + `
 		[data-sp-layout] button[data-sp-image] {
@@ -386,6 +407,9 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 	const marked = styles.length > 0 && ! body.classList.contains( 'spacepress-app' );
 	if ( marked ) body.classList.add( 'spacepress-app' );
 	function dispose() {
+		doc.removeEventListener( 'compositionstart', compose );
+		doc.removeEventListener( 'compositionend', compose );
+		project = undefined;
 		unmount?.();
 		canvas.remove();
 		if ( marked ) body.classList.remove( 'spacepress-app' );

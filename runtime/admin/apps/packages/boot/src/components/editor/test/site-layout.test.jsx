@@ -137,11 +137,11 @@ it( 'lets React replace, reorder and unmount the elements it owns', async () => 
 	view( 'one', false );
 	const { body } = frame.contentDocument;
 	const undo = mountCanvasStyles( body, '<main class="prose"><div data-sp-page-slot></div></main>', [] );
-	expect( body.querySelector( 'main > .is-root-container' ) ).toHaveTextContent( 'one' );
+	expect( body.querySelector( 'main .is-root-container' ) ).toHaveTextContent( 'one' );
 	view( 'one', true );
 	expect( body.querySelector( 'i' ).parentElement ).toBe( body );
 	view( 'two', true );
-	await waitFor( () => expect( body.querySelector( 'main > .is-root-container' ) ).toHaveTextContent( 'two' ) );
+	await waitFor( () => expect( body.querySelector( 'main .is-root-container' ) ).toHaveTextContent( 'two' ) );
 	expect( body.querySelectorAll( '.is-root-container' ) ).toHaveLength( 1 );
 	undo();
 	expect( Array.from( body.childNodes, ( node ) => node.textContent ) ).toEqual( [ 'Before', 'Title', 'two' ] );
@@ -157,13 +157,45 @@ it( 'settles when Gutenberg detaches the canvas before the layout is removed', a
 	const { body } = frame.contentDocument;
 	body.innerHTML = '<div class="is-root-container">Article</div>';
 	const undo = mountCanvasStyles( body, '<main><div data-sp-page-slot></div></main>', [] );
-	const list = body.querySelector( 'main > .is-root-container' );
+	const list = body.querySelector( 'main .is-root-container' );
 	body.remove();
 	list.append( 'x' );
 	// A loop of mutation callbacks would never reach this timer.
 	await new Promise( ( done ) => { setTimeout( done, 20 ); } );
-	expect( list.parentElement.localName ).toBe( 'main' );
+	expect( list.closest( 'main' ) ).not.toBeNull();
 	undo();
 	expect( list.parentElement ).toBe( body );
+	frame.remove();
+} );
+
+it( 'waits for IME input to finish before it moves the field', async () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body } = frame.contentDocument;
+	body.innerHTML = '<div class="is-root-container"><p>Article</p></div>';
+	const canvas = attachCanvasStyles( body, [] );
+	const compose = ( type ) => body.querySelector( 'p' ).dispatchEvent( new Event( type, { bubbles: true } ) );
+	compose( 'compositionstart' );
+	canvas.render( '<main><div data-sp-page-slot></div></main>' );
+	expect( body.querySelector( 'main' ) ).toBeNull();
+	compose( 'compositionend' );
+	await waitFor( () => expect( body.querySelector( 'main p' ) ).toHaveTextContent( 'Article' ) );
+	canvas.dispose();
+	frame.remove();
+} );
+
+it.each( [ true, false ] )( 'restores focus only when the canvas has it: %s', ( focused ) => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const doc = frame.contentDocument;
+	doc.body.innerHTML = '<div class="is-root-container"><p tabindex="0">Article</p></div>';
+	const block = doc.querySelector( 'p' );
+	block.focus();
+	doc.hasFocus = () => focused;
+	const focus = jest.spyOn( block, 'focus' );
+	// jsdom has no moveBefore(), like Safari, so the move drops focus.
+	const undo = mountCanvasStyles( doc.body, '<main><div data-sp-page-slot></div></main>', [] );
+	expect( focus ).toHaveBeenCalledTimes( focused ? 1 : 0 );
+	undo();
 	frame.remove();
 } );

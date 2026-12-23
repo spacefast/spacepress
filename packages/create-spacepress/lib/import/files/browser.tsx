@@ -23,6 +23,8 @@ type Move = { replace?: boolean; scroll?: boolean };
 export const moves = new Set<(what: "start" | "complete", address: string) => void>();
 const tell = (what: "start" | "complete", url: URL) => { for (const run of moves) run(what, url.pathname + url.search + url.hash); };
 let latest = 0;
+/** The Pages Router's: shows `href` at another address, when that is the page already open. */
+export const mask: { open?: (href: string, as: string, move: Move) => boolean } = {};
 /** SpacePress's router takes this event and shows the page. Without it, or for another site, the browser loads it. */
 export function navigate(href: string, { replace = false, scroll = true }: Move = {}): void {
   const url = new URL(href, window.location.href);
@@ -77,16 +79,16 @@ export function address(href: Address): string {
 type NextLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & { href: Address; as?: Address; replace?: boolean; scroll?: boolean; shallow?: boolean; prefetch?: unknown; children?: ReactNode };
 /** `as` is the address the visitor sees, and WordPress finds the page by it. */
 export function NextLink({ href, as, replace, scroll, shallow: _shallow, prefetch: _prefetch, onClick, ...rest }: NextLinkProps) {
-  return <a {...rest} href={address(as ?? href)} onClick={(event) => { onClick?.(event); follow(event, { replace, scroll }); }} />;
+  return <a {...rest} href={address(as ?? href)} onClick={(event) => { onClick?.(event); follow(event, { replace, scroll }, as === undefined ? undefined : address(href)); }} />;
 }
 /** Leaves every click to the browser that isn't a plain one on a link of this site. */
-function follow(event: MouseEvent<HTMLAnchorElement>, move: Move) {
+function follow(event: MouseEvent<HTMLAnchorElement>, move: Move, page?: string) {
   const link = event.currentTarget;
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if ((link.target && link.target !== "_self") || link.hasAttribute("download") || link.origin !== window.location.origin) return;
   if (link.href.includes("#") && link.pathname === window.location.pathname && link.search === window.location.search) return;
   event.preventDefault();
-  navigate(link.href, move);
+  if (page === undefined || !mask.open?.(page, link.href, move)) navigate(link.href, move);
 }
 type ImageSource = string | { src: string; width?: number; height?: number } | { default: { src: string } };
 type NextImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { src: ImageSource; fill?: boolean; priority?: boolean; preload?: boolean; layout?: string; objectFit?: string; objectPosition?: string; quality?: unknown; placeholder?: unknown; blurDataURL?: unknown; unoptimized?: boolean; loader?: unknown };

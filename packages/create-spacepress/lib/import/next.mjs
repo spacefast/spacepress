@@ -454,6 +454,9 @@ function markdown(plan, file, out) {
       front[key] = value.replace(/^(["'])(.*)\1$/, '$2');
     }
     body = body.slice(own[0].length);
+    // Next.js shows no title of its own, and SpacePress prints this one above the page's.
+    const heading = /^\s*# +(.+?)[ #]*$/m.exec(/^\s*# \S/.test(body) ? body : '')?.[1];
+    if (front.title && heading && front.title !== heading) { plan.note(file, `the page's title is now its heading, "${heading}". SpacePress would show the front matter's title, "${front.title}", as a second heading`); delete front.title; }
   }
   const found = /^export const metadata\s*(?::\s*\w+)?\s*=\s*(\{[\s\S]*?\n\}|\{[^\n]*\});?\s*$/m.exec(body);
   if (found) {

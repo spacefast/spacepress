@@ -581,7 +581,9 @@ test('a Markdown page keeps its front matter and _app\'s stylesheet, or is refus
   const files = { 'next.config.mjs': 'export default { pageExtensions: ["tsx", "ts", "js", "md", "mdx"] };', 'styles/site.css': 'p { color: red; }', 'pages/_app.js': 'import "../styles/site.css"; export default function App({ Component, pageProps }) { return <Component {...pageProps} />; }', 'pages/index.md': '---\ntitle: "Hi there"\n---\n\n# Hi\n' };
   const state = await pagesApp(t, files);
   assert.deepEqual(state.blocks, []);
-  assert.equal(state.files.get('sp/app/page.md'), '---\ntitle: "Hi there"\n---\n\n# Hi\n');
+  // Next.js never showed this title. SpacePress would print it above the page's own heading.
+  assert.equal(state.files.get('sp/app/page.md'), '---\n---\n\n# Hi\n');
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /title is now its heading, "Hi"/);
   assert.match(state.files.get('sp/app/layout.tsx'), /import "\.\.\/components\/styles\/site\.css";/);
   assert.match(reasons(await pagesApp(t, { ...files, 'pages/_app.js': 'export default function App({ Component, pageProps }) { return <main><nav>Menu</nav><Component {...pageProps} /></main>; }' })), /shown inside _app/);
 });
@@ -1301,6 +1303,13 @@ test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
   assert.ok(!without.tailwind);
   assert.match(without.notes.map(({ reason }) => reason).join(), /no PostCSS config/);
   assert.ok(plan(await app(t, { ...files, 'postcss.config.js': 'module.exports = { plugins: { tailwindcss: {} } };' })).tailwind);
+});
+
+test('a Markdown page with its own heading gets no second one from its front matter', async (t) => {
+  const page = async (body) => (await pagesApp(t, { 'next.config.mjs': 'export default { pageExtensions: ["js", "md"] };', 'pages/index.md': `---\ntitle: From the file\ndescription: About\n---\n\n${body}\n` })).files.get('sp/app/page.md');
+  assert.equal(await page('# Own #\n\nText'), '---\ndescription: "About"\n---\n\n# Own #\n\nText\n');
+  assert.match(await page('Text\n\n# Later'), /^title: "From the file"$/m);
+  assert.match(await page('# From the file'), /^title: "From the file"$/m);
 });
 
 test('app/icon.ico becomes the icon SpacePress reads', async (t) => {

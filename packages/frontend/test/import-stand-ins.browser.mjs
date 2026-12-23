@@ -15,7 +15,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
     'package.json': '{"name":"stand-ins","private":true,"type":"module"}',
     'sp/components/View.tsx': `"use client";
       import { NextImage, NextLink, useRouter } from "../../src/spacepress/browser";
-      import { usePagesRouter } from "../../src/spacepress/pages";
+      import { PageRoot, usePagesRouter } from "../../src/spacepress/pages";
       const links: Record<string, any> = {
         as: { href: "/post/[id]", as: "/post/7" }, both: { href: "/?postId=7", as: "/post/7" },
         filled: { href: { pathname: "/users/[id]", query: { id: "a b", tab: "x" }, hash: "#top" } },
@@ -24,6 +24,11 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
         missing: { href: { pathname: "/users/[id]" } }, list: { href: { pathname: "/s", query: { q: ["1", "2"] } } },
         plain: { href: "/next", replace: true, scroll: false }, hash: { href: "#here" }, away: { href: "https://other.test/x" }, tab: { href: "/next", target: "_blank" },
       };
+      function Modal() {
+        const { query, pathname, asPath } = usePagesRouter();
+        return <><NextLink id="modal" href="/?postId=7" as="/post/7">modal</NextLink><i id="query">{[query.postId ?? "none", pathname, asPath].join(" ")}</i></>;
+      }
+      export function Masked({ data }: any) { return <PageRoot json={JSON.stringify({ pageProps: data ? { a: 1 } : {}, route: "/", params: {} })} page={Modal} />; }
       export function View() {
         const router = useRouter(); const pages = usePagesRouter();
         return <>{Object.entries(links).map(([id, props]) => <NextLink key={id} id={id} {...props as any}>{id}</NextLink>)}
@@ -37,13 +42,14 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
       }`,
   });
   await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files', import.meta.url)), path.join(root, 'src/spacepress'), { recursive: true });
-  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [] }] });
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['View', 'Masked'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: 'sp/components/View.tsx', exportName: name, ssrCases: [] })) });
   const browser = await playwright().chromium.launch({ executablePath: chromiumPath() });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route('**/*', async (route) => {
-    const { pathname, hostname } = new URL(route.request().url());
+    const { pathname, hostname, search } = new URL(route.request().url());
     if (pathname.startsWith('/spacepress-islands/')) return route.fulfill({ contentType: 'text/javascript', body: await readFile(path.join(root, 'public', pathname)) });
+    if (pathname === '/masked') return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><div data-sp-react-island="demo/Masked" data-sp-props='{"data":${search === '?data'}}'></div><script type="module" src="${manifest['demo/Masked'].scripts[0]}"></script>` });
     if (pathname === '/a.png') return route.fulfill({ status: 404 });
     return route.fulfill({ contentType: 'text/html', body: pathname === '/' && hostname === 'site.test' ? `<!doctype html><body><div data-sp-react-island="demo/View" data-sp-props="{}"></div><script type="module" src="${manifest['demo/View'].scripts[0]}"></script>` : '<!doctype html><p>loaded</p>' });
   });
@@ -78,6 +84,22 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
     ['routeChangeStart', '/post/7', false], ['routeChangeStart', '/pushed', false], ['routeChangeComplete', '/pushed', false],
     ['routeChangeStart', '/?tab=1', true], ['routeChangeComplete', '/?tab=1', true],
   ]);
+
+  // `href` names the page that is open: it stays, with the query of `href` at the address of `as`.
+  const shows = (want) => page.waitForFunction((text) => document.querySelector('#query')?.textContent === text, want);
+  const masked = async (path) => {
+    await page.goto(`http://site.test${path}`);
+    await page.evaluate(() => { window.asked = []; history.replaceState(null, '', '/'); document.addEventListener('sp:navigate', (event) => { event.preventDefault(); window.asked.push(event.detail.href); }); dispatchEvent(new PopStateEvent('popstate')); });
+    await shows('none / /');
+    await page.click('#modal');
+    return page.evaluate(() => window.asked);
+  };
+  assert.deepEqual(await masked('/masked'), []);
+  await shows('7 / /post/7');
+  await page.goBack();
+  await shows('none / /');
+  // A page with data needs the server's answer for the new address.
+  assert.deepEqual(await masked('/masked?data'), ['http://site.test/post/7']);
 
   // With no router on the page, the browser loads the address.
   await page.goto('http://site.test/');

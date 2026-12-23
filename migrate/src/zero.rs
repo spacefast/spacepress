@@ -690,9 +690,7 @@ fn collect_sources(
     out: &mut BTreeMap<PathBuf, String>,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), Failure> {
-    if let Some(link) = link(fs, root, path) {
-        return Err(omitted::symlink(link));
-    }
+    unlinked(fs, root, path)?;
     let absolute = fs.canonicalize(&root.join(path)).map_err(|e| {
         fail(
             "",
@@ -766,6 +764,11 @@ fn link(fs: &dyn Fs, root: &Path, path: &Path) -> Option<String> {
     None
 }
 
+/// Refuses a `path` that a [`link`] leads to.
+pub(crate) fn unlinked(fs: &dyn Fs, root: &Path, path: &Path) -> Result<(), Failure> {
+    link(fs, root, path).map_or(Ok(()), |link| Err(omitted::symlink(link)))
+}
+
 /// The first of `CONFIG_FILES` the capsule has, parsed. An executable Spacefast config is refused.
 fn space_config(fs: &dyn Fs, root: &Path) -> Result<Option<SpaceConfig>, Failure> {
     if fs.is_file(&root.join("spacefast.config.ts")) {
@@ -777,9 +780,7 @@ fn space_config(fs: &dyn Fs, root: &Path) -> Result<Option<SpaceConfig>, Failure
     let Some(name) = CONFIG_FILES.iter().find(|f| fs.is_file(&root.join(f))) else {
         return Ok(None);
     };
-    if let Some(link) = link(fs, root, Path::new(name)) {
-        return Err(omitted::symlink(link));
-    }
+    unlinked(fs, root, Path::new(name))?;
     let text = fs.read_to_string(&root.join(name)).map_err(io)?;
     let value = serde_json::from_str(&strip_jsonc(&text))
         .map_err(|e| fail(&format!("/{name}"), format!("cannot read {name}: {e}")))?;

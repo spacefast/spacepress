@@ -5,12 +5,14 @@ mod slots;
 use crate::{
     config::{Entry, Failure, entry, fail, translate::q},
     project,
+    zero::unlinked,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType};
+use spacepress::loader::Disk;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -167,9 +169,10 @@ fn template(
                 {
                     return Err(format!("review the import of {spec:?} in {}", input.display()));
                 }
+                let import = input.parent().expect("source parent").join(spec);
+                unlinked(&Disk, root, &import).map_err(|e| e.reason)?;
                 let target = root
-                    .join(input.parent().expect("source parent"))
-                    .join(spec)
+                    .join(import)
                     .canonicalize()
                     .map_err(|e| format!("reading {} import {spec:?}: {e}", input.display()))?;
                 let relative = target

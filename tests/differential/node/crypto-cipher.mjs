@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createSecretKey } from "node:crypto";
+import { createCipheriv, createDecipheriv, createSecretKey } from "node:crypto";
 
 function errorOf(run) {
   try {
@@ -97,25 +97,7 @@ export function phpOnlyCipherDoesNotReleaseUnauthenticatedBytes() {
   return [decipher.update(Buffer.from(gcmCiphertext, "hex")).length, errorOf(() => decipher.final())];
 }
 
-export function cipherGcmStreaming() {
-  const key = Buffer.alloc(16);
-  const message = Buffer.alloc(80000, "spacepress ");
-  // The first IV's 32-bit block counter wraps inside the message.
-  return ["00000000000be3af", "ff".repeat(16), "01", gcmIv].map((iv) => {
-    const cipher = createCipheriv("aes-128-gcm", key, Buffer.from(iv, "hex")).setAAD(Buffer.from("aad"));
-    const parts = [];
-    let start = 0;
-    for (const size of [1, 4, 13, 40, 121, 7000, 72821]) {
-      parts.push(cipher.update(message.subarray(start, start + size)));
-      start += size;
-    }
-    parts.push(cipher.update(""), cipher.final());
-    const encrypted = Buffer.concat(parts);
-    const decipher = createDecipheriv("aes-128-gcm", key, Buffer.from(iv, "hex")).setAAD(Buffer.from("aad"));
-    decipher.setAuthTag(cipher.getAuthTag());
-    return [
-      parts.map((part) => part.length), createHash("sha256").update(encrypted).digest("hex"), cipher.getAuthTag().toString("hex"),
-      Buffer.concat([decipher.update(encrypted), decipher.final()]).equals(message),
-    ];
-  });
+export function phpOnlyGcmCipherReturnsCiphertextAtFinal() {
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(gcmKey, "hex"), Buffer.from(gcmIv, "hex"));
+  return [cipher.update("a secret", "utf8").length, cipher.final().length];
 }

@@ -11,7 +11,7 @@ use SpacePress\JsObject;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 
-/** AES ciphers over OpenSSL. Decrypted GCM data is released in final() after the tag is verified. */
+/** AES ciphers over OpenSSL. GCM data is released in final() after the tag is verified. */
 final class Cipher implements Dispatch {
 
 	private const BLOCK_SIZE  = 16;
@@ -28,7 +28,6 @@ final class Cipher implements Dispatch {
 	private string $pending          = '';
 	private string $aad              = '';
 	private ?string $tag             = null;
-	private string $counter          = '';
 	private ?StringDecoder $decoder  = null;
 	private ?string $output_encoding = null;
 
@@ -146,8 +145,8 @@ final class Cipher implements Dispatch {
 			throw new JsError( 'Trying to add data in unsupported state' );
 		}
 
-		$result         = $this->gcm && $this->encrypt && '' !== $bytes ? $this->gcm_encrypt( $bytes ) : '';
 		$this->pending .= $bytes;
+		$result         = '';
 		if ( ! $this->gcm && '' !== $bytes ) {
 			$length = \strlen( $this->pending );
 			// When decrypting with padding, hold the last complete block until final can check it.
@@ -241,36 +240,13 @@ final class Cipher implements Dispatch {
 		return $result;
 	}
 
-	/** GCM encrypts in CTR mode, so the next ciphertext needs no second pass over earlier bytes. */
-	private function gcm_encrypt( string $bytes ): string {
-		if ( '' === $this->pending ) {
-			// The tag of an empty message is the encrypted first counter block, for an IV of any length.
-			\openssl_encrypt( '', $this->algorithm, $this->key, OPENSSL_RAW_DATA, $this->iv, $tag );
-			$this->counter = (string) \openssl_decrypt( $tag, \str_replace( 'gcm', 'ecb', $this->algorithm ), $this->key, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING );
-		}
-		$skip   = \strlen( $this->pending ) % self::BLOCK_SIZE;
-		$block  = \unpack( 'N', $this->counter, 12 )[1] + 1 + \intdiv( \strlen( $this->pending ), self::BLOCK_SIZE );
-		$result = '';
-		for ( $rest = \str_repeat( "\0", $skip ) . $bytes; '' !== $rest; $rest = \substr( $rest, \strlen( $chunk ) ), $block = 0 ) {
-			// GCM's counter is the last 32 bits and wraps to 0. CTR mode would carry into the bytes before it.
-			$block &= 0xFFFFFFFF;
-			$chunk  = \substr( $rest, 0, ( 0x100000000 - $block ) * self::BLOCK_SIZE );
-			$out    = \openssl_encrypt( $chunk, \str_replace( 'gcm', 'ctr', $this->algorithm ), $this->key, OPENSSL_RAW_DATA, \substr( $this->counter, 0, 12 ) . \pack( 'N', $block ) );
-			if ( false === $out ) {
-				throw new JsError( 'Unsupported state or unable to authenticate data' );
-			}
-			$result .= $out;
-		}
-		return \substr( $result, $skip );
-	}
-
 	private function gcm_final( string $bytes ): string {
 		if ( $this->encrypt ) {
 			$tag    = '';
 			$result = \openssl_encrypt( $bytes, $this->algorithm, $this->key, OPENSSL_RAW_DATA, $this->iv, $tag, $this->aad, $this->tag_length ?? 16 );
 			if ( false !== $result ) {
 				$this->tag = $tag;
-				return ''; // update() returned the ciphertext.
+				return $result;
 			}
 		} elseif ( null !== $this->tag ) {
 			$result = \openssl_decrypt( $bytes, $this->algorithm, $this->key, OPENSSL_RAW_DATA, $this->iv, $this->tag, $this->aad );

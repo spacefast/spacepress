@@ -812,6 +812,13 @@ isset( $_GET['name'] ) && add_action( 'template_redirect', static function (): v
 	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $GLOBALS['wp_query']->posts, 'post_title' ), null ) );
 	exit;
 }, -10 );
+// A plugin that rewrites the page takes its own buffer back.
+isset( $_GET['rewrite'] ) && add_action( 'template_redirect', static function (): void {
+	ob_start();
+	add_action( 'shutdown', static function (): void {
+		echo str_replace( 'Open entry', 'Rewritten', (string) ob_get_clean() );
+	}, 0 );
+} );
 add_shortcode( 'buffered', static function (): string {
 	ob_start();
 	echo count( get_posts( array( 'name' => 'same-name' ) ) );
@@ -848,6 +855,7 @@ eq( 'a list inside a shortcode\'s own buffer stays in its place, and the page is
 eq( 'a draft behind a hidden post of the same name stays hidden', $see( str_replace( 'same-name', 'in-front', (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ) ), array( 404, array( array(), null ), true ) );
 $trackback = wpHttp( $wp->url() . "/?p=$concealed&tb=1" );
 eq( 'a trackback address doesn\'t name a hidden post', array( $trackback['status'], $trackback['headers']['location'] ?? null ), array( 404, null ) );
+eq( 'a plugin can still rewrite the theme\'s page', $see( wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) . '?rewrite=1' ), array( 200, array( array( 'Rewritten' ), 'Rewritten' ), true ) );
 eq( 'robots.txt depends on no rule', $see( '/?robots=1' ), array( 200, null, false ) );
 $titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
 sort( $titles );

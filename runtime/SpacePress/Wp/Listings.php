@@ -214,8 +214,9 @@ final class Listings {
 	 * also after its headers are sent, and nothing records what the rule read.
 	 */
 	public static function unshared(): void {
-		if ( ! is_feed() && ! is_robots() && ! is_favicon() && ! is_trackback() ) {
-			Cache::guard( Cache::PRIVATE, false );
+		if ( ! headers_sent() && ! is_feed() && ! is_robots() && ! is_favicon() && ! is_trackback() ) {
+			// Headers alone: Cache::guard() opens an output buffer, here inside one a plugin rewrites the page with.
+			Cache::send( Cache::PRIVATE );
 		}
 	}
 

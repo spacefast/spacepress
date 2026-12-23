@@ -1687,9 +1687,17 @@ final class Connection {
 		}
 	}
 
-	/** Rolls back because of $cause, which is what the caller sees even when the ROLLBACK fails too. */
+	/**
+	 * Rolls back because of $cause. A ROLLBACK that fails is what the caller sees instead: $cause may be
+	 * an expected refusal (a seed's dry run), and the writes may still be there.
+	 */
 	private function abandon( \Throwable $cause ): never {
-		self::settle( $this->rollback( ... ) );
+		try {
+			$this->rollback();
+		} catch ( \Throwable $e ) {
+			self::log_settled( $cause );
+			throw $e;
+		}
 		throw $cause;
 	}
 

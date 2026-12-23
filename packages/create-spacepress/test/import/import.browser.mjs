@@ -1,11 +1,12 @@
-// Imports the two fixture apps, serves the results on WordPress-on-SQLite and reads them in Chromium.
+// Imports the fixture apps, serves the results on WordPress-on-SQLite and reads them in Chromium.
 // Needs a built compiler (SP_BIN, default target/debug/spacepress), PHP 8.5+ with pdo_sqlite, npm,
 // and `npm ci` plus Chromium's headless shell in tests/differential/client.
 //
 //   node --test packages/create-spacepress/test/import/import.browser.mjs
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -36,13 +37,15 @@ after(async () => {
   await rm(work, { recursive: true, force: true });
 });
 
-async function imported(name) {
+/** `more` is for the environment of the build and the site. */
+async function imported(name, more = {}) {
   const project = join(work, name);
   await cp(join(here, name), project, { recursive: true });
   await exec('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', '--no-package-lock', '--legacy-peer-deps', '--prefer-offline'], { cwd: project });
   await exec(process.execPath, [join(here, '../../bin/create-spacepress.mjs'), '--import', project, '--allow-dirty', '--no-install'], { env });
+  if (more.CMS_URL) await exec(process.execPath, ['data/build.mjs'], { cwd: project, env: { ...env, ...more, CMS_URL: more.CMS_BUILD } });
   await exec(bin, ['build', project, '--quiet'], { env, maxBuffer: 16 * 1024 * 1024 });
-  const server = spawn('php', ['-d', 'memory_limit=512M', join(repo, 'tests/php/serve_built.php'), join(project, 'sp/dist/wp-content')], { env: { ...env, SP_WP_THEMES: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  const server = spawn('php', ['-d', 'memory_limit=512M', join(repo, 'tests/php/serve_built.php'), join(project, 'sp/dist/wp-content')], { env: { ...env, ...more, SP_WP_THEMES: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
   servers.push(server);
   const { url } = JSON.parse(await new Promise((done, fail) => { createInterface({ input: server.stdout }).once('line', done); server.once('exit', (code) => fail(new Error(`serve_built.php exited ${code}`))); }));
   const page = await browser.newPage();
@@ -51,7 +54,7 @@ async function imported(name) {
   return { project, url, page, errors, open: (path) => page.goto(url + path, { waitUntil: 'networkidle' }) };
 }
 
-// Both apps install, import and build at the same time.
+// The apps install, import and build at the same time.
 describe('create-spacepress --import', { concurrency: true }, () => {
 test('an imported Next.js app serves its pages, islands, metadata and API routes', async () => {
   const { project, url, page, errors, open } = await imported('next');
@@ -125,6 +128,62 @@ test('an imported TanStack Start app serves its layouts, loaders, islands and se
   await open('/old');
   assert.equal(new URL(page.url()).pathname.replace(/\/$/, ''), '/posts');
   assert.deepEqual(await (await fetch(`${url}/api/users/7?name=Ada`)).json(), { id: '7', name: 'Ada' });
+  assert.deepEqual(errors, []);
+});
+
+test('getStaticProps with revalidate and fallback keeps its Next.js meaning on WordPress', async () => {
+  // A CMS on this machine, with its own certificate. SpacePress's fetch() only reaches HTTPS addresses.
+  const cert = join(work, 'cms.crt');
+  const key = join(work, 'cms.key');
+  await exec('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,DNS:cms.test', '-keyout', key, '-out', cert]);
+  const answers = { '/home': { title: 'Built' }, '/posts/first': { title: 'First' } };
+  const seen = [];
+  const cms = createServer({ cert: await readFile(cert), key: await readFile(key) }, (req, res) => {
+    seen.push(`${req.url} ${req.headers.authorization}`);
+    const answer = answers[req.url] ?? { missing: true };
+    res.writeHead(answer.status ?? 200, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
+  });
+  await new Promise((done) => cms.listen(0, '127.0.0.1', done));
+  after(() => cms.close());
+  const { port } = cms.address();
+  const mu = join(work, 'cms.php');
+  await writeFile(mu, `<?php
+add_filter( 'sp_fetch_resolve', static fn ( $answer, $host ) => 'cms.test' === $host ? array( '127.0.0.1' ) : $answer, 10, 2 );
+add_filter( 'sp_fetch_allow_address', static fn ( $open, $address, $host ) => $open || 'cms.test' === $host, 10, 3 );
+add_filter( 'http_request_args', static fn ( $args, $url ) => str_contains( $url, '//cms.test' ) ? array( 'sslcertificates' => ${JSON.stringify(cert)} ) + $args : $args, 10, 2 );
+`);
+  const { url, page, errors, open } = await imported('static', { CMS_KEY: 'a-secret', CMS_URL: `https://cms.test:${port}`, CMS_BUILD: `https://localhost:${port}`, NODE_EXTRA_CA_CERTS: cert, SP_SERVE_MU: mu });
+  const html = async (path) => (await fetch(url + path)).text();
+  /** The title in a page's props, whether or not its HTML has it already. */
+  const title = async (path) => /"title":"(.*?)"/.exec((await html(path)).replaceAll('\\', ''))?.[1];
+  /** Runs WP-Cron, as a host does, until the page shows this title. */
+  const until = async (path, wanted) => {
+    for (const end = Date.now() + 30_000; Date.now() < end;) { if (await title(path) === wanted) return; await fetch(`${url}/wp-cron.php`); }
+    assert.fail(`${path} never showed ${wanted}, but ${await title(path)}`);
+  };
+  answers['/home'] = { title: 'Changed' };
+  const first = await html('/');
+  assert.match(first, /<h1>Built<\/h1>/, 'the build\'s answer is in the HTML, however old it is');
+  await until('/', 'Changed');
+  await open('/');
+  assert.equal(await page.textContent('h1'), 'Changed');
+  // The CMS fails: the last answer stays through a refresh.
+  answers['/home'] = { status: 500 };
+  const asked = () => seen.filter((line) => line.startsWith('/home')).length;
+  for (const before = asked(), end = Date.now() + 30_000; asked() === before && Date.now() < end;) { assert.equal(await title('/'), 'Changed'); await fetch(`${url}/wp-cron.php`); }
+  assert.equal(await title('/'), 'Changed');
+  // Data the build has seen is in the HTML again.
+  answers['/home'] = { title: 'Built' };
+  await until('/', 'Built');
+  assert.match(await html('/'), /<h1>Built<\/h1>/);
+  // Addresses getStaticPaths didn't list.
+  assert.match(await html('/posts/first'), /<h1>First<\/h1>/);
+  assert.equal((await fetch(`${url}/posts/later`)).status, 404);
+  answers['/posts/later'] = { title: 'Later' };
+  await open('/posts/later');
+  assert.equal(await page.textContent('h1'), 'Later');
+  assert.ok(seen.every((line) => line.endsWith('Bearer a-secret')));
+  for (const path of ['/', '/posts/later']) assert.doesNotMatch(await html(path), /a-secret|CMS_KEY/);
   assert.deepEqual(errors, []);
 });
 });

@@ -67,9 +67,10 @@ Add `--dry-run` to see the report without changing anything. WordPress serves it
 |---|---|
 | Next.js `page`, `layout`, `route`, `not-found`, `error` | The same files under `sp/app/` |
 | Next.js `pages/`, with `_app` and `_document` | A React island for each page under `src/pages/`, and its route under `sp/app/` |
-| `getStaticProps`, `getStaticPaths` | Node code in `data/`, run before each build |
+| `getStaticProps`, `getStaticPaths` | Node code in `data/`, run before each build. With `revalidate` or `fallback`, also PHP on the site |
 | `getServerSideProps`, `pages/api` | PHP, run for each request |
 | TanStack file routes, `loader`, `head`, server routes | Pages, layouts, `metadata` and `route.ts` under `sp/app/` |
+| `export const revalidate` in `app/` | The same line, which limits how long [shared caches](/docs/core/pages-and-islands#page-caching-on-wordpress) keep the page |
 | `metadata`, `generateMetadata` | `metadata` |
 | `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
 | `next/font` | Bundled fonts in `spacepress.config.ts` |
@@ -92,7 +93,20 @@ React components reach the first HTML in two ways:
 - **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`.
 - **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs, and the report names each one.
 
-`getStaticProps` data stays as it was at the last build. `revalidate` no longer refreshes it, and an address `getStaticPaths` doesn't list answers 404.
+### Static data after the build
+
+`getStaticProps` runs before each build, and its answer is in the page's HTML. With `revalidate`, or a `getStaticPaths` whose `fallback` isn't `false`, it also compiles to PHP and runs on the site:
+
+- A visitor always gets the answer the site has. Once it is older than `revalidate` seconds, that visit schedules one [WP-Cron](https://developer.wordpress.org/plugins/cron/) event, which loads the next answer in the background. `notFound` and `redirect` work there too.
+- When loading fails, the last good answer stays, and a visit at most 30 seconds later tries again.
+- With `fallback: true` or `"blocking"`, an address the build didn't list loads on its first visit. Both wait for the data, so `router.isFallback` is always `false`. With `fallback: false` it answers 404.
+- WordPress keeps each answer in an option that isn't autoloaded. Unlisted addresses share 1,000 of them, and an answer over 128 KB for such an address is loaded on every visit instead.
+
+Set the environment variables the loader reads on the site as well as for the build. On the site, `fetch()` reaches public HTTPS addresses only. If your host turns WP-Cron off, it needs to request `wp-cron.php` on a schedule.
+
+Data that has changed since the build appears once the page's JavaScript runs, because PHP can't render React. The next build puts it back in the HTML.
+
+A loader that uses an npm package or Node API PHP can't run stays as at the last build. `revalidate` doesn't refresh it, and unlisted addresses answer 404. The import report names each such page and the reason. `res.revalidate()`, `revalidatePath()` and `revalidateTag()` aren't converted.
 
 ## What the starter contains
 

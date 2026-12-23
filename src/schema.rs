@@ -1547,6 +1547,8 @@ pub struct AppFile {
     /// `export const prerender = true | false` (pages): `None` when the page says nothing, so it
     /// follows the config's `output`.
     pub prerender: Option<bool>,
+    /// `export const revalidate = 60` (pages): how long shared caches may keep the page, in seconds.
+    pub revalidate: Option<u32>,
     /// `export async function staticParams()`: the compiled function listing a dynamic page's params.
     pub static_params: Option<String>,
     /// `export const pageLayout = true` on a `layout.tsx` marks it (with its ancestor layouts) as

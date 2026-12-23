@@ -6624,6 +6624,69 @@ fn check_reports_page_cache_plans_from_compiled_calls() {
     std::fs::remove_dir_all(&project).unwrap();
 }
 
+/// `revalidated()` on WordPress with a stand-in CMS (tests/php/revalidate.php): the build's answer
+/// first, an old one while WP-Cron loads the next, the last good one when that fails, one refresh at
+/// a time, and a bounded number of answers for paths the build didn't list. Shared caches keep a page
+/// no longer than its answer, or than `export const revalidate` says.
+#[test]
+fn a_page_keeps_its_answer_and_refreshes_it_in_the_background() {
+    let project = fixture("revalidate", "cron");
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/revalidate.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// What `revalidated()` and `export const revalidate` refuse at build time.
+#[test]
+fn revalidate_refuses_what_it_cannot_keep() {
+    let page = |body: &str| format!("import {{ revalidated }} from \"spacepress/server\";\n{body}\n");
+    for (source, message) in [
+        (
+            page("export default async function P() { return <p>{await revalidated({ path: \"/\", build: 1, seconds: 1 }, async () => 1)}</p>; }"),
+            "revalidated() needs a function that returns text",
+        ),
+        (
+            page("export default async function P() { return <p>{await revalidated({ path: \"/\" }, async () => \"{}\")}</p>; }"),
+            "revalidated() can't use",
+        ),
+        (
+            "export const revalidate = \"soon\";\nexport default function P() { return <p>x</p>; }\n".to_string(),
+            "not a whole number of seconds",
+        ),
+        (
+            "export const revalidate = 5;\nexport const prerender = true;\nexport default function P() { return <p>x</p>; }\n".to_string(),
+            "and it exports `revalidate`",
+        ),
+    ] {
+        let project = tempfile::tempdir().unwrap();
+        write_files(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"refused\" });\n",
+                ),
+                ("sp/app/page.tsx", &source),
+            ],
+        );
+        let out = first().arg("check").arg(project.path()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(message), "{source}\n{said}");
+    }
+}
+
 /// What a page cache holds and what a write drops from it, on WordPress with a stand-in host
 /// listening on `sp_purge_urls` (tests/php/page_caching.php). Each purge is checked beside the page as
 /// the origin renders it after the write, so every expected path is one whose content changed.

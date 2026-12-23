@@ -1132,6 +1132,35 @@ On WordPress, Action Scheduler runs `sp_prebuild` in the background. When
 a write invalidates a prebuilt page, WordPress renders it on request until
 the replacement is ready.
 
+### Limit how long a page is shared
+
+SpacePress purges a cached page when the WordPress data it read changes. It can't see a change in an outside service. Export `revalidate` from a page that reads one, to say how many seconds shared caches may keep it:
+
+```tsx
+export const revalidate = 60;
+```
+
+The default is 300 seconds, which is also the longest. Use `0` to render the page for every visitor. A prebuilt page can't export it.
+
+To keep the data itself between requests, and load it again in the background, call `revalidated()`:
+
+```tsx
+import { revalidated } from "spacepress/server";
+
+export default async function Rates() {
+  const kept = await revalidated({ path: "/rates", build: 0, seconds: 0 }, async () => {
+    const res = await fetch("https://api.example.com/rates");
+    if (!res.ok) throw new Error("The rates service failed");
+    const { euro } = (await res.json()) as { euro: string };
+    return JSON.stringify({ euro, revalidate: 60 });
+  });
+  const { euro } = JSON.parse(kept ?? "{}") as { euro: string };
+  return <p>{euro}</p>;
+}
+```
+
+`path` is the page's own address, with its parameters. The function returns JSON text whose `revalidate` field says how many seconds the answer stays fresh, or `0` for ever. An old answer is shown at once while WP-Cron loads the next. If that fails, the old one stays. When the answer changes, SpacePress purges the page. Everyone gets the same answer, so don't put one visitor's data in it. `build` and `seconds` are for pages that already hold an answer from their build, as [imported Next.js pages](/docs/getting-started/installation#static-data-after-the-build) do.
+
 ### Check a public response
 
 Request the same URL twice without cookies. Replace the example URL with a

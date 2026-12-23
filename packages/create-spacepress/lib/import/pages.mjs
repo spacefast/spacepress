@@ -649,9 +649,11 @@ function page(plan, file, route, app, out) {
   if (kind === 'getStaticProps') {
     if (type !== '{}' && !origin(project, file, 'getStaticPaths')) { plan.block(file, 'this page has params and no getStaticPaths'); return; }
     const script = serverScript(plan, file, [kind, ...(type === '{}' ? [] : ['getStaticPaths'])], 'node', { page: true });
-    (plan.staticPages ??= []).push({ script, out, route: path, component: id, from: relativeImport(out, at), island: at, metadata });
+    const live = refreshed(plan, file, out, route, id);
+    (plan.staticPages ??= []).push({ file, script, out, route: path, component: id, from: relativeImport(out, at), island: at, metadata, live });
     // Until the first build has run the loader, there is nothing to show.
-    plan.files.set(out, `import { notFound } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n${metadata}\nexport default function Page() {\n  if (1 + 1 === 2) notFound();\n  return <${id} json="{}" />;\n}\n`);
+    plan.files.set(out, `import { notFound${live ? ', redirect' : ''} } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n${live ? `${live.imports}\n` : ''}${metadata}\nexport default ${live ? 'async ' : ''}function Page(${live && type !== '{}' ? `{ params }: { params: ${type} }` : ''}) {\n  if (1 + 1 === 2) notFound();\n${live ? live.code.replace('PATH', () => live.path).replace('SECONDS', '0').replace('BUILD', '0') : ''}  return <${id} json="{}" />;\n}\n`);
+    if (live) plan.runs.at(-1).live = live;
     return;
   }
   const keys = contextKeys(fn);
@@ -678,12 +680,61 @@ function page(plan, file, route, app, out) {
       if (stops || [...touches].some((one) => one !== name && (mine.has(one) || packages.has(one)))) plan.block(`${name}:${line(own.text, unit.start)}`, `this runs when the file loads and can stop the request or change what ${kind} in ${file} reads. Move it into ${kind}`);
     }
   }
-  const local = (target) => { const found = posix.relative(posix.dirname(out), target); return JSON.stringify(found.startsWith('.') ? found : `./${found}`); };
-  const url = path.replace(/\[+(\.\.\.)?([^\]]+)\]+/g, (_, rest, name) => rest ? `\${(params[${JSON.stringify(name)}] ?? []).join("/")}` : `\${params[${JSON.stringify(name)}]}`);
   const props = [type === '{}' ? '' : 'params', search.length ? 'search' : ''].filter(Boolean);
   const types = [type === '{}' ? '' : `params: ${type}`, search.length ? `search: { ${search.map((key) => `${JSON.stringify(key)}: string | null`).join('; ')} }` : ''].filter(Boolean);
   const query = [type === '{}' ? '' : '...params', ...search.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`)].filter(Boolean);
-  plan.files.set(out, `${search.length ? 'import { f } from "spacepress";\n' : ''}import { notFound, redirect } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n/*import run*/\nimport { pageData } from ${local(DATA)};\n${search.length ? `\nexport const search = { ${search.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };\n` : ''}${metadata}\nexport default async function Page(${props.length ? `{ ${props.join(', ')} }: { ${types.join('; ')} }` : ''}) {\n  const data = await pageData(run, { params: ${type === '{}' ? '{}' : 'params'}, query: { ${query.join(', ')} }, preview: false, draftMode: false }, ${JSON.stringify(path)}/*load*/);\n  if (data.kind === "notFound") notFound();\n${[301, 302, 303, 308].map((code) => `  if (data.kind === "redirect" && data.status === ${code}) redirect(String(data.to), ${code});\n`).join('')}  if (data.kind === "redirect") redirect(String(data.to), 307);\n  return <${id} json={String(data.json)} />;\n}\n`);
+  plan.files.set(out, `${search.length ? 'import { f } from "spacepress";\n' : ''}import { notFound, redirect } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n/*import run*/\nimport { pageData } from ${beside(out, DATA)};\n${search.length ? `\nexport const search = { ${search.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };\n` : ''}${metadata}\nexport default async function Page(${props.length ? `{ ${props.join(', ')} }: { ${types.join('; ')} }` : ''}) {\n  const data = await pageData(run, { params: ${type === '{}' ? '{}' : 'params'}, query: { ${query.join(', ')} }, preview: false, draftMode: false }, ${JSON.stringify(path)}/*load*/);\n${leave('  ')}  return <${id} json={String(data.json)} />;\n}\n`);
+}
+/** The import path of another written file. */
+const beside = (out, target) => { const found = posix.relative(posix.dirname(out), target); return JSON.stringify(found.startsWith('.') ? found : `./${found}`); };
+/** Follows a loader's answer that isn't props. */
+const leave = (indent) => [`if (data.kind === "notFound") notFound();`, ...[301, 302, 303, 308].map((code) => `if (data.kind === "redirect" && data.status === ${code}) redirect(String(data.to), ${code});`), 'if (data.kind === "redirect") redirect(String(data.to), 307);'].map((text) => `${indent}${text}\n`).join('');
+
+/** Whether the code run before the build names this setting, other than to turn it off. */
+function says(plan, file, key) {
+  const seen = new Set();
+  const look = (name) => {
+    const entry = plan.scripts.get(`node:${name}`);
+    if (!entry || seen.has(name)) return false;
+    seen.add(name);
+    let found = false;
+    for (const unit of entry.kept) walk(unit, (node) => { if (node.type === 'ObjectProperty' && keyName(node) === key && node.value.type === 'BooleanLiteral' && !node.value.value) return false; if ((node.type === 'Identifier' && node.name === key) || (node.type === 'StringLiteral' && node.value === key)) found = true; return undefined; });
+    return found || entry.imports.some(({ target }) => target && look(target));
+  };
+  return look(file);
+}
+
+/**
+ * `revalidate` and `fallback` load data after the build. The loader then also compiles to PHP, and the page
+ * asks `revalidated()` for a newer answer than the build's. Undefined when the page needs neither, or when
+ * PHP can't run its loader (`plan.still`), so it stays as at the last build.
+ */
+function refreshed(plan, file, out, route, id) {
+  const fallback = /\[/.test(route) && says(plan, file, 'fallback');
+  if (plan.exported || !(fallback || says(plan, file, 'revalidate'))) return undefined;
+  // WordPress shows this page at other addresses, so there is none to load it for.
+  if (out === 'sp/app/not-found.tsx') { plan.still.set(file, 'it is the page for missing addresses'); return undefined; }
+  if (plan.still.has(file)) return undefined;
+  plan.live.add(file);
+  plan.files.set(DATA, dataSource);
+  serverScript(plan, file, ['getStaticProps'], 'php', { page: true });
+  const params = /\[/.test(route);
+  const live = {
+    imports: `import { revalidated } from "spacepress/server";\n/*import run*/\nimport { pageData } from ${beside(out, DATA)};`,
+    path: params ? `\`/${route.replace(/\[+(\.\.\.)?([^\]]+)\]+/g, (_, rest, name) => rest ? `\${(params[${JSON.stringify(name)}] ?? []).join("/")}` : `\${params[${JSON.stringify(name)}]}`)}\`` : JSON.stringify(`/${route}`),
+    code: `  const newer = await revalidated({ build: BUILD, seconds: SECONDS, path: PATH }, async () => String(JSON.stringify(await pageData(run, { params: ${params ? 'params' : '{}'}, preview: false, draftMode: false }, ${JSON.stringify(`/${route}`)}/*load*/))));\n  if (newer) {\n    const data = JSON.parse(newer) as { kind: string; json: string; to: string; status: number };\n${leave('    ')}    return <${id} json={data.json} />;\n  }\n`,
+  };
+  (plan.runs ??= []).push({ out, script: file, name: 'getStaticProps' });
+  return live;
+}
+/** The pages that load data after the build and use this source file, or a package that holds it, to do it. */
+export function loadersIn(plan, file = '') {
+  const inside = /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(file)?.[1];
+  const packages = (page) => [...loaderFiles(plan, page)].flatMap((name) => plan.scripts.get(`php:${name}`)?.imports ?? []).filter((item) => !item.target).map((item) => item.source);
+  if (!inside) return [...plan.live].filter((page) => loaderFiles(plan, page).has(file));
+  const direct = [...plan.live].filter((page) => packages(page).some((spec) => spec === inside || spec.startsWith(`${inside}/`)));
+  // Another package brought it in.
+  return direct.length ? direct : [...plan.live].filter((page) => packages(page).length);
 }
 
 /** Query names a loader reads, or undefined when they can't all be named. */
@@ -741,9 +792,12 @@ function api(plan, file, route) {
 
 /** Lists the pages data/build.mjs loads. After redirects and rewrites, which change what is at an address. */
 export function writeStatic(plan) {
-  if (plan.staticPages?.length) {
-    plan.files.set(STATIC, staticSource);
-    plan.files.set('data/pages.mjs', staticList(plan.staticPages));
-    plan.note(STATIC, `runs getStaticProps for ${plan.staticPages.length} page${plan.staticPages.length === 1 ? '' : 's'} before each build, so ${plan.staticPages.length === 1 ? 'it is' : 'they are'} in the HTML. Data stays as it was at the last build: revalidate no longer refreshes it, and a path getStaticPaths doesn't list answers 404`);
-  }
+  if (!plan.staticPages?.length) return;
+  plan.files.set(STATIC, staticSource);
+  plan.files.set('data/pages.mjs', staticList(plan.staticPages));
+  const count = plan.staticPages.length;
+  plan.note(STATIC, `runs getStaticProps for ${count} page${count === 1 ? '' : 's'} before each build, so ${count === 1 ? 'it is' : 'they are'} in the HTML`);
+  const shown = new Set(plan.staticPages.map((item) => item.file));
+  for (const file of plan.live) if (shown.has(file)) plan.note(file, 'its getStaticProps also runs in PHP on the site, for `revalidate` and for addresses getStaticPaths doesn\'t list. WordPress keeps each answer and loads it again in the background with WP-Cron. Set the environment variables it reads on the site too. A page whose data has changed since the build appears once its JavaScript runs, until the next build');
+  for (const [file, why] of plan.still) if (shown.has(file)) plan.note(file, `its data stays as it was at the last build. \`revalidate\` doesn't refresh it, and an address getStaticPaths doesn't list answers 404. PHP can't run its getStaticProps: ${why}`);
 }

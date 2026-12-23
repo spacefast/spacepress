@@ -104,7 +104,12 @@ pub(super) fn build(
         };
         // Keep the default shared window for data and unknown routes while runtime WordPress hooks
         // can still contribute to the response.
-        let window = if private { 0 } else { 300 };
+        let window = if private {
+            0
+        } else {
+            page.and_then(|page| page.revalidate)
+                .map_or(300, |seconds| seconds.min(300))
+        };
         let dependencies = dependencies.into_iter().collect::<Vec<_>>();
         let fixed_purge = route.is_literal()
             && special.is_none()

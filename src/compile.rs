@@ -5766,7 +5766,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "read runtime variables in handlers with `process.env.NAME`",
             ),
             Value::Builtin(
-                Builtin::Once | Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits,
+                Builtin::Once
+                | Builtin::Revalidated
+                | Builtin::ParseCsv
+                | Builtin::ParseMinorUnits
+                | Builtin::FormatMinorUnits,
             ) => err_help(
                 span,
                 format!("`{n}` can't be used as a value"),
@@ -10314,6 +10318,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Resolved::Value(
                     Value::Builtin(
                         b @ (Builtin::Once
+                        | Builtin::Revalidated
                         | Builtin::Env
                         | Builtin::ParseCsv
                         | Builtin::ParseMinorUnits
@@ -10345,6 +10350,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .native_input_call("\\SpacePress\\Money::format_minor_units", vec![Ty::Num, types::money_format()], Ty::Str, args, span)
                     .map(Some),
                 Some(Builtin::Once) => self.once_call(args, span).map(Some),
+                Some(Builtin::Revalidated) => self.revalidated_call(args, span).map(Some),
                 Some(Builtin::WpFunction(name)) => self.wp_function_call(&name, args, span).map(Some),
                 Some(Builtin::Env) => err_help(
                     callee.span,
@@ -11010,6 +11016,41 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 cb.php
             ),
             classes::wire_type(&ret),
+        ))
+    }
+
+    /// `revalidated({ path, build, seconds }, load)`: the answer a page keeps, or null for the build's own.
+    fn revalidated_call(&mut self, args: &[ArrEl], span: Span) -> Result<Out> {
+        if self.fx().db_mode.is_restricted() {
+            return err_help(span, "access rules can't use revalidated()", "call it in a page");
+        }
+        self.writes(span, "stores a page's answer");
+        self.route_opaque("revalidated");
+        let example = "write revalidated({ path, build, seconds }, async () => ...)";
+        if args.len() != 2 {
+            return err_help(span, "revalidated() takes a page and a function", example);
+        }
+        let page_expr = self.arg(args, 0, span, "a page")?;
+        let page = self.value(page_expr)?;
+        if !assignable(&page.ty, &types::revalidated_page()) {
+            return err_help(
+                page_expr.span,
+                format!("revalidated() can't use {} as its page", page.ty.describe()),
+                example,
+            );
+        }
+        let load_expr = self.arg(args, 1, span, "a function")?;
+        let load = self.callback(load_expr, &[])?;
+        if !matches!(&load.ty, Ty::Fn(_, ret) if without_promise((**ret).clone()).is_str()) {
+            return err_help(
+                load_expr.span,
+                "revalidated() needs a function that returns text",
+                example,
+            );
+        }
+        Ok(self.suspending_promise(
+            format!("\\SpacePress\\Render\\Revalidate::answer({}, {})", page.php, load.php),
+            Ty::Str.nullable(),
         ))
     }
 

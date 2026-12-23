@@ -134,13 +134,24 @@ function forward(plan, { redirects, rewrites }) {
     const layouts = [...plan.files.keys()].filter((name) => /^sp\/app\/(?:.*\/)?layout\.tsx$/.test(name) && at(destination).startsWith(name.slice(0, -'layout.tsx'.length)) && !file.startsWith(name.slice(0, -'layout.tsx'.length)));
     if (layouts.length) { plan.block('next.config', `the rewrite from ${from} shows ${destination} without its own layout. Move the page, or redirect to it`); continue; }
     const page = plan.staticPages?.find((item) => item.out === at(destination));
-    if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island) });
     const move = (text) => text.replace(/(from |import )(["'])(\.[^"']+)\2/g, (_all, start, quote, path) => { const next = posix.relative(posix.dirname(file), posix.join(posix.dirname(at(destination)), path)); return `${start}${quote}${next.startsWith('.') ? next : `./${next}`}${quote}`; });
+    // At its own address, the page keeps an answer of its own.
+    const live = page?.live && { ...page.live, imports: move(page.live.imports), path: JSON.stringify(from) };
+    if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island), live });
     plan.files.set(file, move(target));
+    if (plan.windows?.has(at(destination))) plan.windows.set(file, plan.windows.get(at(destination)));
     plan.routes.push({ path: from, file });
   }
 }
-function finish(plan) { writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
+/** How long shared caches may keep each page: the shortest `revalidate` of the page and its layouts, as in Next.js. */
+function windows(plan) {
+  for (const [file, text] of plan.files) {
+    if (!/^sp\/app\/(.*\/)?page\.tsx$/.test(file)) continue;
+    const found = [...plan.windows ?? []].filter(([from]) => from === file || (from.endsWith('/layout.tsx') && file.startsWith(from.slice(0, -'layout.tsx'.length)))).map(([, seconds]) => seconds);
+    if (found.length) plan.files.set(file, `${text.trimEnd()}\n\nexport const revalidate = ${Math.min(...found)};\n`);
+  }
+}
+function finish(plan) { windows(plan); writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
 
 /** The default export as a named function, whatever form it was written in. */
 function component(api) {
@@ -277,7 +288,8 @@ function metadata(plan, api, type) {
   return roots;
 }
 
-function settings(plan, api) {
+/** `out` is the page or layout this file becomes. */
+function settings(plan, api, out) {
   for (const statement of api.module.program.body) {
     const node = statement.type === 'ExportNamedDeclaration' && statement.declaration;
     const name = node && (node.id?.name ?? node.declarations?.[0].id.name);
@@ -285,7 +297,12 @@ function settings(plan, api) {
     const value = node.declarations?.[0].init;
     const only = name === 'dynamicParams' ? evaluate(value, plan.project.scopeAt(api.module.file, statement)) !== true : name === 'generateStaticParams' && plan.exported;
     if (only) api.block(statement, 'this page answers only the addresses it lists, and SpacePress would answer any. Call notFound() for the others, then remove this line');
-    else if (name === 'revalidate') plan.note(api.where(statement), 'revalidate was removed. SpacePress purges a cached page when the WordPress data it read changes');
+    else if (name === 'revalidate') {
+      const seconds = evaluate(value, plan.project.scopeAt(api.module.file, statement));
+      if (!out) plan.note(api.where(statement), 'revalidate was removed. This handler runs for each request');
+      else if (typeof seconds === 'number' && seconds >= 0) (plan.windows ??= new Map()).set(out, Math.ceil(seconds));
+      else if (seconds !== false) plan.note(api.where(statement), 'revalidate was removed, because its value isn\'t a fixed number');
+    }
   }
 }
 
@@ -299,7 +316,7 @@ function page(plan, file, route, out) {
     if (!found) return;
     const { node, statement } = found;
     plainExports(api);
-    settings(plan, api);
+    settings(plan, api, `${out}/page.tsx`);
     if (node.params[0]?.properties?.some((item) => item.type === 'RestElement')) api.block(node.params[0], 'name each prop this page reads, instead of ...rest');
     if (node.params[0]?.type === 'Identifier') walk(node.body, (part, [parent]) => { if (part.type === 'Identifier' && part.name === node.params[0].name && !(parent?.type === 'MemberExpression' && parent.object === part) && !(parent?.type === 'VariableDeclarator' && parent.init === part)) api.block(part, 'this passes every prop on, query included. Pass the values it needs'); });
     const roots = [statement, ...metadata(plan, api, type)];
@@ -345,7 +362,7 @@ function layout(plan, file, route, out) {
     const found = component(api);
     if (!found) return;
     plainExports(api);
-    settings(plan, api);
+    settings(plan, api, `${out}/layout.tsx`);
     layoutGuard(plan, file, module.program.body.filter((item) => item.type === 'ExportNamedDeclaration' && !/^(TS|undefined)/.test(String(item.declaration?.type)) && (item.declaration.id?.name ?? item.declaration.declarations?.[0].id.name) !== 'generateStaticParams'), [found.node]);
     api.used = shake(module, [found.statement, ...metadata(plan, api, paramsType(route))], edits, api.dropped, { refuse: api.block });
     api.types.add('ReactNode');

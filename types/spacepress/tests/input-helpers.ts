@@ -1,4 +1,4 @@
-import { formatMinorUnits, parseCsv, parseMinorUnits, type MoneyFormat } from "spacepress/server";
+import { formatMinorUnits, parseCsv, parseMinorUnits, revalidated, type MoneyFormat } from "spacepress/server";
 
 const notation: MoneyFormat = { scale: 2, decimalSeparator: ".", groupSeparator: "," };
 const rows: string[][] = parseCsv("coffee,12.34", ",");
@@ -13,3 +13,7 @@ parseMinorUnits(12.34, notation);
 parseMinorUnits("1.00", { scale: 2, decimalSeparator: "." });
 // @ts-expect-error Minor units are a number.
 formatMinorUnits(display, notation);
+
+const kept: Promise<string | null> = revalidated({ path: "/", build: 0, seconds: 60 }, async () => "{}");
+// @ts-expect-error The answer is JSON text.
+revalidated({ path: "/", build: 0, seconds: 60 }, async () => ({}));

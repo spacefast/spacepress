@@ -1140,6 +1140,22 @@ pub(super) fn register(
                 );
             }
         }
+        match exports.get("revalidate") {
+            None | Some(Value::Undef | Value::Bool(false)) => {}
+            Some(Value::Num(n)) if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n) => {
+                file.revalidate = Some(*n as u32);
+            }
+            Some(other) => {
+                diagnostics.push(
+                    Diag::new(
+                        export_at(program, *module, "revalidate"),
+                        format!("`revalidate` is {}, not a whole number of seconds", other.describe()),
+                    )
+                    .help("write `export const revalidate = 60` so shared caches keep the page for a minute at most")
+                    .phase(crate::diag::Code::Schema),
+                );
+            }
+        }
         if path.ends_with("page.tsx") {
             match exports.get("editable") {
                 None | Some(Value::Undef) => {}
@@ -1598,6 +1614,15 @@ fn prebuilt(
         if dynamic && serves_kind == Some(false) && file.static_params.is_none() {
             return Err(Diag::new(at, format!("{path} is prebuilt ({why}), and nothing lists its URLs"))
                 .help(format!("export `async function staticParams() {{ return [{{ {}: \"…\" }}]; }}` with one entry per page to build, or {fix}", app::params_of(path).first().map(|(n, _)| n.as_str()).unwrap_or("slug"))));
+        }
+        if file.revalidate.is_some() {
+            return Err(Diag::new(
+                at,
+                format!("{path} is prebuilt ({why}), and it exports `revalidate`"),
+            )
+            .help(format!(
+                "a prebuilt page is a file that changes when the site writes it again: remove `export const revalidate`, or {fix}"
+            )));
         }
         if file.search.is_some() {
             return Err(

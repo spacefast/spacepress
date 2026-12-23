@@ -96,6 +96,7 @@ final class Cache {
 				return array( self::PRIVATE, false );
 			}
 			$window = max( 0, (int) apply_filters( 'sp_app_cache_window', $window ) );
+			$window = min( $window, self::$limit ?? $window );
 			// Stale-while-revalidate: enabled by default on WP Cloud edge hosts (where
 			// `edge_cache_purge_uris` is active) or via `SP_APP_STALE_WHILE_REVALIDATE`,
 			// and overridable (including 0 to disable) via `sp_app_stale_while_revalidate`.
@@ -116,6 +117,14 @@ final class Cache {
 			return self::PRIVATE;
 		}
 		return self::reading() ? self::NOT_FOUND : self::PRIVATE;
+	}
+
+	/** @var ?int the longest shared window this response may have, whatever a filter says */
+	private static ?int $limit = null;
+
+	/** What the page shows is out of date in $seconds: no shared cache may keep this response longer. */
+	public static function limit( int $seconds ): void {
+		self::$limit = max( 1, min( $seconds, self::$limit ?? $seconds ) );
 	}
 
 	/** Whether the request is a GET or HEAD, the only methods a shared copy may answer. */
@@ -315,6 +324,7 @@ final class Cache {
 		}
 		self::$core  = null;
 		self::$asked = false;
+		self::$limit = null;
 	}
 
 	/**

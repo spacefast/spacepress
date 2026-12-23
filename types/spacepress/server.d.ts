@@ -116,5 +116,19 @@ export interface MoneyFormat {
 /** Convert signed decimal text to a JS-safe integer. Invalid input or overflow throws HttpError (422, invalid_input). */
 export declare function parseMinorUnits(text: string, format: MoneyFormat): number;
 
+/**
+ * The answer a page keeps between requests, refreshed in the background: what a page converted from
+ * Next.js does with `getStaticProps` and `revalidate`. Call it in the page at `path`.
+ *
+ * - `path`: the page's address, with its parameters as they are (`/posts/caffè`).
+ * - `build`: when the build loaded its own answers, in milliseconds. Answers from another build are dropped.
+ * - `seconds`: how long the build's answer stays fresh. -1 is for ever, and 0 means the build has none.
+ *
+ * `load` returns JSON text with a `revalidate` field: the seconds that answer stays fresh, or 0 for
+ * ever. It runs as a signed-out visitor. Gives that text, or null when the build's answer still stands.
+ * An old answer is returned at once, and WP-Cron runs `load` again. A failed run keeps the old answer.
+ */
+export declare function revalidated(page: { path: string; build: number; seconds: number }, load: () => Promise<string>): Promise<string | null>;
+
 /** Print a JS-safe integer at the given scale, including trailing fractional zeros. */
 export declare function formatMinorUnits(minorUnits: number, format: MoneyFormat): string;

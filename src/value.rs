@@ -343,6 +343,8 @@ pub enum Builtin {
     ParseCsv,
     ParseMinorUnits,
     FormatMinorUnits,
+    /// `revalidated(page, load)` from "spacepress/server", compiled to `SpacePress\Render\Revalidate::answer`.
+    Revalidated,
     /// A Node built-in module (`None`) or one of its exports: a runtime value of
     /// `SpacePress\Node\Module`, never evaluated at build time.
     NodeModule(crate::builtins::BuiltinModule, Option<&'static str>),

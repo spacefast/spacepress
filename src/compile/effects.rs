@@ -2247,6 +2247,25 @@ impl Graph {
                         }
                     }
                 }
+                // `revalidated(page, load)` runs `load`, so what that function changes counts.
+                if let ExprKind::Ident(name) = &callee.kind
+                    && !names.iter().rev().any(|scope| scope.contains_key(name))
+                    && let Some(binding) = env.lookup(name)
+                    && matches!(binding.value, Value::Builtin(Builtin::Revalidated))
+                    && let Some(Some(load)) = argv.get(1)
+                {
+                    self.calls.push(Call {
+                        receiver: None,
+                        callee: load.clone(),
+                        construction: None,
+                        args: Vec::new(),
+                        spreads: IndexSet::new(),
+                        result: value.at(Step::Result),
+                        owner,
+                        span: e.span,
+                        prior: self.prior(owner),
+                    });
+                }
                 if let Some(callee) = callee_value {
                     let receiver = if matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Member { obj, .. } if matches!(&obj.kind, ExprKind::Ident(n) if n == "super")))
                     {

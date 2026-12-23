@@ -1500,14 +1500,29 @@ final class AppRouter {
 	 */
 	public function visitor_head( array $route, string $path ): ?array {
 		$match = $this->twin_route( home_url( $path ) );
-		if ( null === $match || $match['route']['id'] !== $route['id'] ) {
-			return null;
+		return null === $match || $match['route']['id'] !== $route['id'] ? null : $this->unseen( $match, $path );
+	}
+
+	/** Runs the page at a path (below the home URL) as a signed-out visitor, for what its code does: {@see \SpacePress\Render\Revalidate}. */
+	public function visit( string $path ): void {
+		$match = $this->match_path( $path );
+		if ( null !== $match && null !== ( $match['route']['page'] ?? null ) ) {
+			$this->unseen( $match, $path );
 		}
+	}
+
+	/**
+	 * The head of a page rendered for nobody, or null when it answers notFound(), a redirect or an error.
+	 *
+	 * @param array{route: array<string, mixed>, params: array<string, string|list<string>>} $match
+	 * @return ?array<string, mixed>
+	 */
+	private function unseen( array $match, string $path ): ?array {
 		// What a shortcode echoes belongs to the page, not to the sitemap that asks.
 		$level = ob_get_level();
 		ob_start();
 		try {
-			return Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) );
+			return Reads::during( fn (): ?array => $this->page_head( $match['route'], $match['params'], $path, new Viewer( null ) ) );
 		} catch ( \Throwable ) {
 			return null;
 		} finally {

@@ -349,6 +349,11 @@ final class Blocks {
 		return $out;
 	}
 
+	/** Rendered HTML without the marks. */
+	public static function unmark( string $html ): string {
+		return (string) preg_replace( '/\x{2063}[' . implode( '', self::DIGITS ) . ']*\x{2062}?|\x{2064}/u', '', $html );
+	}
+
 	/** Whether `$content` starts with Gutenberg's saved top-level wrapper for this exact React island. */
 	private static function is_saved_react_island( string $content, string $island_namespace ): bool {
 		return 1 === preg_match(

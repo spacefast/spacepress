@@ -19,7 +19,7 @@ $original = get_post( $id );
 eq( 'No new public WP page', array( $original->post_type, $original->post_status ), array( EditableTsx::POST_TYPE, 'private' ) );
 $block        = parse_blocks( $original->post_content )[0];
 $stored_attrs = static fn ( WP_Post $post ) => ( new WP_Block_Parser() )->parse( $post->post_content )[0]['attrs'];
-$added        = array( 'visit__visit_href_1', 'visit__status_label_1' );
+$added        = array( 'visit__visit_href_1', 'visit__status_label_1', 'offer__kind_label_1' );
 $legacy_keys  = array_values( array_diff( array_merge( array( '_spSource' ), array_keys( EditableTsx::blocks()[ $block['blockName'] ]['fields'] ) ), $added ) );
 eq( 'A new post still has exactly the attributes accepted by the previous runtime', array_keys( $stored_attrs( $original ) ), $legacy_keys );
 $heading = array_search( 'Studio hours', $block['attrs'], true );
@@ -515,11 +515,15 @@ $preview_of = static fn ( array $attrs ): string => $rest(
 	)
 )->get_data()['rendered'] ?? '';
 $shown = $preview_of( $open['attrs'] );
-check( 'A prop used as a lookup key previews without marks, and the rest stays editable', str_contains( $shown, '<a href="/visit">*</a>' ) && 1 === preg_match( '~<h1>\x{2063}~u', $shown ), $shown );
+check( 'A prop used as a key or in a test previews as in public, and the rest stays editable', str_contains( $shown, '<a href="/visit">*</a>' ) && str_contains( $shown, '<i>On sale</i>' ) && 1 === preg_match( '~<h1>\x{2063}~u', $shown ), $shown );
 // The autosave above turned off core's own revisions for the rest of this process.
 $older                   = get_post( _wp_put_post_revision( $id ) );
 $current                 = $read();
 $open['attrs'][ $visit ] = '/book';
+$broken                     = $open;
+$broken['attrs'][ $status ] = 'Missing';
+$refused                    = $save( $broken, $current );
+eq( 'A value that breaks the page is refused', array( $refused->get_status(), EditableTsx::attr( $route, $status, 'Open' ) ), array( 422, 'Open' ) );
 eq( 'A new prop can be edited', $save( $open, $current )->get_status(), 200 );
 eq( 'Only then is it stored', $stored_attrs( get_post( $id ) )[ $visit ] ?? null, '/book' );
 eq( 'And published', EditableTsx::attr( $route, $visit, '/visit' ), '/book' );
@@ -540,3 +544,30 @@ eq( 'Edit it again', $save( $open, $read() )->get_status(), 200 );
 wp_restore_post_revision( $older->ID );
 eq( 'The classic restore gives the same value', EditableTsx::attr( $route, $visit, '/visit' ), '/visit' );
 eq( 'A tab that is stale and lacks a field is told to reload', $save( $lost, $current )->get_status(), 409 );
+// The edit was synced into the code and published: the next build has it as the value in the code.
+$synced                       = $open;
+$synced['attrs']['_spSource'] = str_repeat( 'e', 64 );
+$synced['attrs'][ $visit ]    = '/visit';
+unset( $synced['attrs']['_rev'] );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => serialize_block( $synced ) ), array( 'ID' => $id ) );
+clean_post_cache( $id );
+update_option(
+	$key,
+	array(
+		'post'       => $id,
+		'save'       => wp_generate_uuid4(),
+		'sourceHash' => str_repeat( 'e', 64 ),
+		'overrides'  => array( $visit => '/visit' ),
+	),
+	true
+);
+// A real build has a new source hash, so no revision equals the refreshed document.
+foreach ( wp_get_post_revisions( $id ) as $revision ) {
+	wp_delete_post_revision( $revision->ID );
+}
+eq( 'The published page opens again', EditableTsx::ensure_post( $route ), $id );
+$current = $read();
+eq( 'With a revision to save against', is_string( $current['_rev'] ?? null ), true );
+$open                      = parse_blocks( $current['content']['raw'] )[0];
+$open['attrs'][ $heading ] = 'After the next build';
+eq( 'And it still saves', array( $save( $open, $current )->get_status(), EditableTsx::text( $route, $heading, 'Studio hours' ) ), array( 200, 'After the next build' ) );

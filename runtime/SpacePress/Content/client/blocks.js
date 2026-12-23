@@ -364,9 +364,10 @@
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
 				const chosen = path || itemPath || target.closest('[data-sp-edit-source]')?.dataset.spEditSource;
-				// On a React page, text that shows no field is a literal or a computed value in the code.
-				const locked = spec.editableTsx && Array.from(target.childNodes).some((node) => node.nodeType === 3 && node.nodeValue.trim());
-				setActive(chosen ? { path: chosen } : locked ? { path: null } : null);
+				// On a React page, other text is set in the code, or is a field the preview could not mark.
+				const shown = spec.editableTsx ? Array.from(target.childNodes, (node) => (node.nodeType === 3 ? node.nodeValue : '')).join('').trim() : '';
+				const same = shown ? Object.keys(fields).filter((key) => latest.current[key] === shown) : [];
+				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : shown && !same.length ? { path: null } : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
 				setLink(url ? { path: url.dataset.spEditUrl, anchor: url } : null);
 				if (picture && media.current.open) {

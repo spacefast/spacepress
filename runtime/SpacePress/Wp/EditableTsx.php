@@ -174,28 +174,53 @@ final class EditableTsx {
 		if ( ! self::valid_attributes( $page, $attrs ) ) {
 			return '';
 		}
+		$fields = $page['fields'];
+		$known  = array_filter( $fields, static fn ( array $field ): bool => empty( $field['added'] ) );
+		try {
+			$html = self::render_with( $route, $attrs, $fields );
+			// A component can test a prop (`label === "sale"`), which a marked value never equals. Only
+			// the props recognized by their ending are likely to be one, so show those without marks.
+			if ( $known === $fields || Blocks::unmark( $html ) === self::render_with( $route, $attrs ) ) {
+				return $html;
+			}
+		} catch ( \Throwable $error ) {
+			// It can also be a key (`ICONS[label]`). A failure of the page itself comes back below.
+			error_log( '[spacepress] ' . $route . ' preview retried without editing marks: ' . $error::class );
+		}
+		try {
+			return self::render_with( $route, $attrs, $known );
+		} catch ( \Throwable ) {
+			return self::render_with( $route, $attrs );
+		}
+	}
+
+	/** The page with these values. The fields in `$marks` carry their path for the editor. */
+	private static function render_with( string $route, array $values, array $marks = array() ): string {
 		self::$preview = array(
 			'blog'   => get_current_blog_id(),
 			'route'  => $route,
-			'values' => $attrs,
-			'marks'  => $page['fields'],
+			'values' => $values,
+			'marks'  => $marks,
 		);
 		try {
-			try {
-				return $router->render_tsx_preview( $route );
-			} catch ( \Throwable ) {
-				// A component can use a prop as a key (`ICONS[label]`), which a marked value is not.
-				// Only the props recognized by their ending are likely to be one.
-				self::$preview['marks'] = array_filter( $page['fields'], static fn ( array $field ): bool => empty( $field['added'] ) );
-				try {
-					return $router->render_tsx_preview( $route );
-				} catch ( \Throwable ) {
-					self::$preview['marks'] = array();
-					return $router->render_tsx_preview( $route );
-				}
-			}
+			return AppRouter::instance()->render_tsx_preview( $route );
 		} finally {
 			self::$preview = null;
+		}
+	}
+
+	/** Whether these values break a page that renders with the ones it has. */
+	private static function breaks_page( string $route, array $values, array $current ): bool {
+		try {
+			self::render_with( $route, $values );
+			return false;
+		} catch ( \Throwable ) {
+			try {
+				self::render_with( $route, $current );
+				return true;
+			} catch ( \Throwable ) {
+				return false;
+			}
 		}
 	}
 
@@ -339,7 +364,8 @@ final class EditableTsx {
 			'post_type'    => self::POST_TYPE,
 			'post_status'  => 'private',
 			'post_title'   => self::label( $page['path'] ),
-			'post_content' => self::stored_content( $page, $attrs ),
+			// protect_post() trims an existing document, and refuses one that lost a field.
+			'post_content' => $id ? get_comment_delimited_block_content( $page['block'], $attrs, '' ) : self::stored_content( $page, $attrs ),
 		);
 		$id   = wp_insert_post( wp_slash( $data ), true );
 		if ( is_wp_error( $id ) || ! $id ) {
@@ -552,6 +578,9 @@ final class EditableTsx {
 		}
 		if ( null === $attrs ) {
 			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
+		}
+		if ( ! $autosave && self::breaks_page( $route, $attrs, self::complete( $page, self::stored_attributes( $prepared->ID ) ) ) ) {
+			return new \WP_Error( 'invalid_tsx_page', __( 'The page cannot be shown with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
 		}
 		unset( $attrs[ Rev::FIELD ] );
 		// protect_post() needs every field, to tell one that was reverted from one that was lost.

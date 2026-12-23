@@ -41,8 +41,19 @@ export function planNext(plan) {
     if (file.startsWith('pages/')) plan.block(file, `${why}. Move it out of pages/, or delete it`);
     else plan.note(file, `${why}. It stays where it is and isn't part of the site`);
   }
-  const appDir = inside(folder('app')).some((file) => CODE.has(/([^/]*)\.\w+$/.exec(file)?.[1]) && served(file)) ? folder('app') : undefined;
-  if (appDir && pages.length && appDir.startsWith('src/') !== pagesDir.startsWith('src/')) plan.block(pagesDir, `Next.js doesn't build with this folder and ${appDir}/ in different places. Put them side by side`);
+  const app = folder('app');
+  const entries = inside(app).flatMap((file) => {
+    const [, dir, name, ext] = /^(.*)\/([^/]+?)\.(\w+)$/.exec(file) ?? [];
+    const route = dir?.slice(app.length + 1);
+    if (!dir || route.split('/').some((part) => part.startsWith('_'))) return [];
+    // icon1.png and icon2.png are icons too.
+    const kind = name.replace(/^((?:apple-)?icon|(?:opengraph|twitter)-image)\d$/, '$1');
+    const plain = Object.hasOwn(PLAIN, kind) && (!ROOT.has(kind) || !route) && (PLAIN[kind].includes(ext) || (kind !== 'favicon' && served(file)));
+    return plain || (CODE.has(name) && served(file)) ? [{ file, route, name, ext }] : [];
+  });
+  // robots.ts and its like are read even when the folder has no page.
+  const appDir = entries.some(({ name }) => CODE.has(name)) ? app : undefined;
+  if (entries.length && pages.length && app.startsWith('src/') !== pagesDir.startsWith('src/')) plan.block(pagesDir, `Next.js doesn't build with this folder and ${app}/ in different places. Put them side by side`);
   if (!appDir && !pages.length) { plan.block('app', 'found no app/ or pages/ folder with pages'); return; }
   // The layout in app/ never wrapped pages/. A route group keeps it that way.
   const group = appDir && pages.length ? '(app)' : '';
@@ -62,17 +73,9 @@ export function planNext(plan) {
   // Runs in the browser before every page.
   for (const file of project.files) if (/^(src\/)?instrumentation-client\.[jt]sx?$/.test(file)) plan.block(file, 'this code runs in the browser before every page, and has no automatic equivalent. Move it into a component in the root layout, then delete it');
   if (pages.length) planPages(plan, pages, markdown);
-  if (!appDir) { forward(plan, rules); finish(plan); return; }
 
   const routes = [];
-  for (const file of project.files.filter((name) => name.startsWith(`${appDir}/`))) {
-    const [, dir, name, ext] = /^(.*)\/([^/]+?)\.(\w+)$/.exec(file) ?? [];
-    if (!dir) continue;
-    const route = dir.slice(appDir.length + 1);
-    if (route.split('/').some((part) => part.startsWith('_'))) continue;
-    // icon1.png and icon2.png are icons too.
-    const kind = name.replace(/^((?:apple-)?icon|(?:opengraph|twitter)-image)\d$/, '$1');
-    if (!(CODE.has(name) && served(file)) && !(PLAIN[kind] && (!ROOT.has(kind) || !route) && (PLAIN[kind].includes(ext) || (kind !== 'favicon' && served(file))))) continue;
+  for (const { file, route, name, ext } of entries) {
     if (route.split('/').some((part) => part.startsWith('@') || /^\(\.+\)/.test(part))) { plan.block(file, 'parallel and intercepted routes have no SpacePress equivalent. Render this part from its page'); continue; }
     if (/%[0-9a-f]{2}/i.test(route)) { plan.block(file, 'SpacePress folders can\'t escape characters with %. Rename this folder'); continue; }
     routes.push({ file, route, name, ext });
@@ -83,8 +86,9 @@ export function planNext(plan) {
     plan.current = file;
     const out = posix.join('sp/app', group, route);
     if (/^(jpe?g|png|svg|ico|gif)$/.test(ext)) {
-      if (name === 'favicon' || (name === 'icon' && !route)) plan.copies.set(`sp/app/${name}.${ext}`, file);
-      else if (name === 'opengraph-image' && !route) plan.copies.set(`opengraph-image.${ext}`, file);
+      // Next.js links the others only from pages in app/.
+      if (name === 'favicon' || (name === 'icon' && !route && appDir)) plan.copies.set(`sp/app/${name}.${ext}`, file);
+      else if (name === 'opengraph-image' && !route && appDir) plan.copies.set(`opengraph-image.${ext}`, file);
       else plan.note(file, 'this image isn\'t picked up by its name in SpacePress. Put it in public/ and name it in metadata');
       plan.moved.add(file);
     } else if (/^md/.test(ext) && (name !== 'page' || ext === 'mdoc')) plan.block(file, `${name}.${ext} has no automatic SpacePress equivalent. Turn it into ${CODE.has(name) ? `${name}.tsx` : 'a plain file'}`);
@@ -100,7 +104,7 @@ export function planNext(plan) {
     else plan.block(file, `${name}.${ext} has no automatic SpacePress equivalent`);
   }
   plan.current = undefined;
-  if (plan.routes.length && !plan.files.has('sp/app/layout.tsx')) plan.block(appDir, 'found no root layout');
+  if (appDir && plan.routes.length && !plan.files.has('sp/app/layout.tsx')) plan.block(appDir, 'found no root layout');
   forward(plan, rules);
   finish(plan);
 }

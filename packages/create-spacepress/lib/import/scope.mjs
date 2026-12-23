@@ -4,7 +4,7 @@ import traversal from '@babel/traverse';
 const traverse = traversal.default ?? traversal;
 /** TypeScript syntax that exists when the code runs. */
 const RUNS = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion', 'TSInstantiationExpression', 'TSEnumDeclaration', 'TSEnumBody', 'TSEnumMember', 'TSExportAssignment', 'TSParameterProperty', 'TSModuleDeclaration', 'TSModuleBlock', 'TSImportEqualsDeclaration', 'TSExternalModuleReference']);
-export const isType = (node) => /^TS/.test(node.type) && !RUNS.has(node.type);
+export const isType = (node) => /^TS/.test(node.type) && (!RUNS.has(node.type) || node.declare === true || node.importKind === 'type');
 
 const cache = new WeakMap();
 /**

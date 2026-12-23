@@ -1,7 +1,9 @@
 // Files beside the app that change how requests are answered: host rules, server entries, build config.
-import { effects, evaluate, isFunction, keyOf, unwrap, walk } from './ast.mjs';
+import { posix } from 'node:path';
+import { effects, evaluate, isFunction, keyOf, property, unwrap, walk } from './ast.mjs';
 import { isScript } from './project.mjs';
 import { sameRobots } from './robots.mjs';
+import { isType } from './scope.mjs';
 import { atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
 
@@ -45,6 +47,43 @@ export function buildConfig(plan, file) {
 }
 
 const OPTIONS = new Set(['routeTree', 'scrollRestoration', 'scrollRestorationBehavior', 'defaultPreload', 'defaultPreloadDelay', 'defaultPreloadStaleTime', 'defaultStaleTime', 'defaultGcTime', 'defaultPendingMs', 'defaultPendingMinMs', 'defaultPendingComponent', 'defaultErrorComponent', 'defaultNotFoundComponent', 'defaultStructuralSharing', 'defaultViewTransition']);
+/** What the template's server and browser entries import. */
+const SERVER = { '@tanstack/react-start/server-entry': ['default', 'createServerEntry'], '@tanstack/react-start/server': ['createStartHandler', 'defaultStreamHandler', 'defaultRenderHandler'], '@tanstack/react-start/router-manifest': ['getRouterManifest'] };
+const CLIENT = { react: ['StrictMode', 'startTransition'], 'react-dom/client': ['hydrateRoot', 'createRoot'], '@tanstack/react-start': ['StartClient'], '@tanstack/react-start/client': ['StartClient'] };
+/** The file TanStack Start writes beside the router: the routes it found in the folder. */
+const isTree = (file, target) => target === posix.join(posix.dirname(file), 'routeTree.gen.ts');
+/** The names an entry file may use from an import. The router beside it is read as an entry file of its own. */
+const trusted = (file, item, own) => !item.target ? (Object.hasOwn(own, item.source) ? own[item.source] : []) : isTree(file, item.target) ? ['routeTree'] : new RegExp(`^${posix.join(posix.dirname(file), 'router')}\\.[cm]?[jt]sx?$`).test(item.target) ? ['getRouter', 'createRouter'] : [];
+
+/** Whether browser code only draws <StartClient> into the document. */
+function opens(statements, imports, known = new Map(imports.filter((item) => !item.typeOnly).flatMap((item) => (item.node?.specifiers ?? []).map((part) => [part.local.name, part.imported?.name])))) {
+  const is = (node, name) => node?.type === 'Identifier' && known.get(node.name) === name;
+  const calls = (node, name, count) => node?.type === 'CallExpression' && is(node.callee, name) && node.arguments.length === count;
+  const isDocument = (node) => node?.type === 'Identifier' && node.name === 'document' && !known.has('document');
+  const kind = (raw) => {
+    const node = unwrap(raw);
+    if (node?.type === 'Identifier' && ['$place', '$root', '$router'].includes(known.get(node.name))) return known.get(node.name);
+    if (isDocument(node)) return '$place';
+    if (calls(node, 'getRouter', 0) || calls(node, 'createRouter', 0)) return '$router';
+    if (calls(node, 'createRoot', 1) && kind(node.arguments[0]) === '$place') return '$root';
+    return node?.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed && isDocument(node.callee.object) && node.callee.property.name === 'getElementById' && node.arguments.length === 1 && node.arguments[0].type === 'StringLiteral' ? '$place' : undefined;
+  };
+  const element = (raw) => {
+    const node = unwrap(raw);
+    if (node?.type === 'JSXText') return !node.value.trim();
+    return node?.type === 'JSXElement' && ['StrictMode', 'StartClient'].includes(known.get(node.openingElement.name.name)) && node.children.every(element)
+      && node.openingElement.attributes.every((item) => item.name?.name === 'router' && kind(item.value?.expression) === '$router');
+  };
+  return statements.every((item) => {
+    if (isType(item) || item.type === 'EmptyStatement') return true;
+    if (item.type === 'VariableDeclaration') return item.kind === 'const' && item.declarations.every(({ id, init }) => { const made = kind(init); if (id.type !== 'Identifier' || known.has(id.name) || !made) return false; known.set(id.name, made); return true; });
+    const node = item.type === 'ExpressionStatement' && unwrap(item.expression);
+    if (calls(node, 'startTransition', 1)) { const [fn] = node.arguments; return isFunction(fn) && !fn.async && !fn.generator && !fn.params.length && opens(fn.body.type === 'BlockStatement' ? fn.body.body : [{ type: 'ExpressionStatement', expression: fn.body }], imports, new Map(known)); }
+    if (calls(node, 'hydrateRoot', 2)) return kind(node.arguments[0]) === '$place' && element(node.arguments[1]);
+    return node?.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.property.name === 'render' && kind(node.callee.object) === '$root' && node.arguments.length === 1 && element(node.arguments[0]);
+  });
+}
+
 /** Start's own entry files. Only the template's versions can go. */
 export function startEntry(plan, file) {
   const { program, imports } = plan.project.module(file);
@@ -56,7 +95,7 @@ export function startEntry(plan, file) {
     // Functions among the options are components, which are noted below. Nothing calls them here.
     const passed = (node) => isFunction(node) || makes(node);
     const router = (fn) => { const names = importedNames(imports, () => false); const value = returned(fn, names, passed); return makes(value) || (value?.type === 'Identifier' && names.has(value.name)); };
-    const declared = program.body.filter((item) => !/^(Import|TS)/.test(item.type) && !/^TS/.test(item.declaration?.type ?? '')).flatMap((item) => {
+    const declared = program.body.filter((item) => item.type !== 'ImportDeclaration' && !isType(item.declaration ?? item)).flatMap((item) => {
       const node = item.declaration ?? item;
       return node.type === 'VariableDeclaration' ? node.declarations.map((one) => ({ value: unwrap(one.init), out: item !== node })) : [{ value: unwrap(node), out: item !== node }];
     });
@@ -64,29 +103,22 @@ export function startEntry(plan, file) {
     // What the file loads goes with it, too.
     const seen = new Set([file]);
     const silent = (one) => { if (seen.has(one)) return true; seen.add(one); const own = plan.project.module(one); return !atLoad(own.program).some((unit) => mayMatter(plan.project, one, unit)) && own.imports.every(loaded); };
-    const loaded = (item) => item.typeOnly || (item.node?.specifiers?.length > 0 && (!item.target || !isScript(item.target) || /\/routeTree\.gen\.\w+$/.test(item.target) || silent(item.target)));
+    const loaded = (item) => item.typeOnly || (item.node?.specifiers?.length > 0 && (!item.target || !isScript(item.target) || isTree(file, item.target) || silent(item.target)));
     const other = options.length && options.every((item) => item?.type === 'ObjectExpression') ? options.flatMap((item) => item.properties).map((item) => keyOf(item) ?? 'spread').filter((key) => !OPTIONS.has(key)) : ['options'];
     if (other.length) plan.block(file, `the router's ${[...new Set(other)].join(', ')} ${other.length === 1 ? 'has' : 'have'} no automatic equivalent. Move what it does into the routes, then remove it`);
-    if (!only || !imports.every(loaded) || !options.every((item) => simple(item, new Map([...importedNames(imports, () => false), ...declared.length ? program.body.flatMap((one) => (one.declaration ?? one).declarations ?? [one.declaration ?? one]).filter((one) => one.id?.name).map((one) => [one.id.name, false]) : []]), isFunction))) plan.block(file, 'this file does more than create the router, and SpacePress has no router. Move the rest into the routes or a component, then remove it');
+    // Another tree than the one the routes folder makes would have other pages.
+    const tree = new Set(imports.filter((item) => item.target && isTree(file, item.target)).flatMap((item) => item.node?.specifiers ?? []).filter((part) => part.imported?.name === 'routeTree').map((part) => part.local.name));
+    const own = options.every((item) => tree.has(unwrap(property(item, 'routeTree')?.value)?.name));
+    if (!only || !own || !imports.every(loaded) || !options.every((item) => simple(item, new Map([...importedNames(imports, () => false), ...declared.length ? program.body.flatMap((one) => (one.declaration ?? one).declarations ?? [one.declaration ?? one]).filter((one) => one.id?.name).map((one) => [one.id.name, false]) : []]), isFunction))) plan.block(file, 'this file does more than create the router, and SpacePress has no router. Move the rest into the routes or a component, then remove it');
     for (const item of new Set(options.flatMap((one) => one?.properties ?? []))) if (['defaultErrorComponent', 'defaultNotFoundComponent'].includes(keyOf(item))) plan.note(file, `${keyOf(item)} was left out. ${keyOf(item) === 'defaultNotFoundComponent' ? 'Write sp/app/not-found.tsx for your own 404 page' : 'Write sp/app/error.tsx for your own error page'}`);
     plan.moved.add(file);
     return;
   }
-  const known = imports.every((item) => item.typeOnly || (item.target ? /\/(router|routeTree\.gen)\.\w+$/.test(item.target) : /^(@tanstack\/|react$|react-dom(\/|$))/.test(item.source)));
-  const names = importedNames(imports);
-  // What an entry file is made of: elements, the document, and a function handed to startTransition().
-  const entry = (node, again) => {
-    if (/^JSX(Text|EmptyExpression)$/.test(node.type) || (name === 'client' && node.name === 'document')) return true;
-    if (node.type === 'JSXExpressionContainer') return again(node.expression);
-    if (node.type === 'JSXFragment') return node.children.every(again);
-    if (node.type === 'JSXElement') return names.has(node.openingElement.name.name) && node.children.every(again) && node.openingElement.attributes.every((item) => item.type === 'JSXAttribute' && (!item.value || again(item.value)));
-    if (name !== 'client') return false;
-    if (node.type === 'CallExpression') return node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.object.name === 'document' && node.callee.property.name === 'getElementById' && node.arguments.every(again);
-    return isFunction(node) && !node.params.length && (node.body.type === 'BlockStatement' ? simpleStatements(node.body.body, new Map(names), entry) : again(node.body));
-  };
+  const known = imports.every((item) => item.typeOnly || (item.node?.specifiers?.length > 0 && item.names.every((part) => trusted(file, item, name === 'client' ? CLIENT : SERVER).includes(part))));
+  const names = importedNames(imports, (_item, part) => part.imported?.name !== 'routeTree');
   const body = program.body.filter((item) => item.type !== 'ImportDeclaration').map((item) => item.type === 'ExportDefaultDeclaration' ? { type: 'ExpressionStatement', expression: item.declaration } : item.declaration ?? item);
   // start and global-middleware exist only to run code around every request.
-  if (known && !['start', 'global-middleware'].includes(name) && simpleStatements(body, names, entry)) { plan.moved.add(file); return; }
+  if (known && !['start', 'global-middleware'].includes(name) && (name === 'client' ? opens(body, imports) : simpleStatements(body, names))) { plan.moved.add(file); return; }
   plan.block(file, name === 'client' ? 'this file runs extra code when the site opens. Move it into a component or a .client.ts file, then delete it' : 'this file handles every request and may protect pages. Move what it does into access rules or route.ts files, then delete it');
 }
 

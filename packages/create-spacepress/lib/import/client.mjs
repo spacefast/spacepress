@@ -138,7 +138,7 @@ export function browserModule(plan, file, { prepare } = {}) {
     for (const specifier of item.node?.specifiers ?? []) {
       const name = specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.imported?.name;
       const local = specifier.local.name;
-      if (table?.[name] && specifier.importKind !== 'type') {
+      if (table && Object.hasOwn(table, name) && specifier.importKind !== 'type') {
         const from = PAGES[spec]?.[name] ? PAGES_SHIM : GOOGLE[spec] ? GOOGLE_SHIM : SHIM;
         if (from === GOOGLE_SHIM) plan.googleShim = true;
         if (from === PAGES_SHIM) plan.pagesShim = true;

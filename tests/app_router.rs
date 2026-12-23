@@ -5853,7 +5853,10 @@ fn a_react_entry_server_renders_components_php_cannot() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success() && !stderr.contains("Zebra"), "{stderr}");
+    assert!(
+        out.status.success() && !stderr.contains("the server can't render"),
+        "{stderr}"
+    );
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M", "-r"])
         .arg("require $argv[1]; $site = wpSite('react-subtree', array('wpContent' => $argv[2])); $site->startServer(); echo wpGet($site->url() . '/')['body']; $site->destroy();")

@@ -14,8 +14,8 @@
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
     "before": "sha256:86a7466880a019b300bfb8c05a0a8fbf82970cdbecd61204bffca9153c5ea152",
-    "after": "sha256:d0541b99087850f45d439025f55ea89dc9a4fa7d6bcffc54ecceb3f1b3e7c241",
-    "source": "sha256:eee90c44847f0c5920909a2b587e03977a9aea7b41480b916ce0d9a02ad29f95"
+    "after": "sha256:9a4e432a87460addb0cd9beb171cbb2b1ec1c389d9b2471e9a2ae9fe5c53522d",
+    "source": "sha256:9b855aea660a1516bb768ea39f6a787925b3fe78359cdc7488415324fd9cb657"
   },
   "content/docs/core/queries-and-access.md": {
     "uid": "zr_863af58e96e756fc5907",
@@ -68,8 +68,8 @@
   "content/docs/integrations/markdown-sync.md": {
     "uid": "zr_b52abeed3074aa6e7cf3",
     "before": "sha256:eaed90f57e085a14319d17f954658020c8060248bdda6795bf1c12fd1c4c0129",
-    "after": "sha256:c0bbb250943d267a513b0e5e5ed01839272e679d5eef11aa65fbd1ab9f30236e",
-    "source": "sha256:515fccbf983c1920f94d8a0f326e68e40468c67c3b462b9937bfdc5d3f9046e7"
+    "after": "sha256:3d5d423e7e5a4d705d8f35120e673b76af3834b2086e972f6bc413132632b97a",
+    "source": "sha256:adc9c5f06a65d1602781e2015a8442d2f5d40ae82293308d0e29a61f7d3558b4"
   },
   "content/docs/integrations/react-email.md": {
     "uid": "zr_b8218b94d9e38e5891cc",

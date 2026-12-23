@@ -5705,6 +5705,7 @@ fn client_components_hydrate_in_the_browser() {
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .env("SP_WP_SCRIPT_DEBUG", "1")
+        .env("SP_SERVE_MU", root().join("tests/differential/client/browser-mu.php"))
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -5812,8 +5813,12 @@ fn client_components_hydrate_in_the_browser() {
             "visitor": null,
             "member": seen["signed"]["me"],
             "before": { "likes": 101 },
+            "uploaded": "photo.txt",
             "after": { "status": 409, "code": "session_changed" },
+            "refused": { "status": 409, "code": "session_changed" },
             "again": { "likes": 101 },
+            "parts": { "size": 3_145_728, "stored": 1 },
+            "halfway": { "status": 409, "code": "session_changed", "stored": 0 },
         }),
         "{seen}"
     );
@@ -5834,6 +5839,70 @@ fn client_components_hydrate_in_the_browser() {
         seen["client"],
         serde_json::json!([200, "text/javascript; charset=utf-8", "function", "function"]),
         "{seen}"
+    );
+}
+
+/// A cached page names no account. Where the host lets SpacePress Identity's cookie sign in on the REST
+/// API, a component's action keeps to the login the page was opened with, in Chromium with two accounts
+/// (tests/differential/client/cached-page.mjs): once another one signs in, its next write is refused.
+#[test]
+fn a_cached_page_keeps_to_the_login_it_was_opened_with() {
+    require_playwright();
+    let project = fixture("client-components", "cached-page");
+    build(&project);
+    let hook = project.join("identity-cookie.php");
+    let files = std::fs::read_to_string(root().join("tests/differential/client/browser-mu.php")).unwrap();
+    std::fs::write(
+        &hook,
+        files + "add_filter( 'sp_identity_rest_cookie_auth', '__return_true' );\n",
+    )
+    .unwrap();
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env("SP_WP_IDENTITY", "1")
+        .env("SP_SERVE_MU", &hook)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/cached-page.mjs"))
+        .arg(format!("{url}/"))
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            "printed": ["api", "root", "session", "sse"],
+            // Opening the page asks nothing; the first write asks once.
+            "signedOut": { "reading": 0, "asked": [200], "writes": [{ "status": 200, "user": "0" }] },
+            "accounts": true,
+            "first": { "label": "♥ 141 likes", "writes": [{ "status": 200, "user": "editor" }] },
+            // The page that never wrote sends no write at all; the other's is refused by the server.
+            "after": { "writes": [{ "status": 409, "user": "editor" }] },
+            "again": [{ "status": 200, "user": "author" }],
+            "asked": [200, 409, 200],
+            "parts": { "size": 3_145_728, "stored": 1 },
+            "halfway": { "status": 409, "code": "session_changed", "stored": 0 },
+        })
     );
 }
 
@@ -8594,6 +8663,14 @@ fn static_export_from_a_hosted_site() {
     require_playwright();
     let project = fixture("app-export-site", "site");
     build(&project);
+    // A host whose Identity cookie signs in on the REST API: its pages say where to ask who that is.
+    let hooks = project.join("sp/dist/wp-content/mu-plugins");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("identity-cookie.php"),
+        "<?php\nadd_filter( 'sp_identity_rest_cookie_auth', '__return_true' );\n",
+    )
+    .unwrap();
     let mut cms = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/wp.php"))
@@ -8601,6 +8678,7 @@ fn static_export_from_a_hosted_site() {
         .arg(project.join("sp/dist/wp-content"))
         .arg("chief=editor")
         .env("SP_WP_THEMES", "1")
+        .env("SP_WP_IDENTITY", "1")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -8654,7 +8732,16 @@ fn static_export_from_a_hosted_site() {
         String::from_utf8_lossy(&out.stderr)
     );
     let dist = project.join("sp/dist/static");
-    assert!(dist.join("notes/hello.html").is_file());
+    let hosted = Command::new("curl")
+        .args(["-sL", &format!("{site}/notes/hello")])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&hosted.stdout).contains("action=spacepress_client"));
+    let exported = std::fs::read_to_string(dist.join("notes/hello.html")).unwrap();
+    assert!(
+        exported.contains("action=spacepress_client"),
+        "served on the hosted site's origin, the page asks there who its visitor is: {exported}"
+    );
     assert!(!dist.join("notes/secret.html").exists(), "the draft is never exported");
     let mut server = Command::new("node")
         .arg(root().join("tests/differential/client/serve-static.mjs"))
@@ -12282,5 +12369,76 @@ export default async function Item({ params }: PageProps<"items/[slug]">) {
             "status": 500, "cache": private, "edge": "no-cache", "batcache": "cancel",
             "has_root": true, "has_error_ui": true, "has_fallback": false
         })
+    );
+}
+
+/// The generated client's uploads in Chromium (tests/differential/client/uploads.mjs): a file continues
+/// after the network drops, after a lost answer and after a page reload, each time stored once, and is never stored for
+/// another account.
+#[test]
+fn uploads_continue_in_the_browser() {
+    require_playwright();
+    let project = fixture("client-uploads", "browser");
+    build(&project);
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env("SP_SERVE_MU", root().join("tests/differential/client/browser-mu.php"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/uploads.mjs"))
+        .arg(format!("{url}/"))
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mib = 1_048_576;
+    let done = |name: &str, size: u64, owner: Option<u64>| serde_json::json!({ "result": { "filename": name, "size": size, "owner": owner }, "rising": true, "last": size });
+    assert_eq!(seen["dropped"], done("tunnel.txt", 6 * mib + 5, None), "{seen}");
+    assert_eq!(seen["answerLost"], done("lost.txt", 2 * mib, None), "{seen}");
+    assert_eq!(seen["lost"], 1, "{seen}");
+    assert_eq!(seen["stopped"]["result"]["message"], "stopped", "{seen}");
+    assert_eq!(seen["resumed"], done("reload.txt", 5 * mib, None), "{seen}");
+    assert_eq!(seen["resumedFrom"], mib, "{seen}");
+    assert_eq!(seen["small"], done("small.txt", 1000, None), "{seen}");
+    assert_eq!(seen["island"], "Attach as-called.txt", "{seen}");
+    assert_eq!(seen["member"], done("member.txt", 2 * mib, Some(1)), "{seen}");
+    assert_eq!(
+        (
+            &seen["switched"]["result"]["status"],
+            &seen["switched"]["result"]["code"]
+        ),
+        (&serde_json::json!(409), &serde_json::json!("session_changed")),
+        "{seen}"
+    );
+    let file = |name: &str, size: u64| serde_json::json!({ "name": name, "size": size, "intact": true });
+    assert_eq!(
+        seen["files"],
+        serde_json::json!([
+            file("tunnel.txt", 6 * mib + 5),
+            file("lost.txt", 2 * mib),
+            file("reload.txt", 5 * mib),
+            file("small.txt", 1000),
+            file("member.txt", 2 * mib),
+        ]),
+        "{seen}"
     );
 }

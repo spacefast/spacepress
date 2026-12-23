@@ -291,8 +291,12 @@ final class App {
 	public function handle( string $method, string $path, array $query, string $body, array $headers = array(), array $files = array(), array $form = array() ): array {
 		$headers = array_change_key_case( $headers, CASE_LOWER );
 		try {
+			// An upload may wait for another request with the same file. Its transaction starts with that wait,
+			// so that what it reads next includes the file the other one stored ({@see Media\ResumableUpload}).
+			$segments                 = self::segments( $path );
+			$uploads                  = in_array( $segments[0] ?? '', array( 'files', 'media' ), true ) && ( 'POST' === $method || in_array( 'tus', $segments, true ) );
 			$response                 = $this->db->forMethod(
-				$method,
+				$uploads ? 'GET' : $method,
 				function () use ( $method, $path, $query, $body, $headers, $files, $form ): Response {
 					$user = $this->auth->resolve( $headers );
 

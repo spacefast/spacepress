@@ -1344,6 +1344,7 @@ final class Migrator {
 			$prefix . 'sp__receipts',
 			$prefix . 'sp__files',
 			$prefix . 'sp__file_state',
+			$prefix . 'sp__uploads',
 			$prefix . 'sp__rates',
 			$prefix . 'sp__versions',
 			$prefix . 'sp__search',

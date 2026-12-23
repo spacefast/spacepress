@@ -2,7 +2,7 @@
 # Runs the PHP runtime suites. Usage: tests/php/run.sh [js|db|schema|sql|blog|auth|images|files ...]
 #
 # Pure suites (js, env, query, schema, sql, images, vendor) need PHP alone. The WordPress suites (db, blog, guard, search, searchable,
-# auth, identity_callback, connectors, jobs, webhooks, realtime, live, files, media, locales, sync, sync_notrash, markdown, spam, harness, staged, taxonomy) boot a real WordPress on SQLite in-process (tests/php/wp.php):
+# auth, identity_callback, connectors, jobs, webhooks, realtime, live, files, files_resumable, media, locales, sync, sync_notrash, markdown, spam, harness, staged, taxonomy) boot a real WordPress on SQLite in-process (tests/php/wp.php):
 # WordPress core and the pinned plugins are downloaded once into tests/wp/cache (SP_WP_CACHE
 # overrides); the site itself lives in a temp dir per suite. SP_WP_KEEP=1 keeps it afterwards.
 #
@@ -88,9 +88,9 @@ suites=("$@")
 # local invocations run every suite.
 if [ ${#suites[@]} -eq 0 ]; then
   if [ "$fast_mode" = true ] || { [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${SP_PHP_FULL:-}" != 1 ]; }; then
-    suites=(vendor db security_hardening sync blog content_images wpvip_core_query guard admin_boot files_staged js env fetch crypto query schema field_validation sql images boundary bigint brand_upgrade_cron content_blocks three_tier_frontend)
+    suites=(vendor db security_hardening sync blog content_images wpvip_core_query guard admin_boot files_staged files_resumable js env fetch crypto query schema field_validation sql images boundary bigint brand_upgrade_cron content_blocks three_tier_frontend)
   else
-    suites=(auth brand_upgrade brand_upgrade_identity staged db runtimeschema wpvip_surface_query wpvip_core_query wpvip_identity_admin vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files files_staged harness realtime coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape content_images guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads page_edit_purges purges_network image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
+    suites=(auth brand_upgrade brand_upgrade_identity staged db runtimeschema wpvip_surface_query wpvip_core_query wpvip_identity_admin vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files files_staged files_resumable harness realtime coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape content_images guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads page_edit_purges purges_network image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
   fi
 fi
 

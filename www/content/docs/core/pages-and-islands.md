@@ -640,6 +640,8 @@ export function Attach() {
 
 An `onDrop` handler can read `event.dataTransfer.files` too. The bucket's `create` rule decides who may upload.
 
+A third argument takes `filename`, `onProgress`, `signal` and `uploadId`. The upload [continues after a dropped connection](/docs/core/actions-jobs-routes#continue-an-interrupted-upload).
+
 ### Browser code in handlers and effects
 
 Handlers and effects take ordinary browser code: loops (`for`, `for…of`, `for…in`, `while`, `do…while`) with `break`, `continue` and labels, `switch`, `try`, `throw`, and nested callbacks, including `async` ones such as a click listener that awaits `navigator.clipboard.writeText(…)`. They can call browser globals such as `fetch`, `localStorage`, `setTimeout`, `requestAnimationFrame`, `IntersectionObserver` and `URL`, and set page properties such as `document.title` or `window.location.href`. State still changes only through its setter, and props are read-only.

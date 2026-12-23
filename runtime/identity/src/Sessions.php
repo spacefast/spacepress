@@ -110,12 +110,14 @@ final class Sessions {
 			function () use ( $uid, $verifiedAt, $until, $wpToken ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$this->db->lock( $uid );
 				$secret  = Security::token();
+				$now     = (int) floor( microtime( true ) * 1000 );
 				$session = array(
-					'id'          => bin2hex( random_bytes( 16 ) ),
+					// Starts with the time in milliseconds, as a UUIDv7 does ({@see began()}).
+					'id'          => sprintf( '%012x', $now ) . bin2hex( random_bytes( 10 ) ),
 					'wp_user_id'  => $uid,
 					'secret_hash' => self::digest( $secret ),
 					'csrf'        => bin2hex( random_bytes( 32 ) ),
-					'created_at'  => time(),
+					'created_at'  => intdiv( $now, 1000 ),
 					'expires_at'  => min( time() + 86400, $until ?? PHP_INT_MAX ),
 					'verified_at' => min( time(), $verifiedAt ?? PHP_INT_MAX ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					'label'       => substr(
@@ -137,6 +139,16 @@ final class Sessions {
 				);
 			}
 		);
+	}
+	/**
+	 * When a session began, in seconds with a fraction. `created_at` has whole seconds; for a session whose
+	 * id doesn't hold its time (an earlier build opened it) this is the end of that second.
+	 */
+	public static function began( array $session ): float {
+		$milliseconds = hexdec( substr( (string) $session['id'], 0, 12 ) );
+		$created      = (int) $session['created_at'];
+
+		return intdiv( (int) $milliseconds, 1000 ) === $created ? $milliseconds / 1000 : $created + 1.0;
 	}
 	public static function digest( string $secret ): string {
 		return hash( 'sha256', "spacepress-identity-session-v1\0" . $secret );

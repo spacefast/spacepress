@@ -76,7 +76,7 @@ export function SectionFocus( { body, deck, initial, design }: {
 				body.editor-styles-wrapper:has( .is-root-container > ${ active } ),
 				.is-root-container:has(> ${ active }) { margin: 0 !important; padding: 0 !important }
 				.is-root-container > ${ active } { max-width: none !important; width: 100% }
-				.is-root-container:has(> ${ active }) { min-height: 100dvh; align-content: center }
+				.is-root-container:has(> ${ active }) { min-height: 100dvh !important; align-content: center !important }
 				.is-root-container > ${ active } > :is(.sp-inline-preview, .sp-react-island-canvas) > .slide {
 					min-height: 100dvh;
 					border-bottom: 0;

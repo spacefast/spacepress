@@ -8147,6 +8147,66 @@ fn a_root_catch_all_leaves_reserved_paths_alone() {
     }
 }
 
+/// A query name the front page declares in `search` is the page's, even one WordPress also reads
+/// (`?tag=`, `?page=`). WordPress keeps the names the page doesn't declare.
+#[test]
+fn the_front_page_owns_the_query_names_it_declares() {
+    for public in [false, true] {
+        let project = fixture("home-search", if public { "public" } else { "serve" });
+        if public {
+            let page = project.join("sp/app/page.tsx");
+            let source = std::fs::read_to_string(&page).unwrap();
+            std::fs::write(&page, source.replace("\"authenticated\"", "\"anyone\"")).unwrap();
+        }
+        build(&project);
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/home_search.php"))
+            .arg(project.join("sp/dist/wp-content"))
+            .env("SP_WP_THEMES", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&project);
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let seen: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+        for (query, expected) in [
+            ("plain", "home none none none none"),
+            ("tag", "home a none none none"),
+            ("page", "home none 2 none none"),
+            ("both", "home a 2 none none"),
+            ("type name", "home none none none dune"),
+            ("other name", "home a none none none"),
+            ("feed", "Native"),
+            ("rest", "post"),
+            ("rest and name", "post"),
+            ("rest in body", "rest_no_route"),
+            ("double slash", "Native"),
+            ("deep slashes", "wordpress"),
+        ] {
+            assert_eq!(seen[query], expected, "{query}, public {public}: {seen}");
+        }
+        assert!(
+            seen["post name"].as_str().unwrap().starts_with("home none none "),
+            "{seen}"
+        );
+        assert!(seen["whole feed"].as_str().unwrap().contains("Untagged"), "{seen}");
+        for query in ["author", "tag + author"] {
+            assert!(!seen[query].as_str().unwrap().starts_with("home"), "{query}: {seen}");
+        }
+        assert_eq!(
+            seen["signed out"].as_str().unwrap().starts_with("home"),
+            public,
+            "{seen}"
+        );
+    }
+}
+
 /// A component listed as a block must have props a block can hold (text, choices, numbers, booleans,
 /// and lists and objects of those), and the list must name
 /// the file's own components; each refusal is at the component file.

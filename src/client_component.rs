@@ -190,6 +190,8 @@ pub struct Analysis {
     /// name (`const fetch = …`) is the module's, which the browser doesn't have, so it is refused
     /// rather than read as the global.
     pub module_names: BTreeSet<String>,
+    /// The [`Self::module_names`] that are imports.
+    imported: BTreeSet<String>,
     /// Component-level bindings (props, derived getters) referenced directly by emitted JSX directives.
     pub directive_refs: BTreeSet<String>,
 }
@@ -400,7 +402,12 @@ pub fn analyse(
         match stmt {
             Stmt::Decl { pat, .. } => bind_names(pat, &mut a.module_names),
             Stmt::Func(func) => a.module_names.extend(func.name.clone()),
-            Stmt::Import { specs, .. } => a.module_names.extend(specs.iter().map(|s| s.local.clone())),
+            Stmt::Import { specs, .. } => {
+                for spec in specs {
+                    a.module_names.insert(spec.local.clone());
+                    a.imported.insert(spec.local.clone());
+                }
+            }
             _ => {}
         }
     }
@@ -2101,13 +2108,7 @@ impl Analysis {
                     ));
                 }
                 None if self.is_global(n) => n.clone(),
-                None => {
-                    return Err(refuse(
-                        e.span,
-                        format!("`{n}` isn't available in the browser"),
-                        "a client component reads its props, state, derived values and shared state; pass other data as a prop",
-                    ));
-                }
+                None => return Err(self.unavailable(n, e.span)),
             },
             ExprKind::Array(items) => format!(
                 "[{}]",
@@ -2461,6 +2462,32 @@ impl Analysis {
             ArrEl::Item(x) => self.js(x, scope)?,
             ArrEl::Spread(x) => format!("...{}", self.js(x, scope)?),
         })
+    }
+
+    /// Why client code can't read `n`: this compiler emits the component alone, without the rest of
+    /// its file or the code it imports.
+    fn unavailable(&self, n: &str, span: Span) -> Diag {
+        if self.imported.contains(n) {
+            return refuse(
+                span,
+                format!(
+                    "`{n}` isn't available in the browser: only the component is compiled for it, not the code it imports"
+                ),
+                "declare it inside the component, or add `export const islandRuntime = \"react\"` to bundle this file and its imports as a React island",
+            );
+        }
+        if self.module_names.contains(n) {
+            return refuse(
+                span,
+                format!("`{n}` isn't available in the browser: it is declared outside the component"),
+                "declare it inside the component, or pass it as a prop",
+            );
+        }
+        refuse(
+            span,
+            format!("`{n}` isn't a name this component can read"),
+            format!("declare it in the component or pass it as a prop; if it is a browser API, write `window.{n}`"),
+        )
     }
 
     /// A name the browser itself has: a JavaScript or browser global the module doesn't shadow.
@@ -2888,6 +2915,12 @@ const BROWSER_GLOBALS: &[&str] = &[
     "clearInterval",
     "requestAnimationFrame",
     "cancelAnimationFrame",
+    "requestIdleCallback",
+    "cancelIdleCallback",
+    "performance",
+    "crypto",
+    "atob",
+    "btoa",
     "matchMedia",
     "getComputedStyle",
     "IntersectionObserver",
@@ -2896,6 +2929,14 @@ const BROWSER_GLOBALS: &[&str] = &[
     "URL",
     "URLSearchParams",
     "AbortController",
+    "Request",
+    "Response",
+    "WebSocket",
+    "EventSource",
+    "BroadcastChannel",
+    "FileReader",
+    "DOMParser",
+    "Image",
     "TextEncoder",
     "TextDecoder",
     "FormData",
@@ -2910,6 +2951,7 @@ const BROWSER_GLOBALS: &[&str] = &[
     "CustomEvent",
     "KeyboardEvent",
     "MouseEvent",
+    "PointerEvent",
 ];
 
 pub fn js_str(s: &str) -> String {
@@ -3079,6 +3121,10 @@ mod tests {
 
     /// The store module for the component `source` exports, or the first refusal's message.
     fn store(source: &str) -> std::result::Result<String, String> {
+        store_diag(source).map_err(|d| d.message)
+    }
+
+    fn store_diag(source: &str) -> std::result::Result<String, Diag> {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("spacepress.config.ts");
         std::fs::write(&entry, "export default {};\n").unwrap();
@@ -3088,7 +3134,12 @@ mod tests {
             format!("\"use client\";\n{source}\n"),
         )
         .unwrap();
-        let program = crate::loader::load(&entry).map_err(|d| d.message)?;
+        std::fs::write(
+            dir.path().join("sp/components/sweep.ts"),
+            "export function sweep(n: number): number { return n + 1; }\n",
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry)?;
         let (_, id) = program.components.first().expect("the component module");
         let module = &program.modules[*id];
         let func = module
@@ -3110,9 +3161,8 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &[],
-        )
-        .map_err(|d| d.message)?;
-        analysis.store().map_err(|d| d.message)
+        )?;
+        analysis.store()
     }
 
     const IMPORTS: &str =
@@ -3212,6 +3262,36 @@ export function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(fet
         ))
         .unwrap_err();
         assert!(err.contains("`fetch` isn't available in the browser"), "{err}");
+    }
+
+    #[test]
+    fn a_name_client_code_cannot_read_says_why() {
+        let refused = |top: &str, body: &str| {
+            store_diag(&format!(
+                "{IMPORTS}\n{top}\nexport function A() {{ const [n, setN] = useState(0); useMount(() => {{ {body} }}); return <b>{{n}}</b>; }}"
+            ))
+            .unwrap_err()
+        };
+        store(&format!(
+            "{IMPORTS}\nexport function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(performance.now()); new Image().src = \"/a.png\"; }}); return <b>{{n}}</b>; }}"
+        ))
+        .expect("browser globals");
+
+        let module = refused("const LEAN = 4;", "setN(LEAN);");
+        assert!(
+            module.message.contains("declared outside the component"),
+            "{}",
+            module.message
+        );
+        let imported = refused("import { sweep } from \"./sweep\";", "setN(sweep(1));");
+        assert!(
+            imported.message.contains("not the code it imports"),
+            "{}",
+            imported.message
+        );
+        assert!(imported.help.unwrap().contains("islandRuntime"));
+        let unknown = refused("", "setN(speechSynthesis);");
+        assert!(unknown.help.unwrap().contains("`window.speechSynthesis`"));
     }
 
     /// The reviewer's case: a timer and a listener a mount effect sets up run after it returns,
@@ -3426,7 +3506,7 @@ export function A({{ step }}: {{ step: number }}) {{
             ("useMount(() => { for (var v of []) {} });", "`var` isn't supported"),
             (
                 "useMount(() => { setN(secret); });",
-                "`secret` isn't available in the browser",
+                "`secret` isn't a name this component can read",
             ),
         ] {
             let err = store(&format!(

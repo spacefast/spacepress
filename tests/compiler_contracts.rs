@@ -3702,24 +3702,24 @@ fn configuration_validates_callbacks_before_empty_input_shortcuts() {
 
 #[test]
 fn schema_builders_refuse_discarded_arguments_at_the_call_site() {
-    for expression in [
-        "f.text({}, 1)",
-        "f.text().optional(false)",
-        "f.text().default('x', 1)",
-        "f.json<string>(1)",
-        "f.select(['a'], 1)",
-        "defineConfig({}, 1)",
-        "mutation({}, ()=>1, 1)",
-        "new HttpError(400, 'bad', 'message')",
+    for (expression, message) in [
+        ("f.text({}, 1)", "unsupported overload"),
+        ("f.text().optional(false)", "unsupported overload"),
+        ("f.text().default('x', 1)", "unsupported overload"),
+        ("f.json<string>(1)", "unsupported overload"),
+        ("f.select(['a'], 1)", "unsupported overload"),
+        ("defineConfig({}, 1)", "unsupported overload"),
+        ("mutation({}, ()=>1, 1)", "unsupported overload"),
+        (
+            "new HttpError(400, 'bad', 'message')",
+            "isn't supported while the config is evaluated",
+        ),
     ] {
         let report = refused(format!(
             "import {{f, defineConfig, mutation}} from 'spacepress'; import {{HttpError}} from 'spacepress/server';\nconst invalid = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});"
         ));
         let diagnostic = &report["diagnostics"][0];
-        assert!(
-            diagnostic["message"].as_str().unwrap().contains("unsupported overload"),
-            "{report}"
-        );
+        assert!(diagnostic["message"].as_str().unwrap().contains(message), "{report}");
         assert_eq!(diagnostic["location"]["line"], 2, "{report}");
     }
 }

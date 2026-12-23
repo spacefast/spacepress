@@ -106,6 +106,28 @@ $out['wellKnown'] = array(
 );
 $out['post']      = fetch( "$url/logo.svg", 'POST' )['status'];
 
+// PHP without symlink() (WordPress Studio): a changed public/ is noticed on `init`, pages still
+// render, and PHP serves the files the document root has no links for.
+$site->stopServer();
+\SpacePress\Wp\PublicFiles::removeSymlinks();
+$ini = $site->dir . '/no-symlink-ini';
+mkdir( $ini );
+file_put_contents( "$ini/no-symlink.ini", "disable_functions=symlink\n" );
+putenv( 'PHP_INI_SCAN_DIR=' . PHP_CONFIG_FILE_SCAN_DIR . PATH_SEPARATOR . $ini );
+$site->startServer();
+$url                   = $site->url();
+$out['without symlink'] = array(
+	'linked' => is_link( $publicRoot . '/logo.svg' ),
+	'about'  => fetch( "$url/about/" )['status'],
+);
+foreach ( array( '/logo.svg', '/files/blog.json', '/.env', '/nested/run.php', '/linked.txt', '/missing.png' ) as $path ) {
+	$r                                = fetch( "$url$path" );
+	$out['without symlink'][ $path ] = array( $r['status'], $r['type'], 200 === $r['status'] ? strlen( $r['body'] ) : null );
+}
+$site->stopServer();
+putenv( 'PHP_INI_SCAN_DIR' );
+\SpacePress\Wp\PublicFiles::syncSymlinks( $site->plugin() );
+
 // Deactivation cleanup removes created symlinks and empty dirs while preserving pre-existing real files.
 \SpacePress\Wp\PublicFiles::removeSymlinks();
 $out['cleaned'] = array(

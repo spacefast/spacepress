@@ -329,6 +329,21 @@ $paths = $purged(
 	)
 );
 check( 'a savepoint drops its own', array( '/outer/', '/after/' ) === array_values( array_intersect( array( '/outer/', '/inner/', '/after/' ), $paths ) ), $paths );
+$paths = $purged(
+	static fn () => $connection->transaction(
+		static function () use ( $aborted, $connection, $kept ): void {
+			$kept( '/outer/' );
+			$aborted(
+				static function () use ( $connection, $kept ): void {
+					$connection->onRollback( static fn () => $kept( '/again/' ) );
+					$kept( '/again/' );
+					$kept( '/outer/' );
+				}
+			);
+		}
+	)
+);
+check( 'but not a path queued before it, or again as it rolls back', array() === array_diff( array( '/outer/', '/again/' ), $paths ), $paths );
 
 // A plugin's home_url filter that queues a purge while another is being queued, or looked up.
 $nest = static function ( string $path ) use ( $kept ): callable {

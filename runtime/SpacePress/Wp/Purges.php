@@ -32,8 +32,9 @@ final class Purges {
 	/** Above this many paths, one announcement purges the whole host. */
 	public const PURGE_LIMIT = 200;
 
-	/** @var array<string, true> paths this request's writes changed; `/*` when one changed every page */
+	/** @var array<string, array<int, true>> path this request's writes changed (`/*` when one changed every page) → the queue() calls that named it */
 	private static array $paths = array();
+	private static int $queued  = 0;
 	/** @var array<int, array<int, \Closure(): list<string>>> blog id → read-index lookups of its writes, waiting for commit */
 	private static array $lookups = array();
 	/** @var array<int, list<string>> post id → its URLs before this write */
@@ -356,22 +357,28 @@ final class Purges {
 	}
 
 	/**
-	 * Rolling back the transaction, or the savepoint, that queued something drops it and nothing else.
+	 * Rolling back the transaction, or the savepoint, that queued something drops it and nothing else:
+	 * a path stays while any other call that named it stands.
 	 *
 	 * @param array<string, true>       $paths
 	 * @param ?\Closure(): list<string> $lookup
 	 */
 	private static function queue( Plugin $plugin, array $paths, ?\Closure $lookup = null ): void {
-		$connection   = $plugin->connection();
-		$paths        = array_diff_key( $paths, self::$paths );
-		self::$paths += $paths;
-		if ( array() !== $paths ) {
-			$connection->onRollback(
-				static function () use ( $paths ): void {
-					self::$paths = array_diff_key( self::$paths, $paths );
-				}
-			);
+		$connection = $plugin->connection();
+		$call       = ++self::$queued;
+		foreach ( $paths as $path => $_ ) {
+			self::$paths[ $path ][ $call ] = true;
 		}
+		$connection->onRollback(
+			static function () use ( $paths, $call ): void {
+				foreach ( $paths as $path => $_ ) {
+					unset( self::$paths[ $path ][ $call ] );
+					if ( array() === ( self::$paths[ $path ] ?? null ) ) {
+						unset( self::$paths[ $path ] );
+					}
+				}
+			}
+		);
 		if ( null !== $lookup ) {
 			$blog                     = get_current_blog_id();
 			self::$lookups[ $blog ][] = $lookup;
@@ -417,7 +424,7 @@ final class Purges {
 		foreach ( array_filter( self::$lookups ) as $blog => $queued ) {
 			$sites[ $blog ]['/*'] = true;
 		}
-		$sites[ $here ]  = self::$paths + ( $sites[ $here ] ?? array() );
+		$sites[ $here ]  = array_fill_keys( array_keys( self::$paths ), true ) + ( $sites[ $here ] ?? array() );
 		self::$paths     = array();
 		self::$lookups   = array();
 		self::$scheduled = false;

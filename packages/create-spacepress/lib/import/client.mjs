@@ -158,7 +158,18 @@ export function browserModule(plan, file, { prepare } = {}) {
   const own = /process|\\u/.test(module.text) ? hosts(module.program) : new Set();
   const isProcess = (raw) => { const node = unwrap(raw); return (own.has(node) && node.name === 'process') || (isMember(node) && named(node) === 'process' && own.has(unwrap(node.object))); };
   const isEnv = (raw) => { const node = unwrap(raw); return isMember(node) && named(node) === 'env' && (isProcess(node.object) || unwrap(node.object).type === 'MetaProperty'); };
-  const guarded = /typeof\s+process\b/.test(module.text);
+  let guarded = false;
+  if (own.size) walk(module.program, (node) => { if (node.type === 'UnaryExpression' && node.operator === 'typeof' && isProcess(node.argument)) guarded = true; });
+  /** `process.env && …` only asks whether it is there. */
+  const tested = (node, ancestors) => {
+    for (const [i, at] of ancestors.entries()) {
+      const from = i ? ancestors[i - 1] : node;
+      if (unwrap(at) !== at) continue;
+      if (at.type === 'LogicalExpression' && at.right === from) continue;
+      return (at.type === 'LogicalExpression' && at.operator === '&&') || (at.type === 'UnaryExpression' && /^(!|typeof)$/.test(at.operator)) || (/^(If|Conditional)/.test(at.type) && at.test === from);
+    }
+    return false;
+  };
   walk(module.program, (node, ancestors) => {
     const [parent] = ancestors;
     if (dropped.has(node)) return false;
@@ -173,14 +184,15 @@ export function browserModule(plan, file, { prepare } = {}) {
       return false;
     }
     // An island is also drawn during the build, where every variable has its value.
-    if (isProcess(node)) {
+    if (unwrap(node) === node && isProcess(node)) {
       const holder = ancestors.find((item, i) => unwrap(item) !== node);
       const part = isMember(holder) && unwrap(holder.object) === node ? named(holder) : undefined;
-      if (/^TS(TypeQuery|QualifiedName)$/.test(holder?.type) || (holder?.type === 'UnaryExpression' && holder.operator === 'typeof')) return false;
+      if (tested(node, ancestors)) return false;
       if (part === undefined) { plan.block(at(node), ENV); return false; }
       if (part !== 'env' && part !== 'browser' && !guarded) { plan.block(at(node), `browsers have no process.${part}. Check for it with typeof process first`); return false; }
     }
-    if (isEnv(node)) { plan.block(at(node), ENV); return false; }
+    if (unwrap(node) === node && isEnv(node)) { if (!tested(node, ancestors)) plan.block(at(node), ENV); return false; }
+    if (node.type === 'MetaProperty' && node.meta.name === 'import' && !isMember(ancestors.find((item) => unwrap(item) !== node))) plan.block(at(node), ENV);
     if (node.type === 'StringLiteral' && /^(Import|Export|ImportExpression|CallExpression)/.test(parent?.type ?? '') && (parent.source === node || parent.callee?.type === 'Import') && /^(node:)?process$/.test(node.value)) plan.block(at(node), ENV);
     if (!isMember(node)) return;
     // `views[typeof window]` keeps every view in the browser's download.

@@ -7,7 +7,7 @@ import { Edits, isFunction, line } from './ast.mjs';
 import { claim } from './claim.mjs';
 import { asksWhere } from './constant.mjs';
 import { isStyle, slug } from './project.mjs';
-import { liveNames, uses } from './scope.mjs';
+import { hosts, liveNames } from './scope.mjs';
 
 const HOOKS = new Set(['useState', 'useEffect', 'useRef']);
 
@@ -25,7 +25,7 @@ export function native(plan, file, name, styleFile) {
   if (program.body.some((item) => item !== statement && /^Export/.test(item.type) && item.exportKind !== 'type')) return undefined;
   const used = liveNames(program);
   // PHP would take the server's branch, and the store sent to the browser would hold it too.
-  if (uses(program).globals.has('process') || asksWhere(plan.project, file)) return undefined;
+  if ((/process|\\u/.test(text) && hosts(program).size) || asksWhere(plan.project, file)) return undefined;
   const id = fn.id.name;
   if ([...plan.native.values()].some((item) => item.id === id)) return undefined;
   const live = (item) => !item.typeOnly && item.node?.type === 'ImportDeclaration' && (!item.node.specifiers.length || item.node.specifiers.some((part) => part.importKind !== 'type' && used.has(part.local.name)));

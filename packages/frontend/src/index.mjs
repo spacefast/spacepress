@@ -941,6 +941,8 @@ async function renderStaticSsr(root, islands) {
     configFile: false,
     logLevel: 'silent',
     publicDir: false,
+    // The same variables as the bundle, or the HTML would differ from what the browser draws.
+    mode: 'production',
     envPrefix: 'PUBLIC_',
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' } },
@@ -970,6 +972,8 @@ async function renderStaticSsr(root, islands) {
     ],
     server: { middlewareMode: true, hmr: false, watch: null },
   });
+  // Vite has read the .env files by now, with the shell's own values filled in.
+  const restore = hidePrivateVariables();
   try {
     // Islands load concurrently on the one server; the map keeps the islands' order.
     const renders = await Promise.all(withSsr.map(async (island) => {
@@ -1003,9 +1007,19 @@ async function renderStaticSsr(root, islands) {
       if (Object.keys(rendered).length > 0) ssrByNamespace.set(namespace, rendered);
     }
   } finally {
+    restore();
     await server.close();
   }
   return ssrByNamespace;
+}
+
+// Visitors get the HTML of a drawn island, so one that reads a private variable must find it empty, as
+// it does in the browser. What stays is public or belongs to the system.
+const drawable = /^(PUBLIC_.*|NODE_ENV|LC_.*|LANG|TZ|PATH|HOME|USERPROFILE|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR)$/i;
+function hidePrivateVariables() {
+  const hidden = Object.entries(process.env).filter(([name]) => !drawable.test(name));
+  for (const [name] of hidden) delete process.env[name];
+  return () => { for (const [name, value] of hidden) process.env[name] ??= value; };
 }
 
 // Creates public/ and <dir>/_generated/ and holds the build lock for public/<directory> while `use` runs.
@@ -1187,16 +1201,9 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
 
       const result = {};
       if (!inputs.length) return { result, immutableFiles: [] };
-      // Build-time SSR reads only the island sources, so it runs beside the bundle build. Both
-      // settle before this returns, so the SSR server is closed whichever one fails.
-      const [built, rendered] = await Promise.allSettled([
-        viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel }),
-        renderStaticSsr(root, islands),
-      ]);
-      if (built.status === 'rejected') throw built.reason;
-      if (rendered.status === 'rejected') throw rendered.reason;
-      const manifest = built.value;
-      const ssrByNamespace = rendered.value;
+      // Drawing takes private variables out of process.env, which the bundle build may need.
+      const manifest = await viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel });
+      const ssrByNamespace = await renderStaticSsr(root, islands);
       await mkdir(path.join(output, 'entrypoints'));
       const metadata = await Promise.all(islands.map((island) => {
         const info = islandEntries.get(island.namespace);

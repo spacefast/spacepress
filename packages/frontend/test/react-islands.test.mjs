@@ -269,16 +269,24 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   });
 });
 
-test('an island drawn during the build reads the same PUBLIC_ variables as the browser', async (t) => {
+test('an island drawn during the build reads what the browser would, and no private variable', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.island-env-', import.meta.url)));
   t.after(() => rm(root, { recursive: true, force: true }));
+  process.env.ISLAND_HOST = 'api.example.test';
+  t.after(() => { delete process.env.ISLAND_HOST; });
   await mkdir(path.join(root, 'sp/components'), { recursive: true });
   await writeFile(path.join(root, 'package.json'), '{"name":"island-env","private":true,"type":"module"}');
-  await writeFile(path.join(root, '.env'), 'PUBLIC_NAME=Ada\nPRIVATE_KEY=hidden\n');
-  await writeFile(path.join(root, 'sp/components/Name.tsx'), 'export function Name() { return <p>{import.meta.env.PUBLIC_NAME}{import.meta.env.PRIVATE_KEY}{process.env.PRIVATE_KEY}</p>; }');
+  await writeFile(path.join(root, '.env'), 'PUBLIC_API=https://${ISLAND_HOST}/v1\n');
+  await writeFile(path.join(root, '.env.development'), 'PUBLIC_NAME=dev\n');
+  await writeFile(path.join(root, '.env.production'), 'PUBLIC_NAME=live\n');
+  await writeFile(path.join(root, 'sp/components/Name.tsx'), 'const host = globalThis; export function Name() { return <p title={import.meta.env.PUBLIC_API}>{import.meta.env.PUBLIC_NAME}{process.env.ISLAND_HOST}{host.process?.env.ISLAND_HOST}</p>; }');
   const manifest = await buildReactIslands({
     root, dir: 'sp', logLevel: 'silent',
     islands: [{ id: 'island-name', namespace: 'demo/Name', source: 'sp/components/Name.tsx', exportName: 'Name', ssrCases: [{ key: 'plain', props: {}, hasChildren: false }] }],
   });
-  assert.equal(manifest['demo/Name'].ssr.plain, '<p>Ada</p>');
+  assert.equal(manifest['demo/Name'].ssr.plain, '<p title="https://api.example.test/v1">live</p>');
+  const assets = path.join(root, 'public/spacepress-islands');
+  const scripts = await Promise.all((await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js')).map((name) => readFile(path.join(assets, name), 'utf8')));
+  assert.ok(scripts.some((text) => text.includes('https://api.example.test/v1') && text.includes('live')));
+  assert.equal(process.env.ISLAND_HOST, 'api.example.test');
 });

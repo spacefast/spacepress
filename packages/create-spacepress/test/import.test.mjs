@@ -771,3 +771,42 @@ test('browser code never gets a private environment variable, however it reads i
   assert.equal((await client('export default function P({ process, job }) { const [n, go] = useReducer((x) => x + 1, 1); return <p onClick={() => { job.process(process); go(); }}>{n}{process}{typeof window}</p>; }')).reasons, '');
   assert.equal((await client(draw('typeof process === "undefined" ? 1 : process.platform'))).reasons, '');
 });
+
+test('a component that reads the environment stays React, where a private variable is empty', async (t) => {
+  for (const declared of ['', 'declare const process: { env: Record<string, string | undefined> };', 'declare var process: any;']) for (const read of ['process.env.KEY', 'globalThis.process?.env.KEY']) {
+    const made = plan(await app(t, {
+      'app/page.tsx': 'import { Menu } from "../menu"; export default async function Page({ searchParams }: { searchParams: Promise<{ name: string }> }) { const { name } = await searchParams; return <Menu name={name} />; }',
+      'menu.tsx': `"use client"; import { useState } from "react"; ${declared} export function Menu({ name }: { name: string }) { const [open, setOpen] = useState(false); return <div><button onClick={() => setOpen(!open)}>{name}</button><p>{${read}}</p></div>; }`,
+    }));
+    assert.doesNotMatch([...made.files.values()].join('\n'), /\.KEY/, `${declared} ${read}`);
+    assert.ok(made.browser.has('menu.tsx'));
+  }
+});
+
+test('other things called process, and asking whether it exists, are left alone', async (t) => {
+  const island = async (body, value = '1') => {
+    const made = plan(await app(t, { 'app/page.tsx': 'import { C } from "../c"; export default function Page() { return <C />; }', 'c.tsx': `"use client"; import { useReducer } from "react"; ${body} export function C() { const [n, go] = useReducer((x: number) => x + 1, 1); return <p onClick={go}>{n}{String(${value})}</p>; }` }));
+    return { reasons: reasons(made), text: made.browser.get('c.tsx') };
+  };
+  for (const [body, value] of [
+    ['type Run = (process: { id: string }) => void;'], ['class Job { constructor(private process: string) {} }'], ['', '(process as any).browser'],
+    ['', 'typeof window.process === "object" && (window.process as any).type'], ['', 'typeof process !== "undefined" && process.env && process.env.NODE_ENV'],
+  ]) assert.equal((await island(body, value)).reasons, '', `${body} ${value}`);
+  // Its own `global` isn't the runtime's.
+  assert.match((await island('const global = { process: { env: { KEY: "shown" } } };', 'global.process.env.KEY')).text, /global\.process\.env\.KEY/);
+  assert.match((await island('/* typeof process */', 'process.platform')).reasons, /browsers have no process\.platform/);
+});
+
+test('every way to read a public Vite variable is renamed or refused', async (t) => {
+  const route = async (value, before = '') => {
+    const made = await startApp(t, { 'src/routes/index.tsx': `import { createFileRoute } from "@tanstack/react-router"; import { C } from "../c"; export const Route = createFileRoute("/")({ component: () => <C /> });`, 'src/c.tsx': `import { useReducer } from "react"; ${before} export function C() { const [n, go] = useReducer((x: number) => x + 1, 1); return <p onClick={go}>{n}{${value}}</p>; }` });
+    return { reasons: reasons(made), text: [...made.browser.values()].join('\n') };
+  };
+  for (const read of ['import.meta.env.VITE_A', 'import.meta.env?.VITE_A', 'import.meta.env["VITE_A"]', '(import.meta.env as any).VITE_A', 'import.meta.env && import.meta.env.VITE_A']) {
+    const { reasons: refused, text } = await route(read);
+    assert.equal(refused, '', read);
+    assert.match(text, /import\.meta\.env\.PUBLIC_A/, read);
+    assert.doesNotMatch(text, /VITE_A/, read);
+  }
+  for (const [value, before] of [['env.VITE_A', 'const env = import.meta.env;'], ['m.env.VITE_A', 'const m = import.meta;'], ['VITE_A', 'const { VITE_A } = import.meta.env;']]) assert.match((await route(value, before)).reasons, /read each environment variable by its own name/, before);
+});

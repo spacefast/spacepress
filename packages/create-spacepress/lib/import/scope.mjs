@@ -121,7 +121,8 @@ export function hosts(program) {
   const found = new Set();
   traverse({ type: 'File', program }, {
     Identifier(path) {
-      if (!/^(process|globalThis|global|window|self)$/.test(path.node.name) || !path.isReferencedIdentifier()) return;
+      if (!/^(process|globalThis|global|window|self)$/.test(path.node.name) || !path.isReferencedIdentifier() || path.parent.type === 'TSParameterProperty') return;
+      if (path.findParent((item) => isType(item.node))) return;
       const binding = path.scope.getBinding(path.node.name);
       // `declare const process` only gives it a type.
       if (!binding || binding.path.node.declare || binding.path.parent.declare) found.add(path.node);

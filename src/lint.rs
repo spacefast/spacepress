@@ -1,7 +1,8 @@
-//! Compile-time OXC AST lint checks with deterministic auto-fix support.
+//! Compile-time lint checks: spelling, from the OXC AST and with deterministic auto-fixes, and what
+//! the compiler reports without refusing the source ([`from_diag`]).
 //!
 //! Warnings are non-fatal: they are reported during `spacepress check`, `spacepress build`,
-//! and in the browser WASM compiler (`Output.lintWarnings`), and can be auto-fixed via
+//! and in the browser WASM compiler (`Output.lintWarnings`), and those with a `replacement` can be auto-fixed via
 //! `spacepress check --fix` or the one-click Auto-fix button in browser sandboxes.
 
 use oxc_allocator::Allocator;
@@ -39,7 +40,9 @@ pub struct Warning {
     pub utf16_start: usize,
     pub utf16_end: usize,
     pub found: String,
-    pub replacement: &'static str,
+    /// The auto-fix; `None` when a person has to choose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<&'static str>,
     pub message: String,
 }
 
@@ -66,8 +69,41 @@ pub fn check_project_with_layout(root: &Path, layout: &crate::layout::Layout) ->
             check_source_unsorted(path, &rel_str, source, &mut warnings);
         }
     });
-    warnings.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start.cmp(&b.start)));
     warnings
+}
+
+/// A compiler finding that doesn't stop the build, as a warning at its span.
+pub fn from_diag(
+    root: &Path,
+    layout: &crate::layout::Layout,
+    rule: &'static str,
+    diag: &crate::diag::Diag,
+) -> Option<Warning> {
+    let (file, line, column) = crate::diag::position(diag.span, root)?;
+    if Path::new(&file).is_absolute() || !should_lint(Path::new(&file), layout) {
+        return None;
+    }
+    let source = crate::diag::file_source(diag.span.file)?;
+    let (start, end) = (diag.span.start as usize, diag.span.end as usize);
+    let found = source.get(start..end)?.to_string();
+    let utf16_start = source[..start].encode_utf16().count();
+    Some(Warning {
+        rule,
+        path: root.join(&file),
+        file,
+        line,
+        column,
+        start,
+        end,
+        utf16_start,
+        utf16_end: utf16_start + found.encode_utf16().count(),
+        found,
+        replacement: None,
+        message: match &diag.help {
+            Some(help) => format!("{}; {help}", diag.message),
+            None => diag.message.clone(),
+        },
+    })
 }
 
 fn should_lint(rel: &Path, layout: &crate::layout::Layout) -> bool {
@@ -151,7 +187,7 @@ impl<'a> CapitalPDangitVisitor<'a> {
                     utf16_start,
                     utf16_end,
                     found: needle.to_string(),
-                    replacement,
+                    replacement: Some(replacement),
                     message: format!(
                         "{replacement} should be spelled with a capital P, dangit (`{needle}` -> `{replacement}`)."
                     ),
@@ -812,13 +848,14 @@ pub fn apply_fixes(warnings: &[Warning]) -> Result<(usize, usize), FixError> {
         let mut last_start = usize::MAX;
         let mut file_fixes = 0;
         for w in list {
+            let Some(replacement) = w.replacement else { continue };
             if w.end > source.len() || w.start > w.end || w.end > last_start {
                 continue;
             }
             if source.get(w.start..w.end) != Some(w.found.as_str()) {
                 continue;
             }
-            source.replace_range(w.start..w.end, w.replacement);
+            source.replace_range(w.start..w.end, replacement);
             last_start = w.start;
             file_fixes += 1;
         }
@@ -863,7 +900,10 @@ export default function Page() {
 }
 "#;
         let warnings = lint_tsx(src);
-        let found: Vec<(&str, &str)> = warnings.iter().map(|w| (w.found.as_str(), w.replacement)).collect();
+        let found: Vec<(&str, &str)> = warnings
+            .iter()
+            .map(|w| (w.found.as_str(), w.replacement.unwrap()))
+            .collect();
         assert_eq!(
             found,
             vec![
@@ -984,7 +1024,10 @@ try {} catch ({ message = "Built on Wordpress" }: any) {}
 namespace Demo { export const note = "Spacepress"; }
 "#;
         let warnings = lint_tsx(src);
-        let found: Vec<(&str, &str)> = warnings.iter().map(|w| (w.found.as_str(), w.replacement)).collect();
+        let found: Vec<(&str, &str)> = warnings
+            .iter()
+            .map(|w| (w.found.as_str(), w.replacement.unwrap()))
+            .collect();
         assert_eq!(
             found,
             vec![

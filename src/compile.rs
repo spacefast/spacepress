@@ -733,6 +733,8 @@ pub struct Compiler<'a, 'p> {
     pub abilities: crate::wordpress::abilities::Catalog,
     /// What the compiled code uses from WordPress, in source order (see [`Compiler::use_wordpress`]).
     pub wordpress_uses: Vec<WordPressUse>,
+    /// Literal crypto options that fail on every request (`crypto_literals`): warnings, not refusals.
+    pub crypto_warnings: Vec<Diag>,
     /// `(table, column)` pairs a compiled `where` or `orderBy` names: candidates for an index (spec §2.9).
     pub queried: std::collections::BTreeSet<(String, String)>,
     /// The plugin whose root is compiling, and its name; `None` for the app's own code.
@@ -930,6 +932,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             plugin_names: ext.uses.iter().map(|p| p.name.clone()).collect(),
             abilities: crate::wordpress::abilities::Catalog::default(),
             wordpress_uses: Vec::new(),
+            crypto_warnings: Vec::new(),
             queried: std::collections::BTreeSet::new(),
             client: None,
             form_scope: None,

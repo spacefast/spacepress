@@ -779,7 +779,7 @@ fn emit_lint_warnings(warnings: &[crate::lint::Warning]) {
     for w in warnings {
         eprintln!("warning[{}]: {}:{}:{}: {}", w.rule, w.file, w.line, w.column, w.message);
     }
-    if !warnings.is_empty() {
+    if warnings.iter().any(|w| w.replacement.is_some()) {
         eprintln!("  = help: run `spacepress check --fix` to auto-fix");
     }
 }

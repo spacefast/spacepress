@@ -538,7 +538,7 @@ class Play extends HTMLElement {
             el("span", { className: "sp-sb-warn-rule", textContent: `warning[${w.rule}]` }),
             locBtn,
             el("span", { className: "sp-sb-warn-msg", textContent: w.message }),
-            fixBtn,
+            ...(w.replacement ? [fixBtn] : []),
           ),
         );
       }

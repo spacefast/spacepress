@@ -39,7 +39,7 @@ pub struct Built {
     pub api_d_ts: String,
     /// Destructive steps in the new migrations.
     pub warnings: Vec<String>,
-    /// Compile-time OXC AST lint warnings (e.g. `capital_P_dangit`), with auto-fix spans.
+    /// Compile-time lint warnings, some with an auto-fix (`crate::lint`).
     pub lint_warnings: Vec<crate::lint::Warning>,
     /// Declared WordPress plugins outside `wp_plugins/supported.json`; they still install.
     pub unsupported_plugins: Vec<String>,
@@ -258,6 +258,7 @@ pub(crate) fn build_with_options(
     let islands;
     let react_islands;
     let wordpress_uses;
+    let crypto_warnings;
     let queried;
     let route_effects;
     let route_calls;
@@ -337,6 +338,7 @@ pub(crate) fn build_with_options(
         islands = std::mem::take(&mut c.islands);
         react_islands = std::mem::take(&mut c.react_islands);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
+        crypto_warnings = std::mem::take(&mut c.crypto_warnings);
         queried = std::mem::take(&mut c.queried);
         for ((slot, name), root) in slots.iter().zip(&roots) {
             if let Slot::Hook { table, kind } = slot {
@@ -731,7 +733,13 @@ pub(crate) fn build_with_options(
             .is_some()
             .then(|| crate::runtime_schema::references_with_layout(&schema, &program.root, &program.layout));
         let theme_css = crate::theme::tokens(schema.style.as_ref());
-        let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
+        let mut lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
+        lint_warnings.extend(
+            crypto_warnings
+                .iter()
+                .filter_map(|found| crate::lint::from_diag(root, &program.layout, "crypto_literal", found)),
+        );
+        lint_warnings.sort_by(|a, b| (&a.file, a.start).cmp(&(&b.file, b.start)));
         Emitted {
             api_js,
             api_d_ts,

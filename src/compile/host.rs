@@ -291,8 +291,8 @@ impl Compiler<'_, '_> {
             ExprKind::Member {
                 obj, prop, prop_span, ..
             } => {
-                if !self.in_javascript() && self.is_subtle(obj)? {
-                    crypto_literals::subtle(prop, args)?;
+                if self.is_subtle(obj)? {
+                    self.crypto_warning(crypto_literals::subtle(prop, args));
                 }
                 if self.is_global(obj, "crypto") {
                     return self.web_crypto_call(prop, args, *prop_span, span).map(Some);
@@ -417,6 +417,7 @@ impl Compiler<'_, '_> {
             return Ok(None);
         }
         self.host_use(HostUse::Crypto("createHash"), obj.span)?;
+        self.crypto_warning(crypto_literals::node("createHash", create_args));
         let algorithm = self.javascript_arg(algorithm)?;
         let data = self.javascript_arg(data)?;
         let encoding = self.javascript_arg(encoding)?;
@@ -444,8 +445,8 @@ impl Compiler<'_, '_> {
             }
         }
         self.host_use(HostUse::Crypto(f), span)?;
-        if module == BuiltinModule::Crypto && !self.in_javascript() {
-            crypto_literals::node(f, args)?;
+        if module == BuiltinModule::Crypto {
+            self.crypto_warning(crypto_literals::node(f, args));
         }
         let mut parts = Vec::new();
         for (i, arg) in args.iter().enumerate() {
@@ -795,6 +796,17 @@ impl Compiler<'_, '_> {
             format!("\\SpacePress\\Fetch::call({url_php}, {init}{})", self.fetch_hosts()),
             Ty::Promise(Box::new(Ty::Host(HostTy::Response))),
         ))
+    }
+
+    /// Records what a literal check found, once however often the call is compiled. The code may sit
+    /// behind a flag or in a `try`, so the build goes on. Imported JavaScript isn't the app's to fix.
+    fn crypto_warning(&mut self, checked: Result<()>) {
+        if let Err(found) = checked
+            && !self.in_javascript()
+            && !self.crypto_warnings.iter().any(|w| w.span == found.span)
+        {
+            self.crypto_warnings.push(found);
+        }
     }
 
     /// `crypto.subtle`, or `subtle` from node:crypto.

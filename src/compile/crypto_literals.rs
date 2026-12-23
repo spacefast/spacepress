@@ -1,7 +1,6 @@
 //! Literal algorithm names and options of `node:crypto` and Web Crypto calls that would fail on every
-//! request. @types/node types them as `string` or `number`, so the type checker accepts them. Only
-//! typed sources are checked: an npm package may name an algorithm on a path an app never takes.
-//! The runtime (`runtime/SpacePress/Node`) still checks every value.
+//! request, reported as build warnings. @types/node types them as `string` or `number`, so the type
+//! checker accepts them. The runtime (`runtime/SpacePress/Node`) still checks every value.
 use super::*;
 
 const HASHES: &[&str] = &[
@@ -94,7 +93,7 @@ fn text(value: Option<&Expr>) -> Option<&str> {
     }
 }
 
-/// Refuses a string literal that `known` doesn't accept.
+/// Reports a string literal that `known` doesn't accept.
 fn name(value: Option<&Expr>, what: &str, supported: &[&str], known: impl Fn(&str) -> bool) -> Result<()> {
     match value {
         Some(Expr {
@@ -235,7 +234,7 @@ pub(super) fn subtle(method: &str, args: &[ArrEl]) -> Result<()> {
     }
 }
 
-/// Refuses a literal key usage that no key of `algorithm` (in upper case) can have.
+/// Reports a literal key usage that no key of `algorithm` (in upper case) can have.
 fn usages(algorithm: &str, list: Option<&Expr>) -> Result<()> {
     let allowed: &[&str] = match algorithm {
         "AES-GCM" | "AES-CBC" | "RSA-OAEP" => &["encrypt", "decrypt", "wrapKey", "unwrapKey"],

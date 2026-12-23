@@ -2615,21 +2615,39 @@ fn node_modules_typed_use_matches_node() {
     assert_eq!(actual, expected, "generated PHP differs from Node");
 }
 
-/// A literal algorithm or option that fails on every request is refused at build time in typed code.
+/// A literal algorithm or option that fails on every request is a warning at the literal in typed
+/// code, and the project still builds: the call may sit behind a flag or in a `try`.
 #[test]
-fn crypto_literals_that_always_fail_are_refused_at_build_time() {
-    let handler = |call: &str| {
-        format!(
-            "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as c from 'node:crypto';\nexport const a = mutation({{}}, async () => {{ const k = Buffer.alloc(32); {call}; return 1; }});\nexport default defineConfig({{ name: 'crypto-literals' }});\n"
+fn crypto_literals_that_always_fail_are_build_warnings() {
+    let project = |calls: &[&str]| {
+        let lines: String = calls
+            .iter()
+            .map(|call| format!("    try {{ {call}; }} catch {{ failed += 1; }}\n"))
+            .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            format!(
+                "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as c from 'node:crypto';\nexport default defineConfig({{ name: 'crypto-literals' }});\nexport const probe = mutation({{}}, async () => {{ const k = Buffer.alloc(32); let failed = 0;\n{lines}    return failed;\n}});\n"
+            ),
         )
+        .unwrap();
+        tmp
     };
     let cases = [
-        ("c.createCipheriv('aes-256-gmc', k, k)", "no cipher `aes-256-gmc`"),
+        (
+            "c.createCipheriv('aes-256-gmc', k, k)",
+            "no cipher `aes-256-gmc`; did you mean `aes-256-gcm`?",
+        ),
         (
             "c.createDecipheriv('aes-256-gcm', k, k, { authTagLength: 7 })",
             "7 is not a valid AES-GCM tag length",
         ),
-        ("c.createHash('sha265')", "no digest `sha265`"),
+        ("c.createHash('sha265')", "no digest `sha265`; did you mean `sha256`?"),
+        (
+            "c.createHash('sha265').update('a').digest('hex')",
+            "no digest `sha265`; did you mean `sha256`?",
+        ),
         ("c.createHmac('sha-265', k)", "no digest `sha-265`"),
         ("c.sign('sha265', k, 'key')", "no digest `sha265`"),
         (
@@ -2665,24 +2683,39 @@ fn crypto_literals_that_always_fail_are_refused_at_build_time() {
             "`sign` is not a key usage of AES-GCM",
         ),
     ];
-    for (call, message) in cases {
-        let report = refused(handler(call));
+    let failing = project(&cases.map(|(call, _)| call));
+    let (_, report) = checked(failing.path());
+    assert_eq!(report["diagnostics"], json!([]), "{report}");
+    let warnings = report["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), cases.len(), "{report}");
+    let source = std::fs::read_to_string(failing.path().join("spacepress.config.ts")).unwrap();
+    for (i, ((call, message), warning)) in cases.iter().zip(warnings).enumerate() {
         assert!(
-            report["diagnostics"][0]["message"].as_str().unwrap().contains(message),
-            "{call}: {report}"
+            warning["message"].as_str().unwrap().contains(message),
+            "{call}: {warning}"
         );
+        assert_eq!(warning["rule"], "crypto_literal");
+        assert_eq!(warning["file"], "spacepress.config.ts");
+        assert_eq!(warning["line"], i + 5, "{call}: {warning}");
+        let at = |key: &str| usize::try_from(warning[key].as_u64().unwrap()).unwrap();
+        assert_eq!(warning["found"], source[at("start")..at("end")], "{warning}");
+        assert!(warning.get("replacement").is_none(), "nothing to auto-fix: {warning}");
     }
-    let accepted = [
+    // The runtime still refuses every one of them.
+    let content = build_wp(failing.path());
+    assert_eq!(run_probe(&content, "crypto-literals", ANONYMOUS), cases.len());
+
+    let accepted = project(&[
         "c.createHash('RSA-SHA256'); c.createHash('sha2-512'); c.createSign('sha256WithRSAEncryption'); c.createSign('ripemd160')",
         "c.createCipheriv('AES-256-GCM', k, k, { authTagLength: 12 }); c.createHash(String('x' + k.length))",
         // Options the operation ignores.
         "c.createCipheriv('aes-256-cbc', k, k, { authTagLength: 7 }); c.publicEncrypt({ key: 'key', padding: 1, oaepHash: 'sha265' }, k)",
         "await crypto.subtle.sign({ name: 'HMAC', hash: 'SHA265' }, k, k)",
         "await crypto.subtle.digest({ name: 'sha-256' }, k); await crypto.subtle.generateKey({ name: 'hmac', hash: { name: 'SHA-1' } }, true, ['sign'])",
-    ];
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("spacepress.config.ts"), handler(&accepted.join("; "))).unwrap();
-    build_wp(tmp.path());
+    ]);
+    let (_, report) = checked(accepted.path());
+    assert_eq!(report["diagnostics"], json!([]), "{report}");
+    assert!(report.get("warnings").is_none(), "{report}");
 }
 
 /// `spacepress check --json` reports each plugin's package, integrity, locked and inferred grant, and

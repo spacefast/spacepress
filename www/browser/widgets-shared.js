@@ -75,7 +75,7 @@ export function inlineAnnotation(annotation, onFix) {
   if (item.help) {
     row.append(el("span", { className: "sp-inline-diag-help", textContent: `— ${item.help}` }));
   }
-  if (isWarn && item.warning) {
+  if (isWarn && item.warning?.replacement) {
     const fixBtn = el("button", { type: "button", className: "sp-sb-autofix", textContent: "Auto-fix" });
     fixBtn.onclick = (e) => {
       e.preventDefault();
@@ -158,7 +158,7 @@ export function applyFixes(text, warnings) {
   let next = text;
   let lastStart = Infinity;
   for (const w of [...warnings].sort((a, b) => b.utf16Start - a.utf16Start)) {
-    if (w.utf16End > lastStart) continue;
+    if (!w.replacement || w.utf16End > lastStart) continue;
     if (next.slice(w.utf16Start, w.utf16End) !== w.found) continue;
     next = next.slice(0, w.utf16Start) + w.replacement + next.slice(w.utf16End);
     lastStart = w.utf16Start;

@@ -58,3 +58,19 @@ export const typedWebCrypto = mutation({}, async () => {
 });
 
 export default defineConfig({ name: "node-typed" });
+
+// A literal algorithm that can't work is a build warning: these paths handle it themselves.
+export const typedUnavailableDigests = mutation({}, () => {
+  const digest = (legacy: boolean): string => {
+    if (legacy) return createHash("sha265").update("a").update("b").digest("hex") as string;
+    return createHash("sha256").update("a").digest("hex");
+  };
+  const caught = (run: () => string): string => {
+    try { return run(); } catch { return "fallback"; }
+  };
+  return [
+    digest(process.env.SPACEPRESS_LEGACY_DIGEST === "1"), caught(() => digest(true)),
+    caught(() => createHash("sha265").update("a").digest("hex")),
+    caught(() => String(nodeCrypto.createHmac("sha265", "key"))),
+  ];
+});

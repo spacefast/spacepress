@@ -29,6 +29,6 @@ export const staticList = (pages) => `// The pages whose data is loaded before e
 ${pages.map((page, i) => `import * as page${i} from ${JSON.stringify(`./${page.script.slice('data/'.length)}`)};`).join('\n')}
 
 export default [
-${pages.map(({ out, route, component, from, metadata }, i) => `  { load: page${i}, out: ${JSON.stringify(out)}, route: ${JSON.stringify(route)}, component: ${JSON.stringify(component)}, from: ${JSON.stringify(from)}, metadata: ${JSON.stringify(metadata)} },`).join('\n')}
+${pages.map(({ out, route, component, from, metadata, live }, i) => `  { load: page${i}, out: ${JSON.stringify(out)}, route: ${JSON.stringify(route)}, component: ${JSON.stringify(component)}, from: ${JSON.stringify(from)}, metadata: ${JSON.stringify(metadata)}${live ? `, live: ${JSON.stringify(live)}` : ''} },`).join('\n')}
 ];
 `;

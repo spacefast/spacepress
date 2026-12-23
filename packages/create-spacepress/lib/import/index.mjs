@@ -105,6 +105,8 @@ function output(state) {
   customServers(state);
   const manifest = structuredClone(project.manifest);
   const used = packagesInUse(state);
+  // A browser file keeps the panel it imports.
+  for (const file of state.browser.keys()) if (project.module(file).imports.some((item) => item.source === '@tanstack/react-devtools')) used.add('@tanstack/react-devtools');
   // Tailwind's plugins load it from beside them.
   const needsTailwind = (dep) => { try { return Boolean(manifestAt(join(project.root, 'node_modules', dep)).peerDependencies?.tailwindcss); } catch { return false; } };
   if (state.tailwind && Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).some((dep) => !FRAMEWORK_PACKAGES.test(dep) && needsTailwind(dep))) used.add('tailwindcss');

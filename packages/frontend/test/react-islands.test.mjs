@@ -297,11 +297,11 @@ test('an island drawn during the build reads what the browser would, and no priv
   assert.equal(process.env.ISLAND_HOST, 'api.example.test');
 });
 
-test('the HTML drawn at build time uses the class names of the built stylesheet', async (t) => {
+async function cssModuleName(t, project) {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.css-modules-', import.meta.url)));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, 'sp/components'), { recursive: true });
-  await writeFile(path.join(root, 'package.json'), '{"private":true,"type":"module"}');
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: project, private: true, type: 'module' }));
   await writeFile(path.join(root, 'sp/theme.css'), '@import "tailwindcss";');
   await writeFile(path.join(root, 'sp/components/note.module.css'), '@reference "../theme.css";\n.note {\n  @apply text-lg leading-relaxed;\n}\n');
   await writeFile(path.join(root, 'sp/components/Note.tsx'), 'import styles from "./note.module.css";\nexport function Note() { return <p className={styles.note}>Hi</p>; }');
@@ -311,4 +311,10 @@ test('the HTML drawn at build time uses the class names of the built stylesheet'
   const sheets = (await readdir(built, { recursive: true })).filter((file) => file.endsWith('.css'));
   const css = (await Promise.all(sheets.map((file) => readFile(path.join(built, file), 'utf8')))).join('\n');
   assert.ok(css.includes(`.${name}{`), `${name} isn't in ${css.slice(0, 200)}`);
+  return name;
+}
+
+test('the HTML drawn at build time uses the class names of the built stylesheet', async (t) => {
+  const names = [await cssModuleName(t, 'garden'), await cssModuleName(t, 'bakery')];
+  assert.notEqual(names[0], names[1], 'two apps on one site keep their styles apart');
 });

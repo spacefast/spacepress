@@ -307,6 +307,9 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     }
     if (target && /\.mdx$/.test(target) && !item.typeOnly) {
       if (specifiers.some((part) => part.type !== 'ImportDefaultSpecifier')) block(node, 'only the content of an MDX file can be imported. Move its other exports to a .ts file');
+      // `<Note components={…} />` changes the elements inside, which the converted file no longer reads.
+      const local = specifiers[0]?.local.name;
+      for (const use of uses(program).found) if (use.name === local && !use.type && !(/^JSX(Opening|Closing)Element$/.test(use.parent.type) && !use.parent.attributes?.length)) block(use.node, `render <${local} /> without props, straight in the markup. Its MDX file becomes fixed elements`);
       edits.replace(src.start, src.end, JSON.stringify(relativeImport(out, mdxComponent(plan, target))));
       continue;
     }

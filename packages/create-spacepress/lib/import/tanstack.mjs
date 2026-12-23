@@ -232,7 +232,7 @@ function convert(plan, file, { dir, root = false, layout = false }) {
       if (!headFn) { plan.block(file, 'write head() as one returned object'); return undefined; }
       const value = evaluate(headFn, project.scopeAt(file, headNode), (node) => edits.render(node.start, node.end));
       if (!value || value instanceof Code) { plan.block(file, 'head() builds its tags in a way the importer can\'t read. Return a plain object'); return undefined; }
-      return source(tanstackMetadata(plan, first.length ? { ...value, scripts: [...first, ...(value.scripts ?? [])] } : value, file, (name) => {
+      return source(tanstackMetadata(plan, first.length && Array.isArray(value.scripts ?? []) ? { ...value, scripts: [...first, ...(value.scripts ?? [])] } : value, file, (name) => {
         const item = module.imports.find((entry) => entry.node?.specifiers?.some((specifier) => specifier.local.name === name));
         if (!item?.target) return false;
         useStyle(plan, api, item.target);

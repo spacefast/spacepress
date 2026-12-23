@@ -1320,10 +1320,42 @@ test('a server that only starts Next.js is left out, and one that does more is r
     plain.replace('const { createServer } = require("node:http");', 'const { createSecureServer } = require("node:http2"); const createServer = (fn) => createSecureServer({ requestCert: true }, fn);'),
     'const { createSecureServer } = require("node:http2"); const next = require("next"); const app = next({}); const handle = app.getRequestHandler(); app.prepare().then(() => { createSecureServer({ requestCert: true }, handle).listen(3000); });',
   ]) await refuses(t, { ...site, 'package.json': manifest(scripts), 'server.js': code }, /server\.js this file starts the app's own server/);
-  // Something loaded beside it may check requests.
-  await refuses(t, { ...site, 'package.json': manifest({ ...scripts, start: 'node -r ./guard.js server.js' }), 'guard.js': '', 'server.js': plain }, /may load more than the server/);
-  await refuses(t, { ...site, ...compiled, 'nodemon.json': '{ "exec": "ts-node -r ./guard.ts server.ts" }', 'guard.ts': '' }, /nodemon\.json .*may load more than the server/);
-  await refuses(t, { ...site, 'package.json': manifest(scripts), 'server.js': plain, 'Dockerfile': 'CMD ["node", "./server.js"]' }, /server\.js this file starts the app's own server/);
+  // What starts it may load a check first.
+  const own = /server\.[jt]s this file starts the app's own server/;
+  const guard = 'node -r ./guard.js server.js';
+  for (const files of [
+    { 'package.json': manifest({ ...scripts, start: guard }) },
+    { 'package.json': manifest({ ...scripts, start: 'node -r ./guard server' }) },
+    { 'package.json': manifest({ ...scripts, start: 'node .' }, { main: 'server.js' }) },
+    { 'package.json': manifest({ ...scripts, start: 'sh start.sh' }), 'start.sh': guard },
+    { 'package.json': manifest({ ...scripts, start: 'nodemon' }, { nodemonConfig: { exec: guard } }) },
+    { 'nodemon.json': '{ "execMap": { "js": "node -r ./guard.js" } }' },
+    { 'nodemon.json': '{ "exec": "node -r ./guard.js" }' },
+    { 'nodemon.json': '{ "env": { "GUARD": "1" } }' },
+    { Dockerfile: 'CMD ["node", "-r", "./guard.js", "server.js"]' },
+    { Procfile: `web: ${guard}` },
+    { '.npmrc': 'node-options=--require ./guard.js' },
+    { 'server.js': plain.replace('process.env.PORT || 3000', '"/run/guarded.sock"') },
+    { 'server.js': plain.replace('const dev =', 'const port = "/run/guarded.sock"; const dev =').replace('process.env.PORT || 3000', 'port') },
+  ]) await refuses(t, { ...site, 'package.json': manifest(scripts), 'server.js': plain, 'guard.js': '', ...files }, own);
+  for (const files of [
+    { 'nodemon.json': '{ "exec": "ts-node -r ./guard.ts server.ts" }' },
+    { 'tsconfig.server.json': '{ "include": ["server.ts"], "ts-node": { "require": ["./guard.ts"] } }' },
+    { 'package.json': manifest({ dev: 'nodemon', build: 'next build', start: 'node build/server.js' }) },
+  ]) await refuses(t, { ...site, ...compiled, 'guard.ts': '', ...files }, own);
+  // Beside another config, Next.js would read that one.
+  await refuses(t, { ...site, 'package.json': manifest({ dev: 'node src/server.js', build: 'cd src && next build' }), 'src/server.js': plain.replace('next({ dev })', 'next({ dev, dir: __dirname })'), 'src/next.config.js': 'module.exports = { async headers() { return []; } };' }, /src\/server\.js this file starts the app's own server/);
+});
+
+test('the config Next.js reads is the one that is checked', async (t) => {
+  const manifest = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
+  const rules = 'module.exports = { async headers() { return []; } };';
+  // A linter that is given `.next src` doesn't run Next.js there.
+  for (const lint of ['eslint --ignore-pattern .next src', 'eslint -c next src/', 'eslint --plugin @next/next src'])
+    await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build', lint }), 'next.config.js': rules, 'app/page.tsx': page }, /next\.config\.js next\.config `headers` changes/);
+  await refuses(t, { 'package.json': manifest({ build: 'cd src && next build' }), 'src/next.config.js': rules, 'app/page.tsx': page }, /src\/next\.config\.js can't tell whether Next\.js reads this config/);
+  await refuses(t, { 'package.json': manifest({ dev: 'next dev src', build: 'next build --webpack src' }), 'next.config.js': rules, 'src/next.config.js': '', 'app/page.tsx': page }, /next\.config\.js Next\.js runs in src\/ here/);
+  await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build src' }), 'app/page.tsx': page }, /some scripts run Next\.js in src\//);
 });
 
 test('Firebase rules that only forward to Next.js go with it', async (t) => {
@@ -1362,7 +1394,10 @@ test('an imported MDX file becomes a component with the elements it compiles to'
     [{ 'next.config.js': config('({ options: { remarkPlugins: [guard] } })') }, /config changes how Markdown is compiled/],
     [{ 'next.config.js': config('()', 'experimental: { mdxRs: { mdxType: "gfm" } }') }, /config changes how Markdown is compiled/],
     [{ 'app/note.mdx': 'import { Gate } from "./gate";\n\n<Gate>Words</Gate>\n' }, /imports code, renders components/],
+    [{ 'mdx-components.tsx': 'export const useMDXComponents = (all: any) => all;', 'src/mdx-components.tsx': heading }, /src\/mdx-components\.tsx replaces the elements/],
     [{ 'app/note.mdx': '# {process.env.KEY}\n' }, /imports code, renders components/],
+    [{ 'app/page.tsx': 'import Note from "./note.mdx"; const Big = (props: any) => <h1 className="big">{props.children}</h1>; export default function Page() { return <Note components={{ h1: Big }} />; }' }, /render <Note \/> without props/],
+    [{ 'app/wrap.tsx': 'export function Wrap({ of: Of }: any) { return <Of components={{}} />; }', 'app/page.tsx': 'import Note from "./note.mdx"; import { Wrap } from "./wrap"; export default function Page() { return <Wrap of={Note} />; }' }, /render <Note \/> without props/],
     [{ 'app/page.tsx': 'import * as note from "./note.mdx"; export default function Page() { return <p>{note.title}</p>; }' }, /only the content of an MDX file can be imported/],
   ]) await refuses(t, files(more), expected);
 });
@@ -1377,6 +1412,8 @@ test('TanStack\'s default template keeps its theme script and loses only the dev
   assert.doesNotMatch(made, /Devtools|ScriptOnce/);
   assert.match(state.notes.map(({ reason }) => reason).join('\n'), /TanStackDevtools left out/);
   await refuses(t, files(own('', '<ScriptOnce>{location.href}</ScriptOnce>')), /write this script as one fixed text/, start);
+  await refuses(t, files(own('', '<HeadContent /><ScriptOnce>{THEME}</ScriptOnce>')), /in metadata it would run first/, start);
+  await refuses(t, files(own('').replace('head: () => ({ meta: [{ title: "Start" }], scripts: [{ src: "/later.js" }] })', 'loader: async () => ({ list: [] }), head: ({ loaderData }) => ({ scripts: loaderData.list })')), /head tags depend on the request/, start);
   await refuses(t, files(own('<ScriptOnce>{THEME}</ScriptOnce>')), /ScriptOnce from @tanstack\/react-router has no automatic/, start);
 });
 

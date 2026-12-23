@@ -1,6 +1,6 @@
 // A server file of the app's own that only starts Next.js and hands it every request. WordPress takes its
 // place. Like simple.mjs, this knows a short list of forms, and everything else counts as doing more.
-import { isFunction, keyOf, unwrap } from './ast.mjs';
+import { isFunction, keyOf, unwrap, walk } from './ast.mjs';
 import { isType } from './scope.mjs';
 
 /** What such a file may use from Node and Firebase. */
@@ -13,6 +13,7 @@ const required = (node) => node?.type === 'CallExpression' && node.callee.name =
 /** Whether `program` does nothing but start Next.js and pass each request on as it came. */
 export function onlyStarts(program) {
   let passes = false;
+  const inits = new Map();
   const module = (spec) => { const name = spec.replace(/^node:/, ''); return name === 'next' ? 'next' : Object.hasOwn(LIBRARY, name) ? `library ${name}` : /^\.\/(src\/)?next\.config(\.\w+)?$/.test(name) ? 'value' : undefined; };
   /** What a member of something is, or undefined when this file may not use it. */
   const member = (on, name) => {
@@ -90,9 +91,18 @@ export function onlyStarts(program) {
     if (on === 'firebase') return name === 'onRequest' && args.length === 1 && listener(args[0], names) ? 'function' : undefined;
     if (on === 'ready' && name === 'then') { const [fn, more] = args; return !more && isFunction(fn) && !fn.params.length && fn.body.type === 'BlockStatement' && statements(fn.body.body, new Map(names)) ? 'started' : undefined; }
     if (on === 'server' && name === 'on') return args.length === 2 && ((args[0].value === 'request' && listener(args[1], names)) || (args[0].value === 'error' && says(args[1], names))) ? 'server' : undefined;
-    // A second address, such as "127.0.0.1", would keep visitors out.
-    if (on === 'server' && name === 'listen') { const [port, fn, more] = args; return !more && port && kind(port, names) === 'value' && (!fn || says(fn, names)) ? 'server' : undefined; }
+    // A second address, such as "127.0.0.1", would keep visitors out, and so would a socket file.
+    if (on === 'server' && name === 'listen') { const [port, fn, more] = args; return !more && port && numeric(port) && kind(port, names) === 'value' && (!fn || says(fn, names)) ? 'server' : undefined; }
     return undefined;
+  }
+  /** Whether a port can't be fixed text that isn't a number. */
+  function numeric(raw) {
+    let sure = true;
+    walk(raw, (node) => {
+      if (node.type === 'StringLiteral' && !/^\d*$/.test(node.value)) sure = false;
+      if (node.type === 'Identifier' && inits.has(node.name) && !numeric(inits.get(node.name))) sure = false;
+    });
+    return sure;
   }
   function statements(list, names) {
     return list.every((item) => {
@@ -100,6 +110,7 @@ export function onlyStarts(program) {
       if (item.type === 'ImportDeclaration') return item.specifiers.length > 0 && item.specifiers.every((part) => { const from = module(item.source.value); const found = part.type === 'ImportSpecifier' ? member(from, part.imported.name) : from; if (found) names.set(part.local.name, found); return Boolean(found); });
       if (item.type === 'VariableDeclaration') return item.kind === 'const' && item.declarations.every(({ id, init }) => {
         const found = kind(init, names);
+        if (found === 'value' && id.type === 'Identifier') inits.set(id.name, init);
         const parts = id.type === 'ObjectPattern' ? id.properties.map((part) => [part.value, part.type === 'ObjectProperty' && member(found, keyOf(part))]) : [[id, found]];
         return parts.every(([part, is]) => { if (!is || part?.type !== 'Identifier' || names.has(part.name)) return false; names.set(part.name, is); return true; });
       });

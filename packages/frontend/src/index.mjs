@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
@@ -93,12 +93,21 @@ function frontendResolve(root, { react = true } = {}) {
 }
 
 // Vite hashes a CSS module's compiled text, which Tailwind writes differently for the build and for the
-// HTML drawn ahead of it. The class names come from the file's place instead, so both agree.
-const cssModules = (root) => ({
-  modules: {
-    generateScopedName: (name, file) => `_${name}_${createHash('sha256').update(normalizePath(path.relative(root, file.split('?')[0]))).digest('hex').slice(0, 8)}`,
-  },
-});
+// HTML drawn ahead of it. The class names come from the file's place instead, so both agree. Another app
+// on the site can have a file of the same name, and a .vue file can hold several modules.
+function cssModules(root) {
+  let app = path.basename(root);
+  try { app = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).name ?? app; } catch { /* the folder's name will do */ }
+  return {
+    modules: {
+      generateScopedName(name, id) {
+        const [file, query = ''] = id.split('?');
+        const place = [app, normalizePath(path.relative(root, file)), /(?:^|&)index=(\d+)/.exec(query)?.[1]].join('\n');
+        return `_${name}_${createHash('sha256').update(place).digest('hex').slice(0, 8)}`;
+      },
+    },
+  };
+}
 
 async function statIfPresent(file, inspect = lstat) {
   try {
@@ -1021,7 +1030,9 @@ async function renderStaticSsr(root, islands) {
             // Component accessed browser-only globals during render; fall back to createRoot cleanly.
           }
         }
-      } catch {
+      } catch (error) {
+        // Node reads a whole package, where the browser build skips the files a page doesn't use.
+        if (/does not provide an export named/.test(error?.message ?? '')) console.warn(`${island.source} isn't in the HTML until its JavaScript runs, because a package it imports is broken: ${error.message.split('\n')[0]}`);
         // Module isn't SSR-safe in Node; fall back to client mount cleanly.
       }
       return [island.namespace, rendered];

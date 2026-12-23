@@ -18,24 +18,44 @@ export function startsFramework(project, file) {
   try { ({ imports } = project.module(file)); } catch { return false; }
   return imports.some((item) => !item.typeOnly && !item.target && /^(next$|next\/dist\/|vinxi|nitro|@tanstack\/react-start\/server)/.test(item.source)) || /\brequire\(\s*["']next["']/.test(project.read(file));
 }
-/** Leaves out a server that only starts Next.js, with the settings of the tools that ran it. */
+const ENV = '(?:(?:npx |cross-env |(?:NODE_ENV|PORT)=\\w+ )*)';
+const TOOL = '(?:(?:--project|-[Pp]) (?:\\./)?tsconfig[\\w.-]*\\.json )?';
+/**
+ * Leaves out a server that only starts Next.js, with the settings of the tools that ran it. Anything
+ * around it can load more code first, so every command and setting has to be one of a few known ones.
+ */
 function plainServers(plan) {
   const { project } = plan;
-  plan.servers = new Set(plan.framework === 'Next.js' ? project.files.filter((file) => startsFramework(project, file) && onlyStarts(project.module(file).program)) : []);
-  for (const file of plan.servers) { plan.moved.add(file); plan.note(file, 'left out: it only started Next.js and passed every request on. WordPress serves the site now'); }
-  if (!plan.servers.size) return;
-  // `node -r ./guard.js server.js` loads more than the server.
-  const compiled = new Set([...plan.servers].map((name) => `dist/${posix.basename(name).replace(/\.\w+$/, '')}.js`));
-  const known = (word) => /^((npx|cross-env|node|nodemon|ts-node|tsx|tsc|next|build)|(NODE_ENV|PORT)=\w+|--?(project|P|p|watch)|(\.\/)?(nodemon|tsconfig[\w.-]*)\.json|&&)$/.test(word) || plan.servers.has(word.replace(/^\.\//, '')) || compiled.has(word.replace(/^\.\//, ''));
-  const command = (at, text) => { const words = text.trim().split(/\s+/); if (words.some((word) => plan.servers.has(word.replace(/^\.\//, '')) || /^(\.\/)?dist\//.test(word)) && !words.every(known)) plan.block(at, `"${text}" may load more than the server. Move what else it loads into the app, then start the server alone`); };
-  for (const text of Object.values(project.manifest.scripts ?? {})) command('package.json', text);
-  const names = (value) => [value ?? []].flat().map((item) => String(item).replace(/^\.\//, ''));
-  for (const file of project.files.filter((name) => /^(nodemon|tsconfig\.[\w-]+)\.json$/.test(name))) {
-    const { exec, include, files } = project.json(file);
-    if (/^nodemon/.test(file) && exec) command(file, String(exec));
-    const own = /^nodemon/.test(file) ? names(exec).flatMap((item) => item.split(/\s+/)).some((item) => plan.servers.has(item.replace(/^\.\//, ''))) : [...names(include), ...names(files)].length > 0 && [...names(include), ...names(files)].every((item) => plan.servers.has(item));
-    if (own) { plan.servers.add(file); plan.moved.add(file); }
-  }
+  // In another folder, Next.js could read another config.
+  const found = plan.framework === 'Next.js' ? project.files.filter((file) => !file.includes('/') && startsFramework(project, file) && onlyStarts(project.module(file).program)) : [];
+  if (!found.length) return;
+  const escaped = (name) => name.replace(/[^\w/]/g, '\\$&');
+  const own = found.map(escaped).join('|');
+  const stems = found.map((name) => escaped(name.replace(/\.\w+$/, ''))).join('|');
+  const runs = new RegExp(`^${ENV}(?:(?:node|nodemon|ts-node|tsx) ${TOOL}(?:\\./)?(?:${own})|node (?:\\./)?dist/(?:${stems})\\.js|nodemon)$`);
+  const compiles = new RegExp(`^${ENV}tsc ${TOOL.replace(/\?$/, '').replace(' )', ')')}$`);
+  const plain = (text) => text.split('&&').map((part) => part.trim().replace(/\s+/g, ' ')).every((part) => runs.test(part) || compiles.test(part) || new RegExp(`^${ENV}next( |$)`).test(part));
+  const concerns = (text) => new RegExp(`(^|[\\s/"'])(${own}|(${stems})(?=["'\\s]|$)|nodemon|ts-node)|\\bdist/(${stems})\\b`).test(text);
+  const odd = Object.entries(project.manifest.scripts ?? {}).some(([name, text]) => (/^(dev|start)$/.test(name) || concerns(text)) && !plain(text)) || project.manifest.nodemonConfig || project.manifest['ts-node'];
+  const settings = [];
+  const strange = project.files.some((file) => {
+    if (found.includes(file) || /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|\.gitignore|\.env[\w.]*)$|\.(mdx?|txt|map|css|s[ac]ss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp[34]|webm|zip)$/i.test(file)) return false;
+    if (/^nodemon\.json$/.test(file)) { const { exec, ...rest } = project.json(file); settings.push(file); return (exec !== undefined && !(typeof exec === 'string' && plain(exec) && !/&&/.test(exec))) || Object.keys(rest).some((key) => !/^(watch|ext|\$schema)$/.test(key)); }
+    if (/(^|\/)tsconfig[\w.-]*\.json$/.test(file)) {
+      const { include, files, ...rest } = project.json(file);
+      const list = [include ?? [], files ?? []].flat().map((name) => String(name).replace(/^\.\//, ''));
+      if (list.length && list.every((name) => found.includes(name))) settings.push(file);
+      return Boolean(rest['ts-node']);
+    }
+    if (/^nodemon|^\.nodemon|^\.mocharc/.test(file)) return true;
+    const text = project.read(file);
+    // `CMD ["node", "-r", "./guard.js", "server.js"]`, a shell script or a process manager's file.
+    return /node[-_]options/i.test(text) || new RegExp(`(^|[\\s/"'\`])(${own})(?![\\w.])|\\bdist/(${stems})\\b|\\bnode\\b[^\\n]*[\\s"'/](${stems})(?![\\w-])`, 'm').test(isScript(file) ? text.replace(/^\s*import\b[^\n]*/gm, '') : text);
+  });
+  if (odd || strange) return;
+  for (const file of found) { plan.servers.add(file); plan.note(file, 'left out: it only started Next.js and passed every request on. WordPress serves the site now'); }
+  for (const file of settings) { plan.servers.add(file); plan.note(file, 'left out: it only told a tool how to run that server'); }
+  for (const file of plan.servers) plan.moved.add(file);
 }
 
 /** Host config stays in the project, but its rules stop applying. */
@@ -240,10 +260,17 @@ export function nextConfig(plan) {
   const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
   babelConfig(plan);
   // `next build src/` runs in src/, and reads its settings there.
-  const under = Object.values(plan.project.manifest.scripts ?? {}).some((command) => /\bnext(\s+(dev|build|start))?\s+(\.\/)?src\/?(\s|$)/.test(command));
-  if (under) for (const name of plan.project.files) if (/^(app|pages)\//.test(name)) plan.block(name, 'Next.js runs in src/ here, so it never served this folder. Move it, or run Next.js from the project\'s own folder');
-  if (under) for (const name of plan.project.files) if (/^src\/(public\/|\.babelrc|babel\.config\.|\.env|vercel\.json|[jt]sconfig\.json)/.test(name)) plan.block(name, 'Next.js runs in src/ here, and reads this file there. Move it to the project\'s own folder, and run Next.js from there');
-  const file = plan.project.files.find((name) => (under ? /^src\/next\.config\.\w+$/ : /^next\.config\.\w+$/).test(name));
+  const commands = Object.values(plan.project.manifest.scripts ?? {}).flatMap((text) => text.split(/&&|\|\||[;|&]/)).map((part) => part.trim().split(/\s+/)).map((words) => words.slice(words.findIndex((word) => !/^(npx|cross-env|\w+=\S*)$/.test(word)))).filter(([tool]) => tool === 'next');
+  const inside = commands.filter((words) => words.slice(1).some((word) => /^(\.\/)?src\/?$/.test(word)));
+  const under = inside.length > 0;
+  if (under && inside.length < commands.length) plan.block('package.json', 'some scripts run Next.js in src/ and others in the project\'s own folder. Use one of them');
+  const { files } = plan.project;
+  for (const name of files) {
+    if (under && /^(app|pages)\/|^next\.config\.\w+$/.test(name)) plan.block(name, 'Next.js runs in src/ here, so it never read this. Move it, or run Next.js from the project\'s own folder');
+    else if (under && /^src\/(public\/|\.babelrc|babel\.config\.|\.env|vercel\.json|[jt]sconfig\.json)/.test(name)) plan.block(name, 'Next.js runs in src/ here, and reads this file there. Move it to the project\'s own folder, and run Next.js from there');
+    else if (!under && /^src\/next\.config\.\w+$/.test(name)) plan.block(name, 'can\'t tell whether Next.js reads this config. Move it to the project\'s own folder, or delete it');
+  }
+  const file = files.find((name) => (under ? /^src\/next\.config\.\w+$/ : /^next\.config\.\w+$/).test(name));
   if (!file) return rules;
   const { program } = plan.project.module(file);
   const scope = plan.project.scope(file);

@@ -18,7 +18,7 @@ let text = ''; process.stdin.on('data', (part) => { text += part; }).on('end', a
 function compile({ root }, text, rust) {
   if (!rust) return String(createRequire(join(root, 'package.json'))('@mdx-js/mdx').compileSync(text, { jsx: true }));
   const { status, stdout, stderr } = spawnSync(process.execPath, ['-e', NEXT, root], { input: text, encoding: 'utf8', timeout: 30_000 });
-  if (status !== 0) throw new Error(stderr.trim().split('\n').at(-1) || 'its compiler stopped');
+  if (status !== 0) throw new Error(/^\s*(?:\w*Error.*?: )(.+)$/m.exec(stderr)?.[1] ?? 'its compiler stopped');
   return stdout;
 }
 /** Whether mdx-components leaves every element as it is. */
@@ -34,10 +34,11 @@ function plainElements(project, file) {
 
 /** Why Markdown would lose its look, when the app's mdx-components file gives it elements of its own. */
 export function replacesElements({ project, moved }) {
-  const custom = project.files.find((name) => /^(src\/)?mdx-components\.[jt]sx?$/.test(name));
-  if (!custom) return undefined;
-  if (!plainElements(project, custom)) return `${custom} replaces the elements in this file. Turn it into a component`;
-  moved.add(custom);
+  // With two of them, which one counts depends on the bundler.
+  const custom = project.files.filter((name) => /^(src\/)?mdx-components\.[jt]sx?$/.test(name));
+  const own = custom.find((name) => !plainElements(project, name));
+  if (own) return `${own} replaces the elements in this file. Turn it into a component`;
+  for (const name of custom) moved.add(name);
   return undefined;
 }
 

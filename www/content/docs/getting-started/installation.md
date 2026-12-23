@@ -79,8 +79,8 @@ Add `--dry-run` to see the report without changing anything. WordPress serves it
 
 These need your changes before the import can run:
 
-- **A server of your own that does more than start Next.js.** A `server.js` that only passes each request on is left out, and so is a `firebase.json` that only forwards to it. One that checks requests, sets headers or loads other code needs your changes.
-- **MDX that uses components or plugins.** A plain `.mdx` file imported by a server component becomes a component. `mdx-components` files that replace elements, and remark or rehype plugins, need your changes.
+- **Most servers of your own.** The importer leaves out a `server.js` in the project's folder that only starts Next.js and passes each request on, when `package.json` starts it with a plain command such as `node server.js`. A `firebase.json` that only forwards to it goes too. It refuses a server that does anything else, and one that a Dockerfile, a shell script or extra Node options start.
+- **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).

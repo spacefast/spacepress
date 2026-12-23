@@ -1,7 +1,8 @@
 // Stylesheets: Tailwind 3 entry files become Tailwind 4 ones, and Sass becomes the CSS it compiles to.
 import { createRequire } from 'node:module';
-import { join, posix } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { join, posix, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?/g;
 export const usesTailwind3 = (text) => /@tailwind\s+(base|components|utilities)|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["']/.test(text);
@@ -35,7 +36,11 @@ export function convertStyle(plan, file, out, from = posix.dirname(out)) {
   if (/\.(scss|sass)$/.test(file)) {
     let sass;
     try { sass = createRequire(join(project.root, 'package.json'))('sass'); } catch { plan.block(file, 'install `sass` so the import can compile this stylesheet, or write it as .css'); return ''; }
-    try { text = sass.compile(join(project.root, file), { style: 'expanded', loadPaths: [project.root, join(project.root, 'node_modules')], importers: [{ findFileUrl: (url) => url.startsWith('~') ? pathToFileURL(join(project.root, 'node_modules', url.slice(1))) : null }] }).css; } catch (error) { plan.block(file, `Sass can't compile this stylesheet: ${error.message.split('\n')[0]}`); return ''; }
+    try { const made = sass.compile(join(project.root, file), { style: 'expanded', loadPaths: [project.root, join(project.root, 'node_modules')], importers: [{ findFileUrl: (url) => url.startsWith('~') ? pathToFileURL(join(project.root, 'node_modules', url.slice(1))) : null }] });
+      const away = made.loadedUrls.map((url) => url.protocol === 'file:' ? fileURLToPath(url) : '').find((path) => path && !/[\\/]node_modules[\\/]/.test(path) && relative(realpathSync(project.root), realpathSync(path)).startsWith('..'));
+      if (away) { plan.block(file, `it loads ${away}, which is outside the project`); return ''; }
+      text = made.css;
+    } catch (error) { plan.block(file, `Sass can't compile this stylesheet: ${error.message.split('\n')[0]}`); return ''; }
     plan.note(file, `became ${out}, the CSS it compiles to. SpacePress has no Sass step for server styles, so edit that file from now on`);
   } else if (/\.less$/.test(file)) plan.block(file, 'SpacePress builds plain CSS and Tailwind. Compile this stylesheet to .css first');
   if (usesTailwind3(text)) {

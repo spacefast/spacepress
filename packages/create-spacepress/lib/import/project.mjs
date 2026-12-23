@@ -1,9 +1,10 @@
 // The source project on disk: its files, its import aliases and what each module imports.
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
+import { stripFlow } from './types.mjs';
 import { ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
 
-const IGNORED = new Set(['node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
+const IGNORED = new Set(['.spacepress-import-backup', 'node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
 // Build output at the root. The same names are ordinary route folders further down.
 const BUILT = new Set(['dist', 'build', 'out', 'coverage']);
 const SCRIPT = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts'];
@@ -13,6 +14,8 @@ function jsonc(text) {
   return JSON.parse(text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, string) => string ?? '').replace(/("(?:\\.|[^"\\])*")|,(\s*[}\]])/g, (_, string, close) => string ?? close));
 }
 
+const isFolder = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
+
 export class Project {
   constructor(root) {
     this.root = resolve(root);
@@ -20,10 +23,13 @@ export class Project {
     if (!existsSync(join(this.root, 'package.json'))) throw new ImportError(`${this.root} has no package.json. Run this in the app's own folder.`);
     this.manifest = JSON.parse(this.read('package.json'));
     this.files = [];
+    this.links = [];
     const scan = (dir) => {
       for (const entry of readdirSync(join(this.root, dir), { withFileTypes: true })) {
         const file = posix.join(dir, entry.name);
         if (entry.isDirectory()) { if (!IGNORED.has(entry.name) && !(dir === '' && BUILT.has(entry.name))) scan(file); } else if (entry.isFile()) this.files.push(file);
+        // Code behind a link would otherwise be left out without a word, a middleware file included.
+        else if (entry.isSymbolicLink() && !IGNORED.has(entry.name) && !file.split('/').some((part) => part.startsWith('.')) && (/\.([cm]?[jt]sx?|css|s[ac]ss|less|json)$/.test(file) || /^(src\/)?(app|pages)\//.test(file) || isFolder(join(this.root, file)))) this.links.push(file);
       }
     };
     scan('');
@@ -107,8 +113,7 @@ export class Project {
     return (name) => local?.has(name) ? undefined : outer(name);
   }
 
-  inspect(file) {
-    const text = this.read(file);
+  inspect(file, text = stripFlow(this.read(file), file)) {
     const program = parseModule(text, file);
     const imports = [];
     let hooks = false;
@@ -130,7 +135,7 @@ export class Project {
         if (/^[a-z]/.test(node.openingElement.name.name ?? '') && node.openingElement.attributes.some((item) => /^on[A-Z]/.test(item.name?.name ?? ''))) handlers = true;
         if (attribute(node, 'ref')) handlers = true;
       } else if (node.type === 'JSXFragment') jsx = true;
-      else if (node.type === 'CallExpression') {
+      else if (node.type === 'CallExpression' && node.callee.type !== 'Import') {
         const name = node.callee.name ?? (node.callee.object?.name === 'React' ? node.callee.property.name : '');
         if (/^use[A-Z]/.test(name ?? '')) hooks = true;
         if (name === 'createContext') context = true;

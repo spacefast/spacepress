@@ -85,23 +85,24 @@ export function island(plan, target, name, { provider = false, error = false } =
 // These decide on the server who sees their children. In the browser the children are already sent.
 const GATE = /(^|[@/-])(auth|authkit|auth0|clerk|kinde|stytch|logto|descope|supertokens|better-auth|permit|casl|launchdarkly)([/-]|\d|$)|^(@vercel\/)?flags(\/|$)|^next-auth|^@supabase\/auth/i;
 /** Whether a package marks its own code for the browser, in its entry or in a file the entry passes on. */
-function saysClient(require, name, depth = 0) {
+function saysClient(require, name, part, depth = 0) {
   try {
     const file = require.resolve(name);
     const text = readFileSync(file, 'utf8');
     if (/["']use client["']/.test(text)) return true;
     const own = createRequire(file);
-    return depth < 2 && text.length < 4000 && [...text.matchAll(/(?:require\(|from\s*)["']([^"']+)["']/g)].some(([, next]) => (next.startsWith('.') || next.startsWith(`${name}/`)) && saysClient(own, next, depth + 1));
+    const named = (next) => text.length < 4000 || next.split('/').some((one) => one.replace(/\.\w+$/, '') === part);
+    return depth < 2 && [...text.matchAll(/(?:require\(|from\s*)["']([^"']+)["']/g)].some(([, next]) => (next.startsWith('.') || next.startsWith(`${name}/`)) && named(next) && saysClient(own, next, part, depth + 1));
   } catch { return false; }
 }
 /** Why a package's component can't become an island, or undefined. `gate` when it wraps server content. */
-function packageRefusal(project, name, gate) {
+function packageRefusal(project, name, gate, part) {
   if (GATE.test(name)) return 'decides who may see a page. Use `export const access` in the page or its layout instead';
   const parts = name.split('/');
   const manifest = JSON.parse(readFileSync(join(project.root, 'node_modules', ...parts.slice(0, name.startsWith('@') ? 2 : 1), 'package.json'), 'utf8'));
   if (JSON.stringify(manifest.exports ?? {}).includes('"react-server"')) return 'has its own server version, which an island would skip. Replace it, or wrap it in a "use client" component if it\'s safe in the browser';
   if (!gate) return undefined;
-  if (saysClient(createRequire(join(project.root, 'package.json')), name)) return undefined;
+  if (saysClient(createRequire(join(project.root, 'package.json')), name, part)) return undefined;
   return 'may decide on the server whether its children are shown. Wrap it in a "use client" component if it doesn\'t';
 }
 export const reactPackage = (project, name) => {
@@ -326,7 +327,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     }
     const made = island(plan, target, name);
     if (!project.has(target) && !target.startsWith('src/spacepress/')) {
-      const why = packageRefusal(project, target, element.children.some((child) => child.type !== 'JSXText' || child.value.trim()));
+      const why = packageRefusal(project, target, element.children.some((child) => child.type !== 'JSXText' || child.value.trim()), name);
       if (why) block(element, `<${tagName(element)}> from ${target} ${why}`);
     }
     const attributes = element.openingElement.attributes;
@@ -398,6 +399,13 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   }
 
   function image(element) {
+    // SpacePress's Image reads each prop at build time. With a spread, a plain <img> keeps the same picture.
+    if (element.openingElement.attributes.some((item) => item.type === 'JSXSpreadAttribute')) {
+      renameTag(element, 'img');
+      for (const item of element.openingElement.attributes) if (['priority', 'preload', 'quality', 'placeholder', 'blurDataURL', 'unoptimized', 'loader', 'fill'].includes(item.name?.name)) edits.replace(item.start, item.end, '');
+      plan.note(where(element), 'became a plain <img>, because its props are spread. SpacePress no longer resizes it');
+      return;
+    }
     app.add('Image');
     renameTag(element, 'Image');
     for (const item of element.openingElement.attributes) {

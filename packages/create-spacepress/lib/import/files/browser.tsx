@@ -51,10 +51,18 @@ export function NextImage({ src, fill, priority, preload, quality: _q, placehold
   const cover = fill ? { position: "absolute" as const, inset: 0, width: "100%", height: "100%" } : undefined;
   return <img loading={priority || preload ? "eager" : "lazy"} decoding="async" {...rest} src={url} style={{ ...cover, ...style }} />;
 }
-export function dynamic<P extends object>(load: () => Promise<ComponentType<P> | { default: ComponentType<P> }>, options: { loading?: ComponentType } = {}) {
-  const Loaded = lazy(async () => { const found = await load(); return "default" in found ? found : { default: found as ComponentType<P> }; });
-  return (props: P) => <Suspense fallback={options.loading ? createElement(options.loading) : null}>{createElement(Loaded as unknown as ComponentType<P>, props)}</Suspense>;
+export function dynamic<P extends object>(load: (() => Promise<ComponentType<P> | { default: ComponentType<P> }>) | { loader: () => Promise<ComponentType<P> | { default: ComponentType<P> }>; loading?: ComponentType }, options: { loading?: ComponentType; ssr?: boolean } = {}) {
+  const run = typeof load === "function" ? load : load.loader;
+  const Loading = options.loading ?? (typeof load === "function" ? undefined : load.loading);
+  const Loaded = lazy(async () => { const found = await run(); return "default" in found ? found : { default: found as ComponentType<P> }; });
+  // The build can't wait for the file, so its HTML and the first render both show the loading state.
+  return function Dynamic(props: P) {
+    const here = useSyncExternalStore(never, () => true, () => false);
+    const wait = Loading ? <Loading /> : null;
+    return here ? <Suspense fallback={wait}>{createElement(Loaded as unknown as ComponentType<P>, props)}</Suspense> : wait;
+  };
 }
+const never = () => () => {};
 
 export type ImageProps = NextImageProps;
 export type LinkProps = NextLinkProps;

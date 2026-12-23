@@ -2,7 +2,9 @@
 
 `npx create-spacepress --import` converts an app in place. It follows Codemod's `next-to-tanstack-start`: a program with no model call, which plans every change first, writes nothing when it can't finish, and names the file and reason. The code is our own. Their codemod runs on their engine and writes TanStack Start, so only the approach carries over.
 
-It ships in `create-spacepress` because that package is already on npm and needs no compiler release. `spacepress-migrate` stays the importer for content systems and isn't published.
+It ships in `create-spacepress` because that package is already on npm. The command still needs a release after 1.0.1: that compiler can't bundle fonts the import uses or load a page's `.client.ts` files. `spacepress-migrate` stays the importer for content systems and isn't published.
+
+The project changes in one step. Every file the import replaces or removes is copied into the project first, because a clean `git status` says nothing about ignored files. A failed write puts them back. Paths outside the project and symbolic links are refused.
 
 The compiler decides what works. The importer writes the plan to a temporary copy and runs `spacepress check` there. Anything the compiler refuses is reported against the original file, and the project stays as it was.
 

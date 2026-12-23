@@ -1,14 +1,31 @@
 // Reads a Next.js Pages Router project. Next.js already sends every page component to the browser, so a
 // page stays React. Its data loader and API handlers become PHP, and never reach the browser.
-import { posix } from 'node:path';
-import { effects, evaluate, isFunction, line, shake, tagName, attribute, unwrap, walk } from './ast.mjs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, posix } from 'node:path';
+import { effects, evaluate, isFunction, line, references, shake, tagName, attribute, unwrap, walk } from './ast.mjs';
 import { browserModule, place, renamed } from './client.mjs';
 import { API, DATA, PAGES_SHIM, STATIC, apiSource, dataSource, staticList, staticSource } from './pages-shim.mjs';
-import { relativeImport, slug } from './project.mjs';
+import { isScript, isStyle, relativeImport, slug } from './project.mjs';
+import { styleFile } from './server.mjs';
 import { paramsType, tanstackMetadata } from './route.mjs';
 import { contextKeys, serverScript, writeScripts } from './serverjs.mjs';
 import { claim, claimRoute } from './claim.mjs';
 
+
+/** Compiles an MDX page that uses components, with the project's own MDX. Returns whether it could. */
+function mdxPage(plan, file) {
+  const { project } = plan;
+  if (!/^(import|export)\s|<[A-Z]/m.test(project.read(file))) return false;
+  try {
+    const mdx = createRequire(join(project.root, 'package.json'))('@mdx-js/mdx');
+    // MDX 1 writes JSX for its own element function, which its React package provides.
+    const text = mdx.compileSync ? String(mdx.compileSync(project.read(file), { jsx: true }))
+      : `/** @jsxRuntime classic */\n/** @jsx mdx */\nimport React from "react";\nimport { mdx } from "@mdx-js/react";\n${mdx.sync(project.read(file)).replace(/\/\* @jsx mdx \*\//, '')}`;
+    project.cache.set(file, project.inspect(file, text));
+    return true;
+  } catch { return false; }
+}
 
 const LOADERS = ['getStaticProps', 'getServerSideProps'];
 const DRAFTS = /\b(setDraftMode|setPreviewData|clearPreviewData)\b/;
@@ -23,7 +40,7 @@ export function planPages(plan, files, markdown) {
   const layout = document(plan, special('_document'));
   if (app) {
     const { text, program } = project.module(app);
-    if (/getInitialProps|getServerSideProps/.test(text)) plan.block(app, 'getInitialProps in _app runs before every page. Load this data in each page\'s getServerSideProps');
+    if (/getServerSideProps/.test(text)) plan.block(app, 'getServerSideProps in _app never ran. Remove it, or move it into the pages');
     Object.assign(layout, headValues(plan, app, program, layout));
   }
   for (const file of files) {
@@ -33,22 +50,79 @@ export function planPages(plan, files, markdown) {
     plan.current = file;
     if (/%[0-9a-f]{2}/i.test(route) || route.split('/').some((part) => /^[_.(@]/.test(part))) { plan.block(file, 'SpacePress folders can\'t use this name. Rename it'); continue; }
     if (/^api(\/|$)/.test(name(file))) { api(plan, file, route); continue; }
+    if (/\.mdx$/.test(file) && mdxPage(plan, file)) { plan.routes.push({ path: `/${route}`, file }); page(plan, file, route, app, `${posix.join('sp/app', route)}/page.tsx`); continue; }
     if (/\.mdx?$/.test(file)) { plan.routes.push({ path: `/${route}`, file }); markdown(plan, file, posix.join('sp/app', route)); continue; }
     if (name(file) !== '404') plan.routes.push({ path: `/${route}`, file });
     page(plan, file, route, app, name(file) === '404' ? 'sp/app/not-found.tsx' : `${posix.join('sp/app', route)}/page.tsx`);
   }
   plan.current = undefined;
+  hiddenLoaders(plan, [app, ...files].filter(Boolean));
+  hiddenHeads(plan);
+  const styles = markdownApp(plan, app, files.filter((file) => plan.files.has(`${posix.join('sp/app', name(file).replace(/(^|\/)index$/, ''))}/page.md`)));
   if (!plan.files.has('sp/app/layout.tsx')) {
     const values = tanstackMetadata(plan, layout, special('_document') ?? app ?? dir, () => false);
     plan.files.set('sp/app/document.css', '');
-    plan.files.set('sp/app/layout.tsx', `import type { ReactNode } from "spacepress/app";\nimport "./document.css";\n${Object.keys(values).length ? `\nexport const metadata = ${JSON.stringify(values)};\n` : ''}\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return <>{children}${layout.after ?? ''}</>;\n}\n`);
+    plan.files.set('sp/app/layout.tsx', `import type { ReactNode } from "spacepress/app";\nimport "./document.css";\n${styles}${Object.keys(values).length ? `\nexport const metadata = ${JSON.stringify(values)};\n` : ''}\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return <>{children}${layout.after ?? ''}</>;\n}\n`);
   }
   writeScripts(plan);
-  if (plan.staticPages) {
-    plan.files.set(STATIC, staticSource);
-    plan.files.set('data/pages.mjs', staticList(plan.staticPages));
-    plan.note(STATIC, `runs getStaticProps for ${plan.staticPages.length} page${plan.staticPages.length === 1 ? '' : 's'} before each build, so ${plan.staticPages.length === 1 ? 'it is' : 'they are'} in the HTML. Data stays as it was at the last build: revalidate no longer refreshes it, and a path getStaticPaths doesn't list answers 404`);
+}
+
+/** getInitialProps can sit on any component a page passes on, in this project or in a package. */
+function hiddenLoaders(plan, entries) {
+  const { project } = plan;
+  for (const file of plan.browser.keys()) {
+    const module = project.module(file);
+    walk(module.program, (node, [parent]) => {
+      const key = /MemberExpression$/.test(node.type) ? node.property : /^(Object|Class)(Property|Method)$/.test(node.type) ? node.key : undefined;
+      if ((key?.name ?? key?.value) === 'getInitialProps' && parent?.type !== 'JSXExpressionContainer') plan.block(`${file}:${line(module.text, node.start)}`, 'getInitialProps runs before the page, in the browser and on the server, and may check who sees it. Turn it into getServerSideProps in each page');
+    });
   }
+  for (const file of entries) {
+    if (!plan.browser.has(file)) continue;
+    const { program, imports } = project.module(file);
+    const statement = program.body.find((item) => item.type === 'ExportDefaultDeclaration');
+    const from = program.body.find((item) => item.source && item.specifiers?.some((part) => part.exported?.name === 'default'));
+    const names = new Set(statement ? references(statement) : []);
+    for (const item of program.body) for (const part of (item.declaration ?? item).declarations ?? []) if (names.has(part.id.name)) for (const name of references(part)) names.add(name);
+    const packages = imports.filter((item) => !item.target && !item.typeOnly && (item.node === from || item.node?.specifiers?.some((part) => names.has(part.local.name)))).map((item) => item.source);
+    for (const name of new Set(packages)) if (setsInitialProps(project, name)) plan.block(file, `${name} adds getInitialProps to what this file exports, which may check who sees the page. Load that data in getServerSideProps instead`);
+  }
+}
+function setsInitialProps(project, name) {
+  const base = name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/');
+  if (/^(next|react|react-dom)$/.test(base)) return false;
+  let left = 400;
+  const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (left-- < 0) return false; const path = join(dir, item.name); if (item.isDirectory() ? item.name !== 'node_modules' && search(path) : /\.[cm]?js$/.test(item.name) && /getInitialProps/.test(readFileSync(path, 'utf8'))) return true; } return false; };
+  try { return search(join(project.root, 'node_modules', base)); } catch { return false; }
+}
+
+/** Search engine rules in a component's <Head> would only be added by JavaScript, too late for a crawler. */
+function hiddenHeads(plan) {
+  for (const file of plan.browser.keys()) {
+    const module = plan.project.module(file);
+    const local = module.imports.find((item) => item.source.replace(/\.js$/, '') === 'next/head')?.node?.specifiers[0]?.local.name;
+    walk(module.program, (node) => {
+      if (node.type !== 'JSXElement') return;
+      const seo = node.openingElement.attributes.some((item) => /^(noindex|nofollow|robotsProps)$/i.test(item.name?.name ?? ''));
+      if (seo || (local && tagName(node) === local && !plan.headsRead?.has(node) && /robots|noindex/i.test(module.text.slice(node.start, node.end)))) plan.block(`${file}:${line(module.text, node.start)}`, 'these robots rules would only be added by JavaScript, so search engines could miss them. Write them in a <Head> in the page itself, with fixed values');
+    });
+  }
+  if (plan.lateHead) plan.note([...plan.lateHead][0], `<Head> tags that depend on data are added by JavaScript in ${plan.lateHead.size} file${plan.lateHead.size === 1 ? '' : 's'}. Link previews that don't run it won't see them. Move them to \`metadata\` in the page under sp/app/`);
+}
+
+/** Markdown pages compile to PHP, outside _app. Its stylesheets move to the layout. Anything else would be lost. */
+function markdownApp(plan, app, pages) {
+  if (!app || !pages.length) return '';
+  const { program, imports } = plan.project.module(app);
+  const fn = unwrap(program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration);
+  const name = fn?.type === 'Identifier' ? fn.name : undefined;
+  const view = name ? unwrap(program.body.flatMap((item) => (item.declaration ?? item).declarations ?? [item.declaration ?? item]).map((item) => item.id?.name === name ? item.init ?? item : undefined).find(Boolean)) : fn;
+  const last = isFunction(view) ? view.body.type === 'BlockStatement' ? view.body.body.length === 1 ? view.body.body[0].argument : undefined : view.body : undefined;
+  const plain = unwrap(last)?.type === 'JSXElement' && tagName(unwrap(last)) === 'Component';
+  const styles = imports.filter((item) => item.target && isStyle(item.target));
+  if (!plain || imports.some((item) => !item.typeOnly && !styles.includes(item) && !/^(next\/app|react)$/.test(item.source))) { plan.block(pages[0], 'this Markdown page is shown inside _app, which SpacePress runs only for React pages. Turn the page into .tsx, or move what _app adds into sp/app/layout.tsx'); return ''; }
+  plan.moved.add(app);
+  return styles.map((item) => { const path = posix.relative('sp/app', styleFile(plan, item.target)); return `import ${JSON.stringify(path.startsWith('.') ? path : `./${path}`)};\n`; }).join('');
 }
 
 /** _document's language, body classes and head tags. It never ran in the browser. */
@@ -81,11 +155,32 @@ function document(plan, file) {
     walk(node, (part) => { if (part.type === 'JSXSpreadAttribute' || (part.type === 'JSXAttribute' && part.value?.type === 'JSXExpressionContainer')) fixed = false; if (part.type === 'JSXElement' && /^[A-Z]/.test(tagName(part)) && !['Main', 'NextScript'].includes(tagName(part))) fixed = false; });
     if (/<(Main|NextScript)\b/.test(module.text.slice(node.start, node.end))) { if (node.openingElement.attributes.length) refuse(node, 'this element wraps the whole page. Move it into _app'); return; }
     if (fixed) out.after = (out.after ?? '') + module.text.slice(node.start, node.end);
+    // It was drawn after the page was decided, so it can't have been a check on who may see it.
+    else if (/^[A-Z]/.test(tag) && !node.children.length) plan.note(file, `<${tag}> was left out. It only ran on the server. If you need its script, render it in _app`);
     else refuse(node, 'move this part of _document into _app');
     return false;
   });
-  if (/getInitialProps/.test(module.text)) plan.note(file, 'its getInitialProps was left out. It only collected styles for the first response; they now apply when the page\'s JavaScript runs');
+  let loads = false;
+  walk(module.program, (node) => { if (node.type === 'Identifier' && node.name === 'getInitialProps') loads = true; });
+  if (loads && !onlyStyles(plan.project, file)) plan.block(file, 'its getInitialProps does more than collect styles, and may check the request. Move that into `export const access` or getServerSideProps, then remove it');
+  else if (loads) plan.note(file, 'its getInitialProps was left out. It only collected styles for the first response; they now apply when the page\'s JavaScript runs');
+  for (const item of module.imports) if (!item.target && !item.typeOnly && /^Export/.test(item.node?.type ?? '') && !STYLES.test(item.source)) plan.block(file, `this document comes from ${item.source}, which may check the request. Write _document in this file`);
   return out;
+}
+
+const STYLES = /^(react|react-dom(\/server)?|next\/document|styled-components|@emotion\/.+|@mantine\/.+|@chakra-ui\/.+|@compiled\/.+|@stitches\/.+|@expo\/next-adapter.*|react-native(-web)?|react-fela|fela.*|@gympass\/yoga|antd|@ant-design\/.+|jss|react-jss|@mui\/.+|twin\.macro|goober)$/;
+/** Whether a file that sets getInitialProps never looks at the request, and calls only style packages. */
+function onlyStyles(project, file, seen = new Set()) {
+  if (seen.has(file)) return true;
+  seen.add(file);
+  const { program, imports } = project.module(file);
+  let plain = true;
+  walk(program, (node, [parent]) => {
+    if (node.type === 'ThrowStatement') plain = false;
+    const name = node.type === 'Identifier' ? node.name : node.type === 'StringLiteral' && parent?.computed ? node.value : '';
+    if (/^(req|res|request|response|cookies?|headers|process|fetch|redirect|query|pathname|asPath)$/.test(name)) plain = false;
+  });
+  return plain && imports.every((item) => item.typeOnly || !item.source || (item.target ? !isScript(item.target) || onlyStyles(project, item.target, seen) : STYLES.test(item.source)));
 }
 
 const TAGS = new Set(['title', 'meta', 'link', 'script', 'style']);
@@ -121,8 +216,13 @@ function collect(plan, file, element, out, refuse) {
 function headValues(plan, file, program, out = { meta: [], links: [], scripts: [] }) {
   const local = plan.project.module(file).imports.find((item) => item.source.replace(/\.js$/, '') === 'next/head')?.node?.specifiers[0]?.local.name;
   if (!local) return out;
+  // Only what the page's own component always shows. Another component in the file may not be used.
+  const view = component(program);
+  const sole = view && (view.body.type !== 'BlockStatement' || returns(view) === 1);
   walk(program, (node, ancestors) => {
-    if (node.type !== 'JSXElement' || tagName(node) !== local) return;
+    if (node.type !== 'JSXElement' || tagName(node) !== local || !ancestors.includes(view) || ancestors.slice(0, ancestors.indexOf(view)).some(isFunction)) return;
+    if (!sole) { (plan.lateHead ??= new Set()).add(file); return false; }
+    (plan.headsRead ??= new Set()).add(node);
     // Inside a condition the tag may not apply.
     const sure = !ancestors.some((item) => ['ConditionalExpression', 'LogicalExpression', 'IfStatement'].includes(item.type));
     if (!sure) { if (/robots|noindex/i.test(plan.project.module(file).text.slice(node.start, node.end))) plan.block(file, 'these robots rules only apply sometimes, so search engines could miss them. Write them outside the condition'); return false; }
@@ -131,6 +231,17 @@ function headValues(plan, file, program, out = { meta: [], links: [], scripts: [
   });
   return out;
 }
+
+/** The function behind a file's default export, through one wrapper such as memo() or observer(). */
+function component(program) {
+  let node = unwrap(program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration);
+  for (let i = 0; i < 4 && node && !isFunction(node); i++) {
+    if (node.type === 'CallExpression') node = unwrap(node.arguments[0]);
+    else if (node.type === 'Identifier') { const { name } = node; const found = program.body.flatMap((item) => (item.declaration ?? item).declarations ?? [item.declaration ?? item]).find((item) => item.id?.name === name); node = found?.type === 'VariableDeclarator' ? unwrap(found.init) : found; } else return undefined;
+  }
+  return isFunction(node) ? node : undefined;
+}
+const returns = (fn) => { let count = 0; walk(fn.body, (node) => { if (isFunction(node)) return false; if (node.type === 'ReturnStatement') count += 1; return undefined; }); return count; };
 
 const exported = (program, wanted) => {
   for (const statement of program.body) {
@@ -161,7 +272,7 @@ function island(plan, file, route, app, id) {
   browserPage(plan, file);
   if (app) browserModule(plan, app);
   plan.pagesShim = plan.shim = true;
-  plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return <PageRoot json={json}${app ? ' app={App}' : ''} page={Page} />;\n}\n`);
+  plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return ${/#__next\b/.test(plan.nextRoot ??= plan.project.files.filter((name) => /\.([cm]?[jt]sx?|s?css)$/.test(name)).map((name) => plan.project.read(name)).join('\n')) ? '<div id="__next">' : ''}<PageRoot json={json}${app ? ' app={App}' : ''} page={Page} />${/#__next\b/.test(plan.nextRoot) ? '</div>' : ''};\n}\n`);
   plan.islands.set(`${file}#default#page`, { id, file: out });
   return out;
 }
@@ -170,9 +281,6 @@ function page(plan, file, route, app, out) {
   const { project } = plan;
   const module = project.module(file);
   const { program, text } = module;
-  let initial = false;
-  walk(program, (node) => { if (node.type === 'Identifier' && node.name === 'getInitialProps') initial = true; });
-  if (initial) { plan.block(file, 'getInitialProps runs in the browser and on the server. Turn it into getServerSideProps first'); return; }
   if (!program.body.some((item) => item.type === 'ExportDefaultDeclaration' || item.specifiers?.some((part) => part.exported?.name === 'default'))) { plan.block(file, 'this page has no default export'); return; }
   claimRoute(plan, out, file);
   const taken = [...plan.islands.values()].map((item) => item.id.toLowerCase());
@@ -199,7 +307,7 @@ function page(plan, file, route, app, out) {
   if (kind === 'getStaticProps') {
     if (type !== '{}' && !exported(program, 'getStaticPaths')) { plan.block(file, 'this page has params and no getStaticPaths'); return; }
     const script = serverScript(plan, file, [kind, ...(type === '{}' ? [] : ['getStaticPaths'])], 'node');
-    (plan.staticPages ??= []).push({ script, out, route: path, component: id, from: relativeImport(out, at), metadata });
+    (plan.staticPages ??= []).push({ script, out, route: path, component: id, from: relativeImport(out, at), island: at, metadata });
     // Until the first build has run the loader, there is nothing to show.
     plan.files.set(out, `import { notFound } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n${metadata}\nexport default function Page() {\n  if (1 + 1 === 2) notFound();\n  return <${id} json="{}" />;\n}\n`);
     return;
@@ -212,6 +320,7 @@ function page(plan, file, route, app, out) {
   const search = keys.has('query') ? queryKeys(fn, [...type.matchAll(/(\w+): /g)].map(([, name]) => name)) : [];
   if (!search) { plan.block(file, 'can\'t tell which query values this reads. Read each one by name, such as query.page'); return; }
   plan.unrendered.add(id);
+  (plan.runs ??= []).push({ out, script: file });
   plan.files.set(DATA, dataSource);
   const script = serverScript(plan, file, [kind]);
   const local = (target) => { const found = posix.relative(posix.dirname(out), target); return JSON.stringify(found.startsWith('.') ? found : `./${found}`); };
@@ -219,7 +328,7 @@ function page(plan, file, route, app, out) {
   const props = [type === '{}' ? '' : 'params', search.length ? 'search' : ''].filter(Boolean);
   const types = [type === '{}' ? '' : `params: ${type}`, search.length ? `search: { ${search.map((key) => `${JSON.stringify(key)}: string | null`).join('; ')} }` : ''].filter(Boolean);
   const query = [type === '{}' ? '' : '...params', ...search.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`)].filter(Boolean);
-  plan.files.set(out, `${search.length ? 'import { f } from "spacepress";\n' : ''}import { notFound, redirect } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\nimport { ${kind} } from ${local(script)};\nimport { pageData } from ${local(DATA)};\n${search.length ? `\nexport const search = { ${search.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };\n` : ''}${metadata}\nexport default async function Page(${props.length ? `{ ${props.join(', ')} }: { ${types.join('; ')} }` : ''}) {\n  const data = await pageData(${kind}, { params: ${type === '{}' ? '{}' : 'params'}, query: { ${query.join(', ')} }, preview: false, draftMode: false, resolvedUrl: ${url.includes('${') ? `\`${url}\`` : JSON.stringify(url)} }, ${JSON.stringify(path)});\n  if (data.kind === "notFound") notFound();\n  if (data.kind === "redirect") redirect(String(data.to));\n  return <${id} json={String(data.json)} />;\n}\n`);
+  plan.files.set(out, `${search.length ? 'import { f } from "spacepress";\n' : ''}import { notFound, redirect } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\nimport { ${kind}/*, checks*/ } from ${local(script)};\nimport { pageData } from ${local(DATA)};\n${search.length ? `\nexport const search = { ${search.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };\n` : ''}${metadata}\nexport default async function Page(${props.length ? `{ ${props.join(', ')} }: { ${types.join('; ')} }` : ''}) {\n  const data = await pageData(${kind}, { params: ${type === '{}' ? '{}' : 'params'}, query: { ${query.join(', ')} }, preview: false, draftMode: false, resolvedUrl: ${url.includes('${') ? `\`${url}\`` : JSON.stringify(url)} }, ${JSON.stringify(path)}/*, checks*/);\n  if (data.kind === "notFound") notFound();\n${[301, 302, 303, 308].map((code) => `  if (data.kind === "redirect" && data.status === ${code}) redirect(String(data.to), ${code});\n`).join('')}  if (data.kind === "redirect") redirect(String(data.to), 307);\n  return <${id} json={String(data.json)} />;\n}\n`);
 }
 
 /** Query names a loader reads, or undefined when they can't all be named. */
@@ -228,11 +337,17 @@ function queryKeys(fn, params) {
   let sure = true;
   const pattern = (node) => { for (const item of node.properties ?? []) if (item.type === 'ObjectProperty' && keyName(item)) keys.add(keyName(item)); else sure = false; };
   const [param] = fn.params;
+  const aliases = new Set();
+  if (param?.type === 'Identifier') walk(fn.body, (node) => {
+    if (node.type !== 'VariableDeclarator' || node.id.type !== 'ObjectPattern' || node.init?.name !== param.name) return;
+    const item = node.id.properties.find((one) => keyName(one) === 'query');
+    if (item?.value.type === 'Identifier') aliases.add(item.value.name); else if (item) pattern(item.value);
+  });
   const inline = param?.type === 'ObjectPattern' ? param.properties.find((item) => keyName(item) === 'query') : undefined;
   if (inline?.value.type === 'ObjectPattern') pattern(inline.value);
-  const local = inline?.value.type === 'Identifier' ? inline.value.name : undefined;
+  if (inline?.value.type === 'Identifier') aliases.add(inline.value.name);
   walk(fn.body, (node, [parent]) => {
-    const hit = (local && node.type === 'Identifier' && node.name === local && !(parent?.type === 'MemberExpression' && parent.property === node)) || (!inline && node.type === 'MemberExpression' && node.property.name === 'query' && node.object.name === param?.name);
+    const hit = (node.type === 'Identifier' && aliases.has(node.name) && !(/MemberExpression$/.test(parent?.type ?? '') && parent.property === node) && parent?.type !== 'ObjectProperty') || (!inline && /MemberExpression$/.test(node.type) && node.property.name === 'query' && node.object.name === param?.name);
     if (!hit) return;
     if (/MemberExpression$/.test(parent?.type ?? '') && parent.object === node && (!parent.computed || parent.property.type === 'StringLiteral')) keys.add(parent.property.name ?? parent.property.value);
     else if (parent?.type === 'VariableDeclarator' && parent.id.type === 'ObjectPattern') pattern(parent.id);
@@ -251,11 +366,24 @@ function api(plan, file, route) {
   }
   const config = exported(program, 'config');
   if (config && /bodyParser|externalResolver/.test(text.slice(config.statement.start, config.statement.end))) { plan.block(file, 'this handler reads the raw request stream. Rewrite it as a SpacePress route, which gets the body as text'); return; }
+  if (/\b(new Response|Response\.json|NextResponse)\b/.test(text)) { plan.block(file, 'this handler returns a Response, as edge handlers do. Move it to app/, as a route.ts file, first'); return; }
+  if (/set-cookie/i.test(text) && /setHeader\(\s*["']set-cookie["']\s*,\s*\[/i.test(text)) { plan.block(file, 'a SpacePress route sends one Set-Cookie header. Set one cookie per answer'); return; }
+  if (/\bOPTIONS\b|access-control-allow/i.test(text)) plan.note(file, 'SpacePress routes don\'t answer OPTIONS, so other sites\' browsers can\'t make requests that need a preflight');
   const out = `${posix.join('sp/app', route)}/route.ts`;
   claimRoute(plan, out, file);
   plan.origins.set(out, file);
   const script = serverScript(plan, file, ['default']);
+  (plan.runs ??= []).push({ out, script: file });
   plan.files.set(API, apiSource);
   const local = (target) => { const found = posix.relative(posix.dirname(out), target); return JSON.stringify(found.startsWith('.') ? found : `./${found}`); };
-  plan.files.set(out, `import type { RouteRequest } from "spacepress/app";\nimport handler from ${local(script)};\nimport { answer } from ${local(API)};\n\nexport const access = "anyone";\n\nasync function run(request: RouteRequest) {\n  const made = JSON.parse(String(await answer(handler, request))) as { status: number; headers: Record<string, string>; body: string };\n  return new Response(made.body, { status: made.status, headers: made.headers });\n}\n${['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => `export async function ${method}(request: RouteRequest) { return await run(request); }\n`).join('')}`);
+  plan.files.set(out, `import type { RouteRequest } from "spacepress/app";\n${'import handler, /*checks*/ from'} ${local(script)};\nimport { answer } from ${local(API)};\n\nexport const access = "anyone";\n\nasync function run(request: RouteRequest) {\n  /*call checks*/ const made = JSON.parse(String(await answer(handler, request))) as { status: number; headers: Record<string, string>; body: string };\n  return new Response(made.body, { status: made.status, headers: made.headers });\n}\n${['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => `export async function ${method}(request: RouteRequest) { return await run(request); }\n`).join('')}`);
+}
+
+/** Lists the pages data/build.mjs loads. After redirects and rewrites, which change what is at an address. */
+export function writeStatic(plan) {
+  if (plan.staticPages?.length) {
+    plan.files.set(STATIC, staticSource);
+    plan.files.set('data/pages.mjs', staticList(plan.staticPages));
+    plan.note(STATIC, `runs getStaticProps for ${plan.staticPages.length} page${plan.staticPages.length === 1 ? '' : 's'} before each build, so ${plan.staticPages.length === 1 ? 'it is' : 'they are'} in the HTML. Data stays as it was at the last build: revalidate no longer refreshes it, and a path getStaticPaths doesn't list answers 404`);
+  }
 }

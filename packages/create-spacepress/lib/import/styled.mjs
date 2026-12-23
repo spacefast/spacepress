@@ -5,15 +5,16 @@ import { attribute, isFunction, tagName, unwrap, walk } from './ast.mjs';
 
 /** Adds `.name` to every part of a selector, except inside :global(). */
 export function scopeSelector(selector, name) {
-  return selector.split(',').map((part) => {
-    const globals = [];
-    const held = part.trim().replace(/:global\(((?:[^()]|\([^()]*\))*)\)/g, (_, inner) => `\u0001${globals.push(inner) - 1}\u0001`);
-    return held.split(/(\s*[>+~]\s*|\s+)/).map((piece) => {
-      if (!piece.trim() || /^\s*[>+~]\s*$/.test(piece) || piece.includes('\u0001')) return piece;
-      const at = piece.search(/(?<!\\):/);
-      return at < 0 ? `${piece}.${name}` : `${piece.slice(0, at)}.${name}${piece.slice(at)}`;
-    }).join('').replace(/\u0001(\d+)\u0001/g, (_, i) => globals[i]);
-  }).join(', ');
+  const globals = [];
+  const kept = [];
+  // Set aside whole: :global() goes back as written, and [attributes] and (arguments) can hold spaces and commas.
+  let text = selector.replace(/:global\(((?:[^()]|\([^()]*\))*)\)/g, (_, inner) => `\u0001${globals.push(inner) - 1}\u0001`);
+  text = text.replace(/\[(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\]])*\]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, (all) => `\u0003${kept.push(all) - 1}\u0003`);
+  return text.split(',').map((part) => part.trim().split(/(\s*[>+~]\s*|\s+)/).map((piece) => {
+    if (!piece.trim() || /^\s*[>+~]\s*$/.test(piece) || piece.includes('\u0001')) return piece;
+    const at = piece.search(/(?<!\\):/);
+    return at < 0 ? `${piece}.${name}` : `${piece.slice(0, at)}.${name}${piece.slice(at)}`;
+  }).join('')).join(', ').replace(/\u0003(\d+)\u0003/g, (_, i) => kept[i]).replace(/\u0001(\d+)\u0001/g, (_, i) => globals[i]);
 }
 
 export function scopeCss(css, name) {
@@ -23,7 +24,7 @@ export function scopeCss(css, name) {
   for (let i = 0; i < css.length; i++) {
     if (css.startsWith('/*', i)) { const end = css.indexOf('*/', i + 2); i = end < 0 ? css.length : end + 1; continue; }
     const char = css[i];
-    if (char === '"' || char === "'") { const end = css.indexOf(char, i + 1); head += css.slice(i, end + 1); i = end; continue; }
+    if (char === '"' || char === "'") { let end = i + 1; while (end < css.length && css[end] !== char) end += css[end] === '\\' ? 2 : 1; head += css.slice(i, end + 1); i = end; continue; }
     if (char === '{') {
       const text = head.trim();
       const plain = text.startsWith('@') || open.includes('keyframes');
@@ -43,8 +44,11 @@ export function styledJsx(program, edits, block) {
     const flag = attribute(node, 'jsx');
     const global = attribute(node, 'global');
     for (const item of [flag, global]) if (item) edits.replace(item.start, item.end, '');
+    const holder = node.children.find((child) => child.type === 'JSXExpressionContainer');
+    const inner = unwrap(holder?.expression);
+    // As a child, React would escape the CSS's quotes in the HTML, and then not recognise it.
+    if (inner && node.closingElement) edits.replace(node.openingElement.end - 1, node.closingElement.end, () => ` dangerouslySetInnerHTML={{ __html: ${edits.render(inner.start, inner.end)} }} />`);
     if (global) return;
-    const inner = unwrap(node.children.find((child) => child.type === 'JSXExpressionContainer')?.expression);
     if (inner?.type !== 'TemplateLiteral' && inner?.type !== 'StringLiteral') { block(node, 'write this <style jsx> as a template in the component, or move it to a CSS module'); return; }
     // The outermost function that draws this element owns the style.
     const owner = [...ancestors].reverse().find(isFunction) ?? program;

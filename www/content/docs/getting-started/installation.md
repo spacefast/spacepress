@@ -50,7 +50,7 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 
 ## Import a Next.js or TanStack Start app
 
-Run one command in the app's own folder. Start from a clean Git tree with its dependencies installed.
+This needs a release after 1.0.1. Run one command in the app's own folder. Start from a clean Git tree with its dependencies installed.
 
 ```bash
 npx create-spacepress@latest --import
@@ -58,6 +58,8 @@ npm run dev
 ```
 
 The importer moves App Router and TanStack pages, layouts, loaders and API routes to `sp/`, where they compile to PHP. Pages Router pages stay React. Components that use React hooks or event handlers become [islands](/docs/core/pages-and-islands#react-islands-with-npm-packages). The importer compiles the result and bundles its browser code in a temporary copy first. If something can't be converted, it lists each file and reason and leaves your project as it was.
+
+Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails, your files are put back. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
 
 Add `--dry-run` to see the report without changing anything.
 

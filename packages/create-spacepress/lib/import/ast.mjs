@@ -3,11 +3,11 @@ import { parse } from '@babel/parser';
 
 export class ImportError extends Error {}
 
-export function parseModule(text, file) {
+export function parseModule(text, file, extra = []) {
   try {
     return parse(text, {
       sourceType: 'module', sourceFilename: file, allowReturnOutsideFunction: false,
-      plugins: [...(/\.(ts|mts)$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes'],
+      plugins: [...(/\.(ts|mts)$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes', ...extra],
     }).program;
   } catch (error) {
     throw new ImportError(`${file}:${error.loc?.line ?? 1}: can't parse this file: ${error.message.replace(/ \(\d+:\d+\)$/, '')}`);
@@ -193,16 +193,58 @@ export function evaluate(root, rootScope, text) {
   try { return visit(root, null, rootScope); } catch (error) { if (error === NONE) return undefined; throw error; }
 }
 
-/** Names a node reads, leaving out property keys and member names. */
+const TYPED = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion', 'TSInstantiationExpression', 'TSEnumDeclaration', 'TSExportAssignment', 'TSParameterProperty', 'TSEnumMember', 'TSEnumBody', 'TSModuleDeclaration', 'TSModuleBlock', 'TSImportEqualsDeclaration', 'TSExternalModuleReference']);
+/** Whether a node exists only for the type checker. */
+export const isType = (node) => /^TS/.test(node.type) && !TYPED.has(node.type);
+
+const boundBy = (node, out = new Set()) => {
+  if (!node) return out;
+  if (node.type === 'Identifier') out.add(node.name);
+  else if (node.type === 'ObjectPattern') for (const item of node.properties) boundBy(item.argument ?? item.value, out);
+  else if (node.type === 'ArrayPattern') for (const item of node.elements) boundBy(item, out);
+  else boundBy(node.left ?? node.argument ?? node.parameter, out);
+  return out;
+};
+const scopes = new WeakMap();
+/** The names a function or block declares for the code inside it. */
+function declaredIn(node) {
+  if (scopes.has(node)) return scopes.get(node);
+  const names = new Set();
+  const own = (list) => { for (const item of list) { if (item?.type === 'VariableDeclaration') for (const part of item.declarations) boundBy(part.id, names); else if (/^(Function|Class)Declaration$/.test(item?.type ?? '') && item.id) names.add(item.id.name); } };
+  if (isFunction(node) || /Method$/.test(node.type)) {
+    for (const param of node.params ?? []) boundBy(param, names);
+    if (node.type === 'FunctionExpression' && node.id) names.add(node.id.name);
+    walk(node.body, (part) => { if (isFunction(part) || /Method$/.test(part.type)) return false; if (part.type === 'VariableDeclaration' && part.kind === 'var') own([part]); return undefined; });
+  } else if (node.type === 'BlockStatement' || node.type === 'StaticBlock') own(node.body);
+  else if (node.type === 'SwitchStatement') own(node.cases.flatMap((item) => item.consequent));
+  else if (/^For/.test(node.type)) own([node.init, node.left]);
+  else if (node.type === 'CatchClause') boundBy(node.param, names);
+  else if (node.type === 'ClassExpression' && node.id) names.add(node.id.name);
+  scopes.set(node, names);
+  return names;
+}
+/** Whether code around an identifier declares the name for itself, so it isn't the module's. */
+export const shadowed = (name, ancestors) => ancestors.some((node) => declaredIn(node).has(name));
+
+/** Module names a node reads when it runs. Types, property keys, members and local names are left out. */
 export function references(root) {
   const names = new Set();
-  walk(root, (node, [parent]) => {
+  walk(root, (node, ancestors) => {
+    const [parent] = ancestors;
+    if (isType(node)) return false;
     if (node.type === 'JSXIdentifier' && !(parent?.type === 'JSXAttribute' && parent.name === node) && !(parent?.type === 'JSXMemberExpression' && parent.property === node)) names.add(node.name);
     if (node.type !== 'Identifier') return;
-    if (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) return;
-    if (parent?.type === 'ObjectProperty' && parent.key === node && !parent.computed && !parent.shorthand) return;
-    names.add(node.name);
+    if (/MemberExpression$/.test(parent?.type ?? '') && parent.property === node && !parent.computed) return;
+    if (/^(Object|Class)(Property|Method)$/.test(parent?.type ?? '') && parent.key === node && !parent.computed && !parent.shorthand) return;
+    if (!shadowed(node.name, ancestors)) names.add(node.name);
   });
+  return names;
+}
+
+/** Every name a node mentions, types included. */
+export function mentioned(root) {
+  const names = new Set();
+  walk(root, (node) => { if (node.type === 'Identifier' || node.type === 'JSXIdentifier') names.add(node.name); });
   return names;
 }
 
@@ -287,8 +329,29 @@ export function shake({ program }, roots, edits, dropped, { styles = true, excep
     const owner = owners.get(name);
     if (owner && owner !== except && !kept.has(owner)) { kept.add(owner); queue.push(owner); }
   }
+  // Types come along for the checker. They can't carry a value, so they never keep a value alive.
+  const typeOwners = new Map(program.body.filter((item) => isType(item.declaration ?? item)).map((item) => [(item.declaration ?? item).id?.name, item]));
+  const typed = new Set();
+  const reached = [...kept, ...roots];
+  while (reached.length) for (const name of mentioned(reached.pop())) {
+    if (typed.has(name)) continue;
+    typed.add(name);
+    const owner = typeOwners.get(name);
+    if (owner && !kept.has(owner)) { kept.add(owner); reached.push(owner); }
+  }
   for (const statement of program.body) {
     if (statement === except) continue;
+    if (statement.type === 'ImportDeclaration' && statement.specifiers.length && !statement.specifiers.some((item) => used.has(item.local.name)) && statement.specifiers.some((item) => typed.has(item.local.name))) {
+      // Used only as a type. Said out loud, so no bundler follows it.
+      if (statement.importKind !== 'type') edits.replace(statement.start, statement.start + 'import'.length, 'import type');
+      continue;
+    }
+    if (statement.type === 'ImportDeclaration' && statement.specifiers.some((item) => used.has(item.local.name))) {
+      // Names only the removed code used go too.
+      const idle = statement.specifiers.filter((item) => item.type === 'ImportSpecifier' && !used.has(item.local.name) && !typed.has(item.local.name));
+      for (const item of idle) { const comma = /^\s*,/.exec(edits.text.slice(item.end)); edits.replace(item.start, item.end + (comma?.[0].length ?? 0), ''); }
+      continue;
+    }
     if (statement.type === 'ImportDeclaration') {
       if (statement.specifiers.length ? !statement.specifiers.some((item) => used.has(item.local.name)) : !styles) { dropped.add(statement); edits.remove(statement); }
     } else if (!kept.has(statement) && !roots.some((root) => root.start >= statement.start && root.end <= statement.end)) {

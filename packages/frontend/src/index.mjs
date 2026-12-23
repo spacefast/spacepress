@@ -552,7 +552,7 @@ register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island
 
 // Every entry in a build shares one observer, including when a router region reuses
 // the same element for a different island.
-const reactRootsSource = `import { createElement, Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+const reactRootsSource = `import { Component, createElement, Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
@@ -568,8 +568,47 @@ let guestCount = 0;
 // inside whatever the outer component puts around its children, so React contexts reach it.
 function Guest({ el, tree }) {
   const [ready, setReady] = useState(false);
-  useLayoutEffect(() => { el.replaceChildren(); setReady(true); }, [el]);
-  return ready ? createPortal(tree, el) : null;
+  const typed = useRef(null);
+  useLayoutEffect(() => { typed.current = readFields(el); el.replaceChildren(); setReady(true); }, [el]);
+  useLayoutEffect(() => { if (ready && typed.current) { writeFields(el, typed.current); typed.current = null; } }, [ready, el]);
+  return ready ? createPortal(createElement(GuestBoundary, null, tree), el) : null;
+}
+
+// Each island used to be its own root. One that throws must still leave the others on the page.
+class GuestBoundary extends Component {
+  constructor(props) { super(props); this.state = { failed: false }; }
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
+  render() { return this.state.failed ? null : this.props.children; }
+}
+
+// What a visitor typed into the server's HTML before the script ran.
+const fieldsOf = (el) => [...el.querySelectorAll("input, textarea, select")];
+function readFields(el) {
+  const fields = fieldsOf(el);
+  const active = fields.indexOf(document.activeElement);
+  const changed = fields.map((field) => field.type === "checkbox" || field.type === "radio" ? field.checked !== field.defaultChecked && { checked: field.checked }
+    : field.type !== "file" && (field.localName === "select" ? [...field.options].some((option) => option.selected !== option.defaultSelected) : field.value !== field.defaultValue) && { value: field.value });
+  if (active < 0 && !changed.some(Boolean)) return null;
+  let range;
+  try { range = active < 0 ? undefined : [fields[active].selectionStart, fields[active].selectionEnd]; } catch { /* not a text field */ }
+  return { shape: fields.map((field) => field.localName + field.type).join(), changed, active, range };
+}
+function writeFields(el, { shape, changed, active, range }) {
+  const fields = fieldsOf(el);
+  if (fields.map((field) => field.localName + field.type).join() !== shape) return;
+  changed.forEach((was, i) => {
+    const field = fields[i];
+    if (!was) return;
+    if ("checked" in was) { if (field.checked !== was.checked) field.click(); return; }
+    // Through the prototype, so React sees the change and tells the component.
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, was.value);
+    field.dispatchEvent(new Event(field.localName === "select" ? "change" : "input", { bubbles: true }));
+  });
+  if (active >= 0) {
+    fields[active].focus({ preventScroll: true });
+    try { if (range && range[0] !== null) fields[active].setSelectionRange(...range); } catch { /* not a text field */ }
+  }
 }
 
 function guestRoot(host, el) {
@@ -597,6 +636,9 @@ function SlotContent({ html, slot }) {
   useLayoutEffect(() => {
     if (slot && ref.current && slot.parentNode !== ref.current) ref.current.replaceChildren(slot);
   });
+  // Moving the server's children drops the focus a visitor already put in them.
+  const [focused] = useState(() => slot?.contains(document.activeElement) ? document.activeElement : null);
+  useLayoutEffect(() => { if (focused?.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true }); }, [focused]);
   if (slot) {
     // WordPress can keep editing the original slot across history navigation.
     return createElement("sp-slot-host", { style: { display: "contents" }, ref });
@@ -623,18 +665,17 @@ function hostOf(el) {
 }
 
 // Answers the outer island's state once it is mounted, null to render alone, or undefined to wait.
+// An outer island that loads later keeps its policy. The ones inside it don't wait for it.
 function findHost(el) {
   const at = hostOf(el);
   if (!at) return null;
   const host = roots.get(at);
-  // An outer island whose script never came can't hold this one back.
-  if (!host) return document.readyState === "complete" ? null : undefined;
-  if (host.root) return host;
-  if (host.policy?.startsWith("media:")) return null;
-  host.cancel?.();
-  host.cancel = undefined;
+  if (host?.root) return host;
+  if (at.dataset.spLoading) return null;
+  if (!host) return settled ? null : undefined;
+  if (host.policy && host.policy !== "eager") return null;
   render(at, host);
-  return host.root ? host : undefined;
+  return host.root ? host : settled ? null : undefined;
 }
 
 function render(el, state) {
@@ -788,7 +829,9 @@ export function register(namespace, component, loading) {
   }
   retry();
 }
-if (typeof window !== "undefined") window.addEventListener("load", () => setTimeout(retry));
+// Module scripts run before DOMContentLoaded, so an outer island missing by then has no script.
+let settled = typeof document === "undefined" || document.readyState === "complete";
+if (!settled) document.addEventListener("DOMContentLoaded", () => setTimeout(() => { settled = true; retry(); }), { once: true });
 `;
 
 function reactBlockEditorSource(island, source) {

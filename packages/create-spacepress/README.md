@@ -30,7 +30,7 @@ In the app's own folder, with a clean Git tree and its dependencies installed:
 npx create-spacepress@latest --import
 ```
 
-It converts the app in place, compiles the result before writing it, and lists what to check. An app it can't convert is left as it was, with the file and reason for each problem. Options: `--dry-run`, `--no-install`, `--allow-dirty`, `--json`.
+It converts the app in place, compiles the result before writing it, and lists what to check. An app it can't convert is left as it was, with the file and reason for each problem. Every file it replaces or removes is copied to `.spacepress-import-backup/`. The last step runs your package manager's normal install, package scripts included. `--no-install` skips it. Options: `--dry-run`, `--no-install`, `--allow-dirty`, `--json`.
 
 What converts, and what needs your changes first: [Import a Next.js or TanStack Start app](https://spacepress.dev/docs/getting-started/installation#import-a-nextjs-or-tanstack-start-app).
 

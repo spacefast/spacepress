@@ -1,13 +1,14 @@
 // `create-spacepress --import`: turns a Next.js or TanStack Start app into a SpacePress app.
 // Everything is planned and compiled in a temporary copy. The project changes only if that works.
 import { execFile, spawn } from 'node:child_process';
-import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
+import { BACKUP, apply, leaves } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { Project, isScript, isStyle, relativeImport } from './project.mjs';
@@ -95,6 +96,8 @@ function output(state) {
   for (const file of [...files.keys(), ...state.copies.keys()]) if (existsSync(join(project.root, file)) && !sources.has(file)) state.block(file, 'the import needs to write this file, and it already exists. Rename yours first');
   follow(state);
   state.remove = removable(state);
+  for (const file of new Set([...files.keys(), ...state.copies.keys(), ...state.copies.values(), ...state.remove])) if (leaves(project.root, file)) state.block(file, 'this path is outside the project, or behind a symbolic link. Put the file itself in the project');
+  for (const file of project.links) state.block(file, 'this is a symbolic link, which the import can\'t follow. Put the file or folder itself in the project');
   customServers(state);
   const manifest = structuredClone(project.manifest);
   const used = packagesInUse(state);
@@ -138,8 +141,14 @@ function follow(state) {
 const files = (state, file) => state.files.get(file);
 function mentions(state, file) {
   const { project, browser } = state;
-  if (!isScript(file)) return [];
   const found = [];
+  if (!isScript(file)) {
+    // A .cjs script, a shell script or a config can load a file by its own relative path.
+    if (isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map)$/.test(file)) return found;
+    const text = project.read(file);
+    if (text.length < 1_000_000 && !text.includes('\0')) for (const [, path] of text.matchAll(/["'`\s](\.{1,2}\/[^"'`\s)]+)/g)) { const target = project.locate(file, path); if (target) found.push(target); }
+    return found;
+  }
   try {
     // A rewritten browser file reads what its new text imports, such as a stylesheet beside it.
     if (browser.has(file)) {
@@ -159,12 +168,13 @@ function removable(state) {
   const { project, files } = state;
   const remove = new Set([...state.moved].filter((file) => project.has(file) && !files.has(file)));
   const keep = (from, target) => { if (target !== 'next-env.d.ts' && remove.delete(target)) { state.note(target, `kept, because ${from} still uses it. The site uses the copy in sp/`); queue.push(target); } };
-  const queue = project.files.filter((file) => !remove.has(file));
+  // A moved browser file still runs from its new place, and reads what it always read.
+  const queue = project.files.filter((file) => !remove.has(file) || state.browser.has(file));
   for (const [name, command] of Object.entries(project.manifest.scripts ?? {})) for (const word of command.split(/[\s"'=]+/)) if (remove.has(word.replace(/^\.\//, '')) && !/^(next|vite|app|nitro|postcss|tsr)\.config\./.test(word)) keep(`the "${name}" script`, word.replace(/^\.\//, ''));
   while (queue.length) {
     const file = queue.pop();
     for (const target of mentions(state, file)) keep(file, target);
-    for (const target of named(state, file, remove)) keep(file, target);
+    if (!state.browser.has(file)) for (const target of named(state, file, remove)) keep(file, target);
     if (isStyle(file)) for (const [, path] of project.read(file).matchAll(/["'(]([^"'()\s]+\.\w+)["')]/g)) { const target = project.locate(file, path.startsWith('.') ? path : `./${path}`); if (target) keep(file, target); }
   }
   return [...remove];
@@ -269,6 +279,22 @@ async function modules(from, to, tailwind3) {
   for (const name of await readdir(from)) if (!['tailwindcss', '@tailwindcss', '.bin'].includes(name)) await symlink(join(from, name), join(to, name));
 }
 
+/** Checks the code data/build.mjs will run: its syntax, and that each package has what it imports. */
+async function loaders(state, stage) {
+  const list = [...state.files.keys()].filter((file) => /^data\/.+\.mjs$/.test(file));
+  if (!list.length) return undefined;
+  for (const file of list) try { await exec(process.execPath, ['--check', join(stage, file)]); } catch (error) { return { at: file, reason: `Node can't read this converted loader: ${/^\w*Error: .*$/m.exec(error.stderr)?.[0] ?? 'syntax error'}` }; }
+  const wanted = list.flatMap((file) => parseModule(state.files.get(file), file).body.filter((item) => item.type === 'ImportDeclaration' && !/^[./]|^node:/.test(item.source.value)).map((item) => ({ file, from: item.source.value, names: item.specifiers.filter((part) => part.type === 'ImportSpecifier').map((part) => part.imported.name ?? part.imported.value) })));
+  if (!wanted.length) return undefined;
+  const code = 'for (const item of JSON.parse(process.argv[1])) { let found; try { found = await import(item.from); } catch (error) { console.log(JSON.stringify({ ...item, why: String(error.message).split("\\n")[0] })); break; } const name = item.names.find((one) => !(one in found)); if (name) { console.log(JSON.stringify({ ...item, why: `it has no "${name}" when Node loads it` })); break; } } process.exit(0);';
+  try {
+    const { stdout } = await exec(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(wanted)], { cwd: stage, timeout: 30_000 });
+    const failed = stdout.split('\n').find((item) => item.startsWith('{"file"'));
+    if (failed) { const { file, from, why } = JSON.parse(failed); return { at: file, reason: `getStaticProps now runs in Node, which can't load ${from}: ${why}` }; }
+  } catch { /* a package that needs its settings to load is checked by the first build */ }
+  return undefined;
+}
+
 /** Builds the browser code. An app whose types are fine can still fail here. */
 async function bundles(bin, stage) {
   try { await exec(bin, ['frontend', stage], { maxBuffer: 64 * 1024 * 1024 }); return undefined; } catch (error) {
@@ -314,7 +340,7 @@ async function check(root, bin, scratch, version) {
     if (foreign.length) state.notes.push({ at: 'package.json', reason: `spacepress check may report type errors in ${[...new Set(foreign.map((item) => /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(item.file)?.[1] ?? item.file))].join(', ')}. The build isn't affected. Update ${foreign.length > 1 ? 'these packages' : 'the package'} to fix them` });
     state.stage = stage;
     if (!problems.length && (state.islands.size || state.tailwind)) {
-      const failed = await bundles(bin, stage);
+      const failed = await loaders(state, stage) ?? await bundles(bin, stage);
       if (failed) { state.blocks = [failed]; return state; }
     }
     if (!problems.length) { const own = [...unchecked].filter((name) => state.project.has(name)); if (own.length) state.notes.push({ at: own[0], reason: `type checking is off in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), which SpacePress's stricter check refuses. They run as before. Remove // @ts-nocheck when you fix their types` }); for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
@@ -375,7 +401,7 @@ export const usage = `Import a Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
   --dry-run       Report what would change and write nothing
-  --no-install    Skip installing dependencies
+  --no-install    Skip your package manager's install, which runs package scripts as usual
   --allow-dirty   Import with uncommitted changes
   --json          Print the report as JSON
 `;
@@ -411,22 +437,17 @@ export async function importApp(args, version) {
       return 2;
     }
     if (!flags.has('--dry-run')) {
-      await write(state, root);
-      for (const file of state.remove) await rm(join(root, file));
-      // Folders these files leave empty. SpacePress refuses even an empty pages/.
-      for (const dir of new Set(state.remove.flatMap((file) => { const up = []; for (let at = dirname(file); at !== '.'; at = dirname(at)) up.push(at); return up; }).sort((a, b) => b.length - a.length))) await rmdir(join(root, dir)).catch(() => {});
-      const ignore = join(root, '.gitignore');
-      await writeFile(ignore, `${existsSync(ignore) ? (await readFile(ignore, 'utf8')).trimEnd() + '\n' : ''}${state.ignore}`);
+      report.backup = (await apply(state, root)) ? BACKUP : undefined;
       const manager = packageManager(root);
       report.next = `${manager} run dev`;
       if (!flags.has('--no-install')) {
         const code = await run(manager, ['install'], root);
-        if (code !== 0) throw new Error(`The app was converted, but ${manager} install failed. Fix the error above and run ${manager} install.`);
+        if (code !== 0) throw new Error(`The app was converted, but ${manager} install failed. Fix the error above and run ${manager} install. The files the import replaced are in ${BACKUP}.`);
       }
     }
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${flags.has('--allow-dirty') ? '' : ' To undo it, run git restore . and git clean -fd here.'}\n`}`);
+    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}${flags.has('--allow-dirty') ? '' : ' To undo it, run git restore . and git clean -fd here.'}\n`}`);
     return 0;
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }

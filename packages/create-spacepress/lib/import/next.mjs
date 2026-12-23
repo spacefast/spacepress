@@ -4,7 +4,7 @@ import { Code, effects, evaluate, isFunction, keyOf, parseModule, shake, source,
 import { browserModule } from './client.mjs';
 import { layoutGuard } from './guard.mjs';
 import { hostRules, nextConfig } from './hosting.mjs';
-import { planPages } from './pages.mjs';
+import { planPages, writeStatic } from './pages.mjs';
 import { claimRoute } from './claim.mjs';
 import { island, serverModule } from './server.mjs';
 import { relativeImport } from './project.mjs';
@@ -26,7 +26,8 @@ export function planNext(plan) {
   const source = project.files.find((file) => /^(tsconfig|jsconfig)\.json$/.test(file));
   plan.jsxSource = source && project.json(source).compilerOptions?.jsxImportSource;
   hostRules(plan);
-  for (const file of project.files) if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'this file runs before every request and may protect pages. Replace it with `export const access` in the layouts it guards, then delete it');
+  const telemetry = (file) => { const { imports, program } = project.module(file); return imports.every((item) => /^(@vercel\/otel|@opentelemetry\/.+)$/.test(item.source)) && program.body.every((item) => /^Import/.test(item.type) || item.declaration?.id?.name === 'register'); };
+  for (const file of project.files) if (/^(src\/)?instrumentation\.[cm]?[jt]s$/.test(file) && telemetry(file)) { plan.moved.add(file); plan.note(file, 'left out: it only sets up OpenTelemetry for the Next.js server, which no longer runs'); } else if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'this file runs before every request and may protect pages. Replace it with `export const access` in the layouts it guards, then delete it');
   const rules = nextConfig(plan);
   if (pages.length) planPages(plan, pages, markdown);
   if (!appDir) { forward(plan, rules); finish(plan); return; }
@@ -74,6 +75,9 @@ function forward(plan, { redirects, rewrites }) {
     // Redirects run before pages, so this one hid whatever page is there.
     const file = at(from);
     if (plan.files.has(file)) plan.note(file, `the redirect in next.config hid this page, and still replaces it`);
+    if (plan.files.has(file.replace(/page\.tsx$/, 'route.ts'))) { plan.block('next.config', `the redirect from ${from} hides an API route at the same address. Remove one of them`); continue; }
+    // data/build.mjs would write the hidden page back.
+    if (plan.staticPages) plan.staticPages = plan.staticPages.filter((item) => item.out !== file);
     plan.files.set(file, `import { redirect } from "spacepress/app";\n\nexport default function Page() {\n  redirect(${JSON.stringify(destination)}, ${statusCode ?? (permanent ? 308 : 307)});\n}\n`);
     if (!plan.routes.some((route) => route.path === from)) plan.routes.push({ path: from, file });
   }
@@ -83,12 +87,16 @@ function forward(plan, { redirects, rewrites }) {
     if (plan.files.has(file)) continue;
     const target = plan.files.get(at(destination));
     if (!target) { plan.block('next.config', `the rewrite from ${from} shows ${destination}, which isn't one of this app's fixed pages`); continue; }
+    const layouts = [...plan.files.keys()].filter((name) => /^sp\/app\/(?:.*\/)?layout\.tsx$/.test(name) && at(destination).startsWith(name.slice(0, -'layout.tsx'.length)) && !file.startsWith(name.slice(0, -'layout.tsx'.length)));
+    if (layouts.length) { plan.block('next.config', `the rewrite from ${from} shows ${destination} without its own layout. Move the page, or redirect to it`); continue; }
+    const page = plan.staticPages?.find((item) => item.out === at(destination));
+    if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island) });
     const move = (text) => text.replace(/(from |import )(["'])(\.[^"']+)\2/g, (_all, start, quote, path) => { const next = posix.relative(posix.dirname(file), posix.join(posix.dirname(at(destination)), path)); return `${start}${quote}${next.startsWith('.') ? next : `./${next}`}${quote}`; });
     plan.files.set(file, move(target));
     plan.routes.push({ path: from, file });
   }
 }
-function finish(plan) { for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
+function finish(plan) { writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
 
 /** The default export as a named function, whatever form it was written in. */
 function component(api) {
@@ -386,6 +394,15 @@ function markdown(plan, file, out) {
   plan.moved.add(file);
   let body = plan.project.read(file);
   const front = {};
+  const own = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(body);
+  if (own) {
+    for (const row of own[1].split(/\r?\n/).filter((item) => item.trim())) {
+      const [, key, value] = /^(title|description):\s*(.*)$/.exec(row) ?? [];
+      if (!key) { plan.block(file, `its front matter has \`${row.split(':')[0]}\`, which a SpacePress Markdown page may read differently. Keep only title and description`); return; }
+      front[key] = value.replace(/^(["'])(.*)\1$/, '$2');
+    }
+    body = body.slice(own[0].length);
+  }
   const found = /^export const metadata\s*(?::\s*\w+)?\s*=\s*(\{[\s\S]*?\n\}|\{[^\n]*\});?\s*$/m.exec(body);
   if (found) {
     const value = evaluate(parseModule(`(${found[1]})`, 'metadata.ts').body[0].expression, () => undefined);

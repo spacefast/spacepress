@@ -19,6 +19,7 @@ export function bundleFont(plan, file, node, spec, known, block) {
     for (const style of [options.style ?? 'normal'].flat()) plan.fonts.set(`${family}:${style}`, { family, weights, ...(style === 'italic' ? { style } : {}) });
   } else for (const [index, item] of [options.src].flat().entries()) {
     const path = posix.normalize(posix.join(posix.dirname(file), typeof item === 'string' ? item : item.path));
+    if (path.startsWith('..')) { block(node, `font file ${path} is outside the project. Copy it in first`); return undefined; }
     const place = claim(plan, `sp/fonts/${posix.basename(path)}`, path);
     if (!existsSync(join(project.root, path))) { block(node, `font file ${path} doesn't exist`); return undefined; }
     plan.copies.set(place, path);

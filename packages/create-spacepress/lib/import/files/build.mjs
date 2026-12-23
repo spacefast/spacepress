@@ -18,12 +18,15 @@ function read(route, path) {
   return params;
 }
 
+/** Above this many addresses, a page's data goes in a table and its HTML waits for JavaScript. */
+const MANY = 300;
+
 const literal = (value) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16)}`);
 
 async function answer(page, params) {
   const found = await page.load.getStaticProps({ params, preview: false, draftMode: false });
   if (found.notFound) return "notFound()";
-  if (found.redirect) return `redirect(${literal(found.redirect.destination)})`;
+  if (found.redirect) return `redirect(${literal(found.redirect.destination)}, ${found.redirect.statusCode ?? (found.redirect.permanent ? 308 : 307)})`;
   const json = JSON.stringify({ pageProps: await found.props, route: page.route, params });
   return `return <${page.component} json={${literal(json)}} />`;
 }
@@ -31,15 +34,19 @@ async function answer(page, params) {
 async function write(page) {
   const all = names(page.route);
   let body;
+  let table = "";
   if (!all.length) body = `  ${await answer(page, {})};`;
   else {
     const { paths } = await page.load.getStaticPaths({ locales: [] });
-    const cases = await Promise.all(paths.map(async (path) => {
-      const params = read(page.route, path);
-      const same = all.map(({ rest, name }) => `${rest ? `(params[${literal(name)}] ?? []).join("/")` : `params[${literal(name)}]`} === ${literal([params[name] ?? []].flat().join("/"))}`);
-      return `  if (${same.join(" && ")}) ${await answer(page, params)};`;
-    }));
-    body = [...cases, "  notFound();"].join("\n");
+    const key = all.map(({ rest, name }) => (rest ? `(params[${literal(name)}] ?? []).join("/")` : `params[${literal(name)}]`)).join(' + "\\n" + ');
+    const found = [];
+    for (let i = 0; i < paths.length; i += 20) found.push(...await Promise.all(paths.slice(i, i + 20).map(async (path) => { const params = read(page.route, path); return [all.map(({ name }) => [params[name] ?? []].flat().join("/")).join("\n"), await answer(page, params)]; })));
+    // A build renders each page it can see. Past a few hundred that costs more than it saves, so those become a table.
+    const props = found.map(([id, code]) => [id, /^return <\w+ json=\{("(?:\\.|[^"\\])*")\} \/>$/.exec(code)?.[1]]);
+    if (found.length > MANY && props.every(([, json]) => json)) {
+      table = `const pages: Record<string, string> = {\n${props.map(([id, json]) => `  ${literal(id)}: ${json},`).join("\n")}\n};\n`;
+      body = `  const json = pages[${key}];\n  if (!json) notFound();\n  return <${page.component} json={json} />;`;
+    } else body = [...found.map(([id, code]) => `  if (${key} === ${literal(id)}) ${code};`), "  notFound();"].join("\n");
   }
   // JSON in a literal can hold these words, so look only outside it.
   const code = body.replace(/"(?:\\.|[^"\\])*"/g, '""');
@@ -50,6 +57,7 @@ async function write(page) {
     ...(used.length ? [`import { ${used.join(", ")} } from "spacepress/app";`] : []),
     ...(code.includes(`<${page.component}`) ? [`import { ${page.component} } from ${literal(page.from)};`] : []),
     page.metadata,
+    ...(table ? [table] : []),
     `export default function Page(${params}) {`, body, "}", "",
   ].join("\n");
   await mkdir(dirname(page.out), { recursive: true });

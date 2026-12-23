@@ -1,5 +1,6 @@
 // Runs a page's data loader and says what to do with its answer.
-export async function pageData(load, context, route) {
+export async function pageData(load, context, route, checks) {
+  if (checks) checks();
   const found = await load(context);
   if (found.notFound) return { kind: "notFound", json: "", to: "", status: 404 };
   if (found.redirect) return { kind: "redirect", json: "", to: String(found.redirect.destination), status: found.redirect.statusCode ?? (found.redirect.permanent ? 308 : 307) };

@@ -1,6 +1,6 @@
 // Browser code keeps running as React. Its framework imports point at one small file the project owns.
-import { readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import { Edits, evaluate, line, source, walk } from './ast.mjs';
 import { bundleFont } from './fonts.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
@@ -25,11 +25,27 @@ export const FRAMEWORK = /^(next($|\/)|@next\/|geist\/font|server-only$|@tanstac
 
 export const SERVER_IMPORT = /^(node:|(fs|path|os|child_process|crypto|http|https|net|stream|zlib)(\/|$)|next\/(headers|cache|server)|server-only$|@tanstack\/react-start)/;
 
+/** A package that uses Next.js's own router or headers needs Next.js around it, which is gone. */
+function needsNext(plan, spec, refuse) {
+  const base = spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
+  plan.nextUsers ??= new Map();
+  if (!plan.nextUsers.has(base)) {
+    let found;
+    let left = 300;
+    const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (found || left-- < 0) return; const path = join(dir, item.name); if (item.isDirectory()) { if (item.name !== 'node_modules') search(path); } else if (/\.[cm]?js$/.test(item.name)) found = /(?:from\s*|require\()["'](next\/(?:navigation|router|headers|cache|server)(?:\.js)?)["']/.exec(readFileSync(path, 'utf8'))?.[1]; } };
+    // Only packages that say they work with Next.js, so ordinary ones aren't read.
+    try { const own = JSON.parse(readFileSync(join(plan.project.root, 'node_modules', base, 'package.json'), 'utf8')); if (own.peerDependencies?.next || own.dependencies?.next) search(join(plan.project.root, 'node_modules', base)); } catch { /* not installed: the bundle step says so */ }
+    plan.nextUsers.set(base, found);
+  }
+  if (plan.nextUsers.get(base)) refuse(`${base} uses ${plan.nextUsers.get(base)}, which only works inside Next.js. Use its plain React version, or replace it`);
+}
+
 /** Where a browser module ends up. SpacePress refuses a root pages/ folder, and JSX needs its own extension. */
 export function place(plan, file) {
   if (plan.places.has(file)) return plan.places.get(file);
   let to = file.replace(/^pages\//, 'src/pages/');
   if (/\.js$/.test(file) && plan.project.module(file).jsx) to += 'x';
+  to = to.replace(/\.mdx$/, '.jsx');
   if (to !== file && plan.project.has(to)) plan.block(to, `the import needs to move ${file} here. Rename this file first`);
   plan.places.set(file, to);
   return to;
@@ -96,7 +112,7 @@ export function browserModule(plan, file, { prepare } = {}) {
       if (!item.source.startsWith('.') || here !== file || target !== item.target) edits.replace(node.start, node.end, JSON.stringify(isScript(target) ? relativeImport(here, target) + renamed(item.target, target) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));
       continue;
     }
-    if (!FRAMEWORK.test(item.source)) continue;
+    if (!FRAMEWORK.test(item.source)) { if (live(item) && item.source !== 'next') needsNext(plan, item.source, (reason) => plan.block(at(node), reason)); continue; }
     const spec = item.source.replace(/\.js$/, '');
     if (/^(next\/font\/(google|local)|geist\/font.*)$/.test(spec) && item.node?.type === 'ImportDeclaration') {
       const fonts = new Map(item.node.specifiers.map((part) => [part.local.name, spec.startsWith('geist') ? { geist: part.local.name } : { family: part.type === 'ImportDefaultSpecifier' ? null : part.imported.name.replaceAll('_', ' ') }]));
@@ -146,7 +162,7 @@ export function browserModule(plan, file, { prepare } = {}) {
   });
   const text = edits.render();
   // This project also has SpacePress's JSX, so each React file says which one it uses.
-  const jsx = module.jsx && !/@jsxImportSource/.test(text) ? `/** @jsxImportSource ${plan.jsxSource ?? 'react'} */\n` : '';
+  const jsx = module.jsx && !/@jsx(ImportSource|Runtime)/.test(text) ? `/** @jsxImportSource ${plan.jsxSource ?? 'react'} */\n` : '';
   plan.browser.set(file, `${plan.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${jsx}${text}`);
   if (here !== file) plan.moved.add(file);
 }

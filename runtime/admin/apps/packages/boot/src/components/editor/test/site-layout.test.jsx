@@ -20,29 +20,29 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	const undo = mountCanvasStyles( body, layout, [], false, {
 		fields: { cover: 'media' }, mount: ( slots ) => { targets = slots; },
 	} );
-	const shadow = body.shadowRoot;
-	expect( shadow.querySelector( 'time' ) ).toHaveTextContent( 'Today' );
-	expect( shadow.querySelector( 'h1' ) ).toBeNull();
+	const shell = body.querySelector( '[data-sp-layout]' );
+	expect( shell.querySelector( 'time' ) ).toHaveTextContent( 'Today' );
+	expect( shell.querySelector( 'h1' ) ).toBeNull();
 	expect( body.querySelectorAll( 'h1' ) ).toHaveLength( 1 );
-	expect( title.parentElement.slot ).toBe( 'sp-title' );
-	expect( shadow.querySelector( 'header > slot[name="sp-title"]' ).closest( '[inert]' ) ).toBeNull();
-	expect( shadow.querySelector( 'time' ).closest( '[inert]' ) ).not.toBeNull();
+	expect( title.parentElement.parentElement ).toBe( body );
+	expect( title.parentElement ).toHaveAttribute( 'data-sp-placed' );
+	expect( shell.querySelector( 'time' ).closest( '[inert]' ) ).not.toBeNull();
 	expect( title ).toHaveTextContent( 'Draft title' );
 	expect( title ).toHaveClass( 'native', 'headline' );
 	title.className = 'native is-selected';
 	await waitFor( () => expect( title ).toHaveClass( 'native', 'is-selected', 'headline' ) );
-	expect( shadow.querySelectorAll( 'svg path' ) ).toHaveLength( 1 );
-	expect( shadow.querySelector( '[href], [onload], use, path[fill]' ) ).toBeNull();
+	expect( shell.querySelectorAll( 'svg path' ) ).toHaveLength( 1 );
+	expect( shell.querySelector( '[href], [onload], use, path[fill]' ) ).toBeNull();
 	expect( targets ).toHaveLength( 1 );
 	expect( targets[ 0 ].target.closest( '[inert]' ) ).toBeNull();
-	expect( shadow.querySelector( '[data-sp-image-field="private"]' ) ).toHaveAttribute( 'inert' );
+	expect( shell.querySelector( '[data-sp-image-field="private"]' ) ).toHaveAttribute( 'inert' );
 	expect( body.querySelector( 'main [data-sp-image-field]' ) ).toHaveAttribute( 'hidden' );
 	undo();
-	expect( title.parentElement ).not.toHaveAttribute( 'slot' );
+	expect( title.parentElement ).not.toHaveAttribute( 'data-sp-placed' );
+	expect( title.parentElement.style ).toHaveLength( 0 );
 	expect( title ).toHaveClass( 'native' );
 	expect( title ).not.toHaveClass( 'headline' );
-	expect( shadow.querySelector( '[data-sp-layout]' ) ).toBeNull();
-	expect( shadow.querySelector( 'slot' ) ).not.toBeNull();
+	expect( body.querySelector( '[data-sp-layout]' ) ).toBeNull();
 	expect( body.querySelector( 'main' ) ).toHaveTextContent( 'Article' );
 	frame.remove();
 } );
@@ -55,16 +55,15 @@ it( 'keeps unstyled chrome out of the autofocus path and cancels pending layouts
 	const dispose = mountCanvasStyles( body, layout, [ '/main.css', '/missing.css' ] );
 	const [ main, missing ] = head.querySelectorAll( 'link' );
 	main.dispatchEvent( new Event( 'load' ) );
-	body.shadowRoot.querySelectorAll( 'link' ).forEach( ( link ) => link.dispatchEvent( new Event( 'load' ) ) );
-	expect( body.shadowRoot.querySelector( 'nav' ) ).toBeNull();
+	expect( body.querySelector( 'nav' ) ).toBeNull();
 	missing.dispatchEvent( new Event( 'error' ) );
-	expect( body.shadowRoot.querySelector( 'nav' ) ).toHaveTextContent( 'Navigation' );
+	expect( body.querySelector( 'nav' ) ).toHaveTextContent( 'Navigation' );
 	dispose();
 	const cancel = mountCanvasStyles( body, layout, [ '/late.css' ] );
-	const late = [ head, body.shadowRoot ].map( ( root ) => root.querySelector( 'link' ) );
+	const late = head.querySelector( 'link' );
 	cancel();
-	late.forEach( ( link ) => link.dispatchEvent( new Event( 'load' ) ) );
-	expect( body.shadowRoot.querySelector( 'nav' ) ).toBeNull();
+	late.dispatchEvent( new Event( 'load' ) );
+	expect( body.querySelector( 'nav' ) ).toBeNull();
 	frame.remove();
 } );
 
@@ -78,14 +77,13 @@ it( 'refreshes the saved byline without reloading styles or losing the title', (
 	canvas.render( layout( 'New' ) );
 	const sheet = head.querySelector( 'link' );
 	sheet.dispatchEvent( new Event( 'load' ) );
-	body.shadowRoot.querySelector( 'link' ).dispatchEvent( new Event( 'load' ) );
 	const title = body.querySelector( 'h1' );
-	expect( body.shadowRoot.querySelector( 'p' ) ).toHaveTextContent( 'New' );
+	expect( body.querySelector( 'p' ) ).toHaveTextContent( 'New' );
 	canvas.render( layout( 'Saved' ) );
 	expect( head.querySelector( 'link' ) ).toBe( sheet );
 	expect( body.querySelector( 'h1' ) ).toBe( title );
 	expect( title ).toHaveClass( 'headline' );
-	expect( body.shadowRoot.querySelector( 'p' ) ).toHaveTextContent( 'Saved' );
+	expect( body.querySelector( 'p' ) ).toHaveTextContent( 'Saved' );
 	canvas.dispose();
 	expect( head.querySelector( 'link' ) ).toBeNull();
 	frame.remove();
@@ -101,14 +99,14 @@ it( 'keeps each wrapper separate instead of merging their classes onto the canva
 	const list = body.querySelector( '.is-root-container' );
 	const undo = mountCanvasStyles( body, `<div class="shell flex"><header><img src="/icon.png" width="16"></header>
 		<main class="column"><div class="prose" id="article" style="color:red" data-variant="guide"><div data-sp-page-slot></div></div></main></div>`, [] );
-	expect( body.className ).toBe( 'editor-styles-wrapper spacepress-app' );
-	const { shadowRoot } = body;
-	const prose = shadowRoot.querySelector( '.shell > main.column > .prose' );
+	// Without the site's styles the canvas keeps the theme's own body.
+	expect( body.className ).toBe( 'editor-styles-wrapper' );
+	const prose = body.querySelector( '[data-sp-layout] > .shell > main.column > .prose' );
 	expect( prose ).toHaveAttribute( 'data-variant', 'guide' );
 	expect( prose ).not.toHaveAttribute( 'id' );
 	expect( prose ).not.toHaveAttribute( 'style' );
-	expect( prose.firstElementChild.localName ).toBe( 'slot' );
-	expect( shadowRoot.querySelector( 'header img' ).closest( '.prose, .column' ) ).toBeNull();
+	expect( prose.contains( list ) ).toBe( false );
+	expect( body.querySelector( 'header img' ).closest( '.prose, .column' ) ).toBeNull();
 	// The article still answers to selectors written for its wrappers.
 	expect( list ).toHaveClass( 'is-root-container', 'shell', 'column', 'prose' );
 	expect( list ).toHaveAttribute( 'data-variant', 'guide' );

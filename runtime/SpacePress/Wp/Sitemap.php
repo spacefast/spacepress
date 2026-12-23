@@ -18,9 +18,10 @@ use SpacePress\Viewer;
  * Only what an anonymous visitor may read is listed. A kind's rows are the ones its read rule and
  * draft visibility cover for a signed-out viewer, selected by SpacePress's own read pipeline (the same
  * query `posts.list()` runs for a visitor), so a draft, a row a filter rule hides and a kind readers
- * must sign in for never appear. An app page is listed when it is one `/llms.txt` lists (no
- * parameters, no layout `guard`, and it renders for a signed-out visitor) and does not ask robots to
- * stay away (`metadata.robots.index: false`). The home page is core's entry, never a second one.
+ * must sign in for never appear. An app page is listed when it has no `guard`, renders for a
+ * signed-out visitor and does not ask robots to stay away (`metadata.robots.index: false`); a page
+ * with parameters is listed at the URLs its `staticParams` names. The home page is listed once: by the
+ * app when its route owns the front page, else by core.
  * A password-protected post or item is left out as well, from core's files and from SpacePress's.
  *
  * Front-end modes (spec §5): with `frontend: false` there are no public pages, so there is no
@@ -39,6 +40,8 @@ final class Sitemap {
 	public const PAGES = 'app-pages';
 	/** The option that records each sub-sitemap's file count, for purges. */
 	private const PAGES_SEEN = 'sp_sitemap_pages';
+	/** App pages in one file: each is rendered to tell whether a visitor can open it. */
+	private const APP_PAGES = 200;
 	/** Chunk size when streaming a kind whose URLs require PHP-level filtering. */
 	private const CHUNK_SIZE = 500;
 	/** @var array<int, array<string, int>> final sub-sitemap page counts observed in this request, keyed by blog ID and flushed once at shutdown */
@@ -77,6 +80,21 @@ final class Sitemap {
 		// A password-protected post's content is not a visitor's to read: core lists such posts, this
 		// sitemap does not.
 		add_filter( 'wp_sitemaps_posts_query_args', static fn ( mixed $args ): mixed => is_array( $args ) ? $args + array( 'has_password' => false ) : $args, PHP_INT_MAX );
+		// Nor is the installer's sample page listed while the app router answers it with a 404.
+		if ( null !== $plugin->schema->app() ) {
+			add_filter(
+				'wp_sitemaps_posts_query_args',
+				static function ( mixed $args, string $type ): mixed {
+					if ( is_array( $args ) && 'page' === $type && Editing::untouched_starter_page( get_post( 2 ) ) ) {
+						$args['post__not_in'] = array( ...( $args['post__not_in'] ?? array() ), 2 );
+					}
+
+					return $args;
+				},
+				PHP_INT_MAX,
+				2
+			);
+		}
 		// Core dates the home entry from a query of its own, which counts protected posts: date it
 		// from the newest post this sitemap lists instead.
 		add_filter(
@@ -184,7 +202,7 @@ final class Sitemap {
 		}
 		foreach ( self::subtypes( $plugin ) as $subtype => $kind ) {
 			if ( isset( $kind['kind'] ) && ( $plugin->schema->collection( $kind['kind'] )['wp']['postType'] ?? null ) === $post->post_type ) {
-				return self::files( self::NAME, $subtype );
+				return array( ...self::files( self::NAME, $subtype ), ...self::app_purges( $plugin ) );
 			}
 		}
 		$posts = $server->registry->get_provider( 'posts' );
@@ -202,11 +220,11 @@ final class Sitemap {
 			return array();
 		}
 		if ( ( $plugin->schema->auth()['collection'] ?? null ) === $collection ) {
-			return self::files( 'users', '' );
+			return array( ...self::files( 'users', '' ), ...self::app_purges( $plugin ) );
 		}
 		$subtype = self::subtypes( $plugin )[ self::slug( $collection ) ] ?? null;
 
-		return null === $subtype ? array() : self::files( self::NAME, self::slug( $collection ) );
+		return array( ...( null === $subtype ? array() : self::files( self::NAME, self::slug( $collection ) ) ), ...self::app_purges( $plugin ) );
 	}
 
 	/** @return list<string> the index and files 1..n+1 of one sub-sitemap, n as last recorded */
@@ -329,8 +347,9 @@ final class Sitemap {
 		if ( null === $kind ) {
 			return 0;
 		}
-		$count = isset( $kind['kind'] ) ? self::count_listed( $plugin, $kind['kind'] ) : count( self::appPages( $plugin ) );
-		$pages = (int) ceil( $count / wp_sitemaps_get_max_urls( self::NAME ) );
+		$pages = isset( $kind['kind'] )
+			? (int) ceil( self::count_listed( $plugin, $kind['kind'] ) / wp_sitemaps_get_max_urls( self::NAME ) )
+			: self::app_file_count( $plugin );
 		self::remember( self::NAME, $subtype, $pages );
 
 		return $pages;
@@ -349,7 +368,7 @@ final class Sitemap {
 		$max     = wp_sitemaps_get_max_urls( self::NAME );
 		$entries = isset( $kind['kind'] )
 			? self::entries_page( $plugin, $kind['kind'], $page, $max )
-			: array_slice( self::appPages( $plugin ), ( $page - 1 ) * $max, $max );
+			: self::app_file( $plugin, $page );
 		$out     = array();
 		foreach ( $entries as $entry ) {
 			/**
@@ -367,8 +386,6 @@ final class Sitemap {
 
 		return $out;
 	}
-
-	// ================================================================ users
 
 	/** Core's author query, narrowed to the users whose row the users kind's read rule shows a visitor. */
 	private static function readableUsers( Plugin $plugin, array $args ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -420,8 +437,6 @@ final class Sitemap {
 
 		return $args;
 	}
-
-	// ================================================================ kinds
 
 	/** @var array<string, list<int>> a kind's listed ids, once per request */
 	private static array $listed = array();
@@ -683,65 +698,102 @@ final class Sitemap {
 		return $plugin->schema->locales() !== null && ( $plugin->schema->collection( $kind )['localized'] ?? false ) ? array( 'locale' => '*' ) : array();
 	}
 
-	// ================================================================ app pages
-
-	/** @var ?list<array{loc: string}> the app's listed pages, once per request (finding them renders each) */
-	private static ?array $appPages = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** @var ?list<array{array<string, mixed>, string}> each (route, path) the app may list, once per request */
+	private static ?array $app_paths = null;
+	/** @var array<int, list<array{loc: string, lastmod?: string}>> the files of app pages rendered in this request */
+	private static array $app_files = array();
 
 	/**
-	 * The app's public pages, in route order: the ones `/llms.txt` lists, less the home page (core's
-	 * pages sitemap has it) and any page whose metadata says `robots: { index: false }`.
+	 * The paths the app may list, in route order: its pages without parameters, then the ones each
+	 * dynamic page's `staticParams` names, each once. {@see app_file()} leaves out what a visitor can't open.
 	 *
-	 * @return list<array{loc: string}>
+	 * @return list<array{array<string, mixed>, string}>
 	 */
-	private static function appPages( Plugin $plugin ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( null !== self::$appPages ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			return self::$appPages; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private static function app_paths( Plugin $plugin ): array {
+		if ( null !== self::$app_paths ) {
+			return self::$app_paths;
 		}
-		$out = array();
-		if ( $plugin->unavailable() === null ) {
-			foreach ( AppRouter::instance()?->pages() ?? array() as [$path] ) {
-				if ( '/' !== $path && self::indexed( $plugin, $path ) ) {
-					$out[] = array( 'loc' => user_trailingslashit( home_url( $path ) ) );
-				}
-			}
-		}
-
-		return self::$appPages = $out; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Squiz.PHP.DisallowMultipleAssignments.Found -- Preserve the existing PHP property name. Keep the assignment and its test together.
-	}
-
-	/** Whether a parameterless page asks to be indexed: its layouts' and its own `metadata.robots`. */
-	private static function indexed( Plugin $plugin, string $pattern ): bool {
-		$app = $plugin->schema->app() ?? array();
-		foreach ( $app['routes'] ?? array() as $route ) {
-			if ( $route['pattern'] !== $pattern || ( $route['page'] ?? null ) === null ) {
+		$fixed   = array();
+		$dynamic = array();
+		foreach ( $plugin->unavailable() !== null ? array() : ( $plugin->schema->app()['routes'] ?? array() ) as $route ) {
+			$pattern = (string) $route['pattern'];
+			if ( ( $route['page'] ?? null ) === null || array() !== $route['guards'] ) {
 				continue;
 			}
-			$metadata = array();
-			foreach ( array( ...$route['layouts'], $route['page'] ) as $file ) {
-				$meta = $app['files'][ $file ]['metadata'] ?? null;
-				if ( is_array( $meta ) && isset( $meta['fn'] ) ) {
-					// A function sees what an anonymous visitor's render gives it: no params here.
-					$props = new \SpacePress\JsObject(
-						array(
-							'params' => new \SpacePress\JsObject(),
-							'user'   => null,
-						)
-					);
-					try {
-						\SpacePress\App::ensureFunction( (string) $meta['fn'] );
-						$meta = \SpacePress\Seam::asViewer( new Viewer( null ), static fn () => \SpacePress\Seam::toPhp( ( '\\SpacePressApp\\' . $meta['fn'] )( $props ) ) );
-					} catch ( \Throwable ) {
-						return false; // metadata a visitor's render can't produce: not listed
-					}
+			if ( ! str_contains( $pattern, ':' ) && ! str_contains( $pattern, '*' ) ) {
+				if ( '/' !== $pattern || self::owns_front( $route ) ) {
+					$fixed[ $pattern ] ??= array( $route, $pattern );
 				}
-				$metadata[] = is_array( $meta ) ? $meta : array();
+				continue;
 			}
-
-			return ( AppRouter::head( $metadata )['robots']['index'] ?? true ) !== false;
+			try {
+				$paths = \SpacePress\Render\Prebuilt::static_paths( $plugin, $route );
+			} catch ( \Throwable $error ) {
+				// One page's list must not take down the site's whole sitemap.
+				error_log( "SpacePress: the sitemap leaves out $pattern: " . $error->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads why pages are missing.
+				continue;
+			}
+			foreach ( $paths as [$path] ) {
+				if ( '/' !== $path ) { // The front page is core's entry, or the home route's.
+					$dynamic[ $path ] ??= array( $route, $path );
+				}
+			}
 		}
 
-		return false;
+		return self::$app_paths = array_values( $fixed + $dynamic ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+	}
+
+	/**
+	 * One file of the app's pages: each path rendered as a signed-out visitor, less the ones that
+	 * visitor can't open and any whose metadata says `robots: { index: false }`. Rendering is why a
+	 * file holds {@see APP_PAGES} at most.
+	 *
+	 * @return list<array{loc: string, lastmod?: string}>
+	 */
+	private static function app_file( Plugin $plugin, int $page ): array {
+		if ( isset( self::$app_files[ $page ] ) ) {
+			return self::$app_files[ $page ];
+		}
+		$out = array();
+		foreach ( array_slice( self::app_paths( $plugin ), ( $page - 1 ) * self::APP_PAGES, self::APP_PAGES ) as [$route, $path] ) {
+			$head = AppRouter::instance()?->visitor_head( $route, $path );
+			if ( null === $head || ( $head['robots']['index'] ?? true ) === false ) {
+				continue;
+			}
+			$entry = array( 'loc' => home_url( AppRouter::address( $path ) ) );
+			$out[] = is_string( $head['modified'] ?? null ) ? $entry + array( 'lastmod' => $head['modified'] ) : $entry;
+		}
+
+		return self::$app_files[ $page ] = $out; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+	}
+
+	/** How many files the app's pages need. One file's worth is rendered to know whether it is empty. */
+	private static function app_file_count( Plugin $plugin ): int {
+		$files = (int) ceil( count( self::app_paths( $plugin ) ) / self::APP_PAGES );
+
+		return 1 === $files && array() === self::app_file( $plugin, 1 ) ? 0 : $files;
+	}
+
+	/** The files of app pages a write may change: a dynamic page's `staticParams` can read any kind or taxonomy. */
+	public static function app_purges( Plugin $plugin ): array {
+		if ( AppRouter::instance() === null || $plugin->schema->frontend() !== null ) {
+			return array();
+		}
+		foreach ( $plugin->schema->app()['files'] ?? array() as $file ) {
+			if ( isset( $file['staticParams'] ) ) {
+				// The index and the first 50 files: more would push the write over PURGE_LIMIT, a whole-host purge.
+				return array_slice( self::files( self::NAME, self::PAGES ), 0, 51 );
+			}
+		}
+
+		return array();
+	}
+
+	/** Whether the home route's own Page is the site's front page, which core's pages sitemap leaves out. */
+	private static function owns_front( array $route ): bool {
+		$page = RoutePages::instance()?->pages()[ (string) $route['id'] ] ?? null;
+
+		return null !== $page && 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $page;
 	}
 
 	/** A kind's name as core's sitemap URLs carry a subtype: lower-case letters, digits, `_` and `-`. */

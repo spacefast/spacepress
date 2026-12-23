@@ -158,6 +158,7 @@ final class Blocks {
 						'sections'    => $spec['sections'] ?? array(),
 						'children'    => ! empty( $spec['children'] ),
 						'reactIsland' => $react_ns,
+						'editableTsx' => ! empty( $spec['editableTsx'] ),
 						'supports'    => $spec['supports'] ?? null,
 					);
 					if ( null !== $react_ns && null !== $plugin && is_array( $react_islands[ $react_ns ] ?? null ) ) {

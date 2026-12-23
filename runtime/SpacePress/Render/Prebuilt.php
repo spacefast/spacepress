@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Render;
 
 use SpacePress\HttpError;
-use SpacePress\Js;
 use SpacePress\Seam;
 use SpacePress\Viewer;
 use SpacePress\Wp\AppRouter;
@@ -321,8 +320,6 @@ final class Prebuilt {
 		return hash_final( $hash );
 	}
 
-	// ------------------------------------------------------------------ the prerender request
-
 	/**
 	 * The header value that proves a request comes from this site's own prebuild or `spacepress export`:
 	 * `<expiry>.<HMAC of path and expiry>`, valid for TOKEN_TTL.
@@ -377,8 +374,6 @@ final class Prebuilt {
 		}
 	}
 
-	// ------------------------------------------------------------------ what to build
-
 	/**
 	 * Every URL to prebuild, as root-relative paths below the home URL, with the route that serves it;
 	 * and old URLs of listed kind items that redirect to them.
@@ -429,16 +424,9 @@ final class Prebuilt {
 				}
 				continue;
 			}
-			$fn = $app['files'][ $route['page'] ]['staticParams'] ?? null;
-			if ( ! is_string( $fn ) ) {
-				continue;
-			}
-			\SpacePress\App::ensureFunction( $fn );
-			$callable = '\\SpacePressApp\\' . $fn;
-			$list     = Seam::asViewer( $anonymous, static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
-			foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
+			foreach ( self::static_paths( $plugin, $route ) as [$path] ) {
 				$urls[] = array(
-					'path'  => self::fill( $pattern, is_array( $params ) ? $params : array(), (string) $route['page'], $i ),
+					'path'  => $path,
 					'route' => (string) $route['id'],
 				);
 			}
@@ -547,6 +535,30 @@ final class Prebuilt {
 				$out[] = array( $path, $old );
 			}
 		} while ( count( $rows ) === 500 );
+		return $out;
+	}
+
+	/**
+	 * The URLs a dynamic page's `staticParams` lists, as a signed-out visitor, each with its parameters.
+	 *
+	 * @param array<string, mixed> $route
+	 * @return list<array{string, array<string, mixed>}>
+	 */
+	public static function static_paths( Plugin $plugin, array $route ): array {
+		$fn = $plugin->schema->app()['files'][ $route['page'] ]['staticParams'] ?? null;
+		if ( ! is_string( $fn ) ) {
+			return array();
+		}
+		$plugin->app();
+		\SpacePress\App::ensureFunction( $fn );
+		$callable = '\\SpacePressApp\\' . $fn;
+		$list     = Seam::asViewer( new Viewer( null ), static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
+		$out      = array();
+		foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
+			$params = is_array( $params ) ? $params : array();
+			$out[]  = array( self::fill( (string) $route['pattern'], $params, (string) $route['page'], $i ), $params );
+		}
+
 		return $out;
 	}
 

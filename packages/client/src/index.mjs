@@ -41,7 +41,18 @@ function networkError(detail) {
         detail
     });
 }
+const failure = (label, e)=>networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+const asError = (e)=>e instanceof SpacePressError ? e : networkError(String(e));
 const isObject = (v)=>typeof v === "object" && v !== null && !Array.isArray(v);
+function parseObject(text) {
+    if (!text) return null;
+    try {
+        const v = JSON.parse(text);
+        return isObject(v) ? v : null;
+    } catch  {
+        return null;
+    }
+}
 function orderParam(order) {
     if (typeof order === "string") return order;
     if (!isObject(order)) return "";
@@ -121,7 +132,10 @@ function liveArgs(q) {
     if (typeof q.search === "string" && q.search !== "") args.search = q.search;
     if (typeof q.locale === "string") args.locale = q.locale;
     if (typeof q.deleted === "string") args.deleted = q.deleted;
-    if (isObject(q.with) && Object.keys(withJson(q.with)).length > 0) args.with = withJson(q.with);
+    if (isObject(q.with)) {
+        const w = withJson(q.with);
+        if (Object.keys(w).length > 0) args.with = w;
+    }
     return args;
 }
 function stableStringify(value, preserveOrder = false, inWhere = false) {
@@ -156,9 +170,9 @@ function inputQuery(input) {
     });
 }
 function encodeCursor(offset) {
-    return btoa(JSON.stringify({
+    return base64url(new TextEncoder().encode(JSON.stringify({
         offset
-    })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    })));
 }
 function decodeCursor(cursor) {
     try {
@@ -241,15 +255,11 @@ function restUrl(root, route, query) {
 }
 function pageData() {
     const doc = globalThis.document;
-    const text = doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent;
-    if (!text) return null;
-    try {
-        const v = JSON.parse(text);
-        return isObject(v) ? v : null;
-    } catch  {
-        return null;
-    }
+    return parseObject(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent);
 }
+const CLIENT_SESSION = "/wp-admin/admin-ajax.php?action=spacepress_client";
+const API = "app:";
+const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${randomString(9)}`;
 const browser = ()=>globalThis;
 const PKCE_KEY = "spacepress.auth.pkce";
 function base64url(bytes) {
@@ -280,18 +290,27 @@ export function createClient(SCHEMA, options = {}) {
     if (!SCHEMA || typeof SCHEMA !== "object" || !SCHEMA.collections) {
         throw new TypeError("createClient(schema, options?) requires a SpacePress SCHEMA descriptor (or use bind(SCHEMA))");
     }
-    const site = options.wordpress === false || options.url !== undefined ? null : pageData();
-    const pageRoot = typeof site?.root === "string" && site.root !== "" ? site.root : null;
-    const given = options.api !== undefined && options.url !== undefined ? {
+    const usesSite = options.wordpress !== false && options.url === undefined;
+    const cookie = usesSite && (options.wordpress === true || options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined);
+    const givenApi = options.api === undefined ? undefined : "/" + options.api.replace(/^\/+|\/+$/g, "");
+    const given = givenApi !== undefined && options.url !== undefined ? {
         root: options.url,
-        api: "/" + options.api.replace(/^\/+|\/+$/g, "")
+        api: givenApi
     } : null;
-    const resolved = given ?? endpoints(options.url ?? "/wp-json");
-    const root = pageRoot ?? resolved.root;
-    const API = options.api !== undefined ? "/" + options.api.replace(/^\/+|\/+$/g, "") : typeof site?.api === "string" && site.api.startsWith("/") ? site.api : resolved.api;
-    const cookie = site !== null && (options.wordpress === true || options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined);
-    let nonce = options.nonce ?? (cookie ? site?.nonce : undefined);
-    const pageNonce = cookie && (options.nonce === undefined || options.wordpress === true && options.nonce === site?.nonce);
+    let { root, api } = given ?? endpoints(options.url ?? "/wp-json");
+    let site = null;
+    let nonce = options.nonce;
+    let pageNonce = false;
+    function useSite(data) {
+        site = data;
+        if (typeof data?.root === "string" && data.root !== "") root = data.root;
+        if (givenApi !== undefined) api = givenApi;
+        else if (typeof data?.api === "string" && data.api.startsWith("/")) api = data.api;
+        if (cookie) nonce ??= data?.nonce;
+        pageNonce = cookie && nonce !== undefined && nonce === data?.nonce;
+    }
+    useSite(usesSite ? pageData() : null);
+    let unasked = cookie && site === null;
     const hasAuthHeader = Object.keys(options.headers ?? {}).some((k)=>k.toLowerCase() === "authorization");
     const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
     const app = SCHEMA.app;
@@ -301,14 +320,7 @@ export function createClient(SCHEMA, options = {}) {
     let memory = {};
     function stored() {
         if (authOpts.storage !== "session") return memory;
-        const raw = browser().sessionStorage?.getItem(storageKey);
-        if (!raw) return {};
-        try {
-            const v = JSON.parse(raw);
-            return isObject(v) ? v : {};
-        } catch  {
-            return {};
-        }
+        return parseObject(browser().sessionStorage?.getItem(storageKey)) ?? {};
     }
     function store(next) {
         if (authOpts.storage !== "session") {
@@ -329,10 +341,9 @@ export function createClient(SCHEMA, options = {}) {
             ...next ?? {},
             sid: randomString(12)
         });
-        identityChanged?.();
+        identityChanged();
         return true;
     }
-    let identityChanged = null;
     function hold(next, sid) {
         store({
             ...next,
@@ -340,16 +351,19 @@ export function createClient(SCHEMA, options = {}) {
         });
     }
     const expiresAt = (expiresIn)=>Date.now() + expiresIn * 1000;
-    let onResponseRevisions = null;
-    async function call(url, init, label) {
+    async function call(url, init, label, early) {
         let res;
         let text;
         try {
             res = await doFetch(url, init);
+            if (early?.(res)) return {
+                res,
+                parsed: undefined
+            };
             text = await res.text();
         } catch (e) {
             if (init.signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
-            throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+            throw failure(label, e);
         }
         try {
             return {
@@ -360,23 +374,54 @@ export function createClient(SCHEMA, options = {}) {
             throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
         }
     }
-    async function request(method, path, send = {}, retried = false) {
-        const qs = send.query?.toString();
+    let sessionRequest = null;
+    function askSession() {
+        return sessionRequest ??= (async ()=>{
+            let res;
+            let text;
+            try {
+                res = await doFetch(unstored(CLIENT_SESSION), {
+                    credentials: "same-origin",
+                    mode: "same-origin",
+                    cache: "no-store",
+                    redirect: "manual"
+                });
+                text = await res.text();
+            } catch (e) {
+                throw failure("WordPress session", e);
+            }
+            const data = res.ok ? parseObject(text) : null;
+            if (typeof data?.root === "string") useSite(data);
+            else if (![
+                400,
+                404,
+                405
+            ].includes(res.status)) throw networkError(`WordPress session: unexpected answer (HTTP ${res.status})`);
+            unasked = false;
+            connect();
+        })().finally(()=>{
+            sessionRequest = null;
+        });
+    }
+    const sendsNonce = (tokens)=>nonce !== undefined && (options.nonce !== undefined || !tokens);
+    const bearerExpired = (error)=>error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token");
+    const refreshFor = async (tokens, started)=>currentSid() === started && await renew(tokens) && currentSid() === started;
+    const appRoute = (route)=>route.startsWith(API) ? api + route.slice(API.length) : route;
+    async function exchange(method, route, send, retried, early) {
+        const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
+        if (unasked) await askSession();
+        const path = appRoute(route);
         const headers = {
             accept: "application/json"
         };
         const tokens = send.anonymous ? null : held();
         const started = currentSid();
         if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
-        const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
+        const sendNonce = sendsNonce(tokens);
         if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
-        let body;
-        if (send.form) body = send.form;
-        else if (send.json !== undefined) {
-            headers["content-type"] = "application/json";
-            body = JSON.stringify(send.json);
-        }
+        if (typeof body === "string") headers["content-type"] = "application/json";
         for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
+        if (cookie && site?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(site.user);
         const init = {
             method,
             headers,
@@ -388,34 +433,50 @@ export function createClient(SCHEMA, options = {}) {
         if (sendNonce) init.credentials = "same-origin";
         else if (tokens) init.credentials = "omit";
         const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
-        const address = restUrl(root, path, qs);
+        const address = restUrl(root, path, send.query?.toString());
         const label = `${method} ${path}`;
-        let { res, parsed } = await call(address, init, label);
+        let { res, parsed } = await call(address, init, label, early);
         const expired = res.status === 403 && (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
         if (expired && sentPageNonce && !retried && currentSid() === started) {
             const fresh = await freshNonce();
             if (fresh !== null && currentSid() === started) {
                 nonce = fresh;
                 headers["x-wp-nonce"] = fresh;
-                ({ res, parsed } = await call(address, init, label));
+                ({ res, parsed } = await call(address, init, label, early));
                 retried = true;
             }
         }
         const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
         if (renewed) nonce = renewed;
+        const bearer = tokens !== null && headers.authorization === `Bearer ${tokens.accessToken}` ? tokens : null;
+        return {
+            res,
+            parsed,
+            label,
+            tokens,
+            bearer,
+            started,
+            retried,
+            authorized: headers.authorization !== undefined
+        };
+    }
+    async function request(method, path, send = {}, retried = false) {
+        const answer = await exchange(method, path, send, retried);
+        const { res, parsed, label, tokens, bearer, started } = answer;
         if (res.ok) {
             const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions"));
             if (revs) {
-                onResponseRevisions?.(path, revs, send.onRevisions === undefined);
+                const isRead = path === `${API}/_live` || path === `${API}/_sync`;
+                applyTopicRevisions(revs, !isRead && send.onRevisions === undefined);
                 send.onRevisions?.(revs);
             }
             return unwrapped(parsed, send, label);
         }
         const error = toError(res, parsed);
-        if (error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token") && !send.anonymous && !retried) {
-            if (tokens && headers.authorization === `Bearer ${tokens.accessToken}`) {
-                if (currentSid() === started && await renew(tokens) && currentSid() === started) return request(method, path, send, true);
-            } else if (!tokens && authOpts.guests && method !== "GET" && headers.authorization === undefined) {
+        if (bearerExpired(error) && !send.anonymous && !answer.retried) {
+            if (bearer) {
+                if (await refreshFor(bearer, started)) return request(method, path, send, true);
+            } else if (!tokens && authOpts.guests && method !== "GET" && !answer.authorized) {
                 if (!held()) await startGuest(started).catch(()=>undefined);
                 if (guestSid !== "" && currentSid() === guestSid && guestFromSid === started) return request(method, path, send, true);
             }
@@ -427,7 +488,7 @@ export function createClient(SCHEMA, options = {}) {
         const session = site?.nonceSession;
         if (typeof endpoint !== "string" || typeof session !== "string") return null;
         try {
-            const res = await doFetch(endpoint, {
+            const res = await doFetch(unstored(endpoint), {
                 credentials: "same-origin",
                 mode: "same-origin",
                 cache: "no-store",
@@ -611,8 +672,7 @@ export function createClient(SCHEMA, options = {}) {
             const params = new URLSearchParams(location?.search ?? "");
             let pkce = {};
             try {
-                const v = JSON.parse(sessionStorage?.getItem(PKCE_KEY) ?? "null");
-                if (isObject(v)) pkce = v;
+                pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
             } catch  {}
             const state = params.get("state");
             if (typeof pkce.state !== "string" || typeof pkce.verifier !== "string" || state !== pkce.state) {
@@ -737,28 +797,32 @@ export function createClient(SCHEMA, options = {}) {
     let sseDisabled = false;
     let sseReconnects = 0;
     let sseRestart = null;
-    let subscribedTopicsFn = ()=>({});
-    let applyTopicRevisionsFn = ()=>[];
-    const sseWanted = ()=>!sseDisabled && !held() && !hasAuthHeader && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && site?.sse === true);
+    const sseWanted = ()=>!unasked && !sseDisabled && !held() && !hasAuthHeader && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && site?.sse === true);
     const createSseTransport = ()=>({
             connect (deliverNotice, setStatus) {
                 let source = null;
                 let closed = false;
                 let currentTopicNames = "";
+                const drop = ()=>{
+                    source?.close();
+                    source = null;
+                    currentTopicNames = "";
+                };
+                const frame = (data)=>{
+                    const payload = JSON.parse(data);
+                    if (isObject(payload?.revisions)) applyTopicRevisions(payload.revisions, false);
+                    return payload;
+                };
                 const open = ()=>{
                     if (closed || sseDisabled || typeof EventSourceCtor !== "function" || held() || hasAuthHeader) {
-                        source?.close();
-                        source = null;
-                        currentTopicNames = "";
+                        drop();
                         if (!closed) setStatus("down");
                         return;
                     }
-                    const map = subscribedTopicsFn();
+                    const map = subscribedTopics();
                     const names = Object.keys(map).sort();
                     if (names.length === 0 || names.length > MAX_SYNC_TOPICS) {
-                        source?.close();
-                        source = null;
-                        currentTopicNames = "";
+                        drop();
                         setStatus("down");
                         return;
                     }
@@ -770,9 +834,9 @@ export function createClient(SCHEMA, options = {}) {
                     const params = new URLSearchParams({
                         topics: topicsParam
                     });
-                    const sendCreds = nonce !== undefined && (options.nonce !== undefined || !held());
+                    const sendCreds = sendsNonce(held());
                     if (sendCreds && nonce !== undefined) params.set("_wpnonce", nonce);
-                    const url = restUrl(root, `${API}/_events`, params.toString());
+                    const url = restUrl(root, appRoute(`${API}/_events`), params.toString());
                     source = new EventSourceCtor(url, sendCreds ? {
                         withCredentials: true
                     } : undefined);
@@ -784,16 +848,14 @@ export function createClient(SCHEMA, options = {}) {
                     source.addEventListener("ready", (ev)=>{
                         if (closed || typeof ev.data !== "string") return;
                         try {
-                            const payload = JSON.parse(ev.data);
-                            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions, false);
+                            frame(ev.data);
                         } catch  {}
                         setStatus("live");
                     });
                     source.addEventListener("invalidate", (ev)=>{
                         if (closed || typeof ev.data !== "string") return;
                         try {
-                            const payload = JSON.parse(ev.data);
-                            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions, false);
+                            const payload = frame(ev.data);
                             const changed = Array.isArray(payload?.changed) ? payload.changed.filter((c)=>typeof c === "string") : [];
                             if (changed.length > 0) {
                                 deliverNotice({
@@ -909,7 +971,6 @@ export function createClient(SCHEMA, options = {}) {
         }
         return out;
     };
-    subscribedTopicsFn = subscribedTopics;
     const applyTopicRevisions = (revs, invalidateOnBump = true)=>{
         const bumped = [];
         for (const [topic, rev] of Object.entries(revs)){
@@ -921,22 +982,21 @@ export function createClient(SCHEMA, options = {}) {
             }
         }
         if (invalidateOnBump && bumped.length > 0 && subscriptions.size > 0) {
-            const set = new Set(bumped);
-            markDue((s)=>[
-                    ...s.deps
-                ].some((d)=>set.has(d)));
+            markTopicsDue(bumped);
             if (!hidden()) kick();
         }
         return bumped;
     };
-    applyTopicRevisionsFn = applyTopicRevisions;
-    onResponseRevisions = (path, revs, invalidate)=>{
-        const isRead = path === `${API}/_live` || path === `${API}/_sync`;
-        applyTopicRevisions(revs, !isRead && invalidate);
-    };
     let serverWindow = {
         min: 2_000,
         max: 30_000
+    };
+    const adoptPoll = (poll)=>{
+        const { minMs, maxMs } = poll ?? {};
+        if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
+            min: minMs,
+            max: maxMs
+        };
     };
     const bounds = ()=>typeof pollOpt === "number" ? {
             min: pollOpt,
@@ -965,12 +1025,8 @@ export function createClient(SCHEMA, options = {}) {
             s.sid = askedAs;
             s.due = true;
             s.pendingRetry = false;
-            s.token = undefined;
-            s.has = false;
-            s.data = undefined;
+            unconfirm(s, true);
             s.error = undefined;
-            s.revisions.clear();
-            s.lastFullAt = 0;
         }
         gap = bounds().min;
     };
@@ -995,6 +1051,23 @@ export function createClient(SCHEMA, options = {}) {
     const hidden = ()=>page()?.visibilityState === "hidden" || page()?.prerendering === true;
     const markDue = (which)=>{
         for (const s of subscriptions.values())if (which(s)) s.due = true;
+    };
+    const anyDep = (s, test)=>{
+        for (const d of s.deps)if (test(d)) return true;
+        return false;
+    };
+    const markTopicsDue = (topics)=>{
+        const set = new Set(topics);
+        markDue((s)=>anyDep(s, (d)=>set.has(d)));
+    };
+    const unconfirm = (s, dropData)=>{
+        s.token = undefined;
+        s.revisions.clear();
+        s.lastFullAt = 0;
+        if (dropData) {
+            s.has = false;
+            s.data = undefined;
+        }
     };
     const guarded = (fn)=>{
         try {
@@ -1056,39 +1129,14 @@ export function createClient(SCHEMA, options = {}) {
         }, due - Date.now());
     };
     async function syncProbeChunk(names, topicsMap, signal, retried = false) {
-        const topicsParam = names.map((t)=>`${t}:${topicsMap[t] ?? 0}`).join(",");
-        const headers = {
-            accept: "application/json"
-        };
-        const tokens = held();
-        const started = currentSid();
-        if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
-        const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
-        if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
-        for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
-        const init = {
-            method: "GET",
-            headers,
-            ...signal ? {
-                signal
-            } : {}
-        };
-        if (sendNonce) init.credentials = "same-origin";
-        else if (tokens) init.credentials = "omit";
-        const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
-        const address = restUrl(root, `${API}/_sync`, new URLSearchParams({
-            topics: topicsParam
-        }).toString());
-        const label = `GET ${API}/_sync`;
-        let res;
-        try {
-            res = await doFetch(address, init);
-        } catch (e) {
-            if (signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
-            throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
-        if (renewed) nonce = renewed;
+        const query = new URLSearchParams({
+            topics: names.map((t)=>`${t}:${topicsMap[t] ?? 0}`).join(",")
+        });
+        const answer = await exchange("GET", `${API}/_sync`, {
+            query,
+            signal
+        }, retried, (r)=>r.status === 304 || r.status === 404 || r.status === 405);
+        const { res, parsed, bearer, started } = answer;
         if (res.status === 304) {
             const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions")) ?? Object.fromEntries(names.map((t)=>[
                     t,
@@ -1108,30 +1156,9 @@ export function createClient(SCHEMA, options = {}) {
                 changed: names
             };
         }
-        let text;
-        try {
-            text = await res.text();
-        } catch (e) {
-            if (signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
-            throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        let parsed;
-        try {
-            parsed = text === "" ? undefined : JSON.parse(text);
-        } catch  {
-            throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
-        }
-        const expired = res.status === 403 && (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
-        if (expired && sentPageNonce && !retried && currentSid() === started) {
-            const fresh = await freshNonce();
-            if (fresh !== null && currentSid() === started) {
-                nonce = fresh;
-                return syncProbeChunk(names, topicsMap, signal, true);
-            }
-        }
         if (!res.ok) {
             const error = toError(res, parsed);
-            if (error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token") && !retried && tokens && headers.authorization === `Bearer ${tokens.accessToken}` && currentSid() === started && await renew(tokens) && currentSid() === started) {
+            if (bearerExpired(error) && !answer.retried && bearer && await refreshFor(bearer, started)) {
                 return syncProbeChunk(names, topicsMap, signal, true);
             }
             throw error;
@@ -1197,12 +1224,8 @@ export function createClient(SCHEMA, options = {}) {
         }
         s.pendingRetry = false;
         if (isObject(result.error)) {
-            s.token = undefined;
-            s.revisions.clear();
-            s.lastFullAt = 0;
-            const error = toError(new Response(null, {
-                status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500
-            }), result.error);
+            unconfirm(s, false);
+            const error = readError(result.error);
             if (error.status === 401 || error.status === 403 || error.status === 404) cacheEntries.delete(s.key);
             const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
             s.error = error;
@@ -1257,6 +1280,7 @@ export function createClient(SCHEMA, options = {}) {
         let timerPass = fromTimer;
         try {
             do {
+                if (hidden()) return;
                 askAgain = false;
                 if (nonTimerKick) {
                     timerPass = false;
@@ -1275,9 +1299,7 @@ export function createClient(SCHEMA, options = {}) {
                     const directDue = [];
                     for (const entry of due){
                         const s = entry[1];
-                        const eligible = s.has && !s.pendingRetry && s.deps.size > 0 && s.lastFullAt > 0 && now - s.lastFullAt < SYNC_TRUST_MS && [
-                            ...s.deps
-                        ].every((d)=>s.revisions.has(d) && topicRevisions.get(d) === s.revisions.get(d));
+                        const eligible = s.has && !s.pendingRetry && s.deps.size > 0 && s.lastFullAt > 0 && now - s.lastFullAt < SYNC_TRUST_MS && !anyDep(s, (d)=>!s.revisions.has(d) || topicRevisions.get(d) !== s.revisions.get(d));
                         if (eligible) probeDue.push(entry);
                         else directDue.push(entry);
                     }
@@ -1300,33 +1322,19 @@ export function createClient(SCHEMA, options = {}) {
                                 due = [];
                                 askAgain = true;
                             } else {
-                                const { minMs, maxMs } = probe.poll ?? {};
-                                if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
-                                    min: minMs,
-                                    max: maxMs
-                                };
-                                if (probe.status === 304) {
-                                    const stale = probeDue.filter(([key, s])=>subscriptions.get(key) === s && (s.due || [
-                                            ...s.deps
-                                        ].some((d)=>s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])));
+                                adoptPoll(probe.poll);
+                                if (probe.status === 304 || probe.status === 200) {
+                                    const bumped = new Set(probe.status === 200 ? probe.changed : []);
+                                    const stillDue = probeDue.filter(([key, s])=>subscriptions.get(key) === s && (s.due || anyDep(s, (d)=>bumped.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])));
                                     due = [
                                         ...directDue,
-                                        ...stale
+                                        ...stillDue
                                     ];
                                 } else if (probe.status === 404 || probe.status === 405) {
                                     syncSupported = false;
                                     due = [
                                         ...directDue,
                                         ...probeDue
-                                    ];
-                                } else if (probe.status === 200) {
-                                    const bumpedSet = new Set(probe.changed);
-                                    const changedSubs = probeDue.filter(([key, s])=>subscriptions.get(key) === s && (s.due || [
-                                            ...s.deps
-                                        ].some((d)=>bumpedSet.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])));
-                                    due = [
-                                        ...directDue,
-                                        ...changedSubs
                                     ];
                                 }
                             }
@@ -1340,7 +1348,7 @@ export function createClient(SCHEMA, options = {}) {
                                 ];
                             } else {
                                 failed = true;
-                                const error = e instanceof SpacePressError ? e : networkError(String(e));
+                                const error = asError(e);
                                 for (const [key, s] of probeDue)if (subscriptions.get(key) === s) fail(s, error);
                                 due = directDue;
                             }
@@ -1352,6 +1360,7 @@ export function createClient(SCHEMA, options = {}) {
                     }
                 }
                 for (const batch of batches(due)){
+                    if (hidden()) return;
                     const number = ++sent;
                     const visitor = currentSid();
                     const controller = new AbortController();
@@ -1376,11 +1385,7 @@ export function createClient(SCHEMA, options = {}) {
                         if (currentSid() !== visitor) continue;
                         const batchRevisions = isObject(out.revisions) ? out.revisions : undefined;
                         if (batchRevisions) applyTopicRevisions(batchRevisions, false);
-                        const { minMs, maxMs } = out.poll ?? {};
-                        if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
-                            min: minMs,
-                            max: maxMs
-                        };
+                        adoptPoll(out.poll);
                         batch.forEach(([key, s], j)=>{
                             if (subscriptions.get(key) !== s) return;
                             changed = settle(key, s, out.results?.[j], number, batchRevisions) || changed;
@@ -1388,17 +1393,13 @@ export function createClient(SCHEMA, options = {}) {
                     } catch (e) {
                         if (controller.signal.aborted || currentSid() !== visitor) continue;
                         failed = true;
-                        const error = e instanceof SpacePressError ? e : networkError(String(e));
+                        const error = asError(e);
                         const refused = error.status === 401 || error.status === 403;
                         for (const [key, s] of batch){
                             if (refused) cacheEntries.delete(key);
                             if (subscriptions.get(key) !== s) continue;
                             if (refused) {
-                                s.token = undefined;
-                                s.revisions.clear();
-                                s.lastFullAt = 0;
-                                s.has = false;
-                                s.data = undefined;
+                                unconfirm(s, true);
                                 s.error = error;
                             }
                             fail(s, error);
@@ -1462,9 +1463,7 @@ export function createClient(SCHEMA, options = {}) {
                 const bumped = capturedRevs ? Object.keys(capturedRevs) : null;
                 if (bumped !== null && bumped.length > 0) {
                     const set = new Set(bumped);
-                    markDue((s)=>[
-                            ...s.deps
-                        ].some((d)=>set.has(d) || collection === undefined && !topicRevisions.has(d)) || collection !== undefined && s.deps.has(collection));
+                    markDue((s)=>anyDep(s, (d)=>set.has(d) || collection === undefined && !topicRevisions.has(d)) || collection !== undefined && s.deps.has(collection));
                 } else {
                     markDue((s)=>collection === undefined || s.deps.has(collection));
                 }
@@ -1473,14 +1472,17 @@ export function createClient(SCHEMA, options = {}) {
             return result;
         });
     };
-    identityChanged = ()=>{
+    function identityChanged() {
         forget();
         if (subscriptions.size === 0) return;
         syncTransport();
         if (!hidden()) kick();
-    };
+    }
     const shown = ()=>{
-        if (hidden()) return reschedule(true);
+        if (hidden()) {
+            for (const { controller } of inFlight.values())controller.abort();
+            return reschedule(true);
+        }
         gap = bounds().min;
         markDue(()=>true);
         kick();
@@ -1643,32 +1645,22 @@ export function createClient(SCHEMA, options = {}) {
     const readCachedState = (key, descriptor)=>{
         syncIdentity();
         const s = subscriptions.get(key);
-        if (s && s.sid === askedAs) {
-            if (s.error) return {
-                error: s.error
-            };
-            if (!s.has) return undefined;
-            const desc = descriptor ?? s.descriptor;
-            if (desc.op === "get" && s.data === null) return {
-                error: notFoundError(desc.kind)
-            };
-            return {
-                has: true,
-                data: effectiveData(s.data, key)
-            };
-        }
+        const live = s && s.sid === askedAs ? s : undefined;
+        if (live?.error) return {
+            error: live.error
+        };
+        if (live && !live.has) return undefined;
         const entry = cacheEntries.get(key);
-        if (entry && entry.sid === askedAs) {
-            const desc = descriptor ?? entry.descriptor;
-            if (desc.op === "get" && entry.data === null) return {
-                error: notFoundError(desc.kind)
-            };
-            return {
-                has: true,
-                data: effectiveData(entry.data, key)
-            };
-        }
-        return undefined;
+        const src = live ?? (entry && entry.sid === askedAs ? entry : undefined);
+        if (!src) return undefined;
+        const desc = descriptor ?? src.descriptor;
+        if (desc.op === "get" && src.data === null) return {
+            error: notFoundError(desc.kind)
+        };
+        return {
+            has: true,
+            data: effectiveData(src.data, key)
+        };
     };
     const cache = {
         get (target) {
@@ -1697,6 +1689,9 @@ export function createClient(SCHEMA, options = {}) {
         updateKind (kind, update) {
             syncIdentity();
             const handles = [];
+            const rollback = ()=>{
+                for(let i = handles.length - 1; i >= 0; i--)handles[i].rollback();
+            };
             const seen = new Set();
             try {
                 for (const [key, s] of subscriptions.entries()){
@@ -1711,28 +1706,23 @@ export function createClient(SCHEMA, options = {}) {
                     }
                 }
             } catch (e) {
-                for(let i = handles.length - 1; i >= 0; i--)handles[i].rollback();
+                rollback();
                 throw e;
             }
             return {
                 settle () {
                     for (const h of handles)h.settle();
                 },
-                rollback () {
-                    for(let i = handles.length - 1; i >= 0; i--)handles[i].rollback();
-                }
+                rollback
             };
         },
         invalidate (topics) {
             if (topics === undefined) {
                 markDue(()=>true);
             } else {
-                const set = new Set(typeof topics === "string" ? [
+                markTopicsDue(typeof topics === "string" ? [
                     topics
                 ] : topics);
-                markDue((s)=>[
-                        ...s.deps
-                    ].some((d)=>set.has(d)));
             }
             if (subscriptions.size > 0 && !hidden()) kick();
         },
@@ -1749,10 +1739,7 @@ export function createClient(SCHEMA, options = {}) {
             const target = topics ?? subscribedTopics();
             const out = await syncProbe(target);
             if (out.status === 200 && out.changed.length > 0 && subscriptions.size > 0) {
-                const set = new Set(out.changed);
-                markDue((s)=>[
-                        ...s.deps
-                    ].some((d)=>set.has(d)));
+                markTopicsDue(out.changed);
                 if (!hidden()) kick();
             }
             return {
@@ -1775,9 +1762,7 @@ export function createClient(SCHEMA, options = {}) {
             }
         });
         const result = out.results?.[0];
-        if (isObject(result) && isObject(result.error)) throw toError(new Response(null, {
-            status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500
-        }), result.error);
+        if (isObject(result) && isObject(result.error)) throw readError(result.error);
         if (!isObject(result) || !("data" in result)) throw networkError("POST /_live: the answer has no result");
         return result.data;
     }
@@ -1904,31 +1889,28 @@ export function createClient(SCHEMA, options = {}) {
                 offset: q.offset
             } : undefined);
         };
-        const getOne = (id, q)=>kind === undefined ? request("GET", one(id), {
-                query: listParams(q ? {
-                    with: q.with,
-                    locale: q.locale
-                } : undefined)
-            }) : ability(op("get"), {
-                id,
-                ...liveArgs(q ? {
-                    with: q.with,
-                    locale: q.locale
-                } : undefined)
-            }, readonly);
+        const getQuery = (q)=>q ? {
+                with: q.with,
+                locale: q.locale
+            } : undefined;
         return {
             list,
             paginate,
             watch: (q, onRows, onError)=>list(q).subscribe(onRows, onError),
-            get: (id, q)=>query({
+            get: (id, q)=>{
+                const args = liveArgs(getQuery(q));
+                return query({
                     kind: key,
                     op: "get",
                     id,
-                    args: liveArgs(q ? {
-                        with: q.with,
-                        locale: q.locale
-                    } : undefined)
-                }, reads(q), ()=>getOne(id, q)),
+                    args
+                }, reads(q), ()=>kind === undefined ? request("GET", one(id), {
+                        query: listParams(getQuery(q))
+                    }) : ability(op("get"), {
+                        id,
+                        ...args
+                    }, readonly));
+            },
             count: (q)=>{
                 const descriptor = {
                     kind: key,
@@ -2119,7 +2101,7 @@ function watchWith(hub, collections, read, onResult, onError) {
                     const value = await read();
                     if (!stopped) onResult(value);
                 } catch (e) {
-                    if (!stopped) onError?.(e instanceof SpacePressError ? e : networkError(String(e)));
+                    if (!stopped) onError?.(asError(e));
                 }
             }while (again && !stopped)
         } finally{
@@ -2210,6 +2192,11 @@ function wordPressError(wpCode, message, givenStatus, body, data) {
             pointer
         } : {}
     });
+}
+function readError(error) {
+    return toError(new Response(null, {
+        status: typeof error.status === "number" && error.status >= 400 ? error.status : 500
+    }), error);
 }
 function toError(res, body) {
     if (isObject(body) && typeof body.code === "string" && typeof body.detail !== "string" && typeof body.message === "string") {

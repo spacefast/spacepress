@@ -1001,6 +1001,8 @@ final class Sql {
 		$target = $rel['collection'];
 		$src    = $this->source( $target );
 		$inner  = $this->alias();
+		// The filter returns none of these rows, but a write to any of them can change what it matches.
+		Render\Reads::listed( $target );
 		$conds  = $this->base_conds( $target, $inner, 'exclude' );
 
 		$to_ref      = $src->columns[ $rel['to'] ] ?? null;

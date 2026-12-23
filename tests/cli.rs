@@ -2033,12 +2033,28 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     let expected = serde_json::json!({ "state": "none", "start": "spacepress dev", "failed": true });
     assert_eq!(mcp.ok("dev_status", serde_json::json!({})), expected);
     assert_eq!(dev_status_json(project.path()), expected);
+    // A `spacepress dev stop` that holds the session starts nothing.
+    let pid = std::process::id();
+    let stop_owner = format!(r#"{{"pid":{pid},"stop":true}}"#);
+    std::fs::write(dev.join("session.json"), &stop_owner).unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({})), expected);
+    // The first start in progress: Studio has not registered the site yet, so it has no address.
+    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
+    let first_start = mcp.ok("dev_status", serde_json::json!({}));
+    assert_eq!(first_start["state"], "starting", "{first_start}");
+    assert_eq!(first_start["pid"], pid);
+    assert_eq!(first_start["url"], serde_json::Value::Null);
+    assert_eq!(dev_status_json(project.path()), first_start);
+    let sync = first().args(["sync", "--check"]).arg(project.path()).output().unwrap();
+    assert!(
+        text(&sync.stderr).contains("the dev site is still starting"),
+        "{}",
+        text(&sync.stderr)
+    );
     // A start in progress: the site is registered and a `spacepress dev` process (this test, for a
     // live pid) holds the session, but has not recorded the site as ready. Studio may already
     // answer on the port; the report still says `starting`, and `sync` waits for it.
     std::fs::write(dev.join("owner.json"), r#"{"version":1,"created":true}"#).unwrap();
-    let pid = std::process::id();
-    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
     let starting = mcp.ok("dev_status", serde_json::json!({}));
     assert_eq!(starting["state"], "starting", "{starting}");
     assert_eq!(starting["pid"], pid);
@@ -2048,6 +2064,9 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     )
     .unwrap();
     assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "starting");
+    std::fs::write(dev.join("session.json"), &stop_owner).unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "stopped");
+    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
     let sync = first().args(["sync", "--check"]).arg(project.path()).output().unwrap();
     assert!(
         text(&sync.stderr).contains("the dev site is still starting"),

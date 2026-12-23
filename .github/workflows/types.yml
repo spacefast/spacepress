@@ -76,8 +76,11 @@ jobs:
           p1=$!
           npm ci --prefix tests/host-types --ignore-scripts --no-audit --no-fund &
           p2=$!
+          npm ci --prefix packages/create-spacepress --ignore-scripts --no-audit --no-fund &
+          p3=$!
           wait "$p1"
           wait "$p2"
+          wait "$p3"
       - name: Run typechecks, catalog check, version check, and Node tests in parallel
         run: |
           set -euo pipefail

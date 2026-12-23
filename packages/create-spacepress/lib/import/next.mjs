@@ -1,14 +1,14 @@
 // Reads a Next.js App Router project.
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Code, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
+import { Code, Edits, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
 import { layoutGuard } from './guard.mjs';
 import { hostRules, nextConfig } from './hosting.mjs';
 import { fileRobots, sameRobots } from './robots.mjs';
 import { importedNames, simpleStatements } from './simple.mjs';
 import { planPages, writeStatic } from './pages.mjs';
-import { declared } from './scope.mjs';
+import { declared, uses } from './scope.mjs';
 import { claimRoute } from './claim.mjs';
 import { island, serverModule } from './server.mjs';
 import { relativeImport } from './project.mjs';
@@ -149,14 +149,33 @@ function windows(plan) {
   for (const [file, text] of plan.files) {
     if (!/^sp\/app\/(.*\/)?page\.tsx$/.test(file)) continue;
     const found = [...plan.windows ?? []].filter(([from]) => from === file || (from.endsWith('/layout.tsx') && file.startsWith(from.slice(0, -'layout.tsx'.length)))).map(([, seconds]) => seconds);
-    const seconds = Math.min(...found);
-    // A page that uses its own setting still has the line.
     if (!found.length) continue;
-    const taken = declared(parseModule(text, file)).has('revalidate');
-    if (taken && plan.windows.get(file) === seconds) continue;
-    if (taken) plan.note(plan.origins.get(file) ?? file, `add \`export const revalidate = ${seconds}\` to ${file}, so shared caches keep it no longer. The page already uses that name`);
-    else plan.files.set(file, `${text.trimEnd()}\n\nexport const revalidate = ${seconds};\n`);
+    const own = ownName(text, file);
+    const line = `export const revalidate = ${Math.min(...found)};`;
+    if (own === undefined) plan.note(plan.origins.get(file) ?? file, `add \`${line}\` to ${file}, so shared caches keep it no longer. The page already uses that name`);
+    else plan.files.set(file, `${own.trimEnd()}\n\n${line}\n`);
   }
+}
+/** The page with its own `revalidate` under another name, or undefined when that name comes from a pattern. */
+function ownName(text, file) {
+  const program = parseModule(text, file);
+  const at = declared(program).get('revalidate');
+  if (!at) return text;
+  const node = at.specifier ? at.specifier.local : (at.unit.declaration ?? at.unit).id;
+  if (node?.type !== 'Identifier') return undefined;
+  const taken = new Set(text.match(/[\w$]+/g));
+  let name = 'ownRevalidate';
+  while (taken.has(name)) name += '_';
+  const edits = new Edits(text);
+  if (/^Export/.test(at.statement.type)) edits.remove({ start: at.statement.start, end: at.statement.declaration.start });
+  const whole = at.specifier?.type === 'ImportSpecifier' && at.specifier.imported.start === node.start;
+  edits.replace(node.start, node.start + 'revalidate'.length, whole ? `revalidate as ${name}` : name);
+  for (const use of uses(program).found) {
+    if (use.name !== 'revalidate' || use.node.start === node.start) continue;
+    const { parent } = use;
+    edits.replace(use.node.start, use.node.start + 'revalidate'.length, parent?.type === 'ObjectProperty' && parent.shorthand ? `revalidate: ${name}` : name);
+  }
+  return edits.render();
 }
 function finish(plan) { windows(plan); writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
 

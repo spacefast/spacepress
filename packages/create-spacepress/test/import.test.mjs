@@ -806,13 +806,21 @@ test('an App Router page\'s revalidate becomes its shared cache window', async (
     'app/page.tsx': `export const revalidate = 9999999999; ${page}`,
     'app/u/page.tsx': 'export const revalidate = 30; export default async function P() { const res = await fetch("https://api.test/", { next: { revalidate } }); return <p>{await res.text()}</p>; }',
     'app/n/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }',
+    'app/n/both/page.tsx': 'export const revalidate = 90; export default function P() { return <p>{revalidate} {JSON.stringify({ revalidate })}</p>; }',
+    'app/n/from/page.tsx': 'import { revalidate } from "../../../lib/times"; export default function P() { return <p>{revalidate}</p>; }',
+    'lib/times.ts': 'export const revalidate = 7;',
     'app/n/word/page.tsx': 'export default function P() { return <p>revalidate</p>; }',
     'app/n/page.tsx': 'const revalidate = "a word"; export default function P() { return <p>{revalidate}</p>; }',
   }));
   assert.equal(/^export const revalidate = (\d+);$/m.exec(own.files.get('sp/app/page.tsx'))[1], '31536000');
   assert.match(own.files.get('sp/app/n/word/page.tsx'), /^export const revalidate = 60;$/m);
   for (const file of ['u', 'n']) assert.equal(own.files.get(`sp/app/${file}/page.tsx`).match(/const revalidate\b/g).length, 1, file);
-  assert.ok(own.notes.some(({ reason }) => /add `export const revalidate = 60` to sp\/app\/n\/page\.tsx/.test(reason)));
+  // The page still reads its own value, and the layout's shorter one is the window.
+  const both = own.files.get('sp/app/n/both/page.tsx');
+  assert.match(both, /^const ownRevalidate = 90;/m);
+  assert.match(both, /\{ownRevalidate\} \{JSON\.stringify\(\{ revalidate: ownRevalidate \}\)\}/);
+  assert.match(both, /^export const revalidate = 60;$/m);
+  assert.match(own.files.get('sp/app/n/from/page.tsx'), /import \{ revalidate as ownRevalidate\s*\} from[\s\S]*\{ownRevalidate\}[\s\S]*^export const revalidate = 60;$/m);
   assert.deepEqual(['page.tsx', 'a/page.tsx', 'a/b/page.tsx', 'a/c/page.tsx', 'd/page.tsx', 'a/layout.tsx'].map(window), [undefined, '60', '10', '60', undefined, undefined]);
 });
 

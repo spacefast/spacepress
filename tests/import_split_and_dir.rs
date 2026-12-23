@@ -1068,3 +1068,94 @@ export const recent = query({ access: "anyone" }, async ({ db }, { open, up }: {
         diags[0].message
     );
 }
+
+/// A filter that takes several shapes is checked where it is written, in a query and in an access
+/// rule. Refused: a part that may be missing, however deep, and one the compiler can't read.
+#[test]
+fn conditional_filters_are_checked_like_any_filter() {
+    let build = |rule: &str, body: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = r#"import { defineConfig, f, query, table } from "spacepress";
+export const authors = table({ name: f.text(), active: f.boolean() });
+export const books = table({ name: f.text(), writer: f.ref(authors) }, { access: { read: (ctx) => RULE } });
+export const pick = query({ access: "anyone" }, async ({ db }, { open, id, s }: { open: boolean; id: number; s: string }) => {
+  BODY
+});
+export default defineConfig({ name: "filters" });
+"#;
+        write(
+            tmp.path(),
+            "spacepress.config.ts",
+            &source.replace("RULE", rule).replace("BODY", body),
+        );
+        let program = loader::load(&tmp.path().join("spacepress.config.ts")).expect("program should load");
+        pipeline::build(tmp.path(), &program, || Ok(pipeline::Previous::none()))
+            .map(|built| built.functions_php)
+            .map_err(|diags| format!("{} | {}", diags[0].message, diags[0].help.clone().unwrap_or_default()))
+    };
+    let query = |filter: &str| build("true", &format!("return await db.books.list({{ where: {filter} }});"));
+    let variable = |filter: &str| {
+        build(
+            "true",
+            &format!("const where = {filter}; return await db.books.list({{ where }});"),
+        )
+    };
+    let rule = |filter: &str| build(&format!("({{ AND: [{filter}] }})"), "return 1;");
+
+    query("open ? { writer: { active: true } } : {}").expect("a relation in a branch");
+    variable("open ? { writer: id } : { writer: { in: [id] } }").expect("the reference's own id");
+    rule("ctx.user ? { writer: { active: true } } : { name: \"public\" }").expect("an access rule");
+    // One shape that may be missing stays as it was: the runtime refuses it when it is.
+    query("{ NOT: open ? { name: s } : undefined }").expect("one shape, or nothing");
+
+    let missing = "a filter must be an object, not";
+    let inline = "write it inline";
+    let relation = "has no column or relation `nope`";
+    for (built, message) in [
+        (query("open ? { nope: 1 } : { name: \"a\" }"), relation),
+        (rule("ctx.user ? { nope: 1 } : { name: \"a\" }"), relation),
+        (
+            query("open ? { name: s } : id > 1 ? { writer: id } : undefined"),
+            missing,
+        ),
+        (
+            variable("open ? { name: s } : id > 1 ? { writer: id } : undefined"),
+            missing,
+        ),
+        (
+            query("open ? { writer: id } : { NOT: id > 1 ? { name: s } : undefined }"),
+            missing,
+        ),
+        (
+            query("open ? { writer: id } : { AND: [id > 1 ? { name: s } : null] }"),
+            missing,
+        ),
+        // The part that may be missing is refused beside a conditional too, before it or after it.
+        (
+            query("{ AND: [open ? { name: s } : { writer: id }, open ? { name: s } : undefined] }"),
+            missing,
+        ),
+        (
+            query("{ NOT: open ? { name: s } : undefined, AND: [open ? { name: s } : {}] }"),
+            missing,
+        ),
+        (
+            query("open ? { writer: { NOT: id > 1 ? { active: open } : undefined, name: s } } : {}"),
+            missing,
+        ),
+        (
+            query("open ? { name: { in: [s, id > 1 ? s : undefined] } } : {}"),
+            "takes an array of values",
+        ),
+        (
+            rule("ctx.user ? { name: \"a\" } : { NOT: ctx.op === \"read\" ? { name: \"b\" } : undefined }"),
+            missing,
+        ),
+        (variable("open ? { writer: { active: true } } : {}"), inline),
+        (variable("open ? { NOT: { name: s } } : {}"), inline),
+        (variable("open ? { name: id } : {}"), inline),
+    ] {
+        let refused = built.expect_err(message);
+        assert!(refused.contains(message), "expected {message:?} in {refused}");
+    }
+}

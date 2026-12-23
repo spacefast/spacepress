@@ -6624,6 +6624,86 @@ fn check_reports_page_cache_plans_from_compiled_calls() {
     std::fs::remove_dir_all(&project).unwrap();
 }
 
+/// Each branch of a conditional filter answers on its own, whatever the shapes of its neighbours, and
+/// the page is purged by a write to a row only one branch's relation looks at.
+#[test]
+fn conditional_filters_run_every_branch_and_purge_by_their_relations() {
+    use serde_json::json;
+    let project = std::env::temp_dir().join(format!("spacepress-conditional-filters-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&project);
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig, f, query, table } from "spacepress";
+export const authors = table({ name: f.text(), active: f.boolean() }, { access: { read: "anyone" } });
+export const books = table({ name: f.text(), writer: f.ref(authors).optional() }, { access: { read: "anyone" } });
+export const pick = query({ access: "anyone" }, async ({ db }, { mode, x, y }: { mode: string; x: string; y: string }) => {
+  const later = mode === "titled" ? { name: { ne: "Untitled" } } : { writer: { isNull: true as const } };
+  const rows = await db.books.list({
+    // Two arms of one type beside others: PHP takes no nested ternary without parentheses.
+    where: mode === "all" ? {} : mode === "first" ? { name: x } : mode === "second" ? { name: y }
+      : mode === "active" ? { writer: { active: true } }
+      : mode === "not" ? { NOT: x === "Emma" ? { name: x } : { writer: { active: true } } } : later,
+    orderBy: { name: "asc" },
+  });
+  return rows.map((row) => row.name);
+});
+export default defineConfig({ name: "conditional-filters" });
+"#,
+            ),
+            (
+                "sp/app/conditional/page.tsx",
+                r#"import type { PageProps } from "./$types";
+export default async function Page({ db }: PageProps) {
+  const some = (await db.books.count()) > 0;
+  const rows = await db.books.list({ where: some ? { writer: { active: true } } : { name: "nobody" } });
+  return <ul>{rows.map((r) => <li key={r.id}>{r.name}</li>)}</ul>;
+}
+"#,
+            ),
+        ],
+    );
+    build(&project);
+    let modes = ["all", "first", "second", "active", "not", "titled", "orphaned"];
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/relation_purges.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .arg(json!(["/conditional/"]).to_string())
+        .arg(json!(modes.map(|mode| json!({ "mode": mode, "x": "Emma", "y": "Untitled" }))).to_string())
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert_eq!(
+        seen["answers"],
+        json!([
+            [200, ["Emma", "Untitled"]],
+            [200, ["Emma"]],
+            [200, ["Untitled"]],
+            [200, ["Emma"]],
+            [200, ["Untitled"]],
+            [200, ["Emma"]],
+            [200, ["Untitled"]]
+        ]),
+        "{seen}"
+    );
+    assert_eq!(seen["pages"]["/conditional/"], json!([200, true]), "{seen}");
+    assert!(
+        seen["purged"].as_array().unwrap().contains(&json!("/conditional/")),
+        "{seen}"
+    );
+}
+
 /// What a page cache holds and what a write drops from it, on WordPress with a stand-in host
 /// listening on `sp_purge_urls` (tests/php/page_caching.php). Each purge is checked beside the page as
 /// the origin renders it after the write, so every expected path is one whose content changed.

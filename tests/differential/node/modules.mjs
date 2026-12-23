@@ -269,6 +269,22 @@ export function utilTypesIsUint16Array() {
   ];
 }
 
+export function utilTypesPredicates() {
+  const buffer = new ArrayBuffer(8);
+  const values = [
+    new Int8Array(1), new Uint8Array(1), new Uint8ClampedArray(1), new Int16Array(1), new Uint16Array(1), new Int32Array(1),
+    new Uint32Array(1), new Float32Array(1), new Float64Array(1), Buffer.from("a"), new DataView(buffer), buffer,
+    new WeakMap(), new WeakSet(), new Map(), new Set(), {}, [], "a", 1, null, undefined,
+  ];
+  return values.map(value => [
+    types.isInt8Array(value), types.isUint8Array(value), types.isUint8ClampedArray(value), types.isInt16Array(value),
+    types.isUint16Array(value), types.isInt32Array(value), types.isUint32Array(value), types.isFloat32Array(value),
+    types.isFloat64Array(value), types.isTypedArray(value), types.isArrayBufferView(value), types.isDataView(value),
+    types.isArrayBuffer(value), types.isAnyArrayBuffer(value), types.isWeakMap(value), types.isWeakSet(value),
+    types.isMap(value), types.isSet(value), types.isProxy(value), types.isBoxedPrimitive(value), types.isBigInt64Array(value),
+  ]);
+}
+
 export async function nodeUtilAsync() {
   const object = {
     n: 3,

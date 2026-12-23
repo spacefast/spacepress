@@ -2611,8 +2611,34 @@ fn node_modules_typed_use_matches_node() {
         functions.contains(r"\SpacePress\Node\Buffer::is_utf8("),
         "known buffer imports call native validation"
     );
+    assert!(
+        !functions.contains("member( 'types' )"),
+        "util.types predicates compile to PHP checks"
+    );
     let actual = run_all_actions(&content, "node-typed", ANONYMOUS);
     assert_eq!(actual, expected, "generated PHP differs from Node");
+}
+
+/// A `util.types` predicate SpacePress doesn't have used to compile and throw when it was called.
+#[test]
+fn unsupported_util_types_predicates_are_refused_at_build_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from 'spacepress';
+import { types } from 'node:util';
+export const probe = mutation({}, (): boolean => types.isAsyncFunction(async () => 1) as boolean);
+export default defineConfig({});"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success());
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(
+        diagnostic["message"], "`util.types.isAsyncFunction` isn't available in SpacePress code",
+        "{report}"
+    );
+    assert_eq!(diagnostic["location"]["line"], 3, "{report}");
 }
 
 /// `spacepress check --json` reports each plugin's package, integrity, locked and inferred grant, and

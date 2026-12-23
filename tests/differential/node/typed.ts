@@ -5,6 +5,7 @@ import { defineConfig, mutation } from "spacepress";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import * as nodeCrypto from "node:crypto";
 import { isAscii, isUtf8 } from "node:buffer";
+import util, { types } from "node:util";
 
 function signature(body: string): string {
   return createHmac("sha256", "key").update(Buffer.from(body)).digest().toString("base64") as string;
@@ -55,6 +56,29 @@ export const typedWebCrypto = mutation({}, async () => {
   const view: Uint8Array = new Uint8Array(8);
   const same = crypto.getRandomValues(view) === view;
   return [Buffer.from(digest).toString("hex") as string, same, typeof crypto];
+});
+
+export const typedTypePredicates = mutation({}, () => {
+  const seen: number[] = [];
+  const next = (): number => seen.push(seen.length);
+  const text: unknown = JSON.parse("{}");
+  const bytes: Uint8Array = new Uint8Array(2);
+  let caught: unknown = null;
+  try { throw new TypeError("no"); } catch (error) { caught = error; }
+  const yes: boolean[] = [
+    types.isDate(new Date(0)), util.types.isMap(new Map<string, number>([["a", 1]])), types.isSet(new Set<number>([1])),
+    types.isRegExp(/a/), types.isPromise(Promise.resolve(1)), types.isNativeError(caught),
+    types.isUint8Array(bytes), types.isTypedArray(bytes), types.isArrayBufferView(bytes), types.isAnyArrayBuffer(new ArrayBuffer(1)),
+  ];
+  const no: boolean[] = [
+    types.isDate(0), types.isMap(text), types.isWeakMap(text), types.isWeakSet(text), types.isInt8Array(bytes),
+    types.isFloat64Array(bytes), types.isAnyArrayBuffer(bytes), types.isProxy(next()), types.isBoxedPrimitive("a"),
+  ];
+  const some = new Map<string, number>([["a", 1]]);
+  const chosen: boolean[] = [
+    types.isMap(yes[0] ? some : null), types.isMap(yes[0] ? null : some), types.isMap(yes[0] && text), !types.isMap(some),
+  ];
+  return { yes, no, chosen, evaluated: seen.length };
 });
 
 export const typedConditionalChecks = mutation({}, () => {

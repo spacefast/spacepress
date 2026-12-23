@@ -170,6 +170,10 @@ $out['no reads'] = array(
 	$shape( $empty2 ),
 	'rendered' => $renders() - $was,
 );
+// A picture in the region has the attributes the page gave it, so the first poll finds no change.
+$pictured             = pageSeed( "$url/picture/", 'pictured' );
+[$region]             = post( $url, array( $page( '/picture', 'pictured' ) ) );
+$out['picture']       = array( $shape( post( $url, array( $page( $pictured['url'], 'pictured', $pictured['token'] ) ) )[0] ), str_contains( $region['data']['html'], 'data-sp-shape' ) );
 // Refusals: a guarded page answers its problem, never HTML; unknown regions, URLs that aren't pages,
 // hosts, and bad region ids are refused.
 $out['guarded anonymous'] = $shape( post( $url, array( $page( '/desk', 'count' ) ) )[0] );

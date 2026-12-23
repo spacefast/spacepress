@@ -11,6 +11,9 @@ export const head: Metadata = {
   jsonLd: { "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", name: "x", sameAs: ["a"], n: 1, ok: true, none: null }] },
   scripts: ["/app.js", { inline: "a()" }, { src: "/b.js" }, { src: "https://c.example/c.js", strategy: "defer" }],
 };
+export const spanish: Metadata = { lang: "es-ES" };
+// @ts-expect-error a page is in one language
+export const languages: Metadata = { lang: ["en", "es"] };
 export const many: Metadata = { jsonLd: [{ "@type": "A" }, { "@type": "B" }] };
 
 // @ts-expect-error an inline script always runs before paint

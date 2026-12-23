@@ -2768,9 +2768,7 @@ final class AppRouter {
 		}
 		[$styles, $preloads] = $head['block_assets'] ?? array( array(), array() );
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
-		// WordPress prints a classic theme's global styles in the footer and moves them up in a template's
-		// output buffer, which a page printed here never gets: they go before the app's own styles.
-		add_action( 'wp_head', static fn () => wp_style_is( 'global-styles' ) || wp_enqueue_global_styles(), 2, 0 );
+		add_action( 'wp_head', array( ThemeStyles::class, 'global_styles' ), 2 );
 		\SpacePress\Render\Live::enqueue();
 		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );
 		\SpacePress\Islands::registerClient();

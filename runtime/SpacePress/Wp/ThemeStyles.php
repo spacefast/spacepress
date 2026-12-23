@@ -181,6 +181,37 @@ final class ThemeStyles {
 		}
 	}
 
+	/**
+	 * `wp_head`: with block styles on demand, WordPress prints a classic theme's global styles in the
+	 * footer and moves them up in a template's output buffer, which an app page never gets. They go here
+	 * instead, before the app's own styles, unless a plugin took them out of the footer.
+	 */
+	public static function global_styles(): void {
+		if ( wp_is_block_theme() || ! wp_should_load_block_assets_on_demand() || false === has_action( 'wp_footer', 'wp_enqueue_global_styles' ) ) {
+			return;
+		}
+		wp_enqueue_global_styles();
+		add_action( 'wp_head', array( self::class, 'late_global_styles' ), 9 ); // once the head's styles are printed
+	}
+
+	/** WordPress still adds to them in the footer (a block rendered since, a plugin's CSS): that alone is printed there. */
+	public static function late_global_styles(): void {
+		if ( ! wp_style_is( 'global-styles', 'done' ) ) {
+			wp_deregister_style( 'global-styles' ); // Dequeued before it was printed: the footer starts afresh.
+			return;
+		}
+		$head = (array) wp_styles()->get_data( 'global-styles', 'after' );
+		add_action(
+			'wp_print_footer_scripts',
+			static function () use ( $head ): void {
+				wp_register_style( 'global-styles-late', false, array(), null );
+				wp_enqueue_style( 'global-styles-late' );
+				wp_add_inline_style( 'global-styles-late', implode( "\n", array_diff( (array) wp_styles()->get_data( 'global-styles', 'after' ), $head ) ) );
+			},
+			9
+		);
+	}
+
 	/** Enqueue project style tokens and bundled font faces for app pages. */
 	public static function enqueue(): void {
 		self::tokens();

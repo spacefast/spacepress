@@ -174,6 +174,20 @@ const twoSessions = (body: string) => wpJson(`
   $w->query("INSERT INTO $t VALUES (1, 0, 'a'), (2, 0, 'b'), (3, 0, 'c')");
   $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
   $v = fn(int $id) => (int) $other->query("SELECT v FROM $t WHERE id = $id")->fetch_row()[0];
+  // Until the next write to row 2: then the server ends this session's transaction as a deadlock.
+  $block = function () use ($c, $other, $t) {
+    $c->run("UPDATE $t SET v = 1 WHERE id = 1");
+    $other->query('START TRANSACTION');
+    $other->query("UPDATE $t SET v = v + 100 WHERE id = 2");
+    // The server ends the transaction that changed fewer rows.
+    $other->query("INSERT INTO $t VALUES (101, 0, 'x'), (102, 0, 'x'), (103, 0, 'x'), (104, 0, 'x'), (105, 0, 'x')");
+    $other->query("UPDATE $t SET v = v + 100 WHERE id = 1", MYSQLI_ASYNC);
+    // InnoDB refreshes this table only when nobody has read it for 100 ms.
+    for ($i = 0; 0 === (int) $GLOBALS['wpdb']->get_var("SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT' AND trx_mysql_thread_id = $other->thread_id"); $i++) {
+      if ($i > 50) { throw new RuntimeException('the other session never waited'); }
+      usleep(150000);
+    }
+  };
   try {
     ${body}
   } finally {
@@ -185,17 +199,8 @@ test("after a deadlock the action caught, no later write is saved on its own", (
   assert.deepEqual(twoSessions(`
     $caught = 0;
     try {
-      $c->transaction(function () use ($c, $other, $t, &$caught) {
-        $c->run("UPDATE $t SET v = 1 WHERE id = 1");
-        $other->query('START TRANSACTION');
-        $other->query("UPDATE $t SET v = v + 100 WHERE id = 2");
-        $other->query("INSERT INTO $t SELECT id + 100, 0, 'x' FROM $t WHERE id = 2");
-        $other->query("UPDATE $t SET v = v + 100 WHERE id = 1", MYSQLI_ASYNC);
-        // InnoDB refreshes this table only when nobody has read it for 100 ms.
-        for ($i = 0; 0 === (int) $GLOBALS['wpdb']->get_var("SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT' AND trx_mysql_thread_id = $other->thread_id"); $i++) {
-          if ($i > 50) { throw new RuntimeException('the other session never waited'); }
-          usleep(150000);
-        }
+      $c->transaction(function () use ($c, $block, $t, &$caught) {
+        $block();
         try { $c->run("UPDATE $t SET v = 1 WHERE id = 2"); } catch (\\SpacePress\\Wp\\DbError $e) { $caught = $e->getCode(); }
         $c->run("UPDATE $t SET v = 777 WHERE id = 3");
       });
@@ -308,3 +313,102 @@ test("once() replays a result that another request stored after this one began",
     });
   `), ["theirs", ""]);
 });
+
+test("a lease that expired in the row is over, also after a transaction that renewed it twice", () => {
+  assert.deepEqual(twoSessions(`
+    eval('namespace SpacePress\\\\Wp; function time(): int { return $GLOBALS["clock"]; }');
+    $second = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+    $second->set_prefix($w->prefix);
+    $contender = new \\SpacePress\\Wp\\Connection($second);
+    $add = fn(int $n) => $c->run("UPDATE $t SET v = v + $n WHERE id = 1");
+    // The worker's connection is replaced between two transactions, which gives its named lock up.
+    $run = function (bool $renew, callable $then) use ($c, $w, $other, $add) {
+      $GLOBALS['clock'] = \\time();
+      try {
+        $c->locked('test:renewed', 0, function () use ($c, $w, $other, $add, $renew, $then) {
+          $c->transaction(function () use ($add) {
+            foreach ([0, 61, 61] as $passed) { $GLOBALS['clock'] += $passed; $add(1); }
+          });
+          if ($renew) { $c->reading(fn() => $c->run('SELECT 1')); }
+          $other->query("KILL {$w->dbh->thread_id}");
+          $then();
+        });
+        return 'saved';
+      } catch (\\SpacePress\\Wp\\LockBusy) {
+        return 'refused';
+      }
+    };
+    $entered = false;
+    $results = [
+      $run(false, function () use ($c, $contender, $add, &$entered) {
+        $contender->locked('test:renewed', 0, function () use ($c, $add, &$entered) {
+          $entered = true;
+          $c->transaction(fn() => $add(100));
+        });
+      }),
+      $run(true, fn() => $c->transaction(function () use ($add) { $add(1000); $GLOBALS['clock'] += 3600; })),
+    ];
+    echo wp_json_encode([$entered, $results, $v(1)]);
+  `), [true, ["refused", "refused"], 6]);
+});
+
+test("a named lock taken inside a transaction the server ended is free again at once", () => {
+  assert.deepEqual(twoSessions(`
+    try {
+      $c->transaction(fn() => $c->locked('test:freed', 0, function () use ($c, $block, $t) {
+        $block();
+        $c->run("UPDATE $t SET v = 1 WHERE id = 2");
+      }));
+      $end = 'saved';
+    } catch (\\SpacePress\\Wp\\DbError $e) {
+      $end = $e->getCode();
+    }
+    $other->reap_async_query();
+    $other->query('ROLLBACK');
+    $second = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+    $second->set_prefix($w->prefix);
+    try {
+      $next = (new \\SpacePress\\Wp\\Connection($second))->locked('test:freed', 0, fn() => 'entered');
+    } catch (\\SpacePress\\Wp\\LockBusy) {
+      $next = 'busy';
+    }
+    echo wp_json_encode([$end, $next]);
+  `), [1213, "entered"]);
+});
+
+for (const how of ["SpacePress", "$wpdb", "throw"]) {
+  test(`nothing is saved after the transaction ended by a slow-query hook that ${how === "throw" ? "throws" : `writes through ${how}`}`, () => {
+    const [checked, ends, saved] = twoSessions(`
+      add_filter('spacepress_slow_query_ms', '__return_zero');
+      add_action('spacepress_slow_query', function ($sql) use ($c, $w, $t) {
+        if (!str_contains($sql, "SET v = 5 WHERE id = 2")) { return; }
+        if ('${how}' === 'throw') { throw new RuntimeException('a hook failed'); }
+        '${how}' === 'SpacePress' ? $c->run("UPDATE $t SET v = 88 WHERE id = 3") : $w->query("UPDATE $t SET v = 88 WHERE id = 3");
+      });
+      $w->suppress_errors();
+      $checked = 1 === (int) $w->get_var("SELECT /*M!110402 @@innodb_snapshot_isolation + */ 0");
+      $clash = function () use ($c, $other, $t) {
+        $c->run("UPDATE $t SET v = 1 WHERE id = 1");
+        $c->run("SELECT * FROM $t");
+        $other->query("UPDATE $t SET v = 3 WHERE id = 2");
+      };
+      foreach ($checked ? [$clash, $block] : [$block] as $end) {
+        try {
+          $c->transaction(function () use ($c, $w, $t, $end) {
+            $end();
+            try { $c->run("UPDATE $t SET v = 5 WHERE id = 2"); } catch (Throwable) {}
+            try { $c->run("UPDATE $t SET v = 77 WHERE id = 3"); } catch (Throwable) {}
+            $w->query("UPDATE $t SET v = 99 WHERE id = 3");
+          });
+          $ends[] = 'saved';
+        } catch (Throwable $e) {
+          $ends[] = $e instanceof \\SpacePress\\HttpError ? $e->errorCode : $e->getCode();
+        }
+      }
+      $other->reap_async_query();
+      $other->query('ROLLBACK');
+      echo wp_json_encode([$checked, $ends, [$v(1), $v(3)]]);
+    `);
+    assert.deepEqual([ends, saved], [checked ? ["conflict", 1213] : [1213], [0, 0]]);
+  });
+}

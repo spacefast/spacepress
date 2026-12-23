@@ -14,6 +14,9 @@ use SpacePress\JsError;
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
+// Connection reads the time through this, so a test can let a lease run out without waiting for it.
+eval( 'namespace SpacePress\\Wp; function time(): int { return $GLOBALS["clock"] ?? \\time(); }' );
+
 // ================================================================ fixture app
 
 $now    = array( 'now' => true );
@@ -6417,38 +6420,38 @@ CODE
 	// A transaction longer than the lease (a large content seed) keeps it, and the row is renewed
 	// once the transaction has ended, whether it committed or rolled back.
 	$held    = new ReflectionProperty( \SpacePress\Wp\Connection::class, 'heldLeases' );
-	$in_long = static function ( bool $undo ) use ( $conn, $locksTable, $held ): array {
-		return $conn->locked(
-			'phase5:long',
-			0,
-			static function () use ( $conn, $locksTable, $held, $undo ): array {
-				// Most of the lease has passed: 5 seconds are left, in the row and in memory.
-				$left   = time() + 5;
-				$leases = $held->getValue( $conn );
-				$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( $left, 'phase5:long' ) );
-				$leases['phase5:long']['expires'] = $left;
-				$held->setValue( $conn, $leases );
-				$inside = 0;
-				try {
-					$conn->transaction(
-						static function () use ( $conn, $held, $undo, &$inside ): void {
-							$conn->run( 'SELECT 1' );
-							$inside = $held->getValue( $conn )['phase5:long']['expires'];
-							if ( $undo ) {
-								throw new DomainException( 'undo' );
+	$in_long = static function ( bool $undo ) use ( $conn, $locksTable ): bool {
+		$GLOBALS['clock'] = \time();
+		try {
+			return $conn->locked(
+				'phase5:long',
+				0,
+				static function () use ( $conn, $locksTable, $undo ): bool {
+					try {
+						$conn->transaction(
+							static function () use ( $conn, $undo ): void {
+								// The lease is 120 seconds. Undone, the row has 20 of them left.
+								foreach ( $undo ? array( 100 ) : array( 100, 100 ) as $seconds ) {
+									$GLOBALS['clock'] += $seconds;
+									$conn->run( 'SELECT 1' );
+								}
+								if ( $undo ) {
+									throw new DomainException( 'undo' );
+								}
 							}
-						}
-					);
-				} catch ( DomainException ) {
-				}
-				$row = $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:long' ) )[0];
+						);
+					} catch ( DomainException ) {
+					}
 
-				return array( $inside - $left > 60, (int) $row['expires_at'] - $left > 60 );
-			}
-		);
+					return $conn->reading( static fn (): array => $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:long' ) ) )[0]['expires_at'] - $GLOBALS['clock'] > 60;
+				}
+			);
+		} finally {
+			unset( $GLOBALS['clock'] );
+		}
 	};
-	eq( 'a long transaction keeps its lease, and its row is renewed', $in_long( false ), array( true, true ) );
-	eq( 'a long transaction that rolls back keeps its lease, and its row is renewed', $in_long( true ), array( true, true ) );
+	check( 'a long transaction keeps its lease, and its row is renewed', $in_long( false ) );
+	check( 'a long transaction that rolls back keeps its lease, and its row is renewed', $in_long( true ) );
 	if ( $conn->sqlite() ) {
 		$stolen_in_transaction = false;
 		try {
@@ -6470,6 +6473,88 @@ CODE
 		}
 		check( 'a long transaction does not take back a lease another worker holds', $stolen_in_transaction );
 	}
+
+	// After a transaction that renewed its lease twice, the lease lasts as long as the row says. Once the
+	// row has expired another worker may hold the lock, and nothing more of this one is saved.
+	$lease_table = $conn->prefix() . 'lease_probe';
+	$conn->run( "CREATE TABLE `$lease_table` (id INTEGER PRIMARY KEY, v INT)" );
+	$conn->run( "INSERT INTO `$lease_table` VALUES (1, 0)" );
+	$count    = static fn (): int => (int) $conn->run( "SELECT v FROM `$lease_table`" )[0]['v'];
+	$add      = static fn ( int $n ) => $conn->run( "UPDATE `$lease_table` SET v = v + $n" );
+	$renewing = static function ( bool $undo ) use ( $conn, $add, $count ): array {
+		$GLOBALS['clock'] = \time();
+		$worker           = 'refused';
+		$other            = 'refused';
+		try {
+			$conn->locked(
+				'phase5:two_renewals',
+				0,
+				static function () use ( $conn, $add, $undo, &$worker, &$other ): void {
+					try {
+						$conn->transaction(
+							static function () use ( $add, $undo ): void {
+								foreach ( array( 0, 61, 61 ) as $seconds ) {
+									$GLOBALS['clock'] += $seconds;
+									$add( 1 );
+								}
+								if ( $undo ) {
+									throw new DomainException( 'undo' );
+								}
+							}
+						);
+					} catch ( DomainException ) {
+					}
+					$next = static function () use ( $conn, $add, &$worker ): void {
+						$conn->transaction( static fn () => $add( 100 ) );
+						$worker = 'saved';
+					};
+					try {
+						( new \SpacePress\Wp\Connection( $conn->wpdb() ) )->locked(
+							'phase5:two_renewals',
+							0,
+							static function () use ( $next, &$other ): void {
+								$other = 'holds the lock';
+								$next();
+							}
+						);
+					} catch ( \SpacePress\Wp\LockBusy $e ) {
+						if ( 'refused' !== $other ) {
+							throw $e;
+						}
+						$next();
+					}
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+		} finally {
+			unset( $GLOBALS['clock'] );
+		}
+
+		return array( $other, $worker, $count() );
+	};
+	eq( 'two renewals, committed: the lease goes on and other workers wait', $renewing( false ), array( 'refused', 'saved', 103 ) );
+	eq( 'two renewals, rolled back: once another worker holds the lock, this one saves nothing', $renewing( true ), array( 'holds the lock', 'refused', 103 ) );
+
+	$at_commit = 'saved';
+	try {
+		$conn->locked(
+			'phase5:at_commit',
+			0,
+			static fn () => $conn->transaction(
+				static function () use ( $add ): void {
+					$GLOBALS['clock'] = \time();
+					$add( 1000 );
+					$GLOBALS['clock'] += 3600;
+				}
+			)
+		);
+	} catch ( \SpacePress\Wp\LockBusy ) {
+		$at_commit = 'refused';
+	} finally {
+		unset( $GLOBALS['clock'] );
+	}
+	eq( 'a lease that ran out before the commit refuses it', array( $at_commit, $count() ), array( 'refused', 103 ) );
+	$conn->run( "DROP TABLE `$lease_table`" );
 
 	// Review regression: network locks (`spacepress-network:...`) use `$wpdb->base_prefix` even when site prefix differs.
 	$wpdb_ref       = $conn->wpdb();

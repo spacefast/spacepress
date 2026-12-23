@@ -71,6 +71,7 @@ final class Connection {
 	 *   beforeCommit: list<callable>,
 	 *   afterCommit: list<callable>,
 	 *   onRollback: list<callable>,
+	 *   leases: array<string, int>,
 	 *   touchedPosts: array<int, true>,
 	 *   touchedOptions: array<string, true>,
 	 *   touchedTerms: array<int, array<string, true>>,
@@ -514,12 +515,8 @@ final class Connection {
 		}
 
 		$sent = $shared_row ? self::SHARED_ROW . $sql : $sql;
-		try {
-			return $this->run_mysqli( $mysqli, $sent, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
-		} catch ( DbError $e ) {
-			$this->notice_end( $e );
-			throw $e;
-		}
+
+		return $this->run_mysqli( $mysqli, $sent, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
 	}
 
 	/** DDL changes table metadata. SET and USE can change how the same SQL is parsed or resolved. */
@@ -657,10 +654,9 @@ final class Connection {
 		} catch ( \Throwable $e ) {
 			unset( $this->stmt_cache[ $hid ][ $sql ] );
 			self::close_quietly( $stmt ); // Best-effort cleanup on failure.
-			if ( $e instanceof DbError ) {
-				throw $e;
-			}
-			throw new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+			$error = $e instanceof DbError ? $e : new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+			$this->notice_end( $error ); // before the slow-query hooks below, which may write
+			throw $error;
 		} finally {
 			$this->record_query( $sql, $start, true );
 		}
@@ -1164,7 +1160,7 @@ final class Connection {
 				break;
 			} catch ( DbError $e ) {
 				if ( $got_mysql ) {
-					$this->release_mysql_lock( $name );
+					self::release_mysql_lock( $name, $mysql_handle );
 					$mysql_handle  = null;
 					$mysql_conn_id = 0;
 				}
@@ -1202,7 +1198,7 @@ final class Connection {
 				} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A lost connection or dropped table lets the lease expire safely.
 				} finally {
 					if ( $mysql_lock ) {
-						$this->release_mysql_lock( $name );
+						self::release_mysql_lock( $name, $mysql_handle );
 					}
 					$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 				}
@@ -1210,14 +1206,12 @@ final class Connection {
 		}
 	}
 
-	private function release_mysql_lock( string $name ): void {
-		$prev_checking        = $this->checkingLeases; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-		$this->checkingLeases = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+	/** Not through run(), which refuses every statement once the server has ended the transaction: the lock outlives that. */
+	private static function release_mysql_lock( string $name, \mysqli $holder ): void {
 		try {
-			$this->run( 'SELECT RELEASE_LOCK(?)', array( $name ) );
-		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- Connection disconnect releases MySQL locks automatically.
-		} finally {
-			$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A lost connection has released the lock.
+			@$holder->execute_query( 'SELECT RELEASE_LOCK(?)', array( $name ) );
+		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A closed connection has released the lock.
 		}
 	}
 
@@ -1239,10 +1233,11 @@ final class Connection {
 		$now = time();
 		if ( $this->inTransaction() ) {
 			foreach ( $this->heldLeases as $name => $lease ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-				if ( $now >= $lease['expires'] - intdiv( $lease['ttl'], 2 ) && $this->renew_in_transaction( $name, $lease, $now ) ) {
+				$expires = $this->lease_expiry( $lease );
+				if ( $now >= $expires - intdiv( $lease['ttl'], 2 ) && $this->renew_in_transaction( $name, $lease, $now ) ) {
 					continue;
 				}
-				if ( $now >= $lease['expires'] ) {
+				if ( $now >= $expires ) {
 					$this->heldLeases[ $name ]['lost'] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 					throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
 				}
@@ -1292,12 +1287,23 @@ final class Connection {
 		}
 	}
 
+	/** When a held lease ends: as the open transaction last renewed it, else as the committed row says. */
+	private function lease_expiry( array $lease ): int {
+		foreach ( array_reverse( $this->frames ) as $frame ) {
+			if ( isset( $frame['leases'][ $lease['owner'] ] ) ) {
+				return $frame['leases'][ $lease['owner'] ];
+			}
+		}
+
+		return $lease['expires'];
+	}
+
 	/**
 	 * Keep a lease through a transaction longer than its ttl, such as the content seed, which writes
 	 * every record in one. SQLite has one writer, so the row is renewed in the transaction. MySQL reads
 	 * the row as last committed and share-locks it, so nobody can take it over before the transaction
-	 * ends; workers that use the named lock wait for that instead. When MySQL commits, or either rolls
-	 * back, the row still holds the old expiry: the next statement renews it.
+	 * ends; workers that use the named lock wait for that instead. The new expiry ends with the
+	 * transaction or savepoint: only an expiry the committed row has outlives it.
 	 *
 	 * @param array{table: string, owner: string, ttl: int, expires: int, lost: bool, mysql_lock: bool, mysql_handle: ?\mysqli, mysql_conn_id: int} $lease
 	 */
@@ -1327,17 +1333,7 @@ final class Connection {
 		if ( ! $renewed ) {
 			return false;
 		}
-		$this->heldLeases[ $name ]['expires'] = $expires; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-
-		$restore = function () use ( $name, $lease ): void {
-			if ( ( $this->heldLeases[ $name ]['owner'] ?? null ) === $lease['owner'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-				$this->heldLeases[ $name ]['expires'] = $lease['expires']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-			}
-		};
-		$this->onRollback( $restore );
-		if ( ! $this->sqlite() ) {
-			$this->afterCommit( $restore );
-		}
+		$this->frames[ count( $this->frames ) - 1 ]['leases'][ $lease['owner'] ] = $expires;
 
 		return true;
 	}
@@ -1512,6 +1508,7 @@ final class Connection {
 		if ( $this->depth > 0 ) {
 			return $this->deferred ? $this->nested_deferred( $fn ) : $this->transaction( $fn );
 		}
+		$this->assertLeases(); // a transaction that only reads can't renew them
 		$this->frames   = array( self::empty_frame() );
 		$this->depth    = 1;
 		$this->deferred = true;
@@ -1757,6 +1754,9 @@ final class Connection {
 			// The transaction's own last statements (beforeCommit): they commit or roll back with it.
 			while ( isset( $this->frames[0] ) && array() !== $this->frames[0]['beforeCommit'] ) {
 				array_shift( $this->frames[0]['beforeCommit'] )();
+			}
+			if ( ! $this->deferred ) {
+				$this->assertLeases();
 			}
 			$this->assert_committable();
 			$this->stop_watching_statements();
@@ -2217,12 +2217,13 @@ final class Connection {
 		}
 	}
 
-	/** @return array{beforeCommit: list<callable>, afterCommit: list<callable>, onRollback: list<callable>, touchedPosts: array<int, true>, touchedOptions: array<string, true>, touchedTerms: array<int, array<string, true>>, touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>, touchedComments: array<int, true>, wrotePost: bool, wroteTerm: bool, wroteComment: bool} */
+	/** @return array{beforeCommit: list<callable>, afterCommit: list<callable>, onRollback: list<callable>, leases: array<string, int>, touchedPosts: array<int, true>, touchedOptions: array<string, true>, touchedTerms: array<int, array<string, true>>, touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>, touchedComments: array<int, true>, wrotePost: bool, wroteTerm: bool, wroteComment: bool} */
 	private static function empty_frame(): array {
 		return array(
 			'beforeCommit'    => array(),
 			'afterCommit'     => array(),
 			'onRollback'      => array(),
+			'leases'          => array(),
 			'touchedPosts'    => array(),
 			'touchedOptions'  => array(),
 			'touchedTerms'    => array(),
@@ -2243,6 +2244,7 @@ final class Connection {
 		array_push( $parent['beforeCommit'], ...$child['beforeCommit'] );
 		array_push( $parent['afterCommit'], ...$child['afterCommit'] );
 		array_push( $parent['onRollback'], ...$child['onRollback'] );
+		$parent['leases']           = $child['leases'] + $parent['leases'];
 		$parent['touchedPosts']    += $child['touchedPosts'];
 		$parent['touchedOptions']  += $child['touchedOptions'];
 		$parent['touchedComments'] += $child['touchedComments'];

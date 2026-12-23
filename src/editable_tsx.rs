@@ -517,14 +517,12 @@ fn mapped_array(
     if callback.params.items.len() > 2 || callback.params.rest.is_some() {
         return None;
     }
-    let Some(rendered) = callback.get_expression().or_else(|| {
+    let rendered = callback.get_expression().or_else(|| {
         let [a::Statement::ReturnStatement(ret)] = callback.get_function_body()?.statements.as_slice() else {
             return None;
         };
         ret.argument.as_ref()
-    }) else {
-        return None;
-    };
+    })?;
     let mut usage = Displayed::new(param.name.as_str());
     usage.visit_expression(rendered);
     if !usage.assign_kinds(&mut arr.item_kind)

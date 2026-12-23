@@ -581,7 +581,7 @@ final class EditableTsx {
 		if ( 'edit' === $request['context'] && null !== $page && isset( $response->data['content']['raw'] ) ) {
 			$attrs = self::document( $page, $revision->post_content );
 			if ( null !== $attrs ) {
-				$attrs += $this->given_texts( $route, $revision->post_excerpt );
+				$attrs                           += $this->given_texts( $route, $revision->post_excerpt );
 				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
 			}
 		}

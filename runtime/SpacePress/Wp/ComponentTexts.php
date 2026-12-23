@@ -151,8 +151,8 @@ trait ComponentTexts {
 
 	/**
 	 * The component fields whose text the page shows this viewer now, with their values, and the
-	 * page's sections in reading order. A field needs both its mark in a render that is otherwise the
-	 * same as the plain one, and its text in the plain one, which the viewer can already read.
+	 * page's sections in reading order. A field needs both its mark in the marked page and its text in
+	 * the plain one, which the viewer can already read.
 	 *
 	 * @return array{values: array<string, mixed>, sections: list<list<list<string>>>}
 	 */

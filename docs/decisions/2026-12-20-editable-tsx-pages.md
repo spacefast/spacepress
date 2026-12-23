@@ -18,7 +18,7 @@ The file owns its text, not the route. The same literal can render on two routes
 
 The compiler reads every branch of a component. It follows an object of texts to its literals through the object itself, because one expression such as `t.title` can show several languages. The function call graph then says which pages can show each field.
 
-That list is not what an editor may see. A branch can hold text for staff. For each request the runtime renders the page as that editor, once plain and once with marks. A field counts only if its mark and its text are both in the output and the page is otherwise unchanged. Defaults of component fields never enter the block registry, which every editor loads.
+That list is not what an editor may see. A branch can hold text for staff. For each request the runtime renders the page as that editor, once plain and once with marks. A field counts only if its mark is in the marked page and its text is in the plain one, which that editor can already read. Text made only of punctuation is left out. Defaults of component fields never enter the block registry, which every editor loads.
 
 A file that several views can show is a private "Shared content" record with its own revisions. Gutenberg saves it as a separate entity, so its save panel names the record and lets an editor leave it out. A record read by ID, in a list, through its revisions or by search returns no text. Only a request that names a page returns text, and only what that page shows the reader. The revision token names the fields the reader received and is bound to them, so a save cannot name another field.
 

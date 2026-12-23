@@ -474,7 +474,8 @@ fn app_router_serves_pages_on_wordpress() {
             "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
             "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
             "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
-            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
+            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png"),
+            "graphUrl": format!("{base}/shared/")
         })
     );
     assert!(

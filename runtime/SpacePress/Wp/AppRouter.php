@@ -2158,7 +2158,7 @@ final class AppRouter {
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
 			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && self::is_date( $v ),
-			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
+			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType', 'url' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
 			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
 				$v,
@@ -2584,7 +2584,8 @@ final class AppRouter {
 	/**
 	 * The head's Open Graph and Twitter card tags and its extra `<link>`s, from `metadata.openGraph`,
 	 * `metadata.twitter` and `metadata.links`. Open Graph's title and description default to the
-	 * page's own, and its URL is the canonical one; a path is made absolute, as the protocol wants.
+	 * page's own, and its URL is `openGraph.url`, else the canonical one; a path is made absolute,
+	 * as the protocol wants.
 	 *
 	 * @param array<string, mixed> $head
 	 */
@@ -2606,7 +2607,9 @@ final class AppRouter {
 			$meta( 'property', 'og:locale', $graph['locale'] ?? null );
 			$meta( 'property', 'og:title', $graph['title'] ?? $head['title'] ?? null );
 			$meta( 'property', 'og:description', $graph['description'] ?? $head['description'] ?? null );
-			$meta( 'property', 'og:url', is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ? self::absolute( self::href( $head['canonical'] ) ) : null, true );
+			// openGraph.url names the card's URL apart from the canonical: a noindex page has no canonical.
+			$card_url = is_string( $graph['url'] ?? null ) && '' !== $graph['url'] ? $graph['url'] : ( $head['canonical'] ?? null );
+			$meta( 'property', 'og:url', is_string( $card_url ) && '' !== $card_url ? self::absolute( self::href( $card_url ) ) : null, true );
 			$image = $asset( $graph['image'] ?? null );
 			if ( null !== $image ) {
 				$meta( 'property', 'og:image', $image, true );

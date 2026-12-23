@@ -19,6 +19,7 @@ export const metadata = ({ params }: PageProps<"head/[case]">) => {
   if (name === "arabic") return { lang: "ar" };
   if (name === "digits") return { lang: "ar-EG-u-nu-latn" };
   if (name === "azeri") return { lang: "az-Arab" };
+  if (name === "graphUrl") return { robots: { index: false }, openGraph: { url: "/shared/" } };
   if (name === "bothImages") return { ogImage: "/fallback.png", openGraph: { image: "/specific.png" } };
   return { scripts: [{ inline: "void 0;" }], ogImage: undefined };
 };

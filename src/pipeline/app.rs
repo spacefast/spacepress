@@ -1650,10 +1650,11 @@ const OPEN_GRAPH: &[&str] = &[
     "imageType",
     "video",
     "videoType",
+    "url",
 ];
 /// Open Graph's pixel sizes: whole numbers.
 const OPEN_GRAPH_NUMBERS: &[&str] = &["imageWidth", "imageHeight", "videoWidth", "videoHeight"];
-const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
+const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType?, url? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
 const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "imageAlt"];
 const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, imageAlt? }, each a string";
 const ROBOTS_SHAPE: &str =

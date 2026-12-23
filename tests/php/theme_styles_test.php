@@ -174,6 +174,19 @@ $head = \SpacePress\Wp\AppRouter::head(
 );
 eq( 'a link-only canonical follows page precedence', $head['canonical'] ?? null, 'https://example.test/page/' );
 check( 'the social card uses that URL', str_contains( \SpacePress\Wp\AppRouter::social( $head ), 'property="og:url" content="https://example.test/page/"' ) );
+// openGraph.url names the card's URL apart from the canonical (#738): a noindex page has none.
+check(
+	'openGraph.url prints og:url on a page without a canonical',
+	str_contains( \SpacePress\Wp\AppRouter::social( array( 'openGraph' => array( 'url' => 'https://example.test/typo/' ) ) ), 'property="og:url" content="https://example.test/typo/"' )
+);
+$both = \SpacePress\Wp\AppRouter::social(
+	array(
+		'canonical' => 'https://example.test/page/',
+		'openGraph' => array( 'url' => 'https://example.test/share/' ),
+	)
+);
+eq( 'openGraph.url wins over the canonical', array( substr_count( $both, 'og:url' ), str_contains( $both, 'content="https://example.test/share/"' ) ), array( 1, true ) );
+check( 'a path in openGraph.url is made absolute', (bool) preg_match( '#property="og:url" content="https?://[^"]+/typo/"#', \SpacePress\Wp\AppRouter::social( array( 'openGraph' => array( 'url' => '/typo/' ) ) ) ) );
 eq( 'only the undefined slot remains in generic links', $head['links'], array( \SpacePress\JsUndefined::Value ) );
 
 // `style`'s sign-in fonts: only WordPress.com's font CDN, and only single CSS values.

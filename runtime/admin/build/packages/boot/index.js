@@ -1082,7 +1082,7 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 		[data-sp-layout] button[data-sp-image]:is(:focus-visible, :hover) {
 			outline: 2px solid var(--wp-admin-theme-color, currentColor); outline-offset: -3px;
 		}
-		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
+		body.editor-styles-wrapper .is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit] { cursor: text }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit]:is(:focus-visible, :hover) {
 			outline: 1px dashed currentColor;

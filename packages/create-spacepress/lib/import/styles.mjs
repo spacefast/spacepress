@@ -28,6 +28,9 @@ ${config ? `@config "${config}";\n` : ''}/* Tailwind 4 moved these names to othe
 @layer base {
   *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-gray-200, currentColor); }
   button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+  /* Tailwind 4 makes fields see-through and their placeholders half as strong as the text. */
+  input:where(:not([type="button"], [type="reset"], [type="submit"])), select, textarea { background-color: revert-layer; }
+  ::placeholder { color: var(--color-gray-400, #9ca3af); }
 }
 ${rest.replace(/^\s+/, '')}`;
 }

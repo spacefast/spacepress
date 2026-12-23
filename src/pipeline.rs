@@ -302,6 +302,7 @@ pub(crate) fn build_with_options(
     };
     let previous_value;
     let mut personal_actions = Vec::new();
+    let compile_hints;
     let (functions, source_files, slots, settled) = {
         let mut precision = compile::EffectPrecision::Fast;
         let (mut c, slots) = loop {
@@ -330,6 +331,7 @@ pub(crate) fn build_with_options(
         component_props = std::mem::take(&mut c.component_props);
         islands = std::mem::take(&mut c.islands);
         react_islands = std::mem::take(&mut c.react_islands);
+        compile_hints = std::mem::take(&mut c.hints);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
         for ((slot, name), root) in slots.iter().zip(&roots) {
@@ -426,6 +428,7 @@ pub(crate) fn build_with_options(
         let source_files = c.source_files();
         (std::mem::take(&mut c.output), source_files, slots, settled)
     };
+    ext.hints.extend(compile_hints);
     drop(roots);
     drop(ev);
     let mut schema = std::mem::take(&mut ext.schema);

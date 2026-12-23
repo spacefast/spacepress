@@ -5799,6 +5799,79 @@ fn refuses_pagination_without_its_numbers() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A React entry server-renders everything it imports: through a file that is also compiled for PHP,
+/// and a component exported only as the default. Neither needs a PHP wrapper of its own.
+#[test]
+fn a_react_entry_server_renders_components_php_cannot() {
+    let project = fixture("react-islands", "subtree");
+    for dir in ["browser", "sp"] {
+        std::fs::remove_dir_all(project.join(dir)).unwrap();
+    }
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"sandbox\" });\n",
+            ),
+            (
+                "sp/components/Zebra.tsx",
+                "\"use client\";\nimport React, { useState } from \"react\";\nexport default function Zebra() { const [n, setN] = useState(8); return <button onClick={() => setN(n + 1)}>Zebra{n}</button>; }\n",
+            ),
+            (
+                "sp/components/Apple.tsx",
+                "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div>Wrapper<Zebra /></div>; }\n",
+            ),
+            (
+                "sp/components/Stage.tsx",
+                "\"use client\";\nimport React from \"react\";\nimport { Apple } from \"./Apple\";\nexport function Stage() { return <section>Parent<Apple /></section>; }\n",
+            ),
+            (
+                "sp/components/Direct.tsx",
+                "\"use client\";\nimport React from \"react\";\nimport Zebra from \"./Zebra\";\nexport function Direct() { return <aside><Zebra /></aside>; }\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "import { Stage } from \"../components/Stage\";\nimport { Direct } from \"../components/Direct\";\nexport default function Page() { return <main><Stage /><Direct /></main>; }\n",
+            ),
+        ],
+    );
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && !stderr.contains("Zebra"), "{stderr}");
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg("require $argv[1]; $site = wpSite('react-subtree', array('wpContent' => $argv[2])); $site->startServer(); echo wpGet($site->url() . '/')['body']; $site->destroy();")
+        .arg(root().join("tests/php/wp.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(project);
+    let html = String::from_utf8_lossy(&out.stdout);
+    for markup in [
+        "<section>Parent<div>Wrapper<button>Zebra<!-- -->8</button></div></section>",
+        "<aside><button>Zebra<!-- -->8</button></aside>",
+    ] {
+        assert!(html.contains(markup), "{markup}: {html}");
+    }
+}
+
 /// A React island over a page PHP renders (G4 of the spacefast.com rebuild): `browser` in the
 /// config builds the entry with the Vite the compiler ships, with no `@spacepress/frontend` in the
 /// project, and bundles the project's own npm dependency (Motion). The page prints a pure view

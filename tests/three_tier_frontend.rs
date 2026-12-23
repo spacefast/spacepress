@@ -1838,3 +1838,63 @@ fn a_refused_client_component_is_reported_once() {
     assert_eq!(err.matches("error").count(), 1, "{err}");
     assert!(err.contains("`missing` isn't"), "{err}");
 }
+
+/// A React entry bundles what it imports, so a component only it reaches needs no PHP wrapper, though
+/// the file between them compiles for the server too. Refused only where a page always renders it.
+#[test]
+fn a_react_component_is_refused_only_where_a_page_renders_it() {
+    let build = |stage: &str, page: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_config(root, "sandbox");
+        write(root, "sp/components/Zebra.tsx", ZEBRA);
+        write(root, "sp/components/Apple.tsx", APPLE);
+        write(root, "sp/components/Stage.tsx", stage);
+        write(root, "sp/app/page.tsx", page);
+        let program = loader::load(&root.join("spacepress.config.ts")).unwrap();
+        pipeline::build(root, &program, || Ok(pipeline::Previous::none()))
+            .map(|built| built.hints)
+            .map_err(|diags| render_diags(&diags, root))
+    };
+    let no_hints: Vec<String> = Vec::new();
+    for stage in [STAGE_THROUGH_WRAPPER, STAGE_DIRECT] {
+        assert_eq!(build(stage, STAGE_PAGE), Ok(no_hints.clone()), "{stage}");
+    }
+
+    let zebra = "the server can't render the React component `Zebra`";
+    let page = |body: &str| {
+        format!(
+            "import Zebra from \"../components/Zebra\";\nimport {{ Apple }} from \"../components/Apple\";\nimport {{ redirect }} from \"spacepress/app\";\nfunction Box({{ children }}: {{ children: JSX.Element }}) {{ return <div>{{children}}</div>; }}\nexport default function Page({{ params }}: {{ params: {{ slug?: string }} }}) {{ {body} }}\n"
+        )
+    };
+    for body in [
+        "return <main><Zebra /></main>;",
+        "return <main><Apple /></main>;",
+        "if (params.slug) { redirect(\"/\"); } const title = \"x\"; return <main>{title}<Zebra /></main>;",
+    ] {
+        let refused = build(STAGE_DIRECT, &page(body)).expect_err(body);
+        assert_eq!(refused.matches(zebra).count(), 1, "{body}: {refused}");
+    }
+    // It may show nothing, but the page may also work: say so without refusing the build.
+    for body in [
+        "return <main>{params.slug ? <Zebra /> : null}</main>;",
+        "if (params.slug) { return <Apple />; } return <main />;",
+        "return <Box><Zebra /></Box>;",
+        "redirect(\"/\"); return <Zebra />;",
+    ] {
+        let hints = build(STAGE_DIRECT, &page(body)).expect(body);
+        assert_eq!(hints.len(), 1, "{body}: {hints:?}");
+        assert!(
+            hints[0].starts_with("Zebra.tsx:3:16: ")
+                && hints[0].contains(zebra)
+                && hints[0].contains("export it by name"),
+            "{body}: {hints:?}"
+        );
+    }
+}
+
+const ZEBRA: &str = "\"use client\";\nimport React, { useState } from \"react\";\nexport default function Zebra() { const [n, setN] = useState(8); return <button onClick={() => setN(n + 1)}>Zebra{n}</button>; }\n";
+const APPLE: &str = "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div>Wrapper<Zebra /></div>; }\n";
+const STAGE_THROUGH_WRAPPER: &str = "\"use client\";\nimport React from \"react\";\nimport { Apple } from \"./Apple\";\nexport function Stage() { return <section>Parent<Apple /></section>; }\n";
+const STAGE_DIRECT: &str = "\"use client\";\nimport React from \"react\";\nimport Zebra from \"./Zebra\";\nexport function Stage() { return <section>Parent<Zebra /></section>; }\n";
+const STAGE_PAGE: &str = "import { Stage } from \"../components/Stage\";\nexport default function Page() { return <main><Stage /></main>; }\n";

@@ -190,6 +190,8 @@ final class ContentPages {
 				if ( ! $hold ) {
 					delete_post_meta( $entry['post'], self::HELD );
 				}
+				// A request that read the Page before the commit may have cached what it was.
+				$db->afterCommit( static fn () => clean_post_cache( $entry['post'] ) );
 			}
 		);
 	}

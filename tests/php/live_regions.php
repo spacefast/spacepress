@@ -435,7 +435,19 @@ $edit( 'Notice lock', array( 'post_password' => 'hunter' ) );
 $edit( 'Notice doc', array( 'post_status' => 'draft' ) );
 $say();
 $out['layout edits']['password, hidden'] = $status( 'Notice lock' );
+// Another request reads the Page before the hold commits, and caches the public row.
+$stale = static function ( string $to, string $from, \WP_Post $post ) use ( &$raced ): void {
+	if ( 'private' === $to && 'publish' === $from ) {
+		$row              = clone $post;
+		$row->post_status = 'publish';
+		wp_cache_set( $post->ID, $row, 'posts' );
+		$raced = $post->ID;
+	}
+};
+add_action( 'transition_post_status', $stale, PHP_INT_MAX, 3 );
 $edit( 'Notice doc', array( 'post_status' => 'publish' ) );
+remove_action( 'transition_post_status', $stale, PHP_INT_MAX );
+$out['layout edits']['cached while hiding']    = get_post_status( $raced );
 $out['layout edits']['published while hidden'] = $status( 'Notice doc', false );
 $edit( 'Notice draft', array( 'post_status' => 'publish' ) );
 $out['layout edits']['draft file published while hidden'] = $status( 'Notice draft', false );

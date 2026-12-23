@@ -5514,6 +5514,7 @@ fn live_regions_answer_page_reads() {
             "password, locked": [[200, []], [200, []]],
             // Held as soon as it is published, not at the next install check.
             "published while hidden": ["private", 404, 404, false, false],
+            "cached while hiding": "private",
             "published, shown": ["publish", 200, 200, true, false],
             "draft file published while hidden": ["private", 404, 404, false, false],
             "draft file, shown": ["publish", 200, 200, true, false],

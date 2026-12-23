@@ -69,11 +69,6 @@ final class Validator {
 		return $stored;
 	}
 
-	/** `.ui()` on its own, for a presentation override. */
-	public static function presentation( mixed $ui, string $at ): array {
-		return self::ui( $ui, $at );
-	}
-
 	/** The builder call and its modifiers: shape, then the evaluator's rules. Returns the stored form. */
 	private static function build( mixed $def, string $at ): array {
 		if ( ! is_array( $def ) || ( array() !== $def && array_is_list( $def ) ) ) {
@@ -280,7 +275,7 @@ final class Validator {
 		}
 		unset( $subs );
 		if ( array_key_exists( 'ui', $field ) ) {
-			$field['ui'] = self::ui( $field['ui'], $at );
+			$field['ui'] = self::presentation( $field['ui'], $at );
 		}
 	}
 
@@ -319,7 +314,7 @@ final class Validator {
 	}
 
 	/** `.ui()`: presentation only. Returns it with keys in the compiler's order. */
-	private static function ui( mixed $ui, string $at ): array {
+	public static function presentation( mixed $ui, string $at ): array {
 		if ( ! is_array( $ui ) || array_is_list( $ui ) ) {
 			throw Refused::rule( 'F3101', $at, '`ui` is an object with label, help, placeholder and width' );
 		}

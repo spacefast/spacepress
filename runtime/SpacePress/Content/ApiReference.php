@@ -298,7 +298,7 @@ final class ApiReference {
 	 * @return list<array>
 	 */
 	private static function below( array $doc, array $schema, int $depth, array $seen ): array {
-		$variants = self::variants( $doc, $schema );
+		$variants = self::variants( $schema );
 		if ( count( $variants ) < 2 ) {
 			return self::fields( $doc, $schema, $depth, $seen );
 		}
@@ -324,7 +324,7 @@ final class ApiReference {
 	}
 
 	/** @return list<array> the shapes other than null a schema chooses between (through an array's items), or [] */
-	private static function variants( array $doc, array $schema ): array {
+	private static function variants( array $schema ): array {
 		for ( $i = 0; $i < 4; $i++ ) {
 			if ( is_string( $schema['$ref'] ?? null ) || ( is_array( $schema['properties'] ?? null ) && array() !== $schema['properties'] ) ) {
 				return array();

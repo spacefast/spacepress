@@ -61,6 +61,12 @@ If the header and footer live in `sp/app/(site)/layout.tsx`, add
 `export const pageLayout = true` there. Gutenberg and visitors see the same
 root and group layouts. Only one layout can declare this default.
 
+WordPress installs a sample page at `/sample-page/`. An app with `sp/app/` answers
+it with a 404 and leaves it out of the sitemap until someone edits it or sets it
+as the front page or posts page. A site installed in another language keeps its
+translated sample page: move that one to the trash at
+`/wp-admin/edit.php?post_type=page`.
+
 Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
 `export const template = "blank"` still works and can be removed. For named
 templates, move the header and footer into `layout.tsx`, replace `<TemplatePart>`
@@ -115,6 +121,10 @@ export const metadata = {
   the same absolute URL for the canonical link and `og:url` when it prints Open
   Graph tags. A `links` entry with `rel: "canonical"` supplies a fallback. The
   dedicated field takes precedence, so avoid setting it to `"/"` in a shared layout.
+- `lang` sets `<html lang>`, such as `"es-ES"` on a translated page. Without it,
+  the page uses the site's language. A right-to-left language such as `"ar"` also
+  sets `dir="rtl"`. A `<Link>` to a page in another language updates both.
+  WordPress's own right-to-left styles still follow the site's language.
 - `viewport` replaces the default `width=device-width, initial-scale=1`, and
   `themeColor` prints `<meta name="theme-color">`.
 - `robots` sets the robots meta tag: `index` and `follow` (false adds

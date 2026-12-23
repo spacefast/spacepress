@@ -458,7 +458,10 @@ fn app_router_serves_pages_on_wordpress() {
             "comment": [500, false], "close": [500, false], "both": [500, false],
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
-            "ogImage": [500, false], "inherited": true,
+            "ogImage": [500, false], "lang": [500, false], "inherited": true,
+            "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
+            "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
+            "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
             "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
         })
     );
@@ -1947,6 +1950,7 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         ),
         ("{ robots: { noarchive: true } }", "`metadata.robots` must be"),
         ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
+        ("{ lang: [\"en\", \"es\"] }", "`metadata.lang` must be a string"),
         ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
         (
             "{ scripts: [\"//evil.example/a.js\"] }",
@@ -5794,6 +5798,20 @@ fn client_components_hydrate_in_the_browser() {
         serde_json::json!({ "typed": true, "status": 422, "code": "invalid_input" }),
         "{seen}"
     );
+    // A static page in the same site: the client asks WordPress for the login session, a service
+    // worker's cache never answers for another login, and one that replaces it is refused.
+    assert_eq!(
+        seen["staticPage"],
+        serde_json::json!({
+            "printed": 0,
+            "visitor": null,
+            "member": seen["signed"]["me"],
+            "before": { "likes": 101 },
+            "after": { "status": 409, "code": "session_changed" },
+            "again": { "likes": 101 },
+        }),
+        "{seen}"
+    );
     // Signed in, the page runs it at the same run route with the REST nonce the page prints for
     // the client; nothing lists the site's abilities first.
     assert_eq!(
@@ -9062,10 +9080,11 @@ fn static_routes_have_code_owned_pages() {
         (&seen["body class"], &seen["home body class"]),
         (&serde_json::json!(true), &serde_json::json!(true))
     );
-    // The sitemap lists the route once, from the app's pages; core's page sitemap leaves code Pages out.
+    // The sitemap lists the route once, from the app's pages; core's page sitemap leaves out code Pages
+    // and the installer's untouched sample page.
     assert_eq!(
         (&seen["sitemap pages"], &seen["sitemap app"]),
-        (&serde_json::json!(4), &serde_json::json!(4))
+        (&serde_json::json!(3), &serde_json::json!(4))
     );
 }
 
@@ -9877,6 +9896,17 @@ fn native_wordpress_pages_render_inside_react_layouts() {
                 );
             }
         }
+        assert_eq!(
+            app["sample_untouched"],
+            serde_json::json!({ "page": 404, "id": 404, "twin": 404, "sitemap": false, "listed": true }),
+            "the installer's sample page is not public until someone edits it ({kind}): {app}"
+        );
+        assert_eq!(app["sample_chosen"], true, "{kind}: {app}");
+        assert_eq!(
+            app["sample_edited"],
+            serde_json::json!({ "page": 200, "id": 200, "twin": 200, "sitemap": true, "listed": true }),
+            "an edited sample page is a page like any other ({kind}): {app}"
+        );
         for route in ["protected", "wrong_password", "unlocked"] {
             let body = app[route]["body"].as_str().unwrap();
             let cache = app[route]["cache"].as_str().unwrap();
@@ -11040,7 +11070,7 @@ export default async function Index() { const note = await db.notes.get({ slug: 
             r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
 export default function Studio() {
   const sessions = ["Print", "Bind"];
-  return <main><h1>Studio hours</h1><a href="/about">About</a>
+  return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;

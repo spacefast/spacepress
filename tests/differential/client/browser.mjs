@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { checkDeferredIslands } from "./deferred-islands.mjs";
 import { launch, signIn } from "./chromium.mjs";
+import { checkStaticPage } from "./static-page.mjs";
 
 const [url] = process.argv.slice(2);
 const browser = await launch();
@@ -210,6 +211,7 @@ try {
     me: await signedIn.evaluate(async () => (await (await import("@spacepress/client")).createClient().auth.me())?.name ?? null),
   };
   await signedIn.close();
+  const staticPage = await checkStaticPage(browser, url);
   // An action-only page has no live query that needs the typed client on mount.
   const action = await browser.newPage();
   const clientRequests = [];
@@ -225,7 +227,7 @@ try {
   await action.close();
   await checkDeferredIslands(browser, url);
   const liveRequests = requests.filter((r) => decodeURIComponent(r).replace(/[?&].*$/, "").endsWith("/_live") || decodeURIComponent(r).includes("rest_route=/spacepress/v1/_live")).length;
-  process.stdout.write(JSON.stringify({ abilityRuns, refused, signed, live: { before: liveBefore, loading: loadingAttr, write: write.status, after: liveAfter, polled: liveRequests > 0 }, client, before, after, hydration, output, items, seen, ref, relay, later, toggleBefore, toggleAfter, shelfSteps, kept, warnings, responses }));
+  process.stdout.write(JSON.stringify({ abilityRuns, refused, signed, staticPage, live: { before: liveBefore, loading: loadingAttr, write: write.status, after: liveAfter, polled: liveRequests > 0 }, client, before, after, hydration, output, items, seen, ref, relay, later, toggleBefore, toggleAfter, shelfSteps, kept, warnings, responses }));
 } finally {
   await browser.close();
 }

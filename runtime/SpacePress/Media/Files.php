@@ -114,8 +114,6 @@ final class Files {
 		}
 	}
 
-	// ================================================================ rows
-
 	/** Check the same backend before granting an upload and again when storing it. */
 	public static function upload_storage(): FileStorage {
 		$storage = self::storage();
@@ -380,22 +378,6 @@ final class Files {
 		$quotas = self::quotas( $bucket, $name );
 
 		return null !== $quotas['bucket'] || null !== $quotas['space'];
-	}
-
-	/**
-	 * Run `$fn` under the storage quota lock when a bucket or space quota is configured,
-	 * or run `$fn` directly with zero lock overhead when no quota is active.
-	 *
-	 * @template T
-	 * @param callable(): T $fn
-	 * @return T
-	 */
-	public static function withQuotaLock( array $bucket, string $name, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match runtime camelCase helpers.
-		if ( ! self::hasQuota( $bucket, $name ) ) {
-			return $fn();
-		}
-
-		return self::indexed_storage( self::storage() )->withQuotaLock( $fn );
 	}
 
 	/**

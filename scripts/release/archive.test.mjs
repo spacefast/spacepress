@@ -13,10 +13,10 @@ const exec = promisify(execFile);
 test('release archives reject uncommitted inputs and retain payloads in drive-style output paths', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-release-source-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  for (const directory of ['scripts/release', 'scripts/deploy', 'packages/cli/lib', 'packages/create-spacepress']) {
+  for (const directory of ['scripts/release', 'scripts/deploy', 'packages/cli/lib', 'packages/create-spacepress', 'src', 'runtime/SpacePress']) {
     await mkdir(join(root, directory), { recursive: true });
   }
-  for (const path of ['scripts/release/archive.mjs', 'scripts/release/runtime-archive.mjs', 'scripts/release/version.mjs', 'packages/cli/lib/release.mjs', 'packages/cli/package.json', 'packages/create-spacepress/package.json', 'Cargo.toml', 'rust-toolchain']) {
+  for (const path of ['scripts/release/archive.mjs', 'scripts/release/runtime-archive.mjs', 'scripts/release/version.mjs', 'packages/cli/lib/release.mjs', 'packages/cli/package.json', 'packages/create-spacepress/package.json', 'Cargo.toml', 'rust-toolchain', 'src/platform.rs', 'runtime/SpacePress/Schema.php']) {
     await copyFile(new URL(`../../${path}`, import.meta.url), join(root, path));
   }
   const helper = join(root, 'scripts/deploy/local.php');

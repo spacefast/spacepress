@@ -8147,6 +8147,41 @@ fn a_root_catch_all_leaves_reserved_paths_alone() {
     }
 }
 
+/// A query name the front page declares in `search` is the page's, even one WordPress also reads
+/// (`?tag=`, `?page=`). WordPress keeps the names the page doesn't declare.
+#[test]
+fn the_front_page_owns_the_query_names_it_declares() {
+    let project = fixture("home-search", "serve");
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/home_search.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    for (query, expected) in [
+        ("plain", "home none none"),
+        ("tag", "home a none"),
+        ("page", "home none 2"),
+        ("both", "home a 2"),
+    ] {
+        assert_eq!(seen[query], expected, "{query}: {seen}");
+    }
+    for query in ["signed out", "post", "author", "tag + post"] {
+        assert!(!seen[query].as_str().unwrap().starts_with("home"), "{query}: {seen}");
+    }
+}
+
 /// A component listed as a block must have props a block can hold (text, choices, numbers, booleans,
 /// and lists and objects of those), and the list must name
 /// the file's own components; each refusal is at the component file.

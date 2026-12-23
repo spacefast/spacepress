@@ -81,6 +81,28 @@ final class AppRouter {
 		// After the frontend-mode gate (-1) and a kind URL's old-slug redirect (0).
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
 		add_filter( 'pre_handle_404', array( self::$instance, 'paged' ), 10, 2 );
+		add_filter( 'request', array( self::$instance, 'home_search' ), 0 );
+	}
+
+	/**
+	 * `request`: a query name the front page declares in `search` is that page's, even when WordPress
+	 * also has one (`?tag=`, `?name=`, `?page=`). Without this, WordPress looks for a post or an
+	 * archive and the page never runs. Names it doesn't declare, such as `?p=`, stay WordPress's.
+	 *
+	 * @param array<string, mixed> $query_vars
+	 * @return array<string, mixed>
+	 */
+	public function home_search( array $query_vars ): array {
+		if ( is_admin() || '/' !== $this->path( false ) || ! empty( $_GET['preview'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a flag to leave WordPress previews alone.
+			return $query_vars;
+		}
+		return array_diff_key( $query_vars, array_flip( $this->home_names() ) );
+	}
+
+	/** @return list<string> the query names the app's front page declares */
+	private function home_names(): array {
+		$route = $this->match_path( '/' )['route'] ?? null;
+		return null === $route || '/' !== $route['pattern'] || null === ( $route['page'] ?? null ) ? array() : $this->declared( $route );
 	}
 
 	/**
@@ -509,7 +531,7 @@ final class AppRouter {
 			return false;
 		}
 		parse_str( $query, $vars );
-		return array_intersect( array_keys( $vars ), $wp->public_query_vars ?? array() ) !== array();
+		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? array() ), self::$instance?->home_names() ?? array() ) !== array();
 	}
 
 	/** Only a destination the app owns and whose policy always requires a session can skip the guest redirect. */

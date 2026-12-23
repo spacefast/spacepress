@@ -1680,7 +1680,7 @@ final class AppRouter {
 					Seam::asViewer(
 						$viewer,
 						function () use ( $page, $layouts, $props, $match ): void {
-							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => $this->render_region( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() );
+							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => EditableTsx::with_edits( fn () => $this->render_region( $page, $layouts, $props ) ), $props->p['search'] ?? null, $page['search'] ?? array() );
 						}
 					);
 				}
@@ -1817,6 +1817,16 @@ final class AppRouter {
 	 * @return array{0: array<string, mixed>, 1: string}
 	 */
 	private function render( ?array $page, array $layouts, JsObject $props, bool $wrap = true ): array {
+		$restore = \SpacePress\Assets::preload_checkpoint();
+		return EditableTsx::with_edits(
+			function () use ( $restore, $page, $layouts, $props, $wrap ): array {
+				$restore();
+				return $this->render_once( $page, $layouts, $props, $wrap );
+			}
+		);
+	}
+
+	private function render_once( ?array $page, array $layouts, JsObject $props, bool $wrap ): array {
 		Navigation::reset();
 		\SpacePress\Render\Forms::reset();
 		Feeds::reset();

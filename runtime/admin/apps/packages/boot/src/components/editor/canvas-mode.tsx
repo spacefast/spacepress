@@ -25,10 +25,10 @@ const FIELD_STYLES = `
 		outline-offset: 3px;
 		border-radius: 3px;
 	}
-	/* An outline takes no room, so marked text stays where visitors see it. */
+	/* An outline takes no room, so marked text stays where visitors see it. The gray marks gradient text, whose own color is transparent. */
 	body[data-sp-mark-fields] ${ FIELDS } :is([data-sp-edit], [data-sp-edit-media])${ RESTING },
 	body[data-sp-mark-fields] ${ FIELDS } ${ BARE_LINK }${ RESTING } {
-		outline: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
+		outline: 1px dashed color-mix(in srgb, currentColor 35%, rgb(128 128 128 / 0.8));
 		outline-offset: 3px;
 	}
 	/* The pieces of one sentence sit side by side, where wider marks would cross. */

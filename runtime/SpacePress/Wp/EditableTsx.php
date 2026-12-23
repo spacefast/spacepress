@@ -11,6 +11,7 @@ use SpacePress\HttpError;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\Render\Cache;
+use SpacePress\Render\Halt;
 use SpacePress\Render\Reads;
 use SpacePress\Render\Ui;
 use SpacePress\Sync\GitDispatch;
@@ -34,6 +35,10 @@ final class EditableTsx {
 	private static ?array $preview = null;
 	/** @var array<string, true> Component fields the last preview read. */
 	private static array $evaluated = array();
+	/** Whether the page being rendered has an edited text so far. */
+	private static bool $edited = false;
+	/** Set while {@see with_edits()} renders a page as its code has it. */
+	private static bool $from_code = false;
 	/** @var array<int, array<string, array>> Overrides by blog and route or component file. */
 	private array $values = array();
 
@@ -55,10 +60,12 @@ final class EditableTsx {
 		add_filter( 'rest_prepare_' . self::POST_TYPE, array( $self, 'prepare_edit' ), 10, 3 );
 		add_filter( 'rest_prepare_' . self::TEXT_TYPE, array( $self, 'prepare_text' ), 10, 3 );
 		add_filter( 'rest_prepare_revision', array( $self, 'prepare_revision' ), 10, 3 );
+		add_filter( 'rest_request_before_callbacks', array( $self, 'note_request' ), 10, 3 );
 		add_filter( 'rest_dispatch_request', array( $self, 'dispatch_save' ), PHP_INT_MAX, 4 );
 		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $self, 'validate_save' ), 10, 2 );
 		add_filter( 'rest_pre_insert_' . self::TEXT_TYPE, array( $self, 'validate_text' ), 10, 2 );
 		add_filter( 'post_search_columns', array( $self, 'search_columns' ), PHP_INT_MAX, 3 );
+		add_action( 'pre_get_posts', array( $self, 'search_order' ), PHP_INT_MAX );
 		add_filter( '_wp_post_revision_field_post_content', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( '_wp_post_revision_field_post_excerpt', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( 'get_the_excerpt', array( $self, 'hide_excerpt' ), PHP_INT_MAX, 2 );
@@ -281,6 +288,54 @@ final class EditableTsx {
 		}
 	}
 
+	/**
+	 * Renders a page, as its code has it if its edits break it. A save checks the pages it can, but a
+	 * text can be a lookup key on a page with any number of addresses, where only a visit tells.
+	 */
+	public static function with_edits( callable $render ): mixed {
+		$outer        = self::$edited;
+		self::$edited = false;
+		try {
+			return $render();
+		} catch ( Halt | DbError $error ) {
+			throw $error;
+		} catch ( \Throwable $error ) {
+			// A preview has to fail, and a denied or missing record is an answer.
+			if ( ! self::$edited || self::$from_code || null !== self::$preview
+				|| ( $error instanceof HttpError && in_array( $error->status, array( 401, 403, 404 ), true ) ) ) {
+				throw $error;
+			}
+			self::$from_code = true;
+			try {
+				$page = $render();
+			} catch ( \Throwable ) {
+				throw $error;
+			} finally {
+				self::$from_code = false;
+			}
+			try {
+				// A service that failed once is no fault of the edits.
+				return $render();
+			} catch ( \Throwable ) {
+				error_log( '[spacepress] A page is shown without its edited text, which it fails with: ' . $error::class . ': ' . $error->getMessage() );
+
+				return $page;
+			}
+		} finally {
+			self::$edited = self::$edited || $outer;
+		}
+	}
+
+	/** An edited value for the page being rendered. */
+	private static function edited( mixed $value ): mixed {
+		if ( null === $value || self::$from_code ) {
+			return null;
+		}
+		self::$edited = true;
+
+		return $value;
+	}
+
 	/** Compiled expressions use the original literal until an editor changes this source version. */
 	private static function value( string $route, string $key, bool $displayed = false ): mixed {
 		$self = self::$instance;
@@ -303,7 +358,7 @@ final class EditableTsx {
 			$self->values[ $blog ][ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
 		}
 
-		return $self->values[ $blog ][ $route ][ $key ] ?? null;
+		return self::edited( $self->values[ $blog ][ $route ][ $key ] ?? null );
 	}
 
 	public static function text( string $route, string $key, string $literal, string $leading = '', string $trailing = '' ): string {
@@ -608,11 +663,16 @@ final class EditableTsx {
 		if ( ! is_string( $route ) || ( ! self::has_route( $route ) && ! str_starts_with( $route, self::FILE ) ) ) {
 			return $result;
 		}
-		$db   = $this->plugin->connection();
-		$save = static function () use ( $id, $request, $handler ) {
+		$db    = $this->plugin->connection();
+		$fresh = function () use ( $id ): void {
 			// The permission check may have cached the previous editor's copy.
 			wp_cache_delete( $id, 'posts' );
 			wp_cache_delete( 'alloptions', 'options' );
+			$this->values = array();
+			$this->seen   = array();
+		};
+		$save  = static function () use ( $fresh, $request, $handler ) {
+			$fresh();
 			$response = $handler['callback']( $request );
 			// Core can refuse additional fields after it has already updated the post.
 			if ( is_wp_error( $response ) ) {
@@ -622,6 +682,14 @@ final class EditableTsx {
 			return $response;
 		};
 		try {
+			$fresh();
+			// Pages can wait for other services, so render them before anything is locked. The save
+			// refuses a copy that changed since.
+			$broken = str_starts_with( $route, self::FILE ) ? $this->breaking_text( $file, $request ) : $this->breaking_save( $route, $id, $request );
+			if ( null !== $broken ) {
+				return $broken;
+			}
+
 			return Migrator::locked(
 				$db,
 				$this->option( $route ),
@@ -668,7 +736,6 @@ final class EditableTsx {
 		if ( $stale && ( null !== $attrs || null !== $expected ) ) {
 			return new \WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.' ), array( 'status' => 409 ) );
 		}
-		$known = $this->component_fields( $page, false );
 		// Exactly the component text this copy was read with: more was never shown, less was lost.
 		if ( $autosave ) {
 			$texts = array_intersect_key( $texts ?? array(), $this->visible( $route )['values'] );
@@ -677,22 +744,6 @@ final class EditableTsx {
 		}
 		if ( null === $attrs ) {
 			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
-		}
-		if ( ! $autosave && self::breaks_page( $route, $attrs, self::complete( $page, self::stored_attributes( $prepared->ID ) ), $texts ) ) {
-			return new \WP_Error( 'invalid_tsx_page', __( 'The page cannot be shown with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
-		}
-		$changed = array_filter(
-			$texts,
-			function ( mixed $value, string $name ) use ( $known ): bool {
-				[ $file, $key, $field ] = $known[ $name ];
-				$live                   = $this->component_overrides( $file )[ $key ] ?? $field['default'];
-
-				return $live !== $value;
-			},
-			ARRAY_FILTER_USE_BOTH
-		);
-		if ( ! $autosave && $this->breaks_others( $page, $changed ) ) {
-			return new \WP_Error( 'invalid_tsx_page', __( 'Visitors would not see the page with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
 		}
 		if ( ! $autosave ) {
 			$this->answering[ $prepared->ID ] = $given;
@@ -703,6 +754,37 @@ final class EditableTsx {
 		$prepared->post_excerpt = $this->own_texts( $page, $texts );
 
 		return $prepared;
+	}
+
+	/**
+	 * The refusal of a save that a page cannot be shown with. Null for a copy that the save itself refuses.
+	 */
+	private function breaking_save( string $route, int $id, \WP_REST_Request $request ): ?\WP_Error {
+		$content = $request['content'];
+		$content = is_array( $content ) ? ( $content['raw'] ?? null ) : $content;
+		$page    = $this->pages[ $route ];
+		$stored  = self::stored_attributes( $id );
+		$texts   = array();
+		$attrs   = is_string( $content ) ? self::document( $page, $content, $stored, $texts ) : null;
+		$given   = $request->get_param( Rev::FIELD ) ?? ( $attrs[ Rev::FIELD ] ?? null );
+		if ( null === $attrs || self::token( get_post( $id ), $this->save_id( $route ), self::token_names( $given ) ) !== $given ) {
+			return null;
+		}
+		$fields  = $this->component_fields( $page, false );
+		$changed = array();
+		foreach ( array_intersect_key( $texts, $fields ) as $name => $value ) {
+			[ $file, $key, $field ] = $fields[ $name ];
+			if ( ( $this->component_overrides( $file )[ $key ] ?? $field['default'] ) !== $value ) {
+				$changed[ $name ] = $value;
+			}
+		}
+		if ( self::breaks_page( $route, $attrs, self::complete( $page, $stored ), $changed ) ) {
+			return new \WP_Error( 'invalid_tsx_page', __( 'The page cannot be shown with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
+		}
+
+		return $this->breaks_others( $fields, $changed )
+			? new \WP_Error( 'invalid_tsx_page', __( 'Visitors would not see the page with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) )
+			: null;
 	}
 
 	/** Also cover classic saves and revision restores, which skip the REST controller. */

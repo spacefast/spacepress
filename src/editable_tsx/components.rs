@@ -416,20 +416,22 @@ pub fn settle(
                 file.elsewhere.insert(field);
             }
         }
+        for (file, field) in reach(route.error.iter().filter_map(|f| component(f)).collect()) {
+            files[file].elsewhere.insert(field);
+        }
         if app.editable_tsx.contains_key(&route.id) {
             let body = route.page.iter().filter_map(|file| component(file)).collect();
             bodies.insert(route.id.clone(), reach(body));
         }
     }
+    // Every ordinary WordPress page has this layout around it.
     if let Some(layout) = &app.page_layout {
-        count(&reach(
-            layout
-                .layouts
-                .iter()
-                .chain(&layout.error)
-                .filter_map(|f| component(f))
-                .collect(),
-        ));
+        let parts = layout.layouts.iter().chain(&layout.error);
+        let found = reach(parts.filter_map(|file| component(file)).collect());
+        count(&found);
+        for (file, field) in found {
+            files[file].elsewhere.insert(field);
+        }
     }
     let mut listed = BTreeSet::new();
     for (route, body) in &bodies {

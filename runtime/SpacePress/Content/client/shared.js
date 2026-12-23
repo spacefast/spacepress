@@ -34,6 +34,8 @@
 	}
 
 	function receive(records) {
+		// Undo after a save brings an edit back without edit().
+		for (const { id } of records) if (!drafts.has(id) && select('core').hasEditsForEntityRecord('postType', TYPE, id)) drafts.set(id, started(id));
 		dispatch('core').receiveEntityRecords('postType', TYPE, records);
 		for (const { id } of records) dispatch('core').finishResolution('getEntityRecord', ['postType', TYPE, id]);
 	}
@@ -44,11 +46,15 @@
 		dispatch('core').editEntityRecord('postType', TYPE, record, values, options);
 	}
 
-	/** Where else a change shows. */
-	function reach(pages, sharedMore) {
+	/** Where else a change shows, or a change to some of these texts. */
+	function reach(pages, sharedMore, some) {
 		const count = pages.length;
 		const where =
-			!count ? (sharedMore ? __('Also on other pages') : __('Only on this page'))
+			count && some ? (
+				sharedMore ? sprintf(_n('Some of it is on %d other page and more', 'Some of it is on %d other pages and more', count), count)
+				: count === 1 ? sprintf(__('Some of it is on %s'), pages[0])
+				: sprintf(__('Some of it is on %d other pages'), count))
+			: !count ? (sharedMore ? __('Also on other pages') : __('Only on this page'))
 			: sharedMore ? sprintf(_n('Also on %d other page and more', 'Also on %d other pages and more', count), count)
 			: count === 1 ? sprintf(__('Also on %s'), pages[0])
 			: sprintf(__('Also on %d other pages'), count);
@@ -59,11 +65,12 @@
 	function describe(fields) {
 		const all = new Map();
 		for (const { record, sharedWith = [], sharedMore } of fields) {
-			const { pages = [], more } = all.get(record) ?? {};
-			all.set(record, { pages: [...new Set([...pages, ...sharedWith])].sort(), more: more || sharedMore });
+			const { pages = sharedWith, more, some } = all.get(record) ?? {};
+			const union = [...new Set([...pages, ...sharedWith])].sort();
+			all.set(record, { pages: union, more: more || sharedMore, some: some || union.length > pages.length || union.length > sharedWith.length });
 		}
 		return ({ record: id, sharedName: name, sharedWith = [], sharedMore }) =>
-			({ id, name, ...reach(sharedWith, sharedMore), all: reach(all.get(id).pages, all.get(id).more) });
+			({ id, name, ...reach(sharedWith, sharedMore), all: reach(all.get(id).pages, all.get(id).more, all.get(id).some) });
 	}
 
 	/** A revision on the canvas is not the text that would be saved. */

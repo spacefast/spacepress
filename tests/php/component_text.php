@@ -35,7 +35,7 @@ $rest = static function ( string $method, string $endpoint, array $params = arra
 
 	return rest_do_request( $request );
 };
-$name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash( 'sha256', $file ), 0, 12 ) . '_' . $key;
+$name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash( 'sha256', "$file#$key" ), 0, 20 );
 $route  = static fn ( string $path ): ?string => AppRouter::instance()->editable_tsx_route( $path );
 $open   = static fn ( string $path ): ?int => EditableTsx::ensure_post( $route( $path ) );
 $read   = static fn ( int $id ): array => $rest( 'GET', "sp-tsx-pages/$id", array( 'context' => 'edit' ) )->get_data();
@@ -61,7 +61,7 @@ $editor = get_current_user_id();
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that opts out', $route( '/plain/' ), null );
-eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
+eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/planet.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -97,7 +97,7 @@ $assets = static function (): string {
 	return (string) wp_json_encode( wp_scripts()->registered['spacepress-content-blocks']->extra ?? array() );
 };
 $script = $assets();
-foreach ( array_merge( $private, array( 'Title one', 'Closing words', 'closing-banner', '/members' ) ) as $text ) {
+foreach ( array_merge( $private, array( 'Title one', 'Closing words', 'closing-banner', '/members', 'staff_label', 'badge_label' ) ) as $text ) {
 	check( "The editor's shared script names no component text: $text", ! str_contains( $script, $text ) );
 }
 
@@ -177,6 +177,7 @@ foreach ( array( 'heading_1' => 'the other branch', 'text_1' => 'the staff note'
 $forged         = $top;
 $forged['_rev'] = explode( '.', $top['_rev'] )[0] . '.' . \SpacePress\Base64Url::encode( (string) wp_json_encode( array( $name( $hero, 'text_1' ) ) ) );
 eq( 'Nor by naming it in the revision', $save( $forged, array( $name( $hero, 'text_1' ) => 'x' ), $home )->get_status(), 409 );
+eq( 'Nor without the page that shows it, which is what a change is checked on', $rest( 'PUT', 'sp-tsx-text/' . $top['id'], array( $name( $hero, 'copy_1' ) => 'x', '_rev' => $top['_rev'] ) )->get_status(), 409 );
 eq( 'Nor through the content', $rest( 'PUT', 'sp-tsx-text/' . $top['id'], array( 'content' => 'x' ) )->get_status(), 409 );
 eq( 'An unsafe address is refused', $save( $record( $first, 'Closing banner' ), array( $name( $banner, 'card_href_1' ) => "java\tscript:alert(1)" ), $home )->get_status(), 422 );
 
@@ -340,8 +341,8 @@ eq( 'And the record opens for new edits', $save( $fresh, array( $name( $words, '
 $rating  = 'components/rating.tsx';
 $plan    = 'components/secret-plan.tsx';
 $margin  = $name( $rating, 'price__staff_label_1' );
+$margin_key = 'price__staff_label_1';
 $live    = static fn ( string $file, string $key ): mixed => get_option( $option( $file ) )['overrides'][ $key ] ?? null;
-$margin_key = substr( $margin, 15 );
 $note    = $name( $story, 'text_1' );
 $site->actAs( 'admin' );
 $one = $open( '/one/' );
@@ -351,11 +352,32 @@ eq( 'And text saved with a page', $page_save( $tale, $read( $tale ), array( $not
 $ids = array( $record( $read( $one ), 'Rating' )['id'], $record( $read( $one ), 'Secret plan' )['id'] );
 wp_set_current_user( $editor );
 $open( '/two/' );
-foreach ( array( "sp-tsx-text/$ids[0]/revisions", "sp-tsx-text/$ids[1]/revisions", "sp-tsx-pages/$tale/revisions" ) as $history ) {
+foreach ( array( "sp-tsx-text/$ids[0]/revisions", "sp-tsx-pages/$tale/revisions" ) as $history ) {
 	foreach ( array( 'Zebra', 'Quokka' ) as $word ) {
 		eq( "A search of $history finds no $word", count( $rest( 'GET', $history, array( 'context' => 'edit', 'search' => $word ) )->get_data() ), 0 );
 	}
 }
+foreach ( array( array( 'post_excerpt' ), array( 'post_content' ), array( 'post_title', 'post_excerpt', 'post_content' ) ) as $columns ) {
+	foreach ( array( 'sp-tsx-pages', 'sp-tsx-text', "sp-tsx-pages/$tale/revisions" ) as $list ) {
+		eq( "Nor does one of $list by " . implode( ', ', $columns ), count( $rest( 'GET', $list, array( 'context' => 'edit', 'search' => 'Zebra', 'search_columns' => $columns ) + ( str_ends_with( $list, 'revisions' ) ? array() : array( 'status' => 'private' ) ) )->get_data() ), 0 );
+	}
+}
+$ordered = '';
+$watch   = static function ( string $query ) use ( &$ordered ): string {
+	$ordered = str_contains( $query, 'zebra' ) && str_contains( $query, 'ORDER BY' ) ? substr( $query, (int) strrpos( $query, 'ORDER BY' ) ) : $ordered;
+	return $query;
+};
+add_filter( 'query', $watch );
+foreach ( array( 'sp-tsx-pages', 'sp-tsx-text', "sp-tsx-pages/$tale/revisions" ) as $list ) {
+	foreach ( array( 'zebra note' => array( 'orderby' => 'relevance' ), 'zebra margin' => array() ) as $words_sought => $order ) {
+		$ordered = '';
+		$rest( 'GET', $list, $order + array( 'context' => 'edit', 'search' => $words_sought ) + ( str_ends_with( $list, 'revisions' ) ? array() : array( 'status' => 'private' ) ) );
+		check( "The order of matches in $list says nothing either", '' !== $ordered && ! str_contains( $ordered, 'LIKE' ), $ordered );
+	}
+}
+remove_filter( 'query', $watch );
+check( 'A record they see no text of is not listed', ! in_array( $ids[1], array_column( $rest( 'GET', 'sp-tsx-text', array( 'context' => 'edit', 'status' => 'private' ) )->get_data(), 'id' ), true ) );
+eq( 'Nor is its history', $rest( 'GET', "sp-tsx-text/$ids[1]/revisions", array( 'context' => 'edit' ) )->get_status(), 403 );
 $answers = array( $read( $one ), $rest( 'GET', 'sp-tsx-text', array( 'context' => 'edit', 'status' => 'private' ) )->get_data(), $rest( 'GET', "sp-tsx-text/$ids[1]", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data(), $rest( 'PUT', "sp-tsx-text/$ids[1]", array( 'title' => 'x' ) )->get_data(), EditableTsx::changes( 0, true ) );
 $told    = (string) wp_json_encode( $answers );
 check( 'Not even the name of the file', 1 !== preg_match( '/secret.plan|zebra|quokka|margin/i', $told ), $told );
@@ -393,6 +415,21 @@ check( 'A prop that takes only some strings is no field', ! in_array( 'New', arr
 $refused = $save( $record( $read( $one ), 'Rating' ), array( $name( $rating, 'badge_label_1' ) => 'Moon' ), $one );
 eq( 'A text that breaks another page is refused', array( $refused->get_status(), str_contains( $refused->get_data()['message'], 'Another page' ) ), array( 422, true ) );
 $visit( '/two/' );
+
+// A page with a pattern for its path has no address to check, so it falls back to its code.
+$planet = 'components/planet.tsx';
+$sign   = $name( $planet, 'sign_label_1' );
+$phrase = $name( $planet, 'text_1' );
+check( 'Text on such a page is said to show elsewhere', ! empty( $read( $one )['tsxFields'][ $sign ]['sharedMore'] ), $read( $one )['tsxFields'][ $sign ] ?? null );
+eq( 'Its text saves', $save( $record( $read( $one ), 'Planet' ), array( $phrase => 'Planet edit' ), $one )->get_status(), 200 );
+check( 'And shows there', str_contains( $visit( '/note/a/' ), 'Planet edit' ) );
+eq( 'Text it uses as a key saves too', $save( $record( $read( $one ), 'Planet' ), array( $sign => 'Moon' ), $one )->get_status(), 200 );
+check( 'Where it is shown, it changes', str_contains( $visit( '/one/' ), '<b>Moon</b>' ) );
+$note_page = $visit( '/note/a/' );
+check( 'Where it is a key, visitors still get the page', str_contains( $note_page, '<i>+</i>' ) && str_contains( $note_page, 'Planet words' ), $note_page );
+eq( 'Until the text fits again', $save( $record( $read( $one ), 'Planet' ), array( $sign => 'Comet' ), $one )->get_status(), 200 );
+check( 'Which brings the edits back', str_contains( $visit( '/note/a/' ), 'Planet edit' ) );
+check( 'Text of the layout around WordPress pages is said to show elsewhere', ! empty( $read( $open( '/mixed/' ) )['tsxFields'][ $name( 'components/site-footer.tsx', 'text_1' ) ]['sharedMore'] ) );
 
 // What the code said at each publish is a step in the history of both kinds of document.
 $count = count( wp_get_post_revisions( $ids[0] ) );

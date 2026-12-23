@@ -509,6 +509,20 @@ describe( 'links and fixed text on a React page', () => {
 			expect( container.querySelector( 'main h2' ) ).not.toHaveAttribute( 'data-sp-shared' );
 		} );
 
+		it( 'says of the whole record when only some of its texts are on another page', () => {
+			const { c_1_heading: heading, c_1_go: go } = given( [ '/es/' ] ).tsxFields;
+			const all = ( fields ) => {
+				tsxPage = { ...given( [] ), tsxFields: fields };
+				let spec;
+				const Probe = () => { ( { spec } = window.spComponentText.useComponentText( { fields: {} }, {}, () => {} ) ); return null; };
+				render( <Probe /> );
+				return spec.fields.c_1_heading.shared.all.where;
+			};
+			expect( all( { c_1_heading: heading, c_1_go: go } ) ).toBe( 'Also on /es/' );
+			expect( all( { c_1_heading: heading, c_1_go: { ...go, sharedWith: [ '/es/', '/a/' ] } } ) ).toBe( 'Some of it is on 2 other pages' );
+			expect( all( { c_1_heading: { ...heading, sharedWith: [ '/es/', '/a/' ] }, c_1_go: { ...go, sharedWith: [] } } ) ).toBe( 'Some of it is on 2 other pages' );
+		} );
+
 		it( 'saves a draft as an edit of the copy it began with, whatever was read since', async () => {
 			const [ [ middleware ] ] = apiFetch.use.mock.calls.filter( ( [ use ] ) => use.length === 2 );
 			const sent = [];
@@ -527,6 +541,12 @@ describe( 'links and fixed text on a React page', () => {
 			drafted = true;
 			await save();
 			expect( sent ).toEqual( [ 'first', 'second' ] );
+			// Undo brings the edit back by itself, and then another page reads a colleague's save.
+			tsxPage = { ...given( [ '/es/' ] ), id: 8 };
+			await open( {}, 'main h2', fireEvent.click, html );
+			stored = { _rev: 'third' };
+			await save();
+			expect( sent.at( -1 ) ).toBe( 'second' );
 		} );
 	} );
 

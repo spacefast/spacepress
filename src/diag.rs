@@ -465,10 +465,6 @@ pub fn sources(keep: impl Fn(&Path) -> bool) -> Vec<String> {
     })
 }
 
-pub fn registered_files() -> Vec<(PathBuf, String)> {
-    with_registered_files(<[_]>::to_vec)
-}
-
 /// Runs `f` over every registered source in load order, without copying. It must not register files.
 pub(crate) fn with_registered_files<R>(f: impl FnOnce(&[(PathBuf, String)]) -> R) -> R {
     FILES.with(|files| f(&files.borrow()))

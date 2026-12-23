@@ -234,8 +234,10 @@ pub(super) fn status_with(
     let read = |name: &str| super::read_json(&dir.join(name));
     let owner = owner(project).unwrap_or_default();
     let mut no_site = json!({ "state": "none", "start": "spacepress dev" });
-    // The process starting the site now, if any: it holds the session until it exits.
+    // The process starting the site now, if any: it holds the session until it exits. A
+    // `spacepress dev stop` holds it too, and says so.
     let session = read("session.json")
+        .filter(|session| session["stop"] != true)
         .and_then(|session| session["pid"].as_u64())
         .filter(|pid| alive(*pid));
     if owner["created"] != true && session.is_none() {

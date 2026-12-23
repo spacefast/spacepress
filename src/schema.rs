@@ -1372,6 +1372,8 @@ pub struct App {
     pub content: IndexMap<String, crate::content_page::Page>,
     /// Static `page.tsx` routes with extracted editable literals for Gutenberg + TSX sync writeback.
     pub editable_tsx: IndexMap<String, crate::editable_tsx::EditableTsxPage>,
+    /// Component files whose text those pages can show.
+    pub editable_components: crate::editable_tsx::components::Components,
 }
 
 impl App {

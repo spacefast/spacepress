@@ -1,0 +1,330 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Editing text that a page takes from component files: who receives which text, how a shared record
+ * and a page's own document save it, what a save purges, and what a later build does with it.
+ * The app is tests/fixtures/component-text, built by tests/app_router.rs.
+ */
+
+require __DIR__ . '/wp.php';
+require __DIR__ . '/harness.php';
+
+use SpacePress\Wp\AppRouter;
+use SpacePress\Wp\EditableTsx;
+
+$site = wpSite(
+	'component-text',
+	array(
+		'wpContent'   => $argv[1],
+		'objectCache' => true,
+		'muPlugins'   => array(
+			'host' => "<?php add_action( 'sp_purge_urls', static function ( array \$paths ): void { \$GLOBALS['test_purges'][] = \$paths; } );",
+		),
+	)
+);
+$app  = $site->plugin()->schema->app();
+$rest = static function ( string $method, string $endpoint, array $params = array() ): WP_REST_Response {
+	$request = new WP_REST_Request( $method, '/wp/v2/' . $endpoint );
+	if ( 'GET' === $method ) {
+		$request->set_query_params( $params );
+	} else {
+		$request->set_body_params( $params );
+	}
+
+	return rest_do_request( $request );
+};
+$name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash( 'sha256', $file ), 0, 8 ) . '_' . $key;
+$route  = static fn ( string $path ): ?string => AppRouter::instance()->editable_tsx_route( $path );
+$open   = static fn ( string $path ): ?int => EditableTsx::ensure_post( $route( $path ) );
+$read   = static fn ( int $id ): array => $rest( 'GET', "sp-tsx-pages/$id", array( 'context' => 'edit' ) )->get_data();
+$labels = static fn ( array $data ): array => array_column( $data['tsxFields'], 'label' );
+$record = static function ( array $data, string $title ): ?array {
+	foreach ( $data['tsxShared'] as $shared ) {
+		if ( $title === $shared['title']['raw'] ) {
+			return $shared;
+		}
+	}
+	return null;
+};
+$save   = static fn ( array $shared, array $texts, int $page ): WP_REST_Response => $rest( 'PUT', 'sp-tsx-text/' . $shared['id'], $texts + array( '_rev' => $shared['_rev'], 'sp_page' => $page ) );
+$hero   = 'components/hero.view.tsx';
+$banner = 'components/closing-banner.tsx';
+$story  = 'components/story.tsx';
+$words  = 'lib/words.ts';
+$texts  = static fn () => (int) $GLOBALS['wpdb']->get_var( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->posts} WHERE post_type = 'sp_tsx_text'" );
+
+// Discovery.
+$site->actAs( 'editor' );
+$editor = get_current_user_id();
+check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
+eq( 'A guarded page cannot', $route( '/members/' ), null );
+eq( 'Nor a page that opts out', $route( '/plain/' ), null );
+eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/site-footer.tsx', $story, $words ) );
+$site->startServer();
+$GLOBALS['wp_object_cache']->save(); // from here both processes share every write
+$url   = $site->url();
+$visit = static function ( string $path ) use ( $url ): string {
+	$page = wpGet( $url . $path );
+	eq( "$path is served", $page['status'], 200 );
+
+	return $page['body'];
+};
+$visit( '/' );
+eq( 'Visiting a page creates no record', $texts(), 0 );
+
+// What an editor receives.
+$home   = $open( '/' );
+$es     = $open( '/es/' );
+$tale   = $open( '/story/' );
+$first  = $read( $home );
+$second = $read( $es );
+$third  = $read( $tale );
+$given  = array_map( static fn ( array $data ): string => (string) wp_json_encode( $data ), array( $first, $second, $third ) );
+foreach ( array( 'Title one', 'Start one', 'Opening one', 'Branch one', 'Closing words', 'Card words' ) as $text ) {
+	check( "The homepage editor receives: $text", str_contains( $given[0], $text ) );
+}
+foreach ( array( 'Title two', 'Start two', 'Opening two', 'Branch two' ) as $text ) {
+	check( "The other language's text stays with its page: $text", ! str_contains( $given[0], $text ) && str_contains( $given[1], $text ) );
+}
+$private = array( 'Staff note', 'Story staff note', 'Members words', 'Unread one', 'Unread two', 'Never shown one', 'Never shown two', 'tone-one', 'tone-two', 'Fixed words', 'Browser words' );
+foreach ( $private as $text ) {
+	check( "No editor receives text the page did not show them: $text", ! str_contains( implode( $given ), $text ) );
+}
+$assets = static function (): string {
+	do_action( 'enqueue_block_editor_assets' );
+	return (string) wp_json_encode( wp_scripts()->registered['spacepress-content-blocks']->extra ?? array() );
+};
+$script = $assets();
+foreach ( array_merge( $private, array( 'Title one', 'Closing words', 'closing-banner', '/members' ) ) as $text ) {
+	check( "The editor's shared script names no component text: $text", ! str_contains( $script, $text ) );
+}
+
+// The field spec.
+$field = $first['tsxFields'][ $name( $banner, 'heading_1' ) ] ?? null;
+eq(
+	'A shared field says where else it shows, without the guarded page',
+	$field,
+	array(
+		'kind'       => 'text',
+		'label'      => 'Heading',
+		'file'       => $banner,
+		'sharedName' => 'Closing banner',
+		'sharedWith' => array( '/story/' ),
+		'record'     => $record( $first, 'Closing banner' )['id'],
+	)
+);
+check( 'Neither does any answer', ! str_contains( implode( $given ), 'members' ) );
+eq( 'Text of a file only one page renders is that page\'s own', array_diff_key( $third['tsxFields'][ $name( $story, 'heading_1' ) ], array( 'kind' => 1, 'label' => 1 ) ), array( 'file' => $story ) );
+eq( 'And has no record', array_column( array_column( $third['tsxShared'], 'title' ), 'raw' ), array( 'Closing banner' ) );
+check( 'Its text is in the page document', in_array( 'Story words', parse_blocks( $third['content']['raw'] )[0]['attrs'], true ) );
+$listed = array_merge( ...array_merge( ...$first['tsxSections'] ) );
+check( 'The sections list every field once, in reading order', count( $listed ) === count( array_unique( $listed ) ) && array() === array_diff( array_keys( $first['tsxFields'] ), $listed ) && array_search( $name( $hero, 'copy_1' ), $listed, true ) < array_search( $name( $banner, 'heading_1' ), $listed, true ), $first['tsxSections'] );
+check( 'Punctuation is no field, and the words beside it are', in_array( 'Bold words', $record( $first, 'Closing banner' ), true ) && ! in_array( '.', $record( $first, 'Closing banner' ), true ) && ! in_array( ', ', $record( $first, 'Closing banner' ), true ) );
+check( 'A prop the component uses as a key is left out of the page', ! isset( $first['tsxFields'][ $name( $banner, 'badge__badge_label_1' ) ] ) );
+
+// A record read without a page, or by another way in.
+$closing = $record( $first, 'Closing banner' );
+$top     = $record( $first, 'Hero' );
+$every   = array( 'Title one', 'Title two', 'Staff note', 'Unread one', 'Closing words' );
+$silent  = static function ( string $label, mixed $answer ) use ( $every ): void {
+	$json = $answer instanceof WP_REST_Response ? (string) wp_json_encode( $answer->get_data() ) : (string) wp_json_encode( $answer );
+	foreach ( $every as $text ) {
+		check( "$label holds no text: $text", ! str_contains( $json, $text ), $json );
+	}
+};
+// Give the record an edit of a field this page never shows, so a leak has something to leak.
+$other = $record( $second, 'Hero' );
+eq( 'The Spanish page saves its own branch', $save( $other, array( $name( $hero, 'heading_1' ) => 'Title two secret' ), $es )->get_status(), 200 );
+$every[] = 'Title two secret';
+$silent( 'A read by ID', $rest( 'GET', 'sp-tsx-text/' . $top['id'], array( 'context' => 'edit' ) ) );
+$silent( 'A read in view context', $rest( 'GET', 'sp-tsx-text/' . $top['id'] ) );
+$silent( 'The list', $rest( 'GET', 'sp-tsx-text', array( 'context' => 'edit', 'status' => 'private' ) ) );
+$silent( 'The revisions', $rest( 'GET', 'sp-tsx-text/' . $top['id'] . '/revisions', array( 'context' => 'edit' ) ) );
+eq( 'A search for text finds nothing', $rest( 'GET', 'sp-tsx-text', array( 'context' => 'edit', 'status' => 'private', 'search' => 'secret' ) )->get_data(), array() );
+eq( 'There are no autosaves', $rest( 'POST', 'sp-tsx-text/' . $top['id'] . '/autosaves', array( 'content' => 'x' ) )->get_status(), 404 );
+$scoped = $rest( 'GET', 'sp-tsx-text/' . $top['id'], array( 'context' => 'edit', 'sp_page' => $home ) );
+check( 'Named by a page, it holds what that page shows', str_contains( (string) wp_json_encode( $scoped->get_data() ), 'Title one' ) && ! str_contains( (string) wp_json_encode( $scoped->get_data() ), 'secret' ) );
+$silent( 'A page that does not render the file', $rest( 'GET', 'sp-tsx-text/' . $top['id'], array( 'context' => 'edit', 'sp_page' => $tale ) ) );
+require_once ABSPATH . 'wp-admin/includes/revision.php';
+$history = array_values( wp_get_post_revisions( $top['id'] ) );
+$silent( 'The comparison screen', wp_get_revision_ui_diff( $top['id'], end( $history )->ID, $history[0]->ID ) );
+
+// Capabilities.
+eq( 'No record is created through REST', $rest( 'POST', 'sp-tsx-text', array( 'title' => 'x', 'status' => 'private' ) )->get_status(), 403 );
+eq( 'Or deleted', $rest( 'DELETE', 'sp-tsx-text/' . $top['id'], array( 'force' => true ) )->get_status(), 403 );
+foreach ( array( 'subscriber', 'author' ) as $role ) {
+	$site->actAs( $role );
+	check( "A $role cannot read a record", $rest( 'GET', 'sp-tsx-text/' . $top['id'], array( 'context' => 'edit', 'sp_page' => $home ) )->get_status() >= 400 );
+	check( "A $role cannot write one", $save( $top, array( $name( $hero, 'copy_1' ) => 'x' ), $home )->get_status() >= 400 );
+}
+wp_set_current_user( 0 );
+check( 'Nor can a visitor', $rest( 'GET', 'sp-tsx-text/' . $top['id'] )->get_status() >= 400 );
+wp_set_current_user( $editor );
+
+// A field this editor was not given cannot be named, whatever they send.
+$first = $read( $home );
+$top   = $record( $first, 'Hero' );
+foreach ( array( 'heading_1' => 'the other branch', 'text_1' => 'the staff note', 'copy_4' => 'unread text' ) as $key => $what ) {
+	eq( "A save cannot change $what", $save( $top, array( $name( $hero, $key ) => 'x' ), $home )->get_status(), 422 );
+}
+$forged         = $top;
+$forged['_rev'] = explode( '.', $top['_rev'] )[0] . '.' . \SpacePress\Base64Url::encode( (string) wp_json_encode( array( $name( $hero, 'text_1' ) ) ) );
+eq( 'Nor by naming it in the revision', $save( $forged, array( $name( $hero, 'text_1' ) => 'x' ), $home )->get_status(), 409 );
+eq( 'Nor through the content', $rest( 'PUT', 'sp-tsx-text/' . $top['id'], array( 'content' => 'x' ) )->get_status(), 409 );
+eq( 'An unsafe address is refused', $save( $record( $first, 'Closing banner' ), array( $name( $banner, 'card_href_1' ) => "java\tscript:alert(1)" ), $home )->get_status(), 422 );
+
+// The preview marks what can be edited and shows a draft.
+$preview = static function ( int $id, array $attrs ) use ( $rest ): string {
+	$block = parse_blocks( get_post( $id )->post_content )[0];
+	return $rest( 'POST', 'block-renderer/' . $block['blockName'], array( 'post_id' => $id, 'context' => 'edit', 'spEdit' => 1, 'attributes' => $attrs ) )->get_data()['rendered'] ?? '';
+};
+$attrs   = parse_blocks( $first['content']['raw'] )[0]['attrs'];
+$shared  = static fn ( array $data ): array => array_filter( array_merge( ...array_map( static fn ( array $row ): array => $row, $data['tsxShared'] ) ), static fn ( $key ): bool => str_starts_with( (string) $key, 'c_' ), ARRAY_FILTER_USE_KEY );
+$html    = $preview( $home, array( $name( $hero, 'copy_1' ) => 'Draft title' ) + $attrs + $shared( $first ) );
+check( 'The canvas shows a marked draft of shared text', 1 === preg_match( '~<h1>\x{2063}[^<]*\x{2062}Draft title\x{2064}</h1>~u', $html ), $html );
+check( 'And the text inside a template literal', 1 === preg_match( '~<p>\x{2063}[^<]*\x{2062}Opening one\x{2064}!</p>~u', $html ), $html );
+check( 'Without the hidden branches', ! str_contains( $html, 'Staff note' ) && ! str_contains( $html, 'two' ) );
+check( 'A field outside the page changes nothing', ! str_contains( $preview( $home, array( $name( $hero, 'text_1' ) => 'Probe' ) + $attrs ), 'Probe' ) );
+
+// Saving shared text.
+foreach ( array( '/', '/story/', '/es/', '/mixed/' ) as $path ) {
+	$visit( $path );
+}
+$purged = static function ( callable $write ): array {
+	\SpacePress\Wp\Purges::flush();
+	$GLOBALS['test_purges'] = array();
+	$write();
+	\SpacePress\Wp\Purges::flush();
+
+	return array_merge( ...$GLOBALS['test_purges'] );
+};
+$closing = $record( $first, 'Closing banner' );
+$stale   = $record( $read( $tale ), 'Closing banner' );
+$answer  = null;
+$paths   = $purged( static function () use ( &$answer, $save, $closing, $name, $banner, $home ): void { $answer = $save( $closing, array( $name( $banner, 'heading_1' ) => 'Closing "edit" & <more>' ), $home ); } );
+eq( 'A shared heading saves', $answer->get_status(), 200 );
+eq( 'And answers with the saved text', $answer->get_data()[ $name( $banner, 'heading_1' ) ], 'Closing "edit" & <more>' );
+foreach ( array( '/', '/story/' ) as $path ) {
+	check( "Visitors see it on $path", str_contains( $visit( $path ), '<h2>Closing &quot;edit&quot; &amp; &lt;more&gt;</h2>' ) );
+	check( "Which the save purged: $path", in_array( $path, $paths, true ), $paths );
+}
+check( 'And no page without it is purged', ! in_array( '/mixed/', $paths, true ) && ! in_array( '/es/', $paths, true ), $paths );
+$refused = $save( $stale, array( $name( $banner, 'heading_1' ) => 'From the other page' ), $tale );
+eq( 'The same text edited from another page is refused', array( $refused->get_status(), $refused->get_data()['code'] ), array( 409, 'sp_stale_revision' ) );
+check( 'In words that name it', str_contains( $refused->get_data()['message'], 'Closing banner has changed' ) );
+$again = $answer->get_data();
+eq( 'The answer\'s revision saves again', $save( $again, array( $name( $banner, 'heading_1' ) => 'Closing edit' ), $home )->get_status(), 200 );
+eq( 'Another record is not made stale', $save( $record( $first, 'Words' ), array( $name( $words, 'copy_1' ) => 'Opening edit' ), $home )->get_status(), 200 );
+check( 'Text in a lib file changes on the page', str_contains( $visit( '/' ), '<p>Opening edit!</p>' ) && str_contains( $visit( '/es/' ), '<p>Opening two!</p>' ) );
+$broken = $save( $record( $read( $home ), 'Closing banner' ), array( $name( $banner, 'badge__badge_label_1' ) => 'Moon' ), $home );
+eq( 'A prop that is only a key cannot be changed', $broken->get_status(), 422 );
+
+// A failure after the post is written rolls everything back.
+$before  = get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$banner" ) );
+$current = $record( $read( $home ), 'Closing banner' );
+$fail    = static fn () => throw new RuntimeException( 'Interrupted' );
+add_filter( 'rest_prepare_sp_tsx_text', $fail, 20 );
+eq( 'An interrupted save fails', $save( $current, array( $name( $banner, 'heading_1' ) => 'Lost' ), $home )->get_status(), 500 );
+remove_filter( 'rest_prepare_sp_tsx_text', $fail, 20 );
+eq( 'Its record is unchanged', array( get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$banner" ) ), str_contains( get_post( $current['id'] )->post_content, 'Lost' ) ), array( $before, false ) );
+eq( 'And the same copy can be saved', $save( $current, array( $name( $banner, 'heading_1' ) => 'Closing kept' ), $home )->get_status(), 200 );
+
+// Text of a file that only this page renders is saved with the page.
+$page_save = static fn ( int $id, array $copy, array $change ) => $rest( 'POST', "sp-tsx-pages/$id", array( 'content' => serialize_block( array_replace_recursive( parse_blocks( $copy['content']['raw'] )[0], array( 'attrs' => $change ) ) ), '_rev' => $copy['_rev'] ) );
+$copy      = $read( $tale );
+$stored    = get_post( $tale )->post_content;
+eq( 'The page saves its own component text', $page_save( $tale, $copy, array( $name( $story, 'heading_1' ) => 'Story edit' ) )->get_status(), 200 );
+check( 'Visitors see it', str_contains( $visit( '/story/' ), '<h1>Story edit</h1>' ) );
+eq( 'The stored document is the one an earlier build can read', get_post( $tale )->post_content, $stored );
+eq( 'A stale copy is refused', $page_save( $tale, $copy, array( $name( $story, 'heading_1' ) => 'Late' ) )->get_status(), 409 );
+$lost  = $read( $tale );
+$block = parse_blocks( $lost['content']['raw'] )[0];
+unset( $block['attrs'][ $name( $story, 'heading_1' ) ] );
+eq( 'A save that lost a text is refused, never filled in', $rest( 'POST', "sp-tsx-pages/$tale", array( 'content' => serialize_block( $block ), '_rev' => $lost['_rev'] ) )->get_status(), 422 );
+$copy = $read( $tale );
+eq( 'An ordinary save keeps the text', array( $page_save( $tale, $copy, array() )->get_status(), str_contains( $visit( '/story/' ), 'Story edit' ) ), array( 200, true ) );
+$revisions = $rest( 'GET', "sp-tsx-pages/$tale/revisions", array( 'context' => 'edit' ) )->get_data();
+check( 'The history shows both texts', str_contains( (string) wp_json_encode( $revisions ), 'Story edit' ) && str_contains( (string) wp_json_encode( end( $revisions ) ), 'Story words' ) );
+wp_restore_post_revision( end( $revisions )['id'] );
+check( 'A restore brings the earlier text back', str_contains( $visit( '/story/' ), '<h1>Story words</h1>' ) );
+
+// Text in the page's own document that only an administrator's page shows.
+$site->actAs( 'admin' );
+eq( 'An administrator edits the staff note', $page_save( $tale, $read( $tale ), array( $name( $story, 'text_1' ) => 'Story staff secret' ) )->get_status(), 200 );
+wp_set_current_user( $editor );
+$copy = $read( $tale );
+$all  = (string) wp_json_encode( array( $copy, $rest( 'GET', "sp-tsx-pages/$tale" )->get_data(), $rest( 'GET', "sp-tsx-pages/$tale/revisions", array( 'context' => 'edit' ) )->get_data() ) );
+check( 'An editor reads it neither in the page nor in its history', ! str_contains( $all, 'secret' ) && ! str_contains( $all, 'Story staff note' ), $all );
+eq( 'A search of page documents does not find it', $rest( 'GET', 'sp-tsx-pages', array( 'context' => 'edit', 'status' => 'private', 'search' => 'secret' ) )->get_data(), array() );
+$page_history = array_values( wp_get_post_revisions( $tale ) );
+check( 'Nor does the comparison screen show it', ! str_contains( (string) wp_json_encode( wp_get_revision_ui_diff( $tale, end( $page_history )->ID, $page_history[0]->ID ) ), 'secret' ) );
+eq( 'An editor\'s save keeps what they cannot see', array( $page_save( $tale, $copy, array( $name( $story, 'heading_1' ) => 'Story kept' ) )->get_status(), EditableTsx::text( "file:$story", 'text_1', 'Story staff note' ) ), array( 200, 'Story staff secret' ) );
+try {
+	EditableTsx::changes( 0, false, 50, true );
+	check( 'Nor can they export it', false );
+} catch ( \SpacePress\HttpError $error ) {
+	eq( 'Nor can they export it', array( $error->errorCode, str_contains( $error->getMessage(), 'secret' ) ), array( 'component_text_hidden', false ) );
+}
+$site->actAs( 'admin' );
+eq( 'The administrator takes it back', $page_save( $tale, $read( $tale ), array( $name( $story, 'text_1' ) => 'Story staff note' ) )->get_status(), 200 );
+eq( 'A deliberate revert is exported too', (array) array_column( EditableTsx::changes()['records'], null, 'file' )[ $story ]['overrides'], array( 'heading_1' => 'Story kept', 'text_1' => 'Story staff note' ) );
+wp_set_current_user( $editor );
+
+// Restoring a record.
+$history = array_values( wp_get_post_revisions( $current['id'], array( 'order' => 'ASC' ) ) );
+wp_restore_post_revision( $history[0]->ID );
+check( 'A record can be restored to the text in the code', str_contains( $visit( '/' ), '<h2>Closing words</h2>' ) );
+
+// Sync.
+$changes = static fn ( bool $components = true ): array => array_column( EditableTsx::changes( 0, false, 50, $components )['records'], null, 'file' );
+$site->actAs( 'admin' );
+$pending = $changes();
+eq( 'Only edited fields are exported, by file', array( (array) $pending[ $words ]['overrides'], $pending[ $words ]['kind'], $pending[ $words ]['base'] ), array( array( 'copy_1' => 'Opening edit' ), 'tsx-file', $app['editableTsxFiles'][ $words ]['sourceHash'] ) );
+try {
+	// It pulls the pages it knows first, then follows the cursor.
+	$known = EditableTsx::changes( 0, false, 50, false );
+	eq( 'An earlier CLI gets only page records', array_diff( array_column( $known['records'], 'kind' ), array( 'tsx' ) ), array() );
+	EditableTsx::changes( $known['next'], false, 50, false );
+	check( 'An earlier CLI is stopped', false );
+} catch ( \SpacePress\HttpError $error ) {
+	eq( 'An earlier CLI is stopped', $error->errorCode, 'tsx_sync_required' );
+}
+wp_set_current_user( $editor );
+update_option( 'sp_words_tsx_' . hash( 'sha256', "file:$story" ), array( 'overrides' => array( 'heading_1' => 'Story kept' ) ) + get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$story" ) ), true );
+check( 'An editor exports what their pages show', isset( $changes()[ $words ], $changes()[ $story ] ) );
+
+// A public render reads its options without a query per file.
+wp_cache_flush();
+wp_load_alloptions();
+$queries = $GLOBALS['wpdb']->num_queries;
+EditableTsx::text( "file:$banner", 'heading_1', 'Closing words' );
+EditableTsx::text( 'file:components/site-footer.tsx', 'text_1', 'Footer words' );
+EditableTsx::text( "file:$hero", 'heading_2', 'Branch one' );
+eq( 'Text of three files costs no query', $GLOBALS['wpdb']->num_queries, $queries );
+
+// The next build: one file changed in code. Its edits wait, and the others stay live.
+$option = static fn ( string $file ): string => 'sp_words_tsx_' . hash( 'sha256', "file:$file" );
+$moved  = get_option( $option( $words ) );
+update_option( $option( $words ), array( 'sourceHash' => str_repeat( 'a', 64 ) ) + $moved, true );
+$banner_now = $record( $read( $home ), 'Closing banner' );
+eq( 'The other file still saves', $save( $banner_now, array( $name( $banner, 'heading_1' ) => 'Still live' ), $home )->get_status(), 200 );
+$body = $visit( '/' );
+check( 'The changed file serves its own text, and the other its edit', str_contains( $body, 'Opening one!' ) && str_contains( $body, 'Still live' ) );
+$held = $read( $home );
+eq( 'The editor is told which file waits', $held['tsxHeld'], array( 'Words' ) );
+check( 'Its fields cannot be edited meanwhile', ! isset( $held['tsxFields'][ $name( $words, 'copy_1' ) ] ) );
+EditableTsx::ensure_post( $route( '/' ) );
+$site->actAs( 'admin' );
+eq( 'Nothing pending is dropped', (array) $changes()[ $words ]['overrides'], array( 'copy_1' => 'Opening edit' ) );
+wp_set_current_user( $editor );
+// A build that has the edit in its code ends the wait, for good.
+update_option( $option( $words ), array( 'sourceHash' => str_repeat( 'a', 64 ), 'overrides' => array( 'copy_1' => 'Opening one' ) ) + $moved, true );
+EditableTsx::install();
+eq( 'An incorporated edit is no longer pending', array( isset( $changes()[ $words ] ), get_option( $option( $words ) )['published'] ?? null ), array( false, true ) );
+EditableTsx::ensure_post( $route( '/' ) );
+$fresh = $record( $read( $home ), 'Words' );
+eq( 'And the record opens for new edits', $save( $fresh, array( $name( $words, 'copy_1' ) => 'Opening again' ), $home )->get_status(), 200 );
+
+finish( 'component_text' );

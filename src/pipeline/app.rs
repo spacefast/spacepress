@@ -1459,9 +1459,7 @@ pub(super) fn register(
             continue;
         };
         let extracted = crate::editable_tsx::extract_source(&source);
-        if extracted.fields.is_empty() {
-            continue;
-        }
+        // Whether the page has any text to edit is known once its components have compiled.
         r.editable_tsx = true;
         editable_tsx.insert(
             r.id.clone(),
@@ -1472,9 +1470,11 @@ pub(super) fn register(
                 path: r.pattern.clone(),
                 source_hash: extracted.source_hash,
                 fields: extracted.fields,
+                components: Default::default(),
             },
         );
     }
+    let editable_components = component_text(program, &editable_tsx);
     let app = crate::schema::App {
         image_revision: None,
         routes,
@@ -1484,6 +1484,7 @@ pub(super) fn register(
         files,
         content: indexmap::IndexMap::new(),
         editable_tsx,
+        editable_components,
     };
     // A native WordPress page can be the only consumer of a layout or error boundary.
     let used = app.layout_files();
@@ -1497,6 +1498,44 @@ pub(super) fn register(
         }
     }
     ext.schema.app = Some(app);
+}
+
+/// The text of every server component file the editable pages import, wherever it is used.
+fn component_text(
+    program: &loader::Program,
+    pages: &indexmap::IndexMap<String, crate::editable_tsx::EditableTsxPage>,
+) -> crate::editable_tsx::components::Components {
+    use crate::editable_tsx::components::{ComponentFile, Components, is_component_path};
+    let root = program.layout.root_path(&program.root);
+    let mut imports: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for ((from, _), to) in &program.resolved {
+        imports.entry(*from).or_default().push(*to);
+    }
+    let mut pending: Vec<usize> = pages
+        .values()
+        .filter_map(|page| app_module(program, &page.file))
+        .collect();
+    let mut found = std::collections::BTreeMap::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        let module = &program.modules[id];
+        if !seen.insert(id) || module.is_browser_component() {
+            continue;
+        }
+        pending.extend(imports.get(&id).into_iter().flatten().copied());
+        if !module.dynamic
+            && let Ok(file) = module.path.strip_prefix(&root)
+            && let file = file.to_string_lossy().replace('\\', "/")
+            && is_component_path(&file)
+            && let Some(source) = crate::diag::file_source(module.file)
+            && let Some(text) = ComponentFile::new(module.file, &file, &source)
+        {
+            found.insert(file, text);
+        }
+    }
+    Components {
+        files: found.into_iter().collect(),
+    }
 }
 
 /// WordPress functions whose answer depends on who is asking: a prebuilt page is one file for every

@@ -1,0 +1,582 @@
+//! Text of the component files a page renders. The file owns its text, so a literal shown on two
+//! pages has one value. Unlike a page, a component's conditional branches are read too: which text
+//! an editor may see is decided by rendering the page as that editor, never here.
+
+use super::*;
+use indexmap::{IndexMap, IndexSet};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// How compiled code names a file as the owner of a field. A route id never holds a colon.
+const OWNER: &str = "file:";
+
+#[derive(Debug, Clone, Default)]
+pub struct Components {
+    pub files: IndexMap<String, ComponentFile>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ComponentFile {
+    pub file_id: u32,
+    /// [`OWNER`] and the path below the app's source root.
+    pub owner: String,
+    pub source_hash: String,
+    pub fields: Vec<EditableField>,
+    /// Reads that can show text of an object, and whether the value goes straight into the markup.
+    pub reads: Vec<((u32, u32), bool)>,
+    /// More than one page, layout or other view can show text of this file.
+    shared: bool,
+    /// The fixed paths that can show each field: open pages, then guarded ones.
+    shown_on: Vec<(BTreeSet<String>, BTreeSet<String>)>,
+    /// Fields that open pages without one fixed address can show too.
+    elsewhere: BTreeSet<usize>,
+}
+
+impl ComponentFile {
+    pub fn new(file_id: u32, file: &str, source: &str) -> Option<Self> {
+        let (extracted, reads) = extract(source, source_type(file));
+        (!extracted.fields.is_empty() || !reads.is_empty()).then(|| Self {
+            file_id,
+            owner: format!("{OWNER}{file}"),
+            source_hash: extracted.source_hash,
+            shown_on: vec![Default::default(); extracted.fields.len()],
+            fields: extracted.fields,
+            reads,
+            shared: false,
+            elsewhere: BTreeSet::new(),
+        })
+    }
+}
+
+/// The field a compiled function can show: positions in [`Components::files`] and its fields.
+pub type FieldRef = (usize, usize);
+
+fn source_type(file: &str) -> SourceType {
+    if file.ends_with(".tsx") {
+        SourceType::tsx()
+    } else {
+        SourceType::ts()
+    }
+}
+
+/// Whether text in this file, named below the app's source root, may be edited.
+pub fn is_component_path(file: &str) -> bool {
+    (file.ends_with(".tsx") || file.ends_with(".ts"))
+        && !file.ends_with(".d.ts")
+        && !file.split('/').any(|part| {
+            part.is_empty()
+                || part.starts_with('.')
+                || matches!(part, "node_modules" | "_generated" | "dist")
+                || part.contains(['\\', ':'])
+                || part.chars().any(char::is_control)
+        })
+        && !is_route_file(file)
+}
+
+/// Pages have their own editor, and layouts and error views are never part of one.
+fn is_route_file(file: &str) -> bool {
+    file.starts_with("app/")
+        && matches!(
+            file.rsplit('/').next(),
+            Some(
+                "page.tsx"
+                    | "layout.tsx"
+                    | "route.ts"
+                    | "not-found.tsx"
+                    | "error.tsx"
+                    | "login.tsx"
+                    | "opengraph-image.tsx"
+            )
+        )
+}
+
+pub fn apply_overrides(file: &str, source: &str, overrides: &Map<String, Value>) -> Result<WritebackResult, String> {
+    patch(source, overrides, &|source| extract(source, source_type(file)).0)
+}
+
+type Reads = Vec<((u32, u32), bool)>;
+
+fn extract(source: &str, source_type: SourceType) -> (ExtractedSource, Reads) {
+    let alloc = Allocator::default();
+    let parsed = Parser::new(&alloc, source, source_type).parse();
+    let program = &parsed.program;
+    let closed = !parsed.diagnostics.is_empty()
+        || program
+            .directives
+            .iter()
+            .any(|d| matches!(d.directive.as_str(), "use client" | "use interactive"))
+        || program
+            .body
+            .iter()
+            .any(|stmt| matches!(stmt, a::Statement::ExportDeclaration(export) if opts_out(export)));
+    let mut walk = Walk::default();
+    if !closed {
+        walk.fields.uses.visit_program(program);
+        let constants = || {
+            program.body.iter().filter_map(|stmt| match stmt {
+                a::Statement::VariableDeclaration(decl) => Some(&**decl),
+                a::Statement::ExportDeclaration(export) => match &export.declaration {
+                    a::Declaration::VariableDeclaration(decl) => Some(&**decl),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+        for decl in constants() {
+            walk.fields.collect_arrays(decl);
+        }
+        walk.visit_program(program);
+        for decl in constants().filter(|decl| decl.kind == a::VariableDeclarationKind::Const) {
+            for d in &decl.declarations {
+                if let a::BindingPattern::BindingIdentifier(id) = &d.id
+                    && id.name != "metadata"
+                    && let Some(init) = &d.init
+                    && let a::Expression::ObjectExpression(object) = init.get_inner_expression()
+                {
+                    walk.copy(object);
+                }
+            }
+        }
+    }
+    (
+        ExtractedSource {
+            source_hash: source_hash(source),
+            fields: walk.fields.fields,
+            comments: program.comments.iter().map(|comment| comment.span).collect(),
+        },
+        walk.reads,
+    )
+}
+
+/// Where a value is used.
+#[derive(Clone, Copy)]
+enum Spot<'t> {
+    /// Straight into the markup of this element.
+    Shown(Option<&'t str>),
+    /// A prop of this component.
+    Prop { tag: &'t str, name: &'t str },
+}
+
+#[derive(Default)]
+struct Walk {
+    fields: Extractor,
+    reads: Reads,
+    /// What an editor calls each property read above, from where it is shown first.
+    labels: HashMap<String, String>,
+}
+
+impl Walk {
+    fn push(&mut self, key: &str, label: String, literal: &a::StringLiteral<'_>, prop: bool) {
+        let Some(value) = literal.value.as_str() else { return };
+        let span = (literal.span.start, literal.span.end);
+        let key = self.fields.alloc_key(key);
+        let place = self.fields.place.clone();
+        self.fields.fields.push(EditableField {
+            key,
+            label,
+            kind: EditableKind::Text,
+            syntax: if prop {
+                EditableSyntax::StringLiteral
+            } else {
+                EditableSyntax::JsxString
+            },
+            expr_span: span,
+            replace_span: span,
+            leading_ws: String::new(),
+            trailing_ws: String::new(),
+            literals: Vec::new(),
+            default_value: Value::String(value.to_owned()),
+            added: false,
+            prop,
+            place,
+        });
+    }
+
+    /// Every string of an object of texts. Only one that a page shows can be edited.
+    fn copy(&mut self, object: &a::ObjectExpression<'_>) {
+        for property in &object.properties {
+            let a::ObjectPropertyKind::ObjectProperty(p) = property else {
+                continue;
+            };
+            if p.key.is_computed() || p.shorthand {
+                continue;
+            }
+            match &p.value {
+                a::Expression::StringLiteral(literal) => {
+                    let name = p.key.static_name().and_then(|name| name.as_str().map(str::to_owned));
+                    let label = name.and_then(|name| self.labels.get(&name).cloned());
+                    // The compiler gives the object the literal's span, not a JSX expression.
+                    self.push("copy", label.unwrap_or_else(|| "Text".into()), literal, true);
+                    if let Some(field) = self.fields.fields.last_mut() {
+                        field.prop = false;
+                    }
+                }
+                value => {
+                    if let a::Expression::ObjectExpression(inner) = value.get_inner_expression() {
+                        self.copy(inner);
+                    }
+                }
+            }
+        }
+    }
+
+    fn value(&mut self, expr: &a::Expression<'_>, spot: Spot<'_>) {
+        match expr.get_inner_expression() {
+            // `{" "}` only separates.
+            a::Expression::StringLiteral(s)
+                if s.value.as_str().is_none_or(|v| !v.is_empty() && v.trim().is_empty()) => {}
+            a::Expression::StringLiteral(s) => match spot {
+                Spot::Shown(tag) => {
+                    let label = self.fields.place.label();
+                    self.push(text_key(tag), label, s, false);
+                }
+                Spot::Prop { tag, name } => {
+                    let key = format!("{}__{}", sanitize_key(tag), sanitize_key(name));
+                    self.push(&key, value_label(name), s, true);
+                }
+            },
+            a::Expression::StaticMemberExpression(member) => self.read(member, spot),
+            a::Expression::TemplateLiteral(template) => {
+                for expr in &template.expressions {
+                    match expr.get_inner_expression() {
+                        a::Expression::StaticMemberExpression(member) => self.read(member, spot),
+                        _ => self.visit_expression(expr),
+                    }
+                }
+            }
+            a::Expression::ConditionalExpression(choice) => {
+                self.visit_expression(&choice.test);
+                self.value(&choice.consequent, spot);
+                self.value(&choice.alternate, spot);
+            }
+            a::Expression::LogicalExpression(logical) => {
+                if logical.operator.is_and() {
+                    self.visit_expression(&logical.left);
+                } else {
+                    self.value(&logical.left, spot);
+                }
+                self.value(&logical.right, spot);
+            }
+            a::Expression::CallExpression(call) => {
+                if matches!(spot, Spot::Shown(_)) {
+                    self.fields.mapped_list(call);
+                }
+                walk::walk_call_expression(self, call);
+            }
+            _ => self.visit_expression(expr),
+        }
+    }
+
+    fn read(&mut self, member: &a::StaticMemberExpression<'_>, spot: Spot<'_>) {
+        let mut object = &member.object;
+        while let a::Expression::StaticMemberExpression(inner) = object {
+            object = &inner.object;
+        }
+        if member.optional || !matches!(object, a::Expression::Identifier(_)) {
+            return self.visit_expression(&member.object);
+        }
+        let label = match spot {
+            Spot::Shown(_) => self.fields.place.label(),
+            Spot::Prop { name, .. } => value_label(name),
+        };
+        self.labels.entry(member.property.name.to_string()).or_insert(label);
+        self.reads
+            .push(((member.span.start, member.span.end), matches!(spot, Spot::Shown(_))));
+    }
+}
+
+impl<'a> Visit<'a> for Walk {
+    fn visit_variable_declaration(&mut self, decl: &a::VariableDeclaration<'a>) {
+        self.fields.collect_arrays(decl);
+        walk::walk_variable_declaration(self, decl);
+    }
+
+    fn visit_jsx_element(&mut self, el: &a::JSXElement<'a>) {
+        let Some(tag) = editable_tag(el) else { return };
+        let outer = self.fields.place.clone();
+        self.fields.place.enter(tag, el.span.start);
+        let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
+        let text = !matches!(
+            tag,
+            "Fragment" | "Content" | "Live" | "Form" | "Pagination" | "Search" | "Comments" | "LoginForm"
+        );
+        for item in &el.opening_element.attributes {
+            let a::JSXAttributeItem::Attribute(attr) = item else {
+                walk::walk_jsx_attribute_item(self, item);
+                continue;
+            };
+            let a::JSXAttributeName::Identifier(name) = &attr.name else {
+                continue;
+            };
+            let name = name.name.as_str();
+            // A handler runs in the browser or on another request.
+            if name
+                .strip_prefix("on")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
+            {
+                continue;
+            }
+            match &attr.value {
+                Some(a::JSXAttributeValue::ExpressionContainer(c))
+                    if !matches!(
+                        c.expression,
+                        a::JSXExpression::StringLiteral(_) | a::JSXExpression::EmptyExpression(_)
+                    ) =>
+                {
+                    let expr = c.expression.to_expression();
+                    let kind = classify_jsx_attr(tag, &tag.to_ascii_lowercase(), component, name);
+                    if text && component && kind == Some(EditableScalarKind::Text) {
+                        self.value(expr, Spot::Prop { tag, name });
+                    } else {
+                        self.visit_expression(expr);
+                    }
+                }
+                Some(a::JSXAttributeValue::Element(el)) => self.visit_jsx_element(el),
+                Some(a::JSXAttributeValue::Fragment(fragment)) => self.visit_jsx_fragment(fragment),
+                _ if text => self.fields.attribute(tag, attr),
+                _ => {}
+            }
+        }
+        self.children(&el.children, Some(tag));
+        self.fields.place = outer;
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &a::JSXFragment<'a>) {
+        self.children(&fragment.children, None);
+    }
+}
+
+impl Walk {
+    fn children(&mut self, children: &[a::JSXChild<'_>], tag: Option<&str>) {
+        for child in children {
+            match child {
+                a::JSXChild::Text(_) => self.fields.child(child, tag),
+                a::JSXChild::Element(el) => self.visit_jsx_element(el),
+                a::JSXChild::Fragment(fragment) => self.visit_jsx_fragment(fragment),
+                a::JSXChild::ExpressionContainer(c) => {
+                    if !matches!(c.expression, a::JSXExpression::EmptyExpression(_)) {
+                        self.value(c.expression.to_expression(), Spot::Shown(tag));
+                    }
+                }
+                a::JSXChild::Spread(spread) => self.visit_expression(&spread.expression),
+            }
+        }
+    }
+}
+
+/// Decides which pages can show which text, from the functions each one calls. Pages without any
+/// editable text stop being editable, and files no editor can open a page of are dropped.
+pub fn settle(
+    app: &mut crate::schema::App,
+    texts: &HashMap<String, HashSet<FieldRef>>,
+    calls: &HashMap<String, HashSet<String>>,
+) {
+    let component = |file: &str| app.files.get(file).and_then(|f| f.component.as_deref());
+    let reach = |roots: Vec<&str>| -> BTreeSet<FieldRef> {
+        let (mut seen, mut pending, mut found) = (HashSet::new(), roots, BTreeSet::new());
+        while let Some(name) = pending.pop() {
+            if seen.insert(name) {
+                found.extend(texts.get(name).into_iter().flatten().copied());
+                pending.extend(calls.get(name).into_iter().flatten().map(String::as_str));
+            }
+        }
+        found
+    };
+    let mut files = std::mem::take(&mut app.editable_components.files);
+    let mut views: HashMap<usize, usize> = HashMap::new();
+    let mut count = |found: &BTreeSet<FieldRef>| {
+        for file in found.iter().map(|(file, _)| *file).collect::<BTreeSet<_>>() {
+            *views.entry(file).or_default() += 1;
+        }
+    };
+    let mut bodies: HashMap<String, BTreeSet<FieldRef>> = HashMap::new();
+    for route in app.routes.iter().chain(&app.not_found).chain(&app.login) {
+        let parts = route.layouts.iter().chain(&route.page).chain(&route.error);
+        let found = reach(parts.filter_map(|file| component(file)).collect());
+        count(&found);
+        let guarded = route
+            .layouts
+            .iter()
+            .chain(&route.page)
+            .any(|file| app.files.get(file).is_some_and(|f| f.guard.is_some()));
+        for (file, field) in reach(
+            route
+                .layouts
+                .iter()
+                .chain(&route.page)
+                .filter_map(|f| component(f))
+                .collect(),
+        ) {
+            let file = &mut files[file];
+            let (open, closed) = &mut file.shown_on[field];
+            if guarded {
+                closed.insert(route.pattern.clone());
+            } else if route.is_literal() && route.page.is_some() {
+                open.insert(route.pattern.clone());
+            } else {
+                file.elsewhere.insert(field);
+            }
+        }
+        if app.editable_tsx.contains_key(&route.id) {
+            let body = route.page.iter().filter_map(|file| component(file)).collect();
+            bodies.insert(route.id.clone(), reach(body));
+        }
+    }
+    if let Some(layout) = &app.page_layout {
+        count(&reach(
+            layout
+                .layouts
+                .iter()
+                .chain(&layout.error)
+                .filter_map(|f| component(f))
+                .collect(),
+        ));
+    }
+    let mut listed = BTreeSet::new();
+    for (route, body) in &bodies {
+        let page = app.editable_tsx.get_mut(route).expect("an editable page");
+        for &(file, field) in body {
+            let (name, component) = files.get_index(file).expect("a component file");
+            listed.insert(file);
+            page.components
+                .entry(name.clone())
+                .or_default()
+                .push(component.fields[field].key.clone());
+        }
+    }
+    app.editable_tsx
+        .retain(|_, page| !page.fields.is_empty() || !page.components.is_empty());
+    for route in &mut app.routes {
+        route.editable_tsx = app.editable_tsx.contains_key(&route.id);
+    }
+    for (index, file) in files.values_mut().enumerate() {
+        file.shared = views.get(&index).is_some_and(|n| *n > 1);
+    }
+    let mut index = 0;
+    files.retain(|_, _| {
+        index += 1;
+        listed.contains(&(index - 1))
+    });
+    app.editable_components.files = files;
+}
+
+impl Components {
+    /// `$schema['app']['editableTsxFiles']`
+    pub(super) fn php(&self) -> Map<String, Value> {
+        let names = names(self.files.keys());
+        let mut out = Map::new();
+        for ((path, file), name) in self.files.iter().zip(names) {
+            // Fields of one component are shown on the same pages, so list each set once.
+            let mut sets: IndexSet<&(BTreeSet<String>, BTreeSet<String>)> = IndexSet::new();
+            let mut fields = Map::new();
+            for (at, (field, shown_on)) in file.fields.iter().zip(&file.shown_on).enumerate() {
+                let mut spec = field_spec_json(field);
+                if field.prop {
+                    spec["prop"] = Value::Bool(true);
+                }
+                if file.elsewhere.contains(&at) {
+                    spec["more"] = Value::Bool(true);
+                }
+                spec["on"] = sets.insert_full(shown_on).0.into();
+                fields.insert(field.key.clone(), spec);
+            }
+            let sets = |guarded: bool| -> Vec<_> {
+                sets.iter()
+                    .map(|(open, closed)| if guarded { closed } else { open })
+                    .collect()
+            };
+            out.insert(
+                path.clone(),
+                serde_json::json!({
+                    "name": name,
+                    "shared": file.shared,
+                    "sourceHash": file.source_hash,
+                    "fields": fields,
+                    "pages": sets(false),
+                    "guarded": sets(true),
+                }),
+            );
+        }
+        out
+    }
+}
+
+/// `components/closing-banner.tsx` is "Closing banner". Files with one name add their folder.
+fn names<'a>(files: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let parts: Vec<(String, String)> = files
+        .map(|file| {
+            let mut parts: Vec<&str> = file.split('/').collect();
+            let mut stem = parts.pop().and_then(|name| name.split('.').next()).unwrap_or_default();
+            if stem == "index" {
+                stem = parts.pop().unwrap_or(stem);
+            }
+            (
+                humanize_label(stem),
+                parts.last().map(|dir| humanize_label(dir)).unwrap_or_default(),
+            )
+        })
+        .collect();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for (name, _) in &parts {
+        *seen.entry(name).or_default() += 1;
+    }
+    parts
+        .iter()
+        .map(|(name, dir)| {
+            if seen[name.as_str()] > 1 && !dir.is_empty() {
+                format!("{name} ({dir})")
+            } else {
+                name.clone()
+            }
+        })
+        .collect()
+}
+
+/// Whether a page of this checkout imports `file`, as the compiler follows imports. A site can only
+/// name such a file for `spacepress sync` to change.
+pub fn imported_by_page(root: &Path, file: &str) -> bool {
+    let fs = crate::loader::Disk;
+    let Ok(root) = root.canonicalize() else { return false };
+    let target = root.join(file);
+    let Ok(table) = crate::app::discover(&fs, &root) else {
+        return false;
+    };
+    let mut pending: Vec<PathBuf> = table
+        .files
+        .iter()
+        .filter(|file| file.ends_with("/page.tsx"))
+        .map(|file| root.join(file))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(path) = pending.pop() {
+        if path == target {
+            return true;
+        }
+        if !seen.insert(path.clone()) || !path.starts_with(&root) {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let alloc = Allocator::default();
+        let parsed = Parser::new(&alloc, &source, source_type(&path.to_string_lossy())).parse();
+        for stmt in &parsed.program.body {
+            let spec = match stmt {
+                a::Statement::ImportDeclaration(import) => import.source.value.as_str(),
+                a::Statement::ExportFromDeclaration(export) => export.source.value.as_str(),
+                a::Statement::ExportAllDeclaration(export) => export.source.value.as_str(),
+                _ => None,
+            };
+            if let Some(spec) = spec.filter(|spec| spec.starts_with('.'))
+                && let Ok(next) =
+                    crate::loader::resolve_source(&fs, &path.with_file_name(spec), spec, crate::diag::Span::NONE)
+            {
+                pending.push(next);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests;

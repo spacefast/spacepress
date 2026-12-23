@@ -1066,7 +1066,10 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             out.push_str(&crate::content_page::schema_php(app));
         }
         if !app.editable_tsx.is_empty() {
-            out.push_str(&crate::editable_tsx::schema_php(&app.editable_tsx));
+            out.push_str(&crate::editable_tsx::schema_php(
+                &app.editable_tsx,
+                &app.editable_components,
+            ));
         }
         out.push_str("        'files' => [\n");
         for (path, f) in &app.files {

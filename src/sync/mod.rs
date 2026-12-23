@@ -184,6 +184,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// [`write_atomic`] over an existing file its author owns: the file keeps its mode, a linked file is
+/// replaced at its target, and one that isn't writable is refused, as writing in place would.
+#[cfg(feature = "cli")]
+pub fn rewrite(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = path.canonicalize()?;
+    let permissions = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .metadata()?
+        .permissions();
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().expect("a file has a directory"))?;
+    std::io::Write::write_all(&mut tmp, bytes)?;
+    tmp.as_file().set_permissions(permissions)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| e.error)?;
+    Ok(())
+}
+
 /// [`write_atomic`] for a file that holds a secret: owner-only (0600 on Unix) before any byte is
 /// written. The directory must exist.
 #[cfg(feature = "cli")]

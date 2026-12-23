@@ -790,11 +790,18 @@ fn emit_lint_warnings(warnings: &[crate::lint::Warning]) {
 }
 
 /// Applies `spacepress check --fix`'s fixes. Returns whether a file changed, so the project needs
-/// another check.
-fn fix_lint(warnings: &[crate::lint::Warning]) -> Result<bool, ExitCode> {
+/// another check, or the failure as a diagnostic that names the files already changed.
+fn fix_lint(warnings: &[crate::lint::Warning]) -> Result<bool, Diag> {
     let (fixes, files) = crate::lint::apply_fixes(warnings).map_err(|e| {
-        eprintln!("error: couldn't apply lint fixes: {e}");
-        ExitCode::from(1)
+        let failed = Diag::new(
+            diag::Span::NONE,
+            format!("couldn't apply lint fixes: {}: {}", e.file, e.error),
+        );
+        if e.changed.is_empty() {
+            failed
+        } else {
+            failed.help(format!("already changed: {}", e.changed.join(", ")))
+        }
     })?;
     if fixes > 0 {
         eprintln!(
@@ -826,7 +833,10 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             match fix_lint(&compiled.lint_warnings) {
                 Ok(true) => (envelope, built) = diag::isolated(|| check(&project, frozen, true)),
                 Ok(false) => {}
-                Err(code) => return code,
+                Err(failed) => {
+                    envelope = serde_json::to_value(diag::envelope(&[failed], &project))
+                        .expect("diagnostic envelope serializes");
+                }
             }
         }
         println!("{envelope}");
@@ -887,7 +897,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                     };
             }
             Ok(false) => {}
-            Err(code) => return code,
+            Err(failed) => return fail(&[failed], diag::render),
         }
     }
     report(&[]);

@@ -16,7 +16,7 @@ use oxc_ast::ast::{
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub const CAPITAL_P_DANGIT: &str = "capital_P_dangit";
@@ -758,16 +758,31 @@ fn has_clean_boundaries(slice: &str, start: usize, end: usize) -> bool {
     true
 }
 
-/// Applies auto-fixes for `warnings` in place on disk. Returns `(fixes_applied, files_modified)`.
-pub fn apply_fixes(warnings: &[Warning]) -> std::io::Result<(usize, usize)> {
-    let mut by_file: BTreeMap<&Path, Vec<&Warning>> = BTreeMap::new();
+/// A file whose fixes couldn't be written. It is as it was; `changed` names the files fixed before it.
+#[cfg(feature = "cli")]
+#[derive(Debug)]
+pub struct FixError {
+    pub file: String,
+    pub error: std::io::Error,
+    pub changed: Vec<String>,
+}
+
+/// Applies auto-fixes for `warnings` on disk, each file whole or not at all. Returns
+/// `(fixes_applied, files_modified)`.
+#[cfg(feature = "cli")]
+pub fn apply_fixes(warnings: &[Warning]) -> Result<(usize, usize), FixError> {
+    let mut by_file: std::collections::BTreeMap<&Path, Vec<&Warning>> = std::collections::BTreeMap::new();
     for w in warnings {
         by_file.entry(w.path.as_path()).or_default().push(w);
     }
     let mut total_fixes = 0;
-    let mut files_modified = 0;
+    let mut changed: Vec<String> = Vec::new();
     for (path, mut list) in by_file {
-        let mut source = std::fs::read_to_string(path)?;
+        let file = list[0].file.clone();
+        let mut source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(error) => return Err(FixError { file, error, changed }),
+        };
         list.sort_by_key(|a| std::cmp::Reverse(a.start));
         let mut last_start = usize::MAX;
         let mut file_fixes = 0;
@@ -783,12 +798,14 @@ pub fn apply_fixes(warnings: &[Warning]) -> std::io::Result<(usize, usize)> {
             file_fixes += 1;
         }
         if file_fixes > 0 {
-            std::fs::write(path, source)?;
+            if let Err(error) = crate::sync::rewrite(path, source.as_bytes()) {
+                return Err(FixError { file, error, changed });
+            }
             total_fixes += file_fixes;
-            files_modified += 1;
+            changed.push(file);
         }
     }
-    Ok((total_fixes, files_modified))
+    Ok((total_fixes, changed.len()))
 }
 
 #[cfg(test)]
@@ -862,6 +879,7 @@ export default defineConfig({ name: "demo" });
         );
     }
 
+    #[cfg(feature = "cli")]
     #[test]
     fn auto_fix_rewrites_files_in_place() {
         let dir = tempfile::tempdir().unwrap();

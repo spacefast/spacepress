@@ -119,3 +119,19 @@ export async function webCryptoUndefinedOptions() {
   const publicKey = await subtle.importKey("jwk", { kty, crv, x, y, d: undefined }, pair.publicKey.algorithm, true, ["verify"]);
   return [hex(encrypted), hmac.algorithm.length, publicKey.type];
 }
+
+export async function webCryptoJwkMembers() {
+  const outcomes = [];
+  for (const members of [
+    { alg: undefined, ext: undefined, key_ops: undefined, use: undefined }, { ext: null }, { ext: 0 }, { ext: true },
+    { alg: null }, { use: null }, { key_ops: null }, { key_ops: [] }, { key_ops: ["decrypt"] }, { key_ops: ["encrypt", "custom"] },
+  ]) {
+    for (const extractable of [true, false]) {
+      try {
+        await subtle.importKey("jwk", { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", ...members }, "AES-GCM", extractable, ["encrypt"]);
+        outcomes.push("imported");
+      } catch (error) { outcomes.push(error.name); }
+    }
+  }
+  return outcomes;
+}

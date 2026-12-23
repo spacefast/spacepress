@@ -126,9 +126,10 @@ final class Subtle implements Dispatch {
 			throw new JsError( 'Invalid key data', 'DataError' );
 		}
 		$metadata = self::with_key_details( $metadata, $options, $key, $type );
-		if ( 'jwk' === $format && isset( $data->p['alg'] ) ) {
+		$jwk_algorithm = 'jwk' === $format ? KeyObject::option( $data, 'alg' ) : JsUndefined::Value;
+		if ( JsUndefined::Value !== $jwk_algorithm ) {
 			$identifier = self::jwk_identifier( $metadata );
-			if ( null !== $identifier && $identifier !== $data->p['alg'] ) {
+			if ( null !== $identifier && $identifier !== $jwk_algorithm ) {
 				throw new JsError( 'JWK alg does not match the requested algorithm', 'DataError' );
 			}
 		}
@@ -589,11 +590,14 @@ final class Subtle implements Dispatch {
 			'secret' === $type => 'oct', 'ECDSA' === $name => 'EC', 'Ed25519' === $name => 'OKP', default => 'RSA',
 		};
 		$use     = str_starts_with( $name, 'AES-' ) || 'RSA-OAEP' === $name ? 'enc' : 'sig';
-		$key_ops = $jwk->p['key_ops'] ?? null;
+		$key_ops = KeyObject::option( $jwk, 'key_ops' );
+		$jwk_use = KeyObject::option( $jwk, 'use' );
+		$ext     = KeyObject::option( $jwk, 'ext' );
+		// Only undefined leaves a member out.
 		if ( ( $jwk->p['kty'] ?? null ) !== $expected
-			|| ( $extractable && false === ( $jwk->p['ext'] ?? true ) )
-			|| ( isset( $jwk->p['use'] ) && $use !== $jwk->p['use'] && array() !== $usages )
-			|| ( null !== $key_ops && ( ! $key_ops instanceof JsArray || array_diff( $usages, self::usages( $key_ops ) ) ) )
+			|| ( $extractable && JsUndefined::Value !== $ext && ! \SpacePress\Js::truthy( $ext ) )
+			|| ( JsUndefined::Value !== $jwk_use && $use !== $jwk_use && array() !== $usages )
+			|| ( JsUndefined::Value !== $key_ops && array_diff( $usages, self::usages( $key_ops ) ) )
 		) {
 			throw new JsError( 'JWK parameters do not permit the requested usage', 'DataError' );
 		}

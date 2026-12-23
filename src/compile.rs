@@ -2209,18 +2209,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 &parameter_docs,
                 if f.is_generator { "\\Generator" } else { "mixed" },
             );
+            let returns = match (f.is_async, f.is_generator) {
+                (true, true) => "\\SpacePress\\JsAsyncGenerator",
+                (false, true) => "\\SpacePress\\JsGenerator",
+                _ => "\\SpacePress\\JsPromise",
+            };
             let wrapper_docs = php_function_doc(
                 "Start the compiled asynchronous or generator callback.",
                 " * @param mixed ...$args Arguments forwarded to the callback.\n",
-                match (f.is_async, f.is_generator) {
-                    (true, true) => "\\SpacePress\\JsAsyncGenerator",
-                    (false, true) => "\\SpacePress\\JsGenerator",
-                    _ => "\\SpacePress\\JsPromise",
-                },
+                returns,
             );
             let _ = writeln!(
                 self.output,
-                "{body_docs}function {body_name}({params_php}) {{\n{body}}}\n\n{wrapper_docs}function {name}(mixed ...$args) {{\n\treturn {wrapper};\n}}\n"
+                "{body_docs}function {body_name}({params_php}) {{\n{body}}}\n\n{wrapper_docs}function {name}(mixed ...$args): {returns} {{\n\treturn {wrapper};\n}}\n"
             );
         } else {
             let _ = writeln!(self.output, "{docs}function {name}({params_php}) {{\n{body}}}\n");

@@ -51,6 +51,7 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 				new JsObject( array( 'highWaterMark' => 0 ) )
 			);
 			$this->stream->disturbed = true;
+			$this->stream->getReader();
 			return $this->stream;
 		}
 		$bytes        = $this->raw_body;
@@ -96,22 +97,18 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			static function () use ( $stream ): string {
 				$reader = $stream->getReader();
 				$out    = '';
-				try {
-					while ( true ) {
-						$result = JsJobs::await( Js::dynamicCallMethod( $reader, 'read', new JsArray() ) );
-						if ( Js::truthy( Js::dynamicGet( $result, 'done' ) ) ) {
-							break;
-						}
-						$chunk = Js::dynamicGet( $result, 'value' );
-						if ( ! $chunk instanceof JsTypedArray || 'Uint8Array' !== $chunk->kind ) {
-							throw new JsError( 'Received non-Uint8Array chunk', 'TypeError' );
-						}
-						$out .= $chunk->bytes();
+				// The reader is never released: a body that was read stays locked.
+				while ( true ) {
+					$result = JsJobs::await( Js::dynamicCallMethod( $reader, 'read', new JsArray() ) );
+					if ( Js::truthy( Js::dynamicGet( $result, 'done' ) ) ) {
+						return $out;
 					}
-				} finally {
-					Js::dynamicCallMethod( $reader, 'releaseLock', new JsArray() );
+					$chunk = Js::dynamicGet( $result, 'value' );
+					if ( ! $chunk instanceof JsTypedArray || 'Uint8Array' !== $chunk->kind ) {
+						throw new JsError( 'Received non-Uint8Array chunk', 'TypeError' );
+					}
+					$out .= $chunk->bytes();
 				}
-				return $out;
 			}
 		);
 	}

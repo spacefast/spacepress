@@ -329,8 +329,8 @@ function adds(project, spec) {
   return known.get(home);
 }
 
-/** Whether every page that can show this <Head> has its tags in the HTML. Another page can show this one's component. */
-const headRead = (plan, file, node) => plan.headsRead?.has(node) && (file === plan.app || plan.origins.values().every((page) => { if (page === file) return true; const loads = plan.browserOf(page, true); return !loads.has(file) && ![...loads].some((name) => plan.project.module(name).loadsAny); }));
+/** Whether every page that can show this <Head> or tag has it in the HTML. Another page can show this one's component. */
+const inHtml = (plan, file, node) => plan.tagsRead?.has(node) && (file === plan.app || plan.origins.values().every((page) => { if (page === file) return true; const loads = plan.browserOf(page, true); return !loads.has(file) && ![...loads].some((name) => plan.project.module(name).loadsAny); }));
 
 const CANONICAL = 'this page replaces _app\'s canonical link once its JavaScript runs, so search engines would first see _app\'s. Remove the one in _app';
 /** An element's attributes with fixed values. `rest` says that a spread may add others. */
@@ -357,13 +357,13 @@ function hiddenHeads(plan) {
     const replaces = (node) => { if (file !== plan.app && plan.appHead?.links.some((item) => item.rel === 'canonical')) plan.block(`${file}:${line(module.text, node.start)}`, CANONICAL); };
     walk(module.program, (node, ancestors) => {
       if (node.type !== 'JSXElement') return;
-      // Whichever way it reaches a <Head>: as a child of a component, or under another name for Head.
-      if (!ancestors.some((item) => headRead(plan, file, item))) {
+      // Whichever way it reaches a <Head>: as a child of a component, or under another name for Head. Only tags already in the HTML are known.
+      if (!inHtml(plan, file, node)) {
         if (tagName(node) === 'meta' && forCrawlers(plan, file, node)) late(node);
         if ((tagName(node) === 'link' && maybe(attributesOf(plan, file, node), 'rel', /canonical/i)) || (/^[A-Z]/.test(tagName(node)) && attribute(node, 'canonical'))) replaces(node);
       }
       const seo = node.openingElement.attributes.some((item) => /^(noindex|nofollow|robotsProps)$/i.test(item.name?.name ?? ''));
-      if (seo || (local && tagName(node) === local && !headRead(plan, file, node) && /robots|noindex/i.test(module.text.slice(node.start, node.end)))) late(node);
+      if (seo || (local && tagName(node) === local && !inHtml(plan, file, node) && /robots|noindex/i.test(module.text.slice(node.start, node.end)))) late(node);
     });
   }
   if (plan.lateHead) plan.note([...plan.lateHead][0], `<Head> tags that depend on data are added by JavaScript in ${plan.lateHead.size} file${plan.lateHead.size === 1 ? '' : 's'}. Link previews that don't run it won't see them. Move them to \`metadata\` in the page under sp/app/`);
@@ -471,6 +471,7 @@ function collect(plan, file, element, out, refuse) {
     if (!known && (/robots|noindex/i.test(source) || (tag === 'meta' && forCrawlers(plan, file, child)))) plan.block(file, 'these robots rules depend on the page\'s data, so search engines could miss them. Write them with fixed values');
     if (!known && plan.app && file !== plan.app && (/canonical/.test(source) || (tag === 'link' && maybe(read, 'rel', /canonical/i))) && plan.appHead?.links.some((item) => item.rel === 'canonical')) plan.block(file, CANONICAL);
     if (!known || tag === 'style') { whole = false; refuse?.(child, 'move this tag into a <Head> in _app, with fixed values'); continue; }
+    (plan.tagsRead ??= new Set()).add(child);
     if (tag === 'title') out.meta.push({ title: parts.join('') });
     else if (tag === 'meta') out.meta.push(attributes);
     else if (tag === 'link') out.links.push(attributes);
@@ -489,11 +490,11 @@ function headValues(plan, file, program, out = { meta: [], links: [], scripts: [
   walk(program, (node, ancestors) => {
     if (node.type !== 'JSXElement' || tagName(node) !== local || !ancestors.includes(view) || ancestors.slice(0, ancestors.indexOf(view)).some(isFunction)) return;
     if (!sole) { (plan.lateHead ??= new Set()).add(file); return false; }
-    (plan.headsRead ??= new Set()).add(node);
     if (file === plan.app && !comesFirst(program, node, ancestors.slice(0, ancestors.indexOf(view)))) plan.block(`${file}:${line(plan.project.module(file).text, node.start)}`, 'this <Head> may come after the page, and its tags would then replace the page\'s own. Write it straight into the markup, above <Component {...pageProps} />');
     // Inside a condition the tag may not apply.
     const sure = !ancestors.some((item) => ['ConditionalExpression', 'LogicalExpression', 'IfStatement', 'JSXAttribute'].includes(item.type));
     if (!sure) { if (/robots|noindex/i.test(plan.project.module(file).text.slice(node.start, node.end))) plan.block(file, 'these robots rules only apply sometimes, so search engines could miss them. Write them outside the condition'); if (file !== plan.app && /canonical/.test(plan.project.module(file).text.slice(node.start, node.end)) && plan.appHead?.links.some((item) => item.rel === 'canonical')) plan.block(file, CANONICAL); return false; }
+    (plan.tagsRead ??= new Set()).add(node);
     if (!collect(plan, file, node, out)) (plan.lateHead ??= new Set()).add(file);
     return false;
   });

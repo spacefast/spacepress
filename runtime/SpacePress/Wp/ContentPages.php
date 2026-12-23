@@ -128,6 +128,11 @@ final class ContentPages {
 		$steps = array();
 		foreach ( $self->pages as $route => $page ) {
 			$entry = $state['pages'][ $route ] ?? null;
+			$old   = null === $entry ? $self->respelled( $state, $route ) : null;
+			if ( null !== $old ) {
+				$steps[] = Runtime::step( 'page.move', 'content:' . $route, array( 'post' => $state['pages'][ $old ]['post'] ) );
+				continue;
+			}
 			if ( in_array( $page['digest'], $entry['applied'] ?? array(), true ) ) {
 				continue;
 			}
@@ -166,6 +171,10 @@ final class ContentPages {
 		$bodies = require $this->plugin->dir . '/sp/app/content.php';
 		$state  = $this->state( true );
 		foreach ( $this->pages as $route => $page ) {
+			$old = isset( $state['pages'][ $route ] ) ? null : $this->respelled( $state, $route );
+			if ( null !== $old ) {
+				$state = $this->move( $state, $old, $route );
+			}
 			$entry   = $state['pages'][ $route ] ?? null;
 			$applied = $entry['applied'] ?? array();
 			if ( in_array( $page['digest'], $applied, true ) ) {
@@ -273,6 +282,52 @@ final class ContentPages {
 		}
 		$state['builds'] = array_slice( array( ...$state['builds'], $this->build() ), -self::HISTORY );
 		$this->keep( $state );
+	}
+
+	/**
+	 * The stored route that $route was before a build changed only its capitals, unless this build still serves it.
+	 * A Page that isn't public could be another page with other readers, so it counts only when its file is the same.
+	 */
+	private function respelled( array $state, string $route ): ?string {
+		foreach ( $state['pages'] as $old => $entry ) {
+			$old = (string) $old;
+			if ( isset( $this->pages[ $old ] ) || ! str_starts_with( $old, '/' ) || strtolower( $old ) !== strtolower( $route ) ) {
+				continue;
+			}
+			$post = get_post( $entry['post'] );
+			if ( $post instanceof \WP_Post && ( 'publish' === $post->post_status || end( $entry['applied'] ) === $this->pages[ $route ]['digest'] ) ) {
+				return $old;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Gives the Page of a route whose capitals changed to the new spelling, with the site's edits.
+	 * It takes the new layout's access before it moves, so WordPress never shows it to more people.
+	 */
+	private function move( array $state, string $old, string $route ): array {
+		$entry  = $state['pages'][ $old ];
+		$status = $this->pages[ $route ]['status'];
+		$was    = $entry['status'] ?? 'publish';
+		$post   = get_post( $entry['post'] );
+		$edited = self::fingerprint( $post ) !== $entry['stored'];
+		$this->hide( $post, $was === $status ? $was : 'publish', $status );
+		update_post_meta( $post->ID, self::META, wp_slash( $route ) );
+		if ( ! $edited ) {
+			$entry['stored'] = self::fingerprint( get_post( $post->ID ) );
+		}
+		unset( $state['pages'][ $old ] );
+		$state['pages'][ $route ] = array(
+			'applied' => array_slice( $entry['applied'], -1 ),
+			'status'  => $status,
+		) + $entry;
+		// A build with the old spelling has to move it back when the site returns to it.
+		$state['builds'] = array();
+		$this->keep( $state );
+
+		return $state;
 	}
 
 	private function keep( array $state ): void {

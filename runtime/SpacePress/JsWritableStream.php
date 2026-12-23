@@ -31,7 +31,7 @@ final class JsWritableStream {
 	public function __construct( mixed $sink = JsUndefined::Value, mixed $strategy = JsUndefined::Value ) {
 		$this->sink = JsUndefined::Value === $sink ? new JsObject() : $sink;
 		JsReadableStream::high_water_mark( $this->sink, $strategy, true );
-		$this->controller = new JsObject( array( 'error' => fn ( mixed $e = JsUndefined::Value ) => $this->fail( $e ) ) );
+		$this->controller = JsObject::tagged( 'WritableStreamDefaultController', array( 'error' => fn ( mixed $e = JsUndefined::Value ) => $this->fail( $e ) ) );
 		$start            = $this->sink_method( 'start' );
 		if ( null === $start ) {
 			$this->tail = JsPromise::from( JsUndefined::Value );
@@ -187,7 +187,7 @@ final class JsWritableStream {
 	public function getWriter(): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null !== $this->writer ) {
 			throw new JsError( 'WritableStream is locked to a writer', 'TypeError' ); }
-		$writer       = new JsObject();
+		$writer       = JsObject::tagged( 'WritableStreamDefaultWriter' );
 		$writer->p    = array(
 			'write'       => fn ( mixed $chunk = JsUndefined::Value ) => $this->writer === $writer ? $this->write( $chunk ) : self::released(),
 			'close'       => fn () => $this->writer === $writer ? $this->close() : self::released(),

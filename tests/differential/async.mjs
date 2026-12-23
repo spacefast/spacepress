@@ -367,6 +367,27 @@ export async function failures() {
     const body = new ReadableStream({ start(controller) { controller.enqueue(chunk); controller.close(); } });
     try { log.push(await new Response(body).text()); } catch (error) { log.push(error.name + ":" + error.message); }
   }
+  // Reading a Response locks its body for good, whichever reader is used and whether or not it works.
+  const stream = (fill) => new ReadableStream({ start: fill });
+  const bodies = {
+    text: () => "[1]", empty: () => "", none: () => null, bytes: () => new TextEncoder().encode("[1]"),
+    stream: () => stream((controller) => { controller.enqueue(new TextEncoder().encode("[1]")); controller.close(); }),
+    broken: () => stream((controller) => controller.error(new Error("no"))),
+  };
+  const attempt = async (run) => { try { await run(); return "ok"; } catch (error) { return error.name + (error.code ?? "") + ":" + error.message; } };
+  for (const kind of Object.keys(bodies)) for (const early of [false, true]) {
+    for (const read of ["text", "json", "arrayBuffer", "bytes", "blob"]) {
+      const response = new Response(bodies[kind]());
+      const body = early ? response.body : undefined;
+      const reading = attempt(() => response[read]());
+      const during = [response.body?.locked, response.bodyUsed];
+      const outcome = await reading;
+      const same = !early || body === response.body;
+      log.push([kind, early, read, during, read === "json" && outcome !== "ok" ? "failed" : outcome, response.body?.locked, response.bodyUsed, same].join());
+      log.push(await attempt(() => response.body?.getReader()), await attempt(() => response.body?.cancel()), (await attempt(() => new Response(response.body))).split(":")[0]);
+      log.push((await attempt(() => response[read]())).split(":")[0]);
+    }
+  }
   const it = delegating(log);
   it.next();
   it.throw(new Error("x"));

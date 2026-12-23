@@ -430,11 +430,32 @@ wp_cache_flush();
 $export = fetch( "$url/wp-json/spacepress/v1/sync/pages/export", array( $session( 'chief' ), 'X-WP-Nonce: ' . $session( 'chief', 'wp_rest' ) ) );
 $out['published draft'] = json_decode( $export['body'], true )['data']['records'] ?? $export['status'];
 $out['third record'] = get_option( 'sp_approuter_content' )['pages']['/guide']['status'] ?? null;
+// The news page is edited, then its folder changes only in capitals and moves under a guard, twice.
+$edit(
+	'chief',
+	array(
+		'ID'           => (int) $stored( '/news' )['id'],
+		'post_content' => "<!-- wp:paragraph -->\n<p>Edited news.</p>\n<!-- /wp:paragraph -->",
+	)
+);
+$out['news before'] = array( $stored( '/news' )['id'], page( fetch( "$url/news/" ) )['status'] );
 $install( $argv[4] );
 $site->startServer();
 $url                        = $site->url();
 $out['fourth guide']        = page( fetch( "$url/guide/" ) )['status'];
 $out['fourth guide stored'] = $stored( '/guide' );
+$news = array();
+foreach ( array( '/news/', '/News/', '/News.md', '/wp-json/wp/v2/pages?search=Edited', '/wp-json/wp/v2/search?search=news', '/llms.txt', '/?page_id=' . $out['news before'][0] ) as $path ) {
+	$seen          = fetch( $url . $path );
+	$news[ $path ] = array( $seen['status'], str_contains( $seen['body'], 'Edited news.' ) );
+}
+$out['moved news'] = array(
+	'anonymous'  => $news,
+	'subscriber' => str_contains( (string) page( fetch( "$url/News/", array( $session( 'reader' ) ) ) )['body'], 'Edited news.' ),
+	'stored'     => $stored( '/News' ),
+	'record'     => array_values( preg_grep( '#^/news$#i', array_keys( get_option( 'sp_approuter_content' )['pages'] ) ) ),
+	'posts'      => count( get_posts( array( 'post_type' => 'page', 'post_status' => 'any', 'numberposts' => -1, 'meta_key' => '_sp_route', 'meta_value' => '/news' ) ) ),
+);
 // WordPress's own address for a page.md Page never takes over a route the app serves: the
 // colophon's old Page has the slug `colophon`, and /colophon is now a page.tsx route.
 $out['fourth colophon route'] = page( fetch( "$url/colophon/" ) );

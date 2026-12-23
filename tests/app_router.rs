@@ -267,6 +267,9 @@ fn app_router_serves_pages_on_wordpress() {
         ("Guest preview", [200, 403, 403]),
         ("Checkout", [302, 403, 200]),
         ("Signed desk", [302, 403, 200]),
+        ("Staff lead", [302, 403, 200]),
+        ("Member Lead", [200, 200, 200]),
+        ("Member lead", [200, 200, 200]),
     ] {
         for (viewer, status) in ["guest", "reader", "admin"].into_iter().zip(statuses) {
             assert_eq!(
@@ -276,6 +279,11 @@ fn app_router_serves_pages_on_wordpress() {
             );
         }
     }
+    assert!(
+        access["capitals"].as_object().unwrap().values().all(|shown| shown == false),
+        "{}",
+        access["capitals"]
+    );
     assert_eq!(access["direct login"][0], access["direct login"][1]);
     assert_eq!(
         access["guard redirect"],
@@ -868,6 +876,8 @@ fn page_md_is_a_wordpress_page() {
             .replace("title: Field guide", "title: Field guide\nstatus: draft"),
     )
     .unwrap();
+    std::fs::create_dir_all(app.join("news")).unwrap();
+    std::fs::write(app.join("news/page.md"), "# News\n\nNothing yet.\n").unwrap();
     build(&third);
     // A fourth: the guide, still `status: draft`, moves to another route group (same URL) and
     // gets a typo fixed; /colophon is now a page.tsx route.
@@ -896,6 +906,11 @@ fn page_md_is_a_wordpress_page() {
         "export default function Colophon() { return <h1>Colophon, now code</h1>; }\n",
     )
     .unwrap();
+    // The news moves under the account layout's guard, and its address gets a capital.
+    std::fs::remove_dir_all(app.join("news")).unwrap();
+    std::fs::create_dir_all(app.join("(members)/News")).unwrap();
+    std::fs::copy(app.join("account/layout.tsx"), app.join("(members)/layout.tsx")).unwrap();
+    std::fs::write(app.join("(members)/News/page.md"), "# News\n\nNothing yet.\n").unwrap();
     assert!(
         std::fs::read_to_string(&guide).unwrap().contains("one per walk, again"),
         "the fourth build changes the guide"
@@ -1159,6 +1174,18 @@ fn page_md_is_a_wordpress_page() {
     assert!(!published.front.contains_key("status"));
     assert!(published.body.contains("Edited in the block editor."));
     assert_eq!(seen["fourth guide"], 200);
+    // The Page followed its address with the editor's text, and nobody outside the new layout sees it.
+    let news = &seen["moved news"];
+    assert_eq!(seen["news before"][1], 200);
+    for (path, seen) in news["anonymous"].as_object().unwrap() {
+        assert_eq!(seen[1], false, "{path}: {news}");
+    }
+    assert_eq!(news["anonymous"]["/News/"][0], 302, "{news}");
+    assert_eq!(news["subscriber"], true, "{news}");
+    assert_eq!(news["stored"]["id"], seen["news before"][0], "{news}");
+    assert_eq!(news["stored"]["status"], "private");
+    assert_eq!(news["record"], serde_json::json!(["/News"]));
+    assert_eq!(news["posts"], 1);
     assert_eq!(seen["fourth guide stored"]["id"], seen["guide stored"]["id"]);
     assert_eq!(seen["fourth guide stored"]["status"], "publish");
     // WordPress's own address for the old colophon Page (slug `colophon`) never redirects away
@@ -1187,6 +1214,12 @@ fn check_project(dir: &Path, files: &[(&str, &str)]) -> std::process::Output {
     );
     write_files(dir, files);
     first().arg("check").arg(dir).output().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn accepts(dir: &Path, files: &[(&str, &str)]) {
+    let out = check_project(dir, files);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 fn rejects(dir: &Path, files: &[(&str, &str)], message: &str, at: &str) {
@@ -1632,6 +1665,23 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         "Team/ and team/ differ only in capital letters",
         "sp/app/team",
     );
+    // Route groups and parameters aren't part of the address.
+    #[cfg(target_os = "linux")]
+    accepts(
+        &dir,
+        &[
+            ("sp/app/(Shop)/x/page.tsx", page),
+            ("sp/app/(shop)/y/page.tsx", page),
+            ("sp/app/docs/[Slug]/page.tsx", page),
+            ("sp/app/docs/[slug]/a/page.tsx", page),
+        ],
+    );
+    for (file, message) in [
+        ("sp/app/(staff)/WP-Content/page.md", "sp/app/(staff)/WP-Content/ would shadow /WP-Content"),
+        ("sp/app/(a)/(b)/wp-admin/page.tsx", "sp/app/(a)/(b)/wp-admin/ would shadow /wp-admin"),
+    ] {
+        rejects(&dir, &[(file, if file.ends_with(".md") { "# Pay\n" } else { page })], message, file.rsplit_once('/').unwrap().0);
+    }
     // WordPress finds a page.md's stored Page without regard to capitals, so members would read the staff's.
     rejects(
         &dir,

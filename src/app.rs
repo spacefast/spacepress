@@ -507,7 +507,10 @@ fn walk(
                 continue;
             }
         };
-        if let Some(other) = names.insert(name.to_ascii_lowercase(), name.clone()) {
+        // Route groups and parameters aren't part of the address, so their capitals never matter.
+        if matches!(segment, Some(Segment::Literal(_)))
+            && let Some(other) = names.insert(name.to_ascii_lowercase(), name.clone())
+        {
             diags.push(located(
                 fs,
                 &path,
@@ -516,15 +519,15 @@ fn walk(
             ));
             continue;
         }
-        if root
-            && segments.is_empty()
+        // The first segment of the address, whatever route groups come before it.
+        if segments.is_empty()
             && let Some(Segment::Literal(l)) = &segment
             && crate::kind_url::is_app_reserved(l, false)
         {
             diags.push(located(
                 fs,
                 &path,
-                format!("sp/app/{name}/ would shadow /{name}, which WordPress or SpacePress serves"),
+                format!("sp/{}/ would shadow /{name}, which WordPress or SpacePress serves", rel(&path)),
                 "rename the folder; wp-admin, login, REST and SpacePress's own paths stay reachable in every mode",
             ));
             continue;

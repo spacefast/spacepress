@@ -3,23 +3,8 @@ import { isBuiltin } from 'node:module';
 import { effects, evaluate, isFunction, keyOf, line, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
 import { sameRobots } from './robots.mjs';
-
-const PLAIN_VALUE = /^(CallExpression|NewExpression|MemberExpression|Identifier|TemplateLiteral|TemplateElement|ObjectExpression|ObjectProperty|ArrayExpression|LogicalExpression|\w+Literal)$/;
-/** Whether statements only call and build things from `imports`, so that nothing else is lost with them. */
-export function onlyCalls(statements, imports) {
-  const known = new Set(imports.flatMap((item) => item.node?.specifiers?.map((part) => part.local.name) ?? []));
-  const from = (node) => { let at = unwrap(node); while (at?.type === 'MemberExpression' && !at.computed) at = unwrap(at.object); return at?.type === 'Identifier' && known.has(at.name); };
-  const plain = (node) => {
-    let ok = true;
-    walk(node, (item) => { if (!PLAIN_VALUE.test(item.type) || (/^(Call|New)Expression$/.test(item.type) && !from(item.callee))) ok = false; });
-    return ok;
-  };
-  return statements.every((item) => {
-    if (item.type === 'ExpressionStatement') return /^(Call|New)Expression$/.test(item.expression.type) && plain(item.expression);
-    if (item.type !== 'VariableDeclaration') return false;
-    return item.declarations.every(({ id, init }) => { const ok = id.type === 'Identifier' && init && plain(init); if (ok) known.add(id.name); return ok; });
-  });
-}
+import { atLoad, mayMatter } from './serverjs.mjs';
+import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
 
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
@@ -65,40 +50,46 @@ export function buildConfig(plan, file) {
 const OPTIONS = new Set(['routeTree', 'scrollRestoration', 'scrollRestorationBehavior', 'defaultPreload', 'defaultPreloadDelay', 'defaultPreloadStaleTime', 'defaultStaleTime', 'defaultGcTime', 'defaultPendingMs', 'defaultPendingMinMs', 'defaultPendingComponent', 'defaultErrorComponent', 'defaultNotFoundComponent', 'defaultStructuralSharing', 'defaultViewTransition']);
 /** Start's own entry files. Only the template's versions can go. */
 export function startEntry(plan, file) {
-  const { program, imports, text } = plan.project.module(file);
+  const { program, imports } = plan.project.module(file);
   const [, name] = /([\w-]+)\.\w+$/.exec(file);
   if (name === 'router') {
-    let options;
-    walk(program, (node) => { if (node.type === 'CallExpression' && /^create(Tanstack|TanStack)?Router$/.test(node.callee.name ?? '')) options = node.arguments[0]; });
-    const other = options?.type === 'ObjectExpression' ? options.properties.map((item) => keyOf(item) ?? 'spread').filter((key) => !OPTIONS.has(key)) : ['options'];
-    if (other.length) plan.block(file, `the router's ${other.join(', ')} ${other.length === 1 ? 'has' : 'have'} no automatic equivalent. Move what it does into the routes, then remove it`);
-    // Everything else in the file goes with it.
-    const makes = (node) => node?.type === 'CallExpression' && /^create(Tanstack|TanStack)?Router$/.test(node.callee.name ?? '');
-    const only = (statements) => statements.every((item) => (item.type === 'ReturnStatement' && (makes(unwrap(item.argument)) || item.argument?.type === 'Identifier'))
-      || (item.type === 'VariableDeclaration' && item.declarations.every(({ init }) => makes(unwrap(init)))));
-    const extra = program.body.some((item) => {
+    const creates = new Set(imports.filter((item) => item.source === '@tanstack/react-router' && !item.target).flatMap((item) => item.node?.specifiers ?? []).filter((part) => part.imported?.name === 'createRouter').map((part) => part.local.name));
+    const options = [];
+    const makes = (node) => node?.type === 'CallExpression' && creates.has(node.callee.name) && node.arguments.length === 1 && options.push(unwrap(node.arguments[0])) > 0;
+    // Functions among the options are components, which are noted below. Nothing calls them here.
+    const passed = (node) => isFunction(node) || makes(node);
+    const router = (fn) => { const names = importedNames(imports, () => false); const value = returned(fn, names, passed); return makes(value) || (value?.type === 'Identifier' && names.has(value.name)); };
+    const declared = program.body.filter((item) => !/^(Import|TS)/.test(item.type) && !/^TS/.test(item.declaration?.type ?? '')).flatMap((item) => {
       const node = item.declaration ?? item;
-      if (/^(Import|TS|ExportNamed|ExportAll)/.test(node.type) || node.type === 'Identifier') return false;
-      // A component the options name. Only the function that makes the router runs.
-      if (isFunction(node) && !/create(Tanstack|TanStack)?Router\(/.test(text.slice(node.start, node.end))) return false;
-      const values = node.type === 'VariableDeclaration' ? node.declarations.map((one) => unwrap(one.init)) : [unwrap(node)];
-      return !values.every((value) => makes(value) || (isFunction(value) && (value.body.type === 'BlockStatement' ? only(value.body.body) : makes(unwrap(value.body)))));
+      return node.type === 'VariableDeclaration' ? node.declarations.map((one) => ({ value: unwrap(one.init), out: item !== node })) : [{ value: unwrap(node), out: item !== node }];
     });
-    if (extra) plan.block(file, 'this file does more than create the router, and SpacePress has no router. Move the rest into the routes or a component, then remove it');
-    for (const item of options?.properties ?? []) if (['defaultErrorComponent', 'defaultNotFoundComponent'].includes(keyOf(item))) plan.note(file, `${keyOf(item)} was left out. ${keyOf(item) === 'defaultNotFoundComponent' ? 'Write sp/app/not-found.tsx for your own 404 page' : 'Write sp/app/error.tsx for your own error page'}`);
+    const only = declared.every(({ value, out }) => isFunction(value) ? router(value) || !out : makes(value) || (value?.type === 'Identifier' && out));
+    // What the file loads goes with it, too.
+    const seen = new Set([file]);
+    const silent = (one) => { if (seen.has(one)) return true; seen.add(one); const own = plan.project.module(one); return !atLoad(own.program).some((unit) => mayMatter(plan.project, one, unit)) && own.imports.every(loaded); };
+    const loaded = (item) => item.typeOnly || (item.node?.specifiers?.length > 0 && (!item.target || !isScript(item.target) || /\/routeTree\.gen\.\w+$/.test(item.target) || silent(item.target)));
+    const other = options.length && options.every((item) => item?.type === 'ObjectExpression') ? options.flatMap((item) => item.properties).map((item) => keyOf(item) ?? 'spread').filter((key) => !OPTIONS.has(key)) : ['options'];
+    if (other.length) plan.block(file, `the router's ${[...new Set(other)].join(', ')} ${other.length === 1 ? 'has' : 'have'} no automatic equivalent. Move what it does into the routes, then remove it`);
+    if (!only || !imports.every(loaded) || !options.every((item) => simple(item, new Map([...importedNames(imports, () => false), ...declared.length ? program.body.flatMap((one) => (one.declaration ?? one).declarations ?? [one.declaration ?? one]).filter((one) => one.id?.name).map((one) => [one.id.name, false]) : []]), isFunction))) plan.block(file, 'this file does more than create the router, and SpacePress has no router. Move the rest into the routes or a component, then remove it');
+    for (const item of new Set(options.flatMap((one) => one?.properties ?? []))) if (['defaultErrorComponent', 'defaultNotFoundComponent'].includes(keyOf(item))) plan.note(file, `${keyOf(item)} was left out. ${keyOf(item) === 'defaultNotFoundComponent' ? 'Write sp/app/not-found.tsx for your own 404 page' : 'Write sp/app/error.tsx for your own error page'}`);
     plan.moved.add(file);
     return;
   }
   const known = imports.every((item) => item.typeOnly || (item.target ? /\/(router|routeTree\.gen)\.\w+$/.test(item.target) : /^(@tanstack\/|react$|react-dom(\/|$))/.test(item.source)));
-  let functions = false;
-  let started = false;
-  walk(program, (node) => { if (isFunction(node) || node.type === 'ObjectMethod' || node.type === 'IfStatement') functions = true; });
-  // Its calls start the app. Anything else would be lost with the file.
-  const names = new Set(imports.flatMap((item) => item.node?.specifiers?.map((part) => part.local.name) ?? []));
-  const callee = (node) => { let at = node; while (/^(Call|Member)Expression$/.test(at?.type)) at = unwrap(at.type === 'CallExpression' ? at.callee : at.object); return at?.name; };
-  walk(program, (node) => { if (/^(Throw|If|Try|Switch)Statement$|^(Assignment|Update|Await)Expression$/.test(node.type) || (/^(Call|New)Expression$/.test(node.type) && !names.has(callee(node.callee)) && text.slice(node.callee.start, node.callee.end) !== 'document.getElementById')) started = true; });
+  const names = importedNames(imports);
+  // What an entry file is made of: elements, the document, and a function handed to startTransition().
+  const entry = (node, again) => {
+    if (/^JSX(Text|EmptyExpression)$/.test(node.type) || (name === 'client' && node.name === 'document')) return true;
+    if (node.type === 'JSXExpressionContainer') return again(node.expression);
+    if (node.type === 'JSXFragment') return node.children.every(again);
+    if (node.type === 'JSXElement') return names.has(node.openingElement.name.name) && node.children.every(again) && node.openingElement.attributes.every((item) => item.type === 'JSXAttribute' && (!item.value || again(item.value)));
+    if (name !== 'client') return false;
+    if (node.type === 'CallExpression') return node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.object.name === 'document' && node.callee.property.name === 'getElementById' && node.arguments.every(again);
+    return isFunction(node) && !node.params.length && (node.body.type === 'BlockStatement' ? simpleStatements(node.body.body, new Map(names), entry) : again(node.body));
+  };
+  const body = program.body.filter((item) => item.type !== 'ImportDeclaration').map((item) => item.type === 'ExportDefaultDeclaration' ? { type: 'ExpressionStatement', expression: item.declaration } : item.declaration ?? item);
   // start and global-middleware exist only to run code around every request.
-  if (known && ((name === 'client' && !started) || (!functions && !['start', 'global-middleware'].includes(name)))) { plan.moved.add(file); return; }
+  if (known && !['start', 'global-middleware'].includes(name) && simpleStatements(body, names, entry)) { plan.moved.add(file); return; }
   plan.block(file, name === 'client' ? 'this file runs extra code when the site opens. Move it into a component or a .client.ts file, then delete it' : 'this file handles every request and may protect pages. Move what it does into access rules or route.ts files, then delete it');
 }
 
@@ -113,10 +104,8 @@ function config(program) {
 function cssProp(plan, file) {
   for (const name of plan.project.files.filter((one) => isScript(one) && /\bcss\b/.test(plan.project.read(one)))) {
     const { program, text } = plan.project.module(name);
-    let spread = false;
-    walk(program, (node) => { if (node.type === 'JSXSpreadAttribute') spread = true; });
-    // Props spread into an element can hold one too.
-    walk(program, (node) => { if ((node.type === 'JSXAttribute' && node.name.name === 'css') || (spread && node.type === 'ObjectProperty' && keyOf(node) === 'css')) plan.block(`${name}:${line(text, node.start)}`, `the styled-components step in ${file} turns this css prop into a component, and SpacePress's build doesn't run it. Write it as a styled component`); });
+    // The step reads attributes only. Props spread into an element reach React as they are, here too.
+    walk(program, (node) => { if (node.type === 'JSXAttribute' && node.name.name === 'css') plan.block(`${name}:${line(text, node.start)}`, `the styled-components step in ${file} turns this css prop into a component, and SpacePress's build doesn't run it. Write it as a styled component`); });
   }
 }
 
@@ -154,8 +143,9 @@ function turbopack(plan, file, settings, scope) {
     if (key === 'resolveAlias') {
       // With the first package absent, an import this misses fails the build and can't load other code. Next.js and Node bring some of their own.
       const own = (name) => isBuiltin(name) || /^(server-only|client-only|next|react|react-dom|styled-jsx)$/.test(name);
-      if (!rule || typeof rule !== 'object') refuse(key);
-      for (const [from, to] of Object.entries(rule ?? {})) if (typeof to === 'string' && NAME.test(from) && NAME.test(to) && !own(from) && !installed(from) && installed(to)) project.rename(from, to); else refuse(`resolveAlias for ${from}`);
+      // webpack never reads these names, so the app it builds has the packages its code asks for.
+      if (!rule || typeof rule !== 'object' || !ignoresWebpack(plan)) { refuse(key); continue; }
+      for (const [from, to] of Object.entries(rule)) if (typeof to === 'string' && NAME.test(from) && NAME.test(to) && !own(from) && !installed(from) && installed(to)) project.rename(from, to); else refuse(`resolveAlias for ${from}`);
     } else if (key === 'resolveExtensions') {
       const other = Array.isArray(rule) ? rule.filter((name) => typeof name !== 'string' || /\..*\./.test(name)) : ['settings'];
       // The order picks a file only when two differ in nothing else.

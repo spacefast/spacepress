@@ -267,7 +267,8 @@ the download URL can use it until it expires or the file is retired.
 
 ### Delegate one upload
 
-For an ordinary upload, use `client.files.attachments.upload(file)`. If a
+For an ordinary upload, use `client.files.attachments.upload(file)`, also from
+a [static page or PWA](/docs/integrations/astro-and-clients#static-pages-and-pwas). If a
 separate uploader needs to send bytes without a WordPress session, give it
 a signed PUT URL. A signed-in site member with a role and the bucket's
 `create` permission requests the URL. This example uses a same-origin

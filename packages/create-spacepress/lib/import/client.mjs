@@ -162,15 +162,18 @@ export function browserModule(plan, file, { prepare } = {}) {
   const guards = [];
   let onlyEnv = true;
   if (own.size) walk(module.program, (node, ancestors) => {
+    if (dropped.has(node)) return false;
     if (isTypeof(node) && isProcess(node.argument)) { guards.push(node); return false; }
     if (unwrap(node) !== node || !isProcess(node)) return;
     const holder = ancestors.find((item) => unwrap(item) !== node);
     if (!isMember(holder) || named(holder) !== 'env') onlyEnv = false;
   });
-  // Next.js gives browser code a `process` with only `env` in it. The build has one too, so a check for it
-  // must say the same in the browser, or the page would change once its JavaScript runs.
-  if (onlyEnv) for (const node of guards) edits.replace(node.start, node.end, '"object"');
-  /** `process.env && …` only asks whether it is there. */
+  // The build has a `process` and the browser doesn't, so a check for it would draw one thing and then
+  // change it. Next.js gives browser code one with `env` in it, and Vite gives it none.
+  const needsNode = [...uses(module.program).globals].some((name) => /^(Buffer|setImmediate|clearImmediate|global|require|module|__dirname|__filename)$/.test(name));
+  const says = plan.framework === 'TanStack Start' ? '"undefined"' : onlyEnv && !needsNode ? '"object"' : undefined;
+  if (says) for (const guard of guards) edits.replace(guard.start, guard.end, says);
+  /** `process.env && …` only asks whether it is there, and the build fills that in. */
   const tested = (node, ancestors) => {
     for (const [i, at] of ancestors.entries()) {
       const from = i ? ancestors[i - 1] : node;
@@ -197,8 +200,7 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (unwrap(node) === node && isProcess(node)) {
       const holder = ancestors.find((item, i) => unwrap(item) !== node);
       const part = isMember(holder) && unwrap(holder.object) === node ? named(holder) : undefined;
-      // A browser has no such name at all, so anything but `typeof` throws.
-      if (isTypeof(holder) || (isMember(node) && tested(node, ancestors))) return false;
+      if (isTypeof(holder)) return false;
       if (part === undefined) { plan.block(at(node), ENV); return false; }
       if (part !== 'env' && part !== 'browser' && !guards.length) { plan.block(at(node), `browsers have no process.${part}. Check for it with typeof process first`); return false; }
     }

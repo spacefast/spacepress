@@ -793,10 +793,10 @@ test('other things called process, and asking whether it exists, are left alone'
     ['', 'typeof window.process === "object" && (window.process as any).type'], ['', 'typeof process !== "undefined" && process.env && process.env.NODE_ENV'],
   ]) assert.equal((await island(body, value)).reasons, '', `${body} ${value}`);
   // A browser has no `process`, so only typeof can ask for it.
-  for (const value of ['process && process.env && process.env.NEXT_PUBLIC_A', '(() => { if (process) return process.env.NEXT_PUBLIC_A; })()']) assert.match((await island('', value)).reasons, /read each environment variable by its own name/, value);
+  for (const value of ['process && process.env && process.env.NEXT_PUBLIC_A', '(globalThis as any).process && process.env.NEXT_PUBLIC_A', '(() => { if (process) return process.env.NEXT_PUBLIC_A; })()']) assert.match((await island('', value)).reasons, /read each environment variable by its own name/, value);
   // The build has one, and the browser must draw the same.
   assert.match((await island('', 'typeof process !== "undefined" && process.env ? process.env.NEXT_PUBLIC_A : "none"')).text, /"object" !== "undefined" && process\.env \? import\.meta\.env\.PUBLIC_A/);
-  assert.match((await island('', 'typeof process !== "undefined" && process.platform')).text, /typeof process/);
+  for (const value of ['typeof process !== "undefined" && process.platform', 'typeof process !== "undefined" ? Buffer.from("a").toString("base64") : btoa("a")']) assert.match((await island('', value)).text, /typeof process/, value);
   // Its own `global` isn't the runtime's.
   assert.match((await island('const global = { process: { env: { KEY: "shown" } } };', 'global.process.env.KEY')).text, /global\.process\.env\.KEY/);
   assert.match((await island('/* typeof process */', 'process.platform')).reasons, /browsers have no process\.platform/);
@@ -813,5 +813,7 @@ test('every way to read a public Vite variable is renamed or refused', async (t)
     assert.match(text, /import\.meta\.env\.PUBLIC_A/, read);
     assert.doesNotMatch(text, /VITE_A/, read);
   }
+  // Vite's browser code has no `process`, so this is how it asks whether it runs on the server.
+  assert.match((await route('typeof process !== "undefined" ? "server" : window.location.origin')).text, /"undefined" !== "undefined" \? "server" : window\.location\.origin/);
   for (const [value, before] of [['env.VITE_A', 'const env = import.meta.env;'], ['m.env.VITE_A', 'const m = import.meta;'], ['VITE_A', 'const { VITE_A } = import.meta.env;']]) assert.match((await route(value, before)).reasons, /read each environment variable by its own name/, before);
 });

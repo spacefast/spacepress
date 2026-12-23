@@ -189,3 +189,11 @@ export function oaepCross(input) {
     ]),
   ];
 }
+
+export function dashedDigestNames() {
+  const data = Buffer.from(note);
+  return ["SHA-256", "sha2-256", "RSA-SHA256"].map((digest) => [
+    verify("sha256", data, rsaPublic, sign(digest, data, rsaPrivate)),
+    privateDecrypt({ key: rsaPrivate, oaepHash: "sha256" }, publicEncrypt({ key: rsaPublic, oaepHash: digest }, data)).toString(),
+  ]);
+}

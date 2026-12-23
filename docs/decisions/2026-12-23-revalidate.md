@@ -69,13 +69,12 @@ deployment after each `npm run build`. `spacepress build` by itself doesn't run 
 
 ## Addresses the loader asks for
 
-A loader puts `params` in the address it fetches, and a visitor chose them. `fetch()` sends an address as it is written. Only
-when it holds a space, a control character or a `\` are those encoded, with letters outside ASCII, and the rest
-goes out byte for byte. A host with such letters is converted by itself.
+`fetch()` sends an address as written. When it holds a space, a control character or a `\`, those are percent-encoded,
+with letters outside ASCII, and the rest goes out byte for byte. A host with such letters is converted by itself. A
+redirect is followed the same way.
 
-This differs from Node on purpose. Node parses the address, which turns `\` into `/` and then resolves `..` and `%2e%2e`. We
-first did that too, and `/posts/..%5Cadmin` asked the service for `/admin`, with the site's token. In hand-written pages it
-would have been new. cURL resolves `..` and `%2e%2e` in addresses that need no encoding, as it did before.
+This differs from Node on purpose. Node parses an address and writes it anew. An app's address says what it means to ask
+for, and nothing between the app and the service should change that.
 
 ## Shared caches
 

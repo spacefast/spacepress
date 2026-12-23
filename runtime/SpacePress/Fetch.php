@@ -274,8 +274,7 @@ final class Fetch {
 	 * An address with a space, a control character or a `\` after its host, percent-encoded so that it can be
 	 * sent. Any other stays as written.
 	 *
-	 * Node parses the address instead, which makes `\` a `/`, resolves `..` and `%2e%2e`, and trims spaces. Apps
-	 * put a visitor's text in addresses, and `/posts/..\admin` must not ask for `/admin` with the site's token.
+	 * Node parses the address and writes it anew. Here an app's address is sent as written, on purpose.
 	 */
 	private static function encoded( string $url ): string {
 		if ( 1 !== preg_match( '~\A(https://)([^/?#]*)(.*)\z~is', $url, $parts ) ) {
@@ -612,6 +611,8 @@ final class Fetch {
 			CURLOPT_USERAGENT         => 'SpacePress (WordPress)',
 			CURLOPT_NOSIGNAL          => true,
 			CURLOPT_PROXY             => '',
+			// A path that is encoded where cURL would rewrite it is sent as written.
+			CURLOPT_PATH_AS_IS        => 0 !== preg_match( '~/\.*+%2e(?:\.|%2e)*+(?:/|\z)~i', (string) parse_url( $pinned_url, PHP_URL_PATH ) ),
 			CURLOPT_TIMEOUT_MS        => $timeout_ms,
 			CURLOPT_CONNECTTIMEOUT_MS => $timeout_ms,
 		);
@@ -658,10 +659,11 @@ final class Fetch {
 		}
 		$curl    = self::pinned_curl( $url, $host, $port, $address, $remaining );
 		$options = array(
-			CURLOPT_ENCODING   => '',
-			// cURL resolves dot segments, `%2e%2e` too. Not beside what encoded() let through.
-			CURLOPT_PATH_AS_IS => $as_is,
+			CURLOPT_ENCODING => '',
 		);
+		if ( $as_is ) {
+			$options[ CURLOPT_PATH_AS_IS ] = true;
+		}
 		if ( 'HEAD' === $method ) {
 			$options[ CURLOPT_NOBODY ]        = true;
 			$options[ CURLOPT_CUSTOMREQUEST ] = 'HEAD';

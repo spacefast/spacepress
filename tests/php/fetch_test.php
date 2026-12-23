@@ -581,22 +581,36 @@ try {
 		curl_setopt( $curl, CURLOPT_PROXY, '' );
 		return json_decode( (string) curl_exec( $curl ), true )['path'];
 	};
-	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '/é', '/a/../b', '/a/%2e%2e/b' ) as $written ) {
-		eq( "fetch() of $written is cURL's own", $sent( "$test_origin/echo$written" ), $plain( "$test_origin/echo$written" ) );
+	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '?q=/%2e%2e/b', '/é', '/a/../b', '/a/..%2Fb', '/a/%2ex/b' ) as $at => $written ) {
+		eq( "fetch() leaves an address that needs nothing to cURL ($at)", $sent( "$test_origin/echo$written" ), $plain( "$test_origin/echo$written" ) );
 	}
-	// Beside something to encode, every other byte stays, the dots included.
+	// Beside something to encode, every other byte stays.
 	foreach ( array(
 		'/a b?q=c d'           => '/a%20b?q=c%20d',
 		'/é "x"'               => '/%C3%A9%20"x"',
 		"/a\tb\n"              => '/a%09b%0A',
 		'/a/..\\b\\c'          => '/a/..%5Cb%5Cc',
 		'/a/../b c'            => '/a/../b%20c',
-		'/a/%2E%2E/b c'        => '/a/%2E%2E/b%20c',
 		'/a/%2E./é\\'           => '/a/%2E./%C3%A9%5C',
 		'/a/%252e%252e/%20b c' => '/a/%252e%252e/%20b%20c',
 	) as $written => $received ) {
-		eq( 'fetch() of ' . json_encode( $written, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ), $sent( "$test_origin/echo$written" ), "/echo$received" );
+		eq( 'fetch() encodes what it has to and sends the rest as written (' . strlen( $written ) . ' bytes)', $sent( "$test_origin/echo$written" ), "/echo$received" );
 	}
+	// cURL writes the letters of an escape in upper case by itself.
+	$as_written = array( '/a/%2e%2e/%2e%2e/b', '/a/%2E%2e', '/a/.%2e/b?q=1', '/a/%2e./b', '/a/%2e/b', '/a/%2e%2e?q=1', '/a/../%2e%2e/b', str_repeat( '/a', 20000 ) . '/%2e%2e/b' );
+	foreach ( $as_written as $at => $written ) {
+		eq( "fetch() sends an address as written ($at)", strtolower( $sent( "$test_origin/echo/x$written" ) ), strtolower( "/echo/x$written" ) );
+	}
+	foreach ( array( 'relative' => '', 'full' => $test_origin ) as $kind => $base ) {
+		eq( "a redirect to a $kind address is followed as written", strtolower( $sent( "$test_origin/redirect?to=" . rawurlencode( "$base/echo/a/%2e%2e/b" ) ) ), '/echo/a/%2e%2e/b' );
+	}
+	$asked = array();
+	foreach ( array( "$test_origin/echo/a/%2e%2e/b", "$test_origin/redirect?to=" . rawurlencode( '/echo/a/%2e%2e/b' ) ) as $address ) {
+		$body = '';
+		( new ReflectionMethod( RemoteDownload::class, 'fetch' ) )->invoke( null, $address, static function ( string $chunk ) use ( &$body ): void { $body .= $chunk; } );
+		$asked[] = strtolower( json_decode( $body, true )['path'] );
+	}
+	eq( 'a download and its redirect are asked for as written', $asked, array( '/echo/a/%2e%2e/b', '/echo/a/%2e%2e/b' ) );
 	$encoded = ( new ReflectionMethod( Fetch::class, 'encoded' ) )->invoke( ... );
 	eq( 'a host with other letters is written as DNS has it', $encoded( null, 'https://bücher.example:8443/a/../ü' ), 'https://xn--bcher-kva.example:8443/a/../ü' );
 	eq( 'a \\ in the host stays, and is refused', $code( $encoded( null, 'https://public.example\\@é.example/ x' ) ), 'sp_fetch_credentials_denied' );

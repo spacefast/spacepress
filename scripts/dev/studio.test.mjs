@@ -11,7 +11,7 @@ import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
 import { createServer, request } from 'node:http';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 test('dev builds use a bounded timer with a five-minute default', () => {
   assert.equal(buildTimeout(undefined), 300_000);
@@ -230,42 +230,62 @@ test('lifecycle commands use the site list for missing registrations and leave W
 
 const until = async (ready) => { while (!await ready()) await new Promise((done) => setTimeout(done, 10)); };
 
-// A project whose stand-in Studio follows files in `root`: `online` is its running site, `go` or a
-// stop request ends `start`, `hold` keeps `stop` waiting, and `start-fails` and `refuse` fail them.
+// A project whose stand-in Studio and compiler follow files in `root`: `online` is its running site,
+// `hold-<step>` keeps a step waiting (a stop request ends `start` too), and `start-fails` and
+// `refuse` fail Studio's start and stop. Each step adds a line to `<step>s` when it begins.
 async function standInSite(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'sp-dev-stop-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const server = createServer((_request, response) => response.end('{}')).listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const [bin, project, output] = ['bin', 'app', 'output'].map((name) => join(root, name));
   const studio = join(root, 'wp-studio/dist/cli');
   await Promise.all([bin, project, studio, join(output, 'plugins')].map((path) => mkdir(path, { recursive: true })));
   const { state, marker, owner } = await ownedState(project, true);
+  const session = async () => JSON.parse(await readFile(join(state, 'session.json'), 'utf8')).pid;
+  t.after(async () => {
+    server.close();
+    // A --detach watcher is not a child of this test.
+    await session().then((pid) => process.kill(pid, 'SIGKILL')).catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  });
   await writeFile(marker, JSON.stringify({ ...owner, created: true }));
+  for (const name of ['plugins', 'mu-plugins']) await mkdir(join(owner.site, 'wp-content', name), { recursive: true });
   await writeFile(join(root, 'wp-studio/package.json'), '{"name":"wp-studio","version":"2.7.0"}');
-  await writeFile(join(studio, 'main.mjs'), `
-    import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+  await writeFile(join(root, 'step.cjs'), `
+    const { appendFileSync, existsSync } = require('node:fs');
     process.chdir(${JSON.stringify(root)});
+    exports.step = async (name, ended = () => false) => {
+      appendFileSync(name + 's', name + '\\n');
+      while (existsSync('hold-' + name) && !ended()) await new Promise((done) => setTimeout(done, 10));
+    };
+  `);
+  await writeFile(join(studio, 'main.mjs'), `
+    import { existsSync, rmSync, writeFileSync } from 'node:fs';
+    import { step } from ${JSON.stringify(pathToFileURL(join(root, 'step.cjs')).href)};
     const mode = process.argv[2];
-    const until = async (ready) => { while (!ready() && existsSync(${JSON.stringify(root)})) await new Promise((done) => setTimeout(done, 10)); };
     const fail = (message) => { console.error(message); process.exitCode = 1; };
     if (mode === 'list') console.log(JSON.stringify([{ path: process.argv[process.argv.indexOf('--path') + 1] }]));
-    if (mode === 'status') console.log(JSON.stringify({ isOnline: existsSync('online'), wpVersion: '7.2', siteUrl: 'invalid-url' }));
+    if (mode === 'status') console.log(JSON.stringify({ isOnline: existsSync('online'), wpVersion: '7.2', siteUrl: 'http://127.0.0.1:${server.address().port}' }));
+    if (mode === 'wp' && process.argv[4] === 'list') console.log('[{"name":"spacepress-runtime"}]');
     if (mode === 'start') {
       writeFileSync('online', '');
-      await until(() => existsSync('go') || existsSync(${JSON.stringify(join(state, 'stop'))}));
+      await step('start', () => existsSync(${JSON.stringify(join(state, 'stop'))}));
       if (existsSync('start-fails')) fail('server did not start');
     }
     if (mode === 'stop') {
-      appendFileSync('stops', 'stop\\n');
-      await until(() => !existsSync('hold'));
+      await step('stop');
       if (existsSync('refuse')) fail('server did not stop');
       else { rmSync('online', { force: true }); console.log('server stopped'); }
     }
   `);
-  await writeFile(join(root, 'build'), '');
+  // Node stands in for the compiler: it runs the file named after the command.
+  for (const name of ['build', 'sync']) await writeFile(join(root, name), `require('./step.cjs').step('${name}');`);
   await writeFile(join(project, 'spacepress.config.ts'), '');
-  await writeFile(join(output, 'spacepress-manifest.json'), '{"app":"test"}');
+  await writeFile(join(output, 'spacepress-manifest.json'), '{"app":"test","plugins":{},"dependencies":[],"locales":null}');
   await writeFile(join(output, 'spacepress-deployment.json'), '{}');
   await writeFile(join(output, 'plugins/spacepress-app-test.zip'), '');
+  await mkdir(join(output, 'plugins/spacepress-app-test/sp/app'), { recursive: true });
+  await writeFile(join(output, 'plugins/spacepress-app-test/sp/app/schema.php'), '');
   const runner = fileURLToPath(new URL('./studio.mjs', import.meta.url));
   const run = (...args) => {
     const child = spawn(process.execPath, args, { cwd: root, env: { ...process.env, PATH: bin + delimiter + process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -276,17 +296,19 @@ async function standInSite(t) {
     return child;
   };
   const has = (name) => readFile(join(root, name)).then(() => true, () => false);
+  const start = (...flags) => run(runner, 'start', project, process.execPath, output, '8787', ...flags);
   return {
-    root, state, run, has,
+    root, state, run, has, session, start,
     set: (name) => writeFile(join(root, name), ''),
     unset: (name) => rm(join(root, name)),
-    stops: async () => (await readFile(join(root, 'stops'), 'utf8').catch(() => '')).split('\n').length - 1,
+    count: async (step) => (await readFile(join(root, `${step}s`), 'utf8').catch(() => '')).split('\n').length - 1,
     locked: () => has('app/.sp/dev/session.json'),
     stop: () => run(runner, 'stop', project),
     // Returns while Studio is still starting the site.
     async watch() {
-      const child = run(runner, 'start', project, process.execPath, output, '8787');
-      await until(() => has('online'));
+      await writeFile(join(root, 'hold-start'), '');
+      const child = start();
+      await until(() => has('starts'));
       return child;
     },
   };
@@ -341,39 +363,89 @@ test('dev stop stops a site that is online after its start failed', { timeout: 3
   // A first start can fail after Studio put the site online, before it is recorded as created.
   const marker = join(site.state, 'owner.json');
   await writeFile(marker, JSON.stringify({ ...JSON.parse(await readFile(marker, 'utf8')), created: false }));
-  await Promise.all([mkdir(join(site.state, 'wordpress')), site.set('online')]);
+  await site.set('online');
   assert.equal((await site.stop().ended).code, 0);
   assert.equal(await site.has('online'), false);
 });
 
 test('a dev stop that waits for another one checks the site for itself', { timeout: 30000 }, async (t) => {
   const site = await standInSite(t);
-  await Promise.all(['online', 'hold', 'refuse'].map(site.set));
+  await Promise.all(['online', 'hold-stop', 'refuse'].map(site.set));
   const first = site.stop();
-  await until(site.stops);
+  await until(() => site.count('stop'));
   const second = site.stop();
   await until(() => site.has('app/.sp/dev/stop'));
-  await site.unset('hold');
+  await site.unset('hold-stop');
   assert.deepEqual((await Promise.all([first.ended, second.ended])).map(({ code }) => code), [1, 1]);
-  assert.equal(await site.stops(), 2);
+  assert.equal(await site.count('stop'), 2);
   assert.equal(await site.locked(), false);
 });
 
 test('a closed terminal and repeated signals still stop the site and release the session', { timeout: 30000 }, async (t) => {
   for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
     const site = await standInSite(t);
-    await site.set('hold');
+    await site.set('hold-stop');
     const watcher = await site.watch();
     watcher.stdout.destroy(); watcher.stderr.destroy();
     watcher.kill(signal);
-    await site.set('go');
-    await until(site.stops);
+    await site.unset('hold-start');
+    await until(() => site.count('stop'));
     for (const again of ['SIGINT', 'SIGTERM', 'SIGHUP']) watcher.kill(again);
-    await site.unset('hold');
+    await site.unset('hold-stop');
     assert.equal((await watcher.ended).signal, null, signal);
     assert.equal(await site.has('online'), false, signal);
     assert.equal(await site.locked(), false, signal);
   }
+});
+
+test('dev --detach fails when its start is cancelled before the site is ready', { timeout: 30000 }, async (t) => {
+  await Promise.all(['build', 'start', 'sync'].flatMap((step) => ['signal', 'request'].map(async (by) => {
+    const site = await standInSite(t);
+    await site.set(`hold-${step}`);
+    const launcher = site.start('--detach');
+    await until(() => site.count(step));
+    const stop = by === 'request' && site.stop();
+    if (stop) await until(() => site.has('app/.sp/dev/stop'));
+    else process.kill(await site.session(), 'SIGTERM');
+    await site.unset(`hold-${step}`);
+    const started = await launcher.ended;
+    assert.equal(started.code, 1, `${step} ${by}: ${started.stdout}`);
+    assert.match(started.stderr, /start was cancelled/, `${step} ${by}`);
+    assert.equal(started.stdout, '', `${step} ${by}`);
+    if (stop) assert.equal((await stop.ended).code, 0, step);
+    if (step === 'build') assert.equal(await site.count('start'), 0, by);
+    assert.equal(await site.has('online'), false, `${step} ${by}`);
+    assert.equal(await site.locked(), false, `${step} ${by}`);
+  })));
+});
+
+test('a detached watcher outlives its terminal and still answers dev stop', { timeout: 30000 }, async (t) => {
+  const site = await standInSite(t);
+  const started = await site.start('--detach').ended;
+  assert.equal(started.code, 0, started.stderr);
+  process.kill(await site.session(), 'SIGHUP');
+  // It still rebuilds on save.
+  await writeFile(join(site.root, 'app/spacepress.config.ts'), '// saved');
+  await until(async () => await site.count('build') === 2 || !await site.locked());
+  assert.equal(await site.locked(), true);
+  assert.equal(await site.has('online'), true);
+  assert.equal((await site.stop().ended).code, 0);
+  assert.equal(await site.has('online'), false);
+});
+
+test('interrupting a command while it takes the lock leaves no claim behind', async (t) => {
+  const site = await standInSite(t);
+  await writeFile(join(site.root, 'claim.mjs'), `
+    import { existsSync } from 'node:fs';
+    import { lock } from ${JSON.stringify(new URL('./studio.mjs', import.meta.url).href)};
+    const locked = lock(${JSON.stringify(site.state)});
+    while (!existsSync(${JSON.stringify(join(site.state, 'session-claim'))}));
+    process.kill(process.pid, 'SIGINT');
+    await locked;
+    setInterval(() => {}, 1000);
+  `);
+  assert.equal((await site.run(join(site.root, 'claim.mjs')).ended).signal, 'SIGINT');
+  await (await lock(site.state))();
 });
 
 test('the update box is hidden even when it arrives split across chunks', async () => {

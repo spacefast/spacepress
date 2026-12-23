@@ -268,11 +268,22 @@ function processAlive(pid) {
 // Whether session.json names a running process. Unlike processAlive, an incomplete lock answers false.
 const sessionAlive = (session) => Number.isSafeInteger(session?.pid) && session.pid > 0 && processAlive(session.pid);
 
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
 export async function lock(state) {
   const path = join(state, 'session.json');
   const gate = join(state, 'session-claim');
+  // An interrupted claim would block every later command, so a signal waits until it is over.
+  let interrupted;
+  const defer = (signal) => { interrupted = signal; };
+  for (const signal of STOP_SIGNALS) process.on(signal, defer);
+  const settle = () => {
+    for (const signal of STOP_SIGNALS) process.off(signal, defer);
+    if (interrupted && !process.listenerCount(interrupted)) process.kill(process.pid, interrupted);
+  };
   try { await mkdir(gate); }
   catch (error) {
+    settle();
     if (error.code !== 'EEXIST') throw error;
     throw Object.assign(new Error('Another command is acquiring the development site. If it was interrupted, inspect .sp/dev/session-claim.'), { busy: true });
   }
@@ -289,7 +300,7 @@ export async function lock(state) {
     finally { await file.close(); }
     return () => rm(path, { force: true });
   } finally {
-    await rm(gate, { recursive: true });
+    await rm(gate, { recursive: true }).finally(settle);
   }
 }
 
@@ -1108,14 +1119,15 @@ async function main() {
   let finish;
   const finished = new Promise((resolveDone) => { finish = resolveDone; });
   let frontend, proxy, leaveRunning = false;
-  const stop = async () => {
-    if (stopping) return;
+  // A --detach start outlives the terminal, so a hangup is not for it.
+  const background = Boolean(process.send);
+  const stop = async (reason) => {
+    if (stopping || (background && reason === 'SIGHUP')) return;
     stopping = true;
     watcher?.close(); clearTimeout(timer); clearInterval(stopTimer);
     if (!running) finish();
   };
-  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  for (const signal of signals) process.on(signal, stop);
+  for (const signal of STOP_SIGNALS) process.on(signal, stop);
   // A terminal that is gone fails the next write: stop as its hangup does, never half-way.
   for (const stream of [process.stdout, process.stderr]) stream.on('error', stop);
   const release = await lock(managed.state);
@@ -1223,8 +1235,14 @@ async function main() {
     await atomicJson(managed.marker, managed.owner);
     applied = { prints, schema, spec: JSON.stringify(spec) };
   };
+  // Between the steps of a start: a signal or `spacepress dev stop` cancels the ones left.
+  const checkCancelled = async () => {
+    if (await exists(join(managed.state, 'stop'))) stopping = true;
+    if (stopping) throw new Error('The start was cancelled.');
+  };
   try {
     running = true;
+    await checkCancelled();
     if (!await exists(join(project, 'spacepress.config.ts'))) throw new Error(`No spacepress.config.ts in ${project}`);
     let digest = await sourceDigest(project);
     // --allow-destructive applies to the first build that reaches the site: when the first build
@@ -1249,6 +1267,7 @@ async function main() {
     // persistent launcher) already has its public port assigned to Studio.
     const proxied = !noWatch && (newSite || managed.owner.proxyPort !== undefined);
     const publicPort = managed.owner.proxyPort ?? Number(requestedPort);
+    await checkCancelled();
     if (newSite) {
       await availablePort(Number(requestedPort));
       if (await exists(managed.owner.site) && (await readdir(managed.owner.site)).length) {
@@ -1270,6 +1289,7 @@ async function main() {
       await runStudio(['start', '--skip-browser', '--skip-log-details']);
       siteStarted = true;
     }
+    await checkCancelled();
     const status = await readStatus();
     requireWordPress(status.wpVersion, managed.owner.site);
     const studioUrl = status.siteUrl.replace(/\/$/, '');
@@ -1368,6 +1388,7 @@ async function main() {
       const warning = await adopt();
       if (warning) summary.push(warning);
     }
+    await checkCancelled();
     // Started by --detach: tell the waiting command the site is ready, and whether the first build
     // failed, then let it go.
     if (process.send) {
@@ -1447,12 +1468,12 @@ async function main() {
       // This process no longer rebuilds the site; the URL and port stay for the next start.
       const recorded = await json(statePath).catch(() => null);
       if (recorded && (!state || recorded.pid === process.pid)) {
-        const error = state ? null : { message: 'The last dev start failed. Run spacepress dev again.', diagnostics: [] };
+        const error = state || stopping ? null : { message: 'The last dev start failed. Run spacepress dev again.', diagnostics: [] };
         await atomicJson(statePath, { ...recorded, pid: null, log: null, error });
       }
     } finally {
       await release();
-      for (const signal of signals) process.off(signal, stop);
+      for (const signal of STOP_SIGNALS) process.off(signal, stop);
     }
   }
 }

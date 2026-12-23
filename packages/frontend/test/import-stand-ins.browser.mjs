@@ -43,13 +43,14 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   });
   await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files', import.meta.url)), path.join(root, 'src/spacepress'), { recursive: true });
   const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['View', 'Masked'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: 'sp/components/View.tsx', exportName: name, ssrCases: [] })) });
+  let masks = false;
   const browser = await playwright().chromium.launch({ executablePath: chromiumPath() });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route('**/*', async (route) => {
     const { pathname, hostname, search } = new URL(route.request().url());
     if (pathname.startsWith('/spacepress-islands/')) return route.fulfill({ contentType: 'text/javascript', body: await readFile(path.join(root, 'public', pathname)) });
-    if (pathname === '/masked') return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><div data-sp-react-island="demo/Masked" data-sp-props='{"data":${search === '?data'}}'></div><script type="module" src="${manifest['demo/Masked'].scripts[0]}"></script>` });
+    if (pathname === '/masked' || pathname === '/post/7' && masks) return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><div data-sp-react-island="demo/Masked" data-sp-props='{"data":${search === '?data'}}'></div><script type="module" src="${manifest['demo/Masked'].scripts[0]}"></script>` });
     if (pathname === '/a.png') return route.fulfill({ status: 404 });
     return route.fulfill({ contentType: 'text/html', body: pathname === '/' && hostname === 'site.test' ? `<!doctype html><body><div data-sp-react-island="demo/View" data-sp-props="{}"></div><script type="module" src="${manifest['demo/View'].scripts[0]}"></script>` : '<!doctype html><p>loaded</p>' });
   });
@@ -94,12 +95,18 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
     await page.click('#modal');
     return page.evaluate(() => window.asked);
   };
+  masks = true;
   assert.deepEqual(await masked('/masked'), []);
   await shows('7 / /post/7');
+  // Reloading opens the page of that address, and nothing of the other one is left.
+  await page.reload();
+  await shows('none / /post/7');
   await page.goBack();
   await shows('none / /');
   // A page with data needs the server's answer for the new address.
   assert.deepEqual(await masked('/masked?data'), ['http://site.test/post/7']);
+
+  masks = false;
 
   // With no router on the page, the browser loads the address.
   await page.goto('http://site.test/');

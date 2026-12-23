@@ -23,6 +23,11 @@ const listen = (run: () => void) => {
   return () => { changed.delete(run); window.removeEventListener("popstate", update); window.removeEventListener("hashchange", update); document.removeEventListener("sp:navigated", update); };
 };
 const current = () => window.location.pathname + window.location.search + window.location.hash;
+// The browser keeps an entry's state when it reloads, and then the page of the address itself is open.
+if (typeof window !== "undefined" && window.history.state?.spShown !== undefined) {
+  const { spShown: _shown, spMask: _mask, ...state } = window.history.state;
+  window.history.replaceState(state, "");
+}
 /** The search the page reads: the address's own, or the one of the `href` shown at that address. */
 const search = (): string => window.history.state?.spMask ?? window.location.search;
 const plain = (path: string) => path.replace(/(.)\/$/, "$1");

@@ -1,4 +1,5 @@
 import {
+  abilityNamespace,
   allowed,
   decodeHtmlEntities,
   hasSystemAuthor,
@@ -169,6 +170,7 @@ export class SpacepressAdminClient {
   readonly readable?: string[];
   private schemaPromise: Promise<Schema> | null = null;
   private rolePromise: Promise<string> | null = null;
+  private resolvedAppName?: string;
 
   constructor(options: SpacepressAdminClientOptions) {
     this.transport = options.transport;
@@ -180,14 +182,21 @@ export class SpacepressAdminClient {
     this.inferNativePostEditor = options.inferNativePostEditor ?? false;
     this.readable = options.readable;
     if (options.parsedSchema) {
+      this.resolvedAppName = options.parsedSchema.name;
       this.schemaPromise = Promise.resolve(options.parsedSchema);
     } else if (options.initialSchema !== undefined) {
       try {
-        this.schemaPromise = Promise.resolve(parseDescribedSchema(options.initialSchema));
+        const parsed = parseDescribedSchema(options.initialSchema);
+        this.resolvedAppName = parsed.name;
+        this.schemaPromise = Promise.resolve(parsed);
       } catch {
         this.schemaPromise = null;
       }
     }
+  }
+
+  get appName(): string | undefined {
+    return this.resolvedAppName;
   }
 
   get role(): string {
@@ -283,7 +292,11 @@ export class SpacepressAdminClient {
   schema(options?: { force?: boolean }): Promise<Schema> {
     if (!options?.force && this.schemaPromise) return this.schemaPromise;
     const pending = this.requestJson({ path: this.apiPrefix })
-      .then((described) => parseDescribedSchema(described))
+      .then((described) => {
+        const parsed = parseDescribedSchema(described);
+        this.resolvedAppName = parsed.name;
+        return parsed;
+      })
       .catch((error: unknown) => {
         if (this.schemaPromise === pending) this.schemaPromise = null;
         throw error;
@@ -380,19 +393,48 @@ export class SpacepressAdminClient {
     return fields;
   }
 
-  viewLink(c: Collection, row: Row): string | undefined {
-    if (row.status !== "published" || "_link" in c.columns) return undefined;
-    const link = safeHref(row._link);
-    if (!link) return undefined;
-    if (this.nativeConfig(c.name)) return link;
-    if (c.kindType !== "post" || !link.startsWith("/") || !this.publicUrl) return undefined;
+  private resolvePublicHref(link: string): string | undefined {
+    if (!link.startsWith("/")) return link;
+    if (!this.publicUrl) return undefined;
     try {
       const base = new URL(this.publicUrl);
       const url = new URL(link, base);
-      return url.origin === base.origin && !url.username && !url.password ? safeHref(url.href) : undefined;
+      return url.origin === base.origin && !url.username && !url.password
+        ? safeHref(url.href)
+        : undefined;
     } catch {
       return undefined;
     }
+  }
+
+  viewLink(c: Collection, row: Row): string | undefined {
+    if (row.status !== "published") return undefined;
+    if (c.commerce === "product") {
+      const productUrl = safeHref(row.url);
+      if (productUrl) return this.resolvePublicHref(productUrl);
+    }
+    if ("_link" in c.columns) return undefined;
+    const link = safeHref(row._link);
+    if (!link) return undefined;
+    if (this.nativeConfig(c.name)) return link;
+    if (c.kindType !== "post" || !link.startsWith("/")) return undefined;
+    return this.resolvePublicHref(link);
+  }
+
+  async completeOrder(id: number): Promise<void> {
+    if (!Number.isSafeInteger(id) || id < 1) {
+      throw new Error("Invalid order ID.");
+    }
+    const schema = await this.schema();
+    const namespace = schema.name ? abilityNamespace(schema.name) : "";
+    if (!namespace) {
+      throw new Error("Order actions are unavailable for this store.");
+    }
+    await this.requestJson({
+      method: "POST",
+      path: `/wp-abilities/v1/abilities/${encodeURIComponent(namespace)}/complete-order/run`,
+      body: { input: { id } },
+    });
   }
 
   toNative(c: Collection, values: Row): Row {

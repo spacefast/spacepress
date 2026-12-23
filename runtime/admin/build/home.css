@@ -1247,6 +1247,228 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   }
 }
 
+/* Commerce & metadata */
+.sp-ui-row-title-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.sp-ui-row-external-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--sp-radius-sm);
+  color: var(--sp-muted-fg);
+  text-decoration: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.sp-ui-row-external-link:hover,
+.sp-ui-row-external-link:focus-visible {
+  color: var(--sp-fg);
+  background: var(--sp-muted);
+}
+
+.sp-ui-row-external-link:focus-visible {
+  outline: 2px solid var(--sp-ring);
+  outline-offset: 1px;
+}
+
+.sp-ui-uid-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sp-ui-uid-value {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* Order detail */
+.sp-ui-order-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 960px;
+}
+
+.sp-ui-order-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+  padding: 16px 20px;
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-md);
+  background: var(--sp-card);
+}
+
+.sp-ui-order-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 110px;
+}
+
+.sp-ui-order-meta-label {
+  font-size: 12px;
+  color: var(--sp-muted-fg);
+}
+
+.sp-ui-order-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-md);
+  background: var(--sp-bg);
+}
+
+.sp-ui-order-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sp-ui-order-table-wrap {
+  overflow-x: auto;
+}
+
+.sp-ui-order-items-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.sp-ui-order-items-table th,
+.sp-ui-order-items-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--sp-border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.sp-ui-order-items-table th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sp-muted-fg);
+}
+
+.sp-ui-order-items-table .sp-ui-order-num {
+  text-align: end;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-ui-order-item-name {
+  font-weight: 500;
+}
+
+.sp-ui-order-totals {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 0 auto;
+  min-width: 240px;
+  max-width: 100%;
+}
+
+.sp-ui-order-total-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  font-size: 14px;
+}
+
+.sp-ui-order-total-row dt {
+  color: var(--sp-muted-fg);
+}
+
+.sp-ui-order-total-row dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-ui-order-total-grand {
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--sp-border);
+  font-weight: 600;
+}
+
+.sp-ui-order-total-grand dt {
+  color: var(--sp-fg);
+}
+
+.sp-ui-order-addresses {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.sp-ui-order-address {
+  font-style: normal;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.5;
+}
+
+.sp-ui-order-address-name {
+  font-weight: 500;
+}
+
+.sp-ui-order-contact {
+  margin-top: 4px;
+}
+
+.sp-ui-order-contact a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sp-ui-order-muted {
+  margin: 0;
+  color: var(--sp-muted-fg);
+}
+
+.sp-ui-order-refunds {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sp-ui-order-refund-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+@container (max-width: 640px) {
+  .sp-ui-order-addresses {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sp-ui-order-totals {
+    min-width: 0;
+    width: 100%;
+  }
+}
+
 .sp-ui-root.sp-home {
   box-sizing: border-box;
   flex-shrink: 0;

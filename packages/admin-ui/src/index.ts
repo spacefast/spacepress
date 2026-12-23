@@ -6,5 +6,6 @@ export * from "./components/Fields.js";
 export * from "./components/DocumentForm.js";
 export * from "./components/CollectionList.js";
 export * from "./components/CollectionScreens.js";
+export * from "./components/OrderDetailView.js";
 export * from "./SpacePressAdmin.js";
 export * from "./components/PeopleView.js";

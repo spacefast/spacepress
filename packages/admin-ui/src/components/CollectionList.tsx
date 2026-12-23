@@ -1,4 +1,4 @@
-import { moreHorizontal } from "@wordpress/icons";
+import { external, moreHorizontal } from "@wordpress/icons";
 import {
   AlertDialog,
   Badge,
@@ -23,6 +23,13 @@ import {
 } from "react";
 
 import { buttonProps } from "./buttonProps.js";
+import {
+  formatAvailability,
+  formatOrderCustomer,
+  formatOrderLinesSummary,
+  formatOrderMoney,
+  statusIntent,
+} from "./commerce.js";
 import { formatErrorMessage, type ListResult, type SpacepressAdminClient } from "../client.js";
 import {
   allowed,
@@ -66,6 +73,10 @@ export type CollectionListProps = {
   onReview?: (row: Row) => void;
   /** Mounted in the open menu when the list response has no public link. */
   renderRowView?: (row: Row) => ReactNode;
+  /** Optional anchor props builder for direct public View links (e.g. Spacefast account handoff). */
+  getViewLinkProps?: (
+    url: string,
+  ) => Pick<AnchorHTMLAttributes<HTMLAnchorElement>, "href" | "onClick" | "rel">;
   /** Optional controlled visible secondary columns (for persisted table view preferences). */
   visibleColumns?: string[];
   onVisibleColumnsChange?: (columns: string[]) => void;
@@ -90,31 +101,16 @@ function formatDate(value: unknown): string {
   return dateFormatter.format(parsed);
 }
 
-function statusIntent(status: string) {
-  switch (status.toLowerCase()) {
-    case "published":
-    case "publish":
-    case "active":
-    case "completed":
-    case "paid":
-      return "stable";
-    case "scheduled":
-    case "future":
-    case "processing":
-      return "informational";
-    case "pending":
-    case "review":
-    case "private":
-      return "medium";
-    case "failed":
-    case "cancelled":
-    case "canceled":
-    case "trash":
-    case "archived":
-      return "high";
-    default:
-      return "draft";
+/** A column's table heading. Native lists show the modified date as "Updated"; orders name what each cell holds. */
+function columnHeading(c: Collection, colId: string): string {
+  if (colId === "_modified") return "Updated";
+  if (c.commerce === "order") {
+    if (colId === c.primaryKey) return "Order";
+    if (colId === "billing") return "Customer";
+    if (colId === "lines") return "Products";
+    if (colId === "createdAt") return "Date";
   }
+  return c.columns[colId]?.label ?? humanLabel(colId);
 }
 
 const NON_SORTABLE_COLUMN_TYPES = new Set([
@@ -195,9 +191,47 @@ function formatCellText(value: unknown): string {
   return cellText(value) ?? EMPTY_CELL;
 }
 
-function renderCellValue(id: string, col: Column | undefined, value: unknown): ReactNode {
+function renderCellValue(c: Collection, id: string, col: Column | undefined, row: Row): ReactNode {
+  const value = row[id];
   if (id === "_modified") {
     return <span className="sp-ui-cell-muted">{formatDate(value)}</span>;
+  }
+  if (c.commerce === "order") {
+    if (id === "billing") {
+      return <bdi className="sp-ui-cell-truncate">{formatOrderCustomer(row)}</bdi>;
+    }
+    if (id === "lines") {
+      const summary = formatOrderLinesSummary(value);
+      return summary ? (
+        <span className="sp-ui-cell-truncate" title={summary.full}>
+          {summary.short}
+        </span>
+      ) : (
+        <span className="sp-ui-cell-muted">—</span>
+      );
+    }
+    if (
+      id === "total" ||
+      id === "subtotal" ||
+      id === "discountTotal" ||
+      id === "shippingTotal" ||
+      id === "taxTotal"
+    ) {
+      const formatted = formatOrderMoney(value, row.currency);
+      return formatted === "—" ? (
+        <span className="sp-ui-cell-muted">—</span>
+      ) : (
+        <span className="sp-ui-cell-truncate">{formatted}</span>
+      );
+    }
+  }
+  if (c.commerce === "product" && id === "availability" && typeof value === "string" && value) {
+    const availability = formatAvailability(value);
+    return (
+      <Badge className="sp-ui-badge" intent={availability.intent}>
+        {availability.label}
+      </Badge>
+    );
   }
   if (value === null || value === undefined || value === "") {
     return <span className="sp-ui-cell-muted">—</span>;
@@ -235,11 +269,6 @@ function renderCellValue(id: string, col: Column | undefined, value: unknown): R
 }
 
 const MAX_PAGE_SIZE = 100;
-
-/** A column's table heading: the native list's modified date reads "Updated". */
-function columnHeading(c: Collection, colId: string): string {
-  return colId === "_modified" ? "Updated" : (c.columns[colId]?.label ?? humanLabel(colId));
-}
 
 /** A table heading that sorts by its column when the column can be ordered. */
 function SortableHeader({
@@ -460,11 +489,13 @@ export function CollectionViewMenuItem(
 function RowActions({
   title,
   view,
+  editLabel = "Edit",
   onEdit,
   onDelete,
 }: {
   title: string;
   view: ReactNode;
+  editLabel?: string;
   onEdit: () => void;
   onDelete?: (trigger: HTMLButtonElement | null) => void;
 }) {
@@ -483,7 +514,7 @@ function RowActions({
         positioner={<Menu.Positioner align="end" />}
       >
         <Menu.Item onClick={onEdit}>
-          <Menu.ItemLabel>Edit</Menu.ItemLabel>
+          <Menu.ItemLabel>{editLabel}</Menu.ItemLabel>
         </Menu.Item>
         {view}
         {onDelete && (
@@ -527,6 +558,7 @@ export function CollectionListView({
   getReviewHref,
   onReview,
   renderRowView,
+  getViewLinkProps,
   visibleColumns,
   onVisibleColumnsChange,
   onResetView,
@@ -565,6 +597,8 @@ export function CollectionListView({
   const singular = singularLabel(c);
   const isNative = Boolean(client.nativeConfig(c.name));
   const canCreate = client.canCreate(c);
+  const canEdit =
+    allowed(c.access.update, client.role) || client.contributorId(c) !== undefined;
   const canDelete = client.contributorId(c) === undefined && allowed(c.access.delete, client.role);
 
   const { titleField, available: availableSecondaryColumns, defaults: defaultSecondaryColumns } =
@@ -839,7 +873,7 @@ export function CollectionListView({
                     </th>
                   ) : null}
                   <SortableHeader
-                    heading={c.columns[titleField]?.label ?? humanLabel(titleField)}
+                    heading={columnHeading(c, titleField)}
                     sortable={isSortableColumn(c, titleField, isNative, client.role)}
                     active={orderBy === titleField}
                     direction={direction}
@@ -881,9 +915,17 @@ export function CollectionListView({
                   const id = rowId(row);
                   const checked = selected.has(id);
                   const title = cellText(row[titleField]);
-                  const titleText = title ?? EMPTY_CELL;
+                  const titleText =
+                    title === undefined
+                      ? EMPTY_CELL
+                      : c.commerce === "order" && titleField === c.primaryKey
+                        ? `#${title}`
+                        : title;
                   const href = safeHref(getRowHref?.(row));
                   const link = client.viewLink(c, row);
+                  const viewAnchorProps = link
+                    ? (getViewLinkProps?.(link) ?? { href: link, rel: "noopener noreferrer" })
+                    : undefined;
                   const review = state.kind === "ready" && state.value.proposalIds?.includes(Number(id))
                     ? safeHref(getReviewHref?.(row))
                     : undefined;
@@ -906,30 +948,44 @@ export function CollectionListView({
                         </td>
                       ) : null}
                       <td>
-                        {href ? (
-                          <Link
-                            variant="unstyled"
-                            href={href}
-                            className="sp-ui-row-title"
-                            onClick={(e) => {
-                              if (isPlainClick(e)) {
-                                e.preventDefault();
-                                onEdit(row);
-                              }
-                            }}
-                          >
-                            {titleText}
-                          </Link>
-                        ) : (
-                          <Button
-                            variant="unstyled"
-                            type="button"
-                            className="sp-ui-row-title"
-                            onClick={() => onEdit(row)}
-                          >
-                            {titleText}
-                          </Button>
-                        )}
+                        <div className="sp-ui-row-title-cell">
+                          {href ? (
+                            <Link
+                              variant="unstyled"
+                              href={href}
+                              className="sp-ui-row-title"
+                              onClick={(e) => {
+                                if (isPlainClick(e)) {
+                                  e.preventDefault();
+                                  onEdit(row);
+                                }
+                              }}
+                            >
+                              {titleText}
+                            </Link>
+                          ) : (
+                            <Button
+                              variant="unstyled"
+                              type="button"
+                              className="sp-ui-row-title"
+                              onClick={() => onEdit(row)}
+                            >
+                              {titleText}
+                            </Button>
+                          )}
+                          {c.commerce === "product" && viewAnchorProps?.href ? (
+                            <a
+                              {...viewAnchorProps}
+                              target="_blank"
+                              rel={viewAnchorProps.rel ?? "noopener noreferrer"}
+                              className="sp-ui-row-external-link"
+                              aria-label={`View ${titleText} on storefront`}
+                              title="View on storefront"
+                            >
+                              <Icon icon={external} size={16} aria-hidden />
+                            </a>
+                          ) : null}
+                        </div>
                         {review && (
                           <Link href={review} className="sp-ui-review-link" onClick={(event) => {
                             if (onReview && isPlainClick(event)) {
@@ -952,12 +1008,19 @@ export function CollectionListView({
                             </td>
                           );
                         }
-                        return <td key={colId}>{renderCellValue(colId, c.columns[colId], row[colId])}</td>;
+                        return <td key={colId}>{renderCellValue(c, colId, c.columns[colId], row)}</td>;
                       })}
                       <td>
                         <RowActions
-                          title={title ?? `${singular} #${id}`}
-                          view={link ? <CollectionViewMenuItem href={link} /> : renderRowView?.(row)}
+                          title={title === undefined ? `${singular} #${id}` : titleText}
+                          editLabel={canEdit ? "Edit" : "View details"}
+                          view={
+                            viewAnchorProps?.href ? (
+                              <CollectionViewMenuItem {...viewAnchorProps} />
+                            ) : (
+                              renderRowView?.(row)
+                            )
+                          }
                           onEdit={() => onEdit(row)}
                           onDelete={canDelete ? (trigger) => openConfirmDelete([row], trigger) : undefined}
                         />
@@ -1015,7 +1078,7 @@ export function CollectionListView({
           {headerActions}
           {state.kind === "loading" && loaded !== c ? (
             <span className="sp-ui-placeholder sp-ui-placeholder-action" />
-          ) : state.kind !== "error" ? (
+          ) : state.kind !== "error" && (canCreate || c.commerce !== "order") ? (
             <Button
               focusableWhenDisabled={false}
               type="button"

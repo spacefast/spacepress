@@ -2314,7 +2314,7 @@ describe("@spacepress/admin-ui components", () => {
       </AdminClientProvider>,
     );
 
-    await screen.findByRole("button", { name: "10" });
+    await screen.findByRole("button", { name: "#10" });
 
     // Non-allowed order columns render plain text headers without sort buttons.
     for (const label of ["Paid At", "Payment Method"]) {
@@ -2324,9 +2324,9 @@ describe("@spacepress/admin-ui components", () => {
     }
     expect(queryChanges).toHaveLength(0);
 
-    // Allowed order column (Created At) remains sortable.
-    const createdHeader = screen.getByRole("columnheader", { name: "Created At" });
-    await user.click(within(createdHeader).getByRole("button", { name: "Created At" }));
+    // Allowed order column (createdAt, headed "Date") remains sortable.
+    const createdHeader = screen.getByRole("columnheader", { name: "Date" });
+    await user.click(within(createdHeader).getByRole("button", { name: "Date" }));
     expect(queryChanges).toEqual([
       expect.objectContaining({ page: 1, orderBy: "createdAt", direction: "desc" }),
     ]);
@@ -2355,5 +2355,84 @@ describe("@spacepress/admin-ui components", () => {
     expect(queryChanges).toEqual([
       expect.objectContaining({ page: 1, orderBy: "brand", direction: "desc" }),
     ]);
+  });
+
+  const ORDERS: Collection = {
+    name: "orders", label: "Orders", primaryKey: "id", commerce: "order",
+    access: { read: "admin", create: false, update: false, delete: false },
+    columns: columns({
+      id: { type: "integer", autoIncrement: true },
+      status: { type: "text" }, currency: { type: "text" }, customer: { type: "integer" },
+      billing: { type: "json" }, lines: { type: "json" }, total: { type: "text" }, createdAt: { type: "timestamp" },
+    }),
+  };
+  const ORDER: Row = {
+    id: 42, status: "processing", currency: "EUR", createdAt: "2026-05-01T10:00:00Z",
+    subtotal: "30.00", shippingTotal: "5.00", discountTotal: "0.00", taxTotal: "0", total: "35.00",
+    billing: { first_name: "Maya", last_name: "Chen", email: "maya@example.test", city: "Lisbon" },
+    lines: [{ id: 1, name: "Mug", quantity: 2, total: "20.00" }, { id: 2, name: "Cap", quantity: 1, total: "5.00" },
+      { id: 3, name: "Pin", quantity: 1, total: "5.00" }],
+    refunds: [{ id: 9, amount: "5.00", reason: "Chipped", createdAt: "2026-05-02T10:00:00Z" }],
+  };
+
+  test("the orders list names the buyer and items, and offers details instead of New or Edit", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: [ORDER, { id: 43, status: "pending", customer: 8 }] } }));
+    render(<AdminClientProvider client={client}><CollectionList collection={ORDERS} query={{ page: 1, perPage: 20 }} onQueryChange={jest.fn()} onCreate={jest.fn()} onEdit={jest.fn()} /></AdminClientProvider>);
+    const row = (await screen.findByText("#42")).closest("tr")!;
+    expect(within(row).getByText("Maya Chen")).toBeTruthy();
+    expect(within(row).getByText("2× Mug, 1× Cap +1 more")).toBeTruthy();
+    expect(within(row).getByText("35.00 EUR")).toBeTruthy();
+    expect(screen.getByText("Customer #8")).toBeTruthy();
+    // The arrow marks the default sort, newest order first.
+    expect(screen.getAllByRole("columnheader").map((th) => th.textContent)).toEqual(
+      ["Order ↓", "Customer", "Products", "Status", "Total", "Date", "Actions"],
+    );
+    expect(screen.queryByRole("button", { name: /new order/i })).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: /actions/i }));
+    expect(await screen.findByText("View details")).toBeTruthy();
+  });
+
+  test.each(["admin", "editor"])("order details show totals and refunds, and only an admin can ship (%s)", async (role) => {
+    let status = "processing";
+    let fail = true;
+    const client = makeClient((req) => {
+      if (req.path.includes("/complete-order/run")) {
+        if (fail) return { status: 500, headers: {}, body: { message: "Mail server down" } };
+        status = "completed";
+        return { status: 200, headers: {}, body: {} };
+      }
+      if (req.path === "/spacepress/v1") return { status: 200, headers: {}, body: { name: "shop", collections: {}, globals: {} } };
+      return { status: 200, headers: {}, body: { data: { ...ORDER, status } } };
+    }, { role });
+    render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
+    // The heading is up while the order loads, so wait for the order itself.
+    const items = await screen.findByRole("region", { name: "Items" });
+    expect(screen.getByRole("heading", { name: "Order #42" })).toBeTruthy();
+    expect(within(items).getByText("35.00 EUR")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Refunds" })).getByText(/Chipped/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "maya@example.test" })).toBeTruthy();
+    expect(document.querySelector("form")).toBeNull();
+    const ship = screen.queryByRole("button", { name: "Mark as shipped" });
+    if (role !== "admin") {
+      expect(ship).toBeNull();
+      return;
+    }
+    await userEvent.click(ship!);
+    expect((await screen.findByRole("alert")).textContent).toContain("Mail server down");
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Mark as shipped" }));
+    expect((await screen.findByRole("status")).textContent).toBe("Order marked as shipped.");
+    expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
+  });
+
+  test("a system UID is shown to copy but is never an editable field", async () => {
+    const collection: Collection = {
+      name: "tags", label: "Tags", primaryKey: "id", title: "name", access: { read: "anyone", create: "editor", update: "editor" },
+      columns: columns({ id: { type: "integer", autoIncrement: true }, name: { type: "text" }, uid: { type: "text", system: true } }),
+    };
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: { id: 3, name: "News", uid: "tag-abc" } } }));
+    render(<AdminClientProvider client={client}><EditDocumentView collection={collection} id="3" onBack={jest.fn()} /></AdminClientProvider>);
+    expect((await screen.findByText("tag-abc")).tagName).toBe("CODE");
+    expect(screen.getAllByRole("textbox").map((input) => (input as HTMLInputElement).value)).toEqual(["News"]);
   });
 });

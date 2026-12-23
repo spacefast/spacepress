@@ -200,7 +200,10 @@ final class ThemeStyles {
 			wp_deregister_style( 'global-styles' ); // Dequeued before it was printed: the footer starts afresh.
 			return;
 		}
-		$head = (array) wp_styles()->get_data( 'global-styles', 'after' );
+		$head = wp_styles()->get_data( 'global-styles', 'after' );
+		if ( ! is_array( $head ) || array() === $head ) {
+			return; // Deregistered once printed: nothing tells what is new, and the head has them.
+		}
 		add_action(
 			'wp_print_footer_scripts',
 			static function () use ( $head ): void {

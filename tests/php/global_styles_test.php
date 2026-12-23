@@ -102,6 +102,9 @@ if ( 'late block' === $plugin ) {
 	} );
 } elseif ( str_starts_with( $plugin, 'adds on ' ) ) {
 	add_action( substr( $plugin, 8 ), static fn () => wp_add_inline_style( 'global-styles', '.added{color: #123456}' ), 5 );
+} elseif ( 'deregisters' === $plugin ) {
+	// Added after WordPress's own at this priority, which prints the head's styles.
+	add_action( 'wp_head', static fn () => wp_deregister_style( 'global-styles' ), 8 );
 } elseif ( 'removes' === $plugin ) {
 	add_action( 'init', static function (): void {
 		remove_action( 'wp_enqueue_scripts', 'wp_enqueue_global_styles' );
@@ -175,6 +178,7 @@ eq( 'a plugin removes them', $printed( '/plain/', 'removes' ), array( array( 0, 
 // A block the head knew nothing of, and one it did.
 eq( 'a late block\'s styles are printed once', $printed( '/plain/', 'late block' ), array( array( 1, 0 ), array( 0, 1 ) ) );
 eq( 'and not again for a block the page has', $printed( '/quote/', 'late block' ), array( array( 1, 1 ), array( 0, 0 ) ) );
+eq( 'nor when a plugin deregisters them once printed', $printed( '/plain/', 'deregisters' ), array( array( 1, 0 ), array( 0, 0 ) ) );
 // A plugin's own CSS, added to them after the head: printed once too.
 foreach ( array( 'wp_body_open', 'wp_footer' ) as $hook ) {
 	eq( "what a plugin adds on $hook is printed", $printed( '/plain/', "adds on $hook" ), array( array( 1, 0 ), array( 0, 1 ) ) );

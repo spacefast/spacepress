@@ -195,7 +195,7 @@ final class Cache {
 		self::send( $cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** The `Cache-Control` WordPress sent for an address it has no post for, as {@see from_core()} marked it. */
+	/** The marked `Cache-Control` nobody asked for: WordPress's own ({@see from_core()}) or a prerender's ({@see prerendered()}). */
 	private static ?string $core = null;
 	/** Code asked for no caching in this request, whatever replaced its header since. */
 	private static bool $asked = false;
@@ -261,6 +261,12 @@ final class Cache {
 			self::$core                = $headers['Cache-Control'];
 		}
 		return $headers;
+	}
+
+	/** A prerender's answer is private whatever its code asks; marked, so that asked() still sees what a hook asks later. */
+	public static function prerendered(): void {
+		self::$core = self::PRIVATE . ', private';
+		header( 'Cache-Control: ' . self::$core );
 	}
 
 	/** WordPress's no-cache `Cache-Control` before any filter. */

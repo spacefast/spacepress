@@ -124,6 +124,7 @@ function batcache_cancel(): void {
 		header( 'X-Test-Batcache: cancel' );
 	}
 }
+add_filter( 'sp_nginx_static_mirror', '__return_true' );
 add_shortcode( 'asks', static function (): string {
 	nocache_headers();
 	return '<p>Shortcode</p>';
@@ -256,5 +257,40 @@ eq( 'and a route handler\'s public answer', $answer( '/data.json', 'init asks' )
 // The read index holds the pages a shared cache may keep, and no other.
 $recorded = $GLOBALS['wpdb']->get_col( "SELECT DISTINCT url FROM {$GLOBALS['wpdb']->prefix}sp__app_reads" );
 eq( 'a page that asks is not recorded', array_values( array_intersect( array( '/asks/', '/raw/', '/shortcode/', '/asks.md' ), $recorded ) ), array() );
+
+// ---- prebuilt pages ------------------------------------------------------------------------------
+$prebuilt = static fn ( string $path ): array => array( isset( wpHttp( $url . $path )['headers']['x-spacepress-prebuilt'] ), $answer( $path ) );
+$stored   = static function (): array {
+	$names = array_map( static fn ( string $file ): string => basename( $file, '.html' ), glob( \SpacePress\Render\Prebuilt::dir() . '/*.html' ) ?: array() );
+	sort( $names );
+	return $names;
+};
+\SpacePress\Render\Prebuilt::build();
+eq( 'only a page nobody asked about is stored', $stored(), array( 'plain' ) );
+eq( 'and served from its file', $prebuilt( '/plain/' ), array( true, $public ) );
+eq( 'the others render per request', $prebuilt( '/asks/' ), array( false, $kept ) );
+$c = \SpacePress\Wp\NginxStatic::mirrorRoot() . '/c';
+check( 'the web server\'s copy holds the page', is_file( "$c/plain/index.html" ) );
+check( 'and none of the others', ! is_dir( "$c/asks" ) && ! is_dir( "$c/raw" ) && ! is_dir( "$c/shortcode" ) && ! is_dir( "$c/cookie" ) );
+// A plugin that starts to ask: the stored copy goes at the next build, whichever hook it asks on.
+foreach ( array( 'init', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
+	foreach ( array( 'asks', 'session' ) as $what ) {
+		update_option( 'test_plugin', "$hook $what" );
+		\SpacePress\Render\Prebuilt::build();
+		eq( "nothing is stored when a plugin's $what runs on $hook", array( $stored(), is_file( "$c/plain/index.html" ) ), array( array(), false ) );
+		delete_option( 'test_plugin' );
+		\SpacePress\Render\Prebuilt::build();
+		eq( 'and the page is again after it stops', $stored(), array( 'plain' ) );
+	}
+}
+// Copies an earlier runtime stored are not served once the runtime is updated.
+file_put_contents( \SpacePress\Render\Prebuilt::dir() . '/asks.html', '<p>Stored before</p>' );
+check( 'an earlier runtime serves its stored copy', $prebuilt( '/asks/' )[0] );
+$runtime = $site->content . '/plugins/spacepress-runtime/spacepress-runtime.php';
+$source  = (string) file_get_contents( $runtime );
+$updated = str_replace( "'SP_RUNTIME_HASH', 'tests'", "'SP_RUNTIME_HASH', 'updated'", $source );
+check( 'the runtime is updated', $updated !== $source );
+file_put_contents( $runtime, $updated );
+eq( 'the updated one renders the page instead', $prebuilt( '/asks/' ), array( false, $kept ) );
 
 finish( 'no_cache_headers_test' );

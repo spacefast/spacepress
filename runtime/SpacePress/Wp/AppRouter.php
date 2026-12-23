@@ -2696,6 +2696,7 @@ final class AppRouter {
 		if ( \SpacePress\Render\Prebuilt::prerendering() ) {
 			// The prebuild writes a file only from an answer the router rendered for it.
 			header( 'X-SpacePress-Prerendered: 1' );
+			\SpacePress\Render\Cache::prerendered();
 		}
 		header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
 		// SpacePress writes the only <title> and canonical for its pages.
@@ -2783,7 +2784,8 @@ final class AppRouter {
 		if ( ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) === 'HEAD' ) {
 			exit;
 		}
-		if ( str_starts_with( $this->cacheControl, 'public' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		// Held until the page is printed: what a hook asks for on the way decides its headers.
+		if ( str_starts_with( $this->cacheControl, 'public' ) || \SpacePress\Render\Prebuilt::prerendering() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			ob_start();
 		}
 		\SpacePress\Render\Forms::expire( 'document' );
@@ -2791,6 +2793,12 @@ final class AppRouter {
 	}
 
 	private function finishPage( int $status ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( \SpacePress\Render\Prebuilt::prerendering() && ! headers_sent() ) {
+			if ( 200 === $status && \SpacePress\Render\Cache::asked() ) {
+				\SpacePress\Render\Prebuilt::unrecorded();
+			}
+			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+		}
 		if ( str_starts_with( $this->cacheControl, 'public' ) && ! headers_sent() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			// Core or a plugin can enqueue a nonce or set a cookie while the document is printed.
 			\SpacePress\Render\Cache::finishPage( $this->cacheControl, $status ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

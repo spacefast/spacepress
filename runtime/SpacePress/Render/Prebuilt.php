@@ -40,6 +40,8 @@ final class Prebuilt {
 	public const REFUSED = 'X-SpacePress-Prerender-Refused';
 	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
+	/** REFUSED's value for a prerender whose code asked for no caching (Cache::asked()). */
+	public const ASKED = 'no-caching';
 	public const ACTION     = 'sp_prebuild';
 	public const ROUTE      = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
@@ -358,10 +360,11 @@ final class Prebuilt {
 	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
 	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
 	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
+	 * The same for a render whose code asked for no caching.
 	 */
 	public static function unrecorded(): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
-			self::refuse( self::UNRECORDED );
+			self::refuse( Cache::asked() ? self::ASKED : self::UNRECORDED );
 		}
 	}
 
@@ -893,6 +896,8 @@ final class Prebuilt {
 			\SpacePress\Wp\NginxStatic::purgePaths( array( $path ) );
 			if ( self::UNRECORDED === $refused ) {
 				error_log( "SpacePress: $path is prebuilt, but the page cache's read index could not record its render (an address longer than the index holds?), so no write would rebuild its file; it renders per request instead" );
+			} elseif ( self::ASKED === $refused ) {
+				error_log( "SpacePress: $path is prebuilt, but its code asked for no caching; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
 				error_log( "SpacePress: $path is prebuilt, and its render called $refused; it renders per request instead" );
 			}

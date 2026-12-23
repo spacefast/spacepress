@@ -41,7 +41,8 @@ use SpacePress\Viewer;
  * WordPress resolves a query.
  *
  * When `sp/app/` exists, SpacePress owns the front end: a URL no route matches renders
- * `not-found.tsx` or the built-in 404. Singular posts WordPress resolves use the app layout.
+ * `not-found.tsx` or the built-in 404. Singular posts WordPress resolves use the app layout, except
+ * the installer's sample page, which is a 404 until someone edits it.
  * WordPress still handles archives and feeds.
  *
  * An anonymous visitor's render of a page without a guard is cacheable (Batcache and
@@ -678,6 +679,9 @@ final class AppRouter {
 		if ( $unrouted_singular ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
+				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
+					$this->notFound();
+				}
 				if ( null !== $this->plugin->unavailable() ) {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
@@ -1452,6 +1456,33 @@ final class AppRouter {
 	}
 
 	/**
+	 * The head of the page a signed-out visitor gets at a path, by rendering it: null when the path is
+	 * reserved, guarded or another route's, and when the page answers notFound(), a redirect or an error.
+	 *
+	 * @param array<string, mixed> $route the route expected to answer
+	 * @return ?array<string, mixed>
+	 */
+	public function visitor_head( array $route, string $path ): ?array {
+		$match = $this->twin_route( home_url( $path ) );
+		if ( null === $match || $match['route']['id'] !== $route['id'] ) {
+			return null;
+		}
+		// What a shortcode echoes belongs to the page, not to the sitemap that asks.
+		$level = ob_get_level();
+		ob_start();
+		try {
+			return Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) );
+		} catch ( \Throwable ) {
+			return null;
+		} finally {
+			// PHP refuses to remove a buffer opened as not removable: stop there instead of trying forever.
+			while ( ob_get_level() > $level && ( ob_get_status()['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE ) ) {
+				ob_end_clean();
+			}
+		}
+	}
+
+	/**
 	 * Whether a URL is a `sp/app/` page anyone may see, so whether it has a Markdown twin: a
 	 * page route (not a handler), without a page or layout guard.
 	 */
@@ -1608,6 +1639,8 @@ final class AppRouter {
 		$saved                   = array( $_SERVER['QUERY_STRING'] ?? null, $_SERVER['REQUEST_URI'] ?? null );
 		$_SERVER['QUERY_STRING'] = $query;
 		$_SERVER['REQUEST_URI']  = $url;
+		// The region's HTML is compared with the page's, so pictures in it get the same attributes.
+		$shaped = \SpacePress\Render\ContentImages::active( true );
 		try {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
@@ -1634,6 +1667,7 @@ final class AppRouter {
 			error_log( 'SpacePress live region ' . ( $route['id'] ?? '?' ) . "#$region failed: " . $error::class . ': ' . $error->getMessage() );
 			throw new \SpacePress\HttpError( 500, 'internal', 'This live region failed to render' );
 		} finally {
+			\SpacePress\Render\ContentImages::active( $shaped );
 			foreach ( array( 'QUERY_STRING', 'REQUEST_URI' ) as $i => $key ) {
 				if ( null === $saved[ $i ] ) {
 					unset( $_SERVER[ $key ] );
@@ -1759,6 +1793,7 @@ final class AppRouter {
 		\SpacePress\Render\Forms::reset();
 		Feeds::reset();
 		Blocks::begin_style_capture();
+		$shaped = \SpacePress\Render\ContentImages::active( true );
 		try {
 			$metadata = array();
 			// A twin is the page alone: its heading is the page's own title, not a layout's template.
@@ -1791,6 +1826,7 @@ final class AppRouter {
 				self::image_metadata( $head, $metadata, $page['imagePath'] );
 			}
 		} finally {
+			\SpacePress\Render\ContentImages::active( $shaped );
 			$assets = Blocks::end_style_capture( $this->plugin->schema->contentBlocks() );
 		}
 		// A listener may render another page's Markdown twin before document() prints this head.
@@ -2005,8 +2041,10 @@ final class AppRouter {
 		);
 		$checks  = array(
 			'ogImage'    => static fn ( mixed $v ): bool => is_string( $v ),
+			'lang'       => static fn ( mixed $v ): bool => is_string( $v ),
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
+			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && self::is_date( $v ),
 			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
 			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
@@ -2022,6 +2060,16 @@ final class AppRouter {
 			}
 		}
 		return null;
+	}
+
+	/** A day or an ISO timestamp with its zone, as a `timestamp()` field takes one. */
+	private static function is_date( string $value ): bool {
+		try {
+			\SpacePress\Schema::normalize( array( 'type' => 'timestamp' ), $value, 'modified', '/modified' );
+			return true;
+		} catch ( \SpacePress\HttpError ) {
+			return false;
+		}
 	}
 
 	/** Plain JSON data, as the compiler accepts for a literal `jsonLd`: no functions, dates or cycles. */
@@ -2826,14 +2874,56 @@ final class AppRouter {
 		}
 	}
 
+	/** The languages written right to left when their tag names no script. */
+	private const RTL_LANGUAGES = array( 'acm', 'acq', 'afb', 'ajp', 'apc', 'ar', 'arb', 'arc', 'ars', 'ary', 'arz', 'ayn', 'azb', 'bal', 'bcc', 'bgn', 'ckb', 'dv', 'fa', 'glk', 'haz', 'he', 'iw', 'ks', 'lah', 'lrc', 'luz', 'mzn', 'nqo', 'pbt', 'pbu', 'pes', 'pnb', 'prs', 'ps', 'rhg', 'sd', 'sdh', 'skr', 'syr', 'ug', 'ur', 'uzs', 'yi' );
+	/** Regions that change the script a language is written in, and whether that one is right to left. */
+	private const RTL_REGIONS = array(
+		'az-iq' => true,
+		'az-ir' => true,
+		'ku-iq' => true,
+		'ku-ir' => true,
+		'pa-pk' => true,
+		'sd-in' => false,
+		'uz-af' => true,
+	);
+
+	/**
+	 * Whether a language tag is written right to left. WordPress knows this only for the locale it
+	 * runs in. A script in the tag decides (`az-Arab`), then a region (`pa-PK`), then the language.
+	 */
+	private static function right_to_left( string $tag ): bool {
+		$parts  = explode( '-', strtolower( str_replace( '_', '-', $tag ) ) );
+		$region = null;
+		foreach ( array_slice( $parts, 1 ) as $part ) {
+			if ( 1 === strlen( $part ) ) {
+				break; // An extension follows: `ar-EG-u-nu-latn` is Arabic with Latin digits.
+			}
+			if ( 1 === preg_match( '/\A[a-z]{4}\z/', $part ) ) {
+				return in_array( $part, array( 'adlm', 'arab', 'aran', 'hebr', 'mand', 'nkoo', 'rohg', 'samr', 'syrc', 'thaa' ), true );
+			}
+			$region ??= 2 === strlen( $part ) ? $part : null;
+		}
+		return self::RTL_REGIONS[ "$parts[0]-$region" ] ?? in_array( $parts[0], self::RTL_LANGUAGES, true );
+	}
+
 	/**
 	 * Print the HTML document for a SpacePress page.
 	 *
 	 * @param array<string, mixed> $head
 	 */
 	private function plain( array $head, string $body, int $status ): never {
-		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
+		$lang = is_string( $head['lang'] ?? null ) && '' !== trim( $head['lang'] ) ? trim( $head['lang'] ) : null;
+		if ( null !== $lang ) {
+			add_filter(
+				'language_attributes',
+				static fn ( string $attributes ): string => trim( ( self::right_to_left( $lang ) ? 'dir="rtl" ' : '' ) . 'lang="' . esc_attr( $lang ) . '" ' . preg_replace( '/\b(?:dir|(?:xml:)?lang)="[^"]*"\s*/', '', $attributes ) ),
+				0
+			);
+		}
+		$attributes = get_language_attributes();
+		echo "<!DOCTYPE html>\n<html " . $attributes . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
+		echo \SpacePress\Render\ContentImages::STYLE . "\n";
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
 		// The enqueue phase wp_head would run first (priority 1), run now and once: what plugins set
 		// up there (a CSP nonce for inline scripts, say) applies to the tags printed before wp_head.
@@ -2864,7 +2954,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region() . $body . Navigation::END . "\n";
+		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n";
 		wp_footer();
 		echo "</body>\n</html>\n";
 		$this->finishPage( $status );

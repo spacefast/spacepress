@@ -30,9 +30,20 @@ final class Navigation {
 		self::$used = false;
 	}
 
-	/** Open the region containing the page and its React layouts. */
-	public static function region( string $class = 'wp-site-blocks' ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
-		return '<div class="' . esc_attr( $class ) . '" data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
+	/**
+	 * Open the region containing the page and its React layouts. A `<Link>` navigation swaps this
+	 * region and keeps the first page's `<html>`, so the region carries what this page's `<html>` says
+	 * of its language and direction, as data the router module copies there (client/router.js).
+	 *
+	 * @param ?string $language the attributes this page's `<html>` has
+	 */
+	public static function region( string $class = 'wp-site-blocks', ?string $language = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
+		$data = '';
+		foreach ( null === $language ? array() : array( 'lang', 'dir' ) as $name ) {
+			$value = preg_match( '/(?:^|\s)' . $name . '=(["\'])(.*?)\1/', $language, $m ) === 1 ? $m[2] : '';
+			$data .= ' data-sp-' . $name . '="' . esc_attr( html_entity_decode( $value, ENT_QUOTES ) ) . '"';
+		}
+		return '<div class="' . esc_attr( $class ) . '"' . $data . ' data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
 	}
 
 	/**

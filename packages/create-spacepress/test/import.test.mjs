@@ -797,6 +797,11 @@ test('other things called process, and asking whether it exists, are left alone'
   // The build has one, and the browser must draw the same.
   assert.match((await island('', 'typeof process !== "undefined" && process.env ? process.env.NEXT_PUBLIC_A : "none"')).text, /"object" !== "undefined" && process\.env \? import\.meta\.env\.PUBLIC_A/);
   for (const value of ['typeof process !== "undefined" && process.platform', 'typeof process !== "undefined" ? Buffer.from("a").toString("base64") : btoa("a")']) assert.match((await island('', value)).text, /typeof process/, value);
+  assert.match((await island('const encode = (text: string) => Buffer.from(text).toString("base64");', 'encode("a")')).reasons, /SpacePress doesn't/);
+  // What the import takes out of a page doesn't count.
+  const page = await pagesApp(t, { 'pages/index.js': 'export async function getStaticProps() { return { props: { a: Buffer.from("a").toString("hex") } }; } export default function P({ a }) { return <p>{a}{typeof process !== "undefined" ? process.env.NEXT_PUBLIC_A : "none"}</p>; }' });
+  assert.equal(reasons(page), '');
+  assert.match([...page.browser.values()].join(''), /"object" !== "undefined"/);
   // Its own `global` isn't the runtime's.
   assert.match((await island('const global = { process: { env: { KEY: "shown" } } };', 'global.process.env.KEY')).text, /global\.process\.env\.KEY/);
   assert.match((await island('/* typeof process */', 'process.platform')).reasons, /browsers have no process\.platform/);

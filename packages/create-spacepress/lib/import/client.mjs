@@ -7,7 +7,7 @@ import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
 import { isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
-import { hosts, liveNames, uses } from './scope.mjs';
+import { hosts, isType, liveNames, uses } from './scope.mjs';
 import { HOSTS, hosted } from './serverjs.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
@@ -170,7 +170,15 @@ export function browserModule(plan, file, { prepare } = {}) {
   });
   // The build has a `process` and the browser doesn't, so a check for it would draw one thing and then
   // change it. Next.js gives browser code one with `env` in it, and Vite gives it none.
-  const needsNode = [...uses(module.program).globals].some((name) => /^(Buffer|setImmediate|clearImmediate|global|require|module|__dirname|__filename)$/.test(name));
+  const { globals } = uses(module.program);
+  let needsNode;
+  let asks = false;
+  walk(module.program, (node) => {
+    if (dropped.has(node) || isType(node)) return false;
+    if (isTypeof(node)) asks = true;
+    if (node.type === 'Identifier' && globals.has(node.name) && /^(Buffer|setImmediate|clearImmediate|global|require|module|__dirname|__filename)$/.test(node.name) && needsNode?.name !== 'Buffer') needsNode = node;
+  });
+  if (needsNode?.name === 'Buffer' && !asks && plan.framework !== 'TanStack Start') plan.block(at(needsNode), 'Next.js gives browser code a Buffer, and SpacePress doesn\'t. Use btoa, atob, TextEncoder or the buffer package');
   const says = plan.framework === 'TanStack Start' ? '"undefined"' : onlyEnv && !needsNode ? '"object"' : undefined;
   if (says) for (const guard of guards) edits.replace(guard.start, guard.end, says);
   /** `process.env && …` only asks whether it is there, and the build fills that in. */

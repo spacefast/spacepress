@@ -28,9 +28,9 @@
     ),
     'doctrine/deprecations' => 
     array (
-      'pretty_version' => '1.1.6',
-      'version' => '1.1.6.0',
-      'reference' => 'd4fe3e6fd9bb9e72557a19674f44d8ac7db4c6ca',
+      'pretty_version' => '1.2.0',
+      'version' => '1.2.0.0',
+      'reference' => 'd2e16653a734c8784c1851ad68b02f997b53ca82',
       'type' => 'library',
       'install_path' => __DIR__ . '/../doctrine/deprecations',
       'aliases' => 
@@ -40,9 +40,9 @@
     ),
     'firebase/php-jwt' => 
     array (
-      'pretty_version' => 'v7.1.0',
-      'version' => '7.1.0.0',
-      'reference' => 'b374a5d1a4f1f67fadc2165cdb284645945e2fc0',
+      'pretty_version' => 'v7.3.1',
+      'version' => '7.3.1.0',
+      'reference' => '3fa0862d301f0a84395ae359332315206ae64bf3',
       'type' => 'library',
       'install_path' => __DIR__ . '/../firebase/php-jwt',
       'aliases' => 
@@ -52,9 +52,9 @@
     ),
     'paragonie/constant_time_encoding' => 
     array (
-      'pretty_version' => 'v3.1.3',
-      'version' => '3.1.3.0',
-      'reference' => 'd5b01a39b3415c2cd581d3bd3a3575c1ebbd8e77',
+      'pretty_version' => 'v3.1.5',
+      'version' => '3.1.5.0',
+      'reference' => 'ceed38ba49d98b85808edfc4f04750ff61eb9739',
       'type' => 'library',
       'install_path' => __DIR__ . '/../paragonie/constant_time_encoding',
       'aliases' => 
@@ -64,9 +64,9 @@
     ),
     'phpdocumentor/reflection-common' => 
     array (
-      'pretty_version' => '2.2.0',
-      'version' => '2.2.0.0',
-      'reference' => '1d01c49d4ed62f25aa84a747ad35d5a16924662b',
+      'pretty_version' => '2.2.1',
+      'version' => '2.2.1.0',
+      'reference' => 'ee15a5a2022c8383906b225055e9496a6a5e6e3b',
       'type' => 'library',
       'install_path' => __DIR__ . '/../phpdocumentor/reflection-common',
       'aliases' => 
@@ -88,9 +88,9 @@
     ),
     'phpdocumentor/type-resolver' => 
     array (
-      'pretty_version' => '2.0.0',
-      'version' => '2.0.0.0',
-      'reference' => '327a05bbee54120d4786a0dc67aad30226ad4cf9',
+      'pretty_version' => '2.1.0',
+      'version' => '2.1.0.0',
+      'reference' => 'dbe2133bb23e2e33a6834f4ed417f24a1b167769',
       'type' => 'library',
       'install_path' => __DIR__ . '/../phpdocumentor/type-resolver',
       'aliases' => 
@@ -100,9 +100,9 @@
     ),
     'phpstan/phpdoc-parser' => 
     array (
-      'pretty_version' => '2.3.5',
-      'version' => '2.3.5.0',
-      'reference' => '148cefffaf0233e4c08cc13db8a195a56dd6dfe9',
+      'pretty_version' => '2.6.1',
+      'version' => '2.6.1.0',
+      'reference' => '1bc0488cf416c438c4b2194bebf57840f16c1eb6',
       'type' => 'library',
       'install_path' => __DIR__ . '/../phpstan/phpdoc-parser',
       'aliases' => 
@@ -158,11 +158,23 @@
       ),
       'dev_requirement' => false,
     ),
+    'spomky-labs/aes-key-wrap' => 
+    array (
+      'pretty_version' => 'v7.0.1',
+      'version' => '7.0.1.0',
+      'reference' => '08a83f62d311ab348f137cad30a893d5cbe58580',
+      'type' => 'library',
+      'install_path' => __DIR__ . '/../spomky-labs/aes-key-wrap',
+      'aliases' => 
+      array (
+      ),
+      'dev_requirement' => false,
+    ),
     'spomky-labs/cbor-php' => 
     array (
-      'pretty_version' => '3.4.1',
-      'version' => '3.4.1.0',
-      'reference' => '995b7747ca48c9cb55a8e644cd37f4f00d806e7d',
+      'pretty_version' => '3.5.0',
+      'version' => '3.5.0.0',
+      'reference' => 'bd9637e9dc31115c1616a419582425864a12e630',
       'type' => 'library',
       'install_path' => __DIR__ . '/../spomky-labs/cbor-php',
       'aliases' => 
@@ -172,9 +184,9 @@
     ),
     'spomky-labs/otphp' => 
     array (
-      'pretty_version' => '11.5.0',
-      'version' => '11.5.0.0',
-      'reference' => '877683d6352b80cdc7020fd43a725629c2524435',
+      'pretty_version' => '11.6.0',
+      'version' => '11.6.0.0',
+      'reference' => '890d7d0110131899f1bf1c14663b9095d9c032e7',
       'type' => 'library',
       'install_path' => __DIR__ . '/../spomky-labs/otphp',
       'aliases' => 
@@ -184,9 +196,9 @@
     ),
     'spomky-labs/pki-framework' => 
     array (
-      'pretty_version' => '1.6.3',
-      'version' => '1.6.3.0',
-      'reference' => '792e909d4e387adffe3c4f404451c7d57a3d2022',
+      'pretty_version' => '1.6.4',
+      'version' => '1.6.4.0',
+      'reference' => '7768557b0dfce77f4be5fa45085fedf195b3b589',
       'type' => 'library',
       'install_path' => __DIR__ . '/../spomky-labs/pki-framework',
       'aliases' => 
@@ -196,9 +208,9 @@
     ),
     'symfony/clock' => 
     array (
-      'pretty_version' => 'v7.4.8',
-      'version' => '7.4.8.0',
-      'reference' => '674fa3b98e21531dd040e613479f5f6fa8f32111',
+      'pretty_version' => 'v7.4.21',
+      'version' => '7.4.21.0',
+      'reference' => '07437f612dca89c1894c1db04491002b1e798f03',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/clock',
       'aliases' => 
@@ -208,9 +220,9 @@
     ),
     'symfony/deprecation-contracts' => 
     array (
-      'pretty_version' => 'v3.7.1',
-      'version' => '3.7.1.0',
-      'reference' => 'f3202fa1b5097b0af062dc978b32ecf63404e31d',
+      'pretty_version' => 'v3.8.1',
+      'version' => '3.8.1.0',
+      'reference' => 'feb1edf4e546af3b85c5caebe8359a20db230ca3',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/deprecation-contracts',
       'aliases' => 
@@ -232,9 +244,9 @@
     ),
     'symfony/polyfill-intl-grapheme' => 
     array (
-      'pretty_version' => 'v1.41.0',
-      'version' => '1.41.0.0',
-      'reference' => 'bb899c1db0aa8127dc3afe8cda4a67eb24915f8d',
+      'pretty_version' => 'v1.44.1',
+      'version' => '1.44.1.0',
+      'reference' => '68f4e4ee12c3f5195dc32ba01e9a2fb56c998ea9',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/polyfill-intl-grapheme',
       'aliases' => 
@@ -244,9 +256,9 @@
     ),
     'symfony/polyfill-intl-normalizer' => 
     array (
-      'pretty_version' => 'v1.42.0',
-      'version' => '1.42.0.0',
-      'reference' => 'aa20edea75bd9c48cfecc8360922e5a6e5c44502',
+      'pretty_version' => 'v1.43.0',
+      'version' => '1.43.0.0',
+      'reference' => 'ebd57ccc7edb93d632e184efbe7693d2517bab3b',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/polyfill-intl-normalizer',
       'aliases' => 
@@ -256,9 +268,9 @@
     ),
     'symfony/polyfill-mbstring' => 
     array (
-      'pretty_version' => 'v1.38.2',
-      'version' => '1.38.2.0',
-      'reference' => 'd3d318bad5e7a1bfbd026009c8bfb8d8f99ae6b6',
+      'pretty_version' => 'v1.44.1',
+      'version' => '1.44.1.0',
+      'reference' => '405fab322b57b5de45db8af1b1ef00d2190c8637',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/polyfill-mbstring',
       'aliases' => 
@@ -268,9 +280,9 @@
     ),
     'symfony/polyfill-php83' => 
     array (
-      'pretty_version' => 'v1.41.0',
-      'version' => '1.41.0.0',
-      'reference' => '5ea99087fb99c273a9b9236ed4c31e78b16103c6',
+      'pretty_version' => 'v1.44.1',
+      'version' => '1.44.1.0',
+      'reference' => '8d93f651f4021e21a5f4bf8d993062bd7665d1b0',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/polyfill-php83',
       'aliases' => 
@@ -280,9 +292,9 @@
     ),
     'symfony/polyfill-php84' => 
     array (
-      'pretty_version' => 'v1.38.1',
-      'version' => '1.38.1.0',
-      'reference' => 'f4e1dfaee5b74aba5964fe1fd4dfc7ba5e3085fa',
+      'pretty_version' => 'v1.43.0',
+      'version' => '1.43.0.0',
+      'reference' => '22c6548499cbe5c5bb072fc0c42312dff062a015',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/polyfill-php84',
       'aliases' => 
@@ -292,9 +304,9 @@
     ),
     'symfony/polyfill-uuid' => 
     array (
-      'pretty_version' => 'v1.37.0',
-      'version' => '1.37.0.0',
-      'reference' => '26dfec253c4cf3e51b541b52ddf7e42cb0908e94',
+      'pretty_version' => 'v1.43.0',
+      'version' => '1.43.0.0',
+      'reference' => 'b23ff8245cc5c4479ea2be3d0132d2e6dd433993',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/polyfill-uuid',
       'aliases' => 
@@ -304,9 +316,9 @@
     ),
     'symfony/property-access' => 
     array (
-      'pretty_version' => 'v7.4.16',
-      'version' => '7.4.16.0',
-      'reference' => 'c3dce76a6697c6428f7d80d5cd1cf0aa5d9679f3',
+      'pretty_version' => 'v7.4.27',
+      'version' => '7.4.27.0',
+      'reference' => '68d575d42255d83eefc5abf3aa3e7e6d91ce1ae7',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/property-access',
       'aliases' => 
@@ -316,9 +328,9 @@
     ),
     'symfony/property-info' => 
     array (
-      'pretty_version' => 'v7.4.18',
-      'version' => '7.4.18.0',
-      'reference' => '52420d499b03ec20c0d38f0dc2f940bc9c43dc8e',
+      'pretty_version' => 'v7.4.27',
+      'version' => '7.4.27.0',
+      'reference' => '000615cef2e84f78e59865010f58c2bb66424356',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/property-info',
       'aliases' => 
@@ -328,9 +340,9 @@
     ),
     'symfony/serializer' => 
     array (
-      'pretty_version' => 'v7.4.18',
-      'version' => '7.4.18.0',
-      'reference' => '1f31d4e902c85b820af5dce27dbe17435524bed0',
+      'pretty_version' => 'v7.4.27',
+      'version' => '7.4.27.0',
+      'reference' => '3218a8720e83838f9b0343581b775145463ee5de',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/serializer',
       'aliases' => 
@@ -340,9 +352,9 @@
     ),
     'symfony/string' => 
     array (
-      'pretty_version' => 'v7.4.15',
-      'version' => '7.4.15.0',
-      'reference' => 'e394af32256bf9e7bf80849d95e589167c10097b',
+      'pretty_version' => 'v7.4.27',
+      'version' => '7.4.27.0',
+      'reference' => 'd39baf11e1cac9723195f1392a80a6ca19faf82e',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/string',
       'aliases' => 
@@ -352,9 +364,9 @@
     ),
     'symfony/type-info' => 
     array (
-      'pretty_version' => 'v7.4.17',
-      'version' => '7.4.17.0',
-      'reference' => '62d0ad6995630a4f7ea8fd270aadb3e2545c8e31',
+      'pretty_version' => 'v7.4.26',
+      'version' => '7.4.26.0',
+      'reference' => 'e51298d6e8b3351462aee5adc94eaba77e22673f',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/type-info',
       'aliases' => 
@@ -364,9 +376,9 @@
     ),
     'symfony/uid' => 
     array (
-      'pretty_version' => 'v7.4.17',
-      'version' => '7.4.17.0',
-      'reference' => '69d732355a139c6f8881337d28515aa01f12b8be',
+      'pretty_version' => 'v7.4.26',
+      'version' => '7.4.26.0',
+      'reference' => '92cb6f0e2017f74ecb289b0f9182c1078584391b',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/uid',
       'aliases' => 
@@ -376,9 +388,9 @@
     ),
     'web-auth/cose-lib' => 
     array (
-      'pretty_version' => '4.8.1',
-      'version' => '4.8.1.0',
-      'reference' => 'a4359209df2dfe81d083bcf33eda95a93fcaedb9',
+      'pretty_version' => '4.9.0',
+      'version' => '4.9.0.0',
+      'reference' => '76d4ab4aa298ce6257a270c004cf4052813e4977',
       'type' => 'library',
       'install_path' => __DIR__ . '/../web-auth/cose-lib',
       'aliases' => 
@@ -388,9 +400,9 @@
     ),
     'web-auth/webauthn-lib' => 
     array (
-      'pretty_version' => '5.3.9',
-      'version' => '5.3.9.0',
-      'reference' => '727e378fb7a36c26be5c911e4a0120c146741ce7',
+      'pretty_version' => '5.3.19',
+      'version' => '5.3.19.0',
+      'reference' => '5fb645912480c0bb4d33b4c3fe5895dc97f83237',
       'type' => 'library',
       'install_path' => __DIR__ . '/../web-auth/webauthn-lib',
       'aliases' => 
@@ -400,9 +412,9 @@
     ),
     'webmozart/assert' => 
     array (
-      'pretty_version' => '2.4.1',
-      'version' => '2.4.1.0',
-      'reference' => '2ccb7c2e821038c03a3e6e1700c570c158c55f70',
+      'pretty_version' => '2.6.0',
+      'version' => '2.6.0.0',
+      'reference' => 'b0d359fa709f74e89a1bd1e83c502aed6209f4eb',
       'type' => 'library',
       'install_path' => __DIR__ . '/../webmozart/assert',
       'aliases' => 

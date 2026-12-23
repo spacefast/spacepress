@@ -107,8 +107,8 @@ $root    = \SpacePressPlugin\Site::store();
 foreach ( array( 'app', 'runtime', 'build', 'ready' ) as $dir ) {
 	wp_mkdir_p( "$root/$dir" );
 }
-/** A ready build whose app has this hosted manifest, its trees stored under their digests. */
-$store_build = static function ( array $hosted ) use ( $root ): array {
+/** A ready build whose app has this hosted manifest and schema.php, its trees stored under their digests. */
+$store_build = static function ( array $hosted, ?string $schema = null ) use ( $root ): array {
 	$ids = array();
 	foreach ( array(
 		'runtime' => array( 'spacepress-loader.php', '<?php' ),
@@ -117,6 +117,10 @@ $store_build = static function ( array $hosted ) use ( $root ): array {
 		$staged = "$root/$kind/staged";
 		wp_mkdir_p( $staged );
 		file_put_contents( "$staged/$file", $body );
+		if ( 'app' === $kind && null !== $schema ) {
+			wp_mkdir_p( "$staged/plugins/spacepress-app-example/sp/app" );
+			file_put_contents( "$staged/plugins/spacepress-app-example/sp/app/schema.php", $schema );
+		}
 		$ids[ $kind ] = \SpacePressPlugin\Trees::digest( $staged );
 		is_dir( "$root/$kind/{$ids[ $kind ]}" ) ? \SpacePressPlugin\Trees::remove( $staged ) : rename( $staged, "$root/$kind/{$ids[ $kind ]}" );
 	}
@@ -177,6 +181,18 @@ $hosted                     = array( 'format' => 'spacepress.hosted.v1' );
 \SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(), $build );
+// The runtime loaded now can't read the schema of a build made for a later series. That build's own runtime can.
+$later   = $store_build( $hosted, "<?php return array( 'version' => 5, 'runtime' => '999.0' );" )[2];
+update_option( \SpacePressPlugin\Site::LIVE, str_repeat( '0', 64 ) );
+$links   = get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION );
+$problem = null;
+try {
+	\SpacePressPlugin\Receiver::rollback( $later );
+} catch ( RuntimeException $e ) {
+	$problem = $e->getMessage();
+}
+eq( 'a build of a later series can be made live, and links its files itself', array( $problem, \SpacePressPlugin\Site::live(), get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION ) ), array( null, $later, $links ) );
+\SpacePressPlugin\Receiver::rollback( $build );
 
 // Multi-part DB-staged push uploads (no local flock/filesystem temp part dependency).
 $tree_tmp = sys_get_temp_dir() . '/spacepress-part-tree-' . bin2hex( random_bytes( 4 ) );

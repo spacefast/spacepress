@@ -132,12 +132,6 @@ async function createDom(): Promise<Record<string, unknown>> {
   return win;
 }
 
-function withDom<T>(use: () => Promise<T>): Promise<T> {
-  // DOM work: no authored module runs while the globals are installed (see exclusive.ts); every
-  // DOM caller, nested or not, shares the one installation through the depth count.
-  return exclusive("dom", () => installDom(use));
-}
-
 async function installDom<T>(use: () => Promise<T>): Promise<T> {
   // The window is created once, and the depth is read only after that await,
   // so two nested cold calls cannot both believe they are first.
@@ -205,10 +199,12 @@ async function loadBundle(): Promise<WpBundle> {
  * not see the DOM, and the call is refused rather than left to wait for itself.
  */
 export function withBlockApi<T>(use: (api: BlockApi) => T | Promise<T>): Promise<T> {
-  return withDom(async () => {
+  // DOM work: no authored module runs while the globals are installed (see exclusive.ts); every
+  // DOM caller, nested or not, shares the one installation through the depth count.
+  return exclusive("dom", () => installDom(async () => {
     loaded ??= loadBundle();
     return use((await loaded).blocks);
-  });
+  }));
 }
 
 /**
@@ -576,7 +572,6 @@ function jsonProblem(value: unknown, path = "", ancestors = new Set<object>()): 
   if (typeof value === "number") return Number.isFinite(value) ? null : `${String(value)}${at}`;
   if (typeof value === "bigint") return `a BigInt${at}`;
   if (typeof value === "undefined") return `undefined${at}`;
-  if (typeof value === "function" || typeof value === "symbol") return `a ${typeof value}${at}`;
   if (typeof value !== "object") return `a ${typeof value}${at}`;
   // Only an object that contains itself is circular; the same object reached twice by different paths is fine.
   if (ancestors.has(value)) return `a circular reference${at}`;

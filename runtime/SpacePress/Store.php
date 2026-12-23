@@ -47,7 +47,7 @@ interface Store {
 
 	/**
 	 * Raw rows matching a compiled query. $q is produced by Sql::select() against $this->dialect()
-	 * and $this->source($collection): ['sql' => string, 'params' => list<scalar>]. Rows come back as
+	 * and $this->source($collection): ['sql' => string, 'params' => list<scalar>, 'locks' => bool]. Rows come back as
 	 * assoc arrays keyed by column name, values in STORAGE form (§3.4; strings/ints/null); Db decodes
 	 * them with Schema::decodeRow. Every column of the collection is present in every row.
 	 *

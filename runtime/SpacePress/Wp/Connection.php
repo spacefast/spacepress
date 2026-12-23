@@ -437,6 +437,17 @@ final class Connection {
 	}
 
 	/**
+	 * Run a query {@see \SpacePress\Sql::select()} compiled. One that locks its rows wants them as last
+	 * committed; a write that follows is still refused when a row changed after the snapshot.
+	 *
+	 * @param array{sql: string, params: list<int|float|string|null>, locks: bool} $q
+	 * @return list<array<string, mixed>>
+	 */
+	public function select( array $q ): array {
+		return $this->execute_statement( $q['sql'], $q['params'], false, null, $q['locks'] );
+	}
+
+	/**
 	 * Run a read or DDL-check statement on the primary writer handle for `$table_hint` on HyperDB
 	 * (or the current handle on stock wpdb / SQLite), avoiding stale read-replica observations right
 	 * after DDL or writes.

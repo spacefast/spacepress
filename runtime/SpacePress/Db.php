@@ -612,7 +612,7 @@ final class Db {
 	 * without reading the rows. This count precedes any filtering by onRead extensions.
 	 * The caller runs it on the store's connection.
 	 *
-	 * @return array{sql: string, params: list<int|float|string|null>}
+	 * @return array{sql: string, params: list<int|float|string|null>, locks: bool}
 	 */
 	public function countQuery( string $collection, mixed $where = null, ?Viewer $viewer = null, array $extra = array(), bool $forUpdate = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		return $this->current(
@@ -642,7 +642,7 @@ final class Db {
 
 		return $this->memo(
 			$this->read_memo_key( 'count', $collection, array( $q['sql'], $q['params'] ), $viewer ),
-			static fn (): int => (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 )
+			static fn (): int => (int) ( $store->db->select( $q )[0]['n'] ?? 0 )
 		);
 	}
 
@@ -2296,7 +2296,7 @@ final class Db {
 			function () use ( $collection, $where, $viewer, $extra, $store ): int {
 			$q = $this->countQuery( $collection, $where, $viewer, $extra, forUpdate: true );
 
-			return (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 );
+			return (int) ( $store->db->select( $q )[0]['n'] ?? 0 );
 			}
 		);
 

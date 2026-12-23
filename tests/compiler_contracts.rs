@@ -867,7 +867,7 @@ fn malformed_ui_is_rejected_including_unknown_keys_nulls_and_fractional_widths()
 fn uri_vectors_agree_in_node_pure_evaluation_and_generated_php() {
     let values: Value = serde_json::from_str(include_str!("differential/uri-vectors.json")).unwrap();
     let node = Command::new("node").args(["--input-type=module", "-e",
-        "const values = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify(values.map(v => [encodeURI(v), encodeURIComponent(v)])));"
+        "const values = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify(values.map(v => [encodeURI(v), encodeURIComponent(v), decodeURI(encodeURIComponent(v)), decodeURIComponent(encodeURIComponent(v)), decodeURI(\"%3b%2F%25%c3%a9%20\" + encodeURI(v))])));"
     ]).arg(values.to_string()).output().unwrap();
     assert!(node.status.success());
     let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
@@ -875,9 +875,10 @@ fn uri_vectors_agree_in_node_pure_evaluation_and_generated_php() {
     std::fs::write(tmp.path().join("spacepress.config.ts"), format!(r#"
 import {{ collection, f, defineConfig, mutation }} from "spacepress";
 const values = {values};
-const encoded = values.map(value => [encodeURI(value), encodeURIComponent(value)]);
+const both = (value: string) => [encodeURI(value), encodeURIComponent(value), decodeURI(encodeURIComponent(value)), decodeURIComponent(encodeURIComponent(value)), decodeURI("%3b%2F%25%c3%a9%20" + encodeURI(value))];
+const encoded = values.map(value => both(value));
 const notes = collection({{ title: f.text(), result: f.json().default(encoded).optional() }}, {{ title: "title" }});
-export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => [encodeURI(value), encodeURIComponent(value)])); export {{ __encode as encode }}; export default defineConfig({{ name: "uri" }});
+export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => both(value))); export {{ __encode as encode }}; export default defineConfig({{ name: "uri" }});
 "#)).unwrap();
     let content = build_wp(tmp.path());
     let app = content.join("plugins/spacepress-app-uri/sp/app");
@@ -901,6 +902,21 @@ export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => [e
         &[&root().join("runtime/SpacePress/bootstrap.php")],
     );
     assert_eq!(invalid, "URIError");
+    let malformed = php(
+        r#"
+        require $argv[1];
+        $names = [];
+        foreach (["%", "%4", "%zz", "a%C3", "%C3é", "é%A9", "%C0%AF", "%ED%A0%80"] as $value) {
+            foreach (['decodeURI', 'decodeURIComponent'] as $name) {
+                try { \SpacePress\Js::$name($value); $names[] = $value; }
+                catch (\SpacePress\JsError $e) { $names[] = $e->jsName; }
+            }
+        }
+        echo json_encode(array_values(array_unique($names)));
+    "#,
+        &[&root().join("runtime/SpacePress/bootstrap.php")],
+    );
+    assert_eq!(malformed, json!(["URIError"]));
 }
 
 #[test]
@@ -1171,6 +1187,8 @@ fn uri_encoding_refuses_coercion_and_discarded_arguments() {
     for expression in [
         "encodeURI(42)",
         "encodeURIComponent()",
+        "decodeURIComponent()",
+        "decodeURI(42)",
         "encodeURI('a', 'b')",
         r"encodeURI('\uD800')",
     ] {

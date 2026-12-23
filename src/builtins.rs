@@ -307,7 +307,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("global", &["parseInt"], overload("text: string, radix?: number; other than base 10/powers of two: safe integers only", arity(1, 2), arity(1, 2), arity(0, 2))),
     ("global", &["parseFloat"], overload("text: string", arity(1, 1), arity(1, 1), arity(0, 1))),
     ("global", &["isFinite", "isNaN"], overload("value?: unknown", arity(0, 1), arity(0, 1), arity(0, 1))),
-    ("global", &["encodeURI", "encodeURIComponent"], overload("text: string", arity(1, 1), arity(1, 1), arity(1, 1))),
+    ("global", &["encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent"], overload("text: string", arity(1, 1), arity(1, 1), arity(1, 1))),
     ("global", &["structuredClone"], overload("value: data", None, arity(1, 1), arity(1, 1))),
     ("global", ERROR_CONSTRUCTORS, overload("message?: string; options without cause", arity(0, 2), arity(0, 1), arity(0, 2))),
     ("Math", &["min", "max", "hypot"], overload("...values: number[]", arity(0, VARIADIC), arity(0, VARIADIC), arity(0, VARIADIC))),

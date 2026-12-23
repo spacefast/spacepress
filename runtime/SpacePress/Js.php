@@ -76,6 +76,20 @@ final class Js {
 		return strtr( rawurlencode( $value ), self::URI_MARKS );
 	}
 
+	/** Keeps the escapes of the characters that separate a URL's parts. */
+	public static function decodeURI( string $value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JavaScript's name.
+		return self::decodeURIComponent( (string) preg_replace( '/%(?=3B|2C|2F|3F|3A|40|26|3D|2B|24|23)/i', '%25', $value ) );
+	}
+
+	public static function decodeURIComponent( string $value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JavaScript's name.
+		$decoded = rawurldecode( $value );
+		if ( preg_match( '/%(?![0-9A-Fa-f]{2})/', $value ) === 1 || ! mb_check_encoding( $decoded, 'UTF-8' ) ) {
+			throw new JsError( 'URI malformed', 'URIError' );
+		}
+
+		return $decoded;
+	}
+
 	/** The JavaScript URI marks rawurlencode escapes and encodeURIComponent keeps, to put back. */
 	public const URI_MARKS = array(
 		'%21' => '!',

@@ -491,6 +491,8 @@ const GLOBALS: &[&str] = &[
     "parseFloat",
     "encodeURI",
     "encodeURIComponent",
+    "decodeURI",
+    "decodeURIComponent",
     "isNaN",
     "isFinite",
     "Date",
@@ -5994,6 +5996,13 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
         "Boolean" => Value::Bool(arg(0).truthy()),
         "encodeURI" | "encodeURIComponent" => match arg(0) {
             Value::Str(value) => Value::str(&crate::uri::encode(&value, g == "encodeURIComponent")),
+            _ => return err(span, format!("`{g}` needs a string")),
+        },
+        "decodeURI" | "decodeURIComponent" => match arg(0) {
+            Value::Str(value) => match crate::uri::decode(&value, g == "decodeURIComponent") {
+                Some(decoded) => Value::str(&decoded),
+                None => return err(span, format!("`{g}` can't decode this: URI malformed")),
+            },
             _ => return err(span, format!("`{g}` needs a string")),
         },
         "parseInt" => {

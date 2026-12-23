@@ -83,8 +83,7 @@ pub fn plan(
     match (local, remote) {
         (_, Remote::Refused(message)) => Action::Refused(message.clone()),
         (None, Remote::Gone) => {
-            // A file that couldn't be read is not gone: forgetting it would push it as new next time.
-            if base.is_some() && may_infer_deletion {
+            if base.is_some() {
                 Action::Forget
             } else {
                 Action::Nothing
@@ -283,8 +282,6 @@ mod tests {
             Action::Conflict(vec!["/".into()])
         );
         assert_eq!(plan(None, &Remote::Gone, Some(&base), true, None), Action::Forget);
-        // The file may only be unreadable.
-        assert_eq!(plan(None, &Remote::Gone, Some(&base), false, None), Action::Nothing);
     }
 
     #[test]

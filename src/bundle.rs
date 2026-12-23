@@ -1996,10 +1996,10 @@ fn seed_records_inner(
                 let below = relative(&sync_dir, &path).map_err(io)?;
                 let place = if nested {
                     let format = sync["format"].as_str().unwrap_or("md");
-                    let (slug, parent) = crate::sync::files::check_draft_folder(&path, &fields)
+                    let slug_col = collection.slug.clone().expect("a folder-tree sync has a slug");
+                    let (slug, parent) = crate::sync::files::check_draft_folder(&path, &fields, &slug_col)
                         .and_then(|()| crate::sync::files::tree_place(&below, format))
                         .map_err(|message| diagnostic(1, message))?;
-                    let slug_col = collection.slug.clone().expect("a folder-tree sync has a slug");
                     for (key, what) in [(slug_col.as_str(), "slug"), ("parent", "parent")] {
                         if fields.contains_key(key) {
                             return Err(diagnostic(

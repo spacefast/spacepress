@@ -262,7 +262,11 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
 
 /// Refuses a folder named by a uid unless its index file is that record, still a draft. Read as any
 /// other page, it would replace the record, or take a published page's slug away.
-pub fn check_draft_folder(file: &std::path::Path, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
+pub fn check_draft_folder(
+    file: &std::path::Path,
+    fields: &serde_json::Map<String, Value>,
+    slug_col: &str,
+) -> Result<(), String> {
     let index = file.file_name().unwrap_or_default().to_string_lossy();
     let Some(folder) = file
         .parent()
@@ -279,6 +283,11 @@ pub fn check_draft_folder(file: &std::path::Path, fields: &serde_json::Map<Strin
     if fields.get("status").and_then(Value::as_str) != Some("draft") {
         return Err(format!(
             "only a draft without a slug has a folder named by its uid: rename `{folder}` to the page's slug"
+        ));
+    }
+    if let Some(key) = [slug_col, "parent"].into_iter().find(|key| fields.contains_key(*key)) {
+        return Err(format!(
+            "`{key}` comes from where the file is; remove it from the front matter"
         ));
     }
     Ok(())

@@ -455,7 +455,7 @@ fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
             // Reported by `read_files`, unless the folder is a draft's.
             Some(Err(_)) | None => Map::new(),
         };
-        if let Err(message) = check_draft_folder(&index, &front) {
+        if let Err(message) = check_draft_folder(&index, &front, c.slug_col()) {
             report.fail(format!("{}: {message}", report.rel(&index)));
             hold = false;
         }
@@ -814,6 +814,31 @@ fn note_tree(c: &Collection, record: &Value) {
         && let Some(n) = children.get_mut(&p)
     {
         *n -= 1;
+    }
+}
+
+/// Learn a folder tree: the site's records place each other's files. A file's own place counts for a
+/// record only the files hold, and for one the file changed since the last sync: that change is what
+/// this run pushes, so a moved folder's children follow it instead of moving back.
+fn note_places(
+    c: &Collection,
+    files: &IndexMap<String, File>,
+    remote: &IndexMap<String, Remote>,
+    bases: &Map<String, Value>,
+) {
+    for r in remote.values() {
+        if let Remote::Live(item) = r {
+            note_tree(c, &item.record);
+        }
+    }
+    for f in files.values() {
+        let uid = f.item.record["uid"].as_str().unwrap_or_default();
+        let changed_here = bases
+            .get(uid)
+            .is_some_and(|b| b["digest"].as_str() != Some(f.item.digest.as_str()));
+        if changed_here || !c.tree.borrow().contains_key(uid) {
+            note_tree(c, &f.item.record);
+        }
     }
 }
 
@@ -1295,23 +1320,7 @@ fn collection(
         }
     }
     let base_entries = bases.collection(site, &c.name);
-    // A folder tree: the site's records place each other's files. A file's own place counts for a
-    // record only the files hold, and for one the file changed since the last sync: that change is
-    // what this run pushes, so a moved folder's children follow it instead of moving back.
-    for r in remote.values() {
-        if let Remote::Live(item) = r {
-            note_tree(c, &item.record);
-        }
-    }
-    for f in files.values() {
-        let uid = f.item.record["uid"].as_str().unwrap_or_default();
-        let changed_here = base_entries
-            .get(uid)
-            .is_some_and(|b| b["digest"].as_str() != Some(f.item.digest.as_str()));
-        if changed_here || !c.tree.borrow().contains_key(uid) {
-            note_tree(c, &f.item.record);
-        }
-    }
+    note_places(c, &files, &remote, &base_entries);
     let mut uids: Vec<String> = files
         .keys()
         .chain(remote.keys())
@@ -2110,6 +2119,7 @@ pub fn resolve(
         }
         let (files, _) = read_files(&c, report, true);
         let remote = pull(client, &c).map_err(|p| report.problem("site", &p))?;
+        note_places(&c, &files, &remote, &bases.collection(&site, &c.name));
         let in_files = files.get(uid);
         let on_site = remote.get(uid);
         if in_files.is_none() && on_site.is_none() && bases.get(&site, &c.name, uid).is_none() {

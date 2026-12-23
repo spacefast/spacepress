@@ -2485,6 +2485,46 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     ok(&sync(&project, &site, &["--only", "docs"]));
     let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
     assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
+    // A resolved conflict writes the page's file where it was, below the draft.
+    let nested_file = dir.join(folder).join("below/deeper.md");
+    let text = std::fs::read_to_string(&nested_file).unwrap();
+    std::fs::write(&nested_file, text.replacen("title: Deeper", "title: Local", 1)).unwrap();
+    let (s, _) = site.call(
+        "PATCH",
+        &format!("/docs/{}", deeper["data"]["id"]),
+        Some(serde_json::json!({ "title": "Remote" })),
+    );
+    assert_eq!(s, 200);
+    assert_ne!(sync(&project, &site, &["--only", "docs"]).status.code(), Some(0));
+    let uid = deeper["data"]["uid"].as_str().unwrap();
+    let conflict_path = project.join(format!(".sp/conflicts/{uid}.md"));
+    let conflict = std::fs::read_to_string(&conflict_path).unwrap();
+    let header: String = conflict
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let (_, theirs) = conflict.split_once("=======\n").unwrap();
+    let (theirs, _) = theirs.split_once(">>>>>>>").unwrap();
+    std::fs::write(
+        &conflict_path,
+        format!("{header}{}", theirs.replace("title: Remote", "title: Deeper")),
+    )
+    .unwrap();
+    ok(&sync(&project, &site, &["resolve", uid, "--only", "docs"]));
+    assert!(nested_file.exists(), "{:?}", tree(&dir));
+    let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
+    assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
+    let row = site
+        .rows("docs")
+        .into_iter()
+        .find(|r| r["id"] == deeper["data"]["id"])
+        .unwrap();
+    assert_eq!(
+        (&row["title"], &row["parent"]),
+        (&serde_json::json!("Deeper"), &below["id"]),
+        "{row}"
+    );
     // Without its uid, or as a published page, the folder's index is not that draft: nothing is applied.
     let index = dir.join(folder).join("index.md");
     let kept = std::fs::read_to_string(&index).unwrap();
@@ -2506,6 +2546,10 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
         (
             kept.replacen("status: draft", "status: published", 1),
             "only a draft without a slug has a folder named by its uid",
+        ),
+        (
+            kept.replacen("status: draft", "status: draft\nslug: x", 1),
+            "`slug` comes from where the file is",
         ),
     ] {
         assert_ne!(changed, kept);

@@ -221,6 +221,7 @@ function Sidebar() {
 					isRoot={ ! parent }
 					title={ parent ? parent.label : '' }
 					backMenuItem={ backMenuItem }
+					backLevelId={ parent?.parent }
 					animationDirection={ animationDirection }
 					navigationKey={ navigationKey }
 					onNavigate={ handleNavigate }

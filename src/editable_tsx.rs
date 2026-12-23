@@ -73,6 +73,8 @@ pub enum EditableKind {
 pub enum EditableSyntax {
     JsxText,
     JsxAttribute,
+    /// `<p>{"text"}</p>`
+    JsxString,
     StringLiteral,
     ArrayLiteral,
 }
@@ -93,6 +95,9 @@ pub struct EditableField {
     pub trailing_ws: String,
     literals: Vec<ListRow>,
     pub default_value: Value,
+    /// Recognized after documents without it were stored. It has a key no earlier field can have,
+    /// and a document stores it only once an editor changes it.
+    pub added: bool,
     /// Where the field sits on the page. Editor metadata only: never stored, never part of a key.
     place: Place,
 }
@@ -345,6 +350,7 @@ impl Extractor {
             trailing_ws: String::new(),
             literals: arr.literals,
             default_value: arr.default_value,
+            added: false,
             place: self.place.clone(),
         });
     }
@@ -397,6 +403,7 @@ impl Extractor {
             trailing_ws: String::new(),
             literals: Vec::new(),
             default_value: Value::String(value),
+            added: component && added_jsx_attr(name),
             place: self.place.clone(),
         });
     }
@@ -437,7 +444,7 @@ impl Extractor {
                     String::new(),
                     String::new(),
                     value.to_owned(),
-                    EditableSyntax::StringLiteral,
+                    EditableSyntax::JsxString,
                 )
             }
             a::JSXChild::ExpressionContainer(c) => {
@@ -463,6 +470,7 @@ impl Extractor {
             leading_ws,
             trailing_ws,
             default_value: Value::String(value),
+            added: false,
             literals: Vec::new(),
             place: self.place.clone(),
         });
@@ -757,16 +765,18 @@ fn classify_jsx_attr(tag: &str, lower_tag: &str, is_component: bool, attr: &str)
         "title" | "headline" | "heading" | "subtitle" | "subhead" | "description" | "body" | "text" | "label"
         | "caption" | "eyebrow" | "badge" | "cta" | "ctaLabel" | "buttonText" | "placeholder" | "alt" | "quote"
         | "author" | "name" | "price" => Some(EditableScalarKind::Text),
-        // `ctaHref`, `secondaryLabel`, `imageAlt`.
-        _ if attr.ends_with("Href") => Some(EditableScalarKind::Url),
-        _ if ["Text", "Label", "Title", "Heading", "Description", "Alt"]
-            .iter()
-            .any(|end| attr.ends_with(end)) =>
-        {
-            Some(EditableScalarKind::Text)
-        }
+        _ if added_jsx_attr(attr) && attr.ends_with("Href") => Some(EditableScalarKind::Url),
+        _ if added_jsx_attr(attr) => Some(EditableScalarKind::Text),
         _ => None,
     }
+}
+
+/// `ctaHref`, `secondaryLabel`, `imageAlt`: component props recognized by how they end.
+fn added_jsx_attr(attr: &str) -> bool {
+    !matches!(attr, "ctaLabel" | "buttonText")
+        && ["Href", "Text", "Label", "Title", "Heading", "Description", "Alt"]
+            .iter()
+            .any(|end| attr.ends_with(end))
 }
 
 fn text_key_and_label(parent_tag: Option<&str>) -> (String, String) {
@@ -798,7 +808,10 @@ fn attr_key_and_label(
         };
     }
     if is_component {
-        let prefix = format!("{}_{}", sanitize_key(tag), sanitize_key(attr));
+        // `sanitize_key` never doubles a separator, so `Card imageAlt` cannot take the key that
+        // `CardImage alt` already has in stored documents.
+        let separator = if added_jsx_attr(attr) { "__" } else { "_" };
+        let prefix = format!("{}{separator}{}", sanitize_key(tag), sanitize_key(attr));
         let label = format!("{} {}", humanize_label(tag), humanize_label(attr));
         return (prefix, label);
     }
@@ -873,7 +886,7 @@ pub fn apply_overrides(source: &str, overrides: &Map<String, Value>) -> Result<W
             EditableSyntax::JsxText if !editable_text(text) => format!("{{{}}}", format_js_string(text, '"')),
             EditableSyntax::JsxText => escape_jsx(text, None),
             EditableSyntax::JsxAttribute => format!("{quote}{}{quote}", escape_jsx(text, Some(quote))),
-            EditableSyntax::StringLiteral => format_js_string(text, quote),
+            EditableSyntax::JsxString | EditableSyntax::StringLiteral => format_js_string(text, quote),
             EditableSyntax::ArrayLiteral => unreachable!("lists handled above"),
         };
         edits.push((start, end, replacement));
@@ -1130,7 +1143,11 @@ pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>) -> String
     for (route, page) in pages {
         let mut fields = Map::new();
         for f in &page.fields {
-            fields.insert(f.key.clone(), field_spec_json(f));
+            let mut spec = field_spec_json(f);
+            if f.added {
+                spec["added"] = Value::Bool(true);
+            }
+            fields.insert(f.key.clone(), spec);
         }
         let spec = serde_json::json!({
             "route": page.route,
@@ -1191,7 +1208,7 @@ export default function Pricing() {
             keys,
             vec![
                 ("hero_title_1", &EditableKind::Text),
-                ("hero_cta_href_1", &EditableKind::Url),
+                ("hero__cta_href_1", &EditableKind::Url),
                 ("hero_image_1", &EditableKind::Media),
                 ("heading_1", &EditableKind::Text),
                 ("text_1", &EditableKind::Text),
@@ -1270,6 +1287,24 @@ export default function Home() {
         assert_eq!(
             apply_overrides(&updated, &overrides).unwrap(),
             WritebackResult::Unchanged
+        );
+    }
+
+    #[test]
+    fn newly_recognized_props_never_take_a_stored_key() {
+        let fields = extract_source(
+            r#"export default () => <><Card imageAlt="New" /><CardImage alt="Stored" /><Hero ctaHref="/new" /><HeroCta href="/stored" /></>"#,
+        )
+        .fields;
+        let keys: Vec<_> = fields.iter().map(|f| (f.key.as_str(), f.added)).collect();
+        assert_eq!(
+            keys,
+            [
+                ("card__image_alt_1", true),
+                ("card_image_alt_1", false),
+                ("hero__cta_href_1", true),
+                ("hero_cta_href_1", false)
+            ]
         );
     }
 

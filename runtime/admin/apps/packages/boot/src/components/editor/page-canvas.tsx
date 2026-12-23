@@ -128,14 +128,14 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 		return ! preview && postType === 'sp_tsx_page' && ! blocks.hasSelectedBlock() ? blocks.getBlockOrder()[ 0 ] ?? null : null;
 	}, [ preview, postType ] );
 	const { enableComplementaryArea } = useDispatch( interfaceStore );
-	const arrived = useRef( false );
+	const arrived = useRef< string | null >( null );
 	useEffect( () => {
-		if ( ! only || arrived.current ) return;
-		arrived.current = true;
+		if ( ! only || arrived.current === postId ) return;
+		arrived.current = postId;
 		void selectBlock( only, null );
 		// Gutenberg remembers a sidebar that a phone-sized window closed.
 		if ( window.matchMedia( '(min-width: 782px)' ).matches ) void enableComplementaryArea( 'core', 'edit-post/block' );
-	}, [ only, selectBlock, enableComplementaryArea ] );
+	}, [ only, postId, selectBlock, enableComplementaryArea ] );
 	const [ images, setImages ] = useState< ImageSlot[] >( [] );
 	const live = useRef< ReturnType< typeof attachCanvasStyles > >( undefined );
 	useLayoutEffect( () => {

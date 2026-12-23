@@ -206,3 +206,23 @@ test("clearing a required top-level prop keeps its empty value and an optional o
   assert.deepEqual(inline.change({ heading: "A" }, "heading", "", []), { heading: undefined });
   assert.deepEqual(inline.change({ heading: "A" }, "heading", ""), { heading: undefined });
 });
+
+test("clearing a number, a list item or an optional nested text", () => {
+  const spec = {
+    size: { kind: "number" },
+    sizes: { kind: "list", item: { kind: "number" } },
+    cta: { kind: "object", fields: { label: { kind: "text" } }, required: [] },
+  };
+  assert.equal(inline.cleared(spec, "size", ["size"]), 0);
+  assert.equal(inline.cleared(spec, "size", []), undefined);
+  assert.equal(inline.cleared(spec, "sizes.0"), 0);
+  assert.equal(inline.cleared(spec, "cta.label"), undefined);
+});
+
+test("text a component transforms names its field without being editable in place", () => {
+  const { document } = new Window();
+  const node = document.createElement("div");
+  node.innerHTML = `<h2>${mark("heading", "TITLE")}</h2>`;
+  inline.annotate(node, fields, { heading: "Title" });
+  assert.equal(node.innerHTML, '<h2 data-sp-edit-source="heading">TITLE</h2>');
+});

@@ -19,7 +19,8 @@ $original = get_post( $id );
 eq( 'No new public WP page', array( $original->post_type, $original->post_status ), array( EditableTsx::POST_TYPE, 'private' ) );
 $block        = parse_blocks( $original->post_content )[0];
 $stored_attrs = static fn ( WP_Post $post ) => ( new WP_Block_Parser() )->parse( $post->post_content )[0]['attrs'];
-$legacy_keys  = array_merge( array( '_spSource' ), array_keys( EditableTsx::blocks()[ $block['blockName'] ]['fields'] ) );
+$added        = array( 'visit__visit_href_1', 'visit__status_label_1' );
+$legacy_keys  = array_values( array_diff( array_merge( array( '_spSource' ), array_keys( EditableTsx::blocks()[ $block['blockName'] ]['fields'] ) ), $added ) );
 eq( 'A new post still has exactly the attributes accepted by the previous runtime', array_keys( $stored_attrs( $original ) ), $legacy_keys );
 $heading = array_search( 'Studio hours', $block['attrs'], true );
 $link    = array_search( '/about', $block['attrs'], true );
@@ -494,27 +495,48 @@ $settled( 'After the retry', 'Open on Thursdays' );
 Env::isolate( array() );
 
 wp_set_current_user( $editor );
-// A newer compiler finds a field that this document was saved without.
-$older = ( new WP_Block_Parser() )->parse( get_post( $id )->post_content )[0];
-unset( $older['attrs'][ $link ] );
-$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => serialize_block( $older ) ), array( 'ID' => $id ) );
-clean_post_cache( $id );
-$pending = wp_json_encode( EditableTsx::changes()['records'] );
-eq( 'Opening an older document keeps its post', EditableTsx::ensure_post( $route ), $id );
-$opened = $read();
-eq( 'A newly found field starts at its value in the code', parse_blocks( $opened['content']['raw'] )[0]['attrs'][ $link ] ?? null, '/about' );
-eq( 'Reading it leaves the stored document alone', get_post( $id )->post_content, serialize_block( $older ) );
-$older_html = $rest(
+// The compiler recognized these two props after documents without them were stored.
+[ $visit, $status ] = $added;
+$current            = $read();
+$open               = parse_blocks( $current['content']['raw'] )[0];
+eq( 'An opened document has every field at its value in the code', array( $open['attrs'][ $visit ] ?? null, $open['attrs'][ $status ] ?? null ), array( '/visit', 'Open' ) );
+eq( 'Reading never writes them', array_keys( $stored_attrs( get_post( $id ) ) ), $legacy_keys );
+$open['attrs'][ $heading ] .= '.';
+eq( 'An ordinary save succeeds', $save( $open, $current )->get_status(), 200 );
+eq( 'It leaves a document the earlier build can read and save', array_keys( $stored_attrs( get_post( $id ) ) ), $legacy_keys );
+$preview_of = static fn ( array $attrs ): string => $rest(
 	'POST',
-	'block-renderer/' . $older['blockName'],
+	'block-renderer/' . $open['blockName'],
 	array(
 		'post_id'    => $id,
 		'context'    => 'edit',
 		'spEdit'     => 1,
-		'attributes' => $older['attrs'],
+		'attributes' => $attrs,
 	)
 )->get_data()['rendered'] ?? '';
-check( 'A revision saved before the field was found still renders', str_contains( $older_html, '<main>' ), $older_html );
-eq( 'A tab opened before the build can still save', $save( $older, $opened )->get_status(), 200 );
-eq( 'Its save stores the found field', $stored_attrs( get_post( $id ) )[ $link ] ?? null, '/about' );
-eq( 'Finding a field is not an edit to sync', wp_json_encode( EditableTsx::changes()['records'] ), $pending );
+$shown = $preview_of( $open['attrs'] );
+check( 'A prop used as a lookup key previews without marks, and the rest stays editable', str_contains( $shown, '<a href="/visit">*</a>' ) && 1 === preg_match( '~<h1>\x{2063}~u', $shown ), $shown );
+// The autosave above turned off core's own revisions for the rest of this process.
+$older                   = get_post( _wp_put_post_revision( $id ) );
+$current                 = $read();
+$open['attrs'][ $visit ] = '/book';
+eq( 'A new prop can be edited', $save( $open, $current )->get_status(), 200 );
+eq( 'Only then is it stored', $stored_attrs( get_post( $id ) )[ $visit ] ?? null, '/book' );
+eq( 'And published', EditableTsx::attr( $route, $visit, '/visit' ), '/book' );
+$reverted                    = $open;
+$reverted['attrs'][ $visit ] = '/visit';
+eq( 'Typing the original value back is saved', array( $save( $reverted, $read() )->get_status(), EditableTsx::attr( $route, $visit, '/visit' ) ), array( 200, '/visit' ) );
+eq( 'And the edit can be made again', array( $save( $open, $read() )->get_status(), EditableTsx::attr( $route, $visit, '/visit' ) ), array( 200, '/book' ) );
+$lost    = $open;
+$current = $read();
+unset( $lost['attrs'][ $visit ] );
+eq( 'A REST save that lost it is refused', $save( $lost, $current )->get_status(), 422 );
+wp_update_post( wp_slash( array( 'ID' => $id, 'post_content' => str_replace( '"' . $heading . '":"', '"' . $heading . '":"Lost ', serialize_block( $lost ) ) ) ) );
+eq( 'A PHP save that lost it changes nothing', array( EditableTsx::attr( $route, $visit, '/visit' ), $stored_attrs( get_post( $id ) )[ $visit ] ?? null ), array( '/book', '/book' ) );
+$copy  = $rest( 'GET', "sp-tsx-pages/$id/revisions/$older->ID", array( 'context' => 'edit' ) )->get_data();
+eq( 'A revision from before the edit restores through Gutenberg', $save( parse_blocks( $copy['content']['raw'] )[0], $read() )->get_status(), 200 );
+eq( 'With the value it had', EditableTsx::attr( $route, $visit, '/visit' ), '/visit' );
+eq( 'Edit it again', $save( $open, $read() )->get_status(), 200 );
+wp_restore_post_revision( $older->ID );
+eq( 'The classic restore gives the same value', EditableTsx::attr( $route, $visit, '/visit' ), '/visit' );
+eq( 'A tab that is stale and lacks a field is told to reload', $save( $lost, $current )->get_status(), 409 );

@@ -12,6 +12,7 @@ function Editor() {
 
 it.each( [
 	[ 'sp_stale_revision', 'Copy your edits, reload the page.' ],
+	[ 'source_conflict', 'Copy your edits, reload the page.' ],
 	[ 'rest_cannot_edit', 'Try updating again.' ],
 ] )( 'explains a refused save: %s', async ( code, expected ) => {
 	const registry = createRegistry();

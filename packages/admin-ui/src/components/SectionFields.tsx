@@ -190,6 +190,8 @@ export function SectionFields({ fields, sections, required, values, active, onCh
   const [open, setOpen] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
+  // The button that opened or closed a section is gone afterwards. A section opened from the page keeps focus there.
+  const focusNext = useRef<string | null>(null);
   const single = groups.length < 2;
   const current = single ? 0 : open;
 
@@ -202,6 +204,12 @@ export function SectionFields({ fields, sections, required, values, active, onCh
   useEffect(() => {
     if (active) root.current?.querySelector("[data-active]")?.scrollIntoView?.({ block: "nearest" });
   }, [active, current]);
+
+  useEffect(() => {
+    if (!focusNext.current) return;
+    root.current?.querySelector<HTMLElement>(focusNext.current)?.focus();
+    focusNext.current = null;
+  }, [current]);
 
   if (!groups.length) return null;
   const shared = { onChange, createItem, renderMedia, activePath: active?.path ?? undefined };
@@ -224,7 +232,7 @@ export function SectionFields({ fields, sections, required, values, active, onCh
         <ul className="sp-ui-content-outline" aria-label="Page sections">
           {rows.map((row) => (
             <li key={row.index}>
-              <button type="button" onClick={() => show(row.index)}>
+              <button type="button" data-section={row.index} onClick={() => { focusNext.current = "h2"; show(row.index); }}>
                 <span>{row.title}</span>
                 {row.summary && <small>{row.summary}</small>}
               </button>
@@ -241,8 +249,8 @@ export function SectionFields({ fields, sections, required, values, active, onCh
       {locked}
       {!single && (
         <div className="sp-ui-content-head">
-          <IconButton {...buttonProps("ghost", "compact")} icon={chevronLeft} label="All sections" onClick={() => setOpen(null)} />
-          <h2>{describeSection(lines, fields, values, current).title}</h2>
+          <IconButton {...buttonProps("ghost", "compact")} icon={chevronLeft} label="All sections" onClick={() => { focusNext.current = `[data-section="${current}"]`; setOpen(null); }} />
+          <h2 tabIndex={-1}>{describeSection(lines, fields, values, current).title}</h2>
           <IconButton {...buttonProps("ghost", "compact")} icon={arrowUp} label="Previous section" disabled={current === 0} onClick={() => show(current - 1)} />
           <IconButton {...buttonProps("ghost", "compact")} icon={arrowDown} label="Next section" disabled={current === groups.length - 1} onClick={() => show(current + 1)} />
         </div>

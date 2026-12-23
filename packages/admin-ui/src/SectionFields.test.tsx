@@ -25,10 +25,13 @@ it("lists sections by their own words, then shows one section's fields", () => {
   expect(screen.queryByRole("textbox")).toBeNull();
   fireEvent.click(outline.getByText("Open studio"));
   expect(onReveal).toHaveBeenCalledWith(["heading_1", "text_1", "text_2", "link_url_1", "link_text_1"]);
+  expect(screen.getByRole("heading", { name: "Open studio" })).toHaveFocus();
   expect(screen.getByLabelText("Heading")).toHaveValue("Open studio");
   expect(screen.queryByLabelText("Title")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Next section" }));
   expect(screen.getByLabelText("Title")).toHaveValue("Solo");
+  fireEvent.click(screen.getByRole("button", { name: "All sections" }));
+  expect(screen.getByRole("button", { name: /Plans we offer/ })).toHaveFocus();
 });
 
 it("edits one sentence in one box without merging its stored pieces", () => {

@@ -48,6 +48,7 @@ final class EditableTsx {
 		}
 		add_filter( 'map_meta_cap', array( $self, 'capabilities' ), 10, 4 );
 		add_filter( 'rest_prepare_' . self::POST_TYPE, array( $self, 'prepare_edit' ), 10, 3 );
+		add_filter( 'rest_prepare_revision', array( $self, 'prepare_revision' ), 10, 3 );
 		add_filter( 'rest_dispatch_request', array( $self, 'dispatch_save' ), PHP_INT_MAX, 4 );
 		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $self, 'validate_save' ), 10, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 2 );
@@ -110,7 +111,7 @@ final class EditableTsx {
 			$fields     = $page['fields'];
 			foreach ( $fields as $key => $field ) {
 				$attributes[ $key ] = self::attribute( $field );
-				unset( $fields[ $key ]['default'] );
+				unset( $fields[ $key ]['default'], $fields[ $key ]['added'] );
 				if ( 'list' === $field['kind'] ) {
 					$fields[ $key ]['minItems'] = 1;
 				}
@@ -177,9 +178,22 @@ final class EditableTsx {
 			'blog'   => get_current_blog_id(),
 			'route'  => $route,
 			'values' => $attrs,
+			'marks'  => $page['fields'],
 		);
 		try {
-			return $router->render_tsx_preview( $route );
+			try {
+				return $router->render_tsx_preview( $route );
+			} catch ( \Throwable ) {
+				// A component can use a prop as a key (`ICONS[label]`), which a marked value is not.
+				// Only the props recognized by their ending are likely to be one.
+				self::$preview['marks'] = array_filter( $page['fields'], static fn ( array $field ): bool => empty( $field['added'] ) );
+				try {
+					return $router->render_tsx_preview( $route );
+				} catch ( \Throwable ) {
+					self::$preview['marks'] = array();
+					return $router->render_tsx_preview( $route );
+				}
+			}
 		} finally {
 			self::$preview = null;
 		}
@@ -193,7 +207,9 @@ final class EditableTsx {
 		}
 		$blog = get_current_blog_id();
 		if ( ( self::$preview['route'] ?? null ) === $route && self::$preview['blog'] === $blog ) {
-			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key, $displayed );
+			$value = self::$preview['values'][ $key ];
+			$field = self::$preview['marks'][ $key ] ?? null;
+			return null === $field ? $value : Blocks::mark( $value, $field, $key, $displayed );
 		}
 		// Every read, an unedited page's and a memoized one too: the first edit changes this render.
 		Reads::option( $self->option( $route ) );
@@ -323,7 +339,7 @@ final class EditableTsx {
 			'post_type'    => self::POST_TYPE,
 			'post_status'  => 'private',
 			'post_title'   => self::label( $page['path'] ),
-			'post_content' => get_comment_delimited_block_content( $page['block'], $attrs, '' ),
+			'post_content' => self::stored_content( $page, $attrs ),
 		);
 		$id   = wp_insert_post( wp_slash( $data ), true );
 		if ( is_wp_error( $id ) || ! $id ) {
@@ -352,16 +368,40 @@ final class EditableTsx {
 	}
 
 	/**
-	 * A newer compiler can find more fields in the same source. A document saved before that reads
-	 * each one at its value in the code, and the stored copy keeps working in the earlier build.
-	 * A field the stored copy has is never filled in: the writer lost it.
+	 * A newer compiler can find more fields in the same source. A document stores such a field only
+	 * once an editor changes it, so the earlier build can still read the rest. Without it, the field
+	 * has its value in the code. A field the stored copy has is never filled in: the writer lost it.
 	 */
 	private static function complete( array $page, array $attrs, array $stored = array() ): array {
 		foreach ( array_diff_key( $page['fields'], $attrs, $stored ) as $key => $field ) {
-			$attrs[ $key ] = $field['default'];
+			if ( ! empty( $field['added'] ) ) {
+				$attrs[ $key ] = $field['default'];
+			}
 		}
 
 		return $attrs;
+	}
+
+	private static function stored_content( array $page, array $attrs ): string {
+		unset( $attrs[ Rev::FIELD ] );
+		foreach ( $page['fields'] as $key => $field ) {
+			if ( ! empty( $field['added'] ) && $field['default'] === ( $attrs[ $key ] ?? null ) ) {
+				unset( $attrs[ $key ] );
+			}
+		}
+
+		return get_comment_delimited_block_content( $page['block'], $attrs, '' );
+	}
+
+	/** Core restores a revision by writing its content back, which can predate a field. */
+	private static function is_revision_content( int $id, string $content ): bool {
+		foreach ( wp_get_post_revisions( $id ) as $revision ) {
+			if ( $revision->post_content === $content ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static function stored_attributes( int $id ): array {
@@ -431,6 +471,19 @@ final class EditableTsx {
 		return $response;
 	}
 
+	/** The history previews and restores a revision from this copy. Give it every field, as an opened document has. */
+	public function prepare_revision( \WP_REST_Response $response, \WP_Post $revision, \WP_REST_Request $request ): \WP_REST_Response {
+		$page = $this->pages[ get_post_meta( $revision->post_parent, self::ROUTE_META, true ) ] ?? null;
+		if ( 'edit' === $request['context'] && null !== $page && isset( $response->data['content']['raw'] ) ) {
+			$attrs = self::document( $page, $revision->post_content );
+			if ( null !== $attrs ) {
+				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
+			}
+		}
+
+		return $response;
+	}
+
 	/** After core checks permissions, hold the route's existing lease through validation and publication. */
 	public function dispatch_save( mixed $result, \WP_REST_Request $request, string $pattern, array $handler ): mixed {
 		if ( null !== $result || ! in_array( $request->get_method(), array( 'POST', 'PUT', 'PATCH' ), true )
@@ -487,18 +540,22 @@ final class EditableTsx {
 		}
 		$page  = $this->pages[ $route ];
 		$attrs = self::document( $page, $prepared->post_content, self::stored_attributes( $prepared->ID ) );
-		if ( null === $attrs ) {
-			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
-		}
 		// Undo can restore old block attributes. Gutenberg sends the saved revision separately.
 		$expected = $request->get_param( Rev::FIELD ) ?? ( $attrs[ Rev::FIELD ] ?? null );
 		// Core keeps private autosaves as per-user revisions, separate from the live post.
-		if ( ! preg_match( '#/autosaves/?$#i', $request->get_route() )
-			&& Rev::document( get_post( $prepared->ID ), $this->entry( $route )['save'] ) !== $expected ) {
+		$autosave = 1 === preg_match( '#/autosaves/?$#i', $request->get_route() );
+		$stale    = ! $autosave
+			&& Rev::document( get_post( $prepared->ID ), $this->entry( $route )['save'] ) !== $expected;
+		// An older copy can also lack a field. Reloading is what helps there.
+		if ( $stale && ( null !== $attrs || null !== $expected ) ) {
 			return new \WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.' ), array( 'status' => 409 ) );
 		}
+		if ( null === $attrs ) {
+			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
+		}
 		unset( $attrs[ Rev::FIELD ] );
-		$prepared->post_content = get_comment_delimited_block_content( $page['block'], $attrs, '' );
+		// protect_post() needs every field, to tell one that was reverted from one that was lost.
+		$prepared->post_content = $autosave ? self::stored_content( $page, $attrs ) : get_comment_delimited_block_content( $page['block'], $attrs, '' );
 
 		return $prepared;
 	}
@@ -515,12 +572,12 @@ final class EditableTsx {
 			$page     = $this->pages[ $route ] ?? null;
 			$content  = get_post( $id )->post_content;
 			$incoming = wp_unslash( $data['post_content'] );
-			$attrs    = null === $page ? null : self::document( $page, $incoming );
+			$stored   = self::is_revision_content( $id, $incoming ) ? array() : self::stored_attributes( $id );
+			$attrs    = null === $page ? null : self::document( $page, $incoming, $stored );
 			if ( null === $attrs ) {
 				$data['post_content'] = wp_slash( $content );
-			} elseif ( isset( $attrs[ Rev::FIELD ] ) ) {
-				unset( $attrs[ Rev::FIELD ] );
-				$data['post_content'] = wp_slash( get_comment_delimited_block_content( $page['block'], $attrs, '' ) );
+			} else {
+				$data['post_content'] = wp_slash( self::stored_content( $page, $attrs ) );
 			}
 			if ( null !== $page ) {
 				$data['post_title'] = wp_slash( self::label( $page['path'] ) );

@@ -11077,11 +11077,16 @@ export default async function Index() { const note = await db.notes.get({ slug: 
         ),
         (
             "sp/app/studio/page.tsx",
-            r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+            r#"const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" } };
+function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+function Visit({ visitHref, statusLabel }: { visitHref: string; statusLabel: string }) {
+  return <a href={visitHref}>{ICONS[statusLabel]!.mark}</a>;
+}
 export default function Studio() {
   const sessions = ["Print", "Bind"];
   return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
+    <Visit visitHref="/visit" statusLabel="Open" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;
 }"#,

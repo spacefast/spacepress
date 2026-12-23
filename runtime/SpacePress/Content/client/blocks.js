@@ -256,7 +256,7 @@
 			const latest = useRef(attributes);
 			latest.current = attributes;
 			const update = (path, value) =>
-				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? (inline.cleared(fields, path) ?? value) : value, spec.required));
+				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? inline.cleared(fields, path, spec.required) : value, spec.required));
 
 			// The preview's HTML is placed by hand, so React never re-renders over a prop being typed.
 			useLayoutEffect(() => {
@@ -363,8 +363,10 @@
 				const path = text?.dataset.spEdit || picture?.dataset.spEditMedia || url?.dataset.spEditUrl;
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
-				const chosen = path || itemPath;
-				setActive(chosen ? { path: chosen } : target.textContent.trim() && target !== container.current ? { path: null } : null);
+				const chosen = path || itemPath || target.closest('[data-sp-edit-source]')?.dataset.spEditSource;
+				// On a React page, text that shows no field is a literal or a computed value in the code.
+				const locked = spec.editableTsx && Array.from(target.childNodes).some((node) => node.nodeType === 3 && node.nodeValue.trim());
+				setActive(chosen ? { path: chosen } : locked ? { path: null } : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
 				setLink(url ? { path: url.dataset.spEditUrl, anchor: url } : null);
 				if (picture && media.current.open) {

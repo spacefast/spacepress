@@ -90,8 +90,8 @@
 	 *   and `data-sp-edit-list="tiers"` on the element that holds the items.
 	 * `fields` are the block's fields (Rust `content_blocks::Block::fields`), for which paths are lists.
 	 * With `stored` (the block's attributes), text is editable in place only where the preview shows the stored value as it
-	 * is: a component that shortens or transforms it (`title.slice(0, 40)`, `toUpperCase()`) leaves that
-	 * prop to the sidebar, so typing never stores the shown text over the real one.
+	 * is: a component that shortens or transforms it (`title.slice(0, 40)`, `toUpperCase()`) gets
+	 * `data-sp-edit-source="title"` and leaves that prop to the sidebar, so typing never stores the shown text over the real one.
 	 */
 	function annotate(container, fields, stored) {
 		const shows = (m) => m.whole && (stored === undefined || String(get(stored, m.path) ?? '') === m.text);
@@ -120,6 +120,10 @@
 			const texts = marks.filter((m) => !m.url && shows(m));
 			if (texts.length === 0) {
 				node.nodeValue = clean;
+				const source = marks.find((m) => !m.url);
+				if (source && parent !== container) {
+					parent.setAttribute('data-sp-edit-source', source.path);
+				}
 				return;
 			}
 			const alone = texts.length === 1 && parent.childNodes.length === 1 && parent !== container && clean.trim() === texts[0].text.trim();
@@ -312,19 +316,22 @@
 	}
 
 	/**
-	 * What a cleared prop becomes: a required field inside an object or list item keeps its empty
-	 * value (`""`, `0`, …), so the stored object still has every field the component needs; anything
-	 * else is unset.
+	 * What a cleared prop becomes: a list item, and a required prop of the block or of an object,
+	 * keeps its empty value (`""`, `0`, …), so the component still gets every value it needs;
+	 * anything else is unset. `required` lists the block's required props.
 	 */
-	function cleared(fields, path) {
+	function cleared(fields, path, required) {
 		const segments = split(path);
 		const key = segments.pop();
 		if (segments.length === 0) {
-			return undefined;
+			return (required || []).includes(String(key)) ? empty(fields[key]) : undefined;
 		}
 		const parent = field(fields, segments.join('.'));
 		if (parent && parent.kind === 'object' && (parent.required || []).includes(String(key))) {
 			return empty(parent.fields[key]);
+		}
+		if (parent && parent.kind === 'list') {
+			return empty(parent.item);
 		}
 		return undefined;
 	}

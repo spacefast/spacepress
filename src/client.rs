@@ -1059,7 +1059,7 @@ macro_rules! runtime {
 fn runtimes(schema: &Schema) -> impl Iterator<Item = Runtime> {
     [runtime!("client")]
         .into_iter()
-        .chain(schema.store.is_some().then(|| runtime!("commerce")))
+        .chain(schema.store.is_some().then_some(runtime!("commerce")))
 }
 
 /// The names of the types `types.ts` declares.

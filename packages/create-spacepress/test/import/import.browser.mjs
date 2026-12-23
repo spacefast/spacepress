@@ -181,7 +181,9 @@ add_filter( 'http_request_args', static fn ( $args, $url ) => str_contains( $url
   // Addresses getStaticPaths didn't list.
   assert.match(await html('/posts/first'), /<h1>First<\/h1>/);
   assert.equal((await fetch(`${url}/posts/later`)).status, 404);
+  // The site remembers for `revalidate` seconds that it wasn't there.
   answers['/posts/later'] = { title: 'Later' };
+  await until('/posts/later', 'Later');
   await open('/posts/later');
   assert.equal(await page.textContent('h1'), 'Later');
   // An optional catch-all with nothing in it, and names every JavaScript object has.

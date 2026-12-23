@@ -20,4 +20,3 @@ export const asset = (plan, target) => {
   plan.copies.set(place, target);
   return place;
 };
-

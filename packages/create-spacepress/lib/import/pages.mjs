@@ -6,7 +6,7 @@ import { dirname, join, posix } from 'node:path';
 import { effects, evaluate, isFunction, line, shake, tagName, attribute, unwrap, walk } from './ast.mjs';
 import { browserModule, place, renamed } from './client.mjs';
 import { API, DATA, PAGES_SHIM, STATIC, apiSource, dataSource, staticList, staticSource } from './pages-shim.mjs';
-import { isScript, isStyle, relativeImport, slug } from './project.mjs';
+import { isScript, isStyle, manifestAt, relativeImport, slug } from './project.mjs';
 import { styleFile } from './server.mjs';
 import { paramsType, tanstackMetadata } from './route.mjs';
 import { atLoad, contextKeys, draws, loadEffects, mayMatter, origin, serverScript, through, writeScripts } from './serverjs.mjs';
@@ -87,7 +87,12 @@ function hiddenLoaders(plan, entries) {
   }
   for (const file of plan.browser.keys()) {
     const { program, text } = project.module(file);
-    walk(program, (node, [parent]) => { if (node.type === 'MemberExpression' && /^(Function|Object)$/.test(node.object.name ?? '') && node.property.name === 'prototype' && !(parent?.type === 'MemberExpression' && parent.object === node && !parent.computed)) plan.block(`${file}:${line(text, node.start)}`, 'this adds to every function or object, pages included. Add it to the ones that need it'); });
+    const mine = declared(program);
+    walk(program, (node, [parent]) => {
+      const shared = (one) => /^(Function|Object)$/.test(one?.name ?? '') && !mine.has(one.name);
+      const all = node.type === 'MemberExpression' && shared(node.object) && node.property.name === 'prototype' && !(parent?.type === 'MemberExpression' && parent.object === node && !parent.computed);
+      if (all || (node.type === 'VariableDeclarator' && (shared(node.init) && (node.id.type !== 'ObjectPattern' || node.id.properties.some((item) => item.key?.name === 'prototype'))))) plan.block(`${file}:${line(text, node.start)}`, 'this adds to every function or object, pages included. Add it to the ones that need it');
+    });
   }
   for (const file of entries) if (plan.browser.has(file)) {
     const from = origin(project, file, 'default');
@@ -130,7 +135,7 @@ function wrapped(plan, file, local, seen = new Set()) {
   return component(nodeOf(project, file, local));
 }
 /** Whether a static member uses the class through `this`. */
-function own(item) { let found = false; walk(item, (node) => { if (node.type === 'ThisExpression') found = true; }); return found; }
+function own(item) { let found = false; walk(item, (node, [parent, over]) => { if (node.type === 'ThisExpression' && !(parent.type === 'NewExpression' && parent.callee === node) && !(parent.type === 'MemberExpression' && parent.object === node && !parent.computed && !(over.type === 'AssignmentExpression' && over.left === parent))) found = true; }); return found; }
 /** What a file does with a component besides drawing and exporting it. Any function it is given to can add to it. */
 function handed(plan, file, local, seen = new Set()) {
   if (seen.has(local)) return undefined;
@@ -176,31 +181,51 @@ function handed(plan, file, local, seen = new Set()) {
 }
 /** The same in every other browser file that imports it. */
 function elsewhere(plan, file, local) {
-  const { project } = plan;
+  const all = 'this component is used through `import *` or `import()`. Import it by name';
+  const { named, whole, late } = users(plan);
+  for (const { other, name } of named.get(`${file}#${local}`) ?? []) if (other !== file) { const why = handed(plan, other, name); if (why) return `${why} (in ${other})`; }
+  // `import * as all from "./components"; attach(all.Page)`
   const is = (from) => from?.file === file && from.local === local;
-  const reaches = (from, seen = new Set()) => from === file || (!seen.has(from) && Boolean(seen.add(from)) && project.module(from).program.body.some((node) => /^Export/.test(node.type)) && project.module(from).imports.some((item) => /^Export/.test(item.node?.type ?? '') && item.target && isScript(item.target) && reaches(item.target, seen)));
+  for (const { other, from, found } of whole) if (other !== file && passesOn(plan.project, from, file) && found.some((use) => !(use.parent.type === 'MemberExpression' && !use.parent.computed && !is(origin(plan.project, from, use.parent.property.name))))) return `${all} (in ${other})`;
+  for (const { other, target } of late) if (passesOn(plan.project, target, file)) return `${all} (in ${other})`;
+  return undefined;
+}
+/** Every import of each component in the app's browser files: by name, through `import *`, and with `import()`. */
+function users(plan) {
+  if (plan.users?.size === plan.browser.size) return plan.users;
+  const { project } = plan;
+  const out = { size: plan.browser.size, named: new Map(), whole: [], late: [] };
   for (const other of plan.browser.keys()) {
     const { program } = project.module(other);
-    const all = 'this component is used through `import *` or `import()`. Import it by name';
-    if (other !== file) for (const [name, at] of declared(program)) {
+    for (const [name, at] of declared(program)) {
       if (!at.specifier || at.type) continue;
       const from = through(project, other, at);
-      if (is(from)) { const why = handed(plan, other, name); if (why) return `${why} (in ${other})`; }
-      // `import * as all from "./components"; attach(all.Page)`
-      if (from?.namespace && reaches(from.file) && uses(program).found.some((use) => use.name === name && !use.type && use.node.type !== 'JSXIdentifier' && !(use.parent.type === 'MemberExpression' && !use.parent.computed && !is(origin(project, from.file, use.parent.property.name))))) return `${all} (in ${other})`;
+      if (from?.namespace) { const found = uses(program).found.filter((use) => use.name === name && !use.type && use.node.type !== 'JSXIdentifier'); if (found.length) out.whole.push({ other, from: from.file, found }); }
+      else if (from?.file) { const key = `${from.file}#${from.local}`; if (!out.named.has(key)) out.named.set(key, []); out.named.get(key).push({ other, name }); }
     }
-    let odd = false;
-    walk(program, (node, [parent, over]) => {
+    walk(program, (node, over) => {
       const source = node.type === 'ImportExpression' ? node.source : node.type === 'CallExpression' && node.callee.type === 'Import' ? node.arguments[0] : undefined;
-      if (!source) return;
-      const target = source.type === 'StringLiteral' && project.resolve(other, source.value);
-      if (!target || !isScript(target) || !reaches(target)) return;
-      // `dynamic(() => import("./page"))` and `lazy(…)` only draw it.
-      if (!(parent?.type === 'ArrowFunctionExpression' && over?.type === 'CallExpression' && /^(dynamic|lazy)$/.test(over.callee.name ?? over.callee.property?.name ?? ''))) odd = true;
+      const target = source?.type === 'StringLiteral' && project.resolve(other, source.value);
+      if (!target || !isScript(target)) return;
+      // `dynamic(() => import("./page"))` and `lazy(() => import("./page").then((m) => m.Page))` only draw it.
+      const pick = over[0]?.type === 'MemberExpression' && over[0].property.name === 'then' && over[1]?.type === 'CallExpression' && over[1].callee === over[0] ? unwrap(over[1].arguments[0]) : undefined;
+      const plain = !over[0] || !pick ? !pick : isFunction(pick) && pick.params[0]?.type === 'Identifier' && pick.body.type !== 'BlockStatement' && picked(unwrap(pick.body), pick.params[0].name);
+      const [fn, call] = over.slice(pick ? 2 : 0);
+      if (!(plain && isFunction(fn) && fn.body.type !== 'BlockStatement' && call?.type === 'CallExpression' && /^(dynamic|lazy)$/.test(call.callee.name ?? call.callee.property?.name ?? ''))) out.late.push({ other, target });
     });
-    if (odd) return `${all} (in ${other})`;
   }
-  return undefined;
+  plan.users = out;
+  return out;
+}
+/** `m.Page` or `({ default: m.Page })` */
+function picked(node, name) { return node.type === 'ObjectExpression' ? node.properties.every((item) => item.value && picked(unwrap(item.value), name)) : node.type === 'MemberExpression' && !node.computed && node.object.name === name; }
+/** Whether a file is `to`, or exports what `to` has. */
+function passesOn(project, from, to, seen = new Set()) {
+  if (from === to) return true;
+  if (seen.has(from)) return false;
+  seen.add(from);
+  const { program, imports } = project.module(from);
+  return program.body.some((node) => /^Export/.test(node.type)) && imports.some((item) => item.target && isScript(item.target) && !item.typeOnly && passesOn(project, item.target, to, seen));
 }
 /** The same for the function a component is given to, and the functions that one is made from: `compose(withAuth)(Page)`. */
 function maker(project, file, raw) {
@@ -294,7 +319,7 @@ function adds(project, spec) {
       const real = realpathSync(home);
       // `"imports": { "#guard": "other-package" }`
       const inner = (value) => { if (typeof value === 'string') { if (!value.startsWith('.')) more.add(value); } else for (const one of Object.values(value ?? {})) inner(one); };
-      inner(JSON.parse(readFileSync(join(real, 'package.json'), 'utf8')).imports);
+      inner(manifestAt(real).imports);
       if (search(real)) why = `${base} adds getInitialProps to components it wraps`; else for (const next of more) { const root = nearest(real, next); why ??= root && adds({ root }, next); } } catch { why = `can't read ${base} to see what it adds to a component`; }
     known.set(home, why);
   }
@@ -603,7 +628,7 @@ function api(plan, file, route) {
   // Node's request holds much more than the converted one. A check on a missing part would quietly pass.
   const at = origin(plan.project, file, 'default');
   const fn = at?.file ? unwrap(((node) => node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node)(nodeOf(plan.project, at.file, at.local))) : undefined;
-  for (const name of loaderFiles(plan, file)) { const own = plan.project.module(name); walk(own.program, (node, [parent]) => { const key = /MemberExpression$/.test(node.type) ? node.property : node.type === 'ObjectProperty' && parent?.type === 'ObjectPattern' ? node.key : undefined; if (key && /^(socket|connection|remoteAddress|rawHeaders|rawTrailers|trailers|httpVersion\w*|aborted|complete|preview|previewData|draftMode)$/.test(key.name ?? key.value ?? '')) plan.block(`${name}:${line(own.text, node.start)}`, `a SpacePress route has no ${key.name ?? key.value} on its request. If this is a check, use a request header your host sets`); }); }
+  for (const name of loaderFiles(plan, file)) { const own = plan.project.module(name); walk(own.program, (node, [parent]) => { const key = /MemberExpression$/.test(node.type) ? node.property : node.type === 'ObjectProperty' && parent?.type === 'ObjectPattern' ? node.key : undefined; let on = node.type === 'MemberExpression' && node.object; while (/MemberExpression$/.test(on?.type ?? '')) on = on.object; if (key && !declared(own.program).get(on?.name)?.specifier && /^(socket|connection|remoteAddress|rawHeaders|rawTrailers|trailers|httpVersion\w*|aborted|complete|preview|previewData|draftMode)$/.test(key.name ?? key.value ?? '')) plan.block(`${name}:${line(own.text, node.start)}`, `a SpacePress route has no ${key.name ?? key.value} on its request. If this is a check, use a request header your host sets`); }); }
   if (isFunction(fn) && fn.params[0]) { const read = contextKeys({ params: [fn.params[0]], body: fn.body }); const other = read && [...read].filter((key) => !['method', 'headers', 'url', 'query', 'body', 'cookies'].includes(key)); if (other?.length) plan.block(file, `this handler reads ${other.map((key) => `req.${key}`).join(', ')}, which a SpacePress route doesn't have`); }
   (plan.runs ??= []).push({ out, script: file, name: 'default' });
   plan.files.set(API, apiSource);

@@ -315,12 +315,19 @@ function converted(node) {
   }
 }
 /** A value written out in full, which has no code of its own to run. */
+const settled = new WeakMap();
 const fixed = (raw, program, depth = 0) => {
   const node = unwrap(raw);
   const all = (list) => list.every((item) => item && fixed(item, program, depth + 1));
   if (node.type === 'TemplateLiteral') return all(node.expressions);
   if (/Literal$/.test(node.type)) return true;
-  if (node.type === 'Identifier' && depth < 20) { const unit = declared(program).get(node.name)?.unit; return unit?.type === 'VariableDeclarator' && Boolean(unit.init) && unit.id.type === 'Identifier' && !uses(program).found.some((use) => use.name === node.name && use.write) && fixed(unit.init, program, depth + 1); }
+  if (node.type === 'Identifier' && depth < 20) {
+    if (!settled.has(program)) settled.set(program, new Map());
+    const known = settled.get(program);
+    if (!known.has(node.name)) { known.set(node.name, false); known.set(node.name, constant(node.name)); }
+    return known.get(node.name);
+  }
+  function constant(name) { const unit = declared(program).get(name)?.unit; return unit?.type === 'VariableDeclarator' && Boolean(unit.init) && unit.id.type === 'Identifier' && !uses(program).found.some((use) => use.name === name && use.write) && fixed(unit.init, program, depth + 1); }
   return node.type === 'UnaryExpression' ? all([node.argument]) : node.type === 'BinaryExpression' ? all([node.left, node.right]) : node.type === 'ArrayExpression' && all(node.elements);
 };
 

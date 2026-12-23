@@ -64,12 +64,18 @@ const bad = { ...bad2,
  siblingImport: { ...ui('import { Button } from "./button.js";\nimport { UserCard } from "./card.js";\nexport { Button, UserCard };'), 'app/page.jsx': card },
  siblingCjs: { ...ui('var _b = require("./button.js"); var _c = require("./card.js"); exports.Button = _b.Button; exports.UserCard = _c.UserCard;'), 'app/page.jsx': card },
  siblingBuilds: { ...ui('', { 'package.json': '{"name":"ui","version":"1.0.0","main":"button.js","module":"index.mjs","peerDependencies":{"react":"*"}}', 'button.js': '"use client"; exports.UserCard = function UserCard() { return null; };', 'index.mjs': 'export function UserCard({ user }) { return user.name; }' }), 'app/page.jsx': card },
+ siblingProduction: { ...ui('', { 'package.json': '{"name":"ui","version":"1.0.0","exports":{"production":"./card.js","default":"./button.js"},"peerDependencies":{"react":"*"}}', 'button.js': '"use client"; exports.UserCard = function UserCard() { return null; };' }), 'app/page.jsx': card },
+ partOf: { ...ui('export * as Kit from "./card.js";'), 'app/page.jsx': 'import { Kit } from "ui"; export default async function Page() { const user = await (await fetch("https://x.test/u")).json(); return <Kit.UserCard user={user} />; }' },
  publicHost: { 'pages/index.js': 'export default function P() { return process.env.NEXT_PUBLIC_VERCEL_ENV === "production" ? null : <p>x</p>; }' },
  oldHost: { 'pages/index.js': props('if (!process.env.NOW_REGION) return { notFound: true }; return { props: {} };') },
  loopGate: { ...ui(''), 'app/page.jsx': 'const gate = { *[Symbol.iterator]() { if (process.env.OPEN !== "1") throw new Error("x"); } }; for (const x of gate); export default function Page() { return <p>x</p>; }' },
  pickView: { ...ui(''), 'app/v.jsx': '"use client";\nimport { useState } from "react";\nexport function V() { const [n] = useState(0); return <p>{({ object() { return n; }, undefined: () => "sk_secret" })[typeof window]()}</p>; }', 'app/page.jsx': 'import { V } from "./v"; export default function Page() { return <V />; }' },
 };
 const good = {
+ classMakes: { 'pages/index.js': 'import React from "react"; export default class X extends React.Component { static make() { return new this(); } render() { return <p>x</p>; } }' },
+ lateNamed: { 'components/P.js': 'export function P() { return <p>x</p>; }', 'pages/index.js': 'import dynamic from "next/dynamic"; const Q = dynamic(() => import("../components/P").then((m) => m.P)); export default function Page() { return <Q />; }', 'pages/b.js': 'import { P } from "../components/P"; export default P;' },
+ folderBuild: { ...ui('', { 'package.json': '\uFEFF{"name":"ui","version":"1.0.0","main":"./dist/","module":"./es","peerDependencies":{"react":"*"}}', 'dist/index.js': '"use client"; exports.Button = function Button() { return null; };', 'es/index.js': '"use client"; export function Button() { return null; }' }), 'app/page.jsx': button },
+ ownConnection: { 'pages/index.js': `${P}${D}`, 'pages/api/x.js': 'import mongoose from "mongoose"; const connect = async () => { if (mongoose.connection.readyState >= 1) return; await mongoose.connect(process.env.URI); }; export default async function h(req, res) { await connect(); res.json(1); }' },
  minus: { ...ui(''), 'lib/id.js': 'export class Id { toString() { return "a"; } }', 'app/page.jsx': 'const NONE = -1; const X = "a"; const Y = X + "b"; const u = new URL("https://a.test"); export default function Page() { return <p>{NONE}{Y}{u.href}</p>; }' },
  classField: { 'pages/index.js': 'import React from "react"; export default class X extends React.Component { static title = "a"; state = { n: 0 }; render() { return <p>{this.state.n}</p>; } }' },
  clientStar: { ...ui('export * from "./button.js";\nexport * from "./card.js";'), 'app/page.jsx': button },
@@ -89,7 +95,7 @@ const good = {
  worker: { 'lib/w.js': 'self.onmessage = () => self.postMessage(1);', 'pages/index.js': 'import { useEffect } from "react"; export default function P() { useEffect(() => { const w = new Worker(new URL("../lib/w.js", import.meta.url)); return () => w.terminate(); }, []); return <p>x</p>; }' },
 };
 
-const refusal = (name) => /^h[A-Z]|Arg$|Call$|^inside|File$|^inlineWrap|^spreadList|^splitName/.test(name) && name !== 'replaceCall' ? /getInitialProps|A wrapper can check who sees the page|every function or object/ : /^sibling/.test(name) ? /ran on the server/ : /^(vercel|railway|public|fly|oldHost)/.test(name) ? /only your current host/ : /^(replaceCall|toText|iterator|loopGate)$/.test(name) ? /when the file loads/ : name === 'exportConst' ? /only the addresses it lists/ : /whether it runs in a browser/;
+const refusal = (name) => /^h[A-Z]|Arg$|Call$|^inside|File$|^inlineWrap|^spreadList|^splitName/.test(name) && name !== 'replaceCall' ? /getInitialProps|A wrapper can check who sees the page|every function or object/ : /^sibling/.test(name) ? /ran on the server/ : /^(vercel|railway|public|fly|oldHost)/.test(name) ? /only your current host/ : /^(replaceCall|toText|iterator|loopGate)$/.test(name) ? /when the file loads/ : name === 'partOf' ? /is a part of Kit/ : name === 'exportConst' ? /only the addresses it lists/ : /whether it runs in a browser/;
 
 test('a check in a place the importer can\'t carry over is refused, and no other', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-import-checks-'));
@@ -132,4 +138,17 @@ test('code nested too deeply to read says so', async (t) => {
   await writeFile(join(dir, 'package.json'), '{"dependencies":{"next":"16.0.0","react":"19.0.0"}}');
   await writeFile(join(dir, 'pages/index.js'), `const t = ${Array.from({ length: 20000 }, () => '"a"').join(' + ')}; export default function P() { return <p>{t}</p>; }`);
   assert.throws(() => plan(dir), /nests code too deeply/);
+});
+
+test('an app with many pages, and constants built from each other, is read quickly', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'spacepress-import-many-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = { 'package.json': '{"dependencies":{"next":"16.0.0","react":"19.0.0"}}', 'components/b.js': 'export const B = ({ n }) => <b>{n}</b>;', 'lib/id.js': 'export class Id { toString() { return "a"; } }' };
+  for (let i = 0; i < 300; i++) files[`pages/p${i}.js`] = `import { B } from "../components/b"; export default function P() { return <B n={${i}} />; }`;
+  files['pages/index.js'] = `const s0 = "a"; ${Array.from({ length: 18 }, (_, i) => `const s${i + 1} = [${Array(8).fill(`s${i}`).join()}];`).join(' ')} export default function P() { return <p>{s0}</p>; }`;
+  for (const [file, text] of Object.entries(files)) { await mkdir(dirname(join(dir, file)), { recursive: true }); await writeFile(join(dir, file), text); }
+  const from = performance.now();
+  assert.deepEqual(plan(dir).blocks, []);
+  // About 0.2 s here. Going through every file again for each page took over 8 s.
+  assert.ok(performance.now() - from < 4000);
 });

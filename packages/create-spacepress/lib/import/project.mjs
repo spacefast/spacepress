@@ -18,12 +18,14 @@ function jsonc(text) {
 
 const isFolder = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
 
+/** A package.json, which may start with a byte order mark. */
+export const manifestAt = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
 export class Project {
   constructor(root) {
     this.root = resolve(root);
     this.cache = new Map();
     if (!existsSync(join(this.root, 'package.json'))) throw new ImportError(`${this.root} has no package.json. Run this in the app's own folder.`);
-    this.manifest = JSON.parse(this.read('package.json'));
+    this.manifest = JSON.parse(this.read('package.json').replace(/^\uFEFF/, ''));
     this.files = [];
     this.links = [];
     const scan = (dir) => {

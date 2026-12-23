@@ -4,7 +4,7 @@ import { join, posix } from 'node:path';
 import { Edits, evaluate, line, source, walk } from './ast.mjs';
 import { bundleFont } from './fonts.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
-import { isScript, isStyle, relativeImport } from './project.mjs';
+import { isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
 import { liveNames, uses } from './scope.mjs';
@@ -35,7 +35,7 @@ function needsNext(plan, spec, refuse) {
     let left = 300;
     const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (found || left-- < 0) return; const path = join(dir, item.name); if (item.isDirectory()) { if (item.name !== 'node_modules') search(path); } else if (/\.[cm]?js$/.test(item.name)) found = /(?:from\s*|require\()["'](next\/(?:navigation|router|headers|cache|server)(?:\.js)?)["']/.exec(readFileSync(path, 'utf8'))?.[1]; } };
     // Only packages that say they work with Next.js, so ordinary ones aren't read.
-    try { const own = JSON.parse(readFileSync(join(plan.project.root, 'node_modules', base, 'package.json'), 'utf8')); if (own.peerDependencies?.next || own.dependencies?.next) search(join(plan.project.root, 'node_modules', base)); } catch { /* not installed: the bundle step says so */ }
+    try { const own = manifestAt(join(plan.project.root, 'node_modules', base)); if (own.peerDependencies?.next || own.dependencies?.next) search(join(plan.project.root, 'node_modules', base)); } catch { /* not installed: the bundle step says so */ }
     plan.nextUsers.set(base, found);
   }
   if (plan.nextUsers.get(base)) refuse(`${base} uses ${plan.nextUsers.get(base)}, which only works inside Next.js. Use its plain React version, or replace it`);

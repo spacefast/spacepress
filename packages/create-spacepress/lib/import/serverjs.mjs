@@ -1,12 +1,12 @@
 // Data loaders and API handlers keep their JavaScript, with types cut out. In Node a file runs when it is
 // first imported. PHP has no such moment, so each file's own code becomes one function that runs it from
 // top to bottom, after the files it imports, once per request. Values it makes live in `state`.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { Edits, isFunction, keyOf, line, runsCode, unwrap, walk } from './ast.mjs';
 import { claim } from './claim.mjs';
 import { FRAMEWORK } from './client.mjs';
-import { isScript, isStyle } from './project.mjs';
+import { isScript, isStyle, manifestAt } from './project.mjs';
 import { bound, declared, isType, reachable, units, uses } from './scope.mjs';
 import { stripTypes } from './types.mjs';
 
@@ -456,7 +456,7 @@ function nodePath(project, spec) {
   const base = parts.slice(0, spec.startsWith('@') ? 2 : 1).join('/');
   if (spec === base || spec.startsWith('node:')) return spec;
   const home = join(project.root, 'node_modules', base);
-  if (!existsSync(join(home, 'package.json')) || JSON.parse(readFileSync(join(home, 'package.json'), 'utf8')).exports) return spec;
+  if (!existsSync(join(home, 'package.json')) || manifestAt(home).exports) return spec;
   return ['', '.js', '.mjs', '.cjs', '/index.js'].map((end) => spec + end).find((name) => /\.\w+$/.test(name) && existsSync(join(project.root, 'node_modules', name))) ?? spec;
 }
 

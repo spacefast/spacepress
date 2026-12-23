@@ -1,6 +1,6 @@
 // Server code moves under sp/components/ and compiles to PHP. Browser components it renders
 // become React islands that receive their props as JSON.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
 import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, source, tagName, unwrap, walk } from './ast.mjs';
@@ -12,7 +12,7 @@ import { atLoad, environment, mayMatter } from './serverjs.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { native } from './native.mjs';
 import { convertStyle } from './styles.mjs';
-import { fontClasses, isScript, isStyle, relativeImport, slug } from './project.mjs';
+import { fontClasses, isScript, isStyle, manifestAt, relativeImport, slug } from './project.mjs';
 
 /** Typed as any text, so comparing it with "development" still type-checks. */
 const PRODUCTION = '("production" as string)';
@@ -115,15 +115,19 @@ function builds(require, name) {
   const base = name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/');
   const home = /^[./#]/.test(name) ? undefined : (require.resolve.paths(name) ?? []).map((dir) => join(dir, base)).find((dir) => existsSync(join(dir, 'package.json')));
   if (!home) return [...files];
-  const { exports: map, module } = JSON.parse(readFileSync(join(home, 'package.json'), 'utf8'));
+  let own;
+  try { own = manifestAt(home); } catch { return []; }
+  const { exports: map, module } = own;
   const under = `.${name.slice(base.length)}`;
-  const add = (path) => { if (path && existsSync(join(home, path))) files.add(realpathSync(join(home, path))); };
-  if (!map) { if (under === '.') add(module); return [...files]; }
+  const isFile = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
+  const add = (path) => { const found = ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs'].map((end) => join(home, path + end)).find(isFile); if (found && /\.[cm]?jsx?$/.test(found)) files.add(realpathSync(found)); };
+  if (!map) { if (under === '.' && typeof module === 'string') add(module); return [...files]; }
   const paths = typeof map === 'string' || Array.isArray(map) || !Object.keys(map).some((key) => key.startsWith('.')) ? { '.': map } : map;
   const fits = (key) => { const [head, tail] = key.split('*'); return key === under ? '' : tail !== undefined && under.startsWith(head) && under.endsWith(tail) && under.length >= key.length ? under.slice(head.length, under.length - tail.length) : undefined; };
   const key = paths[under] !== undefined ? under : Object.keys(paths).filter((one) => fits(one) !== undefined).sort((a, b) => b.length - a.length)[0];
-  const pick = (value, wanted) => typeof value === 'string' ? value : Array.isArray(value) ? value.map((one) => pick(one, wanted)).find(Boolean) : value ? Object.keys(value).filter((one) => one === 'default' || wanted.includes(one)).map((one) => pick(value[one], wanted)).find(Boolean) : undefined;
-  if (key) for (const wanted of [['react-server', 'node', 'import', 'module'], ['node', 'import', 'module'], ['browser', 'import', 'module']]) add(pick(paths[key], wanted)?.replaceAll('*', fits(key)));
+  // Which one Next.js picks depends on its bundler and on where the page runs, so all of them count.
+  const all = (value) => typeof value === 'string' ? [value] : value ? Object.entries(value).flatMap(([when, one]) => /^types/.test(when) ? [] : all(one)) : [];
+  if (key) for (const path of all(paths[key])) add(path.replaceAll('*', fits(key)));
   return [...files];
 }
 /** The same, or undefined when no build has such a name. Every build has to agree. */
@@ -210,7 +214,7 @@ function passedOn(text, part) {
 function packageRefusal(project, name, gate, part) {
   if (GATE.test(name)) return 'decides who may see a page. Use `export const access` in the page or its layout instead';
   const parts = name.split('/');
-  const manifest = JSON.parse(readFileSync(join(project.root, 'node_modules', ...parts.slice(0, name.startsWith('@') ? 2 : 1), 'package.json'), 'utf8'));
+  const manifest = manifestAt(join(project.root, 'node_modules', ...parts.slice(0, name.startsWith('@') ? 2 : 1)));
   if (JSON.stringify(manifest.exports ?? {}).includes('"react-server"')) return 'has its own server version, which an island would skip. Replace it, or wrap it in a "use client" component if it\'s safe in the browser';
   if (!gate) return undefined;
   if (saysClient(createRequire(join(project.root, 'package.json')), name, part)) return undefined;
@@ -218,9 +222,9 @@ function packageRefusal(project, name, gate, part) {
 }
 export const reactPackage = (project, name) => {
   const parts = name.split('/');
-  const file = join(project.root, 'node_modules', ...parts.slice(0, name.startsWith('@') ? 2 : 1), 'package.json');
-  if (!existsSync(file)) return false;
-  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  const home = join(project.root, 'node_modules', ...parts.slice(0, name.startsWith('@') ? 2 : 1));
+  if (!existsSync(join(home, 'package.json'))) return false;
+  const manifest = manifestAt(home);
   return Boolean(manifest.peerDependencies?.react ?? manifest.dependencies?.react);
 };
 
@@ -578,6 +582,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       const tag = tagName(node);
       const element = node.openingElement;
       if (islands.has(tag)) { renderIsland(node, islands.get(tag)); return; }
+      if (/\./.test(tag) && islands.has(tag.split('.')[0])) block(node, `<${tag}> is a part of ${tag.split('.')[0]}, which runs in the browser. Render it in a "use client" component, or import the part by its own name`);
       if (names.empty?.has(tag)) { edits.replace(node.start, node.end, parent?.type === 'JSXElement' || parent?.type === 'JSXFragment' ? '' : 'null'); return false; }
       if ([names.Suspense, names.Fragment, names.StrictMode, names.ViewTransition, names.React && `${names.React}.Suspense`, names.React && `${names.React}.Fragment`].includes(tag) && !attribute(node, 'key')) {
         edits.replace(element.start, element.end, '<>');

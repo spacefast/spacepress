@@ -237,8 +237,9 @@ visitor's WordPress login is used, and the client handles its nonce.
 This folder is MIT (see its LICENSE). It needs no TypeScript settings with `"moduleResolution": "bundler"`.
 Node runs `./sp/_generated/client/index.ts` and `client.js` as they are, by their full names. An app you compile
 with `tsc` needs no setting for the client either.
-In an app with a store, `index.js` forwards to `index.ts` for the hooks and the cart's files. Jest reads it first,
-so let `ts-jest` transform JavaScript too (`"preset": "ts-jest/presets/js-with-ts"`, with `allowJs`).
+In an app with a store, `index.js` forwards to `index.ts` for the hooks and the cart's files, and Jest can't read
+it as it is. With `ts-jest`, use `"preset": "ts-jest/presets/js-with-ts"` in Jest, and `allowJs` with
+`isolatedModules` in the `tsconfig.json` it uses.
 Import either the folder or `client.js` in one app, not both. They are two separate modules, so `watch()`,
 `instanceof SpacePressError` and the default `cart` of one don't work with the client of the other.
 If your app has a type with the name of one of the client's, such as `SignedIn`, that name is your app's here,

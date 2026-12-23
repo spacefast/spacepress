@@ -146,7 +146,7 @@ function test_once( callable $call ): void {
 }
 add_filter( 'wp_using_themes', static fn ( bool $use ): bool => $use && ! isset( $_SERVER['HTTP_X_TEST_NO_THEME'] ) );
 // Plugins that act on one hook each: `X-Test-Plugin: <hook> <what>, <hook> <what>`.
-foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'sp_content_signal', 'rss2_head', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'sp_content_signal', 'rss2_head', 'wp_head', 'wp_body_open', 'wp_footer', 'shutdown' ) as $hook ) {
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
 		$plugins = array();
 		foreach ( explode( ', ', $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) as $plugin ) {
@@ -176,6 +176,9 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_hea
 			'filter'  => $value['Cache-Control'] = 'private',
 			'shares'  => $value['cache-control'] = 'public, max-age=86400',
 			'tags'    => $value['ETag'] = '"wordpress"',
+			'edge'    => $value['a8c-edge-cache'] = 'cache',
+			'both'    => $value = array( 'Cache-Control' => 'private', 'a8c-edge-cache' => 'cache' ) + $value,
+			'prints'  => print 'printed at shutdown',
 			// The same policy, written another way.
 			'adds'    => $value['Cache-Control'] .= ', no-transform',
 			'shuffles' => $value['Cache-Control'] = implode( ',', array_reverse( explode( ', ', strtoupper( $value['Cache-Control'] ) . ', no-cache' ) ) ),
@@ -322,6 +325,9 @@ eq( 'its 304 leaves with what a filter returns', $answer( '/feed/', 'wp_headers 
 foreach ( array( 'asks', 'session' ) as $what ) {
 	eq( "and is private when code $what first", $answer( '/feed/', "init $what, wp_headers shares", "If-None-Match: $feed" ), array( 304, $private, 'no-cache', 'cancel' ) );
 }
+eq( 'the edge header of a filter gives way too', $answer( '/feed/', 'init asks, wp_headers edge', "If-None-Match: $feed" ), array( 304, $private, 'no-cache', 'cancel' ) );
+eq( 'also beside a policy that is private already', $answer( '/feed/', 'wp_headers both', "If-None-Match: $feed" ), array( 304, 'private', 'no-cache', 'cancel' ) );
+eq( 'and stays when nobody asked', $answer( '/feed/', 'wp_headers edge', "If-None-Match: $feed" ), array( 304, '', 'cache', 'keep' ) );
 // A validator belongs to the shared page alone.
 $conditional = static function ( string $plugin = '', ?string $tag = null ) use ( $url ): array {
 	$response = wpHttp( "$url/plain/", headers: array( "X-Test-Plugin: $plugin", ...( null === $tag ? array() : array( "If-None-Match: $tag" ) ) ) );
@@ -347,7 +353,14 @@ foreach ( array( 'wp_footer asks', 'wp_footer session', 'wp_footer exits', 'wp_h
 }
 eq( 'nor a page that asked itself', $kept_by_batcache( '/asks/', 'wp_footer public' ), null );
 eq( 'nor a feed whose template asked', $kept_by_batcache( '/feed/', 'rss2_head asks' ), null );
-eq( 'HEAD tells the same as GET', wpHttp( "$url/plain/", 'HEAD' )['headers']['cache-control'], array( $shared ) );
+// HEAD prints no page, so it has no validator: what a plugin prints as the request ends is not the page.
+$headed = static function ( string $plugin ) use ( $url ): array {
+	$headers = wpHttp( "$url/plain/", 'HEAD', headers: array( "X-Test-Plugin: $plugin" ) )['headers'];
+	return array( $headers['cache-control'] ?? null, $headers['a8c-edge-cache'] ?? null, $headers['x-test-batcache'] ?? null, $headers['etag'] ?? null );
+};
+foreach ( array( '', 'shutdown prints' ) as $plugin ) {
+	eq( "HEAD is shared as GET is, without an ETag: $plugin", $headed( $plugin ), array( array( $shared ), array( 'cache' ), null, null ) );
+}
 
 // Whole directive names count, whatever their argument.
 foreach ( array( 'named', 'quoted' ) as $what ) {

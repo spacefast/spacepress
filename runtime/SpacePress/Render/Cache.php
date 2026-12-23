@@ -174,7 +174,7 @@ final class Cache {
 		header( self::EDGE_HEADER . ': cache' );
 	}
 
-	/** @var ?array{0: ?string, 1: ?bool, 2: int|bool, 3: bool, 4: bool} the open answer: its policy, whether it is shared, its status, whether it is whole, whether it was held */
+	/** @var ?array{0: ?string, 1: ?bool, 2: int|bool, 3: bool, 4: bool} the open answer: its policy, whether it is shared, its status, whether it is whole, whether it is a page printed in full, which gets an ETag */
 	private static ?array $answer = null;
 
 	/**
@@ -203,7 +203,7 @@ final class Cache {
 			header( 'Cache-Control: ' . self::$core );
 		}
 		$open         = null !== self::$answer;
-		self::$answer = array( $policy, $shared, http_response_code(), ! $hold, $hold );
+		self::$answer = array( $policy, $shared, http_response_code(), ! $hold, $hold && 'HEAD' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 		$open || ob_start( self::decide( ... ), $hold ? 0 : 1 );
 	}
 
@@ -236,7 +236,7 @@ final class Cache {
 		if ( headers_sent() || null === $answer || ( $cleaned && ! $last ) ) {
 			return $body;
 		}
-		[$policy, $shared, $status, $whole, $held] = $answer;
+		[$policy, $shared, $status, $whole, $printed] = $answer;
 
 		$whole = $whole && ! $cleaned; // Thrown away: what comes in its place is not this answer.
 		$now   = http_response_code();
@@ -250,7 +250,7 @@ final class Cache {
 				header( 'Cache-Control: ' . $policy );
 				null === self::sent( self::EDGE_HEADER ) && header( self::EDGE_HEADER . ': cache' );
 				// A page's validator is of its own body, whatever tag WordPress's headers had; a route handler sends its own.
-				return $held && 200 === $now && '' !== $body ? self::validated( $body ) : $body;
+				return $printed && 200 === $now && '' !== $body ? self::validated( $body ) : $body;
 			}
 			header_remove( 'ETag' );
 			$policy = self::PRIVATE;
@@ -261,7 +261,7 @@ final class Cache {
 		}
 		self::withhold( $policy );
 		if ( ! $last ) {
-			self::$answer = array( $policy, false, $status, $whole, $held ); // Part of it has left as private: so does the rest.
+			self::$answer = array( $policy, false, $status, $whole, $printed ); // Part of it has left as private: so does the rest.
 		}
 		return $body;
 	}
@@ -328,11 +328,11 @@ final class Cache {
 			return $headers;
 		}
 		self::withhold( null );
-		if ( ! is_string( $policy ) || ! self::refuses( $policy ) ) {
-			$headers                  = array_filter( (array) $headers, static fn ( $name ): bool => strcasecmp( (string) $name, 'Cache-Control' ) !== 0, ARRAY_FILTER_USE_KEY );
-			$headers['Cache-Control'] = self::PRIVATE;
-		}
-		return $headers;
+		$ours = array( 'cache-control', strtolower( self::EDGE_HEADER ) );
+		return array(
+			'Cache-Control'   => is_string( $policy ) && self::refuses( $policy ) ? $policy : self::PRIVATE,
+			self::EDGE_HEADER => 'no-cache',
+		) + array_filter( (array) $headers, static fn ( $name ): bool => ! in_array( strtolower( (string) $name ), $ours, true ), ARRAY_FILTER_USE_KEY );
 	}
 
 	/**

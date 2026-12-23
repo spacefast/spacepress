@@ -858,62 +858,19 @@ final class Receiver {
 						$schema = null; // Built for a later series than the runtime loaded now: its own runtime links the files on the next request.
 					}
 				}
-				$assetsPublic = Site::appPlugin( Site::assets(), $manifest ) . '/public';
-				self::replace_root_links( $assetsPublic, static fn () => Site::makeLive( $build, $manifest, 'rollback' ) );
-				// The build is live: nothing from here on is an error.
+				Site::makeLive( $build, $manifest, 'rollback' );
 				if ( null !== $schema ) {
+					$assetsPublic = Site::appPlugin( Site::assets(), $manifest ) . '/public';
 					try {
 						\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $appDir, $assetsPublic, $schema );
 					} catch ( \Throwable $error ) {
+						// The build is live, so this is no error.
 						error_log( '[spacepress] the next request links the root files: ' . $error->getMessage() );
 					}
 				}
 				// phpcs:enable WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 			}
 		);
-	}
-
-	/**
-	 * Removes the live build's root links, then runs $publish. When either fails the links are put back
-	 * and the error is thrown. A link its owner put at a recorded name is left alone.
-	 */
-	private static function replace_root_links( string $public_dir, callable $publish ): void {
-		$running = class_exists( \SpacePress\Wp\Runtime::class ) ? \SpacePress\Wp\Runtime::plugin() : null;
-		$stored  = get_option( 'sp_public_symlinks' );
-		if ( is_array( $stored ) && null !== $running && realpath( (string) \SpacePress\Wp\PublicFiles::publicDir( $running ) ) !== ( $stored['source'] ?? null ) ) {
-			// No request came since the last switch. Linked now, the live build has no reason to link
-			// its files between their removal and the switch.
-			\SpacePress\Wp\PublicFiles::syncSymlinks( $running );
-			$stored = get_option( 'sp_public_symlinks' );
-		}
-		if ( ! is_array( $stored ) || ! is_string( $stored['root'] ?? null ) ) {
-			$publish();
-			return;
-		}
-		$paths = array_map( static fn ( string $file ): string => $stored['root'] . '/' . $file, $stored['links'] ?? array() );
-		$paths = array_filter( $paths, static fn ( string $path ): bool => is_link( $path ) && str_starts_with( (string) readlink( $path ), realpath( Site::assets() ) . '/' ) );
-		foreach ( $paths as $path ) {
-			if ( ! is_writable( dirname( $path ) ) ) {
-				throw new \RuntimeException( "Cannot remove $path, a file of the live build. Make its directory writable, then try again." );
-			}
-		}
-		$none = array( 'links' => array() ) + $stored;
-		try {
-			foreach ( $paths as $path ) {
-				if ( ! @unlink( $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The failure refuses the switch.
-					throw new \RuntimeException( "Cannot remove $path, a file of the live build." );
-				}
-			}
-			// The rest of the record still names the live build, so its requests link nothing.
-			update_option( 'sp_public_symlinks', array( 'pending' => realpath( $public_dir ) === $stored['source'] ) + $none, true );
-			$publish();
-		} catch ( \Throwable $error ) {
-			update_option( 'sp_public_symlinks', array( 'pending' => true ) + $none, true );
-			if ( null !== $running ) {
-				\SpacePress\Wp\PublicFiles::syncSymlinks( $running );
-			}
-			throw $error;
-		}
 	}
 }
 

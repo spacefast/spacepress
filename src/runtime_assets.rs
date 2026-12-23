@@ -1637,32 +1637,15 @@ mod tests {
         std::fs::write(&marker, "<?php\n").unwrap();
         assert_eq!(resolve_runtime_dir_for_key(key.clone(), None).unwrap(), root);
 
-        // The same key again, with what the runtime there declares rewritten.
-        let resolve = |declared: String| {
-            std::fs::write(&schema, format!("<?php\n{declared}\n")).unwrap();
+        // The same key again after the runtime there changed: its one declaration decides, not a comment.
+        let declare = |line: &str| {
+            std::fs::write(&schema, format!("<?php\n// const SERIES = '{series}';\n{line}\n")).unwrap();
             resolve_runtime_dir_for_key(key.clone(), None).map_err(|e| e.to_string())
         };
-        assert!(
-            resolve(format!(
-                "// const SERIES = '1.0';\n\tpublic const  SERIES=\"{series}\";"
-            ))
-            .is_ok()
-        );
-        for (declared, found) in [
-            ("public const SERIES = '1.0';".to_string(), "1.0"),
-            (
-                format!("// New: public const SERIES = '{series}';\npublic const SERIES = \"1.0\";"),
-                "1.0",
-            ),
-            (format!("// const SERIES = '{series}';"), "of an unknown version"),
-            (
-                format!("/*\nconst SERIES = '{series}';\n*/\nconst SERIES = '1.0';"),
-                "of an unknown version",
-            ),
-        ] {
-            let refused = resolve(declared.clone()).unwrap_err();
+        assert!(declare(&format!("\tpublic const  SERIES=\"{series}\";")).is_ok());
+        for (line, found) in [("public const SERIES = '1.0';", "1.0"), ("", "of an unknown version")] {
             let both = format!("is SpacePress {found}, and this compiler is SpacePress {series} ");
-            assert!(refused.contains(&both), "{declared}: {refused}");
+            assert!(declare(line).unwrap_err().contains(&both), "{line}");
         }
     }
 

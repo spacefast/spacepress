@@ -8167,8 +8167,8 @@ export default async function Home({ db }: PageProps) {
     assert!(stderr.contains("read-only `db`"), "{stderr}");
 }
 
-/// `SP_RUNTIME_DIR` naming a runtime of another series: neither a build nor a store compile writes
-/// anything, and what the last build wrote stays.
+/// `SP_RUNTIME_DIR` naming a runtime of another series: no command that
+/// writes a runtime writes anything, and what the last build wrote stays.
 #[test]
 fn a_runtime_of_another_series_is_refused_before_anything_is_written() {
     let work = tempfile::tempdir().unwrap();

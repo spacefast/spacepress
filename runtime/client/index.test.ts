@@ -52,7 +52,7 @@ let mod: any;
 async function load(schemaTs: string): Promise<unknown> {
   const dir = mkdtempSync(join(tmpdir(), "spacepress-client-"));
   dirs.push(dir);
-  copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), join(dir, "index.ts"));
+  for (const file of ["index.ts", "session.ts"]) copyFileSync(join(dirname(fileURLToPath(import.meta.url)), file), join(dir, file));
   writeFileSync(join(dir, "schema.ts"), schemaTs);
   writeFileSync(join(dir, "types.ts"), TYPES_TS);
   return import(pathToFileURL(join(dir, "index.ts")).href);
@@ -1948,14 +1948,21 @@ test("the exported watch() still re-runs an arbitrary read on a notice or the fi
   stop();
 });
 
-test("without a live transport, watch polls; a transport registered later is picked up", async () => {
+test("without a live transport, watch polls; a transport registered later is picked up", async (t) => {
   reply = () => ok([])();
   seen = [];
   const first = mod.createClient({ url, realtime: { pollMs: 30, livePollMs: false } });
   const stop = first.posts.watch(undefined, () => {});
-  await new Promise((r) => setTimeout(r, 100));
-  const polled = seen.length;
-  assert.ok(polled >= 3, `polled ${polled} times`);
+  // A watcher left running after a failure would answer the next tests' requests and keep the process alive.
+  t.after(() => {
+    stop();
+    delete (globalThis as Record<string, unknown>).__spRealtime;
+  });
+  const polledTo = async (count: number) => {
+    for (const end = Date.now() + 10_000; seen.length < count && Date.now() < end; ) await tick();
+    assert.ok(seen.length >= count, `polled ${seen.length} times`);
+  };
+  await polledTo(3);
 
   const transport = fakeTransport();
   mod.registerRealtimeTransport(transport);
@@ -1966,8 +1973,7 @@ test("without a live transport, watch polls; a transport registered later is pic
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(seen.length, atLive, "the fast poll stops while live");
   transport.set("down");
-  await new Promise((r) => setTimeout(r, 100));
-  assert.ok(seen.length > atLive, "and resumes when the transport goes down");
+  await polledTo(atLive + 1); // and resumes when the transport goes down
   stop();
 
   delete (globalThis as Record<string, unknown>).__spRealtime;
@@ -2485,18 +2491,24 @@ test("a successful write that returns a nonce error code as data runs once", asy
 async function onStaticPage(session: () => Promise<Response> | Response, run: (sent: { path: string; init: RequestInit }[]) => Promise<void>, answer: (path: string, init: RequestInit) => Response = () => new Response("null")) {
   const sent: { path: string; init: RequestInit }[] = [];
   const saved = globalThis.fetch;
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { href: `${HERE}/offline.html`, search: "" } });
   globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    const [, path, unique] = /^(.*?)(?:[?&]_=([\w-]+))?$/.exec(String(input))!;
+    // A client that knows its WordPress asks at an absolute address: a `blob:` worker resolves no other.
+    const [, path, unique] = /^(.*?)(?:[?&]_=([\w-]+))?$/.exec(String(input).replace(/^https:\/\/blog\.test(?=\S*\/admin-ajax\.php)/, ""))!;
     if (unique) uniques.add(unique);
     sent.push({ path, init });
-    return path === SESSION ? session() : answer(path, init);
+    return path.replace(/&age=[\d.]+$/, "") === SESSION ? session() : answer(path, init);
   }) as typeof fetch;
   try {
     await run(sent);
   } finally {
     globalThis.fetch = saved;
+    if (location) Object.defineProperty(globalThis, "location", location);
+    else delete (globalThis as { location?: unknown }).location;
   }
 }
+const HERE = "https://blog.test";
 /** What made each session and renewal request's URL one no cache has stored. */
 const uniques = new Set<string>();
 const SESSION = "/wp-admin/admin-ajax.php?action=spacepress_client";
@@ -2553,8 +2565,17 @@ test("a static page on a server without the session endpoint keeps calling /wp-j
       await client.actions.approveComment({ id: 1 });
       await client.actions.approveComment({ id: 2 });
       const run = "/wp-json/wp-abilities/v1/abilities/blog/approve-comment/run";
-      assert.deepEqual(sent.map((s) => [s.path, header(s.init, "x-wp-nonce")]), [[SESSION, undefined], [run, undefined], [run, undefined]]);
-    });
+      assert.deepEqual(sent.map((s) => [s.path, header(s.init, "x-wp-nonce")]), [[SESSION, undefined], ["/wp-json/spacepress/v1/me", undefined], [run, undefined], [run, undefined]]);
+    }, (path) => (path.endsWith("/me") ? new Response("", { status: 404 }) : new Response("null")));
+    // Only `/wp-json` is WordPress's here, and its cookie signs in: the client keeps to that account.
+    let account = 7;
+    await onStaticPage(none, async (sent) => {
+      const client = mod.createClient();
+      assert.equal((await client.auth.me()).id, 7);
+      account = 8;
+      await client.files.decks.upload(new Blob(["x"])).catch(() => undefined);
+      assert.equal(header(sent.at(-1)!.init, "x-spacepress-user"), "7");
+    }, () => Response.json({ data: { id: account } }));
   }
 });
 
@@ -2568,13 +2589,75 @@ test("a static page's first write sends the input as it was when called", async 
   });
 });
 
-test("a client with its own url or credential never asks for the page's session", async () => {
+test("a client for another origin or with its own credential never asks for the page's session", async () => {
   await onStaticPage(() => Response.json(signedIn), async (sent) => {
-    for (const options of [{ url: "/wp-json" }, { wordpress: false }, { nonce: "mine" }, { headers: { authorization: "Basic x" } }, { auth: {} }]) {
+    for (const options of [{ url: "https://other.test/wp-json" }, { url: `${HERE}/wp-json`, wordpress: false }, { url: `${HERE}/wp-json`, headers: { authorization: "Basic x" } }, { wordpress: false }, { nonce: "mine" }, { headers: { authorization: "Basic x" } }, { auth: {} }]) {
       await mod.createClient(options).actions.approveComment({ id: 1 });
     }
     assert.equal(sent.some((s) => s.path === SESSION), false);
   });
+});
+
+/** A cached page of a host whose cookie may sign its visitor in on the API: the page names nobody. */
+const cachedPage = { root: "/wp-json/", api: "/spacepress/v1", sse: false, session: "/sub/wp-admin/admin-ajax.php?action=spacepress_client" };
+/** Runs on that page, with `session` answering who the visitor is. */
+async function onCachedPage(data: Record<string, unknown>, session: () => Promise<Response> | Response, run: (sent: { path: string; init: RequestInit }[], ages: number[]) => Promise<void>) {
+  const ages: number[] = [];
+  await onWordPressPage(() => onStaticPage(() => assert.fail("not a static page"), (sent) => run(sent, ages), (path) => {
+    const age = /^\/sub\/wp-admin\/admin-ajax\.php\?action=spacepress_client&age=([\d.]+)$/.exec(path)?.[1];
+    if (age === undefined) return Response.json(path.includes("/posts-list/") ? { rows: [] } : path.includes("/wp-abilities/") ? null : { data: path.endsWith("/_live") ? { results: [{ changed: true, data: 0, token: "t" }], revisions: {} } : null });
+    ages.push(Number(age));
+    return session() as Response;
+  }), [], data);
+}
+const asked = (sent: { path: string }[]) => sent.filter((s) => s.path.includes("admin-ajax.php")).length;
+
+test("a cached page asks who its visitor is once, before the first write, and its reads ask nothing", async () => {
+  await onCachedPage(cachedPage, () => Response.json({ ...cachedPage, user: 7 }), async (sent, ages) => {
+    const client = mod.createClient();
+    await client.posts.list();
+    await client.posts.count();
+    assert.equal(asked(sent), 0, "a visitor who only reads costs no request");
+    await Promise.all([client.actions.approveComment({ id: 1 }), client.files.decks.upload(new Blob(["x"]), { filename: "a.txt" }).catch(() => undefined)]);
+    await client.actions.approveComment({ id: 2 });
+    assert.equal(asked(sent), 1);
+    const at = sent.findIndex((s) => s.path.includes("admin-ajax.php"));
+    assert.deepEqual(sent.slice(0, at).map((s) => header(s.init, "x-spacepress-user")), [undefined, undefined]);
+    assert.deepEqual(sent.slice(at + 1).map((s) => header(s.init, "x-spacepress-user")), ["7", "7", "7"], "every write names the account");
+    assert.ok(ages[0] >= 0);
+  });
+});
+
+test("a cached page's write is not sent once another login has begun since the page was opened", async () => {
+  await onCachedPage(cachedPage, () => Response.json({ code: "session_changed" }, { status: 409 }), async (sent) => {
+    const client = mod.createClient();
+    for (let i = 1; i <= 2; i++) {
+      const error = await client.actions.approveComment({ id: 1 }).catch((e: unknown) => e);
+      assert.deepEqual([error.status, error.code], [409, "session_changed"]);
+      assert.deepEqual([sent.length, asked(sent)], [i, i], "only the question was sent");
+    }
+  });
+});
+
+test("a cached page's write waits for an answer it can't get, and asks again next time", async () => {
+  let up = false;
+  await onCachedPage(cachedPage, () => (up ? Response.json({ ...cachedPage, user: 0 }) : new Response("", { status: 503 })), async (sent) => {
+    const client = mod.createClient();
+    await assert.rejects(client.actions.approveComment({ id: 1 }), mod.SpacePressError);
+    assert.equal(sent.length, 1);
+    up = true;
+    await client.actions.approveComment({ id: 1 });
+    assert.equal(header(sent[2].init, "x-spacepress-user"), "0", "a signed-out page stays a visitor's");
+  });
+});
+
+test("a page that names its account and a client with its own credential ask nothing", async () => {
+  for (const [data, options] of [[{ ...cachedPage, user: 7, nonce: "n0nce" }, {}], [cachedPage, { headers: { authorization: "Basic x" } }], [cachedPage, { nonce: "mine" }], [cachedPage, { auth: {} }], [cachedPage, { url: "https://other.test/wp-json" }], [cachedPage, { wordpress: false }]] as const) {
+    await onCachedPage(data, () => assert.fail("asked"), async (sent) => {
+      await mod.createClient(options).actions.approveComment({ id: 1 });
+      assert.deepEqual([sent.length, asked(sent)], [1, 0]);
+    });
+  }
 });
 
 test("a static page's event stream opens after the session is known, with its nonce", async () => {
@@ -2594,4 +2677,256 @@ test("a static page's event stream opens after the session is known, with its no
     assert.equal(opened.length, 1);
     assert.match(opened[0], /^\/sub\/rest\/acme\/v2\/_events\?.*_wpnonce=n0nce/);
   }, () => Response.json({ data: { results: [{ changed: true, data: [], token: "t" }], revisions: {} } }));
+});
+
+test("a `url` on the page's own origin keeps the client to the account it started with, at the address it names", async () => {
+  for (const [given, asks, calls] of [
+    [{ url: `${HERE}/wp-json` }, SESSION, `${HERE}/wp-json/spacepress/v1/files/decks`],
+    [{ url: "/wp-json" }, SESSION, "/wp-json/spacepress/v1/files/decks"],
+    [{ url: `${HERE}/?rest_route=/` }, SESSION, `${HERE}/?rest_route=%2Fspacepress%2Fv1%2Ffiles%2Fdecks`],
+    [{ url: `${HERE}/blog/index.php?rest_route=/` }, `/blog${SESSION}`, `${HERE}/blog/index.php?rest_route=%2Fspacepress%2Fv1%2Ffiles%2Fdecks`],
+    [{ url: `${HERE}/blog/api`, api: "acme/v2" }, `/blog${SESSION}`, `${HERE}/blog/api/acme/v2/files/decks`],
+  ] as const) {
+    const sent: { url: string; init: RequestInit }[] = [];
+    const root = given.url.includes("/blog/") ? ("api" in given ? "/blog/api/" : "/blog/wp-json/") : "/wp-json/";
+    await onStaticPage(() => Response.json({ ...signedIn, root }), async () => {
+      const inner = globalThis.fetch;
+      globalThis.fetch = ((input: string, init: RequestInit = {}) => {
+        const url = input.replace(/[?&]_=[\w-]+$/, "").replace(/^https:\/\/blog\.test(?=\S*\/admin-ajax\.php)/, "");
+        sent.push({ url, init });
+        return url === asks ? Promise.resolve(Response.json({ ...signedIn, root })) : inner(input, init);
+      }) as typeof fetch;
+      const error = await mod.createClient(given).files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+      assert.deepEqual([error.status, error.code], [409, "session_changed"], given.url);
+      assert.deepEqual(sent.map((s) => s.url), [asks, calls], given.url);
+      assert.deepEqual([header(sent[1].init, "x-spacepress-user"), header(sent[1].init, "x-wp-nonce")], ["7", "n0nce"], given.url);
+    }, () => Response.json({ type: "about:blank", title: "Conflict", status: 409, code: "session_changed", detail: "changed" }, { status: 409 }));
+  }
+});
+
+test("where WordPress doesn't answer the question, the API says whose session it is, once and without a nonce", async () => {
+  const other = () => Response.json({ ...signedIn, root: "/elsewhere/wp-json/" });
+  const plain = () => Response.json({ ...signedIn, root: "/?rest_route=/" });
+  for (const answer of [other, plain, () => new Response("<!doctype html>"), () => new Response("", { status: 403 }), () => new Response("", { status: 404 }), () => new Response("0", { status: 400 })]) {
+    let account: number | null = 7;
+    await onStaticPage(answer, async (sent) => {
+      const client = mod.createClient({ url: `${HERE}/wp-json` });
+      const upload = () => client.files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+      await Promise.all([upload(), upload()]);
+      account = 8;
+      await upload();
+      assert.deepEqual(sent.map((s) => s.path.split("/").at(-1)), [SESSION.split("/").at(-1), "me", "decks", "decks", "decks"]);
+      assert.deepEqual(sent.slice(2).map((s) => [header(s.init, "x-spacepress-user"), header(s.init, "x-wp-nonce")]), Array(3).fill(["7", undefined]), "it never takes over the next login");
+    }, (path) => Response.json({ data: path.endsWith("/me") ? account && { id: account } : null }));
+    // Not a SpacePress API that has accounts: nothing to keep to, and still no nonce.
+    await onStaticPage(answer, async (sent) => {
+      await mod.createClient({ url: `${HERE}/wp-json` }).actions.approveComment({ id: 1 });
+      const { init } = sent.at(-1)!;
+      assert.deepEqual([header(init, "x-wp-nonce"), header(init, "x-spacepress-user")], [undefined, undefined]);
+    }, (path) => (path.endsWith("/me") ? new Response("", { status: 404 }) : new Response("null")));
+  }
+});
+
+test("a same-site client writes nothing while the account is unknown, and its reads go on", async () => {
+  for (const down of [() => Promise.reject(new TypeError("offline")), () => new Response("", { status: 503 }), () => new Response("", { status: 429 })]) {
+    let up = false;
+    await onStaticPage(() => (up ? Response.json({ ...signedIn, root: "/wp-json/" }) : down()), async (sent) => {
+      const client = mod.createClient({ url: `${HERE}/wp-json` });
+      const error = await client.actions.approveComment({ id: 1 }).catch((e: unknown) => e);
+      assert.deepEqual([error.status, sent.length], [0, 1]);
+      assert.equal(await client.posts.count(), 3, "a public read doesn't need admin-ajax.php");
+      assert.equal(sent.at(-1)!.init.credentials, "omit", "and shows no account's data before the client keeps to one");
+      up = true;
+      await client.actions.approveComment({ id: 1 });
+      assert.equal(header(sent.at(-1)!.init, "x-spacepress-user"), "7");
+    }, (path) => (path.endsWith("/_live") ? Response.json({ data: { results: [{ changed: true, data: 3, token: "t" }], revisions: {} } }) : new Response("null")));
+  }
+});
+
+test("a page's own origin is what `fetch` uses: in a `blob:` worker, a `srcdoc` frame and under a double slash", async () => {
+  const saved = (["location", "document", "origin"] as const).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  try {
+    for (const [scope, url, asks] of [
+      [{ location: { href: `blob:${HERE}/0b1c` }, origin: HERE }, `${HERE}/wp-json`, `${HERE}${SESSION}`],
+      [{ location: { href: "about:srcdoc" }, document: { baseURI: `${HERE}/page` }, origin: HERE }, "/wp-json", `${HERE}${SESSION}`],
+      [{ location: { href: `${HERE}/page` }, origin: HERE }, `${HERE}//blog/wp-json`, `${HERE}/blog${SESSION}`],
+      // Another origin, or one that has none (a sandboxed frame): the login cookie doesn't go along.
+      [{ location: { href: `${HERE}/page` }, origin: HERE }, "https://other.test/wp-json", null],
+      [{ location: { href: "about:srcdoc" }, document: { baseURI: `${HERE}/page` }, origin: "null" }, `${HERE}/wp-json`, null],
+    ] as const) {
+      const sent: { url: string; init: RequestInit }[] = [];
+      await onStaticPage(() => new Response(""), async () => {
+        for (const key of ["location", "document", "origin"] as const) Object.defineProperty(globalThis, key, { configurable: true, value: (scope as Record<string, unknown>)[key] });
+        globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
+          sent.push({ url: input.replace(/[?&]_=[\w-]+$/, ""), init });
+          return Response.json(input.includes("admin-ajax.php") ? { ...signedIn, root: `${new URL(url, HERE).pathname.replace("//", "/")}/` } : { data: null });
+        }) as typeof fetch;
+        await mod.createClient({ url }).files.decks.upload(new Blob(["x"]));
+      });
+      assert.equal(sent.length === 2 ? sent[0].url : null, asks);
+      assert.equal(header(sent.at(-1)!.init, "x-spacepress-user"), asks === null ? undefined : "7");
+    }
+  } finally {
+    for (const [key, d] of saved) d ? Object.defineProperty(globalThis, key, d) : Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+test("another client's `fetch` names the account, renews an expired nonce once and leaves other requests alone", async () => {
+  const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
+  let account = 7;
+  const answer = (_path: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    if (headers.get("x-wp-nonce") === "n0nce") return Response.json({ code: "rest_cookie_invalid_nonce" }, { status: 403 });
+    return headers.get("x-spacepress-user") === String(account) ? new Response("stored") : new Response("", { status: 409 });
+  };
+  await onStaticPage(() => Response.json({ ...signedIn, root: "/wp-json/" }), async (sent) => {
+    const session = createSession({ me: () => "/wp-json/spacepress/v1/me", error: (status: number, code: string, detail: string) => Object.assign(new Error(detail), { status, code }) });
+    const send = sessionFetch(session);
+    const upload = () => send("/wp-json/spacepress/v1/files/decks", { method: "POST", body: new Blob(["x"]) });
+    assert.equal(await (await upload()).text(), "stored");
+    assert.deepEqual(sent.map((s) => s.path), [SESSION, "/wp-json/spacepress/v1/files/decks", "/renew", "/wp-json/spacepress/v1/files/decks"]);
+    account = 8;
+    assert.equal((await upload()).status, 409);
+    const api = `${HERE}/wp-json/spacepress/v1/me`;
+    await send(`${HERE}/index.php/wp-json/spacepress/v1/me`);
+    assert.equal(new Headers(sent.at(-1)!.init.headers).get("x-spacepress-user"), "7", "the same API, on a server that rewrites nothing");
+    for (const [input, init] of [["https://other.test/wp-json/x", {}], ["/other-app/api", {}], ["/wp-json-other", {}], ["/blog/?rest_route=/x", {}], [api, { credentials: "omit" }], [new Request(api, { credentials: "omit" }), {}], [api, { headers: { authorization: "Bearer t" } }]] as const) {
+      await send(input, init);
+      const headers = new Headers(sent[sent.length - 1].init.headers);
+      assert.deepEqual([headers.get("x-spacepress-user"), headers.get("x-wp-nonce")], [null, null]);
+    }
+  }, (path, init) => (path === "/renew" ? new Response("abcdef1234") : answer(path, init)));
+});
+
+test("a cached page that says where to ask takes no other answer", async () => {
+  for (const status of [400, 403, 404]) {
+    await onCachedPage(cachedPage, () => new Response("", { status }), async (sent) => {
+      const error = await mod.createClient().files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+      assert.deepEqual([error.status, sent.length], [0, 1], "only the question was sent");
+    });
+  }
+});
+
+test("on a cached page the account `auth.me()` names is the one later writes are held to", async () => {
+  let account = 7;
+  await onCachedPage(cachedPage, () => Response.json({ ...cachedPage, user: account }), async (sent) => {
+    const client = mod.createClient();
+    await client.auth.me(); // the owner of a queued item is compared with this
+    account = 8;
+    await client.files.decks.upload(new Blob(["x"])).catch(() => undefined);
+    assert.equal(asked(sent), 1);
+    assert.deepEqual(sent.slice(1).map((s) => header(s.init, "x-spacepress-user")), ["7", "7"]);
+  });
+});
+
+test("while the account is asked for, a request can be cancelled alone and its input no longer changes", async () => {
+  const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
+  const answer = Promise.withResolvers<Response>();
+  await onStaticPage(() => answer.promise, async (sent) => {
+    const send = sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: (_status: number, _code: string, detail: string) => new Error(detail) }));
+    const stop = new AbortController();
+    const cancelled = send("/wp-json/x", { method: "POST", signal: stop.signal }).catch((e: unknown) => e);
+    const url = new URL(`${HERE}/wp-json/first`);
+    const form = new FormData();
+    form.append("file", new File(["first"], "first.txt"));
+    const init = { method: "POST", body: form as BodyInit };
+    const kept = send(url, init);
+    stop.abort(new Error("stop"));
+    assert.equal((await cancelled).message, "stop", "without waiting for the answer");
+    url.href = "https://other.test/";
+    form.set("file", new File(["second"], "second.txt"));
+    init.body = "third";
+    answer.resolve(Response.json({ ...signedIn, root: "/wp-json/" }));
+    await kept;
+    assert.deepEqual(sent.map((s) => s.path), [SESSION, `${HERE}/wp-json/first`]);
+    const file = (sent[1].init.body as FormData).get("file") as File;
+    assert.deepEqual([file.name, await file.text()], ["first.txt", "first"]);
+  });
+});
+
+test("what a caller does to its request while the account is asked for changes nothing that is sent", async () => {
+  const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
+  // The request is the session's own, or turns out to be for another API of this origin.
+  for (const [path, user] of [["/wp-json/x", "7"], ["/other-app/x", null]] as const) {
+    const answer = Promise.withResolvers<Response>();
+    await onStaticPage(() => answer.promise, async (sent) => {
+      const bodies: string[] = [];
+      const send = sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: (_status: number, _code: string, detail: string) => new Error(detail) }), (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        bodies.push(`${request.headers.get("x-tag")} ${request.headers.get("x-spacepress-user")} ${await request.text()}`);
+        return new Response("");
+      }) as typeof fetch);
+      const headers = new Headers({ "x-tag": "first" });
+      const request = new Request(`${HERE}${path}`, { method: "POST", body: "read by its caller", headers });
+      const both = [send(`${HERE}${path}`, { method: "POST", body: "text", headers }), send(request)];
+      headers.set("x-tag", "second");
+      await request.text();
+      answer.resolve(Response.json({ ...signedIn, root: "/wp-json/" }));
+      await Promise.all(both);
+      assert.deepEqual(bodies.sort(), [`first ${user} read by its caller`, `first ${user} text`]);
+      assert.equal(sent.length, 1);
+    });
+  }
+  // The address that is checked is the one that is sent, whatever the object says next.
+  let reads = 0;
+  const shifty = { toString: () => (reads++ === 0 ? "https://other.test/x" : `${HERE}/wp-json/x`) };
+  await onStaticPage(() => Response.json({ ...signedIn, root: "/wp-json/" }), async (sent) => {
+    await sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: () => new Error("refused") }))(shifty as unknown as URL, { method: "POST" });
+    assert.deepEqual(sent.map((s) => [s.path, new Headers(s.init.headers).get("x-wp-nonce")]), [["https://other.test/x", null]]);
+  });
+});
+
+test("a GET that WordPress runs as another method needs the account first", async () => {
+  const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
+  for (const [path, headers] of [["/wp-json/x", {}], ["/wp-json/x?_method=DELETE", {}], ["/wp-json/x", { "X-HTTP-Method-Override": "DELETE" }]] as const) {
+    await onCachedPage(cachedPage, () => Response.json({ ...cachedPage, user: 7 }), async (sent) => {
+      await sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: () => new Error("refused") }))(path, { headers });
+      const named = new Headers(sent.at(-1)!.init.headers).get("x-spacepress-user");
+      assert.deepEqual([asked(sent), named], path.includes("_method") || "X-HTTP-Method-Override" in headers ? [1, "7"] : [0, null]);
+    });
+  }
+});
+
+test("a cached page that doesn't say where to ask, as on a host with a sign-in of its own, asks the WordPress its root names", async () => {
+  let account = 7;
+  const printed = { root: "/wp-json/", api: "/spacepress/v1" };
+  await onWordPressPage(async () => {
+    await onStaticPage(() => Response.json({ ...signedIn, ...printed, user: account }), async (sent) => {
+      const client = mod.createClient();
+      await client.actions.publishedCount();
+      await client.posts.count();
+      assert.equal(asked(sent), 0, "a visitor who only reads costs no extra request");
+      await client.actions.approveComment({ id: 1 });
+      assert.match(sent.at(-2)!.path, /^\/wp-admin\/admin-ajax\.php\?action=spacepress_client&age=[\d.]+$/);
+      assert.equal(header(sent.at(-1)!.init, "x-spacepress-user"), "7");
+      account = 8;
+      const error = await client.files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+      assert.deepEqual([error.status, error.code], [409, "session_changed"]);
+      assert.equal(asked(sent), 1);
+    }, (path, init) => {
+      const as = header(init, "x-spacepress-user");
+      if (as !== undefined && as !== String(account)) return Response.json({ code: "session_changed", status: 409, title: "Conflict", type: "about:blank" }, { status: 409 });
+      return path.endsWith("/_live") ? Response.json({ data: { results: [{ changed: true, data: 3, token: "t" }], revisions: {} } }) : new Response("null");
+    });
+  }, [], printed);
+});
+
+test("a page an earlier runtime rendered for someone signed in keeps the nonce it printed", async () => {
+  for (const session of [() => Response.json({ root: "/wp-json/", api: "/spacepress/v1", user: 0 }), () => new Response("", { status: 503 })]) {
+    await onWordPressPage(async () => {
+      await onStaticPage(session, async (sent) => {
+        await mod.createClient().actions.approveComment({ id: 1 });
+        assert.deepEqual(sent.map((s) => [s.path.split("/").at(-1), header(s.init, "x-wp-nonce")]), [["run", "n0nce"]]);
+      });
+    }, [], { root: "/wp-json/", api: "/spacepress/v1", nonce: "n0nce", nonceEndpoint: "/renew", nonceSession: "page" });
+  }
+});
+
+test("a page exported for a hosted site on another origin asks nothing of its own", async () => {
+  for (const session of [undefined, cachedPage.session]) await onWordPressPage(async () => {
+    await onStaticPage(() => new Response("<!doctype html>"), async (sent) => {
+      await mod.createClient().actions.approveComment({ id: 1 });
+      assert.deepEqual(sent.map((s) => s.path), ["https://hosted.test/wp-json/wp-abilities/v1/abilities/blog/approve-comment/run"]);
+    });
+  }, [], { root: "https://hosted.test/wp-json/", api: "/spacepress/v1", session });
 });

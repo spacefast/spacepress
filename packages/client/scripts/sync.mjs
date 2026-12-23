@@ -5,8 +5,9 @@
 //
 //   node packages/client/scripts/sync.mjs [--check]
 //
-// Run it after every change to runtime/client/index.ts. `--check` writes nothing and fails when the
-// committed file is stale. It needs the Node version in .node-version: Node 26 can't transform types.
+// Run it after every change to runtime/client/index.ts or session.ts. `--check` writes nothing and
+// fails when the committed file is stale. It needs the Node version in .node-version: Node 26 can't
+// transform types.
 import { readFileSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
@@ -20,9 +21,12 @@ let source = readFileSync(join(repo, "runtime/client/index.ts"), "utf8");
 // Remove generated-client-only relative imports/exports.
 source = source
   .replace(/^import \{ SCHEMA \} from "\.\/schema\.ts";\n/m, "")
+  .replace(/^import .* from "\.\/session\.ts";\n/gm, "")
   .replace(/^import type .* from "\.\/types\.ts";\n/m, "")
   .replace(/^export type \* from "\.\/types\.ts";\n/m, "")
   .replace(/^export \{ SCHEMA \};\n/m, "");
+
+source = readFileSync(join(repo, "runtime/client/session.ts"), "utf8").replaceAll("\nexport ", "\n") + "\n" + source;
 
 // Parameterize createClient(schema, options) and bind(schema), passing schema into dependencies().
 source = source.replace(

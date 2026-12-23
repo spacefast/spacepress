@@ -76,12 +76,13 @@ final class WpSite {
 	// ================================================================ building the site
 
 	/**
-	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, objectCache?: bool, akismet?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
+	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, objectCache?: bool, network?: bool, akismet?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
 	 *   schema: the app's schema.php array (name, collections, ...); functions: PHP after `namespace SpacePressApp;`;
 	 *   migration: MySQL DDL for the app's `editor: false` tables ({prefix} replaced);
 	 *   identity: install spacepress-identity too; users: extra WordPress users (name => role);
 	 *   server: start a php -S that answers the private-files probe (needed for file buckets);
 	 *   objectCache: share the persistent object cache fixture across requests;
+	 *   network: make the site the first one of a WordPress network (add others with wp_insert_site());
 	 *   akismet: activate the Akismet core ships (Jetpack's), with no key unless the suite sets one;
 	 *   plugins: extra pinned WordPress.org plugins, activated before the runtime;
 	 *   base: a path such as `/blog` the site lives under (WordPress in a subdirectory); the web
@@ -196,6 +197,19 @@ PHP
 			sort( $activeFiles );
 			$pdo = new PDO( "sqlite:$dir/content/database/wp.sqlite", null, null, array( PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION ) );
 			$pdo->beginTransaction();
+			// The installer writes the site's address into its starter pages and every guid: move those too,
+			// so that the copy's posts are what an install at this address would have.
+			$installed = $pdo->query( "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'" )->fetchColumn();
+			if ( ! is_string( $installed ) || '' === $installed ) {
+				throw new RuntimeException( 'The base WordPress snapshot has no siteurl.' );
+			}
+			$stmt = $pdo->prepare( 'UPDATE wp_posts SET post_content = replace( post_content, :from, :to ), guid = replace( guid, :from, :to )' );
+			$stmt->execute(
+				array(
+					'from' => "$installed/",
+					'to'   => $site->url() . '/',
+				)
+			);
 			$stmt = $pdo->prepare( 'UPDATE wp_options SET option_value = ? WHERE option_name = ?' );
 			$stmt->execute( array( $site->url(), 'siteurl' ) );
 			$stmt->execute( array( $site->url(), 'home' ) );
@@ -506,7 +520,12 @@ PHP
 		if ( $fixture['objectCache'] ?? false ) {
 			copy( __DIR__ . '/fixtures/object-cache.php', "$this->content/object-cache.php" );
 		}
+		if ( $fixture['network'] ?? false ) {
+			wpChild( 'WordPress network install', 'printed no result', 'network', $this->dir );
+			file_put_contents( "$this->dir/site.json", json_encode( array( 'network' => true ) + wpSiteJson( $this->dir ), JSON_THROW_ON_ERROR ) );
+		}
 		wpDefine( $this->dir );
+		global $table_prefix, $blog_id, $current_blog, $current_site, $public; // ms-settings.php sets these as wp-config.php's scope
 		$_SERVER['REQUEST_METHOD'] = 'GET';
 		require_once ABSPATH . 'wp-settings.php';
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -928,16 +947,21 @@ function wpRecordingPublisher( array &$sent ): \SpacePress\Realtime\Publisher {
 	};
 }
 
-/** After the site's URL is printed: serve until SIGTERM (then clean up), or exit 1 if the server dies. */
+/**
+ * After the site's URL is printed: serve until a signal ends it (then clean up), or exit 1 if the
+ * server dies. Ctrl+C reaches only this process: several workers are a process group of their own.
+ */
 function wpServeUntilKilled( WpSite $site ): never {
 	fclose( STDOUT );
-	pcntl_signal(
-		SIGTERM,
-		static function () use ( $site ): void {
-			$site->destroy();
-			exit( 0 );
-		}
-	);
+	foreach ( array( SIGTERM, SIGINT, SIGHUP ) as $signal ) {
+		pcntl_signal(
+			$signal,
+			static function () use ( $site ): void {
+				$site->destroy();
+				exit( 0 );
+			}
+		);
+	}
 	while ( true ) {
 		pcntl_signal_dispatch();
 		if ( ! $site->serving() ) {
@@ -1438,12 +1462,21 @@ function wpDefine( string $dir, ?string $url = null, ?array $site = null ): void
 	define( 'DISABLE_WP_CRON', true );
 	define( 'WP_ENVIRONMENT_TYPE', 'local' );
 	$host     = (string) parse_url( $url, PHP_URL_HOST ) . ':' . (string) parse_url( $url, PHP_URL_PORT );
+	if ( $site['network'] ?? false ) {
+		define( 'MULTISITE', true );
+		define( 'SUBDOMAIN_INSTALL', false );
+		define( 'DOMAIN_CURRENT_SITE', $host );
+		define( 'PATH_CURRENT_SITE', '/' );
+		define( 'SITE_ID_CURRENT_SITE', 1 );
+		define( 'BLOG_ID_CURRENT_SITE', 1 );
+	}
 	$_SERVER += array(
 		'HTTP_HOST'       => $host,
 		'SERVER_NAME'     => (string) parse_url( $url, PHP_URL_HOST ),
 		'REQUEST_URI'     => '/',
 		'SERVER_PROTOCOL' => 'HTTP/1.1',
 		'REQUEST_METHOD'  => 'GET',
+		'REMOTE_ADDR'     => '127.0.0.1',
 	);
 }
 
@@ -1584,6 +1617,27 @@ if ( 'add-users' === $wpMode ) {
 			'passwords' => $passwords,
 		)
 	), "\n";
+	exit( 0 );
+}
+
+// ================================================================ network: an installed site becomes a network's first
+
+if ( 'network' === $wpMode ) {
+	wpDefine( $argv[2] );
+	define( 'WP_INSTALLING', true );
+	define( 'WP_INSTALLING_NETWORK', true );
+	require_once ABSPATH . 'wp-settings.php';
+	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+	foreach ( $wpdb->tables( 'ms_global' ) as $table => $name ) {
+		$wpdb->$table = $name;
+	}
+	install_network();
+	$populated = populate_network( 1, $_SERVER['HTTP_HOST'], 'admin@example.test', 'Test network' );
+	if ( is_wp_error( $populated ) ) {
+		fwrite( STDERR, $populated->get_error_message() . "\n" );
+		exit( 1 );
+	}
+	echo "[]\n";
 	exit( 0 );
 }
 

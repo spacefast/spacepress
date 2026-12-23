@@ -126,7 +126,7 @@ On a page SpacePress renders, `createClient()` with no options reads what the pa
 namespace and, for a signed-in visitor, the REST nonce. Every call is a `fetch` to those routes; the
 server checks each ability's input schema, permission and output and answers SpacePress's own errors.
 A visitor's page carries no nonce and stays cacheable. `wordpress: false` ignores the page's data; a
-client given `url` ignores it too. `wordpress: true` uses the page's nonce even when `fetch`,
+client given `url` uses it only when `url` is this site's REST root. `wordpress: true` uses the page's nonce even when `fetch`,
 `headers` or `auth` is set. These requests don't go through `wp.apiFetch`, so api-fetch middleware a
 plugin adds doesn't see them.
 
@@ -135,13 +135,29 @@ A WordPress error (`ability_invalid_input`, `rest_ability_cannot_execute`, `rest
 `invalid_input` 422, `unauthenticated` 401, `forbidden` 403. When the page's nonce has expired while
 the page was open, the client gets a new one from WordPress once and sends the request again.
 
+A cached page names no visitor. The client asks WordPress who that is once, before its first write
+or `auth.me()`. Until then its reads show what the account signed in at that moment may see; from then on
+every request is held to the account WordPress named. If a login began after the page was opened, the write
+fails with 409 `session_changed` and isn't sent: reload the page. Reload it too after a sign-in that didn't
+leave it. A visitor who signs out before that first write makes it signed out. If WordPress can't say who
+is signed in, writes and `auth.me()` fail with status 0.
+
+A login that began just before the page was opened can be refused the same way when several PHP machines
+answer and their clocks differ by more than that time. One that began within the time the question takes
+to reach WordPress after the page was opened is not refused. Only the page's first client counts from its
+opening: one created later counts from its own creation, so that it works after a sign-in.
+
+WordPress can tell when a SpacePress Identity login began, but not one a host makes itself
+(`determine_current_user`): there, the first write runs as whoever is signed in by then, and the page
+keeps to that account.
+
 ## On a static page
 
 `createClient()` with no options works the same on a page WordPress doesn't render, such as a file in
 `public/` or a PWA's cached shell. Its first request asks WordPress who is signed in; you don't fetch
 a nonce or any other page data yourself.
 
-A client keeps the login it started with. If that login ends or another account signs in, its next
+A client keeps the login of its first request. If that login ends or another account signs in, its next
 request, an upload included, fails with 409 `session_changed`. Create a new client then, and after a
 visitor signs in. To hold work for later, store the `id` from `client.auth.me()` with it, and send it
 only through a client whose `auth.me()` returns the same `id`. A service worker must pass requests to
@@ -152,6 +168,17 @@ not sent as a visitor's. The next request asks again.
 
 The page's origin must send `/wp-json/` and `/wp-admin/admin-ajax.php` to WordPress. A page that only
 makes public calls doesn't need the second: use `wordpress: false`.
+
+A client given the page's own site as `url` (`createClient({ url: location.origin + "/wp-json" })`) keeps
+to one account in the same way. If `/wp-admin/admin-ajax.php` isn't WordPress's there, the client asks the
+API's own `/me`, and its requests carry no nonce. While neither says who is signed in, writes fail and
+reads are a visitor's, so one that needs a login fails with 401. On a cached page of that site the rules
+for cached pages above apply instead. An address that isn't a SpacePress site's gets neither
+an account nor a nonce.
+
+Another client of the same REST API can use `session.ts`, beside this file, on its own:
+`createSession({ error, me })` asks for the session (`me` returns the address of the API's `/me`), and `sessionFetch(session)` is a `fetch` that keeps
+requests to its REST API to that account. Give it addresses below the REST root. A refused request is answered with 409.
 
 ## Other origins, Node, mobile
 

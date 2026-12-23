@@ -5705,6 +5705,7 @@ fn client_components_hydrate_in_the_browser() {
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .env("SP_WP_SCRIPT_DEBUG", "1")
+        .env("SP_SERVE_MU", root().join("tests/differential/client/browser-mu.php"))
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -5812,7 +5813,9 @@ fn client_components_hydrate_in_the_browser() {
             "visitor": null,
             "member": seen["signed"]["me"],
             "before": { "likes": 101 },
+            "uploaded": "photo.txt",
             "after": { "status": 409, "code": "session_changed" },
+            "refused": { "status": 409, "code": "session_changed" },
             "again": { "likes": 101 },
         }),
         "{seen}"
@@ -5834,6 +5837,67 @@ fn client_components_hydrate_in_the_browser() {
         seen["client"],
         serde_json::json!([200, "text/javascript; charset=utf-8", "function", "function"]),
         "{seen}"
+    );
+}
+
+/// A cached page names no account. Where the host lets SpacePress Identity's cookie sign in on the REST
+/// API, a component's action keeps to the login the page was opened with, in Chromium with two accounts
+/// (tests/differential/client/cached-page.mjs): once another one signs in, its next write is refused.
+#[test]
+fn a_cached_page_keeps_to_the_login_it_was_opened_with() {
+    require_playwright();
+    let project = fixture("client-components", "cached-page");
+    build(&project);
+    let hook = project.join("identity-cookie.php");
+    std::fs::write(
+        &hook,
+        "<?php\nadd_filter( 'sp_identity_rest_cookie_auth', '__return_true' );\n",
+    )
+    .unwrap();
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env("SP_WP_IDENTITY", "1")
+        .env("SP_SERVE_MU", &hook)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/cached-page.mjs"))
+        .arg(format!("{url}/"))
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            "printed": ["api", "root", "session", "sse"],
+            // Opening the page asks nothing; the first write asks once.
+            "signedOut": { "reading": 0, "asked": [200], "writes": [{ "status": 200, "user": "0" }] },
+            "accounts": true,
+            "first": { "label": "♥ 141 likes", "writes": [{ "status": 200, "user": "editor" }] },
+            // The page that never wrote sends no write at all; the other's is refused by the server.
+            "after": { "writes": [{ "status": 409, "user": "editor" }] },
+            "again": [{ "status": 200, "user": "author" }],
+            "asked": [200, 409, 200],
+        })
     );
 }
 
@@ -7031,10 +7095,16 @@ export default function Story() {
 
 /// `spacepress doctor --site <url> --links` on a served SpacePress site: every link and `#anchor` the docs
 /// pages make, from Markdown content, TSX and WordPress, is followed; the broken ones are reported
-/// with the page they are on.
+/// with the page they are on. The crawl starts at `/`, which the docs fixture leaves to WordPress: with a
+/// root layout and no front page that is a 404, so this site has a `page.tsx` there.
 #[test]
 fn doctor_finds_broken_links_and_anchors_on_a_site() {
     let project = fixture("docs-kind", "links");
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function Home() { return <a href=\"/docs/introduction\">Read the docs</a>; }\n",
+    )
+    .unwrap();
     // A doc whose links are good, broken, or point at a heading that isn't there.
     std::fs::write(
         project.join("content/docs/links.md"),
@@ -8147,6 +8217,66 @@ fn a_root_catch_all_leaves_reserved_paths_alone() {
     }
 }
 
+/// A query name the front page declares in `search` is the page's, even one WordPress also reads
+/// (`?tag=`, `?page=`). WordPress keeps the names the page doesn't declare.
+#[test]
+fn the_front_page_owns_the_query_names_it_declares() {
+    for public in [false, true] {
+        let project = fixture("home-search", if public { "public" } else { "serve" });
+        if public {
+            let page = project.join("sp/app/page.tsx");
+            let source = std::fs::read_to_string(&page).unwrap();
+            std::fs::write(&page, source.replace("\"authenticated\"", "\"anyone\"")).unwrap();
+        }
+        build(&project);
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/home_search.php"))
+            .arg(project.join("sp/dist/wp-content"))
+            .env("SP_WP_THEMES", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&project);
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let seen: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+        for (query, expected) in [
+            ("plain", "home none none none none"),
+            ("tag", "home a none none none"),
+            ("page", "home none 2 none none"),
+            ("both", "home a 2 none none"),
+            ("type name", "home none none none dune"),
+            ("other name", "home a none none none"),
+            ("feed", "Native"),
+            ("rest", "post"),
+            ("rest and name", "post"),
+            ("rest in body", "rest_no_route"),
+            ("double slash", "Native"),
+            ("deep slashes", "wordpress"),
+        ] {
+            assert_eq!(seen[query], expected, "{query}, public {public}: {seen}");
+        }
+        assert!(
+            seen["post name"].as_str().unwrap().starts_with("home none none "),
+            "{seen}"
+        );
+        assert!(seen["whole feed"].as_str().unwrap().contains("Untagged"), "{seen}");
+        for query in ["author", "tag + author"] {
+            assert!(!seen[query].as_str().unwrap().starts_with("home"), "{query}: {seen}");
+        }
+        assert_eq!(
+            seen["signed out"].as_str().unwrap().starts_with("home"),
+            public,
+            "{seen}"
+        );
+    }
+}
+
 /// A component listed as a block must have props a block can hold (text, choices, numbers, booleans,
 /// and lists and objects of those), and the list must name
 /// the file's own components; each refusal is at the component file.
@@ -8528,6 +8658,14 @@ fn static_export_from_a_hosted_site() {
     require_playwright();
     let project = fixture("app-export-site", "site");
     build(&project);
+    // A host whose Identity cookie signs in on the REST API: its pages say where to ask who that is.
+    let hooks = project.join("sp/dist/wp-content/mu-plugins");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("identity-cookie.php"),
+        "<?php\nadd_filter( 'sp_identity_rest_cookie_auth', '__return_true' );\n",
+    )
+    .unwrap();
     let mut cms = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/wp.php"))
@@ -8535,6 +8673,7 @@ fn static_export_from_a_hosted_site() {
         .arg(project.join("sp/dist/wp-content"))
         .arg("chief=editor")
         .env("SP_WP_THEMES", "1")
+        .env("SP_WP_IDENTITY", "1")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -8588,7 +8727,16 @@ fn static_export_from_a_hosted_site() {
         String::from_utf8_lossy(&out.stderr)
     );
     let dist = project.join("sp/dist/static");
-    assert!(dist.join("notes/hello.html").is_file());
+    let hosted = Command::new("curl")
+        .args(["-sL", &format!("{site}/notes/hello")])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&hosted.stdout).contains("action=spacepress_client"));
+    let exported = std::fs::read_to_string(dist.join("notes/hello.html")).unwrap();
+    assert!(
+        exported.contains("action=spacepress_client"),
+        "served on the hosted site's origin, the page asks there who its visitor is: {exported}"
+    );
     assert!(!dist.join("notes/secret.html").exists(), "the draft is never exported");
     let mut server = Command::new("node")
         .arg(root().join("tests/differential/client/serve-static.mjs"))
@@ -9906,6 +10054,11 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             serde_json::json!({ "page": 404, "id": 404, "twin": 404, "sitemap": false, "listed": true }),
             "the installer's sample page is not public until someone edits it ({kind}): {app}"
         );
+        assert_eq!(
+            app["sample_imported"],
+            serde_json::json!({ "page": 200, "id": 200, "twin": 200, "sitemap": true, "listed": true }),
+            "someone's own page under the installer's title stays public ({kind}): {app}"
+        );
         assert_eq!(app["sample_chosen"], true, "{kind}: {app}");
         assert_eq!(
             app["sample_edited"],
@@ -11072,14 +11225,26 @@ export default async function Index() { const note = await db.notes.get({ slug: 
         ),
         (
             "sp/app/studio/page.tsx",
-            r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+            r#"const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
+function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+function Offer({ kindLabel }: { kindLabel: string }) { return <i>{kindLabel === "sale" ? "On sale" : "Regular"}</i>; }
+function Visit({ visitHref, statusLabel }: { visitHref: string; statusLabel: string }) {
+  return <a href={visitHref}>{ICONS[statusLabel]!.mark}</a>;
+}
 export default function Studio() {
   const sessions = ["Print", "Bind"];
   return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
+    <Visit visitHref="/visit" statusLabel="Open" /><Offer kindLabel="sale" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;
 }"#,
+        ),
+        (
+            "sp/app/short/page.tsx",
+            r#"import { get_option } from "spacepress/server/wp";
+function Short({ title, noteLabel }: { title: string; noteLabel: string }) { return <p><i>{title.slice(0, 5)}</i><b>{noteLabel}</b></p>; }
+export default function Page() { return <main>{String(get_option("journal_short") || "")}<Short title="A long title" noteLabel="Note" /></main>; }"#,
         ),
         (
             "sp/app/internal/page.tsx",

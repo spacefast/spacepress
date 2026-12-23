@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace SpacePress\Identity\Vendor\Webauthn\AttestationStatement;
 
+use function array_is_list;
 use function array_key_exists;
 use SpacePress\Identity\Vendor\CBOR\Decoder;
 use SpacePress\Identity\Vendor\CBOR\Normalizable;
 use SpacePress\Identity\Vendor\Cose\Key\Ec2Key;
 use SpacePress\Identity\Vendor\Cose\Key\Key;
 use SpacePress\Identity\Vendor\Cose\Key\RsaKey;
-use function count;
+use function is_array;
 use SpacePress\Identity\Vendor\Psr\EventDispatcher\EventDispatcherInterface;
 use SpacePress\Identity\Vendor\SpomkyLabs\Pki\ASN1\Type\Constructed\Sequence;
 use SpacePress\Identity\Vendor\SpomkyLabs\Pki\ASN1\Type\Primitive\OctetString;
@@ -75,9 +76,9 @@ final class AppleAttestationStatementSupport implements AttestationStatementSupp
         );
         /** @var array<string> $certificates */
         $certificates = $attStmt['x5c'];
-        (is_countable($certificates) ? count(
+        (is_array($certificates) && $certificates !== [] && array_is_list(
             $certificates
-        ) : 0) > 0 || throw AttestationStatementLoadingException::create(
+        )) || throw AttestationStatementLoadingException::create(
             $attestation,
             'The attestation statement value "x5c" must be a list with at least one certificate.'
         );

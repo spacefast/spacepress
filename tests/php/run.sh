@@ -43,6 +43,9 @@ run_suite() {
                    run_php -d zend.assertions=1 -d memory_limit=512M runtimeschema_test.php || status=1 ;;
     realtime) run_php -d zend.assertions=1 -d memory_limit=512M realtime_test.php || status=1
               run_php -d zend.assertions=1 -d memory_limit=512M realtime_comments_test.php || status=1 ;;
+    theme_styles)
+      run_php -d zend.assertions=1 -d memory_limit=512M theme_styles_test.php || status=1
+      run_php -d zend.assertions=1 -d memory_limit=512M global_styles_test.php || status=1 ;;
     admin_hosted)
       run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php || status=1
       run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php embedded || status=1 ;;
@@ -87,7 +90,7 @@ if [ ${#suites[@]} -eq 0 ]; then
   if [ "$fast_mode" = true ] || { [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${SP_PHP_FULL:-}" != 1 ]; }; then
     suites=(vendor db security_hardening sync blog content_images wpvip_core_query guard admin_boot files_staged js env fetch crypto query schema field_validation sql images boundary bigint brand_upgrade_cron content_blocks three_tier_frontend)
   else
-    suites=(auth brand_upgrade brand_upgrade_identity staged db runtimeschema wpvip_surface_query wpvip_core_query wpvip_identity_admin vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files files_staged harness realtime coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape content_images guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
+    suites=(auth brand_upgrade brand_upgrade_identity staged db runtimeschema wpvip_surface_query wpvip_core_query wpvip_identity_admin vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files files_staged harness realtime coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape content_images guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads page_edit_purges purges_network image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
   fi
 fi
 

@@ -466,7 +466,8 @@ final class RoutePages {
 		$base  = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
 		$path  = '' !== $base && str_starts_with( $have, $base ) ? ( '/' . ltrim( substr( $have, strlen( $base ) ), '/' ) ) : $have;
 		$query = wp_unslash( array_filter( $_GET, 'is_string' ) );
-		$own   = array_intersect_key(
+		// The front page can declare one of these names for itself.
+		$own = '/' === $path && ! AppRouter::wordPressHomeQuery( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ) ? array() : array_intersect_key(
 			$query,
 			array(
 				'page_id'  => 1,

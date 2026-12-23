@@ -334,10 +334,12 @@ final class Editing {
 				unset( $types[ $collection['wp']['postType'] ] );
 			}
 		}
+		// First: every page a signed-in visitor opens gets here, and most of them can't edit posts.
+		$types = array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
 		if ( isset( $types['post'] ) && null !== $plugin->schema->app() && ! self::has_authored_posts() ) {
 			unset( $types['post'] );
 		}
-		return array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
+		return $types;
 	}
 
 	/** A single untouched installer post should not turn a React app into a blog in Admin. */
@@ -363,15 +365,17 @@ final class Editing {
 	/**
 	 * Whether a Page is the installer's own, the sample page (#2) or the privacy policy draft (#3), and
 	 * nobody has saved it since (no later modification date and no revision) or chosen it as the front
-	 * page or posts page. The titles are the ones of the language WordPress runs in now: a site
-	 * installed in another language keeps its sample page.
+	 * page or posts page. The sample page must also still hold the installer's content: an import can give
+	 * someone's own page the same id, title and dates. The texts are the ones this request has loaded, so
+	 * a site installed in another language keeps its sample page.
 	 */
 	public static function untouched_starter_page( ?\WP_Post $post ): bool {
 		if ( null === $post || 'page' !== $post->post_type || $post->post_modified_gmt !== $post->post_date_gmt ) {
 			return false;
 		}
 		$starter = match ( $post->ID ) {
-			2       => __( 'sample-page' ) === $post->post_name && __( 'Sample Page' ) === $post->post_title,
+			2       => __( 'sample-page' ) === $post->post_name && __( 'Sample Page' ) === $post->post_title
+				&& self::is_installer_sample( $post ),
 			3       => 'draft' === $post->post_status && __( 'Privacy Policy' ) === $post->post_title
 				&& (int) get_option( 'wp_page_for_privacy_policy' ) === $post->ID,
 			default => false,
@@ -385,6 +389,46 @@ final class Editing {
 				'check_enabled' => false,
 			)
 		);
+	}
+
+	/**
+	 * Whether page #2 still is what `wp_install_defaults()` wrote: its content, fields and meta, with
+	 * a dashboard link to this site's admin and no comments. Anything else makes the page the owner's,
+	 * another WordPress version's markup and a former address too: showing the sample page does less harm
+	 * than hiding someone's own.
+	 */
+	private static function is_installer_sample( \WP_Post $post ): bool {
+		if ( 'publish' !== $post->post_status || '' !== $post->post_excerpt || '' !== $post->post_password
+			|| 0 !== (int) $post->post_parent || 0 !== (int) $post->menu_order || 'closed' !== $post->comment_status || 0 !== (int) $post->comment_count ) {
+			return false;
+		}
+		// The stored rows, not get_post_meta(), whose filters may answer anything. The editor's lock says
+		// that someone opened the page, not that they saved it.
+		$meta = update_meta_cache( 'post', array( $post->ID ) )[ $post->ID ] ?? array();
+		unset( $meta['_edit_lock'] );
+		if ( array( '_wp_page_template' => array( 'default' ) ) !== $meta ) {
+			return false;
+		}
+		$paragraph = static fn ( string $text ): string => "<!-- wp:paragraph -->\n<p>$text</p>\n<!-- /wp:paragraph -->";
+		$quote     = static fn ( string $text ): string => "<!-- wp:quote -->\n<blockquote class=\"wp-block-quote\">\n{$paragraph( $text )}\n</blockquote>\n<!-- /wp:quote -->";
+		$installed = implode(
+			"\n\n",
+			array(
+				$paragraph( __( "This is an example page. It's different from a blog post because it will stay in one place and will show up in your site navigation (in most themes). Most people start with an About page that introduces them to potential site visitors. It might say something like this:" ) ),
+				$quote( __( "Hi there! I'm a bike messenger by day, aspiring actor by night, and this is my website. I live in Los Angeles, have a great dog named Jack, and I like pi&#241;a coladas. (And gettin' caught in the rain.)" ) ),
+				$paragraph( __( '...or something like this:' ) ),
+				$quote( __( 'The XYZ Doohickey Company was founded in 1971, and has been providing quality doohickeys to the public ever since. Located in Gotham City, XYZ employs over 2,000 people and does all kinds of awesome things for the Gotham community.' ) ),
+				/* translators: First page content. %s: Site admin URL. */
+				$paragraph( __( 'As a new WordPress user, you should go to <a href="%s">your dashboard</a> to delete this page and create new pages for your content. Have fun!' ) ),
+			)
+		);
+		$dashboard = admin_url();
+		if ( ! is_string( $dashboard ) ) { // A plugin's filter may answer anything.
+			return false;
+		}
+		$address = preg_replace( '#^https?:#', '', $dashboard );
+
+		return in_array( $post->post_content, array( str_replace( '%s', "http:$address", $installed ), str_replace( '%s', "https:$address", $installed ) ), true );
 	}
 
 	public static function pages_relevant( Plugin $plugin ): bool {

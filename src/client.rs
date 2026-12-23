@@ -302,16 +302,6 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "BrowserGlobals",
 ];
 
-/// Types the client gained after 1.0. A global may have had one of these names already, so none is
-/// refused: a kind with such a name keeps it, and its type gets another ([`names`]).
-const LATER_TYPE_NAMES: &[&str] = &[
-    // An existing `pageOptions` global, since the one-file client inlines its pagination helper.
-    "PageOptions",
-    "SpacePressSession",
-    "SpacePressSessionData",
-    "SpacePressSessionOptions",
-];
-
 pub(crate) fn reserved_type_name(name: &str) -> bool {
     RESERVED_TYPE_NAMES.contains(&upper_first(name).as_str())
 }
@@ -341,7 +331,8 @@ pub(crate) fn names(schema: &Schema) -> ClientNames {
         globals: IndexMap::new(),
         actions: IndexMap::new(),
     };
-    let mut used: HashSet<String> = LATER_TYPE_NAMES.iter().map(|name| (*name).into()).collect();
+    // Keep existing pageOptions globals valid when the browser client inlines its pagination helper.
+    let mut used = HashSet::from([String::from("PageOptions")]);
     if schema.store.is_some() {
         used.extend(
             [
@@ -1178,31 +1169,22 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_named_like_a_client_type_gets_a_name_of_its_own() {
-        // The one-file client holds the app's types and the runtime's together.
-        let session = String::from_utf8_lossy(CLIENT_SESSION);
-        let declared: Vec<&str> = session
+    #[cfg(feature = "host")]
+    fn an_apps_types_keep_the_names_the_session_module_uses() {
+        let declared: Vec<&str> = std::str::from_utf8(CLIENT_SESSION)
+            .unwrap()
             .lines()
             .filter_map(|line| line.strip_prefix("export interface ")?.split(' ').next())
             .collect();
         assert_eq!(declared.len(), 3, "{declared:?}");
         for name in declared {
-            // A site's stored definitions may have a global of this name.
+            // A published app or a site's stored definitions may have a kind of this name.
             assert!(!reserved_type_name(name), "{name}");
-            let key = format!("{}{}", name[..1].to_lowercase(), &name[1..]);
-            let mut schema = Schema::default();
-            schema.globals.insert(
-                key.clone(),
-                crate::schema::Global {
-                    name: key.clone(),
-                    label: name.into(),
-                    agents: false,
-                    fields: IndexMap::new(),
-                    access: IndexMap::new(),
-                    ui: None,
-                },
+            let alone = |line: &str| line.starts_with(&format!("interface {name} "));
+            assert!(
+                !CLIENT_RUNTIME_BODY.lines().any(alone),
+                "{name} shares the one-file client"
             );
-            assert_eq!(names(&schema).globals[&key], format!("{name}Row"));
         }
     }
 

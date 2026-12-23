@@ -126,6 +126,9 @@ or `auth.me()`; other reads don't ask. If a login began after the page was opene
 A visitor who signs out before that first write makes it signed out. If `/wp-admin/admin-ajax.php` is
 blocked or down, writes and `auth.me()` fail with status 0 there.
 
+A login that began just before the page was opened can be refused the same way when several PHP machines
+answer and their clocks differ by more than that time.
+
 WordPress can tell when a SpacePress Identity login began, but not one a host makes itself
 (`determine_current_user`): there, the first write runs as whoever is signed in by then, and the page
 keeps to that account.

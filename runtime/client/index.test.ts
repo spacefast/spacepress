@@ -2911,6 +2911,17 @@ test("a cached page that doesn't say where to ask, as on a host with a sign-in o
   }, [], printed);
 });
 
+test("a page an earlier runtime rendered for someone signed in keeps the nonce it printed", async () => {
+  for (const session of [() => Response.json({ root: "/wp-json/", api: "/spacepress/v1", user: 0 }), () => new Response("", { status: 503 })]) {
+    await onWordPressPage(async () => {
+      await onStaticPage(session, async (sent) => {
+        await mod.createClient().actions.approveComment({ id: 1 });
+        assert.deepEqual(sent.map((s) => [s.path.split("/").at(-1), header(s.init, "x-wp-nonce")]), [["run", "n0nce"]]);
+      });
+    }, [], { root: "/wp-json/", api: "/spacepress/v1", nonce: "n0nce", nonceEndpoint: "/renew", nonceSession: "page" });
+  }
+});
+
 test("a page exported for a hosted site on another origin asks nothing of its own", async () => {
   await onWordPressPage(async () => {
     await onStaticPage(() => new Response("<!doctype html>"), async (sent) => {

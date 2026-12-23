@@ -199,8 +199,10 @@ fn embed_client_js(manifest: &Path, out_dir: &Path) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    // One module: what `index.ts` imports from `session.ts` is its own there.
-    let client_body = format!("{}\n{index_body}", session_ts.replace("\nexport ", "\n"));
+    // One module: what `index.ts` imports from `session.ts` is its own there. The app's types share it, and
+    // none of their names has a `$`, so these types never take one from them.
+    let client_body = format!("{}\n{index_body}", session_ts.replace("\nexport ", "\n"))
+        .replace("SpacePressSession", "SpacePress$Session");
     // The TypeScript bodies too, which `client::browser_source` puts after the app's types.
     std::fs::write(out_dir.join("client_runtime_body.ts"), &client_body).expect("write client_runtime_body.ts");
     let client_js = strip_ts_to_js(&client_body, "client.ts");

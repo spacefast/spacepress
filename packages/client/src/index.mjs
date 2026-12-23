@@ -59,7 +59,7 @@ function createSession(options) {
     const send = options.fetch ?? ((input, init)=>globalThis.fetch(input, init));
     const own = applies(pageData());
     const at = named ?? onPageOrigin(own?.root);
-    const known = own !== null && (own.user !== undefined || at === null);
+    const known = own !== null && (own.user !== undefined || own.nonce !== undefined || at === null);
     const age = own !== null && !known ? sessionAge() : null;
     const question = `${at?.origin ?? ""}${own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`}`;
     let asking = null;
@@ -93,7 +93,7 @@ function createSession(options) {
             425,
             429
         ].includes(status) || status >= 500)) throw unexpected(status);
-        if (data === null && own?.nonce === undefined) data = await whoami();
+        if (data === null) data = await whoami();
         session.data = data ?? own;
         session.nonce = session.data?.nonce;
         session.known = true;

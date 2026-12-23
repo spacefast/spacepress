@@ -142,7 +142,8 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
   const own = applies(pageData());
   // The WordPress to ask. An exported page names a hosted site, which this origin can't answer for.
   const at = named ?? onPageOrigin(own?.root);
-  const known = own !== null && (own.user !== undefined || at === null);
+  // A nonce without an account is what a page of an earlier runtime printed: WordPress ties it to its login.
+  const known = own !== null && (own.user !== undefined || own.nonce !== undefined || at === null);
   // A cached page names no account. The server refuses a login that began after the page was opened.
   const age = own !== null && !known ? sessionAge() : null;
   const question = `${at?.origin ?? ""}${own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`}`;
@@ -172,9 +173,8 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
     if (typeof body?.root === "string") data = applies(body);
     // A cached page that says where to ask gets no other answer: `/me` can't tell when a login began.
     else if (own?.session !== undefined || (at === null ? ![400, 404, 405].includes(status) : [408, 425, 429].includes(status) || status >= 500)) throw unexpected(status);
-    // Whoever answered, the browser's cookie may still sign in on the API. A page that printed a nonce but
-    // no account is an older runtime's: its nonce says who it is, and `/me` without one would not.
-    if (data === null && own?.nonce === undefined) data = await whoami();
+    // Whoever answered, the browser's cookie may still sign in on the API.
+    if (data === null) data = await whoami();
     session.data = data ?? own;
     session.nonce = session.data?.nonce;
     session.known = true;

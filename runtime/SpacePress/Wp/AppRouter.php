@@ -87,22 +87,25 @@ final class AppRouter {
 	/**
 	 * `request`: a query name the front page declares in `search` is that page's, even when WordPress
 	 * also has one (`?tag=`, `?name=`, `?page=`). Without this, WordPress looks for a post or an
-	 * archive and the page never runs. Names it doesn't declare, such as `?p=`, stay WordPress's.
+	 * archive and the page never runs. One WordPress name the page doesn't declare, such as `?p=` or
+	 * `?feed=`, makes the whole request WordPress's, with every name in it.
 	 *
 	 * @param array<string, mixed> $query_vars
 	 * @return array<string, mixed>
 	 */
 	public function home_search( array $query_vars ): array {
-		if ( is_admin() || '/' !== $this->path( false ) || ! empty( $_GET['preview'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a flag to leave WordPress previews alone.
+		$url = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		if ( is_admin() || '/' !== $this->path( false ) || ! empty( $_GET['preview'] ) || self::wordPressHomeQuery( $url ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a flag to leave WordPress previews alone.
 			return $query_vars;
 		}
-		return array_diff_key( $query_vars, array_flip( $this->home_names() ) );
+		// WordPress adds names of its own to some of these: a post type's name also sets `post_type`.
+		return array_intersect( $this->home_names(), array_keys( $_GET ) ) === array() ? $query_vars : array(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Compares names only.
 	}
 
-	/** @return list<string> the query names the app's front page declares */
+	/** @return list<string> the query names the app's front page declares, without WordPress's REST address */
 	private function home_names(): array {
 		$route = $this->match_path( '/' )['route'] ?? null;
-		return null === $route || '/' !== $route['pattern'] || null === ( $route['page'] ?? null ) ? array() : $this->declared( $route );
+		return null === $route || '/' !== $route['pattern'] || null === ( $route['page'] ?? null ) ? array() : array_values( array_diff( $this->declared( $route ), array( 'rest_route' ) ) );
 	}
 
 	/**

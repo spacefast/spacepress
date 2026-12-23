@@ -8151,34 +8151,56 @@ fn a_root_catch_all_leaves_reserved_paths_alone() {
 /// (`?tag=`, `?page=`). WordPress keeps the names the page doesn't declare.
 #[test]
 fn the_front_page_owns_the_query_names_it_declares() {
-    let project = fixture("home-search", "serve");
-    build(&project);
-    let out = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(root().join("tests/php/home_search.php"))
-        .arg(project.join("sp/dist/wp-content"))
-        .env("SP_WP_THEMES", "1")
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&project);
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let seen: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
-    for (query, expected) in [
-        ("plain", "home none none"),
-        ("tag", "home a none"),
-        ("page", "home none 2"),
-        ("both", "home a 2"),
-    ] {
-        assert_eq!(seen[query], expected, "{query}: {seen}");
-    }
-    for query in ["signed out", "post", "author", "tag + post"] {
-        assert!(!seen[query].as_str().unwrap().starts_with("home"), "{query}: {seen}");
+    for public in [false, true] {
+        let project = fixture("home-search", if public { "public" } else { "serve" });
+        if public {
+            let page = project.join("sp/app/page.tsx");
+            let source = std::fs::read_to_string(&page).unwrap();
+            std::fs::write(&page, source.replace("\"authenticated\"", "\"anyone\"")).unwrap();
+        }
+        build(&project);
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/home_search.php"))
+            .arg(project.join("sp/dist/wp-content"))
+            .env("SP_WP_THEMES", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&project);
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let seen: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+        for (query, expected) in [
+            ("plain", "home none none none none"),
+            ("tag", "home a none none none"),
+            ("page", "home none 2 none none"),
+            ("both", "home a 2 none none"),
+            ("type name", "home none none none dune"),
+            ("other name", "home a none none none"),
+            ("feed", "Native"),
+            ("rest", "post"),
+            ("rest and name", "post"),
+        ] {
+            assert_eq!(seen[query], expected, "{query}, public {public}: {seen}");
+        }
+        assert!(
+            seen["post name"].as_str().unwrap().starts_with("home none none "),
+            "{seen}"
+        );
+        assert!(seen["whole feed"].as_str().unwrap().contains("Untagged"), "{seen}");
+        for query in ["author", "tag + author"] {
+            assert!(!seen[query].as_str().unwrap().starts_with("home"), "{query}: {seen}");
+        }
+        assert_eq!(
+            seen["signed out"].as_str().unwrap().starts_with("home"),
+            public,
+            "{seen}"
+        );
     }
 }
 

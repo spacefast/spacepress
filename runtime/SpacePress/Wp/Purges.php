@@ -40,7 +40,7 @@ final class Purges {
 	private static array $before = array();
 	/** @var array<int, true> saves EditorSave::end collected; their wp_after_insert_post callback skips */
 	private static array $collected = array();
-	private static bool $scheduled = false;
+	private static bool $scheduled  = false;
 	/** @var array<int, true> blogs where a write changed every page: the announcement is `/*` */
 	private static array $everything = array();
 

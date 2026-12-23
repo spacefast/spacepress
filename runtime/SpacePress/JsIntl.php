@@ -1052,12 +1052,66 @@ final class JsIntl {
 		if ( $value instanceof JsBigInt ) {
 			return $this->format_bigint( $value );
 		}
-		$n = (float) Js::toNumber( $value );
+		$value = Js::primitive( $value, 'number' );
+		$n     = (float) Js::toNumber( $value );
 		if ( is_nan( $n ) ) {
 			$nan_sym = $this->number_formatter->getSymbol( \NumberFormatter::NAN_SYMBOL );
 			return '' !== $nan_sym ? $nan_sym : 'NaN';
 		}
-		return $this->format_float_with_skeleton( $n );
+		if ( is_string( $value ) && $this->rounds() ) {
+			$n = $this->rounding_double( $value, $n ) ?? $this->without_rounding()->format_float_with_skeleton( $n );
+		}
+		return is_string( $n ) ? $n : $this->format_float_with_skeleton( $n );
+	}
+
+	/** Whether an option asks for other rounding than the default. */
+	private function rounds(): bool {
+		return 1 !== $this->increment || 'halfExpand' !== $this->rounding_mode;
+	}
+
+	/** This formatter without `roundingMode` and `roundingIncrement`. */
+	private function without_rounding(): self {
+		$plain                  = clone $this;
+		$plain->increment       = 1;
+		$plain->rounding_mode   = 'halfExpand';
+		$plain->number_skeleton = $plain->build_number_skeleton( $this->resolved['numberingSystem'] );
+		return $plain;
+	}
+
+	/**
+	 * A double ICU rounds the way it would round all digits of `$text`. Null when a double can't hold the
+	 * digits that decide.
+	 */
+	private function rounding_double( string $text, float $n ): ?float {
+		if ( 0.0 === $n || is_infinite( $n ) ) {
+			return $n;
+		}
+		if ( preg_match( '/^\s*([+-]?)(\d*)\.?(\d*)(?:e([+-]?\d+))?\s*$/iuD', $text, $m ) !== 1 ) {
+			return null;
+		}
+		$all    = $m[2] . $m[3];
+		$digits = ltrim( $all, '0' );
+		$exp    = strlen( $m[2] ) - 1 - ( strlen( $all ) - strlen( $digits ) ) + (int) ( $m[4] ?? 0 );
+		$digits = rtrim( $digits, '0' );
+		if ( strlen( $digits ) <= 15 ) {
+			return $n;
+		}
+		// The power of ten of the last digit that can be printed.
+		$shift = 'percent' === $this->number_style ? 2 : 0;
+		$last  = match ( true ) {
+			null !== $this->max_sig => $exp - $this->max_sig + 1,
+			'scientific' === $this->notation => $exp - $this->max_frac,
+			'engineering' === $this->notation => $exp - 2 - $this->max_frac,
+			'compact' === $this->notation && ! $this->explicit_frac => min( -$shift, $exp - 1 ),
+			default => -$this->max_frac - $shift,
+		};
+		if ( $last > $exp - 14 ) {
+			// A double holds 15 digits. The 15th also says that more follow, so it can't look like a tie.
+			$fifteenth  = (int) $digits[14];
+			$fifteenth += 0 === $fifteenth % 5 ? 1 : 0;
+			return (float) ( $m[1] . substr( $digits, 0, 14 ) . $fifteenth . 'e' . ( $exp - 14 ) );
+		}
+		return trim( preg_replace( '/e.*|\D/i', '', Js::numStr( $n ) ), '0' ) === $digits ? $n : null;
 	}
 
 	/** Format a BigInt without float precision loss. */
@@ -1066,13 +1120,9 @@ final class JsIntl {
 		$is_neg = str_starts_with( $raw, '-' );
 		$digits = ltrim( $raw, '-' );
 
-		if ( strlen( $digits ) > 15 && ( 1 !== $this->increment || 'halfExpand' !== $this->rounding_mode ) ) {
+		if ( strlen( $digits ) > 15 && $this->rounds() ) {
 			// ICU gets a wide bigint as a double, which can't decide these roundings, so they don't apply.
-			$plain                  = clone $this;
-			$plain->increment       = 1;
-			$plain->rounding_mode   = 'halfExpand';
-			$plain->number_skeleton = $plain->build_number_skeleton( $this->resolved['numberingSystem'] );
-			return $plain->format_bigint( $value );
+			return $this->without_rounding()->format_bigint( $value );
 		}
 
 		// All integers up to 15 digits are exact as doubles. Compact notation already rounds.

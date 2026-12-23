@@ -1,6 +1,6 @@
 // Intl.NumberFormat rounding options and day periods, in typed TypeScript and package JavaScript. Expectations come from Node 22.
 import { defineConfig, mutation } from "spacepress";
-import { dropCents, roundTo, roundUp } from "./intl-options-helpers.mjs";
+import { dropCents, formatAll, roundTo, roundUp } from "./intl-options-helpers.mjs";
 
 const run = (handler: () => unknown) => mutation({}, handler);
 
@@ -80,6 +80,21 @@ export const dayPeriods = run(() => {
     nine.toLocaleTimeString("en-GB", { timeZone: "UTC", hour: "numeric", hour12: true, dayPeriod: "long" }),
     new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric", dayPeriod: "long" }).formatToParts(nine),
     ["en-US", "en-GB"].map((tag) => new Intl.DateTimeFormat(tag, { timeZone: "UTC", hour: "numeric", dayPeriod: "long" }).resolvedOptions().dayPeriod ?? "unused"),
+  ];
+});
+
+export const decimalStrings = run(() => {
+  const texts = ["1.22500000000000001", "-1.22500000000000001", "1.225", "1234567890123.1251", "1234567890123.1250", "1.22999999999999999999", " 0.00500000000000000001 ", "9.99999999999999999e2"];
+  const usd = { style: "currency", currency: "USD" };
+  return [
+    formatAll(texts, { ...usd, roundingMode: "halfEven" }),
+    formatAll(texts.slice(0, 3), { ...usd, roundingMode: "halfTrunc" }),
+    formatAll(["1.22999999999999999999", "-1.22000000000000000001"], { ...usd, roundingMode: "floor" }),
+    formatAll(["1.22000000000000000001", "7.50000000000000000001"], { maximumSignificantDigits: 1, roundingMode: "ceil" }),
+    formatAll(["1.02500000000000000001", "1.025", "1.07499999999999999999"], { ...usd, roundingIncrement: 5 }),
+    formatAll(["0.12500000000000000001"], { style: "percent", roundingMode: "halfEven" }),
+    formatAll(["1250.0000000000000001", "1250"], { notation: "compact", roundingMode: "halfEven" }),
+    formatAll([{ valueOf: () => "1.22500000000000001" }], { ...usd, roundingMode: "halfEven" }),
   ];
 });
 

@@ -285,6 +285,15 @@ export function utilTypesPredicates() {
   ]);
 }
 
+export function utilInspectOneLine() {
+  const value = { alpha: "x".repeat(50), beta: ["y".repeat(50)], nested: { a: { b: { c: { d: 1 } } } } };
+  const line = { breakLength: Infinity, compact: true, depth: null };
+  return [
+    inspect(value, line), format("%s", inspect([value], line)), inspect(value, { breakLength: Infinity }),
+    [20, 40, 80, 120].map(breakLength => inspect({ alpha: "aaaaaaaaaa", beta: ["bbbbbbb", "cc"] }, { breakLength })),
+  ];
+}
+
 export async function nodeUtilAsync() {
   const object = {
     n: 3,

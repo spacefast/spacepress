@@ -154,13 +154,17 @@ final class Util {
 			$limit = null === $limit ? PHP_INT_MAX : Js::toInteger( Js::toNumber( $limit ) );
 			$limit = (int) max( -PHP_INT_MAX, min( PHP_INT_MAX, $limit ) );
 		}
+		$width = $options instanceof JsObject ? Js::dynamicGet( $options, 'breakLength' ) : JsUndefined::Value;
+		$width = is_int( $width ) || is_float( $width ) ? $width : 80;
+		// Only `compact: true` lifts Node's limit on how many nested levels share a line.
+		$levels     = $options instanceof JsObject && true === Js::dynamicGet( $options, 'compact' ) ? INF : 3;
 		$references = array();
 		$deepest    = 0;
-		return self::render( $value, $depth, $hidden, $limit, 0, array(), $references, $deepest );
+		return self::render( $value, $depth, $hidden, $limit, $width, $levels, 0, array(), $references, $deepest );
 	}
 
 	/** @param array<int, true> $ancestors */
-	private static function render( mixed $value, int|float $depth, bool $hidden, int $limit, int $indent, array $ancestors, array &$references, int &$deepest ): string {
+	private static function render( mixed $value, int|float $depth, bool $hidden, int $limit, int|float $width, int|float $levels, int $indent, array $ancestors, array &$references, int &$deepest ): string {
 		if ( is_string( $value ) ) {
 			return self::quote( $value );
 		}
@@ -183,7 +187,7 @@ final class Util {
 			return '<Buffer ' . self::hex_preview( $value->buffer->bytes, $value->offset, $value->length, 50 ) . '>';
 		}
 		if ( $value instanceof KeyObject ) {
-			return self::inspect_key( $value, $hidden, $indent );
+			return self::inspect_key( $value, $hidden, $indent, $width );
 		}
 		if ( Js::isError( $value ) ) {
 			$name    = Js::dynamicGet( $value, 'name' );
@@ -204,8 +208,8 @@ final class Util {
 		}
 		$ancestors[ $id ] = true;
 		$child_depth      = $indent;
-		$render           = static function ( mixed $item ) use ( $depth, $hidden, $limit, $indent, $ancestors, &$references, &$child_depth ): string {
-			return self::render( $item, $depth - 1, $hidden, $limit, $indent + 2, $ancestors, $references, $child_depth );
+		$render           = static function ( mixed $item ) use ( $depth, $hidden, $limit, $width, $levels, $indent, $ancestors, &$references, &$child_depth ): string {
+			return self::render( $item, $depth - 1, $hidden, $limit, $width, $levels, $indent + 2, $ancestors, $references, $child_depth );
 		};
 		$parts            = array();
 		$opening          = '{';
@@ -267,7 +271,7 @@ final class Util {
 			$opening = '<ref *' . $references[ $id ] . '> ' . $opening;
 		}
 		$deepest = max( $deepest, $child_depth );
-		return self::group( $opening, $closing, $parts, $indent, $child_depth - $indent >= 6 );
+		return self::group( $opening, $closing, $parts, $indent, $width, $child_depth - $indent >= 2 * $levels );
 	}
 
 	private static function remaining( int $count, string $unit = 'item' ): string {
@@ -282,7 +286,7 @@ final class Util {
 		return $length > $limit ? $hex . ' ' . self::remaining( $length - $limit, 'byte' ) : $hex;
 	}
 
-	private static function inspect_key( KeyObject $value, bool $hidden, int $indent ): string {
+	private static function inspect_key( KeyObject $value, bool $hidden, int $indent, int|float $width ): string {
 		$opening = ucfirst( $value->type ) . 'KeyObject {';
 		$parts   = array( "[Symbol(kKeyType)]: '$value->type'" );
 		if ( $hidden ) {
@@ -296,7 +300,7 @@ final class Util {
 			$parts[] = '[type]: [Getter]';
 			$parts[] = "[Symbol(Symbol.toStringTag)]: 'KeyObject'";
 		}
-		return self::group( $opening, '}', $parts, $indent );
+		return self::group( $opening, '}', $parts, $indent, $width );
 	}
 
 	private static function object_fields( array $properties, array $symbols, \Closure $render ): array {
@@ -311,13 +315,13 @@ final class Util {
 		return $parts;
 	}
 
-	private static function group( string $opening, string $closing, array $parts, int $indent, bool $multiline = false ): string {
+	private static function group( string $opening, string $closing, array $parts, int $indent, int|float $width, bool $multiline = false ): string {
 		if ( ! $parts ) {
 			return $opening . $closing;
 		}
 		$preview = $opening . ' ' . implode( ', ', $parts ) . ' ' . $closing;
-		// Node reserves ten columns in its 80-column layout. Our preview already includes the closer.
-		$width = 80 - 9 - $indent;
+		// Node reserves ten columns of breakLength. Our preview already includes the closer.
+		$width -= 9 + $indent;
 		if ( ! $multiline && ! str_contains( $preview, "\n" )
 			&& ( strlen( $preview ) <= $width || ( strlen( $preview ) <= 3 * $width && Js::length( $preview ) <= $width ) ) ) {
 			return $preview;

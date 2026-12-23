@@ -258,7 +258,7 @@ A .tsx file under sp/components/ that starts with "use client" (after comments a
 
 ### locale-collation
 
-Intl.DateTimeFormat, Intl.NumberFormat, Intl.Collator, Intl.PluralRules, String.prototype.localeCompare and toLocaleString (on Date, number, bigint and Array) compile and run through PHP's ext-intl extension (SpacePress\JsIntl). Hosts without ext-intl receive an explicit RangeError at runtime.
+Intl.DateTimeFormat, Intl.NumberFormat, Intl.Collator, Intl.PluralRules, String.prototype.localeCompare and toLocaleString (on Date, number, bigint and Array) compile and run through PHP's ext-intl extension (SpacePress\JsIntl). The NumberFormat options roundingMode and roundingIncrement don't apply to a bigint of more than 15 digits. Hosts without ext-intl receive an explicit RangeError at runtime.
 
 [Test `js_primitives_width_subtyping_and_sourcemaps_work`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 

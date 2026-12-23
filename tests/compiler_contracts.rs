@@ -9796,3 +9796,54 @@ export default defineConfig({ name: "async-edge-cases" });
         })
     );
 }
+
+/// The rounding options don't apply to a bigint ICU can't hold exactly: it prints what it did before they existed.
+#[test]
+fn intl_rounding_options_leave_wide_bigints_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import {defineConfig, mutation} from 'spacepress';export const probe = mutation({}, () => [{ maximumFractionDigits: 0, roundingIncrement: 500 }, { notation: 'compact', roundingMode: 'ceil' }, { notation: 'engineering', roundingMode: 'ceil' }, { maximumSignificantDigits: 3, roundingMode: 'floor' }].map((options) => { return 1000000000000000001n.toLocaleString('en-US', options as object); }));export default defineConfig({ name: 'literals' });",
+    )
+    .unwrap();
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!([
+            "1,000,000,000,000,000,001",
+            "1,000,000T",
+            "1E18",
+            "1,000,000,000,000,000,000"
+        ])
+    );
+}
+
+/// The options may sit in an unannotated variable, whose types are plain `string` and `number`.
+#[test]
+fn intl_rounding_options_check_inline_and_in_a_variable() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import {defineConfig, mutation} from 'spacepress';
+export const probe = mutation({}, () => {
+  const mode = { maximumFractionDigits: 0, roundingMode: 'halfEven' };
+  const step = { maximumFractionDigits: 0, roundingIncrement: 5 };
+  const zeros = { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' };
+  return [
+    new Intl.NumberFormat('en-US', mode).format(2.5),
+    (12).toLocaleString('en-US', step),
+    (10).toLocaleString('en-US', zeros),
+    new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' }).format(2.5),
+    (12).toLocaleString('en-US', { maximumFractionDigits: 0, roundingIncrement: 5 }),
+    (10).toLocaleString('en-US', { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' }),
+  ];
+});
+export default defineConfig({ name: 'literals' });"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(out.status.success(), "{report}");
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!(["2", "10", "10", "2", "10", "10"])
+    );
+}

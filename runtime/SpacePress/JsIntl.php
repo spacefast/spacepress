@@ -61,6 +61,19 @@ final class JsIntl {
 		'year'              => 'duration-year',
 	);
 
+	/** `roundingMode` values as ICU number skeleton tokens. */
+	private const ROUNDING_MODES = array(
+		'ceil'       => 'rounding-mode-ceiling',
+		'floor'      => 'rounding-mode-floor',
+		'expand'     => 'rounding-mode-up',
+		'trunc'      => 'rounding-mode-down',
+		'halfCeil'   => 'rounding-mode-half-ceiling',
+		'halfFloor'  => 'rounding-mode-half-floor',
+		'halfExpand' => 'rounding-mode-half-up',
+		'halfTrunc'  => 'rounding-mode-half-down',
+		'halfEven'   => 'rounding-mode-half-even',
+	);
+
 	private const DATE_PART_START = "\u{E000}";
 	private const DATE_PART_END   = "\u{E001}";
 
@@ -83,6 +96,9 @@ final class JsIntl {
 	private string $notation                    = 'standard';
 	private string $compact_display             = 'short';
 	private string|false $use_grouping          = 'auto';
+	private string $rounding_mode               = 'halfExpand';
+	private int $increment                      = 1;
+	private bool $strip_zeros                   = false;
 	private int $min_int                        = 1;
 	private int $min_frac                       = 0;
 	private int $max_frac                       = 3;
@@ -820,6 +836,20 @@ final class JsIntl {
 			$max_frac = (int) $nf->getAttribute( \NumberFormatter::MAX_FRACTION_DIGITS );
 		}
 
+		$increment = array_key_exists( 'roundingIncrement', $opts ) && JsUndefined::Value !== $opts['roundingIncrement']
+			? self::digit_opt( $opts['roundingIncrement'], 1, 5000, 'roundingIncrement' )
+			: 1;
+		if ( ! in_array( $increment, array( 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000 ), true ) ) {
+			throw new JsError( 'roundingIncrement value is out of range', 'RangeError' );
+		}
+		if ( 1 !== $increment && ( 'auto' !== self::string_option( $opts, 'roundingPriority', array( 'auto', 'morePrecision', 'lessPrecision' ), 'auto' )
+			|| $has_sig || ( 'compact' === $notation && ! $explicit_frac ) ) ) {
+			throw new JsError( 'roundingIncrement cannot be combined with significant digits or a roundingPriority', 'TypeError' );
+		}
+		if ( 1 !== $increment && $min_frac !== $max_frac ) {
+			throw new JsError( 'roundingIncrement needs minimumFractionDigits and maximumFractionDigits to be equal', 'RangeError' );
+		}
+
 		$resolved = array(
 			'locale'               => $locale,
 			'numberingSystem'      => $numbering,
@@ -872,6 +902,9 @@ final class JsIntl {
 		$instance->min_sig          = $min_sig;
 		$instance->max_sig          = $max_sig;
 		$instance->explicit_frac    = $explicit_frac;
+		$instance->rounding_mode    = self::string_option( $opts, 'roundingMode', array_keys( self::ROUNDING_MODES ), 'halfExpand' );
+		$instance->increment        = $increment;
+		$instance->strip_zeros      = 'stripIfInteger' === self::string_option( $opts, 'trailingZeroDisplay', array( 'auto', 'stripIfInteger' ), 'auto' );
 		$instance->number_skeleton  = $instance->build_number_skeleton( $numbering );
 		return $instance;
 	}
@@ -947,13 +980,16 @@ final class JsIntl {
 			$tokens[] = 'integer-width/+' . str_repeat( '0', $this->min_int );
 		}
 
-		if ( null !== $this->min_sig && null !== $this->max_sig ) {
-			$tokens[] = str_repeat( '@', $this->min_sig ) . str_repeat( '#', $this->max_sig - $this->min_sig );
+		$strip = $this->strip_zeros ? '/w' : '';
+		if ( 1 !== $this->increment ) {
+			$tokens[] = 'precision-increment/' . number_format( $this->increment / 10 ** $this->max_frac, $this->max_frac, '.', '' ) . $strip;
+		} elseif ( null !== $this->min_sig && null !== $this->max_sig ) {
+			$tokens[] = str_repeat( '@', $this->min_sig ) . str_repeat( '#', $this->max_sig - $this->min_sig ) . $strip;
 		} elseif ( $this->explicit_frac || 'compact' !== $this->notation ) {
-			$tokens[] = '.' . str_repeat( '0', $this->min_frac ) . str_repeat( '#', max( 0, $this->max_frac - $this->min_frac ) );
+			$tokens[] = '.' . str_repeat( '0', $this->min_frac ) . str_repeat( '#', max( 0, $this->max_frac - $this->min_frac ) ) . $strip;
 		}
 
-		$tokens[] = 'rounding-mode-half-up';
+		$tokens[] = self::ROUNDING_MODES[ $this->rounding_mode ];
 
 		if ( 'currency' === $this->number_style && 'accounting' === $this->currency_sign ) {
 			$tokens[] = match ( $this->sign_display ) {
@@ -1016,6 +1052,15 @@ final class JsIntl {
 		$is_neg = str_starts_with( $raw, '-' );
 		$digits = ltrim( $raw, '-' );
 
+		if ( strlen( $digits ) > 15 && ( 1 !== $this->increment || 'halfExpand' !== $this->rounding_mode ) ) {
+			// ICU gets a wide bigint as a double, which can't decide these roundings, so they don't apply.
+			$plain                  = clone $this;
+			$plain->increment       = 1;
+			$plain->rounding_mode   = 'halfExpand';
+			$plain->number_skeleton = $plain->build_number_skeleton( $this->resolved['numberingSystem'] );
+			return $plain->format_bigint( $value );
+		}
+
 		// All integers up to 15 digits are exact as doubles. Compact notation already rounds.
 		if ( strlen( $digits ) <= 15 || 'compact' === $this->notation ) {
 			$num = (float) $raw;
@@ -1039,6 +1084,9 @@ final class JsIntl {
 			[$int_digits, $frac_digits] = self::round_decimal_sig( $digits, $this->min_sig, $this->max_sig );
 		} elseif ( $this->min_frac > 0 ) {
 			$frac_digits = str_repeat( '0', $this->min_frac );
+		}
+		if ( $this->strip_zeros ) {
+			$frac_digits = '';
 		}
 
 		if ( strlen( $int_digits ) < $this->min_int ) {
@@ -1101,7 +1149,7 @@ final class JsIntl {
 		$frac_part = substr( $rounded, $int_len );
 		$min_frac  = max( 0, $min_digits - $int_len );
 		$frac_part = rtrim( $frac_part, '0' );
-		if ( strlen( $frac_part ) < $min_frac ) {
+		if ( strlen( $frac_part ) < $min_frac && ( '' !== $frac_part || ! $this->strip_zeros ) ) {
 			$frac_part = str_pad( $frac_part, $min_frac, '0' );
 		}
 

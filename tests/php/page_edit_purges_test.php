@@ -294,4 +294,35 @@ eq( 'a refused option update fails the save', $edit( 'offers', 'Lost offers' ), 
 remove_filter( 'pre_update_option', $refuse );
 eq( 'and purges nothing', $GLOBALS['test_purges'], array() );
 
+// Batcache has no whole-site clear: an edit shown on too many pages to name still clears the page itself.
+$cleared = array();
+function batcache_clear_url( string $url ): void {
+	$GLOBALS['cleared'][] = $url;
+}
+$GLOBALS['batcache'] = new stdClass();
+$listener            = array( \SpacePress\Wp\PageCaches::class, 'purge' );
+add_action( 'sp_purge_urls', $listener );
+$option = 'option:sp_shop_tsx_' . hash( 'sha256', 'offers' );
+foreach ( range( 1, 101 ) as $n ) {
+	$site->exec( "INSERT INTO {prefix}sp__app_reads (`kind`, `item`, `url`, `seenAt`) VALUES (?, '*', ?, ?)", array( $option, "/shows/$n/", gmdate( 'Y-m-d\TH:i:s.000\Z' ) ) );
+}
+$paths = $purged( static fn () => $edit( 'offers', 'Shown everywhere' ) );
+eq( 'the host is told to purge everything', $paths, array( '/*' ) );
+eq( 'Batcache clears the edited page and its twin', array_values( array_intersect( array( "$url/offers/", "$url/offers.md" ), $cleared ) ), array( "$url/offers/", "$url/offers.md" ) );
+check( 'and pages that show the text', in_array( "$url/shows/1/", $cleared, true ), $cleared );
+check( 'but no more than one announcement may name', count( $cleared ) <= \SpacePress\Wp\Purges::PURGE_LIMIT, count( $cleared ) );
+
+// The same when the read index can't be read.
+$cleared = array();
+\SpacePress\Wp\Connection::$observer = static function ( string $sql ): void {
+	if ( str_contains( $sql, 'sp__app_reads' ) ) {
+		throw new \SpacePress\Wp\DbError( 'read index unavailable' );
+	}
+};
+$purged( static fn () => $edit( 'offers', 'Index unreadable' ) );
+\SpacePress\Wp\Connection::$observer = null;
+check( 'Batcache clears the edited page when its readers are unknown', in_array( "$url/offers/", $cleared, true ), $cleared );
+remove_action( 'sp_purge_urls', $listener );
+unset( $GLOBALS['batcache'] );
+
 finish( 'page_edit_purges_test' );

@@ -525,8 +525,7 @@ final class Cache {
 
 	/**
 	 * The page at $path itself changed, whatever its render read: its query variants on record
-	 * (`/faq/?page=2`), its twin's included, join the write's announcement. The write names the page's
-	 * own address.
+	 * (`/faq/?page=2`), its twin's included, join the write's announcement with its own address.
 	 */
 	public static function pageWritten( string $path ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches optionWritten().
 		if ( ! self::listening() ) {
@@ -534,7 +533,7 @@ final class Cache {
 		}
 		\SpacePress\Wp\Purges::recorded(
 			static function () use ( $path ): array {
-				$urls = array();
+				$urls = array( home_url( self::canonical( $path ) ) );
 				foreach ( array( self::canonical( $path ), ( '/' === $path ? '/index' : $path ) . '.md' ) as $address ) {
 					$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "url" >= ? AND "url" < ?', array( $address . '?', $address . '@' ), true );
 					array_push( $urls, ...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ) );

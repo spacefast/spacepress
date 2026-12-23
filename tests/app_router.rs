@@ -8185,6 +8185,8 @@ fn the_front_page_owns_the_query_names_it_declares() {
             ("feed", "Native"),
             ("rest", "post"),
             ("rest and name", "post"),
+            ("rest in body", "rest_no_route"),
+            ("double slash", "Native"),
         ] {
             assert_eq!(seen[query], expected, "{query}, public {public}: {seen}");
         }

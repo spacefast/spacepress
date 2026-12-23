@@ -65,6 +65,8 @@ echo json_encode(
 		'feed'          => $titles( '?feed=rss2&tag=a' ),
 		'whole feed'    => $titles( '?feed=rss2' ),
 		'rest'          => json_decode( $get( '?rest_route=/wp/v2/types/post' )['body'], true )['slug'] ?? null,
+		'double slash'  => $titles( '/?tag=a&feed=rss2' ),
+		'rest in body'  => json_decode( wpHttp( "$url/?tag=a", 'POST', array( 'Content-Type: application/x-www-form-urlencoded' ), 'rest_route=/wp/v2/no-such-route' )['body'], true )['code'] ?? null,
 		'rest and name' => json_decode( $get( '?rest_route=/wp/v2/types/post&tag=a' )['body'], true )['slug'] ?? null,
 	),
 	JSON_UNESCAPED_SLASHES

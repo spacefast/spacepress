@@ -95,7 +95,8 @@ final class AppRouter {
 	 */
 	public function home_search( array $query_vars ): array {
 		$url = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-		if ( is_admin() || '/' !== $this->path( false ) || ! empty( $_GET['preview'] ) || self::wordPressHomeQuery( $url ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a flag to leave WordPress previews alone.
+		// `rest_route` can also come in a form body, which the address doesn't show.
+		if ( is_admin() || isset( $query_vars['rest_route'] ) || '/' !== $this->path( false ) || ! empty( $_GET['preview'] ) || self::wordPressHomeQuery( $url ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a flag to leave WordPress previews alone.
 			return $query_vars;
 		}
 		// WordPress adds names of its own to some of these: a post type's name also sets `post_type`.
@@ -529,7 +530,8 @@ final class AppRouter {
 	/** A query at the home path can ask WordPress for a post, an archive or an endpoint. */
 	public static function wordPressHomeQuery( string $url ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wp;
-		$query = wp_parse_url( $url, PHP_URL_QUERY );
+		// `//?tag=a` is the home page too, and wp_parse_url() can't read it.
+		$query = wp_parse_url( (string) preg_replace( '#^/{2,}(?=[?\#]|$)#', '/', $url ), PHP_URL_QUERY );
 		if ( ! is_string( $query ) || '' === $query ) {
 			return false;
 		}

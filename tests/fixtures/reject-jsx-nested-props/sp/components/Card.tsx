@@ -11,3 +11,7 @@ function List({ heading, items }: { heading: string; items: Item[] }) {
 export function Card() {
   return <List heading="Shop" items={items} />;
 }
+
+export function Inline() {
+  return <List heading="Shop" items={[{ id: 1, title: "Mug", price: 12, label: "New" }, { id: 2, title: "Cup", price: 9, label: "New", tone: "blue" }]} />;
+}

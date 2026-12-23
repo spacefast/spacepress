@@ -659,6 +659,10 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
         nested.contains("`items[].tone` is string, but it expects \"warm\" | \"cool\" | undefined"),
         "{nested}"
     );
+    assert!(
+        nested.contains("`items[1].tone` is \"blue\", but it expects \"warm\" | \"cool\" | undefined"),
+        "{nested}"
+    );
     let head = rejects(
         "reject-jsx-head",
         "a component can't render `<title>`",

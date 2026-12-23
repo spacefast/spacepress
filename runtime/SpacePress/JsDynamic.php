@@ -759,7 +759,7 @@ trait JsDynamic {
 	 * call/apply, it receives that receiver.
 	 */
 	public static function receiverFunction( \Closure $method ): \Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$function = self::dynamicMethodFunction(
+		$function                            = self::dynamicMethodFunction(
 			static fn ( ...$args ) => $method( JsUndefined::Value, ...$args ),
 			static fn ( $thisArg, JsArray $args ) => $method( $thisArg, ...$args->a ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		);

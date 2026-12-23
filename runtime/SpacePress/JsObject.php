@@ -50,15 +50,15 @@ final class JsObject {
 		return null === $slot ? JsUndefined::Value : $slot[1];
 	}
 
-	/** CreateDataProperty for a symbol key. */
 	/** An object of a built-in class that code can tell only by Object.prototype.toString. */
 	public static function tagged( string $tag, array $properties = array() ): self {
-		$object                                = new self( $properties );
-		$key                                   = JsSymbol::wellKnown( 'toStringTag' );
+		$object                                   = new self( $properties );
+		$key                                      = JsSymbol::wellKnown( 'toStringTag' );
 		$object->symbols[ spl_object_id( $key ) ] = array( $key, $tag, false, false, true );
 		return $object;
 	}
 
+	/** CreateDataProperty for a symbol key. */
 	public function define_symbol( JsSymbol $key, mixed $value ): void {
 		$this->require_writable();
 		$this->symbols[ spl_object_id( $key ) ] = array( $key, $value, true, true, true );

@@ -886,11 +886,15 @@ try {
 	$response_state = JsJobs::run(
 		static fn () => JsJobs::async(
 			static function () use ( $test_origin ): array {
-				// String-backed response: reading text() prevents body() from exposing a fresh readable stream.
+				// String-backed response: after text(), body() is the stream that was read, and stays locked as in Node.
 				$r_str     = FetchResponse::from( 'hello' );
 				$first     = JsJobs::await( $r_str->text() );
-				$after_rd  = $r_str->body()->getReader();
-				$after_res = JsJobs::await( $after_rd->p['read']() );
+				$after_err = null;
+				try {
+					$r_str->body()->getReader();
+				} catch ( JsError $e ) {
+					$after_err = array( $r_str->body()->locked(), $e->jsName, $e->getMessage() );
+				}
 
 				// Locked but unread stream: bodyUsed is false, text() rejects while locked, succeeds after releaseLock().
 				$r_lock      = FetchResponse::from( 'locked-ok' );
@@ -933,7 +937,7 @@ try {
 
 				return array(
 					'first'        => $first,
-					'afterDone'    => $after_res->p['done'],
+					'afterRead'    => $after_err,
 					'usedLocked'   => $used_locked,
 					'lockedErr'    => $locked_err,
 					'afterUnlock'  => $after_unlock,
@@ -950,7 +954,7 @@ try {
 		$response_state,
 		array(
 			'first'        => 'hello',
-			'afterDone'    => true,
+			'afterRead'    => array( true, 'TypeError', 'Invalid state: ReadableStream is locked' ),
 			'usedLocked'   => false,
 			'lockedErr'    => 'TypeError',
 			'afterUnlock'  => 'locked-ok',

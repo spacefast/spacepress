@@ -604,6 +604,13 @@ final class AppRouter {
 		if ( null === $match ) {
 			return $parse;
 		}
+		// client/router.js asks for an address that may not be a page. It gets no answer from a handler, which
+		// could do something: the browser asks for that address itself, once.
+		if ( 'GET' === $method && isset( $_SERVER['HTTP_X_SP_NAVIGATE'] ) && null === ( $match['route']['page'] ?? null ) ) {
+			nocache_headers();
+			status_header( 204 );
+			exit;
+		}
 		$route   = $match['route'];
 		$file    = $this->file( $route['handler'] ?? $route['page'] ?? null );
 		$methods = $file['methods'] ?? array();

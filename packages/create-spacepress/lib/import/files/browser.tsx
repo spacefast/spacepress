@@ -19,12 +19,26 @@ export function useSearchParams() {
   return useMemo(() => new URLSearchParams(search), [search]);
 }
 type Move = { replace?: boolean; scroll?: boolean };
+/** Told when a move to another page starts, and when that page is shown. */
+export const moves = new Set<(what: "start" | "complete", address: string) => void>();
+const tell = (what: "start" | "complete", url: URL) => { for (const run of moves) run(what, url.pathname + url.search + url.hash); };
+let latest = 0;
 /** SpacePress's router takes this event and shows the page. Without it, or for another site, the browser loads it. */
 export function navigate(href: string, { replace = false, scroll = true }: Move = {}): void {
   const url = new URL(href, window.location.href);
   const here = window.location;
-  const inPage = url.hash && url.pathname === here.pathname && url.search === here.search;
-  if (!inPage && url.origin === here.origin && !document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: url.href, replace, scroll } }))) return;
+  const inPage = url.href.includes("#") && url.pathname === here.pathname && url.search === here.search;
+  if (!inPage && url.origin === here.origin) {
+    const mine = ++latest;
+    tell("start", url);
+    const shown = (event: Event) => {
+      const done = (event as CustomEvent).detail?.asked === url.href;
+      if (mine !== latest || done) document.removeEventListener("sp:navigated", shown);
+      if (mine === latest && done) tell("complete", url);
+    };
+    document.addEventListener("sp:navigated", shown);
+    if (!document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: url.href, replace, scroll } }))) return;
+  }
   if (replace) here.replace(url); else here.assign(url);
 }
 const router = {
@@ -70,7 +84,7 @@ function follow(event: MouseEvent<HTMLAnchorElement>, move: Move) {
   const link = event.currentTarget;
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if ((link.target && link.target !== "_self") || link.hasAttribute("download") || link.origin !== window.location.origin) return;
-  if (link.hash && link.pathname === window.location.pathname && link.search === window.location.search) return;
+  if (link.href.includes("#") && link.pathname === window.location.pathname && link.search === window.location.search) return;
   event.preventDefault();
   navigate(link.href, move);
 }

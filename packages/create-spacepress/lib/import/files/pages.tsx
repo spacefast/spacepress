@@ -2,7 +2,7 @@
 // Browser stand-ins for the Pages Router APIs this app used before SpacePress. Yours to edit or replace.
 import { Children, Component, createContext, isValidElement, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ComponentType, FormHTMLAttributes, ReactNode } from "react";
-import { address, navigate, type Address } from "./browser";
+import { address, moves, navigate, type Address } from "./browser";
 
 type Query = Record<string, string | string[] | undefined>;
 type Options = { shallow?: boolean; scroll?: boolean; locale?: string | false };
@@ -12,6 +12,7 @@ const events = {
   off: (name: string, run: (...args: any[]) => void) => { listeners.get(name)?.delete(run); },
   emit: (name: string, ...args: unknown[]) => { for (const run of listeners.get(name) ?? []) run(...args); },
 };
+moves.add((what, url) => events.emit(what === "start" ? "routeChangeStart" : "routeChangeComplete", url, { shallow: false }));
 const changed = new Set<() => void>();
 const listen = (run: () => void) => {
   const update = () => { run(); };
@@ -28,15 +29,14 @@ function go(href: Address, as: Address | undefined, options: Options | undefined
   const url = address(as ?? href);
   const target = new URL(url, window.location.href);
   const same = target.origin === window.location.origin && target.pathname.replace(/\/$/, "") === window.location.pathname.replace(/\/$/, "");
-  events.emit("routeChangeStart", url, { shallow: Boolean(options?.shallow) });
   if (same && (options?.shallow || (target.hash && target.search === window.location.search))) {
-    window.history[replace ? "replaceState" : "pushState"](window.history.state, "", target);
+    events.emit("routeChangeStart", url, { shallow: true });
+    // For Back to this address: the page it belongs to (SpacePress's router reads it).
+    const spShown = window.history.state?.spShown ?? window.location.pathname + window.location.search;
+    window.history[replace ? "replaceState" : "pushState"]({ ...window.history.state, spShown }, "", target);
     for (const run of changed) run();
     events.emit("routeChangeComplete", url, { shallow: true });
-  } else {
-    document.addEventListener("sp:navigated", () => events.emit("routeChangeComplete", url, { shallow: false }), { once: true });
-    navigate(target.href, { replace, scroll: options?.scroll });
-  }
+  } else navigate(target.href, { replace, scroll: options?.scroll });
   return Promise.resolve(true);
 }
 const actions = {

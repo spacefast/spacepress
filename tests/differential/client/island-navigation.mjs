@@ -11,10 +11,13 @@ try {
   page.on("pageerror", (error) => errors.push(String(error)));
   const at = (path) => page.waitForFunction((want) => location.pathname.replace(/(.)\/$/, "$1") + location.search === want, path);
   const shows = (selector, text) => page.waitForFunction(([css, want]) => document.querySelector(css)?.textContent === want, [selector, text], { timeout: 10000 });
+  // The server's HTML shows an island's text before React answers clicks in it.
+  const starts = (selector) => page.waitForFunction((css) => document.querySelector(css)?.closest("[data-sp-react-island]")?.dataset.spHydrated === "1", selector);
   const out = {};
   await page.goto(`${url}/`);
   await page.evaluate(() => { window.mark = "first document"; });
   await shows("#add", "home 0");
+  await starts("#add");
   await page.click("#add");
   await shows("#add", "home 1");
 
@@ -57,6 +60,80 @@ try {
   await page.click("#go-api");
   await at("/api/hello");
   out.api = JSON.parse(await page.evaluate(() => document.body.textContent));
+
+  // An island whose own element the router matches: with server HTML, and drawn by React alone.
+  const mark = () => page.evaluate(() => { window.mark = "kept"; });
+  await page.goto(`${url}/words/`);
+  await mark();
+  await page.click("#to-alone");
+  await shows("#count", "first 0");
+  await page.goBack();
+  await shows("h1", "Words");
+  await page.goForward();
+  await shows("#count", "first 0");
+  await starts("#count");
+  await page.click("#count");
+  await shows("#count", "first 1");
+  // The same island with other props keeps its state.
+  const color = () => page.$eval("#count", (button) => getComputedStyle(button).color);
+  out.colors = [await color()];
+  await page.click("#go-two");
+  await shows("#count", "second 1");
+  // A stylesheet a script added still applies on the next page.
+  out.colors.push(await color());
+  // Back between addresses the island itself added stays in the document.
+  await page.click("#shallow");
+  await at("/alone/two?tab=2");
+  await page.goBack();
+  await at("/alone/two?tab=1");
+  await page.goBack();
+  await at("/alone/two");
+  await shows("#count", "second 1");
+  await page.goBack();
+  await shows("#count", "first 1");
+  await page.click("#go-words");
+  await shows("h1", "Words");
+  out.alone = await page.evaluate(() => window.mark);
+  await page.goto(`${url}/browser-only/`);
+  await starts("#drawn");
+  await mark();
+  await page.click("#go-words");
+  await shows("h1", "Words");
+  await page.goBack();
+  await shows("#drawn", "/browser-only/ words");
+  out.drawn = await page.evaluate(() => [window.mark, document.querySelectorAll("#drawn").length]);
+
+  // Back wins over a page that is still loading.
+  await page.goto(`${url}/words/`);
+  await page.click("#to-alone");
+  await shows("#count", "first 0");
+  await starts("#count");
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route((address) => address.search === "?slow", async (route) => { await held; await route.continue(); });
+  const asked = page.waitForRequest((request) => request.url().endsWith("?slow"));
+  await page.click("#go-slow");
+  await asked;
+  await page.goBack();
+  await shows("h1", "Words");
+  const answered = page.waitForResponse((response) => response.url().endsWith("?slow"));
+  release();
+  await (await answered).finished();
+  // The answer has been read once a later request of the page's own has, and the frame after it is drawn.
+  out.slow = await page.evaluate(async () => {
+    await (await fetch("/words/")).text();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return location.pathname + location.search;
+  });
+
+  // An address with a handler is asked for once, by the browser.
+  await page.goto(`${url}/`);
+  const gets = [];
+  page.on("response", (response) => { if (new URL(response.url()).pathname === "/api/hello") gets.push(response.status()); });
+  await starts("#go-api");
+  await page.click("#go-api");
+  await at("/api/hello");
+  out.gets = gets;
 
   // Two pages whose last part is the same keep their own address.
   for (const path of ["/about/", "/home/about/"]) {

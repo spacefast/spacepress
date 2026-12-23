@@ -5965,6 +5965,7 @@ fn react_islands_survive_navigation() {
         seen,
         serde_json::json!({
             "kept": "total 1", "pushed": "#label", "document": "first document", "api": { "hello": "file" },
+            "alone": "kept", "colors": ["rgb(1, 2, 3)", "rgb(1, 2, 3)"], "drawn": ["kept", 1], "slow": "/words/", "gets": [204, 200],
             "/about/": [200, false], "/home/about/": [200, true], "errors": []
         })
     );

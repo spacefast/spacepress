@@ -118,11 +118,15 @@ final class Islands {
 	 * An island's `data-wp-key`. The WordPress router matches a page's elements to the next page's by
 	 * key, else by place. Matched by place, it reuses an island's element for other content (or the
 	 * reverse) and changes nodes React owns, so React fails when it unmounts and empties the element.
-	 * An island with build-time HTML also has a key per HTML: the router would edit that HTML in place.
+	 * An island with build-time HTML also has a key per shape of that HTML. The router edits it in place:
+	 * other text and attributes are what React then draws from the new props, and the island keeps its
+	 * state, but elements it adds or removes are React's own.
 	 * The author's own `key` tells islands of one list apart.
 	 */
 	public static function routerKey( string $namespace, ?string $ssr_html = null, mixed $key = null ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches existing camelCase public API and context() parameter name.
-		$parts = ( null === $ssr_html ? '' : 'html:' . $ssr_html ) . ( Js::isNullish( $key ) ? '' : '|key:' . Js::str( $key ) );
+		// React escapes `>` in attributes. Its comments stay: each one splits a text in two.
+		$shape = null === $ssr_html ? '' : 'html:' . preg_replace( array( '#<(/?[a-zA-Z][^\s/>]*)[^>]*>#', '#(^|>)[^<]+#' ), array( '<$1>', '$1.' ), $ssr_html );
+		$parts = $shape . ( Js::isNullish( $key ) ? '' : '|key:' . Js::str( $key ) );
 
 		return '' === $parts ? $namespace : $namespace . '-' . substr( hash( 'sha256', $parts ), 0, 12 );
 	}

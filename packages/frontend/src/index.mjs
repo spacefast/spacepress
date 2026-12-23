@@ -569,14 +569,17 @@ let guestCount = 0;
 // WordPress's router reads the page once, and on a navigation changes only what differs from that. What
 // React had drawn by then would look like the server's, and be changed or taken away. So the islands of a
 // page with that router start after the read (client/router.js announces it).
-let read = typeof document === "undefined" || !document.getElementById("spacepress-router-js-module");
+// A page from a runtime that doesn't announce it has no such element, and nothing waits.
+let read = typeof document === "undefined" || !document.querySelector('[data-wp-init="callbacks.ready"]');
 const readable = (el) => read || !el.closest("[data-wp-router-region]");
 function whenRead() {
   if (read) return;
   if (document.documentElement.dataset.spRouter === "ready") { read = true; return; }
   const go = () => { if (!read) { read = true; retry(); } };
   document.addEventListener("sp:router-ready", go, { once: true });
-  // The router's script can fail to load.
+  // The router's script can fail to load. Importing it again gives the same module, or the same error.
+  const { src } = document.getElementById("spacepress-router-js-module") ?? {};
+  if (src) import(/* @vite-ignore */ src).catch(go); else go();
   setTimeout(go, 3000);
 }
 const hasComment = (el) => document.createTreeWalker(el, NodeFilter.SHOW_COMMENT).nextNode() !== null;

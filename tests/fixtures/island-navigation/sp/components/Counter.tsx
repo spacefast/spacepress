@@ -1,14 +1,11 @@
 /** @jsxImportSource react */
 "use client";
 import { useContext } from "react";
+import { go } from "./go";
 import { Total } from "./store";
 
 export const islandRuntime = "react";
 export const islandRouter = true;
-
-const go = (href: string) => {
-  if (document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href } }))) window.location.assign(href);
-};
 
 export function Counter({ label }: { label: string }) {
   const { total, add } = useContext(Total);

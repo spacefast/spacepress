@@ -321,7 +321,9 @@ export function OpenNotes() {
 `detail` also takes `replace: true`, to replace the history entry, and
 `scroll: false`, to keep the scroll position. An address that isn't a page of
 the app loads in full. An island in the root layout keeps its state when the
-next page has the same island with the same HTML from the build.
+next page has the same island. If the build wrote its HTML, that HTML must have
+the same elements on both pages. Text and attributes can differ. Give an island a
+`key` to start it again when the key changes.
 
 ### Render a nested document
 

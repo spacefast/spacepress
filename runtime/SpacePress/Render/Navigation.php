@@ -26,6 +26,11 @@ final class Navigation {
 		return self::$used;
 	}
 
+	/** Whether this page loads the module, which also removes a form's one-use flash marker from the address bar. */
+	private static function loads(): bool {
+		return self::$used || Forms::marked();
+	}
+
 	public static function reset(): void {
 		self::$used = false;
 	}
@@ -56,7 +61,7 @@ final class Navigation {
 	 * (client/router.js, @spacepress/frontend).
 	 */
 	public static function ready(): string {
-		return self::$used ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready"></span>' . "\n" : '';
+		return self::loads() ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready"></span>' . "\n" : '';
 	}
 
 	/**
@@ -67,8 +72,7 @@ final class Navigation {
 	 * already (compiled components print their own values), so it is not processed again.
 	 */
 	public static function enqueue( string $url ): void {
-		// The module also removes a form's one-use flash marker from the address bar.
-		if ( ( ! self::$used && ! Forms::marked() ) || ! function_exists( 'wp_register_script_module' ) ) {
+		if ( ! self::loads() || ! function_exists( 'wp_register_script_module' ) ) {
 			return;
 		}
 		wp_register_script_module(

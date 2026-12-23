@@ -64,6 +64,7 @@ function browserFonts(plan, file, module, edits, fonts, at) {
 
 /** The same for a stylesheet or image beside a moved page. */
 function placeAsset(plan, file) {
+  if (isStyle(file) && !/\.module\./.test(file)) (plan.browserStyles ??= new Set()).add(file);
   if (/\.(scss|sass)$/.test(file) && !/\.module\./.test(file) && /@(import|use|forward)\s+["']~/.test(plan.project.files.filter((name) => /\.s[ac]ss$/.test(name)).map((name) => plan.project.read(name)).join('\n'))) {
     const to = file.replace(/^pages\//, 'src/pages/').replace(/\.\w+$/, '.css');
     plan.files.set(to, convertStyle(plan, file, to));

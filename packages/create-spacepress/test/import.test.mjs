@@ -1288,10 +1288,11 @@ test('islands with links load the router, and a page keeps the margin browsers g
   const moves = (state) => [...state.files].filter(([file, text]) => file.startsWith('sp/components/islands/') && /export const islandRouter = true;/.test(text)).length;
   assert.equal(moves(plan(await app(t, link))), 1);
   assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
-  const margin = async (css) => plan(await app(t, { ...link, 'app/layout.tsx': `import "./globals.css"; ${layout}`, 'app/globals.css': css })).files.get('sp/app/document.css').includes('margin: revert-layer');
-  assert.equal(await margin('body { color: red; }'), true);
-  assert.equal(await margin('* { box-sizing: border-box; margin: 0; }'), false);
-  assert.equal(await margin('/* * { margin: 0 } */ p { margin: 0; }'), true);
+  // Browser code imports this stylesheet, so it comes before the site's own.
+  const margin = async (css, name = 'page.css') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes('margin: revert-layer');
+  for (const reset of ['* { box-sizing: border-box; margin: 0; }', ':where(*) { margin: 0 }', '@import "x.css"; *, p { margin-block: 0; margin-inline: 0; }']) assert.equal(await margin(reset), false, reset);
+  for (const other of ['body { color: red; }', '/* * { margin: 0 } */ p { margin: 0; }', '@media print { * { margin: 0 } }', '.card { * { margin: 0 } }', '* { scroll-margin: 0; }']) assert.equal(await margin(other), true, other);
+  assert.equal(await margin('* { margin: 0; }', 'unused.css'), true);
 });
 
 test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
@@ -1305,6 +1306,9 @@ test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
 test('app/icon.ico becomes the icon SpacePress reads', async (t) => {
   const { copies } = plan(await app(t, { 'app/icon.ico': 'x', 'app/page.tsx': page }));
   assert.equal(copies.get('sp/app/favicon.ico'), 'app/icon.ico');
+  const both = plan(await app(t, { 'app/icon.ico': 'x', 'app/favicon.ico': 'y', 'app/page.tsx': page }));
+  assert.equal(both.copies.get('sp/app/favicon.ico'), 'app/favicon.ico');
+  assert.match(both.notes.map(({ reason }) => reason).join(), /also has favicon\.ico/);
 });
 
 test('a handler reads its cookies back as a list', async () => {

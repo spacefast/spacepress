@@ -29,6 +29,9 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
         return <>{Object.entries(links).map(([id, props]) => <NextLink key={id} id={id} {...props as any}>{id}</NextLink>)}
           <NextLink id="stopped" href="/next" onClick={(event) => event.preventDefault()}>stopped</NextLink>
           <button id="push" onClick={() => router.push("/pushed")}>push</button>
+          <button id="listen" onClick={() => { for (const name of ["routeChangeStart", "routeChangeComplete"]) pages.events.on(name, (url: string, { shallow }: any) => (window as any).heard.push([name, url, shallow])); }}>listen</button>
+          <NextLink id="top" href="#">top</NextLink>
+          <button id="shallow" onClick={() => pages.push("/?tab=1", undefined, { shallow: true })}>shallow</button>
           <button id="dynamic" onClick={() => pages.push({ pathname: "/users/[id]", query: { id: 7 } })}>dynamic</button>
           <div style={{ width: 300 }}><NextImage id="responsive" layout="responsive" src="/a.png" width={700} height={350} alt="" /></div></>;
       }`,
@@ -48,7 +51,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   await page.waitForSelector('#as');
   assert.deepEqual(await page.$$eval('a', (all) => Object.fromEntries(all.map((a) => [a.id, a.getAttribute('href')]))), {
     as: '/post/7', both: '/post/7', filled: '/users/a%20b?tab=x#top', rest: '/docs/a/b', optional: '/docs', root: '/', missing: '/users/[id]',
-    list: '/s?q=1&q=2', plain: '/next', hash: '#here', away: 'https://other.test/x', tab: '/next', stopped: '/next',
+    list: '/s?q=1&q=2', plain: '/next', hash: '#here', away: 'https://other.test/x', tab: '/next', stopped: '/next', top: '#',
   });
   assert.deepEqual(await page.$eval('#responsive', (image) => { const box = image.getBoundingClientRect(); return [box.width, box.height]; }), [300, 150]);
 
@@ -60,9 +63,21 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   assert.deepEqual(await click('plain'), [to('/next', { replace: true, scroll: false }), false]);
   assert.deepEqual(await click('push'), [to('/pushed'), true]);
   assert.deepEqual(await click('dynamic'), [to('/users/7'), true]);
-  for (const id of ['hash', 'away', 'tab']) assert.deepEqual(await click(id), [[], true], id);
+  for (const id of ['hash', 'top', 'away', 'tab']) assert.deepEqual(await click(id), [[], true], id);
   assert.deepEqual(await click('stopped'), [[], false]);
   assert.deepEqual(await click('as', { modifiers: ['Control'] }), [[], true]);
+
+  // Router events: a move that another one replaced never completes.
+  await page.evaluate(() => { window.heard = []; });
+  await click('listen');
+  await click('as');
+  await click('push');
+  await page.evaluate(() => { for (const asked of ['/post/7', '/pushed']) document.dispatchEvent(new CustomEvent('sp:navigated', { detail: { asked: `http://site.test${asked}` } })); });
+  await click('shallow');
+  assert.deepEqual(await page.evaluate(() => window.heard), [
+    ['routeChangeStart', '/post/7', false], ['routeChangeStart', '/pushed', false], ['routeChangeComplete', '/pushed', false],
+    ['routeChangeStart', '/?tab=1', true], ['routeChangeComplete', '/?tab=1', true],
+  ]);
 
   // With no router on the page, the browser loads the address.
   await page.goto('http://site.test/');

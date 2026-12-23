@@ -15,7 +15,7 @@
 // Once a post may have reached the server, it is never sent again: a failure after that shows a
 // message in the form. Only when the router module can't load (nothing was sent) does the browser
 // post the form itself.
-import { store, withSyncEvent, getElement, getConfig } from "@wordpress/interactivity";
+import { store, watch, withSyncEvent, getElement, getConfig } from "@wordpress/interactivity";
 
 const MARKER = "_flash";
 const PENDING = "data-sp-pending";
@@ -223,6 +223,30 @@ const settleScroll = (href) => {
   else window.scrollTo({ top: 0, left: 0, behavior: "instant" });
 };
 
+// WordPress's router turns off every stylesheet the next page's HTML doesn't name, also the ones scripts
+// added (CSS-in-JS, a lazy component's CSS), which nothing would turn on again. Its own arrive as `preload`.
+const added = new Set();
+new MutationObserver((changes) => {
+  for (const change of changes) for (const node of change.addedNodes) if (/^(style|link)$/i.test(node.nodeName) && node.media !== "preload") added.add(node);
+}).observe(document.head, { childList: true });
+// The address of the page WordPress's router shows. It has no page for an address an island added with
+// `pushState({ ...history.state, spShown })` for the page it is on, and would reload on Back to it.
+let shown = pagePath(window.location.href);
+const core = store("core/router");
+let moved = false;
+watch(() => {
+  const { url } = core.state;
+  // The first value is the server's own spelling of this page's address.
+  if (moved && url) shown = pagePath(url);
+  moved = true;
+  for (const { sheet, isConnected } of added) if (sheet && isConnected) sheet.disabled = false;
+});
+window.addEventListener("popstate", (event) => {
+  if (event.state?.spShown === undefined || event.state.spShown !== shown) return;
+  event.stopImmediatePropagation();
+  document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href } }));
+}, { capture: true });
+
 // A React island's own links and `router.push()` ask for a page with a cancelable `sp:navigate` event
 // (`detail`: href, replace, scroll). Taking it cancels it; when nothing does, the island loads the page.
 // Only the server knows which addresses are app pages, so the page is fetched first, and anything that
@@ -231,10 +255,15 @@ const settleScroll = (href) => {
 const visit = async ({ href, replace = false, scroll = true }) => {
   const navigation = ++forms.navigations;
   const ticket = forms.ticket;
-  const current = () => forms.navigations === navigation && forms.ticket === ticket;
+  const from = pagePath(window.location.href);
+  const latest = () => forms.navigations === navigation && forms.ticket === ticket;
+  // Back while the page loads wins over it.
+  const current = () => latest() && pagePath(window.location.href) === from;
   const load = () => (replace ? window.location.replace(href) : window.location.assign(href));
+  // WordPress's own files answer without asking the app (signing out is one), and a file isn't a page.
+  if (/\/wp-[^/]*(\/|$)|\.[^/]*$/.test(new URL(href).pathname)) return load();
   try {
-    const response = await fetch(href, { credentials: "same-origin", headers: { Accept: "text/html" } });
+    const response = await fetch(href, { credentials: "same-origin", headers: { Accept: "text/html", "X-SP-Navigate": "1" } });
     const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     const page = response.ok && type === "text/html" && new URL(response.url).origin === window.location.origin;
     const html = page ? await response.text() : "";
@@ -242,15 +271,15 @@ const visit = async ({ href, replace = false, scroll = true }) => {
     const template = /<body\b[^>]*\sdata-sp-template="([^"]*)"/.exec(html)?.[1];
     if (template === undefined || template !== document.body.dataset.spTemplate || !html.includes("data-wp-router-region")) return load();
     const { actions } = await import("@wordpress/interactivity-router");
-    const shown = new URL(response.url);
-    shown.hash = new URL(href).hash;
+    const next = new URL(response.url);
+    next.hash = new URL(href).hash;
     try {
-      await actions.navigate(shown.href, { html, force: true, replace });
+      await actions.navigate(next.href, { html, force: true, replace });
     } catch {
       // As in `navigate` below: the page is in, and its fragment isn't a valid selector.
     }
-    document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: shown.href } }));
-    if (scroll && current() && window.location.href === shown.href) settleScroll(shown.href);
+    document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: next.href, asked: href } }));
+    if (scroll && latest() && window.location.href === next.href) settleScroll(next.href);
   } catch {
     if (current()) load();
   }

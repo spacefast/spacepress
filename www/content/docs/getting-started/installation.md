@@ -165,6 +165,8 @@ Compare the installed version with the [release notes](/changelog). If your CLI 
 - Check for [missing related records](/docs/integrations/astro-and-clients#filtered-relations) before using their fields in a browser client.
 - If editors changed a page in WordPress, [review those edits](/docs/integrations/markdown-sync#pull-page-edits) before publishing.
 
+If you turned off automatic migrations with `SP_DISABLE_AUTO_MIGRATE`, update the SpacePress runtime and your app together, then run `spacepress migrate` on the site before it takes traffic. On a network, run it for each site. To go back to an earlier version, switch the app first and the runtime after it.
+
 Run `npm run dev` and check a public page, a signed-in page and a form submission. Then [preview the deployment](/docs/operations/cli-and-deploy#preview-a-deployment).
 
 ## Add modules

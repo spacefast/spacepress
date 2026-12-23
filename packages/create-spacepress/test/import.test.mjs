@@ -647,3 +647,12 @@ test('undo keeps work done since the import, and clears what a build wrote', asy
   assert.deepEqual((await undo(dir)).left, []);
   assert.deepEqual(await snapshot(dir), before);
 });
+
+test('query names WordPress keeps for itself are refused where it answers them', async (t) => {
+  const reads = (name) => `export default async function Page({ searchParams }: { searchParams: Promise<{ ${name}?: string }> }) { return <p>{(await searchParams).${name}}</p>; }`;
+  await refuses(t, { 'app/page.tsx': reads('tag') }, /reads \?tag=, which WordPress answers itself on the home page/);
+  await refuses(t, { 'app/(shop)/page.tsx': reads('page') }, /\?page=/);
+  await refuses(t, { 'app/page.tsx': page, 'app/list/page.tsx': reads('feed') }, /on every page/);
+  assert.deepEqual(plan(await app(t, { 'app/page.tsx': reads('q'), 'app/list/page.tsx': reads('tag') })).blocks, []);
+  assert.match(reasons(await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }\nexport async function getServerSideProps({ query }) { return { props: { t: query.tag } }; }' })), /\?tag=/);
+});

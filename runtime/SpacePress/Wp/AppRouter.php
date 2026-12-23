@@ -531,7 +531,7 @@ final class AppRouter {
 	public static function wordPressHomeQuery( string $url ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wp;
 		// `//?tag=a` is the home page too, and wp_parse_url() can't read it.
-		$query = wp_parse_url( (string) preg_replace( '#^/{2,}(?=[?\#]|$)#', '/', $url ), PHP_URL_QUERY );
+		$query = wp_parse_url( (string) preg_replace( '#^/{2,}#', '/', $url ), PHP_URL_QUERY );
 		if ( ! is_string( $query ) || '' === $query ) {
 			return false;
 		}

@@ -8350,7 +8350,8 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
     for (schema, message) in cases {
         rejects(&dir, &[("sp/schema.ts", &schema)], message, "sp/schema.ts:");
     }
-    // At capture: two files with one slug, and a folder without its index file.
+    // At capture: two files with one slug, and a folder without its index file. Drafts have no slug
+    // yet, so two of them are not two files with one slug.
     for (files, message) in [
         (
             &[
@@ -8364,6 +8365,14 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
         (
             &[("content/docs/guides/install.md", "Install")][..],
             "its folder has no guides/index.md",
+        ),
+        (
+            &[
+                ("content/docs/zr_0123456789abcdef0123.md", "Draft"),
+                ("content/docs/zr_0123456789abcdef4567/index.md", "Draft"),
+                ("content/docs/zr_0123456789abcdef4567/install.md", "Install"),
+            ][..],
+            "",
         ),
     ] {
         let _ = std::fs::remove_dir_all(&dir);
@@ -8405,7 +8414,7 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            !out.status.success() && stderr.contains(message),
+            out.status.success() == message.is_empty() && stderr.contains(message),
             "expected {message:?} in:\n{stderr}"
         );
     }

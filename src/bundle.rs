@@ -2013,7 +2013,7 @@ fn seed_records_inner(
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    if let Some(other) = by_slug.get(&slug) {
+                    if let Some(other) = by_slug.get(&slug).filter(|_| !slug.is_empty()) {
                         return Err(diagnostic(
                             1,
                             format!(

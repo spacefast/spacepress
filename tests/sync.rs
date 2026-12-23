@@ -2442,6 +2442,37 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
         "and the draft stays a draft, not trashed"
     );
 
+    // The draft gains a page below it, so it becomes a folder, still named by its uid.
+    let (s, child) = site.call(
+        "POST",
+        "/docs",
+        Some(serde_json::json!({ "title": "Below", "slug": "below", "status": "published", "parent": draft["data"]["id"] })),
+    );
+    assert_eq!(s, 201, "{child}");
+    ok(&sync(&project, &site, &["--only", "docs"]));
+    let folder = draft_file.trim_end_matches(".md");
+    let files = tree(&dir);
+    assert!(
+        files.contains(&format!("{folder}/index.md")) && files.contains(&format!("{folder}/below.md")),
+        "{files:?}"
+    );
+    let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
+    assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
+    // Once it has a slug, its folder takes that name.
+    let (s, named) = site.call(
+        "PATCH",
+        &format!("/docs/{}", draft["data"]["id"]),
+        Some(serde_json::json!({ "slug": "not-yet" })),
+    );
+    assert_eq!(s, 200, "{named}");
+    ok(&sync(&project, &site, &["--only", "docs"]));
+    let files = tree(&dir);
+    assert!(
+        files.contains(&"guides/not-yet/index.md".to_string())
+            && files.contains(&"guides/not-yet/below.md".to_string()),
+        "{files:?}"
+    );
+
     // The author moves the deploy folder to the top; its pages follow it.
     std::fs::rename(dir.join("guides/deploy"), dir.join("deploy")).unwrap();
     ok(&sync(&project, &site, &["--only", "docs"]));

@@ -245,13 +245,11 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
         ));
     }
     let slug = if index { folders[folders.len() - 1] } else { stem };
-    // A draft started on the site has no slug yet, so its file is named by its uid: no slug.
-    if !index && crate::sync::uid::valid(stem) {
-        let above = (!folders.is_empty()).then(|| format!("{}/index.{format}", folders.join("/")));
-        return Ok((String::new(), above));
-    }
+    // A draft started on the site has no slug yet, so its file, or its folder once it has children,
+    // is named by its uid.
+    let is_uid = crate::sync::uid::valid;
     for name in folders.iter().chain(std::iter::once(&slug)) {
-        if !valid_slug(name) {
+        if !valid_slug(name) && !is_uid(name) {
             return Err(format!(
                 "`{name}` isn't a slug: name files and folders with lowercase letters, digits and single hyphens"
             ));
@@ -259,7 +257,7 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
     }
     let above = if index { &folders[..folders.len() - 1] } else { folders };
     let parent = (!above.is_empty()).then(|| format!("{}/index.{format}", above.join("/")));
-    Ok((slug.to_string(), parent))
+    Ok((if is_uid(slug) { String::new() } else { slug.to_string() }, parent))
 }
 
 /// The path below the sync directory a record of a folder-tree sync belongs at, from its slug and
@@ -395,6 +393,15 @@ mod tree_tests {
         assert_eq!(
             tree_place("guides/zr_0123456789abcdef0123.md", "md").unwrap(),
             (String::new(), Some("guides/index.md".into()))
+        );
+        // A draft with children: its folder is named by its uid until it has a slug.
+        assert_eq!(
+            tree_place("guides/zr_0123456789abcdef0123/index.md", "md").unwrap(),
+            (String::new(), Some("guides/index.md".into()))
+        );
+        assert_eq!(
+            tree_place("zr_0123456789abcdef0123/install.md", "md").unwrap(),
+            ("install".into(), Some("zr_0123456789abcdef0123/index.md".into()))
         );
     }
 

@@ -390,11 +390,23 @@ final class Editing {
 	}
 
 	/**
-	 * Whether page #2 still has the content and the meta `wp_install_defaults()` gives it. Only the site
-	 * address in its dashboard link may differ. Anything else, another WordPress version's markup too,
-	 * makes the page the owner's: showing the sample page does less harm than hiding someone's own.
+	 * Whether page #2 still is what `wp_install_defaults()` wrote: its content, fields and meta. Its
+	 * dashboard link names this site's address now, or the one it was installed at, which the guid keeps.
+	 * Anything else, another WordPress version's markup too, makes the page the owner's: showing the
+	 * sample page does less harm than hiding someone's own.
 	 */
 	private static function is_installer_sample( \WP_Post $post ): bool {
+		if ( 'publish' !== $post->post_status || '' !== $post->post_excerpt || '' !== $post->post_password
+			|| 0 !== (int) $post->post_parent || 0 !== (int) $post->menu_order || 'closed' !== $post->comment_status ) {
+			return false;
+		}
+		// The stored rows, not get_post_meta(), whose filters may answer anything. The editor's lock says
+		// that someone opened the page, not that they saved it.
+		$meta = update_meta_cache( 'post', array( $post->ID ) )[ $post->ID ] ?? array();
+		unset( $meta['_edit_lock'] );
+		if ( array( '_wp_page_template' => array( 'default' ) ) !== $meta ) {
+			return false;
+		}
 		$paragraph = static fn ( string $text ): string => "<!-- wp:paragraph -->\n<p>$text</p>\n<!-- /wp:paragraph -->";
 		$quote     = static fn ( string $text ): string => "<!-- wp:quote -->\n<blockquote class=\"wp-block-quote\">\n{$paragraph( $text )}\n</blockquote>\n<!-- /wp:quote -->";
 		$installed = implode(
@@ -408,13 +420,15 @@ final class Editing {
 				$paragraph( __( 'As a new WordPress user, you should go to <a href="%s">your dashboard</a> to delete this page and create new pages for your content. Have fun!' ) ),
 			)
 		);
-		if ( preg_replace( '#(<a href=")https?://[^"?\#]+/wp-admin/(">)#', '$1%s$2', $post->post_content ) !== $installed ) {
-			return false;
+		foreach ( array( admin_url(), str_replace( '/?page_id=2', '/wp-admin/', $post->guid ) ) as $dashboard ) {
+			foreach ( array( 'http', 'https' ) as $scheme ) {
+				if ( str_replace( '%s', set_url_scheme( $dashboard, $scheme ), $installed ) === $post->post_content ) {
+					return true;
+				}
+			}
 		}
-		// The editor's lock says that someone opened the page, not that they saved it.
-		$meta = array_diff_key( get_post_meta( $post->ID ), array( '_edit_lock' => true ) );
 
-		return array() === $meta || array( '_wp_page_template' => array( 'default' ) ) === $meta;
+		return false;
 	}
 
 	public static function pages_relevant( Plugin $plugin ): bool {

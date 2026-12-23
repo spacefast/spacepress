@@ -577,6 +577,8 @@ foreach ( array(
 	'pictured' => $sample_text . '<!-- wp:image --><figure class="wp-block-image"><img src="/bakery.jpg" alt=""/></figure><!-- /wp:image -->',
 	'dynamic'  => $sample_text . '<!-- wp:latest-posts /-->',
 	'linked'   => str_replace( admin_url(), 'https://bakery.example/order', $sample_text ),
+	'relinked' => str_replace( admin_url(), 'https://bakery.example/wp-admin/', $sample_text ),
+	'literal'  => str_replace( admin_url(), '%s', $sample_text ),
 	'styled'   => str_replace( '<p>...or', '<p class="lead">...or', $sample_text ),
 	'spaced'   => $sample_text . "\n\n<!-- wp:paragraph -->\n<p></p>\n<!-- /wp:paragraph -->",
 	'tagged'   => str_replace( 'Have fun!', '<a-bakery></a-bakery>Have fun!', $sample_text ),
@@ -588,16 +590,56 @@ foreach ( array(
 	eq( "a sample page with $how text is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
 	eq( "a sample page with $how text shows Pages in the admin menu", Editing::pages_relevant( $plugin ), true );
 }
-// A changed address or language must not matter: the link is not compared, and other words are the owner's.
-$wpdb->update( $wpdb->posts, array( 'post_content' => str_replace( admin_url(), 'https://old.example/wp-admin/', $sample_text ) ), array( 'ID' => 2 ) );
+// A site that moved keeps the address it was installed at in the page's link and guid.
+$installed_guid = get_post( 2 )->guid;
+$wpdb->update(
+	$wpdb->posts,
+	array(
+		'post_content' => str_replace( admin_url(), 'https://old.example/wp-admin/', $sample_text ),
+		'guid'         => 'http://old.example/?page_id=2',
+	),
+	array( 'ID' => 2 )
+);
 clean_post_cache( 2 );
-eq( 'the installer\'s text from another address is still the installer\'s', Editing::untouched_starter_page( get_post( 2 ) ), true );
+eq( 'the installer\'s page of a site that moved is still untouched', Editing::untouched_starter_page( get_post( 2 ) ), true );
+$wpdb->update(
+	$wpdb->posts,
+	array(
+		'post_content' => $sample_text,
+		'guid'         => $installed_guid,
+	),
+	array( 'ID' => 2 )
+);
+clean_post_cache( 2 );
 $translated = static fn ( string $text, string $source ): string => '...or something like this:' === $source ? '...oder so etwas wie:' : $text;
 add_filter( 'gettext', $translated, 10, 2 );
 eq( 'text in another language than the site runs in is the owner\'s', Editing::untouched_starter_page( get_post( 2 ) ), false );
 remove_filter( 'gettext', $translated, 10 );
 $wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
 clean_post_cache( 2 );
+foreach ( array(
+	'post_excerpt'   => 'Fresh bread in Ghent.',
+	'post_password'  => 'locked',
+	'post_parent'    => 3,
+	'menu_order'     => 4,
+	'comment_status' => 'open',
+) as $field => $value ) {
+	$before = get_post( 2 )->$field;
+	$wpdb->update( $wpdb->posts, array( $field => $value ), array( 'ID' => 2 ) );
+	clean_post_cache( 2 );
+	eq( "a sample page with its own $field is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	$wpdb->update( $wpdb->posts, array( $field => $before ), array( 'ID' => 2 ) );
+	clean_post_cache( 2 );
+}
+// A plugin's metadata filter neither hides an owner's field nor breaks the request.
+update_post_meta( 2, 'opening_hours', '9-17' );
+foreach ( array( array(), false ) as $answer ) {
+	$filter = static fn (): mixed => $answer;
+	add_filter( 'get_post_metadata', $filter );
+	eq( 'a metadata filter answering ' . wp_json_encode( $answer ) . ' leaves the page public', Editing::untouched_starter_page( get_post( 2 ) ), false );
+	remove_filter( 'get_post_metadata', $filter );
+}
+delete_post_meta( 2, 'opening_hours' );
 // Meta set without saving the page is the owner's work too. An open editor's lock is not.
 foreach ( array(
 	'_thumbnail_id'     => '7',

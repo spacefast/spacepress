@@ -8122,8 +8122,27 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
         (
             "function f() { return 1; }",
             "Object.assign({}, { a: 1 })",
-            "unsupported overload of `Object.assign`",
+            "`Object.assign` isn't supported in compiled TypeScript",
             "build time only",
+        ),
+        // Where a built-in doesn't exist at all, the error doesn't blame the arguments.
+        (
+            "const parsed = Date.parse('2024-01-01');",
+            "parsed",
+            "`Date.parse` isn't supported while the config is evaluated",
+            "it works in compiled TypeScript and in installed JavaScript at run time: text: string",
+        ),
+        (
+            "",
+            "'a'.normalize()",
+            "`string.normalize` isn't supported in compiled TypeScript",
+            "unimplemented native methods are refused",
+        ),
+        (
+            "",
+            "Date.parse('2024-01-01', 1)",
+            "unsupported overload of `Date.parse` (2 arguments)",
+            "accepted contract: text: string",
         ),
     ] {
         std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, mutation}} from 'spacepress';\n{declarations}\nconst __probe = mutation({{}}, ()=>{handler}); export {{ __probe as probe }}; export default defineConfig({{ name:'namespaces' }});")).unwrap();

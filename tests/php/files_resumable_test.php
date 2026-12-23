@@ -525,17 +525,29 @@ $kept = $here( $away );
 ResumableUpload::sweep();
 eq( 'parts outlive a while without their directory, and go afterwards', array( $kept, $here( $away ) ), array( true, false ) );
 
-$stuck = $id();
-upload_begin( 'files/docs', $stuck, $text, $alice );
-upload_part( 'files/docs', $stuck, 0, substr( $text, 0, 16 ), $alice );
-$age( $stuck, 86_500 );
-chmod( \SpacePress\Wp\WpFiles::parts_root() . '/.uploads', 0500 );
-ResumableUpload::sweep();
-chmod( \SpacePress\Wp\WpFiles::parts_root() . '/.uploads', 0700 );
-$kept = array( $here( $stuck ), $records() );
-$age( $stuck, 3700 );
-ResumableUpload::sweep();
-eq( 'parts that could not be removed are tried again an hour later', array( $kept, $here( $stuck ) ), array( array( true, 0 ), false ) );
+// Bytes that can't be removed, or not even looked for, are tried again. Meanwhile their upload is over.
+foreach ( array( 0500, 0000 ) as $mode ) {
+	$wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
+	$both = array( $id(), $id() );
+	foreach ( $both as $one ) {
+		upload_begin( 'files/docs', $one, $text, $alice );
+		upload_part( 'files/docs', $one, 0, substr( $text, 0, 16 ), $alice );
+	}
+	[$cancelled, $expired] = $both;
+	$age( $expired, 86_500 );
+	$directory = \SpacePress\Wp\WpFiles::parts_root() . '/.uploads';
+	chmod( $directory, $mode );
+	$answer = upload_send( 'DELETE', upload_url( 'files/docs', $cancelled ), $alice + array( 'Tus-Resumable' => '1.0.0' ) )['status'];
+	ResumableUpload::sweep();
+	chmod( $directory, 0700 );
+	eq( sprintf( 'with mode %04o the parts stay for now', $mode ), array( $answer, array_map( $here, $both ) ), array( 204, array( true, true ) ) );
+	foreach ( $both as $one ) {
+		eq( 'but nobody continues them', array( upload_send( 'GET', upload_url( 'files/docs', $one ), $alice )['status'], $brief( upload_part( 'files/docs', $one, 16, substr( $text, 16 ), $alice ) ) ), array( 404, array( 404, 'upload_not_found' ) ) );
+	}
+	update_option( 'sp_test_partial_bytes', '200' );
+	eq( 'they take no room from the next upload, which removes them', array( upload_begin( 'files/docs', $id(), $text, $alice )['status'], array_map( $here, $both ), $records() ), array( 201, array( false, false ), 0 ) );
+	delete_option( 'sp_test_partial_bytes' );
+}
 
 $killed = $id();
 upload_begin( 'files/docs', $killed, $text, $alice );

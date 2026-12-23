@@ -138,6 +138,7 @@ export async function sendFile(send, file, options = {}, fields = {}) {
     let offset;
     let patch = true;
     let through = false;
+    let sentWhole = false;
     for(;;){
         signal?.throwIfAborted();
         const bytes = offset === undefined ? undefined : await file.slice(offset, offset + part).arrayBuffer();
@@ -199,11 +200,17 @@ export async function sendFile(send, file, options = {}, fields = {}) {
             if (signal?.aborted) throw signal.reason;
             offset = undefined;
             if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
+                if (sentWhole) throw e;
+                sentWhole = true;
                 progress(0);
-                return await whole().then(stored).catch((refusal)=>{
+                try {
+                    return stored(await whole());
+                } catch (refusal) {
                     if (signal?.aborted) throw signal.reason;
-                    throw passing(refusal) || codeOf(refusal) === "payload_too_large" ? e : refusal;
-                });
+                    if (statusOf(refusal) === 413 && codeOf(refusal) !== "quota_exceeded") throw e;
+                    await failed(refusal);
+                    continue;
+                }
             }
             if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
             if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {

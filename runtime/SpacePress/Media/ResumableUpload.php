@@ -437,12 +437,12 @@ final class ResumableUpload {
 		}
 	}
 
-	/** Its row goes last: while bytes could not be removed, it is all that knows of them, and they are tried again in an hour. */
+	/** Its row goes last: while bytes could not be removed, it is all that knows of them. It stays expired, behind the others, for the next sweep. */
 	private static function forget( string $id ): void {
 		if ( self::unlink( $id ) ) {
 			self::run( 'DELETE FROM {uploads} WHERE `id` = ?', array( $id ) );
 		} else {
-			self::run( 'UPDATE {uploads} SET `expiresAt` = ? WHERE `id` = ?', array( self::now() + self::EMPTY_TTL, $id ) );
+			self::run( 'UPDATE {uploads} SET `expiresAt` = ? WHERE `id` = ?', array( self::now() - 1, $id ) );
 		}
 	}
 
@@ -463,10 +463,21 @@ final class ResumableUpload {
 		return WpFiles::parts_root() . '/.uploads/' . $id;
 	}
 
-	/** Remove the parts, and the link a worker killed while storing them left. False when some are still there. */
+	/** Remove the parts, and the link a worker killed while storing them left. False when some are, or may be, still there. */
 	private static function unlink( string $id ): bool {
+		$root = WpFiles::parts_root();
+		if ( null === $root ) {
+			return true;
+		}
+		clearstatcache();
+		foreach ( array( $root, dirname( self::path( $id ) ) ) as $directory ) {
+			// Nothing below a directory that can't be searched seems to exist.
+			if ( is_dir( $directory ) && ! file_exists( $directory . '/.' ) ) {
+				return false;
+			}
+		}
 		$gone = true;
-		foreach ( null === WpFiles::parts_root() ? array() : array( self::path( $id ), self::path( $id ) . '.commit' ) as $path ) {
+		foreach ( array( self::path( $id ), self::path( $id ) . '.commit' ) as $path ) {
 			if ( is_file( $path ) && ! @unlink( $path ) ) {
 				clearstatcache( true, $path );
 				$gone = $gone && ! is_file( $path );

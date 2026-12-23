@@ -706,6 +706,26 @@ test("a site too busy for another upload in parts gets the file as one request",
   }
 });
 
+test("one request in place of parts, whose answer is lost, is asked about and not reported as refused", async () => {
+  await online(async () => {
+    const room = [json(429, { status: 429, code: "too_many_uploads", detail: "busy" })];
+    // Lost after the site stored the file, or before the site had it.
+    for (const lost of ["out", "in"]) {
+      let drops = 1;
+      const refusals = [...room];
+      const site = uploadSite({ fault: ({ path, method }, when) => {
+        if (when === "in" && path === "/tus" && method === "POST") return refusals.pop()?.clone();
+        return when === lost && path === "" && drops-- > 0 ? dropped() : undefined;
+      } });
+      const bytes = pattern(2 * MIB);
+      const seen: number[] = [];
+      assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]), { onProgress: (p: { loaded: number }) => seen.push(p.loaded) }), { id: 1 });
+      assert.deepEqual([site.files.length, site.files[0].bytes.equals(bytes), seen.at(-1)], [1, true, 2 * MIB], lost);
+      assert.equal(site.sent.filter((s) => s.path === "").length, 1, "the whole file goes out once");
+    }
+  });
+});
+
 test("an odd part size ends, and scattered drops do not shrink the parts for good", async () => {
   await online(async () => {
     for (const chunkBytes of [0.5, Number.NaN, 0, -5, "8"]) {

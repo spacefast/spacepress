@@ -69,7 +69,7 @@ one address. A row stores at most 4 KB of names and alt text.
 
 An upload expires 24 hours after its last part, or an hour after it began when none came. Every upload and the
 existing hourly maintenance remove expired ones, those with bytes first. Bytes that can't be removed keep their
-record and are tried again an hour later. Stored files are never removed. The
+record, expired, and the next cleanup tries again. Stored files are never removed. The
 record of a finished upload lasts seven days, like other receipts.
 
 A site with S3 uploads and no private local directory (`sp_private_dir`) does not offer tus and keeps the
@@ -90,6 +90,8 @@ upload continues after a drop but not after a reload.
   which previews use, other writes wait that long.
 - A bucket's `maxBytes` is now the real limit. Before, PHP's `upload_max_filesize` (2 MB by default) often
   applied first, also for signed-out visitors where the bucket lets anyone upload.
+- A media file is one attachment, however often it is sent. When PHP is killed while WordPress makes the image's sizes,
+  the files it had already written stay in the uploads directory without one, as after any interrupted WordPress upload.
 - After a rollback to a runtime without this, nothing there knows the records in `sp__uploads`. A page that is
   still open and sends an already stored file again with the same `uploadId` stores a second copy, which someone
   has to delete by hand. Unfinished parts stay in `.uploads` in the private files directory until the newer runtime

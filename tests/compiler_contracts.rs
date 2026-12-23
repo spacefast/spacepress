@@ -3805,24 +3805,24 @@ fn configuration_validates_callbacks_before_empty_input_shortcuts() {
 
 #[test]
 fn schema_builders_refuse_discarded_arguments_at_the_call_site() {
-    for expression in [
-        "f.text({}, 1)",
-        "f.text().optional(false)",
-        "f.text().default('x', 1)",
-        "f.json<string>(1)",
-        "f.select(['a'], 1)",
-        "defineConfig({}, 1)",
-        "mutation({}, ()=>1, 1)",
-        "new HttpError(400, 'bad', 'message')",
+    for (expression, message) in [
+        ("f.text({}, 1)", "unsupported overload"),
+        ("f.text().optional(false)", "unsupported overload"),
+        ("f.text().default('x', 1)", "unsupported overload"),
+        ("f.json<string>(1)", "unsupported overload"),
+        ("f.select(['a'], 1)", "unsupported overload"),
+        ("defineConfig({}, 1)", "unsupported overload"),
+        ("mutation({}, ()=>1, 1)", "unsupported overload"),
+        (
+            "new HttpError(400, 'bad', 'message')",
+            "isn't supported while the config is evaluated",
+        ),
     ] {
         let report = refused(format!(
             "import {{f, defineConfig, mutation}} from 'spacepress'; import {{HttpError}} from 'spacepress/server';\nconst invalid = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});"
         ));
         let diagnostic = &report["diagnostics"][0];
-        assert!(
-            diagnostic["message"].as_str().unwrap().contains("unsupported overload"),
-            "{report}"
-        );
+        assert!(diagnostic["message"].as_str().unwrap().contains(message), "{report}");
         assert_eq!(diagnostic["location"]["line"], 2, "{report}");
     }
 }
@@ -8225,8 +8225,27 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
         (
             "function f() { return 1; }",
             "Object.assign({}, { a: 1 })",
-            "unsupported overload of `Object.assign`",
+            "`Object.assign` isn't supported in compiled TypeScript",
             "build time only",
+        ),
+        // Where a built-in doesn't exist at all, the error doesn't blame the arguments.
+        (
+            "const parsed = Date.parse('2024-01-01');",
+            "parsed",
+            "`Date.parse` isn't supported while the config is evaluated",
+            "it works in compiled TypeScript and in installed JavaScript at run time: text: string",
+        ),
+        (
+            "",
+            "'a'.normalize()",
+            "`string.normalize` isn't supported in compiled TypeScript",
+            "unimplemented native methods are refused",
+        ),
+        (
+            "",
+            "Date.parse('2024-01-01', 1)",
+            "unsupported overload of `Date.parse` (2 arguments)",
+            "accepted contract: text: string",
         ),
     ] {
         std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, mutation}} from 'spacepress';\n{declarations}\nconst __probe = mutation({{}}, ()=>{handler}); export {{ __probe as probe }}; export default defineConfig({{ name:'namespaces' }});")).unwrap();

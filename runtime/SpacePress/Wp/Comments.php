@@ -45,9 +45,6 @@ final class Comments {
 				self::$policies[ (string) $name ]                      = $plugin->schema->commentPolicy( (string) $name );
 			}
 		}
-		if ( array() === self::$types ) {
-			return;
-		}
 		// What visitors see of a thread changed: the item's cached pages go. Core's own comment hooks,
 		// so every path (the form, REST, wp-admin, wp-comments-post.php, other plugins) is covered.
 		add_action(
@@ -91,6 +88,9 @@ final class Comments {
 			10,
 			2
 		);
+		if ( array() === self::$types ) {
+			return;
+		}
 		// wp-comments-post.php: refused before core reads the submission any further.
 		add_action(
 			'pre_comment_on_post',
@@ -159,14 +159,13 @@ final class Comments {
 	}
 
 	/**
-	 * Whether a comment event changes what visitors see of a thread: a comment on a kind with comments
-	 * on becomes approved, stops being approved (held, spam, trash, deleted), or is edited while
-	 * approved. A held or spam submission changes nothing a visitor sees, so it purges nothing and
+	 * Whether a comment event changes what visitors see of a thread: a comment becomes approved, stops
+	 * being approved (held, spam, trash, deleted), or is edited while approved. A held or spam submission changes nothing a visitor sees, so it purges nothing and
 	 * announces nothing: an anonymous form post can't make every cached copy and every open page
 	 * render again.
 	 */
 	public static function visible( string $from, string $to, \WP_Comment $comment ): bool {
-		if ( self::collection( (int) $comment->comment_post_ID ) === null || ( '' !== $comment->comment_type && 'comment' !== $comment->comment_type ) ) {
+		if ( '' !== $comment->comment_type && 'comment' !== $comment->comment_type ) {
 			return false;
 		}
 		$approved = static fn ( string $s ): bool => in_array( $s, array( '1', 'approved', 'approve' ), true );
@@ -182,16 +181,18 @@ final class Comments {
 
 	/** A visible change to $comment's thread: its item's cached pages are purged, and live pages told. */
 	private static function seen( \WP_Comment $comment ): void {
-		\SpacePress\Realtime\Module::changed( self::NOTICE, 'update' );
+		$collection = self::collection( (int) $comment->comment_post_ID );
+		if ( null !== $collection ) {
+			\SpacePress\Realtime\Module::changed( self::NOTICE, 'update' );
+		}
 		$post = get_post( (int) $comment->comment_post_ID );
 		if ( $post instanceof \WP_Post && 'publish' === $post->post_status ) {
 			// The item's own URL and comments feed, and every page that rendered this item: a
 			// sp/app/ page can show the thread somewhere else, and a kind without a url has
 			// only WordPress's query-string permalink, which no page is cached at. Pages that only
 			// listed the kind keep their copy (a comment count there updates within the window).
-			$collection = self::collection( $post->ID );
-			$urls       = null === $collection ? array() : \SpacePress\Render\Cache::itemUrls( $collection, $post->ID );
-			$link       = get_permalink( $post );
+			$urls = null === $collection ? array() : \SpacePress\Render\Cache::itemUrls( $collection, $post->ID );
+			$link = get_permalink( $post );
 			if ( is_string( $link ) ) {
 				$urls[] = $link;
 			}

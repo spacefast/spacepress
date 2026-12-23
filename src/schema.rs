@@ -656,11 +656,6 @@ pub struct Taxonomy {
     pub on: Vec<String>,
 }
 
-/// A taxonomy's WordPress name: `sp_<storage name>`.
-pub fn taxonomy_name(table: &str) -> String {
-    format!("sp_{table}")
-}
-
 impl Collection {
     /// An SQL table whose writes go through the table controller.
     pub fn has_table(&self) -> bool {
@@ -1399,6 +1394,8 @@ pub struct AppPageLayout {
     pub error: Option<String>,
     pub styles: Vec<String>,
     pub preloads: Vec<crate::assets::FontPreload>,
+    /// What these layouts read, once functions have names.
+    pub plan: Option<RoutePlan>,
 }
 
 #[derive(Debug, Clone)]

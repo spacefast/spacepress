@@ -66,15 +66,9 @@ pub struct Built {
 /// The schema ledger, committed with the project: `snapshot.json` and the numbered SQL that
 /// `Wp\Migrator` applies. Lives with the other generated files (spec §1).
 pub const LEDGER: &str = "sp/_generated/migrations";
-/// Where the ledger lived before `_generated/`. A project that still has it is refused (see
-/// [`moved_ledger`]) rather than built as a first build, which would plan every table again.
-pub const OLD_LEDGER: &str = "sp/migrations";
 
-/// The refusal for a project whose ledger is still at [`OLD_LEDGER`].
-pub fn moved_ledger() -> Diag {
-    moved_ledger_for(&crate::layout::Layout::default())
-}
-
+/// The refusal for a project whose ledger is still where it was before `_generated/`, rather than
+/// a first build, which would plan every table again.
 pub fn moved_ledger_for(layout: &crate::layout::Layout) -> Diag {
     let old = layout.old_ledger();
     let ledger = layout.migrations();

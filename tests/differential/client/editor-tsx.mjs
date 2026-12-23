@@ -143,6 +143,24 @@ try {
   await page.keyboard.press("Escape");
   await link.waitFor({ state: "detached" });
   assert.equal(await visit.evaluate((el) => el === el.ownerDocument.activeElement), true);
+  // A component can leave out a link without a label. Escape comes back to it once it is shown again.
+  let hidden = true;
+  await page.route(/block-renderer/, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (hidden) json.rendered = json.rendered.replace(/<a[\s\S]*?<\/a>/, "");
+    await route.fulfill({ response, json });
+  });
+  await visit.press("Enter");
+  await link.locator("input:focus").waitFor();
+  await link.getByLabel("Text", { exact: true }).fill("");
+  await visit.waitFor({ state: "detached" });
+  hidden = false;
+  await link.getByLabel("Text", { exact: true }).fill("Plan a visit");
+  await page.keyboard.press("Escape");
+  await link.waitFor({ state: "detached" });
+  await canvas.locator("main a:focus").waitFor();
+  await page.unroute(/block-renderer/);
   if (process.env.SP_TSX_SHOT) {
     await heading.click();
     await page.screenshot({ path: process.env.SP_TSX_SHOT, animations: "disabled" });

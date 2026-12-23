@@ -238,10 +238,12 @@
 	/**
 	 * A page of this site by its path, which holds on every copy of the site. A site below another
 	 * site's root keeps the whole address: `<Link>` adds that root to a path and a plain `<a>` doesn't.
+	 * So does a path that starts with two slashes, which alone would name another site.
 	 */
 	function siteAddress(url, home) {
 		const origin = home?.replace(/\/$/, '');
-		return origin && new URL(origin).pathname === '/' && url.startsWith(origin + '/') ? url.slice(origin.length) : url;
+		const path = origin && new URL(origin).pathname === '/' && url.startsWith(origin + '/') ? url.slice(origin.length) : '';
+		return path && !/^\/[/\\]/.test(path) ? path : url;
 	}
 
 	/** Whether an element of a new preview takes the place of an element of the last one. */
@@ -254,6 +256,15 @@
 	function labelOf(link) {
 		const labels = [link, ...link.querySelectorAll('[data-sp-edit]')].filter((node) => node.hasAttribute('data-sp-edit'));
 		return labels.length === 1 ? labels[0].dataset.spEdit : undefined;
+	}
+
+	/** Whether `path` may be in another list item after a change: one that moved, or took its place. */
+	function movedItem(path, fields, before, after) {
+		return inline.lists(path, fields).some(([list, index]) => {
+			const [old, now] = [before, after].map((attributes) => (inline.get(attributes, list) || []).map((entry) => JSON.stringify(entry)));
+			// An edit of the item itself leaves the others as they were.
+			return old[index] !== now[index] && (old.length !== now.length || old.some((entry, i) => i !== index && entry !== now[i]));
+		});
 	}
 
 	function edit(name, spec) {
@@ -270,6 +281,10 @@
 			// The element whose text was clicked, when that is set in the page's code.
 			const [locked, setLocked] = useState(null);
 			const media = useRef({ open: null, path: null });
+			// The address as last typed in the open popover.
+			const typedAddress = useRef(null);
+			// The link that gets the focus back once a preview shows it again.
+			const returning = useRef(null);
 			// Gutenberg adds editor-only attributes such as __revisionDiffStatus. The REST
 			// renderer accepts only registered properties, even when comparing revisions.
 			const props = Object.fromEntries(Object.entries(attributes).filter(([key]) => Object.hasOwn(spec.attributes || {}, key)));
@@ -299,9 +314,20 @@
 			const update = (path, value) =>
 				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? inline.cleared(fields, path, spec.required) : value, spec.required));
 
+			// The sidebar and Undo can move the item a popover belongs to.
+			const before = useRef(attributes);
+			useLayoutEffect(() => {
+				const old = before.current;
+				before.current = attributes;
+				const stay = (current) => (current && movedItem(current.path, fields, old, attributes) ? null : current);
+				setLink(stay);
+				setItem(stay);
+			}, [attributes]);
+
 			// Selecting the block again starts without the last popover.
 			useEffect(() => {
 				if (isSelected) return;
+				returning.current = null;
 				setLink(null);
 				setItem(null);
 				setLocked(null);
@@ -339,10 +365,17 @@
 				setItem((current) => (current && node.querySelector('[data-sp-edit-item="' + current.path + '"]') ? { path: current.path, anchor: node.querySelector('[data-sp-edit-item="' + current.path + '"]') } : null));
 				setLink((current) => {
 					const anchor = current && node.querySelector('[data-sp-edit-url="' + current.path + '"]');
-					if (anchor) return { ...current, anchor };
+					// An emptied label is still this link's, though the preview has no text to mark.
+					if (anchor) return { ...current, anchor, label: labelOf(anchor) ?? (current.label && !inline.get(latest.current, current.label) ? current.label : undefined) };
 					// A component can leave out a link without a label. Keep the place while a new one is typed.
 					return current && document.activeElement?.closest('.sp-inline-link') ? { ...current, anchor: { getBoundingClientRect: () => box, contextElement: node } } : null;
 				});
+				if (returning.current) {
+					const back = node.querySelector('[data-sp-edit-url="' + returning.current + '"]');
+					const moved = [document, doc].some(({ activeElement }) => activeElement && !['BODY', 'IFRAME'].includes(activeElement.tagName));
+					if (back && !moved) back.focus({ preventScroll: true });
+					if (back || moved) returning.current = null;
+				}
 			}, [preview.renders]);
 
 			function startText(target, pointer) {
@@ -412,6 +445,8 @@
 				if (!target || !target.closest) {
 					return;
 				}
+				returning.current = null;
+				typedAddress.current = null;
 				if (adapter) {
 					// Capture outside the app root so clicking a label inside a
 					// button selects the block without running the app's handler.
@@ -474,12 +509,18 @@
 			const home = useSelect((read) => (isSelected ? read('core')?.getEntityRecord?.('root', '__unstableBase')?.home : undefined), [isSelected]);
 			function changeAddress({ url }) {
 				// Pressing Enter on an untouched `docs/intro.md` gives it back as a web address.
-				if (url !== 'https://' + inline.get(latest.current, link.path)) update(link.path, siteAddress(url, home));
+				const stored = inline.get(latest.current, link.path);
+				const untouched = (typedAddress.current ?? stored) === stored && url === 'https://' + stored;
+				typedAddress.current = null;
+				if (!untouched) update(link.path, siteAddress(url, home));
 			}
 
 			function closeLink() {
 				// A new preview replaced the element that Gutenberg would give the focus back to.
-				if (link.keyboard && document.activeElement?.closest('.sp-inline-link')) link.anchor.focus?.();
+				if (link.keyboard && document.activeElement?.closest('.sp-inline-link')) {
+					if (link.anchor.focus) link.anchor.focus();
+					else returning.current = link.path;
+				}
 				setLink(null);
 			}
 
@@ -505,7 +546,7 @@
 			const setList = (next) => {
 				update(listPath, next);
 				setItem(null);
-				setLink(null); // Its path may now be another item's.
+				setLink(null);
 			};
 
 			return el(
@@ -568,6 +609,12 @@
 								value: { url: inline.get(attributes, link.path) ?? '' },
 								settings: [],
 								transformSuggestions: nameTypes,
+								onInputChange: (value) => {
+									typedAddress.current = value;
+								},
+								onCancel: () => {
+									typedAddress.current = null;
+								},
 								onChange: changeAddress,
 								onRemove: inline.cleared(fields, link.path, spec.required) === undefined
 									? () => {

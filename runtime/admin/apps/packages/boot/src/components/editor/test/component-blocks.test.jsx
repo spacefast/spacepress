@@ -289,6 +289,11 @@ describe( 'links and fixed text on a React page', () => {
 		expect( seen.current.href ).toBe( '/hours/?day=1#late' );
 		await address( 'https://example.community/hours/' );
 		expect( seen.current.href ).toBe( 'https://example.community/hours/' );
+		// Without the site's address, these would open another site.
+		for ( const other of [ 'https://example.com//other.example/guide', 'https://example.com/\\other.example/guide' ] ) {
+			await address( other );
+			expect( seen.current.href ).toBe( other );
+		}
 		unmount();
 		home = 'https://example.com/studio';
 		try {
@@ -302,6 +307,23 @@ describe( 'links and fixed text on a React page', () => {
 
 	it( 'gives back an untouched address as it was', async () => {
 		const { seen, initial } = await open( { href: 'docs/intro.md' } );
+		fireEvent.click( screen.getByRole( 'button', { name: 'Edit link' } ) );
+		fireEvent.keyDown( screen.getByRole( 'combobox' ), { key: 'Enter', keyCode: 13 } );
+		await settle();
+		expect( seen.current ).toEqual( initial );
+	} );
+
+	it( 'takes a web address typed over the same one without https', async () => {
+		const { seen } = await open( { href: 'partner.example/signup' } );
+		await address( 'https://partner.example/signup' );
+		expect( seen.current.href ).toBe( 'https://partner.example/signup' );
+	} );
+
+	it( 'gives back an untouched address after a cancelled edit', async () => {
+		const { seen, initial } = await open( { href: 'docs/intro.md' } );
+		fireEvent.click( screen.getByRole( 'button', { name: 'Edit link' } ) );
+		fireEvent.change( screen.getByRole( 'combobox' ), { target: { value: 'https://partner.example/' } } );
+		fireEvent.click( screen.getByRole( 'button', { name: 'Cancel' } ) );
 		fireEvent.click( screen.getByRole( 'button', { name: 'Edit link' } ) );
 		fireEvent.keyDown( screen.getByRole( 'combobox' ), { key: 'Enter', keyCode: 13 } );
 		await settle();
@@ -332,6 +354,47 @@ describe( 'links and fixed text on a React page', () => {
 		await settle();
 		expect( seen.current.label ).toBe( 'Come by' );
 		expect( screen.queryByLabelText( 'Text' ) ).toBeNull();
+		expect( container.querySelector( '.visit' ) ).toHaveFocus();
+	} );
+
+	it( 'leaves the focus where it moved to before the new link appears', async () => {
+		const hides = ( values ) => ( values.label ? page( values ) : `<main><h1>${ mark( 'title', values.title ) }</h1></main>` );
+		const { container } = await open( {}, '.visit', enter, hides );
+		const text = screen.getByLabelText( 'Text' );
+		text.focus();
+		fireEvent.change( text, { target: { value: '' } } );
+		await settle();
+		fireEvent.change( text, { target: { value: 'Come by' } } );
+		fireEvent.keyDown( text, { key: 'Escape', keyCode: 27 } );
+		const elsewhere = document.body.appendChild( document.createElement( 'button' ) );
+		elsewhere.focus();
+		await settle();
+		expect( container.querySelector( '.visit' ) ).toBeInTheDocument();
+		expect( elsewhere ).toHaveFocus();
+		elsewhere.remove();
+	} );
+
+	it.each( [ [ 'an empty link', '' ], [ 'its own words', 'Read more' ] ] )( 'keeps an emptied label at hand when the preview shows %s', async ( _, fallback ) => {
+		const plain = ( values ) => ( values.label ? page( values ) : `<main><a class="visit" href="${ mark( 'href', values.href, true ) }">${ fallback }</a></main>` );
+		const { seen } = await open( {}, '.visit', fireEvent.click, plain );
+		const text = screen.getByLabelText( 'Text' );
+		act( () => text.focus() );
+		fireEvent.change( text, { target: { value: '' } } );
+		await settle();
+		expect( text ).toHaveFocus();
+		fireEvent.change( text, { target: { value: 'Come by' } } );
+		await settle();
+		expect( seen.current.label ).toBe( 'Come by' );
+	} );
+
+	it( 'edits the label that a new preview shows in the link', async () => {
+		const swaps = ( values ) => `<main><a class="visit" href="${ mark( 'href', values.href, true ) }">${ values.href === '/visit/' ? mark( 'label', values.label ) : mark( 'title', values.title ) }</a></main>`;
+		const { seen } = await open( {}, '.visit', fireEvent.click, swaps );
+		await address( '/hours/' );
+		await settle();
+		expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Studio' );
+		fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value: 'Workshop' } } );
+		expect( seen.current ).toMatchObject( { title: 'Workshop', label: 'Visit' } );
 	} );
 
 	it( 'keeps the focus on a link when a new preview replaces it', async () => {
@@ -377,21 +440,49 @@ describe( 'links and fixed text on a React page', () => {
 		expect( seen.current ).toEqual( initial );
 	} );
 
-	it( 'closes the link of a list item that moves', async () => {
-		window.spReactBlocks = {};
-		apiFetch.mockReset().mockImplementation( async ( { data } ) => ( { rendered: '<ul>' + data.attributes.tiers.map( ( tier, i ) =>
-			`<li><a href="${ mark( `tiers.${ i }.href`, tier.href, true ) }">${ mark( `tiers.${ i }.label`, tier.label ) }</a></li>` ).join( '' ) + '</ul>' } ) );
-		const { edit: Edit } = blocks.getBlockType( 'demo/tiers' );
-		function Tiers() {
-			const [ attributes, setAttributes ] = element.useState( { tiers: [ { label: 'Solo', href: '/solo/' }, { label: 'Team', href: '/team/' } ] } );
-			return <components.SlotFillProvider><Edit attributes={ attributes } isSelected setAttributes={ setAttributes } /></components.SlotFillProvider>;
-		}
-		render( <Tiers /> );
-		await waitFor( () => expect( document.querySelector( 'li a' ) ).toBeInTheDocument() );
-		await act( async () => { fireEvent.click( document.querySelector( 'li a' ) ); } );
-		expect( screen.getByRole( 'button', { name: 'Edit link' } ) ).toBeInTheDocument();
-		await act( async () => { fireEvent.click( within( document.querySelector( '.sp-inline-item' ) ).getByRole( 'button', { name: 'Move down' } ) ); } );
-		expect( screen.queryByRole( 'button', { name: 'Edit link' } ) ).toBeNull();
+	describe( 'in a list', () => {
+		const tiers = [ { label: 'Solo', href: '/solo/' }, { label: 'Team', href: '/team/' } ];
+		let set;
+		beforeEach( async () => {
+			window.spReactBlocks = {};
+			apiFetch.mockReset().mockImplementation( async ( { data } ) => ( { rendered: '<ul>' + data.attributes.tiers.map( ( tier, i ) =>
+				`<li><a href="${ mark( `tiers.${ i }.href`, tier.href, true ) }">${ mark( `tiers.${ i }.label`, tier.label ) }</a></li>` ).join( '' ) + '</ul>' } ) );
+			const { edit: Edit } = blocks.getBlockType( 'demo/tiers' );
+			function Tiers() {
+				const [ attributes, setAttributes ] = element.useState( { tiers } );
+				set = ( next ) => act( () => setAttributes( { tiers: next } ) );
+				return <components.SlotFillProvider><Edit attributes={ attributes } isSelected setAttributes={ setAttributes } /></components.SlotFillProvider>;
+			}
+			render( <Tiers /> );
+			await waitFor( () => expect( document.querySelector( 'li a' ) ).toBeInTheDocument() );
+			await act( async () => { fireEvent.click( document.querySelector( 'li a' ) ); } );
+			expect( screen.getByRole( 'button', { name: 'Edit link' } ) ).toBeInTheDocument();
+		} );
+
+		it( 'closes the link of an item that moves', async () => {
+			await act( async () => { fireEvent.click( within( document.querySelector( '.sp-inline-item' ) ).getByRole( 'button', { name: 'Move down' } ) ); } );
+			expect( screen.queryByRole( 'button', { name: 'Edit link' } ) ).toBeNull();
+			expect( document.querySelector( '.sp-inline-item' ) ).toBeNull();
+		} );
+
+		// The sidebar and Undo change the list without the canvas's own buttons.
+		it.each( [
+			[ 'moves', [ tiers[ 1 ], tiers[ 0 ] ] ],
+			[ 'gets another before it', [ { label: 'Free', href: '/free/' }, ...tiers ] ],
+			[ 'is removed', [ tiers[ 1 ] ] ],
+		] )( 'closes the link of an item that %s from elsewhere', ( _, next ) => {
+			set( next );
+			expect( screen.queryByRole( 'button', { name: 'Edit link' } ) ).toBeNull();
+			expect( document.querySelector( '.sp-inline-item' ) ).toBeNull();
+		} );
+
+		it( 'keeps the link open while its own item changes', async () => {
+			fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value: 'One' } } );
+			await settle();
+			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'One' );
+			set( tiers );
+			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );
+		} );
 	} );
 
 	it( 'has the label of a link that a React island draws', async () => {

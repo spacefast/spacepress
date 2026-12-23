@@ -13,7 +13,6 @@ final class Dialect {
 		public readonly string $quoteClose, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		/** sprintf template: (expr, ci arg): a collation name, or BINARY/empty when translated. */
 		public readonly string $likeFn, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		/* phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name. */ public readonly bool $windowFunctions,   // true (MySQL 8, MariaDB >= 10.2, the SQLite translator)
 		/** MySQL only: the case-insensitive collation for ilike ('utf8mb4_0900_ai_ci' MySQL 8, 'utf8mb4_unicode_ci' MariaDB). */
 		public readonly string $ciCollation = 'utf8mb4_0900_ai_ci', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		/** `LIMIT` with no bound: MySQL's maximum row count, or the translator's largest signed integer. */
@@ -24,7 +23,7 @@ final class Dialect {
 	}
 
 	public static function mysql( string $ciCollation = 'utf8mb4_0900_ai_ci' ): self { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return new self( 'mysql', '`', '`', "%s LIKE ? COLLATE %s ESCAPE '\\\\'", true, $ciCollation ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return new self( 'mysql', '`', '`', "%s LIKE ? COLLATE %s ESCAPE '\\\\'", $ciCollation ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/**
@@ -35,7 +34,7 @@ final class Dialect {
 	 * `DATE_FORMAT` seconds come out wrong, so dates are reshaped with string functions.
 	 */
 	public static function mysqlOnSqlite(): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return new self( 'mysql', '`', '`', '%s LIKE %s?', true, '', '9223372036854775807', true );
+		return new self( 'mysql', '`', '`', '%s LIKE %s?', '', '9223372036854775807', true );
 	}
 
 	/** The `like`/`ilike` test of $expr against the next `?` parameter. */

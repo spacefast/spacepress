@@ -139,6 +139,7 @@ $out['about']            = $about[0];
 $out['native']           = $get( '/native/' )[0];
 $out['sitemap pages']    = substr_count( $get( '/wp-sitemap-posts-page-1.xml' )[2], '<loc>' );
 $out['sitemap app']      = substr_count( $get( '/wp-sitemap-spacepress-app-pages-1.xml' )[2], '<loc>' );
+$out['sitemap home']     = substr_count( $get( '/wp-sitemap-spacepress-app-pages-1.xml' )[2], '<loc>' . $url . '/</loc>' );
 // The route renders with its Page as the queried object, as the page template would.
 $out['body class']      = (bool) preg_match( '/<body class="[^"]*\bpage-id-' . $codePages['(site)/about'] . '\b/', $about[2] );
 $out['home body class'] = (bool) preg_match( '/<body class="[^"]*\bhome\b[^"]*"/', $get( '/' )[2] );

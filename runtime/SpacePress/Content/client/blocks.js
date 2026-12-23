@@ -17,6 +17,14 @@
 	const { select } = wp.data;
 	const { __ } = wp.i18n;
 
+	// Keep the revision from the last successful read or save even when Undo restores earlier blocks.
+	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
+		wp.hooks.addFilter('editor.preSavePost', 'spacepress/tsx-revision', (edits) => {
+			const post = select('core/editor')?.getCurrentPost();
+			return post?.type === 'sp_tsx_page' && post.id === edits.id ? { ...edits, _rev: post._rev } : edits;
+		});
+	}
+
 	// ------------------------------------------------------------------ sidebar fields
 
 	// The embedded editor can run without the classic wp-admin icon font.

@@ -31,6 +31,25 @@ $api                               = array(
 	'update' => true,
 	'delete' => true,
 );
+$locale_columns                    = array(
+	'locale'           => array(
+		'type'    => 'text',
+		'enum'    => array( 'en', 'de', 'fr' ),
+		'notNull' => true,
+		'default' => array( 'value' => 'en' ),
+		'system'  => true,
+	),
+	'translations'     => array(
+		'type'    => 'json',
+		'system'  => true,
+		'derived' => true,
+	),
+	'translationGroup' => array(
+		'type'   => 'text',
+		'system' => true,
+		'hidden' => true,
+	),
+);
 $schema                            = array(
 	'name'        => 'pages',
 	'locales'     => array(
@@ -136,23 +155,7 @@ $schema                            = array(
 					'type'   => 'timestamp',
 					'system' => true,
 				),
-				'locale'           => array(
-					'type'    => 'text',
-					'enum'    => array( 'en', 'de', 'fr' ),
-					'notNull' => true,
-					'default' => array( 'value' => 'en' ),
-					'system'  => true,
-				),
-				'translations'     => array(
-					'type'    => 'json',
-					'system'  => true,
-					'derived' => true,
-				),
-				'translationGroup' => array(
-					'type'   => 'text',
-					'system' => true,
-					'hidden' => true,
-				),
+				...$locale_columns,
 			),
 		),
 		'codes'    => array(
@@ -172,23 +175,7 @@ $schema                            = array(
 					'localized' => true,
 				),
 				'rank'             => array( 'type' => 'integer' ),
-				'locale'           => array(
-					'type'    => 'text',
-					'enum'    => array( 'en', 'de', 'fr' ),
-					'notNull' => true,
-					'default' => array( 'value' => 'en' ),
-					'system'  => true,
-				),
-				'translations'     => array(
-					'type'    => 'json',
-					'system'  => true,
-					'derived' => true,
-				),
-				'translationGroup' => array(
-					'type'   => 'text',
-					'system' => true,
-					'hidden' => true,
-				),
+				...$locale_columns,
 			),
 		),
 		'notes'    => array(
@@ -249,23 +236,7 @@ $schema                            = array(
 					'notNull'   => true,
 					'localized' => true,
 				),
-				'locale'           => array(
-					'type'    => 'text',
-					'enum'    => array( 'en', 'de', 'fr' ),
-					'notNull' => true,
-					'default' => array( 'value' => 'en' ),
-					'system'  => true,
-				),
-				'translations'     => array(
-					'type'    => 'json',
-					'system'  => true,
-					'derived' => true,
-				),
-				'translationGroup' => array(
-					'type'   => 'text',
-					'system' => true,
-					'hidden' => true,
-				),
+				...$locale_columns,
 			),
 		),
 	),

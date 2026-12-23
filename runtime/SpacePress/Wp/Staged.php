@@ -105,8 +105,6 @@ final class Staged {
 		return ( $spec['editor'] ?? true ) && ( $spec['wp'] ?? null ) !== null && ( $spec['revisions'] ?? false ) && ( $spec['staged'] ?? true );
 	}
 
-	// ================================================================ operations
-
 	/**
 	 * Batch the review marker for an authorized page of published posts in the editor.
 	 *
@@ -527,7 +525,7 @@ final class Staged {
 				$id        = (int) $pk;
 				$rid       = $state['id'] ?? throw self::nothing( $collection, $pk );
 				$expires   = self::now() + ( $ttl ?? self::PREVIEW_TTL );
-				$payload   = self::base64( (string) json_encode( array( $collection, $id, $rid, $expires ) ) );
+				$payload   = \SpacePress\Base64Url::encode( (string) json_encode( array( $collection, $id, $rid, $expires ) ) );
 				$token     = $payload . '.' . self::sign( $payload );
 				// The item's own page shows the staged version only where the theme renders it: not with
 				// `frontend: false` (no pages), and not where a `sp/app` page answers the URL.
@@ -570,8 +568,6 @@ final class Staged {
 			}
 		);
 	}
-
-	// ================================================================ HTTP and CLI
 
 	/**
 	 * `/<kind>/<id>/staged[/compare|/promote|/preview]` below the API prefix, as the signed-in user.
@@ -703,8 +699,6 @@ final class Staged {
 			default => throw $usage,
 		};
 	}
-
-	// ================================================================ WordPress hooks
 
 	/**
 	 * `publish_future_post` for a staged revision: its scheduled promote is due. It runs as the user
@@ -1131,8 +1125,6 @@ final class Staged {
 		return self::$has_any_cache[ $key ] ??= CoreAccess::hasAny( $collection, 'update', $viewer );
 	}
 
-	// ================================================================ internals
-
 	/** @return array{Db, WpPostStore, array} */
 	private static function kind( string $collection ): array {
 		$plugin = Plugin::required();
@@ -1517,10 +1509,6 @@ final class Staged {
 	}
 
 	private static function sign( string $payload ): string {
-		return self::base64( hash_hmac( 'sha256', 'spacepress-staged-preview:' . $payload, wp_salt( 'auth' ), true ) );
-	}
-
-	private static function base64( string $bytes ): string {
-		return \SpacePress\Base64Url::encode( $bytes );
+		return \SpacePress\Base64Url::encode( hash_hmac( 'sha256', 'spacepress-staged-preview:' . $payload, wp_salt( 'auth' ), true ) );
 	}
 }

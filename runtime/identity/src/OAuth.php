@@ -211,7 +211,7 @@ final class OAuth {
 			return $invalid;
 		}
 		if ( null !== $row['used_at'] ) {
-			$this->revoke_family( $row['family'] );
+			$this->endFamily( $row['family'] );
 			Plugin::$security->event( (int) $row['wp_user_id'], 'token.reuse_detected', array( 'client_id' => $clientId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return $invalid;
 		}
@@ -358,7 +358,7 @@ final class OAuth {
 						self::digest( $token ),
 					);
 					if ( $row && hash_equals( $row['client_id'], $clientId ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						$this->revoke_family( $row['family'] );
+						$this->endFamily( $row['family'] );
 					}
 					return;
 				}
@@ -426,7 +426,12 @@ final class OAuth {
 
 	/** End the application sign-in an access token belongs to (its whole family). */
 	public function endFamily( string $family ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->revoke_family( $family );
+		if ( '' !== $family ) {
+			$this->db->run(
+				"UPDATE {$this->db->prefix}tokens SET revoked=1 WHERE family=%s",
+				$family,
+			);
+		}
 	}
 
 	/**
@@ -565,15 +570,6 @@ final class OAuth {
 			throw new Failure( 'login_required', 'Session no longer active.', 401 );
 		}
 		return (bool) $ok;
-	}
-
-	private function revoke_family( string $family ): void {
-		if ( '' !== $family ) {
-			$this->db->run(
-				"UPDATE {$this->db->prefix}tokens SET revoked=1 WHERE family=%s",
-				$family,
-			);
-		}
 	}
 
 	private static function digest( string $token ): string {

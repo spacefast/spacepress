@@ -54,6 +54,24 @@ try {
 
 On a SpacePress page, `createClient()` reads the REST root, API namespace, and signed-in visitor's nonce from the page. Signed-out pages omit the nonce so they can be cached. For a custom API namespace, pass `api` along with `url`.
 
+### Static pages and PWAs
+
+`createClient()` also works on a page WordPress doesn't render, such as a file in `public/` or a PWA's cached shell. Bundle `sp/_generated/client/client.js` with your page's script, or copy it into `public/`. Its first request asks WordPress who is signed in, so you don't need to fetch a nonce.
+
+```js
+import { createClient } from "./client.js";
+
+const client = createClient();
+const user = await client.auth.me();
+await client.files.attachments.upload(photo);
+```
+
+A client keeps the login it started with. If that login ends or another account signs in, its next request fails with `409` and the code `session_changed`, so an upload never lands in the wrong account. Create a new client to continue. Do the same after a visitor signs in.
+
+For work queued offline, store `user.id` with each item. Before sending an item, check that `client.auth.me()` on the same client returns that ID.
+
+The page's origin must send `/wp-json/` and `/wp-admin/admin-ajax.php` to WordPress, and a service worker must pass both through. A stored answer may belong to another account. If the page only makes public calls, use `createClient({ wordpress: false })`, which skips the sign-in check.
+
 For external sign-in, set `auth: { clientId, redirectUri }` to use SpacePress Identity. Keep application passwords in server-side code.
 
 For a changing feed use `client.notes.paginate({ keyset: "desc", limit: 10 })`.

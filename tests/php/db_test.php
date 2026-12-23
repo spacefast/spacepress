@@ -5290,7 +5290,6 @@ CODE
 // ================================================================ Slice 2: Soft deletes, retention, strict undefined filters, system fields
 ( static function (): void {
 	$wp          = $GLOBALS['wp'];
-	$now         = array( 'now' => true );
 	$purgedLog   = array();
 	$restoredLog = array();
 	$sdSchema    = new \SpacePress\Schema(
@@ -5332,50 +5331,7 @@ CODE
 							'unique'  => true,
 						),
 						'bio'          => array( 'type' => 'text' ),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'onUpdate' => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'_live'        => array(
-							'type'     => 'boolean',
-							'default'  => array( 'value' => true ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns( live: true ),
 					),
 				),
 				'sd_children' => array(
@@ -5409,50 +5365,7 @@ CODE
 							'type'    => 'text',
 							'notNull' => true,
 						),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'onUpdate' => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'_live'        => array(
-							'type'     => 'boolean',
-							'default'  => array( 'value' => true ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns( live: true ),
 					),
 				),
 				'sd_articles' => array(
@@ -5502,43 +5415,7 @@ CODE
 							'type'   => 'timestamp',
 							'system' => true,
 						),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'onUpdate' => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns(),
 					),
 				),
 			),
@@ -5709,50 +5586,7 @@ CODE
 							'type'   => 'text',
 							'access' => array( 'read' => array( 'role' => 'admin' ) ),
 						),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => array( 'now' => true ),
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => array( 'now' => true ),
-							'onUpdate' => array( 'now' => true ),
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'_live'        => array(
-							'type'     => 'boolean',
-							'default'  => array( 'value' => true ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns( live: true ),
 					),
 					'relations'  => array(),
 					'hooks'      => array(),

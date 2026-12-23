@@ -503,8 +503,6 @@ final class Register {
 		return $out;
 	}
 
-	// ================================================================ descriptors
-
 	private static function build( Schema $schema ): array {
 		$app   = self::kebab( $schema->name() );
 		$label = self::app_label( $schema );
@@ -1323,8 +1321,6 @@ final class Register {
 			},
 		);
 	}
-
-	// ================================================================ core args
 
 	private static function args( array $op ): array {
 		return array(

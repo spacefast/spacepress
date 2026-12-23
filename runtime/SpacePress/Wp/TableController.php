@@ -506,8 +506,6 @@ final class TableController extends \WP_REST_Controller {
 			: array() );
 	}
 
-	// ================================================================ helpers
-
 	/**
 	 * `_fields` as core reads it (`a`, `a.b`; a parent named whole wins over its sub-paths), as a tree.
 	 * Core's own filter runs again after this one but only recurses into PHP arrays; First rows keep

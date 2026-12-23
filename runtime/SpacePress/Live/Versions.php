@@ -264,25 +264,6 @@ final class Versions {
 	}
 
 	/**
-	 * Read the currently cached revision for `($kind, $scope)` without hitting the database, or
-	 * `null` on a cache miss.
-	 */
-	public static function cached_version( string $kind, string $scope, bool $force = false ): ?int {
-		if ( ! function_exists( 'wp_cache_get' ) ) {
-			return null;
-		}
-		$g_found = false;
-		$gen     = wp_cache_get( self::gen_key( $kind, $scope ), self::CACHE_GROUP, $force, $g_found );
-		if ( ! $g_found || ! is_numeric( $gen ) || (int) $gen <= 0 ) {
-			return null;
-		}
-		$v_found = false;
-		$val     = wp_cache_get( self::cache_key( $kind, $scope, (int) $gen ), self::CACHE_GROUP, $force, $v_found );
-
-		return $v_found && is_numeric( $val ) ? (int) $val : null;
-	}
-
-	/**
 	 * Committed topic bumps observed during this PHP request (`"kind\0scope" => version`).
 	 *
 	 * @return array<string, int>

@@ -1056,6 +1056,8 @@ async function main() {
     const sessionPath = join(managed.state, 'session.json');
     const session = await exists(sessionPath) ? await json(sessionPath) : null;
     if (session && processAlive(session.pid)) {
+      const failed = join(managed.state, 'stop-error');
+      await rm(failed, { force: true });
       await writeFile(join(managed.state, 'stop'), 'stop\n');
       await new Promise((resolveStopped, reject) => {
         const stateWatcher = watch(managed.state, () => {
@@ -1066,6 +1068,11 @@ async function main() {
         stateWatcher.on('error', done);
         exists(join(managed.state, 'session.json')).then((locked) => { if (!locked) done(); });
       });
+      if (await exists(failed)) {
+        const reason = await readFile(failed, 'utf8');
+        await rm(failed, { force: true });
+        throw new Error(`WordPress may still be running; run spacepress dev stop again.\n${reason.trimEnd()}`);
+      }
       console.log('WordPress stopped; local data was preserved.');
     } else {
       const release = await lock(managed.state);
@@ -1431,7 +1438,11 @@ async function main() {
     process.off('SIGINT', stop); process.off('SIGTERM', stop);
     if (await exists(join(managed.state, 'stop'))) stopping = true;
     if (siteStarted && (stopping || !leaveRunning)) {
-      await runStudio(['stop']).catch((error) => console.error(error.message));
+      await runStudio(['stop'], { log: true }).catch(async (error) => {
+        console.error(error.message);
+        // `spacepress dev stop` waits for this process to release the session, then reads this.
+        await writeFile(join(managed.state, 'stop-error'), `${error.message}\n`);
+      });
     }
     await rm(join(managed.state, 'stop'), { force: true });
     // This process no longer rebuilds the site; the URL and port stay for the next start.

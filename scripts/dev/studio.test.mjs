@@ -228,6 +228,51 @@ test('lifecycle commands use the site list for missing registrations and leave W
   await assert.rejects(readFile(running), { code: 'ENOENT' });
 });
 
+test('stopping a watched site fails when Studio cannot stop it', { timeout: 30000 }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sp-dev-stop-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [bin, project, output] = ['bin', 'app', 'output'].map((name) => join(root, name));
+  const studio = join(root, 'wp-studio/dist/cli');
+  await Promise.all([bin, project, studio, join(output, 'plugins')].map((path) => mkdir(path, { recursive: true })));
+  const { state, marker, owner } = await ownedState(project, true);
+  await writeFile(marker, JSON.stringify({ ...owner, created: true }));
+  await writeFile(join(root, 'wp-studio/package.json'), '{"name":"wp-studio","version":"2.7.0"}');
+  // Studio stays in `start` until the stop request arrives, then can't stop the site while `refuse` exists.
+  const refuse = join(root, 'refuse');
+  await writeFile(join(studio, 'main.mjs'), `
+    import { existsSync } from 'node:fs';
+    const mode = process.argv[2];
+    if (mode === 'status') console.log(JSON.stringify({ isOnline: false, wpVersion: '7.2', siteUrl: 'invalid-url' }));
+    if (mode === 'start') while (!existsSync(${JSON.stringify(join(state, 'stop'))})) await new Promise((done) => setTimeout(done, 20));
+    if (mode === 'stop' && existsSync(${JSON.stringify(refuse)})) { console.error('server did not stop'); process.exitCode = 1; }
+  `);
+  await writeFile(join(root, 'build'), '');
+  await writeFile(join(project, 'spacepress.config.ts'), '');
+  await writeFile(join(output, 'spacepress-manifest.json'), '{"app":"test"}');
+  await writeFile(join(output, 'spacepress-deployment.json'), '{}');
+  await writeFile(join(output, 'plugins/spacepress-app-test.zip'), '');
+  const runner = fileURLToPath(new URL('./studio.mjs', import.meta.url));
+  const options = { cwd: root, env: { ...process.env, PATH: bin + delimiter + process.env.PATH }, encoding: 'utf8', timeout: 10000 };
+  const stop = async () => {
+    const dev = spawn(process.execPath, [runner, 'start', project, process.execPath, output, '8787'], { ...options, stdio: 'ignore' });
+    t.after(() => dev.kill('SIGKILL'));
+    // The lock is taken before the stale stop file is cleared, so wait for the build after both.
+    while (!(await readFile(marker, 'utf8')).includes('"pending"')) await new Promise((done) => setTimeout(done, 20));
+    const stopped = spawnSync(process.execPath, [runner, 'stop', project], options);
+    await writeFile(marker, JSON.stringify({ ...owner, created: true }));
+    return stopped;
+  };
+  await writeFile(refuse, '');
+  const failed = await stop();
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.match(failed.stderr, /may still be running[\s\S]*server did not stop/);
+  assert.equal(failed.stdout, '');
+  await rm(refuse);
+  const stopped = await stop();
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.match(stopped.stdout, /WordPress stopped/);
+});
+
 test('the update box is hidden even when it arrives split across chunks', async () => {
   const { studioStderr } = await import('./studio.mjs');
   const { PassThrough } = await import('node:stream');

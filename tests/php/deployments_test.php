@@ -173,6 +173,7 @@ eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(
 $later_dir = "$root/app/$app/plugins/spacepress-app-example/sp/app";
 wp_mkdir_p( $later_dir );
 file_put_contents( "$later_dir/schema.php", "<?php return array( 'version' => 5, 'runtime' => '999.0' );" );
+update_option( \SpacePressPlugin\Site::LIVE, str_repeat( '0', 64 ) );
 $links   = get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION );
 $problem = null;
 try {

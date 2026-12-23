@@ -219,7 +219,6 @@ struct ClientModule {
     /// Its text without what it imports from the other modules, and with its types declared but not
     /// exported: an app's own type of the same name goes first (`client::exported_types`).
     body: String,
-    values: Vec<String>,
     types: Vec<String>,
     /// Every name at its top level that it doesn't import from the other modules.
     declared: Vec<String>,
@@ -254,26 +253,15 @@ fn client_module(text: &str, name: &str, joined: &[&str]) -> ClientModule {
                     shared.push(one.local.name.as_str());
                 }
             }
-            Statement::ExportDeclaration(export) => match &export.declaration {
-                Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_) => {
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_) =
+                    &export.declaration
+                {
                     let id = export.declaration.id().expect("a type has a name");
                     module.types.push(id.name.to_string());
                     cuts.push(Span::new(export.span.start, export.declaration.span().start));
                 }
-                Declaration::VariableDeclaration(variables) => {
-                    for variable in &variables.declarations {
-                        let id = variable.id.get_binding_identifier().expect("a variable has a name");
-                        module.values.push(id.name.to_string());
-                    }
-                }
-                declaration => {
-                    let id = declaration.id().expect("an export has a name");
-                    // An overloaded function is declared more than once.
-                    if module.values.last().is_none_or(|last| last != id.name.as_str()) {
-                        module.values.push(id.name.to_string());
-                    }
-                }
-            },
+            }
             // `export { SCHEMA };`: the app's half exports it.
             Statement::ExportNamedDeclaration(export) => {
                 assert!(
@@ -321,7 +309,6 @@ fn embed_client(manifest: &Path, out_dir: &Path) {
         .collect();
     let siblings: Vec<&str> = siblings.iter().map(String::as_str).collect();
     let mut rs = String::new();
-    let mut cart_modules = String::new();
     let mut whole = String::from("export const SCHEMA = {} as const;\n");
     let mut owners = std::collections::BTreeMap::from([("SCHEMA".to_string(), "schema.ts")]);
     for (part, files) in &parts {
@@ -340,14 +327,12 @@ fn embed_client(manifest: &Path, out_dir: &Path) {
             }
             body.push_str(&module.body);
             body.push('\n');
-            if *part == "CART" {
-                cart_modules.push_str(&format!("({file:?}, &{:?}, &{:?}), ", module.values, module.types));
-            }
-            types.extend(module.types);
+            types.push((*file, module.types));
         }
         whole.push_str(&body);
         // Only what is exported, or named by it, is declared.
-        let exports = format!("export type {{ {} }};", types.join(", "));
+        let names: Vec<&str> = types.iter().flat_map(|(_, names)| names).map(String::as_str).collect();
+        let exports = format!("export type {{ {} }};", names.join(", "));
         let declared = declarations(&format!("{body}\n{exports}\n"), part);
         let declared = declared
             .trim_end()
@@ -356,15 +341,16 @@ fn embed_client(manifest: &Path, out_dir: &Path) {
         for (kind, text) in [("ts", &*body), ("js", &strip_ts_to_js(&body, part)), ("d.ts", declared)] {
             std::fs::write(out_dir.join(format!("{part}.{kind}")), text).expect("write the client");
         }
+        let types: String = types
+            .iter()
+            .map(|(file, names)| format!("({file:?}, &{names:?}), "))
+            .collect();
         rs.push_str(&format!(
-            "const {part}: Part = Part {{ ts: include_str!(\"{part}.ts\"), js: include_str!(\"{part}.js\"), d_ts: include_str!(\"{part}.d.ts\"), types: &{types:?} }};\n"
+            "const {part}: Part = Part {{ js: include_str!(\"{part}.js\"), d_ts: include_str!(\"{part}.d.ts\"), types: &[{types}] }};\n"
         ));
     }
     // What an app with a store gets, whole: two modules may not declare one name.
     strip_ts_to_js(&whole, "the joined client");
-    rs.push_str(&format!(
-        "const CART_MODULES: [(&str, &[&str], &[&str]); 3] = [{cart_modules}];\n"
-    ));
     std::fs::write(out_dir.join("client_parts.rs"), rs).expect("write client_parts.rs");
 }
 

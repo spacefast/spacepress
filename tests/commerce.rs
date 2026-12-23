@@ -41,12 +41,12 @@ fn cart_code_comes_and_goes_with_the_store() {
         success(cli("generate", project.path()));
         assert!(client.join("index.ts").is_file());
         // The files released guides named for the cart.
-        for file in ["commerce.ts", "cart-store.ts", "cart-react.ts", "index.js"] {
+        for file in ["commerce.ts", "cart-store.ts", "cart-react.ts"] {
             assert_eq!(client.join(file).exists(), has_store, "{file}");
         }
         let out = Command::new("node")
             .args(["--input-type=module", "-e"])
-            .arg("import { pathToFileURL } from 'node:url'; const [client, react] = await Promise.all(process.argv.slice(1).map((file) => import(pathToFileURL(file).href))); console.log(typeof client.createClient, typeof client.createCartClient, typeof client.createCartHooks, typeof react.createHooks, typeof react.createCartHooks);")
+            .arg("import { pathToFileURL } from 'node:url'; const [client, react] = await Promise.all(process.argv.slice(1).map((file) => import(pathToFileURL(file).href))); console.log(typeof client.createClient, typeof client.createCartClient, typeof client.createCartStore, typeof react.createHooks, typeof react.createCartHooks);")
             .args(["index.ts", "react.ts"].map(|file| client.join(file)))
             .output()
             .unwrap();

@@ -343,30 +343,17 @@ fn emit_browser_modules(project: &Path, built: &Built) -> std::io::Result<()> {
         &client_dir.join("images.ts"),
         "e4fdd81729ce6a71558f8b9673a6eb0cc1999b0bcc3c12685afb73a50aafed2b",
     )?;
-    let same_client = built.client_files.iter().any(|(name, content)| {
-        name == "index.ts" && std::fs::read(client_dir.join(name)).is_ok_and(|current| current == *content)
-    });
     for (name, content) in &built.client_files {
-        let path = client_dir.join(name);
-        // It may be what `tsc` compiled from this `index.ts` (`client::files`).
-        if name == crate::client::INDEX_JS && same_client && path.is_file() {
-            continue;
-        }
-        write(&path, content)?;
+        write(&client_dir.join(name), content)?;
     }
     // Git doesn't remove generated files when an app loses its store.
     if built.schema.store.is_none() {
-        for name in crate::client::cart_files() {
+        for (name, _) in crate::client::CART_FILES {
             if let Err(e) = std::fs::remove_file(client_dir.join(name))
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 return Err(e);
             }
-        }
-        // Another `index.js` is what `tsc` compiled.
-        let forward = client_dir.join(crate::client::INDEX_JS);
-        if std::fs::read_to_string(&forward).is_ok_and(|text| text == crate::client::FORWARD) {
-            std::fs::remove_file(forward)?;
         }
     }
     Ok(())

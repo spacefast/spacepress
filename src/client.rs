@@ -1017,13 +1017,9 @@ pub fn api_d_ts(schema: &Schema) -> String {
 
 /// Every file of the client, `sp/_generated/client/`, complete: a host writes them as they are.
 ///
-/// `index.ts` is the client, one TypeScript module that imports only types, so an app compiled by `tsc`
-/// misses nothing. `client.js` with `client.d.ts` is the same client for a page without a bundler. `react.ts`
-/// adds the hooks, and in an app with a store the cart's modules name parts of `index.ts`. They import it as
-/// `./index.js`, which every TypeScript setup accepts: `tsc` writes that file, and in the sources it is one
-/// that forwards to `index.ts`. A host writes [`INDEX_JS`] only with a changed `index.ts` or when it is
-/// missing: `tsc` without `outDir` puts the compiled client there, and may not do so again. An app without a
-/// store has nothing that needs the file, and gets none: `ts-jest` can't read it.
+/// `index.ts` is the client as one TypeScript module, and in an app with a store it exports the cart's modules
+/// beside it. `client.js` with `client.d.ts` is all of it in one file, for a page without a bundler. `react.ts`
+/// adds the hooks.
 pub fn files(schema: &Schema, results: &HashMap<String, Ty>) -> Vec<(String, Vec<u8>)> {
     let own = names(schema).types;
     let descriptor = descriptor(schema);
@@ -1045,23 +1041,9 @@ pub fn files(schema: &Schema, results: &HashMap<String, Ty>) -> Vec<(String, Vec
     ];
     if schema.store.is_some() {
         license.push_str(COMMERCE_NOTICE);
-        // First, so that a write that stopped before `index.ts` is done again.
-        out.insert(0, (INDEX_JS.into(), FORWARD.into()));
-        for (file, values, types) in CART_MODULES {
-            let types = types.iter().map(|name| {
-                if own.contains(*name) {
-                    format!("type SpacePress${name} as {name}")
-                } else {
-                    format!("type {name}")
-                }
-            });
-            let names: Vec<String> = values.iter().map(ToString::to_string).chain(types).collect();
-            let module = format!("export {{ {} }} from \"./{INDEX_JS}\";\n", names.join(", "));
-            if file == "cart-react.ts" {
-                react.push_str(&format!("\n{module}"));
-            }
-            out.push((file.into(), module));
-        }
+        // Node needs the full name, which TypeScript refuses without a setting.
+        react.push_str(&format!("\n// @ts-ignore\nexport * from \"./{CART_REACT}\";\n"));
+        out.extend(CART_FILES.map(|(file, text)| (file.into(), format!("{NOCHECK}{text}"))));
     }
     out.extend([("react.ts".into(), react), ("LICENSE".into(), license)]);
     out.into_iter().map(|(name, text)| (name, text.into_bytes())).collect()
@@ -1072,26 +1054,28 @@ pub(crate) fn registry_value(c: &Column, insert: bool) -> String {
     value_ts_with(c, insert, &crate::types::json_authored_ty)
 }
 
-pub(crate) const INDEX_JS: &str = "index.js";
-pub(crate) const FORWARD: &str = "export * from \"./index.ts\";\n";
+/// An app's TypeScript settings can be stricter than the ones the client is written for, and refuse an import
+/// of a `.ts` file. They still apply to the code that uses the client.
+const NOCHECK: &str = "// @ts-nocheck\n";
+const CART_REACT: &str = "cart-react.ts";
+/// The cart, only in an app with a store.
+pub(crate) const CART_FILES: [(&str, &str); 3] = [
+    ("commerce.ts", include_str!("../runtime/client/commerce.ts")),
+    ("cart-store.ts", include_str!("../runtime/client/cart-store.ts")),
+    (CART_REACT, include_str!("../runtime/client/cart-react.ts")),
+];
 const COMMERCE_NOTICE: &str = "\nPortions are adapted from Spacefast's Woo Store SDK (@woo/storefront-core),\nhttps://github.com/spacefast/woo-store-sdk, under the MIT License above.\n";
 
 /// A part of the client as `build.rs` makes it from `runtime/client/`: the same for every app.
 struct Part {
-    ts: &'static str,
     js: &'static str,
     d_ts: &'static str,
-    /// The types it declares for [`exported_types`] to export.
-    types: &'static [&'static str],
+    /// The types it declares for [`exported_types`] to export, by module.
+    types: &'static [(&'static str, &'static [&'static str])],
 }
 
-// `CLIENT`, `CART`, and `CART_MODULES`: the file, the values and the types of each module of the cart.
+// `CLIENT` and `CART`.
 include!(concat!(env!("OUT_DIR"), "/client_parts.rs"));
-
-/// The files only an app with a store has.
-pub(crate) fn cart_files() -> impl Iterator<Item = &'static str> {
-    CART_MODULES.into_iter().map(|(file, ..)| file)
-}
 
 /// The client, and the cart after it in an app with a store.
 fn parts(schema: &Schema) -> impl Iterator<Item = Part> {
@@ -1105,6 +1089,7 @@ fn exported_types(part: &Part, own: &HashSet<String>) -> String {
     let names: Vec<String> = part
         .types
         .iter()
+        .flat_map(|(_, names)| *names)
         .map(|name| {
             if own.contains(*name) {
                 format!("{name} as SpacePress${name}")
@@ -1116,14 +1101,24 @@ fn exported_types(part: &Part, own: &HashSet<String>) -> String {
     format!("export type {{ {} }};\n", names.join(", "))
 }
 
-/// The client as one TypeScript module.
+/// The client as TypeScript.
 fn client_ts(schema: &Schema, schema_src: &str, own: &HashSet<String>) -> String {
-    // An app's TypeScript settings can be stricter than the ones the client is written for. They still
-    // apply to the code that uses it.
-    let mut out = format!("// @ts-nocheck\n{schema_src}");
-    for part in parts(schema) {
-        out.push_str(part.ts);
-        out.push_str(&exported_types(&part, own));
+    let mut out = format!(
+        "{NOCHECK}{schema_src}{}{}",
+        include_str!(concat!(env!("OUT_DIR"), "/CLIENT.ts")),
+        exported_types(&CLIENT, own)
+    );
+    if schema.store.is_some() {
+        for (file, types) in CART.types.iter().filter(|(file, _)| *file != CART_REACT) {
+            let _ = writeln!(out, "export * from \"./{file}\";");
+            // A name exported by itself goes before the same one from `*`.
+            for name in types.iter().filter(|name| own.contains(**name)) {
+                let _ = writeln!(
+                    out,
+                    "export type {{ {name} }} from \"./types.ts\";\nexport type {{ {name} as SpacePress${name} }} from \"./{file}\";"
+                );
+            }
+        }
     }
     out
 }

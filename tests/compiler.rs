@@ -4087,8 +4087,12 @@ fn client_project(store: bool, server: &str) -> tempfile::TempDir {
     tmp
 }
 
-/// Compiles `entry.ts` of `project` and runs what `tsc` made of it. Returns what it printed.
-fn compiled_app_prints(project: &Path, args: &[&str], entry: &str) -> String {
+/// WooCommerce's answer to every cart request: three items.
+const WOO: &str = r#"globalThis.fetch = async () => Response.json({ items: [], items_count: 3, needs_shipping: false, coupons: [],
+  totals: { total_items: "0", total_price: "0", total_shipping: "0", total_discount: "0", total_tax: "0", currency_code: "EUR", currency_minor_unit: 2 } }, { headers: { Nonce: "n" } });"#;
+
+/// Compiles `entry.ts` of `project` with `tsc`.
+fn compile_app(project: &Path, args: &[&str]) {
     let out = tsc()
         .current_dir(project)
         .args(["--strict", "--target", "es2022", "--lib", "es2022,dom"])
@@ -4101,130 +4105,123 @@ fn compiled_app_prints(project: &Path, args: &[&str], entry: &str) -> String {
         "{args:?}: {}",
         String::from_utf8_lossy(&out.stdout)
     );
-    node_prints(&project.join(entry))
 }
 
-fn node_prints(file: &Path) -> String {
-    let out = Command::new("node").arg(file).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}: {}",
-        file.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
+/// What `file` of `project` prints in Node, on a site whose cart has three items.
+fn node_prints(project: &Path, file: &str) -> String {
+    std::fs::write(project.join("woo.cjs"), WOO).unwrap();
+    let out = Command::new("node")
+        .current_dir(project)
+        .args(["-r", "./woo.cjs", file])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{file}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// An app that uses every module of the client, imported as `<module><suffix>`, and what it prints.
-fn client_app(store: bool, index: &str, suffix: &str) -> (String, &'static str) {
-    let mut app = format!(
-        r#"import {{ createClient, SCHEMA, SpacePressError }} from "./sp/_generated/client{index}";
-import {{ createHooks }} from "./sp/_generated/client/react{suffix}";
-console.log(SCHEMA.app, typeof createClient({{ url: "https://x.test/wp-json" }}).hubs.list, typeof SpacePressError, typeof createHooks);
-"#
+/// An app that uses every module of the client by its full name, and what it prints. In an app with a store
+/// they share one cart: who subscribes through one module sees a change made through another.
+fn client_app(store: bool) -> (String, &'static str) {
+    let mut app = String::from(
+        r#"import { createClient, SCHEMA, SpacePressError } from "./sp/_generated/client/index.ts";
+import { createHooks } from "./sp/_generated/client/react.ts";
+console.log(SCHEMA.app, typeof createClient({ url: "https://x.test/wp-json" }).hubs.list, typeof SpacePressError, typeof createHooks);
+"#,
     );
     if !store {
         return (app, "app function function function");
     }
-    app += &format!(
-        r#"import {{ cart }} from "./sp/_generated/client{index}";
-import {{ cart as fromCommerce, wooDecimal }} from "./sp/_generated/client/commerce{suffix}";
-import {{ createCartStore, type WooCartState }} from "./sp/_generated/client/cart-store{suffix}";
-import {{ createCartHooks, type CartHooks }} from "./sp/_generated/client/cart-react{suffix}";
-import {{ createCartHooks as fromReact }} from "./sp/_generated/client/react{suffix}";
-const state: WooCartState = createCartStore().snapshot();
-const hooks: CartHooks = createCartHooks({{ useSyncExternalStore: (_subscribe, snapshot) => snapshot() }});
-console.log(wooDecimal("123", 2), cart === fromCommerce, createCartHooks === fromReact, typeof state, typeof hooks.useCart);
-"#
-    );
-    (app, "app function function function\n1.23 true true object function")
+    app += r#"import { cart, WooStoreError } from "./sp/_generated/client/index.ts";
+import { cart as fromCommerce, wooDecimal, WooStoreError as OwnError } from "./sp/_generated/client/commerce.ts";
+import { createCartStore, type WooCartState } from "./sp/_generated/client/cart-store.ts";
+import { createCartHooks, type CartHooks } from "./sp/_generated/client/cart-react.ts";
+import { createCartHooks as fromReact } from "./sp/_generated/client/react.ts";
+const state = (): WooCartState => createCartStore().snapshot();
+const hooks: CartHooks = createCartHooks({ useSyncExternalStore: (_subscribe, snapshot) => snapshot() });
+let seen = 0;
+fromCommerce.subscribe((now) => { seen = now.itemsCount; });
+createCartStore().subscribe(() => {});
+void cart.add(42, 3).then(() => createCartStore().actions.refresh()).then(() => {
+  console.log(wooDecimal("123", 2), WooStoreError === OwnError, createCartHooks === fromReact, seen, state().cart?.itemsCount, hooks.useCartCount());
+});
+"#;
+    (app, "app function function function\n1.23 true true 3 3 3")
 }
 
 const HUBS: &str = "import { f, table } from \"spacepress\";\nexport const hubs = table({ note: f.text() });\n";
+const COMMONJS: [&str; 4] = ["--module", "commonjs", "--moduleResolution", "node"];
+const ESM: [&str; 4] = ["--module", "esnext", "--moduleResolution", "bundler"];
+const REWRITE: &str = "--rewriteRelativeImportExtensions";
 
-/// An app that `tsc` compiles to JavaScript runs in Node with the client `tsc` compiled beside it, whatever
-/// it does with `.ts` imports, and so do its sources. All of the client's files are one module.
+/// An app that `tsc` compiles to JavaScript runs in Node with the client `tsc` compiled beside it, and so do
+/// its sources.
 #[test]
 fn the_client_runs_in_an_app_compiled_by_tsc() {
-    let commonjs = ["--module", "commonjs", "--moduleResolution", "node"];
-    let esm = ["--module", "esnext", "--moduleResolution", "bundler"];
-    let rewrite = "--rewriteRelativeImportExtensions";
     for store in [false, true] {
         let tmp = client_project(store, HUBS);
         let project = tmp.path();
-        for (kind, module, option, index, suffix) in [
-            ("commonjs", commonjs, None, "", ""),
-            ("commonjs", commonjs, Some("--allowJs"), "", ""),
-            ("commonjs", commonjs, Some(rewrite), "/index.ts", ".ts"),
-            ("module", esm, None, "/index.js", ".js"),
-            ("module", esm, Some(rewrite), "/index.ts", ".ts"),
-        ] {
-            let (app, prints) = client_app(store, index, suffix);
-            std::fs::write(project.join("entry.ts"), app).unwrap();
+        let (app, prints) = client_app(store);
+        for (kind, module) in [("commonjs", COMMONJS), ("module", ESM)] {
+            std::fs::write(project.join("entry.ts"), &app).unwrap();
             std::fs::write(project.join("package.json"), format!("{{\"type\":\"{kind}\"}}")).unwrap();
             let _ = std::fs::remove_dir_all(project.join("dist"));
-            let args: Vec<&str> = module.into_iter().chain(["--outDir", "dist"]).chain(option).collect();
+            compile_app(project, &[&module[..], &["--outDir", "dist", REWRITE]].concat());
+            assert_eq!(node_prints(project, "dist/entry.js"), prints, "{kind}, store {store}");
+        }
+        assert_eq!(node_prints(project, "entry.ts"), prints, "sources, store {store}");
+        // Without the setting: the whole client of an app without a store, and the cart's own module.
+        let (entry, prints) = if store {
+            (
+                "import { wooDecimal, cart } from \"./sp/_generated/client/commerce\";\nconsole.log(wooDecimal(\"123\", 2), typeof cart.add);\n".to_string(),
+                "1.23 function",
+            )
+        } else {
+            (app.replace("/index.ts\"", "\"").replace(".ts\"", "\""), prints)
+        };
+        std::fs::write(project.join("entry.ts"), entry).unwrap();
+        std::fs::write(project.join("package.json"), "{\"type\":\"commonjs\"}").unwrap();
+        for option in [None, Some("--allowJs")] {
+            let _ = std::fs::remove_dir_all(project.join("dist"));
+            let args: Vec<&str> = COMMONJS.into_iter().chain(["--outDir", "dist"]).chain(option).collect();
+            compile_app(project, &args);
             assert_eq!(
-                compiled_app_prints(project, &args, "dist/entry.js"),
+                node_prints(project, "dist/entry.js"),
                 prints,
-                "{args:?}, store {store}"
+                "{option:?}, store {store}"
             );
-            if suffix == ".ts" && kind == "module" {
-                assert_eq!(node_prints(&project.join("entry.ts")), prints, "sources, store {store}");
-            }
         }
     }
 }
 
-/// `tsc` without `outDir` writes its `index.js` over the generated one. A build keeps it while it belongs to
-/// the client on disk, because an incremental `tsc` would not write it again, and replaces it with the client.
+/// `tsc` without `outDir` writes its JavaScript beside the generated files. None of it is a file a build
+/// writes, so an incremental `tsc` that finds nothing to do leaves an app that runs.
 #[test]
-fn a_build_keeps_the_client_tsc_compiled_in_place_until_it_changes() {
+fn a_build_leaves_what_tsc_compiled_in_place() {
     let tmp = client_project(true, HUBS);
     let project = tmp.path();
-    let index = project.join("sp/_generated/client/index.js");
-    let generated = std::fs::read(&index).unwrap();
-    let (app, prints) = client_app(true, "", "");
+    let (app, prints) = client_app(true);
     std::fs::write(project.join("entry.ts"), app).unwrap();
     std::fs::write(project.join("package.json"), "{\"type\":\"commonjs\"}").unwrap();
     let args = [
-        "--module",
-        "commonjs",
-        "--moduleResolution",
-        "node",
-        "--incremental",
-        "--tsBuildInfoFile",
-        "app.tsbuildinfo",
-    ];
-    let generate = || {
+        &COMMONJS[..],
+        &[REWRITE, "--incremental", "--tsBuildInfoFile", "app.tsbuildinfo"],
+    ]
+    .concat();
+    let generate = |server: &str| {
+        std::fs::write(project.join("sp/server.ts"), server).unwrap();
         let out = first().arg("generate").arg(project).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     };
-    assert_eq!(compiled_app_prints(project, &args, "entry.js"), prints);
-    assert_ne!(std::fs::read(&index).unwrap(), generated);
-    generate();
-    assert_eq!(node_prints(&project.join("entry.js")), prints);
-    assert_eq!(compiled_app_prints(project, &args, "entry.js"), prints);
-    std::fs::write(
-        project.join("sp/server.ts"),
-        format!("{HUBS}export const extra = table({{ note: f.text() }});\n"),
-    )
-    .unwrap();
-    generate();
-    assert_eq!(std::fs::read(&index).unwrap(), generated);
-    assert_eq!(compiled_app_prints(project, &args, "entry.js"), prints);
-    std::fs::remove_file(&index).unwrap();
-    generate();
-    assert_eq!(std::fs::read(&index).unwrap(), generated);
-    // Without a store the file is `tsc`'s alone.
-    std::fs::write(&index, "module.exports = {};\n").unwrap();
-    std::fs::write(
-        project.join("spacepress.config.ts"),
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"app\" });\n",
-    )
-    .unwrap();
-    generate();
-    assert_eq!(std::fs::read(&index).unwrap(), b"module.exports = {};\n");
+    compile_app(project, &args);
+    assert_eq!(node_prints(project, "entry.js"), prints);
+    // A table comes and goes between two runs of `tsc`.
+    generate(&format!("{HUBS}export const extra = table({{ note: f.text() }});\n"));
+    generate(HUBS);
+    compile_app(project, &args);
+    assert_eq!(node_prints(project, "entry.js"), prints);
+    generate(&format!("{HUBS}export const extra = table({{ note: f.text() }});\n"));
+    compile_app(project, &args);
+    assert_eq!(node_prints(project, "entry.js"), prints);
 }
 
 /// `client.js` and `client.d.ts` are whole on their own: copied out they type-check and run, and an app
@@ -4325,7 +4322,7 @@ export const wooCartState = global({ note: f.text().optional() });
     let using = tmp.path().join("use.ts");
     std::fs::write(
         &using,
-        r#"import { createClient, type CartHooks as Own, type Query, type SignedIn, type SpacePress$SignedIn, type WooCartState as OwnState } from "./sp/_generated/client";
+        r#"import { cart, createCartStore, createClient, type CartHooks as Own, type Query, type SignedIn, type SpacePress$SignedIn, type SpacePress$WooCartState, type WooCartState as OwnState } from "./sp/_generated/client";
 import type { Query as FromJs, SpacePress$CartHooks } from "./sp/_generated/client/client.js";
 import { createCartHooks, type CartHooks } from "./sp/_generated/client/cart-react";
 import type { CartHooks as FromReact } from "./sp/_generated/client/react";
@@ -4333,7 +4330,13 @@ import type { WooCartState } from "./sp/_generated/client/cart-store";
 export const notes = (a: Own, b: SignedIn, c: OwnState): (string | null)[] => [a.note, b.note, c.note];
 export const hooks: CartHooks = createCartHooks({ useSyncExternalStore: (_subscribe, snapshot) => snapshot() });
 export const same: [FromReact, SpacePress$CartHooks] = [hooks, hooks];
-export const stale = (state: WooCartState): WooCartState["cart"] => state.cart;
+export const stale = (state: SpacePress$WooCartState): WooCartState["cart"] => state.cart;
+// @ts-expect-error a product's id is a number
+void cart.add("mug");
+// @ts-expect-error the first read has not answered yet
+export const items = createCartStore().snapshot().cart.items;
+// @ts-expect-error a count is a number
+export const count: string | undefined = hooks.useCartCount();
 export const stop = createClient().auth.onChange((session: SpacePress$SignedIn | null) => { const guest: boolean | undefined = session?.guest; void guest; });
 export const queries: [Query<number>, FromJs<number>] = [createClient().pages.count(), createClient().pages.count()];
 "#,

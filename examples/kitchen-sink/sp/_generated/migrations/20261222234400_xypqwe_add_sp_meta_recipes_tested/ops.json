@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "20261222234400_xypqwe_add_sp_meta_recipes_tested",
+  "ops": [
+    {
+      "op": "addColumn",
+      "table": "sp__meta_recipes",
+      "column": "tested",
+      "def": {
+        "type": "attestation",
+        "notNull": false,
+        "primaryKey": false,
+        "autoIncrement": false,
+        "unique": false,
+        "max": null,
+        "enum": null,
+        "default": null,
+        "references": null
+      }
+    }
+  ]
+}

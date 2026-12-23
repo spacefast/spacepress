@@ -31,10 +31,13 @@ require __DIR__ . '/wp.php';
 
 const BUDGET_PLUGIN = <<<'PLUGIN'
 <?php
-namespace SpacePress\Live {
-    // The fixture uses test salts and runs on loopback. Fix the encryption nonce so the
-    // byte comparison covers the Live token and the claims inside it.
+namespace SpacePress {
+    // The fixture uses test salts and runs on loopback. Fix the encryption nonce of a Live token,
+    // and no other random value, so the byte comparison covers the token and the claims inside it.
     function random_bytes(int $length): string {
+        if ((debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3)[2]['class'] ?? '') !== Live\Token::class) {
+            return \random_bytes($length);
+        }
         static $sequence = 0;
         return substr(hash('sha256', (string) ++$sequence, true), 0, $length);
     }

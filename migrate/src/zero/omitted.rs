@@ -117,6 +117,16 @@ const REPOSITORY_ROOTS: &[&str] = &[".github", "test", "tests", "tools"];
 const CODE: &[&str] = &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
 /// zero-compile's `TYPESCRIPT_SOURCE_FILE`, never served wherever it is.
 const TYPESCRIPT: &[&str] = &["ts", "tsx", "mts", "cts"];
+/// The files 0.8 read as the Space's posts: zero-compile listed `content/posts/` itself, not the
+/// folders in it, and kept what `contentSyncFormatForSource` has a reader for.
+fn native_post(relative: &str) -> bool {
+    const FORMATS: &[&str] = &["md", "markdown", "html", "htm", "blocks", "tsx"];
+    relative
+        .strip_prefix("content/posts/")
+        .filter(|file| !file.contains('/'))
+        .and_then(|file| file.rsplit_once('.'))
+        .is_some_and(|(_, extension)| FORMATS.contains(&extension.to_ascii_lowercase().as_str()))
+}
 /// The rule files 0.8 compiled into routing instead of serving. The candidate doesn't carry them:
 /// in public/ they would publish at the root, which this converter hasn't shown to apply the same.
 const RULE_FILES: &[&str] = &["_redirects", "_headers"];
@@ -415,12 +425,23 @@ fn denied(name: String) -> Failure {
 }
 
 /// The refusal for a symbolic link the candidate would otherwise serve.
-fn symlink(name: String) -> Failure {
+pub(super) fn symlink(name: String) -> Failure {
     fail(
         &file_pointer(&name),
         format!("{SYMLINK}: {name} is a symbolic link, and the candidate copies only regular files inside the project"),
     )
     .located(name, 1, 1)
+}
+
+/// [`symlink`], once for each link: several files can be behind it.
+pub(super) fn refuse_link(errors: &mut Vec<Failure>, name: String) {
+    let failure = symlink(name);
+    if !errors
+        .iter()
+        .any(|e| e.pointer == failure.pointer && e.reason == failure.reason)
+    {
+        errors.push(failure);
+    }
 }
 
 fn walk(fs: &dyn Fs, root: &Path, dir: &Path, tree: &mut Tree, denied: bool) {
@@ -528,35 +549,36 @@ pub(super) fn sweep(
     for path in &denied {
         errors.push(self::denied(super::slash(path)));
     }
-    // A link inside a source root is the converters' to refuse; anywhere else it would be served.
+    // The client entry behind a link: no converter was given it.
+    let client = super::client_path(config.map(|(_, value, _)| value));
+    let client_link = super::link(fs, root, &client);
+    let mut client_reported = client_link.is_some();
+    if let Some(link) = client_link {
+        refuse_link(errors, link);
+    }
+    // Any other link inside a source root is the converters' to refuse when they reach it; anywhere
+    // else it would be served.
     for link in &links {
         let name = super::slash(link);
         let first = name.split('/').next().unwrap_or("");
         if SOURCE_ROOTS.contains(&first) && first != "pages" {
             continue;
         }
-        errors.push(symlink(name));
+        refuse_link(errors, name);
     }
-    let mut client_reported = false;
     let mut posts_reported = false;
     // 0.8 built a client with no pages as the whole site and generated its index.html, shadowing
     // the author's (zero-compile's `standaloneClient`). The client is `runtime.client` wherever it
     // lives, as the client conversion resolves it.
     let client_app = client_entry.is_some() && !files.iter().any(|f| f.starts_with("pages") && super::pages::routed(f));
-    let client_root = client_entry
-        .and_then(|e| e.iter().next())
-        .map(|c| c.to_string_lossy().into_owned())
-        .filter(|c| {
-            !SOURCE_ROOTS.contains(&c.as_str()) && client_entry.is_some_and(|e| e.parent() != Some(Path::new("")))
-        });
     for relative in files {
         let name = super::slash(&relative);
         let at = file_pointer(&name);
         let first = name.split('/').next().unwrap_or("");
         let file = |e: Failure| e.located(name.clone(), 1, 1);
-        // The client app's own directory (runtime.client outside client/), and its entry file.
-        let in_client =
-            first == "client" || client_root.as_deref() == Some(first) || client_entry.is_some_and(|e| relative == e);
+        // client/ held only source. An entry elsewhere (`content/main.tsx`) is source on its own: 0.8
+        // served the content beside it, and `served` knows the code it didn't.
+        let in_client = first == "client" || client_entry.is_some_and(|e| relative == e);
         if in_client {
             // One error for the client: its files are one app, built by 0.8 into client.js.
             if !client_carried && !client_reported {
@@ -566,11 +588,11 @@ pub(super) fn sweep(
             continue;
         }
         // zero-compile's ZERO_STRUCTURAL_COLLECTIONS: without a declared `collections.posts`, 0.8
-        // rebuilt content/posts/ into the Space's native posts on every publish (and also served the
-        // files). The candidate adopts the existing post rows but doesn't rebuild them, so its posts
-        // would stop following these files. A declared `posts` collection had no such default:
-        // 0.8 only served the files, as the candidate does, and its `sync` has its own error.
-        if name.starts_with("content/posts/") && !declares_posts {
+        // rebuilt the documents in content/posts/ into the Space's native posts on every publish (and
+        // also served them). The candidate adopts the existing post rows but doesn't rebuild them, so
+        // its posts would stop following these files. A declared `posts` collection had no such
+        // default: 0.8 only served the files, as the candidate does, and its `sync` has its own error.
+        if native_post(&name) && !declares_posts {
             if !posts_reported {
                 posts_reported = true;
                 errors.push(file(fail(

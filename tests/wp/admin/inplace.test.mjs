@@ -461,6 +461,17 @@ title: Grid example
     await page.close();
   });
 
+  await t.test('the editor loads the blocks\' styles together', async () => {
+    for (const route of ['/wp-json/wp/v2/editor/assets', '/?rest_route=/wp/v2/editor/assets']) {
+      const response = await fetch(url + route, { headers });
+      assert.equal(response.status, 200);
+      const { styles } = await response.json();
+      const files = Object.values(styles).map((style) => String(style.src));
+      assert.ok(files.some((file) => file.includes('/css/dist/block-library/style')), route);
+      assert.deepEqual(files.filter((file) => file.includes('/wp-includes/blocks/')), [], route);
+    }
+  });
+
   await t.test('edit the post title and cover in the layout without changing the body', async () => {
     const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };
     const body = '<!-- wp:paragraph -->\n<p>Article body</p>\n<!-- /wp:paragraph -->';

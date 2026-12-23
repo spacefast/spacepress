@@ -75,7 +75,7 @@ beforeAll( () => {
 		},
 		'demo/tiers': {
 			tag: 'Tiers',
-			attributes: { tiers: { type: 'array' } },
+			attributes: { tiers: { type: 'array' }, title: { type: 'string' } },
 			fields: { tiers: { kind: 'list', label: 'Tiers', item: { kind: 'object', label: '', required: [ 'label', 'href' ], fields: {
 				label: { kind: 'text', label: 'Label' }, href: { kind: 'url', label: 'Href' },
 			} } } },
@@ -450,7 +450,7 @@ describe( 'links and fixed text on a React page', () => {
 			const { edit: Edit } = blocks.getBlockType( 'demo/tiers' );
 			function Tiers() {
 				const [ attributes, setAttributes ] = element.useState( { tiers } );
-				set = ( next ) => act( () => setAttributes( { tiers: next } ) );
+				set = ( next, more ) => act( () => setAttributes( { tiers: next, ...more } ) );
 				return <components.SlotFillProvider><Edit attributes={ attributes } isSelected setAttributes={ setAttributes } /></components.SlotFillProvider>;
 			}
 			render( <Tiers /> );
@@ -509,6 +509,20 @@ describe( 'links and fixed text on a React page', () => {
 			await settle();
 			set( [ tiers[ 1 ], tiers[ 0 ] ] );
 			set( tiers );
+			await settle();
+			await act( async () => { fireEvent.click( document.querySelector( 'li a' ) ); } );
+			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );
+		} );
+
+		it( 'edits an item again once Undo puts it back, whatever else changed', async () => {
+			fireEvent.blur( document.querySelector( 'li a' ) );
+			await settle();
+			apiFetch.mockRejectedValue( new Error( 'offline' ) );
+			set( tiers, { title: 'New' } );
+			set( [ tiers[ 1 ], tiers[ 0 ] ], { title: 'New' } );
+			await act( async () => { fireEvent.click( document.querySelector( 'li a' ) ); } );
+			expect( screen.queryByLabelText( 'Text' ) ).toBeNull();
+			set( tiers, { title: 'New' } );
 			await settle();
 			await act( async () => { fireEvent.click( document.querySelector( 'li a' ) ); } );
 			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );

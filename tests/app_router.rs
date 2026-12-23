@@ -11019,7 +11019,7 @@ export default async function Index() { const note = await db.notes.get({ slug: 
             r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
 export default function Studio() {
   const sessions = ["Print", "Bind"];
-  return <main><h1>Studio hours</h1><a href="/about">About</a>
+  return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;

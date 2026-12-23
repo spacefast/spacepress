@@ -2,6 +2,7 @@ mod templates;
 
 use crate::config::{Entry, Failure, Report, entry, fail, io};
 use crate::project;
+use crate::zero::unlinked;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, Expression, ImportDeclarationSpecifier, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild,
@@ -57,6 +58,7 @@ fn candidate(
     let mut source = BTreeMap::from([(PathBuf::from("spacepress.config.ts"), project::EMPTY_CONFIG.to_owned())]);
     let mut assets = BTreeMap::new();
     let mut page_directories = BTreeSet::new();
+    unlinked(&Disk, &root, Path::new(astro_content::CONFIG))?;
     if let Some((_, schema)) = astro_content::module(&Disk, &root, &spacepress::layout::Layout::default())
         .map_err(|d| fail("/src/content.config.ts", diag::render(&d, &root)).spanned(d.span, &root))?
     {
@@ -91,6 +93,7 @@ fn candidate(
     let mut integration_review = false;
     for config in &configs {
         let at = format!("/{config}");
+        unlinked(&Disk, &root, Path::new(config))?;
         let config = fs::read_to_string(root.join(config)).map_err(|err| fail(&at, err.to_string()))?;
         integration_review |= !middleware_free_config(&config);
     }
@@ -421,6 +424,7 @@ fn static_element(el: &JSXElement<'_>) -> bool {
 }
 
 fn files_under(root: &Path, relative: &Path) -> Result<Vec<PathBuf>, Failure> {
+    unlinked(&Disk, root, relative)?;
     let path = root.join(relative);
     let at = relative.to_string_lossy();
     let report = |e: std::io::Error| fail(&format!("/{at}"), e.to_string());

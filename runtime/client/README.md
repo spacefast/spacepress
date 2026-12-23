@@ -246,5 +246,5 @@ Import either the folder or `client.js` in one app, not both. They are two separ
 If your app has a type with the name of one of the client's, such as `SignedIn`, that name is your app's here,
 and the client's is `SpacePress$SignedIn`. `react` and `cart-react` export the client's own types by their names.
 A few names stay the client's, and your app's type gets the suffix `Row`, as in `WooCartClientRow`: its main types
-such as `Client`, `Query` and `Session`, and `PageOptions`, `WooCartItem`, `WooCartTotals`, `WooAddress`,
+such as `Client`, `Query` and `Session` (a global can't have one of these), and `PageOptions`, `WooCartItem`, `WooCartTotals`, `WooAddress`,
 `WooShippingPackage`, `WooCart`, `WooStoreError` and `WooCartClient` (the `Woo` names only in an app with a store).

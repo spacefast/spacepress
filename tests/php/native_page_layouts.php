@@ -40,7 +40,21 @@ function fetch_page( string $url, string $cookie = '' ): array {
 	);
 }
 
-$site = wpSite( $argv[1], array( 'wpContent' => $argv[2] ) );
+$site = wpSite(
+	$argv[1],
+	array(
+		'wpContent' => $argv[2],
+		'muPlugins' => array(
+			'uncached' => <<<'PHP'
+<?php
+add_shortcode('uncached', static function (): string {
+    defined('DONOTCACHEPAGE') || define('DONOTCACHEPAGE', true);
+    return 'Yours alone.';
+});
+PHP,
+		),
+	)
+);
 wp_set_current_user( 1 );
 
 $plugin = \SpacePress\Wp\Runtime::plugin();
@@ -83,6 +97,16 @@ if ( is_wp_error( $custom_id ) ) {
 $relevant_after_custom = \SpacePress\Wp\Editing::pages_relevant( $plugin );
 
 $saved_layout = $canvas( $custom_id );
+// A shortcode asks page caches to leave its page alone, as many plugins' do.
+wp_insert_post(
+	array(
+		'post_type'    => 'page',
+		'post_title'   => 'Cart like',
+		'post_name'    => 'cart-like',
+		'post_status'  => 'publish',
+		'post_content' => '[uncached]',
+	)
+);
 wp_insert_post(
 	array(
 		'post_type'     => 'page',
@@ -146,6 +170,9 @@ echo json_encode(
 		'relevant_after_custom' => $relevant_after_custom,
 		'home'                  => $summary( fetch_page( "$url/" ) ),
 		'native_slug'           => $summary( fetch_page( "$url/legal-notice/" ) ),
+		'native_other_query'    => fetch_page( "$url/legal-notice/?sort=new" )['cache'],
+		'native_opted_out'      => fetch_page( "$url/cart-like/" )['cache'],
+		'native_viewer_cookie'  => fetch_page( "$url/legal-notice/", 'comment_author_x=Ada' )['cache'],
 		'native_id'             => $summary( fetch_page( "$url/?page_id=$custom_id" ) ),
 		'protected'             => $summary( fetch_page( "$url/private-preview/" ) ),
 		'wrong_password'        => $summary( fetch_page( "$url/private-preview/", $cookie( 'wrong' ) ) ),

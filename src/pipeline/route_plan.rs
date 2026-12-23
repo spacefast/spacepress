@@ -138,6 +138,31 @@ pub(super) fn build(
             fixed_purge,
         });
     }
+    if let Some(layout) = &mut app.page_layout {
+        let files: Vec<_> = layout.layouts.iter().filter_map(|path| app.files.get(path)).collect();
+        let pending = files.iter().filter_map(|file| file.component.as_deref()).collect();
+        let (dependencies, reads_private, _) = analyze(
+            pending,
+            Vec::new(),
+            effects,
+            calls,
+            &schema.collections,
+            &schema.globals,
+        );
+        let private = reads_private || files.iter().any(|file| file.guard.is_some());
+        layout.plan = Some(RoutePlan {
+            // What the WordPress page inside the layouts reads is not known here.
+            class: if private {
+                CacheClass::RequestPrivate
+            } else {
+                CacheClass::Unknown
+            },
+            window: if private { 0 } else { 300 },
+            dependencies: dependencies.into_iter().collect(),
+            search: Vec::new(),
+            fixed_purge: false,
+        });
+    }
     clashes
 }
 

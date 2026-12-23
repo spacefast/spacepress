@@ -483,8 +483,22 @@ final class AppRouter {
 			'styles'   => $layout['styles'] ?? array(),
 			'preloads' => $layout['preloads'] ?? array(),
 			'guards'   => $layout['guards'] ?? array(),
-			'plan'     => array( 'class' => 'request-private' ),
+			'plan'     => array(
+				'class'      => $this->shares_native( $post ) && 'request-private' !== ( $layout['plan']['class'] ?? 'request-private' ) ? 'unknown' : 'request-private',
+				'search'     => array(),
+				'fixedPurge' => false,
+			),
 		);
+	}
+
+	/**
+	 * Whether a shared cache may keep a native Page or post, as far as WordPress goes: it is public,
+	 * has no password, and is asked for at its permalink, the address a save purges. Other post types
+	 * (a Woo product's stock) change without a save.
+	 */
+	private function shares_native( \WP_Post $post ): bool {
+		return in_array( $post->post_type, array( 'page', 'post' ), true ) && 'publish' === $post->post_status && '' === $post->post_password
+			&& (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) === (string) wp_parse_url( (string) get_permalink( $post ), PHP_URL_PATH );
 	}
 
 	/** Native pages use the same layout in an auto-draft, a published editor and a visitor request. */
@@ -1260,7 +1274,7 @@ final class AppRouter {
 		if ( null !== $moved ) {
 			// Purges only emit canonical URLs: share non-canonical trailing-slash redirects only when
 			// the render read no dynamic DB/global state (so unpublishing an item never leaves a cached 301).
-			$static    = ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === EditableTsx::without_text( $also ?? array() );
+			$static    = null === $native && ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === EditableTsx::without_text( $also ?? array() );
 			$shareable = $static && $this->shareable_redirect( $route, $viewer, $raw_uri, $moved );
 			self::send_filtered_redirect( $moved, 301, true, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
@@ -1274,7 +1288,9 @@ final class AppRouter {
 		$anonymous = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
 			&& ! \SpacePress\Render\Cache::visitorPrivate()
 			&& \SpacePress\Render\Cache::shareable( $uri, $declared );
-		$guarded   = array() !== $guards || 'request-private' === ( $plan['class'] ?? null );
+		// A shortcode or block in a native page can ask page caches to leave it alone.
+		$guarded = array() !== $guards || 'request-private' === ( $plan['class'] ?? null )
+			|| ( null !== $native && defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE );
 		if ( 404 === $status && $shareable_miss ) {
 			// Shareable 404s use a short edge TTL and skip the read index; document() cancels Batcache.
 			$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

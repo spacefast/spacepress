@@ -1124,6 +1124,11 @@ Run `spacepress check --json` and inspect `routePlan` for each route's cache cla
 
 WordPress can make a response private at runtime. Examples include signed-in requests, WooCommerce cart requests, and pages that set a cookie.
 
+A public page or post made in WordPress is cached the same way at its permalink,
+unless its layout is `request-private`. Saving it purges its URL. A block inside
+it that lists other content can stay up to one cache window behind. Pages with a
+password stay private, and so does a page whose plugin defines `DONOTCACHEPAGE`.
+
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 
 SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. It automatically prebuilds eligible code-only pages on apps without a WooCommerce store, locale routing, or compiled WordPress hooks. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.

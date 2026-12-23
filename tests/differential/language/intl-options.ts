@@ -71,4 +71,16 @@ export const wideBigInts = run(() => {
   ];
 });
 
+export const dayPeriods = run(() => {
+  const nine = new Date("1970-01-01T09:05:00Z");
+  return [
+    nine.toLocaleTimeString("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit", dayPeriod: "long" }),
+    nine.toLocaleTimeString("en-US", { timeZone: "UTC", hour: "numeric", dayPeriod: "short" }),
+    nine.toLocaleTimeString("en-GB", { timeZone: "UTC", hour: "numeric", dayPeriod: "long" }),
+    nine.toLocaleTimeString("en-GB", { timeZone: "UTC", hour: "numeric", hour12: true, dayPeriod: "long" }),
+    new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric", dayPeriod: "long" }).formatToParts(nine),
+    ["en-US", "en-GB"].map((tag) => new Intl.DateTimeFormat(tag, { timeZone: "UTC", hour: "numeric", dayPeriod: "long" }).resolvedOptions().dayPeriod ?? "unused"),
+  ];
+});
+
 export default defineConfig({ name: "language-intl-options" });

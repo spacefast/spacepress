@@ -344,6 +344,20 @@ final class JsIntl {
 			if ( ! is_string( $pattern ) || '' === $pattern ) {
 				$pattern = $skeleton;
 			}
+			$day_period = self::string_option( $opts, 'dayPeriod', array( 'long', 'short', 'narrow' ), null );
+			if ( null !== $day_period && null !== self::string_option( $opts, 'hour', array(), null ) ) {
+				// "in the morning" takes the place of AM/PM, so a 24-hour pattern has neither.
+				$field = match ( $day_period ) {
+					'long'   => 'BBBB',
+					'short'  => 'B',
+					'narrow' => 'BBBBB',
+				};
+				$pattern = str_replace( "\u{202F}", ' ', $pattern );
+				$pattern = preg_replace( "/'[^']*'(*SKIP)(*FAIL)|[abB]+/", $field, $pattern, -1, $shown ) ?? $pattern;
+				if ( $shown > 0 ) {
+					$resolved['dayPeriod'] = $day_period;
+				}
+			}
 			$formatter = new \IntlDateFormatter( $icu_locale, \IntlDateFormatter::NONE, \IntlDateFormatter::NONE, $tz, \IntlDateFormatter::TRADITIONAL, $pattern );
 		}
 

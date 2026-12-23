@@ -483,8 +483,26 @@ final class AppRouter {
 			'styles'   => $layout['styles'] ?? array(),
 			'preloads' => $layout['preloads'] ?? array(),
 			'guards'   => $layout['guards'] ?? array(),
-			'plan'     => array( 'class' => 'request-private' ),
+			'plan'     => array(
+				'class'      => $this->shares_native( $post ) && 'request-private' !== ( $layout['plan']['class'] ?? 'request-private' ) ? 'unknown' : 'request-private',
+				'search'     => array(),
+				'fixedPurge' => false,
+			),
 		);
+	}
+
+	/**
+	 * Whether a shared cache may keep a native Page or post, as far as WordPress goes: it is public,
+	 * has no password or read rule, and is asked for at its permalink, the address a save purges. Other
+	 * post types (a Woo product's stock) change without a save.
+	 */
+	private function shares_native( \WP_Post $post ): bool {
+		$kind = CoreAccess::collection( $post->post_type );
+		if ( null !== $kind && array( 'role' => 'anyone' ) !== \SpacePress\Access::collectionRules( $this->plugin->schema->collection( $kind ) )['read'] ) {
+			return false;
+		}
+		return in_array( $post->post_type, array( 'page', 'post' ), true ) && 'publish' === $post->post_status && '' === $post->post_password
+			&& (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) === (string) wp_parse_url( (string) get_permalink( $post ), PHP_URL_PATH );
 	}
 
 	/** Native pages use the same layout in an auto-draft, a published editor and a visitor request. */
@@ -721,7 +739,7 @@ final class AppRouter {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
 				$viewer = CoreAccess::viewer();
-				if ( null === $viewer ) {
+				if ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) ) {
 					$this->notFound();
 				}
 				// Core normally canonicalizes these requests later on template_redirect.
@@ -1289,6 +1307,10 @@ final class AppRouter {
 				(int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ),
 			);
 			$also                          = EditableTsx::recorded( $also, (string) $route['id'], $uri );
+			if ( null !== $native ) {
+				// The page itself, and the ancestors whose slugs are in its address.
+				$also = array( ...$also, ...array_map( \SpacePress\Render\Cache::post_key( ... ), array( $native->ID, ...get_post_ancestors( $native ) ) ) );
+			}
 			if ( $shared && ! RoutePlan::covers( $plan, (string) $route['pattern'], $uri, $reads, $also ) ) {
 				$shared = \SpacePress\Render\Cache::record( $uri, $reads, $also, $declared );
 			}
@@ -1315,6 +1337,7 @@ final class AppRouter {
 	private function shareable_redirect( array $route, Viewer $viewer, string $raw_uri, string $location ): bool {
 		$plan = $route['plan'] ?? array();
 		return ! $this->rewritten_miss
+			&& ! str_starts_with( (string) $route['id'], 'native-page:' )
 			&& array() === $route['guards']
 			&& 'request-private' !== ( $plan['class'] ?? null )
 			&& null === $viewer->user

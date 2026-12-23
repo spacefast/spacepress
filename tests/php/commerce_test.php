@@ -338,8 +338,8 @@ foreach ( array( '/shop/', '/shop/home/', '/products/ceramic-mug/' ) as $path ) 
 	);
 	check( "neither shared response sets a cookie at $path", ! isset( $guestHeaders['set-cookie'] ) && ! isset( $cartHeaders['set-cookie'] ) );
 }
-// A page the theme renders is not an app page: Woo keeps the cart session there and prints its
-// cart-dependent prefetch links, so that answer is the cart visitor's alone.
+// Woo keeps the cart session on a page made in WordPress and prints its cart-dependent prefetch
+// links there, so that answer is the cart visitor's alone.
 $themePage                                = '/' . get_page_uri(
 	wp_insert_post(
 		array(
@@ -353,10 +353,10 @@ $themePage                                = '/' . get_page_uri(
 ) . '/';
 [$themeStatus, $themeHeaders, $themeHtml] = $guestRequest( $anonymousHttp, $themePage );
 [$themeCartStatus, $themeCartHeaders, $themeCartHtml] = $guestRequest( $cartHttp, $themePage );
-eq( 'Woo prints its cart prefetch links on a theme page only for a cart', array( substr_count( (string) $themeHtml, "rel='prefetch'" ) === 0, substr_count( (string) $themeCartHtml, "rel='prefetch'" ) > 0 ), array( true, true ) );
-check( 'a theme page is not private for a visitor without a cart', 200 === $themeStatus && ! str_contains( $themeHeaders['cache-control'] ?? '', 'no-store' ), $themeHeaders );
+eq( 'Woo prints its cart prefetch links on a WordPress page only for a cart', array( substr_count( (string) $themeHtml, "rel='prefetch'" ) === 0, substr_count( (string) $themeCartHtml, "rel='prefetch'" ) > 0 ), array( true, true ) );
+check( 'a WordPress page is shared between visitors without a cart', 200 === $themeStatus && str_starts_with( $themeHeaders['cache-control'] ?? '', 'public,' ) && ( $themeHeaders['a8c-edge-cache'] ?? '' ) === 'cache', $themeHeaders );
 check(
-	'a theme page is private for a cart cookie visitor',
+	'a WordPress page is private for a cart cookie visitor',
 	200 === $themeCartStatus && str_contains( $themeCartHeaders['cache-control'] ?? '', 'private, no-store' )
 	&& ( $themeCartHeaders['a8c-edge-cache'] ?? '' ) === 'no-cache' && isset( $themeCartHeaders['x-test-batcache-cancel'] ),
 	$themeCartHeaders

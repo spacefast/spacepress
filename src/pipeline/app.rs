@@ -1439,6 +1439,7 @@ pub(super) fn register(
             preloads,
             error: nearest_error(target, &files),
             layouts,
+            plan: None,
         }
     });
     let mut routes: Vec<AppRoute> = program.app.routes.iter().map(route).collect();

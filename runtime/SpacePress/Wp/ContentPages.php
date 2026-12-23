@@ -732,7 +732,7 @@ final class ContentPages {
 		return self::page_html( $post, $body );
 	}
 
-	/** Native routes are request-private, so WordPress can honor the visitor's password cookie. */
+	/** A Page with a password is never shared ({@see AppRouter::shares_native()}), so WordPress can honor the visitor's cookie. */
 	public static function native_html( \WP_Post $post ): Html {
 		return self::page_html( $post, post_password_required( $post ) ? get_the_password_form( $post ) : self::content( $post ) );
 	}

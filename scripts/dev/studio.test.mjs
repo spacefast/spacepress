@@ -268,6 +268,7 @@ async function standInSite(t) {
     const mode = process.argv[2];
     const fail = (message) => { console.error(message); process.exitCode = 1; };
     if (mode === 'list') console.log(JSON.stringify([{ path: process.argv[process.argv.indexOf('--path') + 1] }]));
+    if (mode === 'status' || mode === 'wp') await step(mode);
     if (mode === 'status') console.log(JSON.stringify({ isOnline: existsSync('online'), wpVersion: '7.2', siteUrl: 'http://127.0.0.1:${server.address().port}' }));
     if (mode === 'wp' && process.argv[4] === 'list') console.log('[{"name":"spacepress-runtime"}]');
     if (mode === 'start') {
@@ -423,6 +424,44 @@ test('dev stop leaves a site that was started again running', { timeout: 30000 }
   // The new session ignores a request that names the earlier one.
   assert.equal(JSON.parse(await readFile(join(site.state, 'stop'), 'utf8')), sessions[0]);
   assert.equal(await site.has('online'), true);
+});
+
+test('dev stop leaves a later completed start running, and stops the one it asked', { timeout: 30000 }, async (t) => {
+  const site = await standInSite(t);
+  assert.equal((await site.start('--no-watch').ended).code, 0);
+  const [stateFile, sessionFile] = ['state.json', 'session.json'].map((name) => join(site.state, name));
+  const later = JSON.parse(await readFile(stateFile, 'utf8'));
+  const asked = site.run('-e', 'setInterval(() => {}, 1000)').pid;
+  for (const [session, code, stops] of [[later.session, 1, 0], [asked, 0, 1]]) {
+    await rm(stateFile);
+    await writeFile(sessionFile, JSON.stringify({ pid: asked }));
+    const stop = site.stop();
+    await until(t, () => site.has('app/.sp/dev/stop'));
+    // A start completes, and no session is left when the command takes the lock.
+    await writeFile(stateFile, JSON.stringify({ ...later, session }));
+    await rm(sessionFile);
+    const ended = await stop.ended;
+    assert.equal(ended.code, code, ended.stderr);
+    if (code) assert.match(ended.stderr, /started again, so it was left running/);
+    assert.equal(await site.count('stop'), stops);
+    assert.equal(await site.has('online'), Boolean(code));
+    assert.equal(await site.locked(), false);
+  }
+});
+
+test('a start cancelled while it reads the site changes nothing on it', { timeout: 30000 }, async (t) => {
+  const site = await standInSite(t);
+  const watcher = await site.watch();
+  const reads = await site.count('status');
+  await site.set('hold-status');
+  await site.unset('hold-start');
+  await until(t, async () => await site.count('status') > reads);
+  const stop = site.stop();
+  await until(t, () => site.has('app/.sp/dev/stop'));
+  await site.unset('hold-status');
+  assert.match((await watcher.ended).stderr, /start was cancelled/);
+  assert.equal((await stop.ended).code, 0);
+  assert.equal(await site.count('wp'), 0);
 });
 
 test('a watcher whose output is closed still stops the site and releases the session', { timeout: 30000 }, async (t) => {

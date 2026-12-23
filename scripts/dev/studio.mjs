@@ -316,7 +316,10 @@ export async function lock(state, purpose = {}) {
 // for another stop. A start that comes later is not this command's to stop.
 async function lockToStop(state) {
   const current = () => json(join(state, 'session.json')).catch(() => null);
+  const completed = () => json(join(state, 'state.json')).catch(() => null);
+  const startedAgain = () => new Error('The site was started again, so it was left running. Run spacepress dev stop again to stop it.');
   const asked = await current();
+  const before = await completed();
   const deadline = Date.now() + 300000;
   // Claiming takes milliseconds: one that lasts was interrupted.
   let claimDeadline = 0;
@@ -324,14 +327,20 @@ async function lockToStop(state) {
     const session = await current();
     if (sessionAlive(session)) {
       if (startAlive(session)) {
-        if (session.pid !== asked?.pid) throw new Error('The site was started again, so it was left running. Run spacepress dev stop again to stop it.');
+        if (session.pid !== asked?.pid) throw startedAgain();
         await atomicJson(join(state, 'stop'), session.pid);
       }
       claimDeadline = 0;
     } else {
       claimDeadline ||= Date.now() + 10000;
-      try { return await lock(state, { stop: true }); }
-      catch (error) { if (!error.busy || Date.now() > claimDeadline) throw error; }
+      try {
+        const release = await lock(state, { stop: true });
+        // A --no-watch start can have come and gone since. The start that was asked may still have completed.
+        const latest = await completed();
+        if (!latest || latest.startedAt === before?.startedAt || latest.session === asked?.pid) return release;
+        await release();
+        throw startedAgain();
+      } catch (error) { if (!error.busy || Date.now() > claimDeadline) throw error; }
     }
     if (Date.now() > deadline) throw new Error('Stop requested; the current build has not finished yet.');
     await new Promise((done) => setTimeout(done, 100));
@@ -1354,6 +1363,7 @@ async function main() {
     // No session yet: a signal left by a process that was killed is not this one's.
     await publish(null);
     if (!startupError) {
+      await checkCancelled();
       await configure(allowDestructive);
       allowDestructive = false;
       publishedRevision = initialRevision;

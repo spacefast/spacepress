@@ -76,7 +76,15 @@ final class ImageCache {
 			Versions::advance( $db, self::KIND, array( 'render', ...$scopes ) );
 		} catch ( DbError ) {
 			// A single failed batch must not strand stale files on other hosts.
-			Versions::advance( $db, self::KIND, array( 'render', 'all' ) );
+			try {
+				Versions::advance( $db, self::KIND, array( 'render', 'all' ) );
+			} catch ( DbError $error ) {
+				if ( array() === $paths ) {
+					throw $error; // Wp\Purges is about to read the index, and purges the whole host instead
+				}
+				// The host's page cache listens on the same action, and must still hear of the write.
+				error_log( 'SpacePress image cache purge failed: ' . $error::class );
+			}
 		}
 	}
 

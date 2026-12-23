@@ -377,6 +377,31 @@ final class Runtime {
 		Migrator::locked( new Connection( $wpdb ), 'sp_runtime_tables', array( self::class, 'applySystemTables' ) );
 	}
 
+	/**
+	 * Runs $fn with $blog current: a write can be made on another blog of the network, and the request
+	 * switched back, before its transaction ends. WordPress has switched by the time a `switch_blog`
+	 * listener can throw, so $fn still runs, and the request always returns to its own blog.
+	 */
+	public static function on_blog( int $blog, callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match the runtime's other callback parameters.
+		if ( get_current_blog_id() === $blog ) {
+			return $fn();
+		}
+		try {
+			try {
+				switch_to_blog( $blog );
+			} catch ( \Throwable $error ) {
+				if ( get_current_blog_id() !== $blog ) {
+					throw $error;
+				}
+				error_log( '[spacepress] a switch_blog listener failed: ' . $error::class );
+			}
+
+			return $fn();
+		} finally {
+			restore_current_blog();
+		}
+	}
+
 	/** Shared system tables (jobs, receipts, …): idempotent DDL, recorded by tablesVersion(). */
 	public static function applySystemTables(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wpdb;

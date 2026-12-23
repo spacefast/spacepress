@@ -172,19 +172,14 @@ async function renderIn(entry: string, scratch: string): Promise<ModuleResult> {
   // Module work (see exclusive.ts): never while any caller has the serializer's DOM globals installed.
   return exclusive("module", async (): Promise<ModuleResult> => {
     await writeFile(bundlePath, code);
-    let namespace: { default?: unknown };
     try {
-      namespace = (await import(pathToFileURL(bundlePath).href)) as { default?: unknown };
-    } catch (error) {
-      return { nodes: [], diagnostics: [failure(error, entry, bundlePath, map, scratch, sourceRoot)] };
-    }
-    if (typeof namespace.default !== "function") {
-      return {
-        nodes: [],
-        diagnostics: [{ code: "default_export_missing", severity: "error", message: `${path.basename(entry)} has no default export.`, hint: "Export a function component as the default export.", loc: { file: entry, line: 1, column: 1 } }],
-      };
-    }
-    try {
+      const namespace = (await import(pathToFileURL(bundlePath).href)) as { default?: unknown };
+      if (typeof namespace.default !== "function") {
+        return {
+          nodes: [],
+          diagnostics: [{ code: "default_export_missing", severity: "error", message: `${path.basename(entry)} has no default export.`, hint: "Export a function component as the default export.", loc: { file: entry, line: 1, column: 1 } }],
+        };
+      }
       // Normalizing here keeps a non-content return value (`() => new Date()`) inside the
       // same diagnostic boundary as a throw from inside the JSX.
       return { nodes: toContentNodes((namespace.default as () => unknown)(), { file: entry, line: 1, column: 1 }), diagnostics: [] };

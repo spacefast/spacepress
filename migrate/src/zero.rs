@@ -480,9 +480,11 @@ fn convert(
         &transformed.get_paths,
         &mut report.errors,
     );
-    // A static file never replaces a generated client file; that would be a silent drop.
-    for path in client_files.keys() {
-        if static_files.files.remove(path).is_some() {
+    // A static file never replaces a different generated client file; that would be a silent drop.
+    // A stylesheet the client imports from content/ is both, with the same text.
+    for (path, text) in &client_files {
+        if static_files.files.get(path).is_some_and(|carried| carried != text) {
+            static_files.files.remove(path);
             let name = path.trim_start_matches("public/").to_string();
             static_files.carried.retain(|c| *c != name);
             report.errors.push(

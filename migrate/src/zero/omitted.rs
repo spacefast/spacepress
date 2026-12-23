@@ -545,20 +545,14 @@ pub(super) fn sweep(
     // the author's (zero-compile's `standaloneClient`). The client is `runtime.client` wherever it
     // lives, as the client conversion resolves it.
     let client_app = client_entry.is_some() && !files.iter().any(|f| f.starts_with("pages") && super::pages::routed(f));
-    let client_root = client_entry
-        .and_then(|e| e.iter().next())
-        .map(|c| c.to_string_lossy().into_owned())
-        .filter(|c| {
-            !SOURCE_ROOTS.contains(&c.as_str()) && client_entry.is_some_and(|e| e.parent() != Some(Path::new("")))
-        });
     for relative in files {
         let name = super::slash(&relative);
         let at = file_pointer(&name);
         let first = name.split('/').next().unwrap_or("");
         let file = |e: Failure| e.located(name.clone(), 1, 1);
-        // The client app's own directory (runtime.client outside client/), and its entry file.
-        let in_client =
-            first == "client" || client_root.as_deref() == Some(first) || client_entry.is_some_and(|e| relative == e);
+        // client/ held only source. An entry elsewhere (`content/main.tsx`) is source on its own: 0.8
+        // served the content beside it, and `served` knows the code it didn't.
+        let in_client = first == "client" || client_entry.is_some_and(|e| relative == e);
         if in_client {
             // One error for the client: its files are one app, built by 0.8 into client.js.
             if !client_carried && !client_reported {

@@ -1757,15 +1757,15 @@ fn the_pages_layout_comes_from_the_configured_client_entry() {
     let site = temp.path().join("site");
     copy_tree(&fixture("site"), &site);
     let layout = std::fs::read_to_string(site.join("client/index.tsx")).unwrap();
-    std::fs::create_dir(site.join("web")).unwrap();
+    std::fs::create_dir(site.join("content")).unwrap();
     std::fs::write(
-        site.join("web/main.tsx"),
+        site.join("content/main.tsx"),
         layout.replace("class=\"site\"", "class=\"configured\""),
     )
     .unwrap();
     std::fs::write(
         site.join("sf.jsonc"),
-        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "./web/main.tsx" } }"#,
+        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "./content/main.tsx" } }"#,
     )
     .unwrap();
     let converted = |name: &str| {
@@ -1782,7 +1782,7 @@ fn the_pages_layout_comes_from_the_configured_client_entry() {
     };
     let (ok, report, out) = converted("both");
     assert!(ok, "{report:#}");
-    assert_eq!(mapped(&report), ["/web/main.tsx"], "{report:#}");
+    assert_eq!(mapped(&report), ["/content/main.tsx"], "{report:#}");
     let written = std::fs::read_to_string(out.join("sp/app/layout.tsx")).unwrap();
     assert!(written.contains("class=\"configured\""), "{written}");
 
@@ -1794,7 +1794,7 @@ fn the_pages_layout_comes_from_the_configured_client_entry() {
 
     // A layout that needs a port is refused at the file that holds it.
     std::fs::write(
-        site.join("web/main.tsx"),
+        site.join("content/main.tsx"),
         layout.replace("<nav>", "<nav onClick={() => {}}>"),
     )
     .unwrap();
@@ -1803,13 +1803,13 @@ fn the_pages_layout_comes_from_the_configured_client_entry() {
     let error = &report["errors"][0];
     assert_eq!(
         (&error["pointer"], &error["file"]),
-        (&"/web/main.tsx".into(), &"web/main.tsx".into()),
+        (&"/content/main.tsx".into(), &"content/main.tsx".into()),
         "{report:#}"
     );
 
     // A configured entry that is a link isn't followed, wherever it is.
-    for entry in ["web/main.tsx", "client/index.tsx"] {
-        let _ = std::fs::remove_dir_all(site.join("web"));
+    for entry in ["content/main.tsx", "client/index.tsx"] {
+        let _ = std::fs::remove_dir_all(site.join("content"));
         let path = site.join(entry);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(temp.path().join("outside.tsx"), &layout).unwrap();
@@ -1829,6 +1829,83 @@ fn the_pages_layout_comes_from_the_configured_client_entry() {
             .collect();
         assert_eq!(refused, [(&"Z08_OMITTED_SYMLINK".into(), &entry.into())], "{report:#}");
     }
+}
+
+/// `content/` holds code and content side by side: a client entry there takes no public file with it.
+#[test]
+fn a_client_entry_in_content_leaves_the_content_beside_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().join("site");
+    copy_tree(&fixture("site"), &site);
+    std::fs::create_dir(site.join("content")).unwrap();
+    std::fs::rename(site.join("client/index.tsx"), site.join("content/main.tsx")).unwrap();
+    std::fs::remove_dir(site.join("client")).unwrap();
+    std::fs::write(
+        site.join("sf.jsonc"),
+        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "content/main.tsx" } }"#,
+    )
+    .unwrap();
+    std::fs::write(site.join("content/guide.md"), "# Guide\n").unwrap();
+    std::fs::write(site.join("content/helpers.ts"), "export const x = 1;\n").unwrap();
+    let out = temp.path().join("out");
+    let (ok, report) = migrate(&site, &out, &["--space", "spc_migrate_test"]);
+    assert!(ok, "{report:#}");
+    assert!(out.join("sp/app/layout.tsx").is_file());
+    // 0.8 served the guide at /content/guide.md, and never the code beside it.
+    assert_eq!(
+        std::fs::read_to_string(out.join("public/content/guide.md")).unwrap(),
+        "# Guide\n"
+    );
+    let mut carried: Vec<_> = std::fs::read_dir(out.join("public/content"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    carried.sort();
+    assert_eq!(carried, ["guide.md"], "{report:#}");
+
+    // What can't be carried is still refused, native posts among it.
+    std::fs::create_dir(site.join("content/posts")).unwrap();
+    std::fs::write(site.join("content/posts/hello.md"), "# Hello\n").unwrap();
+    std::fs::write(site.join("content/logo.png"), [0x89, 0x50, 0xff]).unwrap();
+    let refused = |site: &Path, flags: &[&str]| -> Vec<(String, String)> {
+        let flags = [&["--space", "spc_migrate_test", "--dry-run"], flags].concat();
+        let (ok, report) = migrate(site, &temp.path().join("refused"), &flags);
+        assert!(!ok, "{report:#}");
+        let errors = report["errors"].as_array().unwrap().iter();
+        errors
+            .map(|e| (e["code"].as_str().unwrap().into(), e["file"].as_str().unwrap().into()))
+            .collect()
+    };
+    let expected = [
+        ("Z08_OMITTED_STATIC".to_string(), "content/logo.png".to_string()),
+        ("Z08_OMITTED_POSTS".to_string(), "content/posts/hello.md".to_string()),
+    ];
+    assert_eq!(refused(&site, &[]), expected);
+
+    // The same for a client app without pages, whose own stylesheet travels once.
+    let app = temp.path().join("app");
+    copy_tree(&fixture("client-elsewhere"), &app);
+    std::fs::rename(app.join("web"), app.join("content")).unwrap();
+    std::fs::write(
+        app.join("sf.jsonc"),
+        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "content/main.tsx" } }"#,
+    )
+    .unwrap();
+    let entry = std::fs::read_to_string(app.join("content/main.tsx")).unwrap();
+    std::fs::write(app.join("content/main.tsx"), format!("import \"./app.css\";\n{entry}")).unwrap();
+    std::fs::write(app.join("content/app.css"), "p { color: red }\n").unwrap();
+    std::fs::write(app.join("content/guide.md"), "# Guide\n").unwrap();
+    let out = temp.path().join("app-out");
+    let (ok, report) = migrate(&app, &out, &["--space", "spc_migrate_test", "--zero-css", styles()]);
+    assert!(ok, "{report:#}");
+    assert!(out.join("public/content/guide.md").is_file(), "{report:#}");
+    assert_eq!(
+        std::fs::read_to_string(out.join("public/content/app.css")).unwrap(),
+        "p { color: red }\n"
+    );
+    std::fs::create_dir(app.join("content/posts")).unwrap();
+    std::fs::write(app.join("content/posts/hello.md"), "# Hello\n").unwrap();
+    assert_eq!(refused(&app, &["--zero-css", styles()]), expected[1..]);
 }
 
 #[test]

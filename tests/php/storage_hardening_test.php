@@ -1020,6 +1020,40 @@ problem( 'a cache hook that throws during ROLLBACK does not replace the refusal'
 remove_action( 'clean_post_cache', $throws );
 eq( '… rolled back, with every rollback callback run', array( $titled( 'Refused' ), $ended, $conn->inTransaction() ), array( 0, array( 'first rollback', 'second rollback' ), false ) );
 
+// A ROLLBACK the database refuses is not a cleanup step: the writes may still be there, so the caller sees
+// that error and not the refusal, which a seed's dry run would take for success.
+class TestFakeStuckMysqli extends TestFakeMysqli {
+	public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): \mysqli_result|bool {
+		if ( 'ROLLBACK' === $query ) {
+			// This fake has no real handle to read an error from, so it raises one as mysqli can.
+			throw new \mysqli_sql_exception( 'server has gone away' );
+		}
+		return parent::query( $query, $result_mode );
+	}
+}
+$stuck_hyper          = new TestFakeHyperDb();
+$stuck_hyper->primary = new TestFakeStuckMysqli( 'primary', $stuck_hyper->log );
+$stuck_conn           = new Connection( $stuck_hyper );
+$stuck_undone         = false;
+$stuck_error          = null;
+try {
+	$stuck_conn->transaction(
+		static function () use ( $stuck_conn, &$stuck_undone ): void {
+			$stuck_conn->run( 'UPDATE wp_posts SET post_title = ?', array( 'dry run' ) );
+			$stuck_conn->onRollback(
+				static function () use ( &$stuck_undone ): void {
+					$stuck_undone = true;
+				}
+			);
+			throw new \LogicException( 'expected refusal' );
+		}
+	);
+} catch ( \Throwable $e ) {
+	$stuck_error = $e;
+}
+eq( 'a failed ROLLBACK reaches the caller instead of the refusal', array( null === $stuck_error ? null : $stuck_error::class, $stuck_error?->getMessage() ), array( \mysqli_sql_exception::class, 'server has gone away' ) );
+eq( '… with the rollback callbacks run and the connection reset', array( $stuck_undone, $stuck_conn->inTransaction() ), array( true, false ) );
+
 // The same inside a savepoint, where the enclosing transaction goes on.
 $throws_nested = static fn () => throw new \RuntimeException( 'cache hook failed' );
 $inner         = null;

@@ -21,6 +21,7 @@ import './style.scss';
 import { useNavigateToEntity } from './use-navigate-to-entity';
 import useIconLabelsPreference from './use-icon-labels-preference';
 import { useRedirectOnSave } from './use-redirect-on-save';
+import { useStaleSaveNotice } from './use-stale-save-notice';
 
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs */
 const { Editor, FullscreenMode, BackButton, PreferencesModal } =
@@ -110,6 +111,7 @@ function SiteEditor( {
 	const editLink = requestedEditLink ?? entityEditorPath(postType, postId);
 	useIconLabelsPreference();
 	useRedirectOnSave( postType, postId, entityEditorPath );
+	useStaleSaveNotice( postType, postId );
 	const navigate = useNavigate();
 	const iframeBodyRef = useRef< HTMLElement >();
 	const inertRef = useRefEffect(

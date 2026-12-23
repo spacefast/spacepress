@@ -2923,10 +2923,10 @@ test("a page an earlier runtime rendered for someone signed in keeps the nonce i
 });
 
 test("a page exported for a hosted site on another origin asks nothing of its own", async () => {
-  await onWordPressPage(async () => {
+  for (const session of [undefined, cachedPage.session]) await onWordPressPage(async () => {
     await onStaticPage(() => new Response("<!doctype html>"), async (sent) => {
       await mod.createClient().actions.approveComment({ id: 1 });
       assert.deepEqual(sent.map((s) => s.path), ["https://hosted.test/wp-json/wp-abilities/v1/abilities/blog/approve-comment/run"]);
     });
-  }, [], { root: "https://hosted.test/wp-json/", api: "/spacepress/v1" });
+  }, [], { root: "https://hosted.test/wp-json/", api: "/spacepress/v1", session });
 });

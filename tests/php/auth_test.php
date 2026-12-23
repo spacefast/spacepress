@@ -647,7 +647,7 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 
 // A host that lets Identity's cookie sign in on the REST API: a static page's client keeps to that account.
 ( static function () use ( $wp, $identityDb ): void {
-	$get    = static function ( string $path, array $headers ) use ( $wp ): array {
+	$get    = static function ( string $path, array $headers, ?string $post = null ) use ( $wp ): array {
 		$ch = curl_init( $wp->url() . $path );
 		curl_setopt_array(
 			$ch,
@@ -655,7 +655,7 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 				CURLOPT_RETURNTRANSFER => true,
 				CURLOPT_TIMEOUT        => 60,
 				CURLOPT_HTTPHEADER     => $headers,
-			)
+			) + ( null === $post ? array() : array( CURLOPT_POSTFIELDS => $post ) )
 		);
 		$out = curl_exec( $ch );
 
@@ -695,6 +695,10 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 	// Identity takes its cookie for reads but not writes on another hostname: no account fits both.
 	[$status, $data] = $get( $ask, array( ...$own, 'Host: www.example.test' ) );
 	eq( 'on another hostname an Identity cookie names no account', array( $status, isset( $data['root'] ), array_key_exists( 'user', (array) $data ) ), array( 200, true, false ) );
+	foreach ( array( 'http://www.example.test' => null, \SpacePress\Identity\Sessions::siteOrigin() => $editor ) as $from => $runs_as ) {
+		[$status, $me] = $get( '/wp-json/spacepress/v1/me?_method=GET', array( ...$own, "Origin: $from" ), '' );
+		eq( "a write from $from runs as " . ( $runs_as ?? 'nobody' ), array( $status, $me['data']['id'] ?? null ), array( 200, $runs_as ) );
+	}
 	eq( 'and a signed-out page still does', $get( $ask, array( 'Host: www.example.test' ) )[1]['user'] ?? null, 0 );
 
 	// A cached page names no account, and asks before its first write with how long ago it was opened.

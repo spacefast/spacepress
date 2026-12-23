@@ -37,6 +37,7 @@ import {
 	screenCollectionSpec,
 	useLoad,
 } from './api';
+import { RichTextField } from './fields';
 import './style.scss';
 
 export function Loading({ state }: { state: LoadState<unknown> }) {
@@ -164,7 +165,7 @@ export function Overview() {
 	const client = getAdminClient();
 	const refreshSchema = useRefreshScreenSchema('overview');
 	return (
-		<AdminClientProvider client={client}>
+		<AdminClientProvider client={client} richText={RichTextField}>
 			<SharedCollectionOverview
 				refreshSchema={refreshSchema}
 				onSelectCollection={(collection) => {
@@ -273,7 +274,7 @@ function CollectionTable({ c }: { c: Collection }) {
 	);
 
 	return (
-		<AdminClientProvider client={client}>
+		<AdminClientProvider client={client} richText={RichTextField}>
 			<SharedCollectionList
 				collection={c}
 				query={query}
@@ -360,7 +361,7 @@ export function NewDocument() {
 	const failureMessage = navError || savedError;
 
 	return (
-		<AdminClientProvider client={client}>
+		<AdminClientProvider client={client} richText={RichTextField}>
 			{failureMessage ? (
 				<div className="sp-ui-root" style={{ padding: '16px 24px 0' }}>
 					<div role="alert" className="sp-ui-notice sp-ui-notice-error">
@@ -427,7 +428,7 @@ export function PlainDocument() {
 	if (search.review === 'proposal') {
 		const back = () => { void navigate({ to: `/collections/${collection}` }); };
 		return (
-			<AdminClientProvider client={client}>
+			<AdminClientProvider client={client} richText={RichTextField}>
 				<ProposalReview collection={state.value} id={id} onBack={back}
 					backHref={href(`/collections/${collection}`)} onReviewed={back} />
 			</AdminClientProvider>
@@ -435,7 +436,7 @@ export function PlainDocument() {
 	}
 
 	return (
-		<AdminClientProvider client={client}>
+		<AdminClientProvider client={client} richText={RichTextField}>
 			<SharedEditDocumentView
 				collection={state.value}
 				id={id}
@@ -456,7 +457,7 @@ export function Globals() {
 	const client = getAdminClient();
 	const refreshSchema = useRefreshScreenSchema('globals');
 	return (
-		<AdminClientProvider client={client}>
+		<AdminClientProvider client={client} richText={RichTextField}>
 			<SharedGlobalsOverview
 				refreshSchema={refreshSchema}
 				onSelectGlobal={(name) => {
@@ -474,7 +475,7 @@ export function GlobalDocument() {
 	const refreshSchema = useRefreshScreenSchema(`global:${name}`);
 	const { onChangeState } = useDocumentChangeBridge();
 	return (
-		<AdminClientProvider client={client}>
+		<AdminClientProvider client={client} richText={RichTextField}>
 			<SharedGlobalDocumentView
 				name={name}
 				refreshSchema={refreshSchema}

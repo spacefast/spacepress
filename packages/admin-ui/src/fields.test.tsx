@@ -1,0 +1,324 @@
+import { lazy } from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { SpacepressAdminClient, type AdminRequest } from "./client.js";
+import { CollectionList } from "./components/CollectionList.js";
+import { AdminClientProvider } from "./components/context.js";
+import { DocumentForm } from "./components/DocumentForm.js";
+import { fromEditor, isEditable, toEditor } from "./components/richText.js";
+import { choiceLabel, columns, parseDescribedSchema, type Row } from "./model.js";
+
+// jsdom draws nothing, so it has no boxes for the editor to scroll to.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+
+const RichText = lazy(() => import("./components/RichTextField.js"));
+
+const MOODS = [
+  { id: 3, name: "Quiet" },
+  { id: 7, name: "Lively" },
+  { id: 9, name: "Romantic" },
+];
+const MEDIA = [1, 2, 3].map((id) => ({
+  id,
+  media_type: "image",
+  title: { rendered: `Photo ${id}` },
+  source_url: `https://example.com/${id}.jpg`,
+}));
+
+function site() {
+  const requests: AdminRequest[] = [];
+  const client = new SpacepressAdminClient({
+    role: "admin",
+    initialSchema: {
+      globals: {},
+      kinds: {
+        moods: {
+          type: "taxonomy",
+          primaryKey: "id",
+          title: "name",
+          access: {},
+          columns: { id: { type: "integer" }, name: { type: "text" } },
+        },
+      },
+    },
+    transport: {
+      async request(req) {
+        requests.push(req);
+        const [path, search] = req.path.split("?");
+        const query = new URLSearchParams(search);
+        const ok = (body: unknown) => ({ status: 200, headers: {}, body });
+        if (path === "/spacepress/v1/moods") {
+          const where = JSON.parse(query.get("where") ?? "{}");
+          return ok({ data: where.id ? MOODS.filter(({ id }) => where.id.in.includes(id)) : MOODS });
+        }
+        if (path === "/wp/v2/media" && req.method === "POST") return ok({ ...MEDIA[2], id: 30 });
+        if (path === "/wp/v2/media") {
+          const include = query.get("include")?.split(",").map(Number);
+          return ok(MEDIA.filter(({ id }) => !include || include.includes(id)));
+        }
+        throw new Error("Unexpected route " + req.path);
+      },
+    },
+  });
+  return { client, requests };
+}
+
+/** An edit form over `initial`, and what each save sent. */
+function edit(fields: Record<string, unknown>, initial: Row, editing = true) {
+  const { client, requests } = site();
+  const saved: Row[] = [];
+  render(
+    <AdminClientProvider client={client} richText={RichText}>
+      <DocumentForm
+        fields={columns(fields)}
+        initial={initial}
+        editing={editing}
+        disabled={false}
+        submit={async (changes) => { saved.push(changes); }}
+      />
+    </AdminClientProvider>,
+  );
+  const save = () => userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  return { saved, save, requests };
+}
+
+const moodIds = { type: "refList", references: { collection: "moods", column: "id" } };
+
+test("several linked records show their names and save as a list of ids", async () => {
+  const { saved, save } = edit({ moodIds }, { moodIds: [3, 7] });
+  const list = await screen.findByRole("list", { name: "Moods" });
+  await within(list).findByText("Quiet");
+  within(list).getByText("Lively");
+  await userEvent.click(screen.getByRole("button", { name: "Remove Quiet" }));
+  await userEvent.click(screen.getByRole("combobox", { name: "Add moods" }));
+  // One that is already linked is not offered again.
+  await screen.findByRole("option", { name: "Romantic" });
+  expect(screen.queryByRole("option", { name: "Lively" })).toBeNull();
+  await userEvent.click(screen.getByRole("option", { name: "Romantic" }));
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ moodIds: [7, 9] }]));
+});
+
+test("a linked record that can't be read stays, under its id", async () => {
+  const { saved, save, requests } = edit({ moodIds, title: { type: "text" } }, { moodIds: [404], title: "" });
+  await screen.findByText("#404");
+  const lookups = () => requests.filter(({ path }) => decodeURIComponent(path).includes("404")).length;
+  await waitFor(() => expect(lookups()).toBe(1));
+  await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "A");
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ title: "A" }]));
+  expect(lookups()).toBe(1);
+});
+
+test("one linked record shows its name even when it isn't among the first results", async () => {
+  const { client } = site();
+  const list = client.searchRecords.bind(client);
+  client.searchRecords = async (...args) => (await list(...args)).slice(0, 1);
+  render(
+    <AdminClientProvider client={client}>
+      <DocumentForm
+        fields={columns({ moodId: { type: "integer", references: moodIds.references } })}
+        initial={{ moodId: 9 }}
+        editing
+        disabled={false}
+        submit={async () => undefined}
+      />
+    </AdminClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Mood" })).toHaveValue("Romantic"));
+});
+
+test("pictures show a preview, can be reordered, and an upload joins the list", async () => {
+  const { saved, save, requests } = edit(
+    { photos: { type: "mediaList", accept: "image" } },
+    { photos: [1, 2] },
+  );
+  const list = await screen.findByRole("list", { name: "Photos" });
+  await within(list).findByText("Photo 1");
+  expect([...list.querySelectorAll("img")].map(({ src }) => src)).toEqual([
+    "https://example.com/1.jpg",
+    "https://example.com/2.jpg",
+  ]);
+  await userEvent.click(screen.getByRole("button", { name: "Move Photo 2 up" }));
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  expect(input.accept).toBe("image/*");
+  await userEvent.upload(input, new File(["x"], "new.png", { type: "image/png" }));
+  await within(list).findByText("Photo 3");
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ photos: [2, 1, 30] }]));
+  const upload = requests.find(({ method }) => method === "POST");
+  expect(upload?.formData?.get("file")).toBeInstanceOf(File);
+});
+
+test("one picture is replaced and cleared as a single id", async () => {
+  const { saved, save } = edit({ cover: { type: "media" } }, { cover: 1 });
+  await screen.findByText("Photo 1");
+  await userEvent.click(screen.getByRole("combobox", { name: "Choose an existing file" }));
+  await userEvent.click(await screen.findByRole("option", { name: "Photo 2" }));
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ cover: 2 }]));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove Photo 2" }));
+  await save();
+  await waitFor(() => expect(saved[1]).toEqual({ cover: null }));
+});
+
+test("a required time is shown in local time, and is asked for only on saving", async () => {
+  const utc = "2026-07-12T18:00:00Z";
+  const local = new Date(utc).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const startsAt = { type: "timestamp", notNull: true };
+  const { unmount } = render(
+    <AdminClientProvider client={site().client}>
+      <DocumentForm fields={columns({ startsAt })} initial={{ startsAt: utc }} editing disabled={false} submit={async () => undefined} />
+    </AdminClientProvider>,
+  );
+  expect(screen.getByRole("button", { name: /Starts At/ })).toHaveTextContent(local);
+  unmount();
+
+  const { saved, save } = edit({ startsAt }, {}, false);
+  expect(screen.queryByText("Required.")).toBeNull();
+  await save();
+  await screen.findByText("Required.");
+  expect(saved).toEqual([]);
+});
+
+test("limits are checked beside the field, for what is being saved", async () => {
+  const { saved, save } = edit(
+    {
+      rating: { type: "integer", rules: { min: 1, max: 5 } },
+      code: { type: "text", rules: { min: 3 }, ui: { placeholder: "ABC" } },
+      old: { type: "text", rules: { max: 2 } },
+    },
+    { rating: 3, code: "ABC", old: "from before the limit" },
+  );
+  const button = screen.getByRole("button", { name: "Save changes" });
+  const rating = screen.getByRole("spinbutton", { name: "Rating" });
+  fireEvent.change(rating, { target: { value: "9" } });
+  screen.getByText("Enter 5 or less.");
+  expect(rating).toHaveAttribute("aria-invalid", "true");
+  expect(button).toBeDisabled();
+  fireEvent.change(rating, { target: { value: "5" } });
+  const code = screen.getByRole("textbox", { name: "Code" });
+  expect(code).toHaveAttribute("placeholder", "ABC");
+  // Two characters, as the server counts them.
+  fireEvent.change(code, { target: { value: "🙂🙂" } });
+  screen.getByText("Use at least 3 characters.");
+  // An optional field with a limit can still be emptied.
+  fireEvent.change(code, { target: { value: "" } });
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ rating: 5, code: null }]));
+});
+
+test("limits reach fields inside a list", async () => {
+  const { save, saved } = edit(
+    { items: { type: "repeater", fields: { amount: { type: "integer", rules: { min: 1 } } } } },
+    { items: [{ amount: 2 }] },
+  );
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Amount" }), { target: { value: "0" } });
+  screen.getByText("Enter 1 or more.");
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Amount" }), { target: { value: "1" } });
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ items: [{ amount: 1 }] }]));
+});
+
+test("sections are added by layout and moved with what they hold", async () => {
+  const { saved, save } = edit(
+    {
+      sections: {
+        type: "blocks",
+        layouts: { hero: { heading: { type: "text" } }, call_out: { note: { type: "text" } } },
+      },
+    },
+    { sections: [{ layout: "hero", heading: "Welcome" }] },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Add Call out" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Note" }), "Hi");
+  expect(screen.getByRole("button", { name: "Move Sections 1 up" })).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Move Sections 2 up" }));
+  await save();
+  await waitFor(() =>
+    expect(saved).toEqual([
+      { sections: [{ layout: "call_out", note: "Hi" }, { layout: "hero", heading: "Welcome" }] },
+    ]),
+  );
+});
+
+test("choices read as words, unless they were written for people", () => {
+  expect(["in_progress", "sold-out", "inProgress", "small"].map(choiceLabel)).toEqual([
+    "In progress", "Sold out", "In Progress", "Small",
+  ]);
+  for (const name of ["iPhone", "16-9", "USD", "Extra large", "a4"]) expect(choiceLabel(name)).toBe(name);
+});
+
+test("a calendar day is the same day in every time zone", async () => {
+  const schema = parseDescribedSchema({
+    globals: {},
+    kinds: {
+      trips: { type: "table", primaryKey: "id", title: "id", access: {}, columns: { id: { type: "integer" }, day: { type: "date" } } },
+    },
+  });
+  const client = new SpacepressAdminClient({
+    role: "admin",
+    transport: { request: async () => ({ status: 200, headers: {}, body: { data: [{ id: 1, day: "2026-12-06" }] } }) },
+  });
+  render(
+    <AdminClientProvider client={client}>
+      <CollectionList collection={schema.collections.trips!} query={{}} onQueryChange={() => {}} onCreate={() => {}} onEdit={() => {}} />
+    </AdminClientProvider>,
+  );
+  await screen.findByText(new Date(2026, 11, 6).toLocaleDateString(undefined, { dateStyle: "medium" }));
+});
+
+describe("rich text", () => {
+  test("only text the editor can give back unchanged is edited visually", () => {
+    for (const html of [
+      "",
+      "Plain words",
+      "<p>One <strong>two</strong> <em>three</em></p>\n\n<h2>Four</h2>",
+      "<p>One <b>two</b><br>three</p>",
+      '<ul><li>One</li><li>Two<ul><li>Deep</li></ul></li></ul><ol start="3"><li>Three</li></ol>',
+      '<blockquote><p>Said</p></blockquote><p><a href="https://example.com">Site</a></p>',
+      '<p><a href="https://example.com" target="_blank">New tab</a></p>',
+    ]) expect([html, isEditable(html)]).toEqual([html, true]);
+    for (const html of [
+      "<!-- wp:paragraph --><p>Block</p><!-- /wp:paragraph -->",
+      '<p class="lead">Styled</p>',
+      '<p><img src="https://example.com/a.jpg" alt=""></p>',
+      "<table><tbody><tr><td>Cell</td></tr></tbody></table>",
+      "<p>Before</p><iframe src=\"https://example.com\"></iframe>",
+    ]) expect([html, isEditable(html)]).toEqual([html, false]);
+  });
+
+  test("plain text keeps its paragraphs, and list items no extra wrapper", () => {
+    expect(toEditor("One\ntwo\n\nThree")).toBe("<p>One<br>two</p><p>Three</p>");
+    expect(fromEditor("<ul><li><p>One</p></li></ul>")).toBe("<ul><li>One</li></ul>");
+    expect(fromEditor("<p></p>")).toBe("");
+  });
+
+  test("opening a form changes nothing; formatting is saved as HTML", async () => {
+    const { saved, save } = edit({ body: { type: "richText" } }, { body: "<p>Hello</p>" });
+    const box = await screen.findByRole("textbox", { name: "Body" });
+    expect(box).toHaveTextContent("Hello");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Heading 2" }));
+    await save();
+    await waitFor(() => expect(saved).toEqual([{ body: "<h2>Hello</h2>" }]));
+  });
+
+  test("text the editor can't hold is left as HTML", async () => {
+    const body = '<p class="lead">Hello</p>';
+    edit({ body: { type: "richText" } }, { body });
+    expect(await screen.findByDisplayValue(body)).toBeVisible();
+    screen.getByText(/edited as HTML/);
+  });
+
+  test("required text is asked for on saving", async () => {
+    const { saved, save } = edit({ body: { type: "richText", notNull: true } }, {}, false);
+    await screen.findByRole("textbox", { name: "Body" });
+    await save();
+    await screen.findByText("Required.");
+    expect(saved).toEqual([]);
+  });
+});

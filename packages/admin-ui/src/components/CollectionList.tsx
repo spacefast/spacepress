@@ -35,6 +35,7 @@ import {
   allowed,
   authorDisplayName,
   canQueryColumn,
+  choiceLabel,
   collectionListColumns,
   DATE_COLUMN_TYPES,
   hasPostAuthor,
@@ -94,6 +95,11 @@ const dateFormatter = new Intl.DateTimeFormat(undefined, {
 
 function formatDate(value: unknown): string {
   if (typeof value !== "string" || !value) return "—";
+  // A calendar day has no time zone. Read as UTC, it is the day before in the Americas.
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (day) {
+    return dateFormatter.format(new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])));
+  }
   const normalized =
     value.includes("T") && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? `${value}Z` : value;
   const parsed = new Date(normalized);
@@ -244,7 +250,7 @@ function renderCellValue(c: Collection, id: string, col: Column | undefined, row
     if (typeof value !== "string" || !value) return <span className="sp-ui-cell-muted">—</span>;
     return (
       <Badge className="sp-ui-badge" intent={statusIntent(value)}>
-        {id === "status" && col.system ? postStatusLabel(value) : humanLabel(value)}
+        {id === "status" && col.system ? postStatusLabel(value) : choiceLabel(value)}
       </Badge>
     );
   }
@@ -1105,7 +1111,7 @@ export function CollectionListView({
               <Tabs.Tab key={status} value={status} className="sp-ui-tab">
                 {status === "all" && client.contributorId(c) !== undefined
                   ? "My submissions"
-                  : c.columns.status?.system ? postStatusLabel(status) : humanLabel(status)}
+                  : c.columns.status?.system ? postStatusLabel(status) : status === "all" ? "All" : choiceLabel(status)}
               </Tabs.Tab>
             ))}
           </Tabs.List>

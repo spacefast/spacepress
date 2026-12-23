@@ -916,7 +916,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 .sp-ui-fieldset-title {
   font-size: 13px;
   font-weight: 600;
-  padding: 0 6px;
+  padding: 0;
   color: var(--sp-fg);
 }
 
@@ -931,6 +931,224 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 .sp-ui-field-error {
   font-size: 12px;
   color: var(--sp-destructive-text);
+}
+
+/* The message belongs to the field above it, not to the gap between fields. */
+.sp-ui-field-problem {
+  margin-top: -10px;
+}
+
+.sp-ui-item-actions,
+.sp-ui-item-adders {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sp-ui-icon-btn {
+  min-width: 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex: none;
+}
+
+/* Linked records */
+.sp-ui-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sp-ui-links > legend {
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.sp-ui-chosen,
+.sp-ui-media {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sp-ui-chosen {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sp-ui-chosen li {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding-inline: 12px 2px;
+  border-radius: 999px;
+  background: var(--sp-field);
+  font-size: 13px;
+  line-height: 32px;
+}
+
+.sp-ui-chosen li > span,
+.sp-ui-media-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Media */
+.sp-ui-media {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sp-ui-media li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+}
+
+.sp-ui-media-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.sp-ui-media-thumb {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  margin-inline-end: 8px;
+  object-fit: cover;
+  border-radius: var(--sp-radius-md);
+  background: var(--sp-muted);
+}
+
+.sp-ui-media-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.sp-ui-media-add > .sp-ui-field {
+  flex: 1 1 200px;
+}
+
+/* Rich text */
+.sp-ui-rich {
+  min-width: 0;
+  border: 1px solid var(--sp-input);
+  border-radius: var(--sp-radius-md);
+  background: var(--sp-field);
+}
+
+.sp-ui-rich:focus-within {
+  outline: 2px solid var(--sp-ring);
+}
+
+.sp-ui-rich[data-invalid] {
+  border-color: var(--sp-destructive-text);
+}
+
+.sp-ui-rich-toolbar,
+.sp-ui-rich-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  border-bottom: 1px solid var(--sp-border);
+}
+
+.sp-ui-icon-btn:is(:disabled, [data-disabled], [aria-disabled="true"]) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.sp-ui-rich-toolbar [aria-pressed="true"] {
+  background: var(--sp-muted-hover);
+}
+
+.sp-ui-rich-link {
+  gap: 8px;
+}
+
+.sp-ui-rich-link > :first-child {
+  flex: 1 1 180px;
+}
+
+.sp-ui-rich-text {
+  min-height: 120px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 12px;
+  outline: none;
+  color: var(--sp-fg);
+  font: 400 14px/1.6 var(--sp-font-sans);
+  overflow-wrap: anywhere;
+}
+
+.sp-ui-rich-text > :first-child {
+  margin-top: 0;
+}
+
+.sp-ui-rich-text > :last-child {
+  margin-bottom: 0;
+}
+
+.sp-ui-rich-text :is(p, ul, ol, blockquote, pre) {
+  margin: 0 0 12px;
+}
+
+.sp-ui-rich-text :is(ul, ol) {
+  padding-inline-start: 24px;
+}
+
+.sp-ui-rich-text ul {
+  list-style: disc;
+}
+
+.sp-ui-rich-text ol {
+  list-style: decimal;
+}
+
+.sp-ui-rich-text li > p {
+  margin: 0;
+}
+
+.sp-ui-rich-text :is(h1, h2, h3, h4, h5, h6) {
+  margin: 20px 0 8px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.sp-ui-rich-text h2 {
+  font-size: 20px;
+}
+
+.sp-ui-rich-text h3 {
+  font-size: 16px;
+}
+
+.sp-ui-rich-text blockquote {
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--sp-border);
+}
+
+.sp-ui-rich-text a {
+  color: inherit;
+  text-decoration: underline;
 }
 
 .sp-ui-form-actions {

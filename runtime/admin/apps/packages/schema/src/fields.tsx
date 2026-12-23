@@ -1,3 +1,4 @@
+import { lazy } from 'react';
 import {
 	AdminClientProvider,
 	Fields as SharedFields,
@@ -9,6 +10,9 @@ import type { Columns, EditingObjects, Row } from './model';
 import { bootstrap, getAdminClient } from './api';
 
 export type { FieldDrafts, FieldTree };
+
+/** Loaded by the first form that has rich text. */
+export const RichTextField = lazy(() => import('@spacepress-admin/rich-text'));
 
 /** The document owns drafts, including while its field panel is collapsed. */
 export function useFieldDrafts(tree?: FieldTree): FieldDrafts {
@@ -43,7 +47,7 @@ export function Fields({
 	const client = getAdminClient();
 	const effectiveRole = role ?? bootstrap().role;
 	return (
-		<AdminClientProvider client={client}>
+		<AdminClientProvider client={client} richText={RichTextField}>
 			<div className="sp-ui-root">
 				<SharedFields
 					fields={fields}

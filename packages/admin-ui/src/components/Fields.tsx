@@ -1,7 +1,6 @@
 import {
   Button,
   Checkbox,
-  Combobox,
   Field,
   Fieldset,
   Input,
@@ -12,15 +11,16 @@ import {
   Textarea,
   TextareaControl,
 } from "@wordpress/ui";
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, Suspense, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
-import { formatErrorMessage } from "../client.js";
 import {
   EditingObjects,
   allowed,
+  choiceLabel,
   defaults,
   isRow,
+  label as humanLabel,
   postStatusLabel,
   object,
   safeHref,
@@ -31,27 +31,26 @@ import {
   type Columns,
   type Row,
 } from "../model.js";
-import { useAdminClient, useAsyncLoad } from "./context.js";
+import { useAdminClient, useAsyncLoad, useRichTextField } from "./context.js";
 import { DateTimeField } from "./DateTimeField.js";
+import { EditingState, type FieldDrafts, type FieldState } from "./editingState.js";
+import {
+  LinksField,
+  MediaField,
+  MoveButtons,
+  ReferenceField,
+  UploadButton,
+  moved,
+  useUpload,
+  type ChangeIds,
+} from "./LinkedFields.js";
 import { AlertNotice, useLatest } from "./ui.js";
+
+export type { FieldDrafts };
 
 function scalar(v: unknown): string {
   return typeof v === "string" || typeof v === "number" ? String(v) : "";
 }
-
-export type FieldDrafts = {
-  drafts: ReadonlyMap<string, string>;
-  change: (path: string, source?: string) => void;
-  valid: boolean;
-};
-
-type FieldState = {
-  objects: EditingObjects;
-  operation: "create" | "update";
-  validation: FieldDrafts;
-  role: string;
-  onUploadPendingChange?: (delta: 1 | -1) => void;
-};
 
 export type FieldTree = {
   fields: Columns;
@@ -93,51 +92,105 @@ function rowPath(path: string, row: Row, column: Column, objects: EditingObjects
   return `${path}/${objects.key(row)}/${layoutPart}`;
 }
 
-function draftPaths(
+type ActiveField = { path: string; column: Column; value: unknown };
+
+/** Every field on screen, including those inside groups, lists and sections. */
+function* activeFields(
   tree: FieldTree,
-  paths = new Set<string>(),
   operation: FieldState["operation"] = tree.editing === false ? "create" : "update",
-): Set<string> {
+): Generator<ActiveField> {
   const { fields, values, objects, editing = true, omit, path = "", role = "subscriber" } = tree;
-  for (const [key, c] of shownFields(fields, values, editing, operation, role, omit)) {
+  for (const [key, column] of shownFields(fields, values, editing, operation, role, omit)) {
     const field = `${path}${key}`;
     const value = values[key];
-    if (c.type === "json" || c.type === "slug") {
-      paths.add(field);
-    } else if (c.type === "group") {
+    yield { path: field, column, value };
+    if (column.type === "group") {
       const row = isRow(value) ? value : {};
-      draftPaths(
+      yield* activeFields(
         {
-          fields: c.fields,
+          fields: column.fields,
           values: row,
           objects,
           editing: editing && value != null && !objects.isNew(row),
           path: `${field}/`,
           role,
         },
-        paths,
         operation,
       );
-    } else if ((c.type === "repeater" || c.type === "blocks") && Array.isArray(value)) {
+    } else if ((column.type === "repeater" || column.type === "blocks") && Array.isArray(value)) {
       for (const item of value) {
         const row = object(item);
-        const layout = text(row.layout) ?? Object.keys(c.layouts)[0] ?? "";
-        draftPaths(
+        const layout = text(row.layout) ?? Object.keys(column.layouts)[0] ?? "";
+        yield* activeFields(
           {
-            fields: c.type === "blocks" ? (c.layouts[layout] ?? {}) : c.fields,
+            fields: column.type === "blocks" ? (column.layouts[layout] ?? {}) : column.fields,
             values: row,
             objects,
             editing: editing && !objects.isNew(row),
-            path: rowPath(field, row, c, objects),
+            path: rowPath(field, row, column, objects),
             role,
           },
-          paths,
           operation,
         );
       }
     }
   }
+}
+
+function draftPaths(tree: FieldTree): Set<string> {
+  const paths = new Set<string>();
+  for (const { path, column } of activeFields(tree)) {
+    if (column.type === "json" || column.type === "slug") paths.add(path);
+  }
   return paths;
+}
+
+const isTime = (c: Column) => c.type === "timestamp" || c.type === "datetime";
+const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+
+/** What the schema's rules find wrong with a value, as the server would. */
+function problemWith(c: Column, value: unknown, complete: boolean): string | undefined {
+  if (value === null || value === undefined || value === "") {
+    // The browser checks the other required controls; these two are not inputs.
+    return complete && c.required && (isTime(c) || c.type === "richText") ? "Required." : undefined;
+  }
+  const { min, max } = c;
+  if (typeof value === "number" && (c.type === "integer" || c.type === "real")) {
+    if (c.reference) return;
+    if (c.type === "integer" && !Number.isInteger(value)) return "Enter a whole number.";
+    if (min !== undefined && value < min) return `Enter ${min} or more.`;
+    if (max !== undefined && value > max) return `Enter ${max} or less.`;
+  } else if (typeof value === "string" && ["text", "url", "email", "slug", "richText"].includes(c.type)) {
+    // By character, as the server counts: an emoji is one.
+    const { length } = [...value];
+    if (min !== undefined && length < min) return `Use at least ${count(min, "character")}.`;
+    if (max !== undefined && length > max) return `Use at most ${count(max, "character")}. This has ${length}.`;
+  } else if (Array.isArray(value)) {
+    if (min !== undefined && value.length < min) return `Add at least ${count(min, "item")}.`;
+    if (max !== undefined && value.length > max) return `Keep at most ${count(max, "item")}.`;
+  }
+}
+
+/**
+ * Problems by field path. `changed` limits them to top-level fields being saved: a value
+ * from before a rule existed must not stop someone from saving another field. `complete`
+ * also reports what is still empty.
+ */
+export function fieldProblems(
+  tree: FieldTree,
+  { changed, complete = false }: { changed?: readonly string[]; complete?: boolean } = {},
+): ReadonlyMap<string, string> {
+  const problems = new Map<string, string>();
+  const operation = tree.editing === false ? "create" : "update";
+  const fields = changed
+    ? Object.fromEntries(Object.entries(tree.fields).filter(([key]) => changed.includes(key)))
+    : tree.fields;
+  for (const { path, column, value } of activeFields({ ...tree, fields })) {
+    if (!canWrite(column, operation, tree.role ?? "subscriber")) continue;
+    const problem = problemWith(column, value, complete);
+    if (problem) problems.set(path, problem);
+  }
+  return problems;
 }
 
 /** Retain invalid input only while its field is part of the active document. */
@@ -161,155 +214,6 @@ export function useFieldDrafts(tree?: FieldTree): FieldDrafts {
   return { drafts: current, change, valid: current.size === 0 };
 }
 
-const EditingState = createContext<FieldState | null>(null);
-
-function ReferenceField({
-  column,
-  value,
-  onChange,
-  disabled,
-}: {
-  column: Column;
-  value: unknown;
-  onChange: (v: unknown) => void;
-  disabled: boolean;
-}) {
-  const client = useAdminClient();
-  const [query, setQuery] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [picked, setPicked] = useState<{
-    client: typeof client;
-    reference: Column["reference"];
-    option: { value: string; label: string };
-  }>();
-  useEffect(() => {
-    if (!query) {
-      setSearch("");
-      return;
-    }
-    const timer = setTimeout(() => setSearch(query), 250);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const options = useAsyncLoad(
-    async (signal) => {
-      if (column.reference) {
-        const ref = column.reference;
-        const target = await client.collectionSpec(ref.collection);
-        const result = await client.list(target, { page: 1, perPage: 30, search }, signal);
-        return result.rows.flatMap((r) => {
-          const key = r[ref.column];
-          if (typeof key !== "string" && typeof key !== "number") return [];
-          return [
-            {
-              value: String(key),
-              label:
-                target.title && r[target.title] != null
-                  ? scalar(r[target.title])
-                  : `#${scalar(r[target.primaryKey])}`,
-            },
-          ];
-        });
-      }
-      return client.searchMedia(search, signal);
-    },
-    [client, column.reference?.collection, column.reference?.column, search],
-  );
-
-  const selected = scalar(value);
-  const choices = options.kind === "ready" && search === (query ?? "") ? options.value : [];
-  // Closing a search reloads page one, which may never include the picked row.
-  // Only keep the label for this value and source, and prefer fresher results.
-  const retained =
-    picked?.client === client &&
-    picked.reference?.collection === column.reference?.collection &&
-    picked.reference?.column === column.reference?.column &&
-    picked.option.value === selected
-      ? picked.option
-      : undefined;
-  const match = choices.find((o) => o.value === selected);
-  if (picked && !retained) setPicked(undefined);
-  else if (picked && match && match.label !== picked.option.label) {
-    setPicked({ ...picked, option: match });
-  }
-  const selectedOption = match ?? retained ??
-    (value != null ? { value: selected, label: `#${selected} (current)` } : null);
-  const all = selectedOption && !match ? [selectedOption, ...choices] : choices;
-  const parseValue = (raw: string): unknown => {
-    if (raw === "") return null;
-    if (column.type === "integer" || column.type === "media" || column.type === "mediaList") {
-      return Number(raw);
-    }
-    return raw;
-  };
-
-  return (
-    <Field.Root className="sp-ui-field" disabled={disabled}>
-      <Field.Label className="sp-ui-label">{column.label}</Field.Label>
-      <Combobox.Root
-        items={all}
-        filter={null}
-        value={selectedOption}
-        inputValue={query ?? selectedOption?.label ?? ""}
-        isItemEqualToValue={(a, b) => a.value === b.value}
-        onInputValueChange={(next, { reason }) => {
-          if (reason === "input-change") setQuery(next);
-          else if (reason === "clear-press") setQuery(null);
-        }}
-        onOpenChange={(open) => {
-          if (!open) setQuery(null);
-        }}
-        onValueChange={(next, details) => {
-          if (details.reason === "escape-key") return details.cancel();
-          setPicked(next ? { client, reference: column.reference, option: next } : undefined);
-          onChange(next ? parseValue(next.value) : null);
-        }}
-      >
-        <Combobox.InputGroup className="sp-ui-combobox">
-          <Combobox.Input
-            className="sp-ui-input"
-            placeholder={`Search ${column.label.toLowerCase()}…`}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                event.currentTarget.getAttribute("aria-expanded") === "true"
-              ) {
-                event.preventDefault();
-              }
-            }}
-          />
-          <Combobox.Clear className="sp-ui-combobox-clear" aria-label={`Clear ${column.label}`} />
-        </Combobox.InputGroup>
-        <Combobox.Popup className="sp-ui-root sp-ui-menu">
-          <Combobox.Empty>
-            {options.kind === "loading" || search !== (query ?? "")
-              ? "Searching…"
-              : "No matching records"}
-          </Combobox.Empty>
-          <Combobox.List aria-label={column.label}>
-            <Combobox.ListBody>
-              <Combobox.Collection>
-                {(option: { value: string; label: string }) => (
-                  <Combobox.Item key={option.value} value={option}>
-                    <Combobox.ItemLabel>{option.label}</Combobox.ItemLabel>
-                  </Combobox.Item>
-                )}
-              </Combobox.Collection>
-            </Combobox.ListBody>
-          </Combobox.List>
-        </Combobox.Popup>
-      </Combobox.Root>
-      <Field.Description className="sp-ui-help">
-        {column.help || "Search readable records. Clear to remove the reference."}
-      </Field.Description>
-      {options.kind === "error" ? (
-        <AlertNotice intent="warning">
-          <span>{options.message}</span>
-        </AlertNotice>
-      ) : null}
-    </Field.Root>
-  );
-}
-
 function FileField({
   column,
   value,
@@ -322,29 +226,9 @@ function FileField({
   disabled: boolean;
 }) {
   const client = useAdminClient();
-  const notifyUploadPendingRef = useLatest(useContext(EditingState)?.onUploadPendingChange);
   const onChangeRef = useLatest(onChange);
-  const inFlightRef = useRef(0);
-  const mountedRef = useRef(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { busy, error, start } = useUpload();
   const bucket = column.bucket ?? "";
-  const inputId = useId();
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      const remaining = inFlightRef.current;
-      if (remaining > 0) {
-        inFlightRef.current = 0;
-        for (let i = 0; i < remaining; i++) {
-          notifyUploadPendingRef.current?.(-1);
-        }
-      }
-    };
-  }, []);
 
   const state = useAsyncLoad(
     async () => (value == null ? null : client.getFile(bucket, String(value))),
@@ -383,56 +267,18 @@ function FileField({
         </AlertNotice>
       ) : null}
       <div className="sp-ui-form-actions">
-        <Button
-          focusableWhenDisabled={false}
-          type="button"
-          {...buttonProps("secondary")}
+        <UploadButton
           disabled={disabled || busy}
-          onClick={() => inputRef.current?.click()}
+          onFiles={([file]) =>
+            void start(async (keep) => {
+              const { id } = await client.uploadFile(bucket, file!);
+              if (typeof id !== "number") throw new Error("The upload returned no file identity.");
+              keep(() => onChangeRef.current(id));
+            })
+          }
         >
           {busy ? "Uploading…" : value == null ? "Upload file" : "Replace file"}
-        </Button>
-        <input
-          ref={inputRef}
-          id={inputId}
-          type="file"
-          tabIndex={-1}
-          aria-hidden="true"
-          className="sp-ui-sr-only"
-          disabled={disabled || busy}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (!file) return;
-            event.target.value = "";
-            setBusy(true);
-            setError("");
-            inFlightRef.current += 1;
-            notifyUploadPendingRef.current?.(1);
-            void (async () => {
-              try {
-                const row = await client.uploadFile(bucket, file);
-                if (typeof row.id !== "number") {
-                  throw new Error("The upload returned no file identity.");
-                }
-                if (mountedRef.current) {
-                  onChangeRef.current(row.id);
-                }
-              } catch (e: unknown) {
-                if (mountedRef.current) {
-                  setError(formatErrorMessage(e));
-                }
-              } finally {
-                if (inFlightRef.current > 0) {
-                  inFlightRef.current -= 1;
-                  notifyUploadPendingRef.current?.(-1);
-                }
-                if (mountedRef.current) {
-                  setBusy(false);
-                }
-              }
-            })();
-          }}
-        />
+        </UploadButton>
         {value != null ? (
           <Button
             focusableWhenDisabled={false}
@@ -529,7 +375,7 @@ function SelectField({
   status?: boolean;
   onChange: (value: string) => void;
 }) {
-  const optionLabel = (option: string) => (status ? postStatusLabel(option) : option);
+  const optionLabel = (option: string) => (status ? postStatusLabel(option) : choiceLabel(option));
   return (
     <Field.Root className={status ? "sp-ui-field sp-ui-status" : "sp-ui-field"} disabled={disabled}>
       <Field.Label className="sp-ui-label">{label}</Field.Label>
@@ -642,7 +488,9 @@ function FieldInput({
   title,
   slug,
   source,
+  invalid,
 }: {
+  invalid: boolean;
   title: boolean;
   slug: boolean;
   source?: { label: string; value: string };
@@ -658,6 +506,7 @@ function FieldInput({
 }) {
   const valueRef = useLatest<unknown>(value);
   const onChangeRef = useLatest(onChange);
+  const RichTextField = useRichTextField();
   const writable = (col: Column) => canWrite(col, operation, role);
   // Row edits read the latest value, not this render's, so quick edits never drop each other.
   const commit = (next: unknown) => {
@@ -665,7 +514,19 @@ function FieldInput({
     onChangeRef.current(next);
   };
 
-  if (c.reference || c.type === "media") {
+  // Lists of ids and single media share one control, which works with a list of ids.
+  const changeIds: ChangeIds = (change) => {
+    const { current } = valueRef;
+    if (c.type === "media") commit(change(typeof current === "number" ? [current] : [])[0] ?? null);
+    else commit(change(Array.isArray(current) ? current : []));
+  };
+  if (c.type === "refList" && c.reference) {
+    return <LinksField column={c} value={value} onChange={changeIds} disabled={disabled} />;
+  }
+  if (c.type === "media" || c.type === "mediaList") {
+    return <MediaField column={c} value={value} onChange={changeIds} disabled={disabled} />;
+  }
+  if (c.reference) {
     return <ReferenceField column={c} value={value} onChange={onChange} disabled={disabled} />;
   }
   if (c.type === "group") {
@@ -693,7 +554,7 @@ function FieldInput({
       </Fieldset.Root>
     );
   }
-  if (c.type === "repeater" || c.type === "blocks" || c.type === "mediaList") {
+  if (c.type === "repeater" || c.type === "blocks") {
     const rows: unknown[] = Array.isArray(value) ? value : [];
     const layouts = Object.keys(c.layouts);
     const latestRows = (): unknown[] => (Array.isArray(valueRef.current) ? valueRef.current : []);
@@ -703,7 +564,7 @@ function FieldInput({
         <Fieldset.Legend className="sp-ui-fieldset-title">{c.label}</Fieldset.Legend>
         {c.help ? <p className="sp-ui-help">{c.help}</p> : null}
         {rows.map((item, index) => {
-          const row = c.type === "mediaList" ? {} : object(item);
+          const row = object(item);
           const layout = text(row.layout) ?? layouts[0] ?? "";
           const nestedFields = c.type === "blocks" ? (c.layouts[layout] ?? {}) : c.fields;
           const persisted = editing && !(isObject(item) && objects.isNew(item));
@@ -743,48 +604,43 @@ function FieldInput({
             : String(index);
           return (
             <div className="sp-ui-repeat-item" key={itemKey}>
-              {c.type === "mediaList" ? (
-                <ReferenceField
-                  column={{
-                    ...c,
-                    type: "media",
-                    label: `${c.label} ${index + 1}`,
-                  }}
-                  value={item}
-                  onChange={update}
+              {c.type === "blocks" ? (
+                <SelectField
+                  label="Layout"
+                  value={layout}
+                  options={layouts}
                   disabled={disabled}
+                  required
+                  onChange={(chosen) => {
+                    update(
+                      {
+                        layout: chosen,
+                        ...defaults(c.layouts[chosen] ?? {}, writable),
+                      },
+                      true,
+                    );
+                  }}
                 />
-              ) : (
-                <>
-                  {c.type === "blocks" ? (
-                    <SelectField
-                      label="Layout"
-                      value={layout}
-                      options={layouts}
-                      disabled={disabled}
-                      required
-                      onChange={(chosen) => {
-                        update(
-                          {
-                            layout: chosen,
-                            ...defaults(c.layouts[chosen] ?? {}, writable),
-                          },
-                          true,
-                        );
-                      }}
-                    />
-                  ) : null}
-                  <Fields
-                    path={rowPath(path, row, c, objects)}
-                    fields={nestedFields}
-                    values={row}
-                    onChange={updateField}
-                    editing={persisted}
-                    disabled={disabled}
-                  />
-                </>
-              )}
-              <div>
+              ) : null}
+              <Fields
+                path={rowPath(path, row, c, objects)}
+                fields={nestedFields}
+                values={row}
+                onChange={updateField}
+                editing={persisted}
+                disabled={disabled}
+              />
+              <div className="sp-ui-item-actions">
+                <MoveButtons
+                  label={`${c.label} ${index + 1}`}
+                  index={index}
+                  count={rows.length}
+                  disabled={disabled}
+                  onMove={(by) => {
+                    const current = latestRows();
+                    commit(moved(current, resolveCurrentIndex(current), by));
+                  }}
+                />
                 <Button
                   focusableWhenDisabled={false}
                   type="button"
@@ -802,36 +658,33 @@ function FieldInput({
             </div>
           );
         })}
-        <div>
-          <Button
-            focusableWhenDisabled={false}
-            type="button"
-            {...buttonProps("secondary")}
-            disabled={disabled}
-            onClick={() => {
-              const firstLayout = layouts[0] ?? "";
-              const item =
-                c.type === "mediaList"
-                  ? null
-                  : c.type === "blocks"
-                    ? {
-                        layout: firstLayout,
-                        ...defaults(c.layouts[firstLayout] ?? {}, writable),
-                      }
-                    : defaults(c.fields, writable);
-              if (item) objects.mark(item);
-              commit([...latestRows(), item]);
-            }}
-          >
-            Add {c.label}
-          </Button>
+        <div className="sp-ui-item-adders">
+          {(c.type === "blocks" ? layouts : [undefined]).map((layout) => (
+            <Button
+              key={layout ?? ""}
+              focusableWhenDisabled={false}
+              type="button"
+              {...buttonProps("secondary")}
+              disabled={disabled}
+              onClick={() => {
+                const item =
+                  layout === undefined
+                    ? defaults(c.fields, writable)
+                    : { layout, ...defaults(c.layouts[layout] ?? {}, writable) };
+                objects.mark(item);
+                commit([...latestRows(), item]);
+              }}
+            >
+              Add {layout !== undefined && layouts.length > 1 ? humanLabel(layout) : c.label}
+            </Button>
+          ))}
         </div>
       </Fieldset.Root>
     );
   }
   if (c.options.length) {
     if (c.multiple) {
-      const item = (name: string) => ({ label: name, value: name });
+      const item = (name: string) => ({ label: choiceLabel(name), value: name });
       return (
         <SearchableChipSelectControl
           className="sp-ui-field sp-ui-chip-select"
@@ -898,6 +751,25 @@ function FieldInput({
       />
     );
   }
+  // An optional value with a format or a limit is cleared as null: "" would break the rule.
+  const changeText = (next: string) => {
+    const clears =
+      next === "" && !c.required && (["email", "url", "date"].includes(c.type) || c.min !== undefined);
+    onChange(clears ? null : next);
+  };
+  if (c.type === "richText" && RichTextField) {
+    return (
+      <Suspense fallback={<p role="status" className="sp-ui-help">Loading {c.label.toLowerCase()}…</p>}>
+        <RichTextField
+          column={c}
+          value={scalar(value)}
+          disabled={disabled}
+          invalid={invalid}
+          onChange={changeText}
+        />
+      </Suspense>
+    );
+  }
   if (c.multiline || c.type === "richText") {
     return (
       <TextareaControl
@@ -907,11 +779,13 @@ function FieldInput({
         value={scalar(value)}
         disabled={disabled}
         required={c.required}
-        onValueChange={(next) => onChange(next)}
+        placeholder={c.placeholder}
+        aria-invalid={invalid || undefined}
+        onValueChange={changeText}
       />
     );
   }
-  if ((c.type === "timestamp" || c.type === "datetime") && !c.required) {
+  if (isTime(c)) {
     return (
       <DateTimeField column={c} value={scalar(value)} disabled={disabled} onChange={onChange} />
     );
@@ -925,11 +799,7 @@ function FieldInput({
           ? "url"
           : c.type === "date"
             ? "date"
-            : c.type === "timestamp"
-              ? "datetime-local"
-              : "text";
-  const displayed =
-    inputType === "datetime-local" ? scalar(value).replace(/Z$/, "").slice(0, 19) : scalar(value);
+            : "text";
   return (
     <InputControl
       label={c.label}
@@ -938,17 +808,17 @@ function FieldInput({
       className={title && inputType === "text" ? "sp-ui-field sp-ui-title-field" : "sp-ui-field"}
       autoCapitalize={inputType === "email" || inputType === "url" ? "none" : undefined}
       spellCheck={inputType === "email" || inputType === "url" ? false : undefined}
-      value={displayed}
+      value={scalar(value)}
       step={c.type === "real" ? "any" : c.type === "integer" ? "1" : undefined}
       required={c.required}
+      placeholder={c.placeholder}
+      aria-invalid={invalid || undefined}
       disabled={disabled}
       onValueChange={(v) => {
         if (inputType === "number") {
           onChange(v === "" ? null : Number(v));
-        } else if (inputType === "datetime-local") {
-          onChange(v ? `${v}Z` : null);
         } else {
-          onChange(v);
+          changeText(v);
         }
       }}
     />
@@ -970,6 +840,7 @@ export function Fields({
   path = "",
   role: roleProp,
   onUploadPendingChange,
+  problems,
   group,
 }: {
   fields: Columns;
@@ -984,6 +855,8 @@ export function Fields({
   jsonDrafts?: FieldDrafts;
   path?: string;
   role?: string;
+  /** From `fieldProblems`, shown under each field. */
+  problems?: ReadonlyMap<string, string>;
   onUploadPendingChange?: (delta: 1 | -1) => void;
 }) {
   const client = useAdminClient();
@@ -1003,6 +876,7 @@ export function Fields({
     operation: editing ? "update" : "create",
     validation,
     role,
+    problems,
     onUploadPendingChange,
   };
   const entries = shownFields(fields, values, editing, state.operation, state.role, omit);
@@ -1012,23 +886,33 @@ export function Fields({
   };
   const controls = (items: typeof entries, footer?: ReactNode) => (
     <div className="sp-ui-fields">
-      {items.map(([key, c]) => (
-        <FieldInput
-          key={key}
-          path={`${path}${key}`}
-          title={key === collection?.title}
-          slug={key === collection?.slug}
-          source={sourceFor(c)}
-          column={c}
-          value={values[key]}
-          onChange={(v) => onChangeRef.current(key, v)}
-          disabled={disabled || !canWrite(c, state.operation, state.role)}
-          editing={editing}
-          objects={state.objects}
-          operation={state.operation}
-          role={state.role}
-        />
-      ))}
+      {items.map(([key, c]) => {
+        const problem = state.problems?.get(`${path}${key}`);
+        return (
+          <Fragment key={key}>
+            <FieldInput
+              path={`${path}${key}`}
+              title={key === collection?.title}
+              slug={key === collection?.slug}
+              source={sourceFor(c)}
+              column={c}
+              value={values[key]}
+              invalid={problem !== undefined}
+              onChange={(v) => onChangeRef.current(key, v)}
+              disabled={disabled || !canWrite(c, state.operation, state.role)}
+              editing={editing}
+              objects={state.objects}
+              operation={state.operation}
+              role={state.role}
+            />
+            {problem && (
+              <span role="alert" className="sp-ui-field-error sp-ui-field-problem">
+                {problem}
+              </span>
+            )}
+          </Fragment>
+        );
+      })}
       {footer}
     </div>
   );

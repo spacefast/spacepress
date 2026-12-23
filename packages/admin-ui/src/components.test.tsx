@@ -234,7 +234,7 @@ describe("@spacepress/admin-ui components", () => {
     const user = userEvent.setup();
     render(<Harness />);
 
-    const combo = screen.getByRole("combobox", { name: "Author Id" });
+    const combo = screen.getByRole("combobox", { name: "Author" });
     await user.click(combo);
     await user.type(combo, "Ada");
     const option = await screen.findByRole("option", { name: "Ada Lovelace" });
@@ -258,7 +258,7 @@ describe("@spacepress/admin-ui components", () => {
     await act(async () => {
       reset.resolve({ status: 200, headers: {}, body: { data: [{ id: 42, name: "Ada Lovelace" }] } });
     });
-    const clear = screen.getByRole("button", { name: "Clear Author Id" });
+    const clear = screen.getByRole("button", { name: "Clear Author" });
     await user.click(combo);
     await screen.findByRole("option", { name: "Ada Lovelace" });
     expect(combo).toHaveValue("Grace Hopper");
@@ -294,15 +294,15 @@ describe("@spacepress/admin-ui components", () => {
 
     await user.click(screen.getByRole("checkbox", { name: "Featured" }));
     await user.click(screen.getByRole("combobox", { name: "Status" }));
-    await user.click(await screen.findByRole("option", { name: "published" }));
-    expect(screen.getByRole("combobox", { name: "Status" })).toHaveTextContent("published");
+    await user.click(await screen.findByRole("option", { name: "Published" }));
+    expect(screen.getByRole("combobox", { name: "Status" })).toHaveTextContent("Published");
     const tags = screen.getByRole("combobox", { name: "Tags" });
     await user.type(tags, "missing");
     expect(await screen.findByText("No results found.")).toBeVisible();
     expect(tags).toHaveAttribute("aria-expanded", "true");
     await user.clear(tags);
     await user.type(tags, "gui");
-    await user.click(await screen.findByRole("option", { name: "guide" }));
+    await user.click(await screen.findByRole("option", { name: "Guide" }));
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toEqual([
@@ -771,7 +771,7 @@ describe("@spacepress/admin-ui components", () => {
     expect(screen.queryByText("Publishing")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Published At/ })).toHaveTextContent("Set date and time");
     const status = screen.getByRole("combobox", { name: "Status" });
-    expect(status).toHaveTextContent("scheduled");
+    expect(status).toHaveTextContent("Scheduled");
     await user.click(status);
     expect(await screen.findByRole("option", { name: "—" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
@@ -1589,7 +1589,7 @@ describe("@spacepress/admin-ui components", () => {
       </AdminClientProvider>,
     );
 
-    const combo = screen.getByRole("combobox", { name: "Author Id" });
+    const combo = screen.getByRole("combobox", { name: "Author" });
     await user.click(combo);
     await user.type(combo, "Unknown{Enter}");
     expect(formSubmitted).toBe(0);

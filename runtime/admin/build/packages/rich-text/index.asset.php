@@ -1,0 +1,1 @@
+<?php return array('name' => '@spacepress-admin/rich-text', 'dependencies' => array('react', 'react-dom', 'wp-compose', 'wp-element', 'wp-i18n', 'wp-primitives', 'wp-warning'), 'moduleDependencies' => array('@wordpress/a11y'), 'version' => '2b1ade11a5c653932f6a');

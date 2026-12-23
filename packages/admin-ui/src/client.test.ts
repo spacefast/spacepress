@@ -3,6 +3,7 @@ import {
   SpacepressAdminClient,
   createApiFetchTransport,
   createRestProxyTransport,
+  type RestProxyCaller,
   formatErrorMessage,
   type AdminRequest,
   type AdminResponse,
@@ -24,10 +25,10 @@ function mockTransport(handler: (req: AdminRequest) => Promise<AdminResponse> | 
 }
 
 describe("@spacepress/admin-ui client & transports", () => {
-  test("createRestProxyTransport forwards JSON requests and rejects FormData uploads", async () => {
-    const forwarded: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+  test("createRestProxyTransport forwards JSON requests and sends a file with its name and type", async () => {
+    const forwarded: Array<Parameters<RestProxyCaller>[0]> = [];
     const transport = createRestProxyTransport(async (input) => {
-      forwarded.push({ method: input.method, path: input.path, body: input.body });
+      forwarded.push(input);
       return { status: 200, headers: {}, body: { data: { ok: true } } };
     });
 
@@ -41,10 +42,26 @@ describe("@spacepress/admin-ui client & transports", () => {
       { method: "PATCH", path: "/spacepress/v1/notes/7", body: { title: "Updated" } },
     ]);
 
+    // Longer than one conversion chunk, with every byte value.
+    const bytes = Uint8Array.from({ length: 70_000 }, (_, i) => i % 256);
+    const file = new File([bytes], "photo/1.png", { type: "image/png" });
+    file.arrayBuffer ??= async () => bytes.buffer;
     const formData = new FormData();
+    formData.append("file", file);
+    await transport.request({ method: "POST", path: "/wp/v2/media", formData });
+    const { upload, ...request } = forwarded[1]!;
+    expect(request).toEqual({ method: "POST", path: "/wp/v2/media" });
+    expect(upload).toMatchObject({ filename: "photo-1.png", contentType: "image/png" });
+    expect(Buffer.from(upload!.base64, "base64").equals(Buffer.from(bytes))).toBe(true);
+
+    const large = new FormData();
+    const video = new File(["x"], "video.mp4");
+    Object.defineProperty(video, "size", { value: 16 * 1024 * 1024 + 1 });
+    large.append("file", video);
     await expect(
-      transport.request({ method: "POST", path: "/spacepress/v1/files/docs", formData }),
-    ).rejects.toThrow(/Direct file uploads require/);
+      transport.request({ method: "POST", path: "/wp/v2/media", formData: large }),
+    ).rejects.toThrow(/up to 16 MB/);
+    expect(forwarded).toHaveLength(2);
   });
 
   test("createApiFetchTransport routes prefixes, preserves apiFetch parse default, and only uses parse:false when needsHeaders is set", async () => {

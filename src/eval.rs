@@ -2868,6 +2868,7 @@ impl<'p> Evaluator<'p> {
                 Value::Num(_) => "number",
                 Value::Column(_) => "column",
                 Value::Regex(..) => "regex",
+                Value::Coll(c) => c.surface(),
                 _ => unreachable!(),
             };
             if surface == "column"
@@ -4945,19 +4946,17 @@ impl<'p> Evaluator<'p> {
             }
             Value::Array(a) => self.array_method(a, m, args, span),
             Value::Coll(c) => {
+                crate::builtins::check(c.surface(), m, args.len(), crate::builtins::Phase::Evaluator, span)
+                    .map_err(Ctl::Err)?;
+                for key in c.entries.iter().map(|(key, _)| key).chain(&args) {
+                    require_static_data(key, span)?;
+                }
                 let find = |key: &Value| c.entries.iter().find(|(k, _)| k.same_value_zero(key));
                 let key = args.first().cloned().unwrap_or(Value::Undef);
                 match (c.set, m) {
                     (_, "has") => Ok(Value::Bool(find(&key).is_some())),
                     (false, "get") => Ok(find(&key).map_or(Value::Undef, |(_, v)| v.clone())),
-                    _ => err_help(
-                        span,
-                        format!(
-                            "`{m}` on a {} isn't available while the config is evaluated",
-                            if c.set { "Set" } else { "Map" }
-                        ),
-                        "build the collection with its entries; mutate it inside a hook or action",
-                    ),
+                    _ => err(span, format!("{} has no method `{m}` at build time", recv.describe())),
                 }
             }
             Value::Collection(c) if m == "index" => {

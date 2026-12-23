@@ -41,5 +41,8 @@ The `--sp-admin-` prefix accepts these roles.
 | Actions | `primary`, `primary-foreground`, `destructive`, `destructive-foreground`, `destructive-text`, `destructive-soft` |
 | Typography and sizing | `font`, `radius`, `control-height`, `button-height`, `button-compact-height`, `button-radius` |
 | Home layout | `width`, `padding` |
+| Page layout | `page-gutter` |
+
+Set `--sp-admin-page-gutter` to the inset of the host's own pages, so headers, toolbars, tables and forms start on the same edge. It applies at every width. Without it the gutter is 24px, or 16px in a container up to 480px wide.
 
 Set the client's `publicUrl` to the published origin to request a local `viewPath` with individual post reads and saves. The runtime verifies the viewer and the page that owns the saved record. The editor omits View for drafts and older responses without a path. A host can provide `renderViewLink` to open that destination with its own account context. WordPress's native transport already supplies the published permalink.

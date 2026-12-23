@@ -841,15 +841,23 @@ final class Receiver {
 				if ( $canSyncPublic && ! method_exists( \SpacePress\Wp\PublicFiles::class, 'syncSymlinksForDir' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					throw new \RuntimeException( 'Active runtime cannot synchronize public files during rollback.' );
 				}
-				Site::makeLive( $build, $manifest, 'rollback' );
-				if ( $canSyncPublic ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$appDir     = Site::appPlugin( $root, $manifest ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$schemaFile = $appDir . '/sp/app/schema.php'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					if ( is_file( $schemaFile ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						$assetsPublic = Site::appPlugin( Site::assets(), $manifest ) . '/public'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $appDir, $assetsPublic, \SpacePress\Schema::load( $schemaFile ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				// phpcs:disable WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable names.
+				$appDir     = Site::appPlugin( $root, $manifest );
+				$schemaFile = $appDir . '/sp/app/schema.php';
+				$schema     = null;
+				if ( $canSyncPublic && is_file( $schemaFile ) ) {
+					try {
+						$schema = \SpacePress\Schema::load( $schemaFile );
+					} catch ( \RuntimeException ) {
+						$schema = null; // Built for a later series than the runtime loaded now: its own runtime links the files on the next request.
 					}
 				}
+				Site::makeLive( $build, $manifest, 'rollback' );
+				if ( null !== $schema ) {
+					$assetsPublic = Site::appPlugin( Site::assets(), $manifest ) . '/public';
+					\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $appDir, $assetsPublic, $schema );
+				}
+				// phpcs:enable WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 			}
 		);
 	}

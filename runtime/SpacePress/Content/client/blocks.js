@@ -355,7 +355,8 @@
 				const path = text?.dataset.spEdit || picture?.dataset.spEditMedia || url?.dataset.spEditUrl;
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
-				setActive(path ? { path } : itemPath ? { path: itemPath } : null);
+				const chosen = path || itemPath;
+				setActive(chosen ? { path: chosen } : target.textContent.trim() && target !== container.current ? { path: null } : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
 				setLink(url ? { path: url.dataset.spEditUrl, anchor: url } : null);
 				if (picture && media.current.open) {

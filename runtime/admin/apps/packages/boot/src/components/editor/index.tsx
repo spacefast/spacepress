@@ -191,7 +191,7 @@ function SiteEditor( {
 		return null;
 	}
 	return (
-		<div ref={ revisionsRef } className="spacepress-admin-site-editor" data-fixed-page={ canvas.fixed || undefined }>
+		<div ref={ revisionsRef } className="spacepress-admin-site-editor" data-fixed-page={ canvas.fixed || undefined } data-editor-mode={ canvas.mode }>
 			<Editor
 				postType={ postType }
 				postId={ postId }

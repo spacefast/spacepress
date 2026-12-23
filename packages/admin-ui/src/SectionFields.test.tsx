@@ -52,6 +52,13 @@ it("opens the section of the element chosen on the page and edits its list", () 
   expect(onChange).toHaveBeenLastCalledWith("plans.0.title", "Team");
 });
 
+it("says when the chosen text isn't a field", () => {
+  const { rerender } = render(<SectionFields {...props} active={{ path: null }} />);
+  expect(screen.getByText("The text you selected is set in the page's code.")).toBeInTheDocument();
+  rerender(<SectionFields {...props} active={{ path: "heading_1" }} />);
+  expect(screen.queryByText(/set in the page's code/)).toBeNull();
+});
+
 it("skips the outline for one section and keeps fields a build left out of its sections", () => {
   const { rerender } = render(<SectionFields {...props} fields={{ title: text("Title") }} sections={[]} values={{ title: "Card" }} />);
   expect(screen.getByLabelText("Title")).toHaveValue("Card");

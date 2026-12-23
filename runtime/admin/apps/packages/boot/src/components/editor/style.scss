@@ -9,8 +9,8 @@ $header-height: variables.$header-height;
 	position: relative;
 }
 
-// A TSX page has one locked block and no insertion points.
-.spacepress-admin-site-editor[data-fixed-page] .editor-document-tools__inserter-toggle {
+// Content mode locks the layout, so the inserter has nothing to offer.
+.spacepress-admin-site-editor[data-editor-mode="content"] .editor-document-tools__inserter-toggle {
 	display: none !important; // Override Gutenberg’s button display in all toolbar states.
 }
 

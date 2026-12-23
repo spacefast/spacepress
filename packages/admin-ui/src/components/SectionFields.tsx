@@ -25,8 +25,8 @@ export type SectionFieldsProps = {
   sections?: string[][][];
   required?: string[];
   values: Values;
-  /** The path last chosen on the page. A new object opens and marks it again. */
-  active?: { path: string } | null;
+  /** The path last chosen on the page, or null for content that isn't a field. A new object marks it again. */
+  active?: { path: string | null } | null;
   onChange: Change;
   /** Shows a section on the page. */
   onReveal?: (keys: string[]) => void;
@@ -194,8 +194,9 @@ export function SectionFields({ fields, sections, required, values, active, onCh
   const current = single ? 0 : open;
 
   useEffect(() => {
-    if (!active) return;
-    const index = groups.findIndex((lines) => lines.flat().includes(top(active.path)));
+    const path = active?.path;
+    if (!path) return;
+    const index = groups.findIndex((lines) => lines.flat().includes(top(path)));
     if (index >= 0) setOpen(index);
   }, [active, groups]);
   useEffect(() => {
@@ -203,7 +204,8 @@ export function SectionFields({ fields, sections, required, values, active, onCh
   }, [active, current]);
 
   if (!groups.length) return null;
-  const shared = { onChange, createItem, renderMedia, activePath: active?.path };
+  const shared = { onChange, createItem, renderMedia, activePath: active?.path ?? undefined };
+  const locked = <p role="status" className="sp-ui-content-locked">{active?.path === null && "The text you selected is set in the page's code."}</p>;
   function show(index: number) {
     setOpen(index);
     onReveal?.(groups[index]!.flat());
@@ -215,6 +217,7 @@ export function SectionFields({ fields, sections, required, values, active, onCh
       .filter((row) => row.search.includes(needle));
     return (
       <div ref={root} className="sp-ui-content">
+        {locked}
         {groups.length > 8 && (
           <SearchInput aria-label="Search page content" placeholder="Search" value={query} onValueChange={setQuery} />
         )}
@@ -235,6 +238,7 @@ export function SectionFields({ fields, sections, required, values, active, onCh
   const lines = groups[current]!;
   return (
     <div ref={root} className="sp-ui-content">
+      {locked}
       {!single && (
         <div className="sp-ui-content-head">
           <IconButton {...buttonProps("ghost", "compact")} icon={chevronLeft} label="All sections" onClick={() => setOpen(null)} />

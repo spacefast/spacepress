@@ -240,7 +240,7 @@ export function PageNavigation( { page, site, pageStyles, styled, setStyled, bod
 			</> }
 			{ site?.canCopyPage && <NewFromPage postId={ site.postId } postType={ site.postType } /> }
 			{ site?.versionId && <RevisionVersions key={ site.postId } postId={ site.postId } current={ site.versionId } /> }
-			{ page?.history && <PostLastRevision /> }
+			{ ( page?.history || canvas.fixed ) && <PostLastRevision /> }
 		</nav>
 	);
 }

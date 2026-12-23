@@ -1024,15 +1024,19 @@ final class Prebuilt {
 	 * @param list<string> $paths root-relative paths with their query, as purges name them
 	 */
 	public static function stale( array $paths, ?callable $purge = null ): void {
-		$batch = self::invalidate( $paths );
+		$batch = array();
 		try {
-			if ( null !== $purge ) {
-				$purge( $paths );
-			}
+			$batch = self::invalidate( $paths );
 		} finally {
-			// A pending job can finish during the host purge and lose its new Nginx
-			// file. Only reuse jobs still waiting after the purge.
-			self::schedule( $batch );
+			try {
+				if ( null !== $purge ) {
+					$purge( $paths );
+				}
+			} finally {
+				// A pending job can finish during the host purge and lose its new Nginx
+				// file. Only reuse jobs still waiting after the purge.
+				self::schedule( $batch );
+			}
 		}
 	}
 

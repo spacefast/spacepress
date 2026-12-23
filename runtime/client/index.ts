@@ -22,6 +22,10 @@ import type { SpacePressUploadOptions, SpacePressUploadSend } from "./uploads.ts
 export type * from "./types.ts";
 export { SCHEMA };
 
+// ---------------------------------------------------------------------------
+// Types derived from the generated interfaces and the SCHEMA descriptor
+// ---------------------------------------------------------------------------
+
 type Descriptor = typeof SCHEMA;
 type CollectionDescriptors = Descriptor["collections"];
 
@@ -486,6 +490,10 @@ export interface AuthOptions {
   scopes?: string[];
 }
 
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
 /** RFC 9457 problem document, as the runtime sends it. */
 export interface Problem {
   type: string;
@@ -526,6 +534,10 @@ const failure = (label: string, e: unknown) => networkError(`${label}: ${e insta
 
 /** Anything thrown, as a SpacePressError. */
 const asError = (e: unknown) => (e instanceof SpacePressError ? e : networkError(String(e)));
+
+// ---------------------------------------------------------------------------
+// Wire encoding
+// ---------------------------------------------------------------------------
 
 type Json = Record<string, unknown>;
 
@@ -791,6 +803,10 @@ interface Annotations {
   destructive?: boolean;
   idempotent?: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Client
+// ---------------------------------------------------------------------------
 
 interface Send {
   query?: URLSearchParams;

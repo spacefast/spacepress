@@ -159,10 +159,11 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
     // same key are the same read, so the store starts one subscription per key, from the read of
     // the render that made it.
     const store = React.useMemo(() => {
-      const cached = seed === undefined && active !== null ? readCachedState(active, queryCache(active) ?? client?.cache) : undefined;
+      const cache = active !== null ? queryCache(active) ?? client?.cache : client?.cache;
+      const cached = seed === undefined && active !== null ? readCachedState(active, cache) : undefined;
       const initial: QueryState<T> = seed && active !== null
         ? { data: seed.data, error: undefined, loading: false }
-        : cached
+        : cached && active !== null
           ? "error" in cached
             ? { data: undefined, error: cached.error, loading: false }
             : { data: cached.data as T, error: undefined, loading: false }

@@ -5937,7 +5937,10 @@ fn react_islands_survive_navigation() {
         .arg(root().join("tests/php/serve_built.php"))
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
-        .env("SP_SERVE_MU", root().join("tests/differential/client/island-moves-mu.php"))
+        .env(
+            "SP_SERVE_MU",
+            root().join("tests/differential/client/island-moves-mu.php"),
+        )
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();

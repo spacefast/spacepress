@@ -4162,6 +4162,13 @@ fn a_build_that_is_refused_writes_no_migration() {
         assert!(!project.join("sp/_generated/migrations").exists() && !other.exists());
         std::fs::remove_file(held).unwrap();
     }
+
+    // Nor the directories it made for its locks.
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let out = first().arg("build").arg(&empty).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
 }
 
 /// Builds while a lock file is held, and frees it once the build waits and `meanwhile` is done.

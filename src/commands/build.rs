@@ -409,33 +409,49 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
 /// Set for the programs a build runs: a build one of them starts would wait for its own parent.
 pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
 
+/// Lock files, each before the directories made for it: the order to remove them in.
+#[derive(Default)]
+pub(super) struct Locks(Vec<PathBuf>);
+
+impl Locks {
+    fn take(&mut self, path: PathBuf) -> std::io::Result<()> {
+        let missing = path.ancestors().skip(1).take_while(|dir| !dir.exists());
+        let made: Vec<_> = missing.map(Path::to_path_buf).collect();
+        std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+        std::fs::File::create_new(&path).map_err(|e| {
+            let said = format!("cannot acquire build lock {}: {e}", path.display());
+            std::io::Error::new(e.kind(), said + ". If it exists and no build runs, delete it")
+        })?;
+        self.0.splice(0..0, std::iter::once(path).chain(made));
+        Ok(())
+    }
+}
+
+impl Drop for Locks {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            // A directory goes only while it is empty: a refused build leaves nothing.
+            let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+        }
+    }
+}
+
 /// Locks the output root, which projects can share, and the project. Taken before the build reads
 /// any source: one that waited, for up to 30 seconds, then publishes the sources of now. `dev` has
 /// checked the migrations, and accepts none that another build adds meanwhile.
-pub(super) fn lock_build(project: &Path, out: Option<&Path>, dev: bool) -> std::io::Result<[tempfile::TempPath; 2]> {
-    let take = |path: PathBuf| {
-        std::fs::create_dir_all(path.parent().unwrap_or(project))?;
-        std::fs::File::create_new(&path).map_err(|e| {
-            let lock = format!("cannot acquire build lock {}: {e}", path.display());
-            std::io::Error::new(
-                e.kind(),
-                lock + ". If this file exists and no build is running, delete it",
-            )
-        })?;
-        tempfile::TempPath::try_from_path(path)
-    };
-    // The compile reports a `dir` that isn't valid.
-    let layout = || layout::Layout::from_project(project).unwrap_or_default();
+pub(super) fn lock_build(project: &Path, out: Option<&Path>, dev: bool) -> std::io::Result<Locks> {
+    let layout = || layout::Layout::from_project(project).unwrap_or_default(); // The compile reports an error.
     let history = || read_previous(project, &layout()).ok().map(|previous| previous.ids);
     let known = history();
     let mut tries = 300 * u32::from(std::env::var_os(INSIDE_BUILD).is_none());
     loop {
         // Neither is in the output, which publication renames.
-        let root = out.map_or_else(|| project.join(layout().wp_content()), Path::to_path_buf);
+        let root = std::path::absolute(out.unwrap_or(&project.join(layout().wp_content())))?;
         let name = root.file_name().unwrap_or_default().to_string_lossy();
-        let output = take(root.with_file_name(format!(".{name}.spacepress-build.lock")));
+        let output = root.with_file_name(format!(".{name}.spacepress-build.lock"));
         let own = layout().root_path(project).join(".wp-plugins.build.lock");
-        match output.and_then(|output| Ok([output, take(own)?])) {
+        let mut locks = Locks::default();
+        match locks.take(output).and_then(|()| locks.take(own)) {
             Err(e) if tries > 0 && e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if tries == 300 {
                     eprintln!("waiting up to 30 seconds for another spacepress build");
@@ -443,17 +459,16 @@ pub(super) fn lock_build(project: &Path, out: Option<&Path>, dev: bool) -> std::
                 tries -= 1;
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            Ok(_) if dev && history() != known => {
-                let added = "another build added a migration. Inspect it, then restart spacepress dev once with --allow-destructive to apply deliberately";
-                return Err(std::io::Error::other(added));
+            Ok(()) if dev && history() != known => {
+                return Err(std::io::Error::other("another build added a migration meanwhile"));
             }
-            locks => return locks,
+            taken => return taken.map(|()| locks),
         }
     }
 }
 
-/// Stage the complete artifact, publish it, then persist the sole dependency lock. The caller holds
-/// [`lock_build`]'s locks.
+/// Stage the complete artifact, publish it, then persist the sole dependency lock.
+/// The caller holds [`lock_build`]'s locks.
 pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
     let empty = wp_plugins::Config { plugins: Vec::new() };
     let config = built.plugins.as_ref().unwrap_or(&empty);
@@ -880,12 +895,9 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
     };
     let lock = || lock_build(&project, args.out.as_deref(), args.preserve_data.is_some());
-    let _locks = match (args.command == "build" && project.is_dir()).then(lock).transpose() {
-        Ok(locks) => locks,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(1);
-        }
+    let locks = (args.command == "build" && project.is_dir()).then(lock).transpose();
+    let Ok(_locks) = locks.inspect_err(|e| eprintln!("error: {e}")) else {
+        return ExitCode::from(1);
     };
     let compiled = if args.command == "build" {
         build_site(&project, frozen)

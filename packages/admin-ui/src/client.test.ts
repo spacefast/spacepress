@@ -7,6 +7,7 @@ import {
   type AdminRequest,
   type AdminResponse,
 } from "./client.js";
+import { collectionListOptions } from "./components/CollectionList.js";
 import { columns, type Collection } from "./model.js";
 
 function mockTransport(handler: (req: AdminRequest) => Promise<AdminResponse> | AdminResponse) {
@@ -539,5 +540,60 @@ describe("@spacepress/admin-ui client & transports", () => {
     responseBody = { data: hundredRows, cursor: null };
     const withoutCursor = await client.list(notes, { page: 1, perPage: 100 });
     expect(withoutCursor.hasMore).toBe(false);
+  });
+
+  test("a published product links to its storefront page and never to an unsafe one", () => {
+    const { transport } = mockTransport(() => ({ status: 200, headers: {}, body: {} }));
+    const products: Collection = {
+      name: "products", label: "Products", primaryKey: "id", commerce: "product",
+      columns: columns({ name: { type: "text" }, url: { type: "url" } }), access: {},
+    };
+    const client = new SpacepressAdminClient({ transport, publicUrl: "https://shop.test/" });
+    const link = (url: unknown, status = "published") => client.viewLink(products, { id: 1, status, url });
+    expect(link("https://shop.test/product/mug/")).toBe("https://shop.test/product/mug/");
+    expect(link("/product/mug/")).toBe("https://shop.test/product/mug/");
+    expect(link("https://www.shop.test/product/mug/")).toBe("https://www.shop.test/product/mug/");
+    expect(link("/product/mug/", "draft")).toBeUndefined();
+    for (const url of ["javascript:alert(1)", "//other.test/mug", "https://a:b@shop.test/mug", "", null]) expect(link(url)).toBeUndefined();
+  });
+
+  test("completeOrder runs the app's own ability and refuses an invalid ID or an unnamed app", async () => {
+    const paths: string[] = [];
+    let name: string | undefined = "myShop";
+    const { transport } = mockTransport((request) => {
+      if (request.method === "POST") {
+        paths.push(request.path);
+        expect(request.body).toEqual({ input: { id: 7 } });
+        return { status: 200, headers: {}, body: {} };
+      }
+      return { status: 200, headers: {}, body: { name, collections: {}, globals: {} } };
+    });
+    await new SpacepressAdminClient({ transport }).completeOrder(7);
+    expect(paths).toEqual(["/wp-abilities/v1/abilities/my-shop/complete-order/run"]);
+    await expect(new SpacepressAdminClient({ transport }).completeOrder(0)).rejects.toThrow("Invalid order ID.");
+    name = undefined;
+    await expect(new SpacepressAdminClient({ transport }).completeOrder(7)).rejects.toThrow("unavailable");
+    expect(paths).toHaveLength(1);
+  });
+
+  test("a product list reads SpacePress's API for its price and stock, even with a core posts route", async () => {
+    const paths: string[] = [];
+    const { transport } = mockTransport(({ path }) => {
+      paths.push(path.split("?")[0]);
+      return { status: 200, headers: {}, body: { data: [{ id: 1, name: "Mug", price: "24.00", status: "draft" }] } };
+    });
+    const products: Collection = {
+      name: "products", label: "Products", primaryKey: "id", title: "name", commerce: "product",
+      columns: columns({ name: { type: "text" }, price: { type: "text" } }), access: { read: "anyone" },
+    };
+    const native = { products: { path: "/wp/v2/product", postType: "product", terms: {} } };
+    const list = await new SpacepressAdminClient({ transport, native }).list(products, { page: 1, perPage: 20 });
+    expect(list.rows[0]).toMatchObject({ price: "24.00", status: "draft" });
+    expect(paths).toEqual(["/spacepress/v1/products"]);
+    // Recent activity sorts by the date a product changed, which only core's posts API has.
+    await new SpacepressAdminClient({ transport, native }).list(products, { page: 1, perPage: 5, orderBy: "_modified" }).catch(() => undefined);
+    expect(paths[1]).toBe("/wp/v2/product");
+    // The product list has no Updated column, so an old saved sort by it falls back to newest first and keeps the prices.
+    expect(collectionListOptions(new SpacepressAdminClient({ transport, native }), products, { orderBy: "_modified" }).orderBy).toBe("id");
   });
 });

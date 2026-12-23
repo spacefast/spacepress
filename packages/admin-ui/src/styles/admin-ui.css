@@ -36,6 +36,7 @@
   --sp-warning-soft: var(--warning-soft, color-mix(in oklch, #fbb605 16%, var(--sp-bg)));
   --sp-info-text: var(--info, light-dark(#0065db, #5acdff));
   --sp-info-soft: var(--info-soft, color-mix(in oklch, var(--sp-info-text) 12%, var(--sp-bg)));
+  --sp-page-gutter: var(--sp-admin-page-gutter, 24px);
   --sp-control-height: var(--sp-admin-control-height, 40px);
   --sp-button-height: var(--sp-admin-button-height, 36px);
   --sp-button-compact-height: var(--sp-admin-button-compact-height, 32px);
@@ -207,7 +208,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px 24px 16px;
+  padding: 20px var(--sp-page-gutter) 16px;
   border-bottom: 1px solid var(--sp-border);
   flex-wrap: wrap;
 }
@@ -242,7 +243,7 @@
 }
 
 .sp-ui-body {
-  padding: 20px 24px 32px;
+  padding: 20px var(--sp-page-gutter) 32px;
 }
 
 .sp-ui-body.is-flush {
@@ -343,7 +344,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 28px 24px;
+  padding: 28px var(--sp-page-gutter);
   color: var(--sp-muted-fg);
   font-size: 13px;
 }
@@ -352,7 +353,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 .sp-ui-tabs {
   width: 100%;
   gap: 2px;
-  padding-inline: 24px;
+  padding-inline: var(--sp-page-gutter);
   border-bottom: 1px solid var(--sp-border);
 }
 
@@ -374,7 +375,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 24px;
+  padding: 12px var(--sp-page-gutter);
   border-bottom: 1px solid var(--sp-border);
   flex-wrap: wrap;
 }
@@ -432,13 +433,13 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 .sp-ui-table {
   --sp-title-width: 180px;
   --sp-column-width: clamp(124px, 16cqi, 180px);
-  --sp-selection-width: 52px;
-  --sp-action-width: 72px;
+  --sp-selection-width: calc(var(--sp-page-gutter) + 28px);
+  --sp-action-width: calc(var(--sp-page-gutter) + 48px);
   table-layout: fixed;
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  text-align: left;
+  text-align: start;
 }
 
 .sp-ui-table th {
@@ -455,12 +456,12 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 
 .sp-ui-table th:first-child,
 .sp-ui-table td:first-child {
-  padding-left: 24px;
+  padding-inline-start: var(--sp-page-gutter);
 }
 
 .sp-ui-table .sp-ui-selection {
   width: var(--sp-selection-width);
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .sp-ui-table .sp-ui-secondary {
@@ -477,7 +478,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 
 .sp-ui-table th:last-child,
 .sp-ui-table td:last-child {
-  padding-right: 24px;
+  padding-inline-end: var(--sp-page-gutter);
 }
 
 .sp-ui-sort-btn {
@@ -593,7 +594,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 }
 
 .sp-ui-empty {
-  padding: 40px 24px;
+  padding: 40px var(--sp-page-gutter);
   text-align: center;
   color: var(--sp-muted-fg);
   font-size: 13px;
@@ -604,7 +605,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 24px;
+  padding: 12px var(--sp-page-gutter);
   font-size: 12px;
   color: var(--sp-muted-fg);
 }
@@ -685,7 +686,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   top: 0;
   z-index: 1;
   flex: none;
-  padding: 16px 24px;
+  padding: 16px var(--sp-page-gutter);
   min-height: 69px;
   gap: 12px;
   background: var(--sp-bg);
@@ -726,7 +727,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 }
 
 .sp-ui-document-content {
-  padding: 28px 24px;
+  padding: 28px var(--sp-page-gutter);
   width: 100%;
   max-width: 1160px;
 }
@@ -1322,7 +1323,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   .sp-ui-document-header .sp-ui-saved {
     position: absolute;
     top: 100%;
-    right: 16px;
+    inset-inline-end: var(--sp-admin-page-gutter, 16px);
     padding-top: 4px;
   }
 
@@ -1337,22 +1338,22 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   .sp-ui-body,
   .sp-ui-tabs,
   .sp-ui-pagination {
-    padding-inline: 16px;
+    padding-inline: var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-table {
     --sp-title-width: 110px;
     --sp-column-width: 108px;
-    --sp-selection-width: 40px;
-    --sp-action-width: 56px;
+    --sp-selection-width: calc(var(--sp-admin-page-gutter, 16px) + 24px);
+    --sp-action-width: calc(var(--sp-admin-page-gutter, 16px) + 40px);
   }
 
   .sp-ui-table :is(th, td):last-child {
-    padding-inline: 8px 16px;
+    padding-inline: 8px var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-table :is(th, td):first-child {
-    padding-left: 16px;
+    padding-inline-start: var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-table :is(th, td):not(:first-child, :last-child) {

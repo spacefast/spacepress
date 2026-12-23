@@ -1580,6 +1580,29 @@ describe("@spacepress/admin-ui components", () => {
     await screen.findByRole("option", { name: "Harbor" });
   });
 
+  test("a media field keeps the name of a saved image while its list loads again", async () => {
+    let reopened: Promise<void> | undefined;
+    const client = makeClient(async () => {
+      await reopened;
+      return { status: 200, headers: {}, body: [{ id: 55, title: { rendered: "Harbor" } }] };
+    });
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <Fields fields={columns({ cover: { type: "media" } })} values={{ cover: 55 }} onChange={() => {}} />
+      </AdminClientProvider>,
+    );
+    const combo = screen.getByRole("combobox", { name: "Cover" });
+    await waitFor(() => expect(combo).toHaveValue("Harbor"));
+
+    const held = Promise.withResolvers<void>();
+    reopened = held.promise;
+    await user.click(combo);
+    expect(combo).toHaveValue("Harbor");
+    await act(async () => held.resolve());
+    await screen.findByRole("option", { name: "Harbor" });
+  });
+
   test("ReferenceField prevents form submission when pressing Enter while open", async () => {
     const client = makeClient((req) => {
       if (req.path === "/spacepress/v1") {

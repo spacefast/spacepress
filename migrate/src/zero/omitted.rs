@@ -425,12 +425,23 @@ fn denied(name: String) -> Failure {
 }
 
 /// The refusal for a symbolic link the candidate would otherwise serve.
-fn symlink(name: String) -> Failure {
+pub(super) fn symlink(name: String) -> Failure {
     fail(
         &file_pointer(&name),
         format!("{SYMLINK}: {name} is a symbolic link, and the candidate copies only regular files inside the project"),
     )
     .located(name, 1, 1)
+}
+
+/// [`symlink`], once for each link: several files can be behind it.
+pub(super) fn refuse_link(errors: &mut Vec<Failure>, name: String) {
+    let failure = symlink(name);
+    if !errors
+        .iter()
+        .any(|e| e.pointer == failure.pointer && e.reason == failure.reason)
+    {
+        errors.push(failure);
+    }
 }
 
 fn walk(fs: &dyn Fs, root: &Path, dir: &Path, tree: &mut Tree, denied: bool) {
@@ -538,18 +549,23 @@ pub(super) fn sweep(
     for path in &denied {
         errors.push(self::denied(super::slash(path)));
     }
-    // A link inside a source root is the converters' to refuse, except the client entry itself,
-    // which none of them reads; anywhere else it would be served.
+    // The client entry behind a link: no converter was given it.
     let client = super::client_path(config.map(|(_, value, _)| value));
+    let client_link = super::link(fs, root, &client);
+    let mut client_reported = client_link.is_some();
+    if let Some(link) = client_link {
+        refuse_link(errors, link);
+    }
+    // Any other link inside a source root is the converters' to refuse when they reach it; anywhere
+    // else it would be served.
     for link in &links {
         let name = super::slash(link);
         let first = name.split('/').next().unwrap_or("");
-        if SOURCE_ROOTS.contains(&first) && first != "pages" && *link != client {
+        if SOURCE_ROOTS.contains(&first) && first != "pages" {
             continue;
         }
-        errors.push(symlink(name));
+        refuse_link(errors, name);
     }
-    let mut client_reported = false;
     let mut posts_reported = false;
     // 0.8 built a client with no pages as the whole site and generated its index.html, shadowing
     // the author's (zero-compile's `standaloneClient`). The client is `runtime.client` wherever it

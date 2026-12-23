@@ -690,6 +690,9 @@ fn collect_sources(
     out: &mut BTreeMap<PathBuf, String>,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), Failure> {
+    if let Some(link) = link(fs, root, path) {
+        return Err(omitted::symlink(link));
+    }
     let absolute = fs.canonicalize(&root.join(path)).map_err(|e| {
         fail(
             "",
@@ -743,6 +746,26 @@ const CONFIG_FILES: &[&str] = &[
 /// The selected 0.8 config: its file name, parsed value and text.
 type SpaceConfig = (&'static str, serde_json::Value, String);
 
+/// The first symbolic link on the way from the root to `path`, the file itself included. What is behind
+/// one is never read: it can be outside the project.
+fn link(fs: &dyn Fs, root: &Path, path: &Path) -> Option<String> {
+    let mut at = root.to_path_buf();
+    for part in path.components() {
+        match part {
+            std::path::Component::Normal(name) => at.push(name),
+            std::path::Component::ParentDir => _ = at.pop(),
+            _ => continue,
+        }
+        // Outside the root is the caller's to refuse; a path can also climb out and come back.
+        if let Some(inside) = at.strip_prefix(root).ok().filter(|p| !p.as_os_str().is_empty())
+            && fs.is_symlink(&at)
+        {
+            return Some(slash(inside));
+        }
+    }
+    None
+}
+
 /// The first of `CONFIG_FILES` the capsule has, parsed. An executable Spacefast config is refused.
 fn space_config(fs: &dyn Fs, root: &Path) -> Result<Option<SpaceConfig>, Failure> {
     if fs.is_file(&root.join("spacefast.config.ts")) {
@@ -754,6 +777,9 @@ fn space_config(fs: &dyn Fs, root: &Path) -> Result<Option<SpaceConfig>, Failure
     let Some(name) = CONFIG_FILES.iter().find(|f| fs.is_file(&root.join(f))) else {
         return Ok(None);
     };
+    if let Some(link) = link(fs, root, Path::new(name)) {
+        return Err(omitted::symlink(link));
+    }
     let text = fs.read_to_string(&root.join(name)).map_err(io)?;
     let value = serde_json::from_str(&strip_jsonc(&text))
         .map_err(|e| fail(&format!("/{name}"), format!("cannot read {name}: {e}")))?;
@@ -795,22 +821,26 @@ fn client_path(config: Option<&serde_json::Value>) -> PathBuf {
         .into()
 }
 
-/// [`client_path`], when that file exists.
+/// [`client_path`], when that file exists and no link leads to it.
 fn client_entry(fs: &dyn Fs, root: &Path, config: Option<&SpaceConfig>) -> Option<PathBuf> {
     let path = client_path(config.map(|(_, value, _)| value));
     let inside = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-    (inside && fs.is_file(&root.join(&path)) && !fs.is_symlink(&root.join(&path))).then_some(path)
+    (inside && fs.is_file(&root.join(&path)) && link(fs, root, &path).is_none()).then_some(path)
 }
 
-/// Whether `pages/` holds anything 0.8 routed as a page.
+/// Whether `pages/` holds anything 0.8 routed as a page. A link there is one `convert_pages` refused.
 fn has_pages(fs: &dyn Fs, root: &Path) -> bool {
-    let mut stack = vec![root.join("pages")];
+    let pages = root.join("pages");
+    if fs.is_symlink(&pages) {
+        return true;
+    }
+    let mut stack = vec![pages];
     while let Some(dir) = stack.pop() {
         for path in fs.read_dir(&dir).unwrap_or_default() {
-            if fs.is_dir(&path) {
-                stack.push(path);
-            } else if pages::routed(&path) {
+            if fs.is_symlink(&path) || (!fs.is_dir(&path) && pages::routed(&path)) {
                 return true;
+            } else if fs.is_dir(&path) {
+                stack.push(path);
             }
         }
     }
@@ -953,6 +983,9 @@ fn convert_pages(
                     report
                         .errors
                         .push(fail(&at, format!("{}: {}", omitted::PAGES, error.reason)));
+                    if error.reason.starts_with(omitted::SYMLINK) {
+                        omitted::refuse_link(&mut report.errors, error.pointer_file());
+                    }
                     continue;
                 }
                 report.entries.push(crate::config::entry(
@@ -1016,7 +1049,10 @@ fn refuse_pages(fs: &dyn Fs, path: &Path, at: &str, errors: &mut Vec<Failure>) -
         if fs.is_dir(&path) && !fs.is_symlink(&path) {
             refuse_pages(fs, &path, &at, errors)?;
         } else {
-            let text = fs.read_to_string(&path).unwrap_or_default();
+            let text = match fs.is_symlink(&path) {
+                true => String::new(),
+                false => fs.read_to_string(&path).unwrap_or_default(),
+            };
             errors.push(fail(&at, pages::reason(&text, "a 0.8 page, layout or island file")));
         }
     }

@@ -218,6 +218,9 @@ impl Manifest {
                     format!("manifest source path {path:?} leaves the source root"),
                 ));
             }
+            if let Some(link) = super::link(fs, root, relative) {
+                return Err(super::omitted::symlink(link));
+            }
             match fs.read_to_string(&root.join(relative)) {
                 Ok(text) if spacepress::hex(Sha256::digest(text.as_bytes())) == *expected => {
                     verified.insert(path.clone(), text);

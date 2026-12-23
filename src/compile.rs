@@ -1413,7 +1413,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     if let Slot::Email { .. } = &root.slot {
                         self.failed_email_templates.insert(closure_key(&root.closure));
                     }
-                    errors.push(d.phase(crate::diag::Code::Compile));
+                    // What renders a refused client component fails with that error, not with one
+                    // about compiling it for the server.
+                    if self.ev_program().modules[root.closure.func.module].is_browser_component() {
+                        for mode in [DbMode::Full, DbMode::ReadOnly, DbMode::None] {
+                            self.failed_helpers
+                                .insert((self.owner(), closure_key(&root.closure), mode), d.clone());
+                        }
+                    }
+                    if !errors.iter().any(|e: &Diag| e.span == d.span && e.message == d.message) {
+                        errors.push(d.phase(crate::diag::Code::Compile));
+                    }
                 }
             }
         }
@@ -1883,9 +1893,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// Where a client component has to be for the build to compile it for the browser.
-    fn client_component_place(&self, name: &str) -> String {
+    fn client_component_place(&self) -> String {
         format!(
-            "put it in its own \"use client\" file under {}/, export it by name (`export function {name}() {{ … }}`) and import it from there",
+            "put the component in its own \"use client\" file under {}/, export it by name, not as the default export, and import it from there",
             self.ev_program().layout.components()
         )
     }
@@ -1909,8 +1919,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let name = f.name.as_deref().unwrap_or("Component");
             return err_help(
                 f.span,
-                format!("`{name}` is a React component the build doesn't bundle, so it would render nothing"),
-                self.client_component_place(name),
+                format!(
+                    "the server can't render the React component `{name}` from this file or export, so it would show nothing"
+                ),
+                self.client_component_place(),
             );
         }
         if f.is_generator && !self.javascript_module(f.module) {
@@ -5834,10 +5846,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 Ok(Out::atom(php_str(name), Ty::FileBucket(name.clone())))
             }
-            Value::Builtin(crate::value::Builtin::Client(_)) => err_help(
+            Value::Builtin(Builtin::Client(_)) => err_help(
                 span,
-                format!("`{n}` is {}, which only exists while the config is built", v.describe()),
-                self.client_component_place("Counter"),
+                format!("`{n}` only works in a client component the build compiles for the browser"),
+                self.client_component_place(),
             ),
             Value::Builtin(_)
             | Value::Column(_)

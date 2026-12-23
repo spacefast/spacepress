@@ -1184,8 +1184,12 @@ fn components(
         });
     }
     ext.roots.splice(0..0, email_roots);
-    ext.roots.extend(client_roots);
-    ext.roots.extend(server_roots);
+    let mut component_roots = client_roots;
+    component_roots.extend(server_roots);
+    // React islands first: the loader keeps only their signature, so a component that renders one
+    // needs its compiled wrapper, whichever file sorts first.
+    component_roots.sort_by_key(|root| !program.modules[root.closure.func.module].react_island);
+    ext.roots.extend(component_roots);
     blocks
 }
 

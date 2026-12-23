@@ -1790,3 +1790,52 @@ fn a_react_component_the_build_does_not_bundle_is_refused() {
     );
     assert!(err.contains("under sp/components/"), "{err}");
 }
+
+/// `Apple.tsx` compiles before `Counter.tsx`: it used to get a server function that returns null for
+/// the island, and so did every page.
+#[test]
+fn a_client_component_renders_a_react_island_from_a_file_that_sorts_after_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_config(tmp.path(), "island-order");
+    write(
+        tmp.path(),
+        "sp/components/Counter.tsx",
+        "\"use client\";\nimport React, { useState } from \"react\";\nexport function Counter() { const [n, setN] = useState(0); return <button onClick={() => setN(n + 1)}>{n}</button>; }\n",
+    );
+    write(
+        tmp.path(),
+        "sp/components/Apple.tsx",
+        "\"use client\";\nimport { useState } from \"react\";\nimport { Counter } from \"./Counter\";\nexport function Apple() { const [open, setOpen] = useState(false); return <div><b onClick={() => setOpen(!open)}>x</b><Counter /></div>; }\n",
+    );
+    write(
+        tmp.path(),
+        "sp/app/page.tsx",
+        "import { Apple } from \"../components/Apple\";\nexport default function Page() { return <Apple />; }\n",
+    );
+    let php = compile_ok(tmp.path()).functions_php;
+    assert!(php.contains("Islands::react('island-order/Counter'"), "{php}");
+    assert!(
+        php.contains("component__components_counter__Counter(") && !php.contains("function Counter("),
+        "{php}"
+    );
+}
+
+/// A page that renders a refused client component adds no second error that blames where it is.
+#[test]
+fn a_refused_client_component_is_reported_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_config(tmp.path(), "refused-once");
+    write(
+        tmp.path(),
+        "sp/components/Counter.tsx",
+        "\"use client\";\nimport { useState } from \"react\";\nexport function Counter() { const [n, setN] = useState(0); return <b onClick={() => setN(missing)}>{n}</b>; }\n",
+    );
+    write(
+        tmp.path(),
+        "sp/app/page.tsx",
+        "import { Counter } from \"../components/Counter\";\nexport default function Page() { return <Counter />; }\n",
+    );
+    let err = compile_err(tmp.path());
+    assert_eq!(err.matches("error").count(), 1, "{err}");
+    assert!(err.contains("`missing` isn't a name this component can read"), "{err}");
+}

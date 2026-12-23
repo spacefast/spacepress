@@ -225,6 +225,11 @@ eq( 'a loader whose address is not set on the site fails, and asks nobody', arra
 $member = array( wpCookieHeader( wpLoginCookie( $site->userId( 'subscriber' ) ) ) );
 $user   = static fn ( array $r ): mixed => json_decode( html_entity_decode( (string) $r['text'] ), true )['user'] ?? null;
 eq( 'the loader runs signed out, whoever asks first', array( $user( $get( '/me/1/', $member ) ), $user( $get( '/me/1/' ) ) ), array( 0, 0 ) );
+$both = $get( '/both/', $member )['text'];
+eq( 'nor do two loaders at once see who asked', substr_count( html_entity_decode( (string) $both ), '"user":0' ), 2 );
+check( 'and the page still knows its visitor', str_ends_with( (string) $both, 'true' ), $both );
+$left = $window( $get( '/slow/' ) );
+check( 'a slow page is shared only until its answer is old', $left > 0 && $left <= 58, $left );
 
 // A page that sends signed-out visitors away can't be refreshed, and says so.
 eq( 'a member sees the build\'s answer', $get( '/members/', $member )['text'], 'from the build' );

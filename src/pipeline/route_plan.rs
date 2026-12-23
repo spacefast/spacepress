@@ -115,7 +115,10 @@ pub(super) fn build(
             && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
-        if immutable && auto_prebuild && page.is_some_and(|page| page.prerender.is_none() && page.methods.is_empty()) {
+        if immutable
+            && auto_prebuild
+            && page.is_some_and(|page| page.prerender.is_none() && page.revalidate.is_none() && page.methods.is_empty())
+        {
             route.prerender = true;
         }
         if paged

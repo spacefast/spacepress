@@ -693,7 +693,9 @@ const leave = (indent) => [`if (data.kind === "notFound") notFound();`, ...[301,
 /** Whether the code run before the build names this setting, other than to turn it off. */
 function says(plan, file, key) {
   const seen = new Set();
+  const data = (value) => Boolean(value) && typeof value === 'object' && Object.entries(value).some(([name, one]) => (name === key && one !== false) || data(one));
   const look = (name) => {
+    if (/\.json$/.test(name)) return data(plan.project.json(name));
     const entry = plan.scripts.get(`node:${name}`);
     if (!entry || seen.has(name)) return false;
     seen.add(name);

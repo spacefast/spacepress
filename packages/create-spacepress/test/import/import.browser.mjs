@@ -170,7 +170,9 @@ add_filter( 'http_request_args', static fn ( $args, $url ) => str_contains( $url
   // The CMS fails: the last answer stays through a refresh.
   answers['/home'] = { status: 500 };
   const asked = () => seen.filter((line) => line.startsWith('/home')).length;
-  for (const before = asked(), end = Date.now() + 30_000; asked() === before && Date.now() < end;) { assert.equal(await title('/'), 'Changed'); await fetch(`${url}/wp-cron.php`); }
+  const before = asked();
+  for (const end = Date.now() + 30_000; asked() === before && Date.now() < end;) { assert.equal(await title('/'), 'Changed'); await fetch(`${url}/wp-cron.php`); }
+  assert.ok(asked() > before, 'a refresh met the failing CMS');
   assert.equal(await title('/'), 'Changed');
   // Data the build has seen is in the HTML again.
   answers['/home'] = { title: 'Built' };

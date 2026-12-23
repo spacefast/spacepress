@@ -715,12 +715,14 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
     'pages/off.js': `${view}export const getStaticProps = () => ({ props: { v: 1 }, revalidate: false });`,
     'pages/open/[id].js': `import { get } from "../../lib/cms"; ${view}${list('fallback: "blocking"')}export const getStaticProps = async ({ params }) => params.id === "b" ? { notFound: true, revalidate: 9 } : { props: await get(params.id) };`,
     'pages/shut/[id].js': `${view}${list('fallback: false')}export const getStaticProps = ({ params }) => ({ props: { v: params.id }, revalidate: 0.5 });`,
+    'pages/json/[id].js': `import paths from "../../lib/paths.json"; ${view}export const getStaticPaths = () => paths;\nexport const getStaticProps = ({ params }) => ({ props: { v: params.id } });`,
+    'lib/paths.json': '{"paths":[{"params":{"id":"__proto__"}}],"fallback":"blocking"}',
     'pages/plain/[id].js': `${view}${list('fallback: false')}export const getStaticProps = ({ params }) => ({ props: { v: params.id } });`,
   }, only);
   await rm(join(directory, 'app'), { recursive: true, force: true });
   const state = plan(directory);
   assert.deepEqual(state.blocks, []);
-  assert.deepEqual([...state.live].sort(), ['pages/index.js', 'pages/open/[id].js', 'pages/shut/[id].js']);
+  assert.deepEqual([...state.live].sort(), ['pages/index.js', 'pages/json/[id].js', 'pages/open/[id].js', 'pages/shut/[id].js']);
   // The loader and its variable stay in server code.
   for (const [file, text] of state.files) if (file.startsWith('src/')) assert.doesNotMatch(text, /CMS_KEY|getStaticProps|lib\/cms/, file);
   for (const [file, text] of state.files) { await mkdir(dirname(join(directory, file)), { recursive: true }); await writeFile(join(directory, file), text); }
@@ -740,6 +742,8 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   assert.match(open, /"a": -1,\n {2}"b": 9,/);
   assert.match(open, /seconds: Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0, path: `\/open\/\$\{params\["id"\]\}`/);
   assert.doesNotMatch(open, /if \(!Object/);
+  // The compiler refuses a plain `__proto__` key.
+  assert.match(await read('json/[id]'), /\n {2}\["__proto__"\]: -1,/);
   // Only listed addresses exist with `fallback: false`, before anything is loaded.
   assert.ok(shut.indexOf('if (!Object.hasOwn(fresh, params["id"])) notFound();') > 0 && shut.indexOf('if (!Object') < shut.indexOf('revalidated({'));
   for (const text of [home, open, shut]) assert.doesNotMatch(text, /a-secret|CMS_KEY/);
@@ -802,9 +806,11 @@ test('an App Router page\'s revalidate becomes its shared cache window', async (
     'app/page.tsx': `export const revalidate = 9999999999; ${page}`,
     'app/u/page.tsx': 'export const revalidate = 30; export default async function P() { const res = await fetch("https://api.test/", { next: { revalidate } }); return <p>{await res.text()}</p>; }',
     'app/n/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }',
+    'app/n/word/page.tsx': 'export default function P() { return <p>revalidate</p>; }',
     'app/n/page.tsx': 'const revalidate = "a word"; export default function P() { return <p>{revalidate}</p>; }',
   }));
   assert.equal(/^export const revalidate = (\d+);$/m.exec(own.files.get('sp/app/page.tsx'))[1], '31536000');
+  assert.match(own.files.get('sp/app/n/word/page.tsx'), /^export const revalidate = 60;$/m);
   for (const file of ['u', 'n']) assert.equal(own.files.get(`sp/app/${file}/page.tsx`).match(/const revalidate\b/g).length, 1, file);
   assert.ok(own.notes.some(({ reason }) => /add `export const revalidate = 60` to sp\/app\/n\/page\.tsx/.test(reason)));
   assert.deepEqual(['page.tsx', 'a/page.tsx', 'a/b/page.tsx', 'a/c/page.tsx', 'd/page.tsx', 'a/layout.tsx'].map(window), [undefined, '60', '10', '60', undefined, undefined]);

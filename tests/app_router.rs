@@ -6648,6 +6648,36 @@ fn a_page_keeps_its_answer_and_refreshes_it_in_the_background() {
     );
 }
 
+/// A fixed page is prebuilt by itself, unless `revalidate` limits how long it may be shared.
+#[test]
+fn a_page_with_a_shared_window_is_not_prebuilt() {
+    let project = tempfile::tempdir().unwrap();
+    let page = "export default function P() { return <p>x</p>; }\n";
+    write_files(
+        project.path(),
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"fixed\" });\n",
+            ),
+            ("sp/app/a/page.tsx", &format!("export const editable = false;\n{page}")),
+            (
+                "sp/app/b/page.tsx",
+                &format!("export const editable = false;\nexport const revalidate = 20;\n{page}"),
+            ),
+        ],
+    );
+    let out = first().args(["check", "--json"]).arg(project.path()).output().unwrap();
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let plans: Vec<_> = seen["routePlan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|route| (route["prerender"].clone(), route["plan"]["window"].clone()))
+        .collect();
+    assert_eq!(plans, [(true.into(), 300.into()), (false.into(), 20.into())]);
+}
+
 /// What `revalidated()` and `export const revalidate` refuse at build time.
 #[test]
 fn revalidate_refuses_what_it_cannot_keep() {

@@ -1142,7 +1142,7 @@ pub(super) fn register(
         }
         match exports.get("revalidate") {
             None | Some(Value::Undef | Value::Bool(false)) => {}
-            Some(Value::Num(n)) if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n) => {
+            Some(Value::Num(n)) if n.fract() == 0.0 && *n >= 0.0 => {
                 file.revalidate = Some(*n as u32);
             }
             Some(other) => {

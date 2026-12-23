@@ -8,6 +8,7 @@ import { hostRules, nextConfig } from './hosting.mjs';
 import { fileRobots, sameRobots } from './robots.mjs';
 import { importedNames, simpleStatements } from './simple.mjs';
 import { planPages, writeStatic } from './pages.mjs';
+import { declared } from './scope.mjs';
 import { claimRoute } from './claim.mjs';
 import { island, serverModule } from './server.mjs';
 import { relativeImport } from './project.mjs';
@@ -150,8 +151,10 @@ function windows(plan) {
     const found = [...plan.windows ?? []].filter(([from]) => from === file || (from.endsWith('/layout.tsx') && file.startsWith(from.slice(0, -'layout.tsx'.length)))).map(([, seconds]) => seconds);
     const seconds = Math.min(...found);
     // A page that uses its own setting still has the line.
-    if (!found.length || (/^export const revalidate\b/m.test(text) && plan.windows.get(file) === seconds)) continue;
-    if (/\brevalidate\b/.test(text)) plan.note(plan.origins.get(file) ?? file, `add \`export const revalidate = ${seconds}\` to ${file}, so shared caches keep it no longer. The page already uses that name`);
+    if (!found.length) continue;
+    const taken = declared(parseModule(text, file)).has('revalidate');
+    if (taken && plan.windows.get(file) === seconds) continue;
+    if (taken) plan.note(plan.origins.get(file) ?? file, `add \`export const revalidate = ${seconds}\` to ${file}, so shared caches keep it no longer. The page already uses that name`);
     else plan.files.set(file, `${text.trimEnd()}\n\nexport const revalidate = ${seconds};\n`);
   }
 }

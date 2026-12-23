@@ -89,7 +89,7 @@ final class Revalidate {
 		}
 		$kept ??= self::keep( $name, null, $build, $path, $listed, self::load( $load ) );
 		if ( null !== $kept['until'] ) {
-			Cache::limit( $kept['until'] - time() );
+			Cache::limit( $kept['until'] );
 		}
 
 		return $kept['answer'];
@@ -149,9 +149,12 @@ final class Revalidate {
 		return array_sum( array_map( static fn ( mixed $hooks ): int => is_array( $hooks ) ? count( $hooks[ self::ACTION ] ?? array() ) : 0, _get_cron_array() ) );
 	}
 
-	/** The answer as any signed-out visitor would get it, whoever asked first. */
+	/**
+	 * The answer as any signed-out visitor would get it, whoever asked first. WordPress has one current user,
+	 * so the loader finishes here: another one that overlapped it would put the visitor back in the middle.
+	 */
 	private static function load( \Closure $load ): string {
-		return (string) AppRouter::signed_out( static fn (): mixed => Seam::asViewer( new Viewer( null ), static fn (): mixed => JsJobs::await( $load() ) ) );
+		return (string) AppRouter::signed_out( static fn (): mixed => Seam::asViewer( new Viewer( null ), static fn (): mixed => JsJobs::run( $load, array() ) ) );
 	}
 
 	/**

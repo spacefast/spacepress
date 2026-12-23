@@ -11137,14 +11137,26 @@ export default async function Index() { const note = await db.notes.get({ slug: 
         ),
         (
             "sp/app/studio/page.tsx",
-            r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+            r#"const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
+function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+function Offer({ kindLabel }: { kindLabel: string }) { return <i>{kindLabel === "sale" ? "On sale" : "Regular"}</i>; }
+function Visit({ visitHref, statusLabel }: { visitHref: string; statusLabel: string }) {
+  return <a href={visitHref}>{ICONS[statusLabel]!.mark}</a>;
+}
 export default function Studio() {
   const sessions = ["Print", "Bind"];
   return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
+    <Visit visitHref="/visit" statusLabel="Open" /><Offer kindLabel="sale" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;
 }"#,
+        ),
+        (
+            "sp/app/short/page.tsx",
+            r#"import { get_option } from "spacepress/server/wp";
+function Short({ title, noteLabel }: { title: string; noteLabel: string }) { return <p><i>{title.slice(0, 5)}</i><b>{noteLabel}</b></p>; }
+export default function Page() { return <main>{String(get_option("journal_short") || "")}<Short title="A long title" noteLabel="Note" /></main>; }"#,
         ),
         (
             "sp/app/internal/page.tsx",

@@ -1246,3 +1246,215 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
     display: none;
   }
 }
+
+/* ── Page content (SectionFields) ───────────────────────────────────────── */
+.sp-ui-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  color: var(--sp-fg);
+  font: 400 13px/1.45 var(--sp-font-sans);
+}
+
+.sp-ui-content :is(ul, h2, p, fieldset) {
+  margin: 0;
+}
+
+/* wp-admin sets its own form and heading styles; labels stay in sentence case. */
+.sp-ui-content :is(label, legend) {
+  font: 500 13px/1.4 var(--sp-font-sans);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.sp-ui-content-locked {
+  padding: 10px 12px;
+  border-radius: var(--sp-radius);
+  background: var(--sp-card);
+  color: var(--sp-muted-fg);
+}
+
+.sp-ui-content-locked:empty {
+  display: none;
+}
+
+.sp-ui-content-outline {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0;
+  list-style: none;
+  margin-inline: -8px !important;
+}
+
+.sp-ui-content-outline li {
+  margin: 0;
+}
+
+.sp-ui-content-outline button {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  min-height: 34px;
+  align-content: center;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.sp-ui-content-outline button:hover {
+  background: var(--sp-muted);
+}
+
+.sp-ui-content-outline :is(span, small),
+.sp-ui-content-head h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-ui-content-outline span {
+  font-weight: 500;
+}
+
+.sp-ui-content-outline small {
+  color: var(--sp-muted-fg);
+  font-size: 12px;
+}
+
+.sp-ui-content-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline: -8px;
+}
+
+.sp-ui-content .sp-ui-content-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: 500 14px/1.4 var(--sp-font-sans);
+  color: var(--sp-fg);
+}
+
+.sp-ui-content .sp-ui-btn-ghost {
+  min-width: 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.sp-ui-content-fields,
+.sp-ui-content-line,
+.sp-ui-content-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sp-ui-content > .sp-ui-content-fields {
+  gap: 18px;
+}
+
+.sp-ui-content-list {
+  padding: 0;
+  border: 0;
+  align-items: stretch;
+}
+
+.sp-ui-content-list > button {
+  align-self: start;
+}
+
+.sp-ui-content-label,
+.sp-ui-content-list > legend {
+  display: block;
+  padding: 0;
+  margin-bottom: 6px;
+  font: 500 13px/1.4 var(--sp-font-sans);
+}
+
+.sp-ui-content-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px 10px;
+  border-radius: var(--sp-radius);
+  background: var(--sp-card);
+}
+
+.sp-ui-content-item[data-active] {
+  box-shadow: inset 0 0 0 1px var(--sp-ring);
+}
+
+.sp-ui-content-item-head {
+  display: flex;
+  align-items: center;
+  margin-inline-end: -4px;
+}
+
+.sp-ui-content-item-head > span {
+  flex: 1;
+  color: var(--sp-muted-fg);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-ui-content-media {
+  display: grid;
+  gap: 8px;
+}
+
+.sp-ui-content-thumb {
+  display: block;
+  width: 100%;
+  height: 120px;
+  object-fit: contain;
+  border-radius: var(--sp-radius);
+  background: var(--sp-muted);
+}
+
+/* Text grows with its content, so a paragraph is never cut to one line. */
+.sp-ui-content textarea {
+  field-sizing: content;
+  resize: none;
+  min-height: 0;
+}
+
+.sp-ui-content-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  width: 100%;
+  padding: 5px;
+}
+
+.sp-ui-content-parts textarea {
+  min-width: 1.5em;
+  max-width: 100%;
+  margin: 0;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--sp-muted);
+  color: inherit;
+  font: inherit;
+  box-shadow: none;
+}
+
+.sp-ui-content-parts textarea:hover {
+  background: var(--sp-muted-hover);
+}
+
+.sp-ui-content :is(.sp-ui-content-outline button, .sp-ui-content-parts textarea):focus-visible,
+.sp-ui-content-parts textarea[data-active] {
+  outline: 2px solid var(--sp-ring);
+  outline-offset: 0;
+}

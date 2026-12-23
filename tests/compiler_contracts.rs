@@ -9877,7 +9877,9 @@ export const probe = mutation({}, () => {
   const mode = { maximumFractionDigits: 0, roundingMode: 'halfEven' };
   const step = { maximumFractionDigits: 0, roundingIncrement: 5 };
   const zeros = { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' };
+  const text = { maximumFractionDigits: 0, roundingIncrement: '5' };
   return [
+    (12).toLocaleString('en-US', text),
     new Intl.NumberFormat('en-US', mode).format(2.5),
     (12).toLocaleString('en-US', step),
     (10).toLocaleString('en-US', zeros),
@@ -9893,7 +9895,7 @@ export default defineConfig({ name: 'literals' });"#,
     assert!(out.status.success(), "{report}");
     assert_eq!(
         run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
-        json!(["2", "10", "10", "2", "10", "10"])
+        json!(["10", "2", "10", "10", "2", "10", "10"])
     );
 }
 
@@ -9911,6 +9913,8 @@ export const probe = mutation({}, () => [
   attempt(() => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', formatMatcher: 'bad' }).format(new Date(0))),
   attempt(() => 'a'.localeCompare('b', 'en', { sensitivity: 'bas' })),
   attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 3 }).format(13)),
+  new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: '05' }).format(13),
+  attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 5000.5 }).format(13)),
   new Intl.NumberFormat('en-US', { style: 'money', ...dollars }).format(13),
   new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', style: 'short' } as object),
 ]);
@@ -9928,6 +9932,7 @@ export default defineConfig({ name: 'literals' });"#,
             "hint: spacepress.config.ts:6:84: `bad` isn't a value of the Intl option `formatMatcher`; use one of: basic, best fit",
             "hint: spacepress.config.ts:7:61: `bas` isn't a value of the Intl option `sensitivity`; did you mean `base`?",
             "hint: spacepress.config.ts:8:95: `3` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
+            "hint: spacepress.config.ts:10:95: `5000.5` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
         ]
     );
     let content = tmp.path().join("sp/dist/wp-content");
@@ -9937,6 +9942,8 @@ export default defineConfig({ name: 'literals' });"#,
             "RangeError",
             "1/1/1970",
             "RangeError",
+            "RangeError",
+            "15",
             "RangeError",
             "$13.00",
             "1/1/1970"

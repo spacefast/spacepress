@@ -8,3 +8,7 @@ export const roundTo = (n, step, priority) => {
     return e.name;
   }
 };
+export const formatAll = (values, options) => {
+  const formatter = new Intl.NumberFormat("en-US", options);
+  return values.map((value) => formatter.format(value));
+};

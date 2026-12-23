@@ -1390,6 +1390,16 @@ fn collection(
         .collect();
     if let Some(only) = only {
         uids.retain(|u| only.contains_key(u));
+        for uid in only
+            .iter()
+            .filter(|(uid, d)| d.identity && held.contains(*uid))
+            .map(|(uid, _)| uid)
+        {
+            report.note(format!(
+                "{}/{uid}: its file can't be read; the record waits for it",
+                c.name
+            ));
+        }
     }
     // A folder tree: parents before their children, so a child's parent exists on the site when the
     // child is pushed, and its file lands below its parent's folder.
@@ -1662,12 +1672,23 @@ fn perform(
                     let mut expect_next = expect.clone();
                     // Still provisional from an earlier pass, or created now.
                     let mut identity = only_identity;
+                    let mut orphan = false;
                     if expect == "absent" {
-                        // When its own required references aren't there yet either, it is retried after others land.
-                        if let Ok(digest) = identity_push(client, name, &record, &p) {
-                            expect_next = digest;
-                            identity = true;
-                            report.identities += 1;
+                        // Without its parent a page is published at the root, so that one is only left out
+                        // while the parent, pushed before it, waits for references of its own.
+                        let parent = record["fields"]["parent"].as_str().filter(|_| c.nested());
+                        let needs = parent
+                            .filter(|parent| !report.deferred.iter().any(|d| d.uid == *parent && !d.orphan))
+                            .map(|_| "parent");
+                        match identity_push(client, name, &record, &p, needs) {
+                            Ok(digest) => {
+                                expect_next = digest;
+                                identity = true;
+                                report.identities += 1;
+                            }
+                            // When its own required references aren't there yet either, it is retried after
+                            // others land.
+                            Err(p) => orphan = needs.is_some() && p.body["pointer"] == "/parent",
                         }
                     }
                     report.defer(Deferred {
@@ -1677,6 +1698,7 @@ fn perform(
                         expect: expect_next,
                         local: file.map(|f| f.item.digest.clone()),
                         identity,
+                        orphan,
                     });
                 }
                 Err(p) => {
@@ -1862,8 +1884,15 @@ fn remote_digest(r: &Remote) -> Option<&str> {
 
 /// Create a record's identity with refused references set to null, one at a time as the site's generic
 /// `reference_violation` pointer names them (`/<column>`). Missing and unreadable targets receive the
-/// same treatment; no retry bypasses access checks. Returns the digest for the full push to expect.
-fn identity_push(client: &Client, name: &str, record: &Value, first: &Problem) -> Result<String, Problem> {
+/// same treatment, except the column the record `needs`; no retry bypasses access checks. Returns the
+/// digest for the full push to expect.
+fn identity_push(
+    client: &Client,
+    name: &str,
+    record: &Value,
+    first: &Problem,
+    needs: Option<&str>,
+) -> Result<String, Problem> {
     let mut identity = record.clone();
     let mut problem = Problem {
         status: first.status,
@@ -1876,7 +1905,7 @@ fn identity_push(client: &Client, name: &str, record: &Value, first: &Problem) -
             .filter(|c| !c.contains('/'))
             .map(crate::unescape_pointer);
         match column {
-            Some(c) if identity["fields"].get(&c).is_some_and(|v| !v.is_null()) => {
+            Some(c) if needs != Some(c.as_ref()) && identity["fields"].get(&c).is_some_and(|v| !v.is_null()) => {
                 identity["fields"][c.as_str()] = Value::Null;
             }
             _ => return Err(problem),

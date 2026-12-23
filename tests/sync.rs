@@ -2794,6 +2794,44 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
+/// A new page is not published at the root while its parent isn't on the site and won't be this run.
+#[test]
+fn a_new_page_waits_for_a_parent_that_was_refused_or_trashed() {
+    let (project, site) = setup();
+    let dir = project.join("content/docs");
+    let run = |code: i32| {
+        let out = sync(&project, &site, &["--only", "docs"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+        text
+    };
+    let row = |title: &str| site.rows("docs").into_iter().find(|r| r["title"] == title);
+    let uid = "zr_9876543210abcdef0123";
+    let draft = |extra: &str| format!("---\nuid: {uid}\ntitle: Draft\nstatus: draft\n{extra}---\n");
+    std::fs::create_dir_all(dir.join(uid).join("child")).unwrap();
+    std::fs::write(dir.join(format!("{uid}.md")), draft("slug: x\n")).unwrap();
+    std::fs::write(dir.join(uid).join("child/index.md"), "---\ntitle: Child\n---\nChild.\n").unwrap();
+    std::fs::write(dir.join(uid).join("child/below.md"), "---\ntitle: Below\n---\nBelow.\n").unwrap();
+    run(1);
+    assert_eq!(site.rows("docs"), Vec::<serde_json::Value>::new());
+    // Correcting the parent is all it takes.
+    std::fs::write(dir.join(format!("{uid}.md")), draft("")).unwrap();
+    run(0);
+    let (parent, child, below) = (row("Draft").unwrap(), row("Child").unwrap(), row("Below").unwrap());
+    assert_eq!((&child["parent"], &below["parent"]), (&parent["id"], &child["id"]));
+    assert_eq!(site.rows("docs").len(), 3);
+
+    let (s, _) = site.call("DELETE", &format!("/docs/{}", child["id"]), None);
+    assert!(s < 300, "{s}");
+    // The site gave the draft a slug, so its folder is named by that.
+    let folder = dir.join(parent["slug"].as_str().unwrap()).join("child");
+    std::fs::write(folder.join("extra.md"), "---\ntitle: Extra\n---\nExtra.\n").unwrap();
+    let out = sync(&project, &site, &["--only", "docs"]);
+    assert_ne!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(row("Extra").is_none(), "{:?}", site.rows("docs"));
+    assert!(folder.join("extra.md").exists());
+}
+
 /// A folder tree of Markdown syncs with a hierarchical kind: a file's folders are its parent chain
 /// and its name its slug, so neither is written in front matter; a page moved on the site moves
 /// its file, and a page that gains children becomes its folder's index file.

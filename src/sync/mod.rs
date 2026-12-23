@@ -52,6 +52,8 @@ pub struct Deferred {
     /// The identity-only record this run created for it, if any: provisional, never a base. Its
     /// digest is `expect` while it lasts.
     pub identity: bool,
+    /// A page not on the site whose parent isn't either, and won't be this run: nothing was created.
+    pub orphan: bool,
 }
 
 /// What a run did, for the summary, the exit code and the commit.

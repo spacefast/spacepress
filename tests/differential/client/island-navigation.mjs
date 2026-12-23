@@ -114,6 +114,10 @@ try {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   await page.route((address) => address.search === "?slow", async (route) => { await held; await route.continue(); });
+  await page.evaluate(() => {
+    const { text } = Response.prototype;
+    Response.prototype.text = async function () { const body = await text.call(this); if (this.url.endsWith("?slow")) window.slowRead = true; return body; };
+  });
   const asked = page.waitForRequest((request) => request.url().endsWith("?slow"));
   await page.click("#go-slow");
   await asked;
@@ -122,10 +126,11 @@ try {
   const answered = page.waitForResponse((response) => response.url().endsWith("?slow"));
   release();
   await (await answered).finished();
-  // The answer has been read once a later request of the page's own has, and the frame after it is drawn.
+  // The page reads the held answer through this wrapper, so its end is known: the island's own code runs in
+  // the tasks after it, and WordPress's router would change the address within them.
+  await page.waitForFunction(() => window.slowRead === true);
   out.slow = await page.evaluate(async () => {
-    await (await fetch("/words/")).text();
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    for (let frame = 0; frame < 30; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
     return location.pathname + location.search;
   });
 

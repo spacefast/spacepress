@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Wp;
 
 use SpacePress\HttpError;
-use SpacePress\Js;
 use SpacePress\Viewer;
 use SpacePress\Wp\Abilities\JsonSchema;
 use SpacePress\Wp\Media\Rest;
@@ -115,8 +114,6 @@ final class UserMeta {
 			ARRAY_FILTER_USE_BOTH
 		);
 	}
-
-	// ================================================================ reads
 
 	public static function prepare( mixed $response, mixed $user, mixed $request ): mixed {
 		$collection = self::collection();
@@ -306,8 +303,6 @@ final class UserMeta {
 
 		return null;
 	}
-
-	// ================================================================ writes
 
 	/** A users list with `where`/`orderBy`: SpacePress selects the ids before core's query. */
 	public static function before( mixed $response, mixed $handler, mixed $request ): mixed {

@@ -48,6 +48,21 @@ $schema['collections']['guides'] = array(
 	),
 	'access'     => array( 'read' => array( 'role' => 'anyone' ), 'create' => $grant, 'update' => $grant, 'delete' => array( 'role' => 'editor' ) ),
 );
+$schema['collections']['bulletins'] = array(
+	'primaryKey' => 'id',
+	'title'      => 'title',
+	'editor'     => false,
+	'table'      => 'sp_bulletins',
+	'drafts'     => true,
+	'api'        => $open['api'],
+	'columns'    => array(
+		'id'          => array( 'type' => 'integer', 'primaryKey' => true, 'autoIncrement' => true, 'notNull' => true ),
+		'title'       => array( 'type' => 'text', 'notNull' => true ),
+		'status'      => array( 'type' => 'text', 'notNull' => true, 'enum' => array( 'draft', 'published', 'scheduled' ), 'default' => array( 'value' => 'published' ), 'system' => true ),
+		'publishedAt' => array( 'type' => 'timestamp', 'system' => true ),
+	),
+	'access'     => $open['access'],
+);
 // Signed-in-only action: on a site without spacepress-identity, only WordPress itself can sign anyone in.
 $schema['actions']['signedInCount']               = array( 'access' => array( 'role' => 'authenticated' ) ) + $schema['actions']['publishedCount'];
 $schema['collections']['posts']['access']['read'] = array( 'fn' => 'test_posts_access' );
@@ -638,6 +653,159 @@ $wire = json_decode(
 	true
 );
 eq( 'anonymous HTTP cannot read a native password-protected record', array( $wire['status'] ?? null, $wire['code'] ?? null ), array( 404, 'not_found' ) );
+// `?status=` only adds a condition: rows outside it never appear, and an invalid `where` gets the
+// answer it has alone. An editor reads every status, so a condition that got lost shows.
+$db->insert( 'bulletins', array( array( 'title' => 'Bulletin live' ), array( 'title' => 'Bulletin draft', 'status' => 'draft' ), array( 'title' => 'Bulletin draft 2', 'status' => 'draft' ) ) );
+$statusPosts = array_column( $db->insert( 'posts', array( array( 'title' => 'Status draft', 'status' => 'draft' ), array( 'title' => 'Status trash draft', 'status' => 'draft' ), array( 'title' => 'Status trash live' ) ), true ), 'id' );
+$db->delete( 'posts', array( 'id' => array( 'in' => array_slice( $statusPosts, 1 ) ) ) );
+$listed = static function ( string $kind, array $query, ?string $as = 'ed' ) use ( $wp ): array {
+	$auth = null === $as ? array() : array( 'Authorization: Basic ' . base64_encode( $wp->appPassword( $as ) ) );
+	$r    = wpHttp( $wp->url() . "/wp-json/spacepress/v1/$kind?" . http_build_query( $query + array( 'orderBy' => 'id' ), '', '&', PHP_QUERY_RFC3986 ), 'GET', $auth );
+	$json = json_decode( $r['body'], true );
+
+	return $r['status'] >= 300 ? array( $r['status'], $json ) : array( 200, array_column( $json['data'], 'id' ), array_values( array_unique( array_column( $json['data'], 'status' ) ) ), $json['total'], $json['cursor'] );
+};
+foreach ( array( 'posts', 'bulletins' ) as $kind ) {
+	$ids    = static fn ( ?string $status ): array => array_column( $db->findMany( $kind, array( 'orderBy' => array( 'id' => 'asc' ) ) + ( null === $status ? array() : array( 'where' => array( 'status' => $status ) ) ) ), 'id' );
+	$every  = $ids( null );
+	$drafts = $ids( 'draft' );
+	check( "$kind has several drafts and other rows an editor reads", count( $drafts ) > 1 && count( $every ) > count( $drafts ) && $listed( $kind, array() )[1] === $every, array( $drafts, $every, $listed( $kind, array() ) ) );
+	foreach ( array(
+		'{bad'                               => '/where',
+		''                                   => '/where',
+		'[{"title":"x"}]'                    => '/where',
+		'1'                                  => '/where',
+		'1e400'                              => '/where',
+		'false'                              => '/where',
+		'"x"'                                => '/where',
+		'{"nope":1}'                         => '/where/nope',
+		'{"nope":1,"AND":[{"other":1}]}'     => '/where/nope',
+		'{"AND":[{"title":"x"},{"nope":1}]}' => '/where/AND/1/nope',
+		'{"AND":{"title":"x"}}'              => '/where/AND',
+		'{"AND":{"1":{},"0":{}}}'            => '/where/AND',
+		'{"AND":{"0":{}}}'                   => null,
+		'{"AND":{}}'                         => null,
+		'{"AND":null}'                       => '/where/AND',
+		'{"AND":1e400}'                      => '/where/AND',
+		'{"OR":{"1":{},"0":{}}}'             => '/where/OR',
+		'{"id":1e400}'                       => '/where/id',
+		'[]'                                 => null,
+		'null'                               => null,
+		'{}'                                 => null,
+		// Text that would close the filter it is put into.
+		'{}]}'                               => '/where',
+		'{}],"OR":[{}'                       => '/where',
+		'{},{}'                              => '/where',
+	) as $where => $pointer ) {
+		$where = (string) $where;
+		$alone = $listed( $kind, array( 'where' => $where ) );
+		$with  = $listed( $kind, array( 'where' => $where, 'status' => 'draft' ) );
+		if ( null === $pointer ) {
+			eq( "$kind where=$where lists every row alone, the drafts with status", array( $alone[1], $with ), array( $every, array( 200, $drafts, array( 'draft' ), count( $drafts ), null ) ) );
+			continue;
+		}
+		eq( "$kind where=$where is refused", array( $alone[0], $alone[1]['code'] ?? null, $alone[1]['pointer'] ?? null ), array( 400, 'invalid_query', $pointer ) );
+		eq( "$kind where=$where is refused the same with status", $with, $alone );
+	}
+	$own   = array( 'where' => (string) json_encode( array( 'AND' => array( array( 'id' => array( 'in' => array( $every[0], ...$drafts ) ) ) ) ) ), 'status' => 'draft', 'limit' => '1' );
+	$first = $listed( $kind, $own );
+	eq( "$kind status narrows a where that has its own AND, page by page", array( array( $first[1], $first[3], is_string( $first[4] ) ), $listed( $kind, array( 'cursor' => $first[4] ) + $own )[1] ), array( array( array( $drafts[0] ), count( $drafts ), true ), array( $drafts[1] ) ) );
+	eq( "$kind status alone", $listed( $kind, array( 'status' => 'draft' ) ), array( 200, $drafts, array( 'draft' ), count( $drafts ), null ) );
+}
+// A post in the trash reads as a draft, whatever it was before.
+[, $trashDraft, $trashLive] = $statusPosts;
+$within = array( 'where' => (string) json_encode( array( 'id' => array( 'in' => array( $pub['id'], ...$statusPosts ) ) ) ) );
+foreach ( array(
+	array( 'include', 'draft', $statusPosts ),
+	array( 'include', 'published', array( $pub['id'] ) ),
+	array( 'only', 'draft', array( $trashDraft, $trashLive ) ),
+	array( 'only', 'published', array() ),
+) as [$deleted, $status, $expected] ) {
+	eq( "deleted=$deleted keeps status=$status", $listed( 'posts', array( 'deleted' => $deleted, 'status' => $status ) + $within ), array( 200, $expected, array() === $expected ? array() : array( $status ), count( $expected ), null ) );
+}
+eq( 'deleted=only refuses a bad where the same with status', $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft', 'where' => '1e400' ) ), $listed( 'posts', array( 'deleted' => 'only', 'where' => '1e400' ) ) );
+eq( 'status leaves the trash closed to a visitor', array( $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft' ), null )[0], $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft' ), 'sub' )[0] ), array( 401, 403 ) );
+eq( 'without a status column, an unknown field in where is still the error', $listed( 'comments', array( 'status' => 'draft', 'where' => '{"AND":[],"nope":1}' ) ), $listed( 'comments', array( 'where' => '{"AND":[],"nope":1}' ) ) );
+isProblem( 'without a status column, status is refused', $listed( 'comments', array( 'status' => 'draft' ) ), 400, 'invalid_query', '/where/AND/1/status' );
+
+// The facade's list, in this process, as an editor: the ids, statuses and total, or the thrown error.
+$inProcess = static function ( string $kind, mixed $status ) use ( $wp ): array {
+	$wp->actAs( 'ed' );
+	try {
+		$json = json_decode( \SpacePress\Wp\Facade::route( $wp->plugin(), 'GET', "/$kind", array( 'status' => $status, 'orderBy' => 'id' ), '' )[2], true );
+
+		return array( array_column( $json['data'], 'id' ), array_values( array_unique( array_column( $json['data'], 'status' ) ) ), $json['total'] );
+	} catch ( \SpacePress\HttpError $e ) {
+		return array( $e->status, $e->errorCode, $e->pointer );
+	} finally {
+		$wp->actAs( null );
+	}
+};
+// A plugin may answer core's dispatch with a copy of the request, or with what it stored for the same one.
+$busy    = false;
+$again   = static function ( callable $copy ) use ( &$busy ): callable {
+	return static function ( $result, $server, $request ) use ( &$busy, $copy ) {
+		if ( $busy || null !== $result || ! str_starts_with( $request->get_route(), '/wp/v2/' ) ) {
+			return $result;
+		}
+		$busy = true;
+		try {
+			return $copy( $request );
+		} finally {
+			$busy = false;
+		}
+	};
+};
+$rebuild = static function ( \WP_REST_Request $request ): \WP_REST_Response {
+	$copy = new \WP_REST_Request( $request->get_method(), $request->get_route() );
+	$copy->set_query_params( $request->get_query_params() );
+
+	return rest_do_request( $copy );
+};
+$stored  = array();
+foreach ( array(
+	'clones the request'            => static fn ( \WP_REST_Request $request ) => rest_do_request( clone $request ),
+	'rebuilds the request'          => $rebuild,
+	'caches by route and parameters' => static function ( \WP_REST_Request $request ) use ( &$stored ) {
+		return $stored[ serialize( array( $request->get_method(), $request->get_route(), $request->get_params() ) ) ] ??= rest_do_request( $request );
+	},
+) as $label => $copy ) {
+	foreach ( array( 'posts', 'bulletins' ) as $kind ) {
+		$plain  = array_map( static fn ( string $status ): array => $inProcess( $kind, $status ), array( 'draft', 'published', '' ) );
+		$filter = $again( $copy );
+		add_filter( 'rest_pre_dispatch', $filter, 10, 3 );
+		$copied = array_map( static fn ( string $status ): array => $inProcess( $kind, $status ), array( 'draft', 'published', '' ) );
+		remove_filter( 'rest_pre_dispatch', $filter );
+		eq( "$kind keeps each status when a plugin $label", array( array_column( $plain, 1 ), $copied ), array( array( array( 'draft' ), array( 'published' ), array() ), $plain ) );
+	}
+}
+foreach ( array( array( 'draft' ), false, 0, 1.5 ) as $status ) {
+	eq( 'a PHP caller\'s status that is no string is refused: ' . json_encode( $status ), array( $inProcess( 'posts', $status ), $inProcess( 'bulletins', $status ) ), array_fill( 0, 2, array( 400, 'invalid_query', '/status' ) ) );
+}
+// `sp_status` means nothing on core's routes.
+foreach ( array( 'sp_posts', 'sp_bulletins' ) as $route ) {
+	eq( "/wp/v2/$route ignores sp_status", wpCoreList( $wp, $wp->appPassword( 'ed' ), $route, 'sp_status=draft' ), wpCoreList( $wp, $wp->appPassword( 'ed' ), $route ) );
+}
+// Nor does the facade's status reach a request another plugin makes while the facade's own is answered.
+$nested  = null;
+$observe = static function ( $response ) use ( &$nested ) {
+	if ( null === $nested ) {
+		$nested = array(); // the nested list must not start another
+		$inner  = new \WP_REST_Request( 'GET', '/wp/v2/sp_bulletins' );
+		$inner->set_query_params( array( 'sp_status' => 'draft' ) );
+		$nested = array_values( array_unique( array_column( rest_do_request( $inner )->get_data(), 'status' ) ) );
+	}
+
+	return $response;
+};
+add_filter( 'rest_prepare_sp_posts', $observe );
+$wp->actAs( 'ed' );
+$outer = json_decode( \SpacePress\Wp\Facade::route( $wp->plugin(), 'GET', '/posts', array( 'status' => 'draft' ), '' )[2], true )['data'];
+$wp->actAs( null );
+remove_filter( 'rest_prepare_sp_posts', $observe );
+sort( $nested );
+eq( 'a request nested in a filtered list is not filtered', array( array_values( array_unique( array_column( $outer, 'status' ) ) ), $nested ), array( array( 'draft' ), array( 'draft', 'published' ) ) );
+$db->purge( 'posts', array( 'id' => array( 'in' => $statusPosts ) ) );
 $db->delete( 'comments', array( 'id' => $linked['id'] ) );
 $db->delete( 'posts', array( 'id' => array( 'in' => array( $protected['id'], $public['id'] ) ) ) );
 

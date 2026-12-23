@@ -369,8 +369,6 @@ final class Scf {
 		return ucfirst( strtolower( (string) preg_replace( '/(?<=[a-z0-9])([A-Z])/', ' $1', str_replace( '_', ' ', $col ) ) ) );
 	}
 
-	// ================================================================ filters
-
 	/** wp-admin form saves: run SpacePress's codec + rules; a string return is SCF's error message. */
 	public static function validateValue( mixed $valid, mixed $value, mixed $field, mixed $input ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $field ) || empty( $field['sp_top'] ) || false === $valid ) {
@@ -573,8 +571,6 @@ final class Scf {
 
 		return $schema;
 	}
-
-	// ================================================================ value forms
 
 	/** Storage form (§3.4) → SCF unformatted form, for update_field. */
 	public static function toScf( array $def, int|float|string|null $stored, string $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

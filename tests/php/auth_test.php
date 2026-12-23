@@ -33,6 +33,7 @@ $wp  = wpSite(
 		'functions' => '',
 		'identity'  => true,
 		'server'    => true,
+		'muPlugins' => array( 'identity-cookie' => "<?php\nadd_filter( 'sp_identity_rest_cookie_auth', static fn (): bool => isset( \$_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] ) );\nadd_filter( 'sp_api_namespace', static fn ( string \$ns ): string => \$_SERVER['HTTP_X_TEST_NAMESPACE'] ?? \$ns );\n" ),
 	)
 );
 $app = $wp->app();
@@ -643,6 +644,75 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 		wp_delete_user( $id );
 	}
 } )();
+
+// A host that lets Identity's cookie sign in on the REST API: a static page's client keeps to that account.
+( static function () use ( $wp, $identityDb ): void {
+	$get    = static function ( string $path, array $headers ) use ( $wp ): array {
+		$ch = curl_init( $wp->url() . $path );
+		curl_setopt_array(
+			$ch,
+			array(
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_TIMEOUT        => 60,
+				CURLOPT_HTTPHEADER     => $headers,
+			)
+		);
+		$out = curl_exec( $ch );
+
+		return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), is_string( $out ) ? json_decode( $out, true ) : null );
+	};
+	$cookie = static function ( int $user ): array {
+		\SpacePress\Identity\Plugin::$accounts->ensure( $user );
+
+		return array( 'X-Test-Identity-Cookie: 1', 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' . \SpacePress\Identity\Plugin::$sessions->create( $user )['secret'] );
+	};
+	$ask    = '/wp-admin/admin-ajax.php?action=spacepress_client';
+	$editor = $wp->userId( 'editor' );
+	$own    = $cookie( $editor );
+
+	[$status, $data] = $get( $ask, $own );
+	eq( 'an Identity cookie names its account to a static page, with no nonce', array( $status, $data['user'] ?? null, isset( $data['nonce'] ) ), array( 200, $editor, false ) );
+	$as            = 'X-SpacePress-User: ' . ( $data['user'] ?? '' );
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$own, $as ) );
+	eq( 'its requests run as that account', array( $status, $me['data']['id'] ?? null ), array( 200, $editor ) );
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$cookie( $wp->userId( 'admin' ) ), $as ) );
+	eq( 'and are refused under another one', array( $status, $me['code'] ?? null ), array( 409, 'session_changed' ) );
+	eq( 'another origin is not told whose cookie it is', $get( $ask, array( ...$own, 'Sec-Fetch-Site: same-site' ) )[1]['user'] ?? null, 0 );
+	eq( 'nor is a host that did not opt in', $get( $ask, array( $own[1] ) )[1]['user'] ?? null, 0 );
+	$renamed         = array( ...$own, 'X-Test-Namespace: acme/v2' );
+	[$status, $data] = $get( $ask, $renamed );
+	eq( 'a host\'s own API namespace is named', array( $status, $data['api'] ?? null, $data['user'] ?? null ), array( 200, '/acme/v2', $editor ) );
+	[$status, $me] = $get( '/wp-json/acme/v2/me', array( ...$renamed, $as ) );
+	eq( 'and takes the same cookie', array( $status, $me['data']['id'] ?? null ), array( 200, $editor ) );
+
+	\SpacePress\Identity\Plugin::$accounts->ensure( $wp->userId( 'admin' ) );
+	$token         = \SpacePress\Identity\Plugin::$accounts->issueForUser( $wp->userId( 'admin' ), \SpacePress\Wp\IdentityBridge::GUEST_CLIENT )['access_token'];
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$own, $as, "Authorization: Bearer $token" ) );
+	eq( 'a Bearer is its own account, whatever the page\'s', array( $status, $me['data']['id'] ?? null ), array( 200, $wp->userId( 'admin' ) ) );
+
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( $as, 'Authorization: Bearer expired' ) );
+	eq( 'a failed Bearer says so', array( $status, $me['code'] ?? null ), array( 401, 'unauthenticated' ) );
+	// Identity takes its cookie for reads but not writes on another hostname: no account fits both.
+	[$status, $data] = $get( $ask, array( ...$own, 'Host: www.example.test' ) );
+	eq( 'on another hostname an Identity cookie names no account', array( $status, isset( $data['root'] ), array_key_exists( 'user', (array) $data ) ), array( 200, true, false ) );
+	eq( 'and a signed-out page still does', $get( $ask, array( 'Host: www.example.test' ) )[1]['user'] ?? null, 0 );
+
+	// Unreadable accounts are no sign-out: the client must ask again, not go on as a visitor.
+	$login = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $editor, time() + HOUR_IN_SECONDS, 'logged_in', \WP_Session_Tokens::get_instance( $editor )->create( time() + HOUR_IN_SECONDS ) ) );
+	eq( 'a login cookie names its account', $get( $ask, array( $login ) )[1]['user'] ?? null, $editor );
+	$table = $identityDb->prefix . 'accounts';
+	$raw   = new PDO( 'sqlite:' . DB_PATH );
+	$raw->exec( "ALTER TABLE $table RENAME TO {$table}_unavailable" );
+	try {
+		eq( 'with accounts unreadable, a login cookie gets an error', $get( $ask, array( $login ) )[0], 503 );
+		eq( 'and so does an Identity cookie', $get( $ask, $own )[0], 503 );
+	} finally {
+		$raw->exec( "ALTER TABLE {$table}_unavailable RENAME TO $table" );
+	}
+	eq( 'once readable, the account is back', $get( $ask, array( $login ) )[1]['user'] ?? null, $editor );
+} )();
+$statusEditor = wpAppPassword( $wp->addUser( 'status-ed', 'editor' ), 'status-ed' );
+eq( '/wp/v2/users ignores sp_status', wpCoreList( $wp, $statusEditor, 'users', 'sp_status=draft' ), wpCoreList( $wp, $statusEditor, 'users' ) );
 
 require dirname( __DIR__ ) . '/identity/native-auth-storage.php';
 finish( 'auth_test' );

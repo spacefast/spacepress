@@ -61,6 +61,12 @@ If the header and footer live in `sp/app/(site)/layout.tsx`, add
 `export const pageLayout = true` there. Gutenberg and visitors see the same
 root and group layouts. Only one layout can declare this default.
 
+WordPress installs a sample page at `/sample-page/`. An app with `sp/app/` answers
+it with a 404 and leaves it out of the sitemap until someone edits it or sets it
+as the front page or posts page. A site installed in another language keeps its
+translated sample page: move that one to the trash at
+`/wp-admin/edit.php?post_type=page`.
+
 Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
 `export const template = "blank"` still works and can be removed. For named
 templates, move the header and footer into `layout.tsx`, replace `<TemplatePart>`
@@ -115,6 +121,10 @@ export const metadata = {
   the same absolute URL for the canonical link and `og:url` when it prints Open
   Graph tags. A `links` entry with `rel: "canonical"` supplies a fallback. The
   dedicated field takes precedence, so avoid setting it to `"/"` in a shared layout.
+- `lang` sets `<html lang>`, such as `"es-ES"` on a translated page. Without it,
+  the page uses the site's language. A right-to-left language such as `"ar"` also
+  sets `dir="rtl"`. A `<Link>` to a page in another language updates both.
+  WordPress's own right-to-left styles still follow the site's language.
 - `viewport` replaces the default `width=device-width, initial-scale=1`, and
   `themeColor` prints `<meta name="theme-color">`.
 - `robots` sets the robots meta tag: `index` and `follow` (false adds
@@ -198,7 +208,7 @@ to run before the first paint in the page's inline metadata.
 |---|---|
 | `<Link>` | Navigate between pages with the WordPress Interactivity Router. |
 | `<Image>` | [Load responsive images](#responsive-imported-images) and prioritize the main image. |
-| `<Content>` | Render WordPress blocks through `the_content`. |
+| `<Content>` | Render WordPress blocks through `the_content`. A picture from `public/` (not an SVG) or an import tells the browser its shape. Where your CSS gives it a width, such as `width: 100%`, the text below doesn't move as it loads. |
 | `<Html>` | Render sanitized HTML. |
 | `<CollectionLoop>` | [List a collection](#list-a-collection) through the WordPress Query Loop. |
 | `<Comments>` | Show a WordPress comment thread. |
@@ -349,6 +359,25 @@ A feed is the same document for everyone. It shows what a signed-out visitor may
 Use the link in the page head to subscribe. The short address `/whats-new/feed/` also serves RSS until an item named `feed` takes it. The link ending in `/feed/rss2/` keeps working. When a child term or an app page owns a term’s feed URL, the link uses an explicit format or a query such as `?feed=rss2`.
 
 A feed answers `If-None-Match` with `304 Not Modified` until the document changes. Writing an item or term purges the feeds that show it from the host's page cache.
+
+### Sitemap
+
+WordPress's sitemap at `/wp-sitemap.xml` lists every collection with a
+permalink and every public page in `sp/app/`, the home page included. It shows
+what a signed-out visitor can open, and leaves out pages whose `metadata` sets
+`robots: { index: false }`.
+
+An item's `lastmod` is WordPress's own modified date, `updatedAt`.
+
+A page in `sp/app/` has no `lastmod` unless its `metadata`, or a layout's, sets
+`modified`, such as `modified: "2026-12-04"`.
+
+A dynamic page that doesn't serve a collection's permalink, such as
+`sp/app/compare/[slug]/page.tsx`, lists its URLs with `staticParams()`. That
+works for a page rendered per request and for a [prebuilt one](#static-export).
+SpacePress renders each URL as a signed-out visitor and leaves out the ones that
+visitor can't open. `staticParams()` can read drafts and private items, so call
+`notFound()` in the page for the ones it shouldn't show.
 
 ### List public files
 

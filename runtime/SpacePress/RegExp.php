@@ -269,8 +269,6 @@ final class RegExp implements \Stringable {
 		return null === $m ? null : array( $pos, $pos, $m[2], $m[3], true );
 	}
 
-	// ---------------------------------------------------------------- translation
-
 	private function check_capture_contract( string $source ): void {
 		$stack    = array();
 		$captures = 0;

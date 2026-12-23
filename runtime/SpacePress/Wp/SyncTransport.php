@@ -315,16 +315,7 @@ final class SyncTransport {
 		}
 
 		$results = LiveModule::evaluate( $db, $viewer, $queries );
-		$parts   = array_map(
-			static function ( array $r ): string {
-				$json = $r['json'] ?? null;
-				unset( $r['json'], $r['data'] );
-				$head = (string) json_encode( $r, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
-
-				return null === $json ? $head : substr( $head, 0, -1 ) . ',"data":' . $json . '}';
-			},
-			$results
-		);
+		$parts   = LiveModule::result_parts( $results );
 		$base    = (string) json_encode( $payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 
 		return array(

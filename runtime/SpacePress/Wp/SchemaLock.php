@@ -102,8 +102,6 @@ final class SchemaLock {
 		return "Refused: $what belongs to the app's schema, which SpacePress builds from spacepress.config.ts. Change it there and deploy the app; it can't be changed on the site.";
 	}
 
-	// ================================================================ Secure Custom Fields objects
-
 	/**
 	 * wp_insert_post_empty_content: every save of an SCF object, before WordPress writes it. Judged:
 	 * the object as it will be stored (SCF keeps the key as the post name and its settings serialized
@@ -342,8 +340,6 @@ final class SchemaLock {
 		return isset( self::$user_meta[ $name ] ) || $name === self::norm( WpUserStore::ROLE_META ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 	}
 
-	// ================================================================ options and roles
-
 	/**
 	 * pre_update_option: one of SpacePress's own options written from wp-admin's all-options screen keeps
 	 * its value; and a write to the role definitions, from any screen, plugin or option form, is saved
@@ -434,8 +430,6 @@ final class SchemaLock {
 			add_settings_error( 'general', 'sp_schema_locked', $message );
 		}
 	}
-
-	// ================================================================ helpers
 
 	/** WP-CLI is the operator's channel, as it is for SpacePress's own trusted commands. */
 	private static function trusted(): bool {

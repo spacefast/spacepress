@@ -27,6 +27,8 @@ final class WpPostStore implements Store {
 	public const UID_META           = '_sp_uid';
 	/** Last seeded canonical Wire digest, so untouched seeded posts update cleanly while site edits win. */
 	public const SEED_DIGEST_META   = '_sp_seed_digest';
+	/** The modified date (UTC) the seed left on a post: any other one is a save on the site. */
+	public const SEED_MODIFIED_META = '_sp_seed_modified';
 	public const CREATED_AT_META    = '_sp_created_at';
 	public const UPDATED_AT_META    = '_sp_updated_at';
 	public const DELETED_AT_META    = '_sp_deleted_at';
@@ -93,8 +95,6 @@ final class WpPostStore implements Store {
 		return $this->shadow;
 	}
 
-	// ================================================================ reads
-
 	public function source( string $collection ): Source {
 		$use_shadow    = $this->shadow->is_ready( $collection );
 		$use_utc_order = self::uses_utc_post_date_order();
@@ -132,10 +132,6 @@ final class WpPostStore implements Store {
 		} finally {
 			$this->trashVisible = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-	}
-
-	public function showsUnique( string $collection, string $column, \SpacePress\Viewer $viewer ): bool {
-		return false;
 	}
 
 	/**
@@ -233,9 +229,6 @@ final class WpPostStore implements Store {
 
 	/** Whether WordPress stores identical local and GMT timestamps (UTC site timezone). */
 	public static function is_utc_site(): bool {
-		if ( ! function_exists( 'get_option' ) ) {
-			return false;
-		}
 		$tz = (string) get_option( 'timezone_string', '' );
 
 		return 'UTC' === $tz || 'Etc/UTC' === $tz || ( '' === $tz && 0.0 === (float) get_option( 'gmt_offset', 0 ) );
@@ -249,12 +242,7 @@ final class WpPostStore implements Store {
 	 * ordering by `post_date_gmt`.
 	 */
 	private static function uses_utc_post_date_order(): bool {
-		$default = Runtime::managed() && self::is_utc_site();
-		if ( function_exists( 'apply_filters' ) ) {
-			return (bool) apply_filters( 'spacepress_utc_post_date_order', $default );
-		}
-
-		return $default;
+		return (bool) apply_filters( 'spacepress_utc_post_date_order', Runtime::managed() && self::is_utc_site() );
 	}
 
 	/** @return list<array|\SpacePress\SqlPredicate> the password-protection guards of a post kind for $viewer */
@@ -849,8 +837,6 @@ final class WpPostStore implements Store {
 		return $this->finish( $collection, $rows, ! $is_revision );
 	}
 
-	// ================================================================ writes
-
 	public function insert( string $collection, array $values ): int|string {
 		$spec = $this->schema->collection( $collection );
 		$this->check_unique( $collection, $values, 0 );
@@ -902,6 +888,63 @@ final class WpPostStore implements Store {
 		$this->write_meta( $spec, $id, $values );
 		$this->shadow->upsert_columns( $collection, $id, $values, isset( $post['post_status'] ) ? (string) $post['post_status'] : null );
 		clean_post_cache( $id );
+	}
+
+	/** The modified date the seed left on a post, as `updatedAt` reads one; null when it never recorded one. */
+	public static function seeded_at( int $id ): ?string {
+		$gmt = get_post_meta( $id, self::SEED_MODIFIED_META, true );
+
+		return is_string( $gmt ) && '' !== $gmt ? str_replace( ' ', 'T', $gmt ) . '.000Z' : null;
+	}
+
+	/**
+	 * Give a seeded post the modified date its file names, which wp_update_post() always makes now, and
+	 * remember the date it is left with. Null keeps the date it has. True when it changed. The post's
+	 * URLs, its sitemap file and the pages that read it are purged as a save's are.
+	 *
+	 * @param ?string $at an ISO timestamp in UTC
+	 */
+	public static function seed_modified( string $collection, int $id, ?string $at ): bool {
+		$plugin = Plugin::instance();
+		$post   = get_post( $id );
+		if ( null === $plugin || ! $post instanceof \WP_Post ) {
+			return false;
+		}
+		// WordPress leaves a new draft's UTC date empty; its `updatedAt` is read from the local one.
+		$now     = '0000-00-00 00:00:00' === $post->post_modified_gmt ? get_gmt_from_date( $post->post_modified ) : $post->post_modified_gmt;
+		$gmt     = null === $at ? $now : substr( $at, 0, 10 ) . ' ' . substr( $at, 11, 8 );
+		$changed = $gmt !== $now;
+		$plugin->connection()->touchPost( $id );
+		$plugin->connection()->core(
+			static function () use ( $id, $gmt, $changed ): void {
+				global $wpdb;
+				$dates = array(
+					'post_modified'     => get_date_from_gmt( $gmt ),
+					'post_modified_gmt' => $gmt,
+				);
+				if ( $changed && false === $wpdb->update( $wpdb->posts, $dates, array( 'ID' => $id ) ) ) {
+					throw new \RuntimeException( "Could not set the modified date of post $id: {$wpdb->last_error}" );
+				}
+				update_post_meta( $id, self::SEED_MODIFIED_META, $gmt );
+				// False also means "already that value", so read it back.
+				if ( get_post_meta( $id, self::SEED_MODIFIED_META, true ) !== $gmt ) {
+					throw new \RuntimeException( "Could not record the seed date of post $id: {$wpdb->last_error}" );
+				}
+			}
+		);
+		clean_post_cache( $id );
+		if ( $changed ) {
+			Purges::saved( $plugin, $id, get_post( $id ) );
+			$row = array(
+				( $plugin->schema->collection( $collection )['primaryKey'] ?? 'id' ) => $id,
+				'status' => 'publish' === $post->post_status ? 'published' : 'draft',
+			);
+			// Not Extensions::written: a corrected date is no content change for webhooks, Git or search.
+			\SpacePress\Render\Cache::written( 'update', $collection, $row, $row );
+			\SpacePress\Live\Versions::written( 'update', $collection, $row, $row );
+		}
+
+		return $changed;
 	}
 
 	public function delete( string $collection, int|string $pk ): void {
@@ -1688,11 +1731,6 @@ final class WpPostStore implements Store {
 		$this->db->touchPost( $rid );
 		$this->db->run( 'UPDATE `' . $this->db->wpdb()->posts . "` SET post_name = ?, post_status = 'inherit' WHERE ID = ? AND post_parent = ?", array( $pk . '-revision-v1', $rid, $pk ) );
 		clean_post_cache( $rid );
-	}
-
-	/** WP cron publishes `future` posts (§6.3); reads see the new status through the CASE mapping. */
-	public function promoteDue( string $collection, string $nowIso ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return array();
 	}
 
 	/** CompositeStore maps every store's errors through WpTableStore::mapError; shadow-table duplicates map in PostMetaShadow. */

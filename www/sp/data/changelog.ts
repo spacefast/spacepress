@@ -29,7 +29,7 @@ export const releases: Release[] = [
       },
       {
         topic: "Pages behind a layout",
-        href: "/docs/core/pages-and-islands#file-based-routing-in-spapp",
+        href: "/docs/core/pages-and-islands#protect-a-private-page",
         text: "Upgrade and rebuild if a layout checks `user` to redirect or leave out `children`. Markdown copies, `<Live>` regions and `/llms.txt` now follow the layout too, and a `page.md` below it is stored as a private WordPress page.",
       },
       {

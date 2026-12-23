@@ -14418,6 +14418,25 @@ pub(super) fn static_host(e: &Expr, is_builtin_url: impl FnOnce(&Expr) -> bool) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mismatch_names_no_field_when_a_record_could_take_the_value() {
+        use super::{Ty, mismatch};
+        let object = |fields: &[(&str, Ty)]| {
+            Ty::Obj(
+                fields
+                    .iter()
+                    .map(|(k, t)| ((*k).to_string(), (t.clone(), false)))
+                    .collect(),
+            )
+        };
+        let id = object(&[("id", Ty::Num)]);
+        let have = object(&[("data", object(&[("id", Ty::Str), ("label", Ty::Num)]))]);
+        let help = |data: Ty| mismatch(&have, &object(&[("data", data)]), "", 0).unwrap();
+        assert!(help(id.clone()).starts_with("`data.id` is"), "{}", help(id.clone()));
+        let either = help(Ty::union([id, Ty::Map(Box::new(Ty::Str))]));
+        assert!(either.starts_with("`data` is"), "{either}");
+    }
+
     use super::{Compiler, static_host};
     use crate::diag::{Diag, Span};
     use crate::ir::{ArrEl, Expr, ExprKind};
@@ -15545,8 +15564,10 @@ fn mismatch(have: &Ty, want: &Ty, path: &str, depth: usize) -> Option<String> {
     const MAX_DEPTH: usize = 16;
     let (a, b) = (have.unfold(), want.unfold());
     let is_shape = |t: &Ty| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Array(_) | Ty::ArrayLiteral(_));
-    // The member of a union at fault: the only object or list, once null and undefined agree.
+    // The member of a union at fault: the only object or list, once null and undefined agree. A
+    // `Record` beside it could take the value after another change.
     let member = |t: &Ty, other: &Ty| match t {
+        Ty::Union(items) if items.iter().any(|i| matches!(i, Ty::Map(_))) => None,
         Ty::Union(items) => {
             let mut shapes = items.iter().filter(|i| is_shape(i));
             let shape = shapes.next().filter(|_| shapes.next().is_none())?;

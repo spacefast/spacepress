@@ -206,7 +206,8 @@ pub(crate) fn capture_for_host(
         pipeline::BuildOptions { emit: false },
     )?;
     if check_content {
-        seed_records(&*fs, &project, &built.schema, true).map_err(|d| vec![d])?;
+        // Through the recording, so the capture returns the bytes that were checked.
+        seed_records(&*recording, &project, &built.schema, true).map_err(|d| vec![d])?;
     }
     capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
 }
@@ -3283,5 +3284,75 @@ export default defineConfig({ name: "seed-ref-many" });
             .find(|r| r["fields"]["slug"] == "empty-author")
             .unwrap();
         assert!(empty_author["fields"]["authors"].is_null());
+    }
+
+    /// The project on disk, where every read of `post` after the first finds an invalid file.
+    struct Edited {
+        post: std::path::PathBuf,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl Edited {
+        fn count(&self, path: &std::path::Path) -> bool {
+            let post = path == self.post;
+            self.reads.set(self.reads.get() + usize::from(post));
+            post && self.reads.get() > 1
+        }
+    }
+
+    impl crate::loader::Fs for Edited {
+        fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+            if self.count(path) {
+                return Ok(b"---\ntitle: A\nrating: none\n---\n".to_vec());
+            }
+            crate::loader::Fs::read(&crate::loader::Disk, path)
+        }
+        fn read_to_string(&self, path: &std::path::Path) -> std::io::Result<String> {
+            self.read(path).map(|bytes| String::from_utf8(bytes).unwrap())
+        }
+        fn read_dir(&self, path: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+            crate::loader::Fs::read_dir(&crate::loader::Disk, path)
+        }
+        fn canonicalize(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+            crate::loader::Fs::canonicalize(&crate::loader::Disk, path)
+        }
+        fn is_symlink(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::is_symlink(&crate::loader::Disk, path)
+        }
+        fn is_file(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::is_file(&crate::loader::Disk, path)
+        }
+        fn is_dir(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::is_dir(&crate::loader::Disk, path)
+        }
+        fn exists(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::exists(&crate::loader::Disk, path)
+        }
+    }
+
+    #[test]
+    fn a_capture_returns_the_content_it_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let post = root.join("content/posts/a.md");
+        std::fs::create_dir_all(post.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("sp")).unwrap();
+        std::fs::write(
+            root.join("spacepress.config.ts"),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"checked\" });\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("sp/schema.ts"),
+            "import { collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text(), rating: f.integer(), body: f.richText().optional() }, { content: \"body\", sync: \"content/posts/*.md\" });\n",
+        )
+        .unwrap();
+        std::fs::write(&post, "---\ntitle: A\nrating: 5\n---\n").unwrap();
+        let fs = std::rc::Rc::new(Edited {
+            post,
+            reads: Default::default(),
+        });
+        let capture = super::capture_for_host(fs, &root, false, false, true).expect("valid when it was checked");
+        assert!(capture.app.contains("rating: 5"), "{}", capture.app);
     }
 }

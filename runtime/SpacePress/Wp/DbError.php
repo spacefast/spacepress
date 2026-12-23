@@ -19,10 +19,24 @@ final class DbError extends \RuntimeException {
 		return in_array( $this->getCode(), array( self::SNAPSHOT_CONFLICT, 1205, 1213, 2006, 2013 ), true );
 	}
 
+	/** A snapshot conflict or a deadlock: the server has rolled the whole transaction back, not only the statement. */
+	public function ends_transaction(): bool {
+		return in_array( $this->getCode(), array( self::SNAPSHOT_CONFLICT, 1213 ), true );
+	}
+
 	/** The 409 a caller gets for a snapshot conflict; any other error as it is. */
 	public static function answer( \Throwable $e ): \Throwable {
 		return $e instanceof self && self::SNAPSHOT_CONFLICT === $e->getCode()
 			? new \SpacePress\HttpError( 409, 'conflict', 'Another request changed this data first; nothing was saved. Read it again and retry', previous: $e )
+			: $e;
+	}
+
+	/** The failure of a step that ran after a commit. Never the 409, which says that nothing was saved: a retry would write again. */
+	public static function after_commit( \Throwable $e ): \Throwable {
+		$error = $e instanceof \SpacePress\HttpError ? $e->getPrevious() : $e;
+
+		return $error instanceof self && self::SNAPSHOT_CONFLICT === $error->getCode()
+			? new \RuntimeException( 'Saved, but a step after the commit failed: ' . $error->getMessage(), 0, $e )
 			: $e;
 	}
 

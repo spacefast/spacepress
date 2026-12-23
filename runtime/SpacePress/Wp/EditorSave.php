@@ -198,6 +198,10 @@ final class EditorSave {
 			if ( null !== $nested_failure ) {
 				throw $nested_failure;
 			}
+			$conflict = $plugin->connection()->snapshot_conflict(); // core only reports that a write failed
+			if ( null !== $conflict ) {
+				throw $conflict;
+			}
 			if ( ! is_wp_error( $result ) && count( self::$stack ) > 1 ) {
 				throw new \RuntimeException( 'Cannot commit: a joined editor save did not complete validation' );
 			}

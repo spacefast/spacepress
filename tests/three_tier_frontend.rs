@@ -623,7 +623,7 @@ export function Navigation(): ReactNode {
     let page = r#"import "./boot.client.tsx"; import { Navigation } from "../components/Navigation";
 import { Link } from "spacepress/app";
 import { Pulse } from "@acme/pulse";
-function NativeLink() { return <Link href="/" requireAuth>Home</Link>; }
+function NativeLink() { return <Link href="/" requireAuth aria-label="Home page">Home</Link>; }
 export default async function Home() { return <main><NativeLink /><Navigation /><Pulse /></main>; }"#;
     // A hoisted Interactivity component still needs the shim's zero-argument useRef.
     let package = tmp.path().join("node_modules/@acme/pulse");

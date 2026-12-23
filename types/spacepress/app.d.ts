@@ -361,6 +361,8 @@ interface NativeLinkProps {
   rel?: string;
   target?: string;
   "aria-current"?: string;
+  /** The link's name for assistive technology, such as when it shows only an icon. */
+  "aria-label"?: string;
 }
 
 type ReactLinkProps = Omit<ReactAnchor, "href"> & Pick<NativeLinkProps, "href" | "reloadDocument"> & {

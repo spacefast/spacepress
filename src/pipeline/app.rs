@@ -1100,6 +1100,7 @@ pub(super) fn register(
             _ => {}
         }
         if let Some(meta) = exports.get("metadata") {
+            let span = export_at(program, *module, "metadata");
             match meta {
                 Value::Closure(c) => {
                     file.metadata = Some(serde_json::Value::Null);
@@ -1671,6 +1672,19 @@ fn script_src(src: &str) -> bool {
     (src.starts_with('/') && !src.starts_with("//")) || src.starts_with("https://")
 }
 
+/// A page's address: a path on this site, or an http(s) URL with a valid host. `AppRouter::page_url()`
+/// is the same rule for computed metadata; tests/fixtures/page-urls.json holds both to it.
+fn page_url(url: &str) -> bool {
+    if let Some(path) = url.strip_prefix('/') {
+        return !path.starts_with(['/', '\\']);
+    }
+    url.split_once("://").is_some_and(|(scheme, rest)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !rest.starts_with(['/', '\\'])
+            && url::Url::parse(url).is_ok()
+    })
+}
+
 fn asset_ref(file: &str) -> serde_json::Value {
     serde_json::json!({ "$spAsset": file })
 }
@@ -1819,6 +1833,14 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 }
                 serde_json::Value::Object(robots)
             }
+            ("openGraph", Value::Object(g)) if matches!(g.borrow().get("url"), Some(Value::Str(url)) if !page_url(url)) =>
+            {
+                return Err(Diag::new(
+                    span,
+                    "`metadata.openGraph.url` must be a path on this site (`/about/`) or an http(s) URL",
+                )
+                .help(HELP));
+            }
             ("openGraph", Value::Object(g)) => strings(
                 g,
                 OPEN_GRAPH,
@@ -1950,5 +1972,19 @@ pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
                 .insert(method.clone(), name.to_string());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_page_url_is_a_path_or_an_http_url_with_a_host() {
+        let urls: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/page-urls.json")).unwrap();
+        for (list, expected) in [("accepted", true), ("refused", false)] {
+            for url in urls[list].as_array().unwrap() {
+                assert_eq!(super::page_url(url.as_str().unwrap()), expected, "{url}");
+            }
+        }
     }
 }

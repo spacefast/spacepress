@@ -1,0 +1,32 @@
+{
+  "accepted": [
+    "/",
+    "/about/",
+    "/a?b=1&c=2#d",
+    "/café/",
+    "https://example.com",
+    "http://example.com/a?b=1&c=2",
+    "HTTPS://EXAMPLE.COM/About",
+    "https://bücher.example/",
+    "http://[::1]:8080/",
+    "https://example.com/a b"
+  ],
+  "refused": [
+    "",
+    "about",
+    "//example.com/",
+    "/\\example.com/",
+    "https:",
+    "https://",
+    "https:///example.com/",
+    "https:example.com",
+    "https://bad host/",
+    "https://exa<mple.com/",
+    "https://example.com:99999/",
+    "http://[::1/",
+    " https://example.com/",
+    "javascript:alert(1)",
+    "ftp://example.com/",
+    "mailto:a@example.com"
+  ]
+}

@@ -187,6 +187,17 @@ $both = \SpacePress\Wp\AppRouter::social(
 );
 eq( 'openGraph.url wins over the canonical', array( substr_count( $both, 'og:url' ), str_contains( $both, 'content="https://example.test/share/"' ) ), array( 1, true ) );
 check( 'a path in openGraph.url is made absolute', (bool) preg_match( '#property="og:url" content="https?://[^"]+/typo/"#', \SpacePress\Wp\AppRouter::social( array( 'openGraph' => array( 'url' => '/typo/' ) ) ) ) );
+$page_urls = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/fixtures/page-urls.json' ), true );
+eq(
+	'computed metadata takes the page URLs the compiler takes',
+	array_map( static fn ( array $urls ): array => array_values( array_filter( $urls, \SpacePress\Wp\AppRouter::page_url( ... ) ) ), $page_urls ),
+	array(
+		'accepted' => $page_urls['accepted'],
+		'refused'  => array(),
+	)
+);
+$printed = static fn ( string $url ): string => \SpacePress\Wp\AppRouter::social( array( 'openGraph' => array( 'url' => $url ) ) );
+eq( 'and each of them is printed', array_filter( $page_urls['accepted'], static fn ( string $url ): bool => ! preg_match( '#og:url" content="https?://[^"/]#i', $printed( $url ) ) ), array() );
 eq( 'only the undefined slot remains in generic links', $head['links'], array( \SpacePress\JsUndefined::Value ) );
 
 // `style`'s sign-in fonts: only WordPress.com's font CDN, and only single CSS values.

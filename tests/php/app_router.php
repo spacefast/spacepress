@@ -407,7 +407,7 @@ $out       = array(
 	// Computed metadata a literal would refuse: the page fails (500) and prints none of it.
 	'computed head'       => ( static function () use ( $url, $head_of ): array {
 		$out = array();
-		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'ogImage', 'lang' ) as $case ) {
+		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'badGraphUrl', 'ogImage', 'lang' ) as $case ) {
 			$response     = fetch( "$url/head/$case/" );
 			$out[ $case ] = array(
 				$response['status'],

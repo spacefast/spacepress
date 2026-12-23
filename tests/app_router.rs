@@ -470,7 +470,7 @@ fn app_router_serves_pages_on_wordpress() {
             "comment": [500, false], "close": [500, false], "both": [500, false],
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
-            "ogImage": [500, false], "lang": [500, false], "inherited": true,
+            "badGraphUrl": [500, false], "ogImage": [500, false], "lang": [500, false], "inherited": true,
             "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
             "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
             "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
@@ -2033,6 +2033,23 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "`metadata.openGraph` must be",
         ),
         ("{ openGraph: { determiner: \"the\" } }", "`metadata.openGraph` must be"),
+        ("{ openGraph: { url: 1 } }", "`metadata.openGraph` must be"),
+        (
+            "{ openGraph: { url: \"about\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"//example.com/\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"https://bad host\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"javascript:alert(1)\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
         ("{ twitter: { card: 1 } }", "`metadata.twitter` must be { card?, site?"),
         ("{ twitter: { creator: \"@a\" } }", "`metadata.twitter` must be"),
         (
@@ -2065,6 +2082,15 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "sp/app/page.tsx",
         );
     }
+    rejects(
+        &dir,
+        &[(
+            "sp/app/page.tsx",
+            "export default function P() { return <p/>; }\nexport const metadata = { openGraph: { url: \"about\" } };\n",
+        )],
+        "`metadata.openGraph.url` must be a path on this site",
+        "sp/app/page.tsx:2:14",
+    );
     rejects(
         &dir,
         &[(

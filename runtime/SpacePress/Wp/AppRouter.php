@@ -2158,7 +2158,8 @@ final class AppRouter {
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
 			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && self::is_date( $v ),
-			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType', 'url' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
+			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType', 'url' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) )
+				&& self::page_url( $v['url'] ?? '/' ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
 			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
 				$v,
@@ -2542,6 +2543,12 @@ final class AppRouter {
 		return static fn () => wp_scripts()->do_items( array( $handle ) );
 	}
 
+	/** A page's address: a path on this site, or an http(s) URL with a valid host (`page_url()` in src/pipeline/app.rs). */
+	public static function page_url( string $url ): bool {
+		return 1 === preg_match( '#^/(?![/\\\\])#', $url )
+			|| ( 1 === preg_match( '#^https?://(?![/\\\\])#i', $url ) && \SpacePress\JsUrl::canParse( $url ) );
+	}
+
 	/** A path on this site (`/og/a.png`) as an absolute URL; anything else as it is. */
 	private static function absolute( string $url ): string {
 		return str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' ) ? home_url( $url ) : $url;
@@ -2607,9 +2614,8 @@ final class AppRouter {
 			$meta( 'property', 'og:locale', $graph['locale'] ?? null );
 			$meta( 'property', 'og:title', $graph['title'] ?? $head['title'] ?? null );
 			$meta( 'property', 'og:description', $graph['description'] ?? $head['description'] ?? null );
-			// openGraph.url names the card's URL apart from the canonical: a noindex page has no canonical.
-			$card_url = is_string( $graph['url'] ?? null ) && '' !== $graph['url'] ? $graph['url'] : ( $head['canonical'] ?? null );
-			$meta( 'property', 'og:url', is_string( $card_url ) && '' !== $card_url ? self::absolute( self::href( $card_url ) ) : null, true );
+			$url = $graph['url'] ?? $head['canonical'] ?? null;
+			$meta( 'property', 'og:url', is_string( $url ) ? self::absolute( self::href( $url ) ) : null, true );
 			$image = $asset( $graph['image'] ?? null );
 			if ( null !== $image ) {
 				$meta( 'property', 'og:image', $image, true );

@@ -100,7 +100,7 @@ export function studioStderr(stream, write) {
   stream.on('end', () => { if (pending) write(pending); });
 }
 
-function execute(file, args, { capture = false, log = false, timeout = 180000, env = process.env, input = 'ignore', label = args[0], filterUpdate = false } = {}) {
+function execute(file, args, { capture = false, log = false, timeout = 180000, env = process.env, input = 'ignore', label = args[0], filterUpdate = false, failure } = {}) {
   return new Promise((resolveResult, reject) => {
     const output = capture || log ? 'pipe' : 'inherit';
     const child = spawn(file, args, { stdio: [input, output, filterUpdate ? 'pipe' : output], env });
@@ -116,7 +116,7 @@ function execute(file, args, { capture = false, log = false, timeout = 180000, e
     child.once('error', (error) => { clearTimeout(timer); reject(error); });
     child.once('close', (code, signal) => {
       clearTimeout(timer);
-      if (code === 0) {
+      if (code === 0 && !failure?.test(stderr)) {
         if (log) { process.stdout.write(stdout); process.stderr.write(stderr); }
         resolveResult(stdout);
       } else reject(Object.assign(new Error(`${timedOut ? 'Timed out' : `Failed (${code ?? signal})`}: ${label}\n${stderr || stdout}`), { stdout }));
@@ -173,6 +173,10 @@ function studioEnvironment(env = process.env) {
   return { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, '--dns-result-order=ipv4first'].filter(Boolean).join(' ') };
 }
 
+// Studio's `stop` exits 0 without stopping the site when it can't ask its daemon whether the site
+// runs; this error, which it doesn't translate, is all it says. Its `status` hides the same failure.
+const STOP_UNKNOWN = /Error checking if process studio-site-/;
+
 function executeStudio(studio, site, args, options) {
   const preload = ['create', 'start'].includes(args[0])
     ? ['--import', pathToFileURL(join(here, 'studio-download.mjs')).href]
@@ -180,6 +184,7 @@ function executeStudio(studio, site, args, options) {
   return execute(process.execPath, [...preload, studio, ...args, '--path', site, ...STUDIO_QUIET], {
     ...options, label: studio, env: studioEnvironment(options?.env),
     filterUpdate: ['create', 'start', 'stop', 'status'].includes(args[0]),
+    failure: args[0] === 'stop' ? STOP_UNKNOWN : undefined,
   });
 }
 
@@ -268,9 +273,12 @@ function processAlive(pid) {
 // Whether session.json names a running process. Unlike processAlive, an incomplete lock answers false.
 const sessionAlive = (session) => Number.isSafeInteger(session?.pid) && session.pid > 0 && processAlive(session.pid);
 
+// The same for a session that starts or runs the site, and not a `spacepress dev stop`.
+const startAlive = (session) => session?.stop !== true && sessionAlive(session);
+
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
-export async function lock(state) {
+export async function lock(state, purpose = {}) {
   const path = join(state, 'session.json');
   const gate = join(state, 'session-claim');
   // An interrupted claim would block every later command, so a signal waits until it is over.
@@ -296,7 +304,7 @@ export async function lock(state) {
     // A request left for an earlier session is not for this one.
     await rm(join(state, 'stop'), { force: true });
     const file = await open(path, 'wx', 0o600);
-    try { await file.writeFile(JSON.stringify({ pid: process.pid })); }
+    try { await file.writeFile(JSON.stringify({ pid: process.pid, ...purpose })); }
     finally { await file.close(); }
     return () => rm(path, { force: true });
   } finally {
@@ -304,18 +312,25 @@ export async function lock(state) {
   }
 }
 
-// The lock, for `spacepress dev stop`: asks the session that holds it to stop, and waits for it.
+// The lock, for `spacepress dev stop`: asks the start that holds it now to stop, and waits for it or
+// for another stop. A start that comes later is not this command's to stop.
 async function lockToStop(state) {
+  const current = () => json(join(state, 'session.json')).catch(() => null);
+  const asked = await current();
   const deadline = Date.now() + 300000;
   // Claiming takes milliseconds: one that lasts was interrupted.
   let claimDeadline = 0;
   for (;;) {
-    if (sessionAlive(await json(join(state, 'session.json')).catch(() => null))) {
-      await writeFile(join(state, 'stop'), 'stop\n');
+    const session = await current();
+    if (sessionAlive(session)) {
+      if (startAlive(session)) {
+        if (session.pid !== asked?.pid) throw new Error('The site was started again, so it was left running. Run spacepress dev stop again to stop it.');
+        await atomicJson(join(state, 'stop'), session.pid);
+      }
       claimDeadline = 0;
     } else {
       claimDeadline ||= Date.now() + 10000;
-      try { return await lock(state); }
+      try { return await lock(state, { stop: true }); }
       catch (error) { if (!error.busy || Date.now() > claimDeadline) throw error; }
     }
     if (Date.now() > deadline) throw new Error('Stop requested; the current build has not finished yet.');
@@ -1025,7 +1040,7 @@ async function main() {
   }
   if (mode === 'status' && !managed.owner.created) {
     const session = await json(join(managed.state, 'session.json')).catch(() => null);
-    if (sessionAlive(session)) {
+    if (startAlive(session)) {
       if (first === '--json') return noStatus();
       return console.log('The dev site is starting.');
     }
@@ -1078,7 +1093,7 @@ async function main() {
     // A start in progress holds the session and has not yet recorded the site as ready.
     const session = await json(join(managed.state, 'session.json')).catch(() => null);
     const ready = await json(join(managed.state, 'state.json')).catch(() => null);
-    if (sessionAlive(session) && ready?.session !== session.pid) {
+    if (startAlive(session) && ready?.session !== session.pid) {
       return console.log('The dev site is starting.');
     }
     if (!await runRegistered(['status', '--format', 'json'])) noStatus();
@@ -1235,9 +1250,14 @@ async function main() {
     await atomicJson(managed.marker, managed.owner);
     applied = { prints, schema, spec: JSON.stringify(spec) };
   };
+  // The request names the session it is for; one from an earlier SpacePress names none.
+  const stopRequested = async () => {
+    const request = await readFile(join(managed.state, 'stop'), 'utf8').catch(() => null);
+    return request !== null && [String(process.pid), 'stop'].includes(request.trim());
+  };
   // Between the steps of a start: a signal or `spacepress dev stop` cancels the ones left.
   const checkCancelled = async () => {
-    if (await exists(join(managed.state, 'stop'))) stopping = true;
+    if (await stopRequested()) stopping = true;
     if (stopping) throw new Error('The start was cancelled.');
   };
   try {
@@ -1396,7 +1416,7 @@ async function main() {
       process.channel?.unref();
     }
     running = false;
-    if (await exists(join(managed.state, 'stop'))) stopping = true;
+    if (await stopRequested()) stopping = true;
     if (noWatch) {
       leaveRunning = !stopping;
       return;
@@ -1449,7 +1469,7 @@ async function main() {
       catch (error) { return error.code === 'ESRCH'; }
     };
     stopTimer = setInterval(() => {
-      exists(join(managed.state, 'stop')).then((requested) => { if (requested) void stop(); });
+      stopRequested().then((requested) => { if (requested) void stop(); });
       if (abandoned()) void stop();
     }, 250);
     console.log('Watching config, TypeScript, stylesheets, images and public files. Ctrl+C stops WordPress; content is retained.');
@@ -1461,7 +1481,7 @@ async function main() {
       for (const service of [live, relay, proxy, frontend]) {
         try { await service?.close(); } catch (error) { console.error(error.message); }
       }
-      if (await exists(join(managed.state, 'stop'))) stopping = true;
+      if (await stopRequested()) stopping = true;
       if (siteStarted && (stopping || !leaveRunning)) {
         await runStudio(['stop'], { log: true }).catch((error) => console.error(error.message));
       }

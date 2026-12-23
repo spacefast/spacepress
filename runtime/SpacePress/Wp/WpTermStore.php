@@ -83,7 +83,7 @@ final class WpTermStore implements Store, Links {
 	}
 
 	public function select( string $collection, array $q ): array {
-		$rows = $this->db->run( $q['sql'], $q['params'] );
+		$rows = $this->db->select( $q );
 		if ( array() === $rows ) {
 			return array();
 		}
@@ -285,10 +285,11 @@ final class WpTermStore implements Store, Links {
 		if ( array() === $ids ) {
 			return array();
 		}
+		$run      = $forUpdate ? $this->db->run_shared( ... ) : $this->db->run( ... ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$wpdb     = $this->db->wpdb();
 		$taxonomy = $this->linkTaxonomy( $join );
 		$column   = 'target_id' === $by ? 'tt.term_id' : 'tr.object_id';
-		$rows     = $this->db->run(
+		$rows     = $run(
 			'SELECT tr.object_id AS `owner_id`, tt.term_id AS `target_id`, tr.term_order AS `position`'
 			. " FROM `{$wpdb->term_relationships}` tr"
 			. " INNER JOIN `{$wpdb->term_taxonomy}` tt ON tt.term_taxonomy_id = tr.term_taxonomy_id"

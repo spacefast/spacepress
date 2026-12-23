@@ -303,6 +303,7 @@ final class Sql {
 		return array(
 			'sql'    => $sql . $this->lock,
 			'params' => $this->params,
+			'locks'  => '' !== $this->lock,
 		);
 	}
 

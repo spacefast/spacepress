@@ -112,7 +112,7 @@ final class Store implements \SpacePress\Store {
 
 	public function select( string $collection, array $q ): array {
 		$spec = $this->schema->collection( $collection );
-		$rows = $this->db->run( $q['sql'], $q['params'] );
+		$rows = $this->db->select( $q );
 		if ( count( $rows ) > 1 && in_array( $spec['commerce'] ?? '', array( 'product', 'order' ), true ) ) {
 			// wc_get_product() and wc_get_order() prime one post at a time (posts, terms, meta).
 			_prime_post_caches(

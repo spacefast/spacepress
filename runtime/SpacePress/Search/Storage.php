@@ -22,7 +22,25 @@ final class Storage {
 			throw new \LogicException( 'SpacePress search needs the WordPress store' );
 		}
 
-		return $store->db->run( str_replace( array( '{search}', '"' ), array( self::table(), '`' ), $sql ), $params );
+		return $store->db->run( self::sql( $sql ), $params );
+	}
+
+	/**
+	 * {@see run()} for writing or deleting one row's entries. InnoDB also locks the entry beside them,
+	 * which another request may just have added for its own row: that is not a conflict.
+	 *
+	 * @param list<int|float|string|null> $params
+	 */
+	public static function write( string $sql, array $params ): void {
+		$store = db()->store();
+		if ( ! $store instanceof \SpacePress\Wp\CompositeStore ) {
+			throw new \LogicException( 'SpacePress search needs the WordPress store' );
+		}
+		$store->db->run_shared( self::sql( $sql ), $params );
+	}
+
+	private static function sql( string $sql ): string {
+		return str_replace( array( '{search}', '"' ), array( self::table(), '`' ), $sql );
 	}
 
 	/**
@@ -51,7 +69,7 @@ final class Storage {
 
 	/** Deletes every entry of one row. */
 	public static function remove( string $kind, string $id ): void {
-		self::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?', array( self::bytes( $kind ), self::bytes( $id ) ) );
+		self::write( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?', array( self::bytes( $kind ), self::bytes( $id ) ) );
 	}
 
 	/** Deletes the entries of a kind's rows that no longer exist (a rebuild's last step). */

@@ -214,6 +214,10 @@ final class EditorSave {
 			return CoreAccess::problemError( $e );
 		} catch ( \Throwable $e ) {
 			self::rollback();
+			$answer = DbError::answer( $e );
+			if ( $answer instanceof HttpError ) {
+				return CoreAccess::problemError( $answer );
+			}
 			throw $e;
 		}
 		is_wp_error( $result ) ? self::rollback() : self::commit();

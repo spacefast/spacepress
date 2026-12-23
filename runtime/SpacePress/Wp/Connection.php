@@ -29,6 +29,12 @@ namespace SpacePress\Wp;
  */
 final class Connection {
 
+	/** Prefix of a {@see run_shared()} statement; only MariaDB 11.4.2+ reads it, every other server sees a comment. */
+	private const SHARED_ROW = '/*M!110402 SET STATEMENT innodb_snapshot_isolation=0 FOR */ ';
+
+	/** The snapshot conflict that made the server roll the open transaction back, for the outermost caller to see. */
+	private ?DbError $conflict = null;
+
 	private int $depth = 0;
 	/** The primary database handle the outermost active transaction began on: a primary reconnect replaces it and ends the transaction. */
 	private mixed $handle = null;
@@ -353,6 +359,10 @@ final class Connection {
 
 	/** Reject application SQL once the server-side transaction is known dead/aborted (e.g. reconnect or failed savepoint recovery) so writes cannot autocommit. */
 	private function assert_tx_not_aborted(): void {
+		$this->notice_conflict();
+		if ( null !== $this->conflict ) {
+			throw $this->conflict; // app code may have caught it: nothing after it can be saved
+		}
 		if ( $this->txAborted ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			throw new DbError( 'Cannot execute SQL: the transaction is marked rollback-only', 0 );
 		}
@@ -362,6 +372,27 @@ final class Connection {
 	private function mark_tx_aborted(): void {
 		$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->txAborted    = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	}
+
+	/**
+	 * A snapshot conflict ends the server's transaction, savepoints included: a later statement would
+	 * commit on its own. `$wpdb->query()` only returns false for one, so its handle is asked too.
+	 */
+	private function notice_conflict( ?DbError $error = null ): void {
+		if ( 0 === $this->depth || $this->deferred || null !== $this->conflict ) {
+			return;
+		}
+		if ( null === $error && $this->handle instanceof \mysqli ) {
+			try {
+				$error = DbError::SNAPSHOT_CONFLICT === $this->handle->errno ? new DbError( $this->handle->error, $this->handle->errno ) : null;
+			} catch ( \Error ) {
+				return; // Uninitialized mysqli test doubles have no native handle.
+			}
+		}
+		if ( null !== $error && DbError::SNAPSHOT_CONFLICT === $error->getCode() ) {
+			$this->conflict = $error;
+			$this->mark_tx_aborted();
+		}
 	}
 
 	/** Verify the transaction's primary connection was not lost and replaced mid-transaction. */
@@ -386,6 +417,19 @@ final class Connection {
 	}
 
 	/**
+	 * {@see run()} for a row that unrelated requests share (a counter, a lock, a derived index entry)
+	 * and whose new value doesn't depend on anything this transaction read, or for a locking read whose
+	 * caller wants the latest committed row and compares it with the snapshot itself. MariaDB would
+	 * otherwise refuse it as a snapshot conflict whenever another request committed to that row first.
+	 *
+	 * @param list<int|float|string|null> $params
+	 * @return list<array<string, mixed>>
+	 */
+	public function run_shared( string $sql, array $params = array() ): array {
+		return $this->execute_statement( $sql, $params, false, null, true );
+	}
+
+	/**
 	 * Run a read or DDL-check statement on the primary writer handle for `$table_hint` on HyperDB
 	 * (or the current handle on stock wpdb / SQLite), avoiding stale read-replica observations right
 	 * after DDL or writes.
@@ -401,7 +445,7 @@ final class Connection {
 	 * @param list<int|float|string|null> $params
 	 * @return list<array<string, mixed>>
 	 */
-	private function execute_statement( string $sql, array $params, bool $force_primary, ?string $table_hint ): array {
+	private function execute_statement( string $sql, array $params, bool $force_primary, ?string $table_hint, bool $shared_row = false ): array {
 		$this->assert_tx_not_aborted();
 		$this->assert_transaction_handle();
 		if ( ! $this->checkingLeases && array() !== $this->heldLeases ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
@@ -451,7 +495,13 @@ final class Connection {
 			$this->clearStatementCache( $mysqli );
 		}
 
-		return $this->run_mysqli( $mysqli, $sql, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
+		$sent = $shared_row ? self::SHARED_ROW . $sql : $sql;
+		try {
+			return $this->run_mysqli( $mysqli, $sent, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
+		} catch ( DbError $e ) {
+			$this->notice_conflict( $e );
+			throw $e;
+		}
 	}
 
 	/** DDL changes table metadata. SET and USE can change how the same SQL is parsed or resolved. */
@@ -1335,9 +1385,13 @@ final class Connection {
 			} catch ( \Throwable $e ) {
 				$frame = array_pop( $this->frames ) ?? self::empty_frame();
 				--$this->depth;
+				$this->notice_conflict();
 				try {
-					$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
-					$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+					// The server ended the transaction, and its savepoints, with a snapshot conflict.
+					if ( null === $this->conflict ) {
+						$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
+						$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+					}
 				} catch ( \Throwable ) {
 					$this->mark_tx_aborted();
 				}
@@ -1613,16 +1667,18 @@ final class Connection {
 
 	/** Commit the outermost transaction, then run its afterCommit callbacks. A failed COMMIT rolls back. */
 	public function commit(): void {
+		$this->notice_conflict();
 		if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->abandon( new \RuntimeException( 'Cannot commit: a joined transaction failed' ) );
+			$this->abandon( $this->conflict ?? new \RuntimeException( 'Cannot commit: a joined transaction failed' ) );
 		}
 		try {
 			// The transaction's own last statements (beforeCommit): they commit or roll back with it.
 			while ( isset( $this->frames[0] ) && array() !== $this->frames[0]['beforeCommit'] ) {
 				array_shift( $this->frames[0]['beforeCommit'] )();
 			}
+			$this->notice_conflict();
 			if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				throw new \RuntimeException( 'Cannot commit: a joined transaction failed' );
+				throw $this->conflict ?? new \RuntimeException( 'Cannot commit: a joined transaction failed' );
 			}
 			$this->stop_watching_statements();
 			// A deferred transaction that only read never reached the server: there is nothing to commit.
@@ -1689,9 +1745,12 @@ final class Connection {
 
 	/**
 	 * Rolls back because of $cause. A ROLLBACK that fails is what the caller sees instead: $cause may be
-	 * an expected refusal (a seed's dry run), and the writes may still be there.
+	 * an expected refusal (a seed's dry run), and the writes may still be there. After a snapshot
+	 * conflict the caller sees that, whatever the code that ran into it threw instead.
 	 */
 	private function abandon( \Throwable $cause ): never {
+		$this->notice_conflict();
+		$cause = DbError::answer( $this->conflict ?? $cause );
 		try {
 			$this->rollback();
 		} catch ( \Throwable $e ) {
@@ -1993,6 +2052,7 @@ final class Connection {
 	 * on the exact pinned primary handle on HyperDB, or through `$wpdb->query()` otherwise.
 	 */
 	private function tx_query( string $sql ): void {
+		$this->notice_conflict(); // before this statement's own result replaces it on the handle
 		$prev                     = $this->inTxControl; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->inTxControl        = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->last_insert_id     = null;
@@ -2125,6 +2185,7 @@ final class Connection {
 	private function reset(): void {
 		$this->rollbackOnly = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->txAborted    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->conflict     = null;
 		$this->deferred     = false;
 		$this->handle       = null;
 		$this->txHint       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

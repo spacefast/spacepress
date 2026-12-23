@@ -43,7 +43,7 @@ final class Lock {
 			$queries = array( array( 'SELECT * FROM `' . $store->tables->table( $collection ) . '` WHERE `' . db()->schema()->collection( $collection )['primaryKey'] . '` = ?', array( $pk ) ) );
 		}
 		foreach ( $queries as [$sql, $params] ) {
-			if ( Js::jsonStringify( $store->db->run( $sql, $params ) ) !== Js::jsonStringify( $store->db->run( $sql . ' FOR UPDATE', $params ) ) ) {
+			if ( Js::jsonStringify( $store->db->run( $sql, $params ) ) !== Js::jsonStringify( $store->db->run_shared( $sql . ' FOR UPDATE', $params ) ) ) {
 				throw self::conflict();
 			}
 		}
@@ -68,7 +68,7 @@ final class Lock {
 			$current = array();
 			if ( ( $row['translationGroup'] ?? null ) !== null ) {
 				$column = db()->schema()->collection( $collection )['columns'][ $pk ];
-				foreach ( $store->db->run( 'SELECT `' . $pk . '` AS pk, `locale` FROM `' . $store->tables->table( $collection ) . '` WHERE `translationGroup` = ? FOR UPDATE', array( $row['translationGroup'] ) ) as $r ) {
+				foreach ( $store->db->run_shared( 'SELECT `' . $pk . '` AS pk, `locale` FROM `' . $store->tables->table( $collection ) . '` WHERE `translationGroup` = ? FOR UPDATE', array( $row['translationGroup'] ) ) as $r ) {
 					$current[ (string) $r['locale'] ] = \SpacePress\Schema::decode( $column, $r['pk'] );
 				}
 			}

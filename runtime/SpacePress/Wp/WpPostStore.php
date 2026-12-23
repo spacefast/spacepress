@@ -1639,17 +1639,18 @@ final class WpPostStore implements Store {
 		$prefix       = $this->db->wpdb()->esc_like( null !== $collection ? ( $this->schema->collection( $collection )['wp']['metaPrefix'] ?? 'sp_' ) : 'sp_' );
 		$shadow_table = null !== $collection && $this->shadow->is_ready( $collection ) ? $this->shadow->table( $collection ) : null;
 		$read         = function ( string $lock ) use ( $pk, $posts, $postmeta, $prefix, $shadow_table ): array {
-			$item       = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
-			$itemMeta   = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$run        = '' === $lock ? $this->db->run( ... ) : $this->db->run_shared( ... );
+			$item       = $run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
+			$itemMeta   = $run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? AND (meta_key LIKE ? OR meta_key LIKE ?) ORDER BY meta_id$lock",
 				array( $pk, $prefix . '%', '\\_' . $prefix . '%' ),
 			);
 			$shadow_row = null !== $shadow_table
-				? $this->db->run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
+				? $run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
 				: array();
-			$staged     = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name IN (?, ?) ORDER BY ID$lock", array( $pk, ...self::staged_names( $pk ) ) );
+			$staged     = $run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name IN (?, ?) ORDER BY ID$lock", array( $pk, ...self::staged_names( $pk ) ) );
 			$meta       = array_map(
-				fn ( array $row ): array => $this->db->run(
+				static fn ( array $row ): array => $run(
 					"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? ORDER BY meta_id$lock",
 					array( (int) $row['ID'] ),
 				),

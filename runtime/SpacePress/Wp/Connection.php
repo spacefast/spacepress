@@ -1158,6 +1158,9 @@ final class Connection {
 		$now = time();
 		if ( $this->inTransaction() ) {
 			foreach ( $this->heldLeases as $name => $lease ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+				if ( $now >= $lease['expires'] - intdiv( $lease['ttl'], 2 ) && $this->renew_in_transaction( $name, $lease, $now ) ) {
+					continue;
+				}
 				if ( $now >= $lease['expires'] ) {
 					$this->heldLeases[ $name ]['lost'] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 					throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
@@ -1206,6 +1209,52 @@ final class Connection {
 		} finally {
 			$this->checkingLeases = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 		}
+	}
+
+	/**
+	 * Keep a lease through a transaction longer than its ttl, such as the content seed, which writes
+	 * every record in one. MySQL's named lock proves ownership without locking the lease row for other
+	 * workers; the row is renewed after the transaction. SQLite has one writer, so the row is renewed
+	 * in the transaction, and a rollback takes the renewal back.
+	 *
+	 * @param array{table: string, owner: string, ttl: int, expires: int, lost: bool, mysql_lock: bool, mysql_handle: ?\mysqli, mysql_conn_id: int} $lease
+	 */
+	private function renew_in_transaction( string $name, array $lease, int $now ): bool {
+		$sqlite = $this->sqlite();
+		if ( $sqlite && $this->deferred ) {
+			return false;
+		}
+		$expires              = $now + $lease['ttl'];
+		$prev_checking        = $this->checkingLeases; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		$this->checkingLeases = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		try {
+			if ( $sqlite ) {
+				$this->run(
+					"UPDATE `{$lease['table']}` SET `expires_at` = ? WHERE `name` = ? AND `owner` = ? AND `expires_at` > ?",
+					array( $expires, $name, $lease['owner'], $now )
+				);
+				$renewed = 1 === $this->changes();
+			} else {
+				$renewed = $this->holds_mysql_named_lock( $name, $lease );
+			}
+		} finally {
+			$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		}
+		if ( ! $renewed ) {
+			return false;
+		}
+		$this->heldLeases[ $name ]['expires'] = $expires; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		if ( $sqlite ) {
+			$this->onRollback(
+				function () use ( $name, $lease ): void {
+					if ( ( $this->heldLeases[ $name ]['owner'] ?? null ) === $lease['owner'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+						$this->heldLeases[ $name ]['expires'] = $lease['expires']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+					}
+				}
+			);
+		}
+
+		return true;
 	}
 
 	/**

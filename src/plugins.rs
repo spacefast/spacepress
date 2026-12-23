@@ -168,6 +168,20 @@ fn import_spans(program: &Program, module: usize) -> Vec<(String, Span)> {
         .collect()
 }
 
+/// The modules `module` reaches directly, with what names each: its imports, and for a CSS module
+/// the files it composes classes from.
+fn direct_dependencies(program: &Program, module: usize) -> Vec<(String, Span, usize)> {
+    let imported = import_spans(program, module).into_iter().filter_map(|(spec, span)| {
+        let target = *program.resolved.get(&(module, spec.clone()))?;
+        Some((spec, span, target))
+    });
+    let assets = program.assets.get(&module).into_iter();
+    let composed = assets
+        .flat_map(|asset| &asset.composes_from)
+        .map(|((_, href), composes)| (href.clone(), composes.span, composes.module));
+    imported.chain(composed).collect()
+}
+
 /// Identifies the package that called `definePlugin` at `span`. The call must come from an
 /// installed package, not from the app's own sources.
 pub fn identify(program: &Program, name: &str, span: Span) -> Result<Plugin> {
@@ -223,10 +237,7 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
             .collect();
         let mut queue: Vec<usize> = seen.iter().copied().collect();
         while let Some(m) = queue.pop() {
-            for (spec, span) in import_spans(program, m) {
-                let Some(&target) = program.resolved.get(&(m, spec.clone())) else {
-                    continue;
-                };
+            for (spec, span, target) in direct_dependencies(program, m) {
                 let path = &program.modules[target].path;
                 let other = plugins
                     .iter()
@@ -327,10 +338,8 @@ fn browser_digest(program: &Program, island: usize) -> String {
     let mut reached = BTreeSet::from([island]);
     let mut queue = vec![island];
     while let Some(m) = queue.pop() {
-        for (spec, _) in import_spans(program, m) {
-            if let Some(&target) = program.resolved.get(&(m, spec))
-                && reached.insert(target)
-            {
+        for (_, _, target) in direct_dependencies(program, m) {
+            if reached.insert(target) {
                 queue.push(target);
             }
         }

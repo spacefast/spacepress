@@ -3,7 +3,8 @@
 //! - `import "./site.css"`: a stylesheet, bundled (local `@import` + relative `url(...)`),
 //!   minified, and linked (or inlined when small) on every page that reaches it;
 //! - `import styles from "./note.module.css"`: a CSS module, its class selectors renamed to
-//!   `<file stem>_<class>` (`note_dek`), minified, and linked/inlined like a stylesheet;
+//!   `<file stem>_<class>` (`note_dek`) except in `:global()`, minified, and linked/inlined like a
+//!   stylesheet. A class that `composes` others evaluates to all their names;
 //! - `import hero from "./hero.png"` (or `.svg`, `.woff2`, `.mp4`, `.pdf`, etc.): copied into
 //!   `sp/app/assets/<stem>-<hash>.<ext>`, and evaluates to its immutable URL (with intrinsic image
 //!   dimensions recorded for automatic `width`/`height` on `<img>` and `<Image>`);
@@ -19,7 +20,10 @@ pub(crate) mod responsive;
 use crate::diag::{Diag, Result, Span};
 use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 /// The extensions an import may name besides code, for the "can't import" help.
 pub const EXTENSIONS: &[&str] = &[
@@ -502,6 +506,13 @@ fn probe_svg(text: &str) -> Option<(u32, u32)> {
     None
 }
 
+/// A CSS module that another one composes classes from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Composes {
+    pub module: usize,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct Asset {
     pub kind: Kind,
@@ -517,10 +528,14 @@ pub struct Asset {
     pub meta: Option<ImageMeta>,
     /// `@font-face` preloads referenced by this stylesheet.
     pub preloads: Vec<FontPreload>,
-    /// A CSS module's classes: source name → output name, in selector order.
+    /// A CSS module's default export: each class, in selector order, and the output names to put on
+    /// an element (its own, then those it composes). Its `@keyframes` names follow. [`finish`] fills
+    /// in the output names.
     pub classes: IndexMap<String, String>,
-    /// A CSS module's un-renamed (post-`@import` & `url()`) text, for `dedupe()`.
-    original: Option<String>,
+    /// The bundled stylesheet, which [`finish`] prints into `bytes`.
+    pub(crate) sheet: Option<spacepress_css::Stylesheet>,
+    /// The module each `composes: name from "<href>"` names, by the file it is written in and href.
+    pub(crate) composes_from: IndexMap<(PathBuf, String), Composes>,
 }
 
 impl Asset {
@@ -554,24 +569,50 @@ pub(crate) fn is_javascript(path: &str) -> bool {
 }
 
 impl Asset {
-    /// Reads one imported file. `file` is the diagnostic file id of its text.
-    pub fn new(source: &str, kind: Kind, bytes: Vec<u8>, file: u32) -> Result<Self> {
-        Self::with_preloads(source, kind, bytes, file, Vec::new())
-    }
-
-    pub fn with_preloads(
+    /// An imported stylesheet. [`finish`] names its classes and prints it.
+    pub(crate) fn stylesheet(
         source: &str,
         kind: Kind,
-        bytes: Vec<u8>,
-        file: u32,
+        sheet: spacepress_css::Stylesheet,
         preloads: Vec<FontPreload>,
-    ) -> Result<Self> {
-        let mut classes = IndexMap::new();
-        let mut original = None;
-        let extension = match kind {
-            Kind::Css | Kind::CssModule => "css".to_string(),
-            _ => source.rsplit_once('.').map_or("bin", |(_, e)| e).to_ascii_lowercase(),
+    ) -> Self {
+        let classes = match kind {
+            Kind::CssModule => sheet.classes.iter().chain(&sheet.keyframes),
+            _ => [].iter().chain(&[]),
         };
+        Asset {
+            kind,
+            source: source.to_string(),
+            file: String::new(),
+            bytes: Vec::new(),
+            text: None,
+            meta: None,
+            preloads,
+            classes: classes.map(|name| (name.clone(), name.clone())).collect(),
+            sheet: Some(sheet),
+            composes_from: IndexMap::new(),
+        }
+    }
+
+    /// A stylesheet the frontend build bundles: the compiler links it and never reads it as CSS.
+    pub(crate) fn built_stylesheet(source: &str) -> Self {
+        Asset {
+            kind: Kind::Css,
+            source: source.to_string(),
+            file: output_name(source, Kind::Css, b"", "css"),
+            bytes: Vec::new(),
+            text: None,
+            meta: None,
+            preloads: Vec::new(),
+            classes: IndexMap::new(),
+            sheet: None,
+            composes_from: IndexMap::new(),
+        }
+    }
+
+    /// Reads one imported file that isn't a stylesheet. `file` is the diagnostic file id of its text.
+    pub fn new(source: &str, kind: Kind, bytes: Vec<u8>, file: u32) -> Result<Self> {
+        let extension = source.rsplit_once('.').map_or("bin", |(_, e)| e).to_ascii_lowercase();
         // `?raw` and `?inline` evaluate to text and emit no file.
         if matches!(kind, Kind::Raw | Kind::Inline) {
             let text = if kind == Kind::Raw {
@@ -594,46 +635,14 @@ impl Asset {
                 text: Some(text),
                 meta: None,
                 preloads: Vec::new(),
-                classes,
-                original: None,
+                classes: IndexMap::new(),
+                sheet: None,
+                composes_from: IndexMap::new(),
             });
         }
         let meta = match kind {
             Kind::File | Kind::Meta => probe_image(&extension, &bytes),
             _ => None,
-        };
-        let bytes = if matches!(kind, Kind::Css | Kind::CssModule) {
-            let text = String::from_utf8(bytes).map_err(|_| {
-                Diag::new(Span { file, start: 0, end: 0 }, format!("{source} isn't UTF-8 text"))
-                    .code(crate::diag::Code::Import)
-            })?;
-            let scanned = crate::css::scan(&text, kind == Kind::CssModule).map_err(|r| {
-                Diag::new(
-                    Span {
-                        file,
-                        start: r.at as u32,
-                        end: r.at as u32 + 1,
-                    },
-                    r.message,
-                )
-                .help(r.help)
-                .code(crate::diag::Code::Import)
-            })?;
-            if kind == Kind::CssModule {
-                let prefix = stem(source, kind);
-                for (_, _, class) in &scanned.classes {
-                    classes
-                        .entry(class.clone())
-                        .or_insert_with(|| format!("{prefix}_{class}"));
-                }
-                let renamed = crate::css::rename(&text, &scanned, |c| classes[c].clone());
-                original = Some(text);
-                crate::css::minify(&renamed).into_bytes()
-            } else {
-                crate::css::minify(&text).into_bytes()
-            }
-        } else {
-            bytes
         };
         Ok(Asset {
             kind,
@@ -642,9 +651,10 @@ impl Asset {
             bytes,
             text: None,
             meta,
-            preloads,
-            classes,
-            original,
+            preloads: Vec::new(),
+            classes: IndexMap::new(),
+            sheet: None,
+            composes_from: IndexMap::new(),
         })
     }
 }
@@ -654,35 +664,131 @@ fn output_name(source: &str, kind: Kind, bytes: &[u8], ext: &str) -> String {
     format!("{}-{}.{ext}", stem(source, kind).replace('_', "-"), hash(bytes))
 }
 
-/// Two CSS modules may give a class the same output name (`a/note.module.css` and
-/// `b/note.module.css` both define `.title`). The later one, in source-path order, takes a
-/// numbered name (`note_title2`), as esbuild numbers them; the renamed text and its file name follow.
-pub fn dedupe(assets: &mut [&mut Asset]) {
-    assets.sort_by(|a, b| a.source.cmp(&b.source));
-    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for asset in assets.iter_mut() {
-        if asset.kind != Kind::CssModule {
+/// `name`, or `name2`, `name3`... when it is taken, as esbuild numbers them.
+fn unique(name: String, taken: &mut HashSet<String>) -> String {
+    if taken.insert(name.clone()) {
+        return name;
+    }
+    let free = (2..)
+        .map(|n| format!("{name}{n}"))
+        .find(|numbered| !taken.contains(numbered))
+        .expect("a number is free");
+    taken.insert(free.clone());
+    free
+}
+
+/// Names every CSS module's classes and prints every stylesheet, once the whole program is loaded.
+///
+/// Two modules may give a class the same output name (`a/note.module.css` and `b/note.module.css`
+/// both define `.title`). The later one, in source-path order, takes a numbered name
+/// (`note_title2`). `@keyframes` keep the name they are written with, so an inline `style` can use
+/// it, unless another stylesheet already has it and no custom property here mentions it.
+pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) {
+    let mut order: Vec<usize> = assets
+        .iter()
+        .filter(|(_, asset)| asset.sheet.is_some())
+        .map(|(id, _)| *id)
+        .collect();
+    order.sort_by(|a, b| (&assets[a].source, a).cmp(&(&assets[b].source, b)));
+
+    let mut taken_classes = HashSet::new();
+    let mut taken_keyframes: HashSet<String> = assets
+        .values()
+        .filter(|asset| asset.kind == Kind::Css)
+        .filter_map(|asset| asset.sheet.as_ref())
+        .flat_map(|sheet| sheet.keyframes.iter().cloned())
+        .collect();
+    let mut names: HashMap<usize, spacepress_css::Names> = HashMap::new();
+    for id in &order {
+        let asset = &assets[id];
+        let Some(sheet) = asset.sheet.as_ref().filter(|_| asset.kind == Kind::CssModule) else {
             continue;
+        };
+        let prefix = stem(&asset.source, asset.kind);
+        let classes = sheet
+            .classes
+            .iter()
+            .map(|class| (class.clone(), unique(format!("{prefix}_{class}"), &mut taken_classes)))
+            .collect();
+        let keyframes = sheet
+            .keyframes
+            .iter()
+            .map(|name| {
+                let output = if sheet.pinned.contains(name) {
+                    taken_keyframes.insert(name.clone());
+                    name.clone()
+                } else {
+                    unique(name.clone(), &mut taken_keyframes)
+                };
+                (name.clone(), output)
+            })
+            .collect();
+        names.insert(*id, spacepress_css::Names { classes, keyframes });
+    }
+
+    let exports: Vec<(usize, IndexMap<String, String>)> = names
+        .iter()
+        .map(|(id, own)| {
+            let export = |name: &String| {
+                let value = if own.classes.contains_key(name) {
+                    let mut all = Vec::new();
+                    compose(assets, &names, *id, name, &mut HashSet::new(), &mut all);
+                    all.join(" ")
+                } else {
+                    own.keyframes[name].clone()
+                };
+                (name.clone(), value)
+            };
+            (*id, assets[id].classes.keys().map(export).collect())
+        })
+        .collect();
+    for (id, classes) in exports {
+        assets.get_mut(&id).expect("a named module").classes = classes;
+    }
+    for id in order {
+        let asset = assets.get_mut(&id).expect("a listed stylesheet");
+        let sheet = asset.sheet.take().expect("a listed stylesheet");
+        asset.bytes = sheet.css(names.get(&id).unwrap_or(&Default::default())).into_bytes();
+        asset.file = output_name(&asset.source, asset.kind, &asset.bytes, "css");
+    }
+}
+
+/// Adds the output names of `class` in module `id`: its own, then each class it composes.
+fn compose(
+    assets: &HashMap<usize, Asset>,
+    names: &HashMap<usize, spacepress_css::Names>,
+    id: usize,
+    class: &str,
+    seen: &mut HashSet<(usize, String)>,
+    out: &mut Vec<String>,
+) {
+    use spacepress_css::Composed;
+    let mut add = |name: &str| {
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
         }
-        let mut renamed = false;
-        for (_, out) in asset.classes.iter_mut() {
-            if taken.insert(out.clone()) {
-                continue;
+    };
+    let Some(name) = names.get(&id).and_then(|names| names.classes.get(class)) else {
+        return;
+    };
+    if !seen.insert((id, class.to_string())) {
+        return;
+    }
+    add(name);
+    let asset = &assets[&id];
+    let compositions = asset.sheet.iter().flat_map(|sheet| &sheet.composes);
+    for composed in compositions.filter(|c| c.class == class).flat_map(|c| &c.names) {
+        match composed {
+            Composed::Local(class) => compose(assets, names, id, class, seen, out),
+            Composed::From { class, href, in_file } => {
+                let other = asset.composes_from[&(in_file.clone(), href.clone())].module;
+                compose(assets, names, other, class, seen, out);
             }
-            let mut n = 2;
-            while taken.contains(&format!("{out}{n}")) {
-                n += 1;
+            Composed::Global(name) => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
             }
-            *out = format!("{out}{n}");
-            taken.insert(out.clone());
-            renamed = true;
-        }
-        if renamed {
-            let original = asset.original.as_deref().expect("a CSS module keeps its text");
-            let scanned = crate::css::scan(original, true).expect("scanned once already");
-            let text = crate::css::rename(original, &scanned, |c| asset.classes[c].clone());
-            asset.bytes = crate::css::minify(&text).into_bytes();
-            asset.file = output_name(&asset.source, asset.kind, &asset.bytes, "css");
         }
     }
 }
@@ -829,8 +935,8 @@ pub(crate) fn require_react_islands(schema: &crate::schema::Schema, present: imp
 pub fn styles_and_preloads(program: &crate::loader::Program, roots: &[usize]) -> (Vec<String>, Vec<FontPreload>) {
     let mut styles = Vec::new();
     let mut preloads = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut seen_files = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
+    let mut seen_files = HashSet::new();
     visit_stylesheets(program, roots, &mut seen, &mut |asset| {
         styles.push(asset.file.clone());
         for preload in &asset.preloads {
@@ -853,13 +959,13 @@ pub fn preloads(program: &crate::loader::Program, roots: &[usize]) -> Vec<FontPr
 fn visit_stylesheets(
     program: &crate::loader::Program,
     roots: &[usize],
-    seen: &mut std::collections::HashSet<usize>,
+    seen: &mut HashSet<usize>,
     on_sheet: &mut impl FnMut(&Asset),
 ) {
     fn visit(
         program: &crate::loader::Program,
         id: usize,
-        seen: &mut std::collections::HashSet<usize>,
+        seen: &mut HashSet<usize>,
         on_sheet: &mut impl FnMut(&Asset),
     ) {
         if !seen.insert(id) {
@@ -867,6 +973,10 @@ fn visit_stylesheets(
         }
         if let Some(asset) = program.assets.get(&id) {
             if matches!(asset.kind, Kind::Css | Kind::CssModule) {
+                // A class overrides what it composes, so those rules come first.
+                for composed in asset.composes_from.values() {
+                    visit(program, composed.module, seen, on_sheet);
+                }
                 on_sheet(asset);
             }
             return;
@@ -896,16 +1006,63 @@ fn visit_stylesheets(
 mod tests {
     use super::*;
 
-    fn asset(source: &str, text: &str) -> Asset {
-        Asset::new(source, kind(Path::new(source)).unwrap(), text.as_bytes().to_vec(), 0).unwrap()
+    struct NoFiles;
+
+    impl spacepress_css::Host for NoFiles {
+        type Error = spacepress_css::Refusal;
+
+        fn refuse(refusal: spacepress_css::Refusal) -> Self::Error {
+            refusal
+        }
+
+        fn import(
+            &mut self,
+            _: &Path,
+            _: &str,
+            _: spacepress_css::At,
+        ) -> std::result::Result<spacepress_css::Source, Self::Error> {
+            unreachable!()
+        }
+
+        fn url(&mut self, _: &Path, _: &str, _: spacepress_css::At) -> std::result::Result<String, Self::Error> {
+            unreachable!()
+        }
+
+        fn emit(&mut self, _: &spacepress_css::Source, _: String) -> std::result::Result<String, Self::Error> {
+            unreachable!()
+        }
+    }
+
+    /// The finished assets of these stylesheets, in the order given.
+    fn finished<const N: usize>(files: [(&str, &str); N]) -> [Asset; N] {
+        let mut assets: HashMap<usize, Asset> = files
+            .into_iter()
+            .map(|(source, text)| {
+                let kind = kind(Path::new(source)).unwrap();
+                let read = spacepress_css::Source {
+                    file: 0,
+                    path: source.into(),
+                    text: text.to_string(),
+                };
+                let sheet = spacepress_css::bundle(&mut NoFiles, read, kind == Kind::CssModule).unwrap();
+                Asset::stylesheet(source, kind, sheet, Vec::new())
+            })
+            .enumerate()
+            .collect();
+        finish(&mut assets);
+        std::array::from_fn(|id| assets.remove(&id).unwrap())
+    }
+
+    fn css(asset: &Asset) -> &str {
+        std::str::from_utf8(&asset.bytes).unwrap()
     }
 
     #[test]
     fn css_module_classes_take_the_file_stem_as_packages_pages_named_them() {
-        let a = asset(
+        let [a] = finished([(
             "sp/app/notes/[slug]/note.module.css",
-            ".note { a: 1 }\n.dek, .note .back { b: 2 }\n",
-        );
+            ".note { top: 1px }\n.dek, .note .back { top: 2px }\n",
+        )]);
         assert_eq!(
             a.classes
                 .iter()
@@ -913,10 +1070,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("note", "note_note"), ("dek", "note_dek"), ("back", "note_back")]
         );
-        assert_eq!(
-            String::from_utf8(a.bytes.clone()).unwrap(),
-            ".note_note{a:1}.note_dek,.note_note .note_back{b:2}"
-        );
+        assert_eq!(css(&a), ".note_note{top:1px}.note_dek,.note_note .note_back{top:2px}");
         assert!(a.file.starts_with("note-") && a.file.ends_with(".css"), "{}", a.file);
         assert_eq!(stem("sp/components/my-card.module.css", Kind::CssModule), "my_card");
         assert_eq!(stem("sp/components/Nav.Item.module.css", Kind::CssModule), "Nav_Item");
@@ -924,20 +1078,48 @@ mod tests {
 
     #[test]
     fn a_class_two_modules_share_gets_a_number_in_the_later_one() {
-        let mut a = asset("sp/components/b/note.module.css", ".title { color: blue }");
-        let mut b = asset("sp/components/a/note.module.css", ".title { color: red } .x {}");
-        let before = b.file.clone();
-        dedupe(&mut [&mut a, &mut b]);
+        let [a, b] = finished([
+            ("sp/components/b/note.module.css", ".title { color: blue }"),
+            ("sp/components/a/note.module.css", ".title { color: red } .x {}"),
+        ]);
         assert_eq!(b.classes["title"], "note_title", "a/ sorts first and keeps the name");
         assert_eq!(a.classes["title"], "note_title2");
-        assert_eq!(String::from_utf8(a.bytes.clone()).unwrap(), ".note_title2{color:blue}");
-        assert_eq!(b.file, before);
+        assert_eq!(css(&a), ".note_title2{color:#00f}");
+        // A class whose rule has no declarations is still exported.
+        assert_eq!(b.classes["x"], "note_x");
+    }
+
+    /// Two stylesheets on one page would otherwise share whichever `fade` comes last.
+    #[test]
+    fn keyframes_keep_their_name_unless_another_stylesheet_has_it() {
+        let [site, a, b] = finished([
+            ("sp/app/site.css", "@keyframes spin { to { rotate: 1turn } }"),
+            (
+                "sp/app/a.module.css",
+                "@keyframes fade { to { opacity: 0 } } .x { animation: fade 1s }",
+            ),
+            (
+                "sp/app/b.module.css",
+                "@keyframes fade { to { top: 0 } } .x { animation: fade 1s, spin 2s }\n@keyframes spin { to { rotate: 2turn } }",
+            ),
+        ]);
+        assert!(css(&site).contains("@keyframes spin{"), "{}", css(&site));
+        assert_eq!(a.classes["fade"], "fade");
+        assert_eq!(
+            (b.classes["fade"].as_str(), b.classes["spin"].as_str()),
+            ("fade2", "spin2")
+        );
+        assert!(
+            css(&b).contains("@keyframes fade2{") && css(&b).contains("1s fade2,2s spin2"),
+            "{}",
+            css(&b)
+        );
     }
 
     #[test]
     fn names_follow_the_bytes() {
-        let a = asset("sp/app/site.css", "body { margin: 0 }");
-        let b = asset("sp/app/site.css", "body { margin: 1px }");
+        let [a] = finished([("sp/app/site.css", "body { margin: 0 }")]);
+        let [b] = finished([("sp/app/site.css", "body { margin: 1px }")]);
         assert_ne!(a.file, b.file);
         assert!(a.file.starts_with("site-"));
         let svg = Asset::new(

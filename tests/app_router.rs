@@ -1268,7 +1268,7 @@ fn refuses_stylesheets_it_cannot_copy_with_a_fix() {
             ("sp/app/page.tsx", &styled),
             ("sp/app/x.css", "@import \"normalize.css\";\n.a {}\n"),
         ],
-        "`@import \"normalize.css\"` isn't a local relative stylesheet",
+        "can't import \"normalize.css\": package is not installed in node_modules",
         "sp/app/x.css:1:1",
     );
     rejects(
@@ -1303,21 +1303,46 @@ fn refuses_stylesheets_it_cannot_copy_with_a_fix() {
     rejects(
         &dir,
         &[
-            ("sp/app/page.tsx", &module),
-            ("sp/app/x.module.css", ":global(.a) {}\n"),
+            ("sp/app/page.tsx", &styled),
+            ("sp/app/x.css", "@import \"tailwindcss\";\n"),
         ],
-        "`:global` isn't supported in CSS modules",
-        "sp/app/x.module.css:1:1",
+        "sp/app/x.css needs the frontend build to compile Tailwind",
+        "sp/app/x.css:1:1",
     );
-    rejects(
-        &dir,
-        &[
-            ("sp/app/page.tsx", &module),
-            ("sp/app/x.module.css", ".a { composes: b; }\n"),
-        ],
-        "`composes` isn't supported in CSS modules",
-        "sp/app/x.module.css:1:6",
-    );
+    for (css, message, at) in [
+        (
+            ".a { composes: b; }\n",
+            "`composes: b` names a class this module doesn't define",
+            "sp/app/x.module.css:1:16",
+        ),
+        (
+            ".a { composes: b from \"./y.module.css\"; }\n",
+            "\"./y.module.css\" doesn't define the class `b`",
+            "sp/app/x.module.css:1:16",
+        ),
+        (
+            ".a { composes: b from \"./y.css\"; }\n",
+            "`composes` can't read \"./y.css\"",
+            "sp/app/x.module.css:1:16",
+        ),
+        (
+            "@value brand: red;\n",
+            "`@value` isn't supported in CSS modules",
+            "sp/app/x.module.css:1:8",
+        ),
+    ] {
+        rejects(
+            &dir,
+            &[
+                ("sp/app/page.tsx", &module),
+                ("sp/app/x.module.css", css),
+                ("sp/app/y.module.css", ".other {}\n"),
+                ("sp/app/y.css", ".b {}\n"),
+            ],
+            message,
+            at,
+        );
+    }
     rejects(
         &dir,
         &[
@@ -7082,14 +7107,11 @@ fn imported_binary_assets_and_css_urls_bundle_into_app_assets() {
     // Deduplicated: only 5 asset files total (hero, tile, inter, theme, card).
     assert_eq!(entries.len(), 5, "{:?}", entries.keys().collect::<Vec<_>>());
     let theme_css = String::from_utf8(theme_out).unwrap();
-    assert!(
-        theme_css.contains(&format!("url(\"./{font_file}?v=1#f\")")),
-        "{theme_css}"
-    );
+    assert!(theme_css.contains(&format!("url(./{font_file}?v=1#f)")), "{theme_css}");
     assert!(theme_css.contains(&format!("url(./{hero_file})")), "{theme_css}");
     assert!(theme_css.contains("url(/public-root.png)"), "{theme_css}");
     let card_css = String::from_utf8(card_out).unwrap();
-    assert_eq!(card_css, format!(".card_card{{background-image:url('./{tile_file}')}}"));
+    assert_eq!(card_css, format!(".card_card{{background-image:url(./{tile_file})}}"));
     let functions = std::fs::read_to_string(
         project.join("sp/dist/wp-content/plugins/spacepress-app-binassets/sp/app/functions.php"),
     )
@@ -7122,6 +7144,126 @@ fn imported_binary_assets_and_css_urls_bundle_into_app_assets() {
             "hosted asset {name}"
         );
     }
+}
+
+/// `composes` puts the other class on the element, whichever file it is in, and that file's rules
+/// load first so the composing class can override them. `@import` finds an installed package.
+#[test]
+fn css_modules_compose_across_files_and_import_packages() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    write_files(
+        project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"composes\", admin: false });\n",
+            ),
+            (
+                "node_modules/@acme/ui/package.json",
+                r#"{"name":"@acme/ui","version":"1.0.0","exports":{".":{"style":"./reset.css"}}}"#,
+            ),
+            ("node_modules/@acme/ui/reset.css", ".acme-reset { margin: 0 }\n"),
+            (
+                "sp/app/base.module.css",
+                ".surface { color: red }\n.raised { composes: surface; top: 0 }\n",
+            ),
+            // This file is imported from another folder and composes relative to its own.
+            (
+                "sp/app/shared/tag.css",
+                ".tag { composes: mark from \"./mark.module.css\" }\n",
+            ),
+            ("sp/app/shared/mark.module.css", ".mark { left: 0 }\n"),
+            (
+                "sp/app/card.module.css",
+                "@import \"@acme/ui\";\n@import \"./shared/tag.css\";\n.card { composes: raised from \"./base.module.css\"; composes: wp-card from global; color: blue }\n.card :global(.wp-icon) { top: 1px }\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "import styles from \"./card.module.css\";\nexport default function P() { return <p className={styles.card}><b className={styles.tag}>Hi</b></p>; }\n",
+            ),
+        ],
+    );
+    build(project);
+    let app = project.join("sp/dist/wp-content/plugins/spacepress-app-composes/sp/app");
+    let functions = std::fs::read_to_string(app.join("functions.php")).unwrap();
+    assert!(
+        functions.contains("card_card base_raised base_surface wp-card") && functions.contains("card_tag mark_mark"),
+        "{functions}"
+    );
+    let sheet = |prefix: &str| {
+        let file = std::fs::read_dir(app.join("assets"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .find(|name| name.starts_with(prefix) && name.ends_with(".css"))
+            .unwrap();
+        let css = std::fs::read_to_string(app.join("assets").join(&file)).unwrap();
+        (file, css)
+    };
+    let (base, base_css) = sheet("base-");
+    let (card, card_css) = sheet("card-");
+    assert_eq!(base_css, ".base_surface{color:red}.base_raised{top:0}");
+    assert_eq!(
+        card_css,
+        ".card_acme-reset{margin:0}.card_card{color:#00f}.card_card .wp-icon{top:1px}"
+    );
+    let schema = std::fs::read_to_string(app.join("schema.php")).unwrap();
+    let position = |file: &str| {
+        schema
+            .find(file)
+            .unwrap_or_else(|| panic!("{file} isn't linked:\n{schema}"))
+    };
+    assert!(position(&base) < position(&card), "{schema}");
+
+    // A hosted build has only the captured sources: the package's stylesheet must be one of them.
+    let work = tempfile::tempdir().unwrap();
+    let compiled = compile_sources(project, work.path());
+    let hosted = glob_files(&compiled, &card);
+    assert_eq!(hosted, [card_css], "{card} in {}", compiled.display());
+}
+
+/// A plugin can't reach the app's styles through `composes`, as it can't through an import.
+#[test]
+fn a_plugin_cannot_compose_the_apps_css_modules() {
+    let project = tempfile::tempdir().unwrap();
+    rejects(
+        project.path(),
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nimport widget from \"spacepress-plugin-widget\";\nexport default defineConfig({ name: \"iso\", use: [widget()] });\n",
+            ),
+            (
+                "node_modules/spacepress-plugin-widget/package.json",
+                r#"{"name":"spacepress-plugin-widget","version":"1.0.0","exports":"./index.ts"}"#,
+            ),
+            (
+                "node_modules/spacepress-plugin-widget/index.ts",
+                "import { definePlugin } from \"spacepress\";\nimport styles from \"./w.module.css\";\nexport const name = styles.w;\nexport default () => definePlugin({ name: \"widget\" });\n",
+            ),
+            (
+                "node_modules/spacepress-plugin-widget/w.module.css",
+                ".w { composes: secret from \"../../sp/app/app.module.css\" }\n",
+            ),
+            ("sp/app/app.module.css", ".secret { top: 0 }\n"),
+        ],
+        "plugin \"widget\" can't import \"../../sp/app/app.module.css\": it is one of the app's own modules",
+        "node_modules/spacepress-plugin-widget/w.module.css:1:16",
+    );
+}
+
+/// The text of every file named `name` below `dir`.
+fn glob_files(dir: &Path, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(glob_files(&path, name));
+        } else if path.file_name().is_some_and(|file| file == name) {
+            found.push(std::fs::read_to_string(&path).unwrap());
+        }
+    }
+    found
 }
 
 /// End-to-end WordPress verification of the full modern asset pipeline:

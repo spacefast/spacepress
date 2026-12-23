@@ -1,0 +1,18 @@
+[package]
+name = "spacepress-css"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Bundles, scopes and minifies the stylesheets a SpacePress app imports, on Lightning CSS"
+publish = false
+
+[dependencies]
+# Pre-1.0 releases change the API, so the version is exact. No default features: the bundler needs
+# threads and a file system, which the browser compiler doesn't have.
+lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["into_owned", "visitor"] }
+# Lightning CSS's selector types, for the one it doesn't re-export.
+parcel_selectors = "0.28.3"
+
+# Lightning CSS asks for a random hash seed. See `fixed_seed` in src/lib.rs and .cargo/config.toml.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.3", default-features = false }

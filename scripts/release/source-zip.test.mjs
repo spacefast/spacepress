@@ -28,6 +28,7 @@ test('includeSourcePath keeps compiler/runtime inputs and drops site, docs, and 
     'packages/frontend/package-lock.json',
     'packages/ui/src/index.mjs',
     'crates/oxc-browserslist/Cargo.toml',
+    'crates/spacepress-css/src/lib.rs',
     'types/spacepress/index.d.ts',
     'packages/client/src/index.d.ts',
     'types/node/index.d.ts',

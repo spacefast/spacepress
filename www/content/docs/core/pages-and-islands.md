@@ -219,6 +219,53 @@ happen before the first paint.
 All of them print through WordPress's script and head APIs, so plugins that
 add nonces or manage scripts see them.
 
+## Stylesheets and CSS modules
+
+Import a `.css` file from a page, layout or component. SpacePress links it on
+every page that reaches the import, in import order, and minifies it.
+
+```tsx
+// sp/app/page.tsx
+import "./home.css";
+import styles from "./card.module.css";
+
+export default function Home() {
+  return <article className={styles.card}>Hello</article>;
+}
+```
+
+A `.module.css` file renames its classes, so two files can both define `.card`.
+Reuse a class with `composes`, and use `:global()` for a class that something
+else puts on the page:
+
+```css
+/* sp/app/card.module.css */
+.card {
+  composes: surface from "./base.module.css";
+  composes: is-layout-flow from global;
+  color: var(--ink);
+}
+
+.card :global(.wp-block-image) {
+  margin: 0;
+}
+```
+
+`styles.card` is then the names of all three classes. `composes` works in a rule
+for one class. The rules of the file it names load first, so `.card` can override
+them. `@keyframes` keep their names unless another stylesheet uses the same one.
+Read the name from the module when you need it in a `style` prop.
+
+`@import` inlines a file beside the stylesheet or one an installed package has,
+such as `@import "modern-normalize"`. Inside a module, the imported
+classes are renamed too. A remote `@import` stays a link. Files that
+`url()` names are copied with the stylesheet.
+
+SpacePress writes CSS for Chrome and Edge 111, Firefox 114 and Safari 16.4, the
+browsers Vite targets by default. It rewrites nesting and adds the prefixes they
+need. Tailwind needs the [frontend build](#separate-browser-entries). Sass, Less
+and `@value` aren't supported.
+
 ## Run a browser module on a page
 
 Import a `.client.ts` or `.client.tsx` file for its side effects. Write the relative

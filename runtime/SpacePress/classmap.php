@@ -225,6 +225,7 @@ return array(
 	'SpacePress\\Wp\\Coediting'                    => __DIR__ . '/Wp/Coediting.php',
 	'SpacePress\\Wp\\CoeditingStorage'             => __DIR__ . '/Wp/CoeditingStorage.php',
 	'SpacePress\\Wp\\Comments'                     => __DIR__ . '/Wp/Comments.php',
+	'SpacePress\\Wp\\ComponentTexts'               => __DIR__ . '/Wp/ComponentTexts.php',
 	'SpacePress\\Wp\\CompositeStore'               => __DIR__ . '/Wp/CompositeStore.php',
 	'SpacePress\\Wp\\Connection'                   => __DIR__ . '/Wp/Connection.php',
 	'SpacePress\\Wp\\ConnectionStore'              => __DIR__ . '/Wp/ConnectionStore.php',

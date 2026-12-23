@@ -1,0 +1,91 @@
+// Text a React page takes from component files (SpacePress\Wp\ComponentTexts). A file that several
+// pages show is a "Shared content" record of its own, edited beside the page as Gutenberg edits a
+// synced pattern: its changes are edits of that entity, so they share the page's undo history and
+// get their own entry in the save panel. Text only this page shows is an attribute of its block.
+(function (wp) {
+	const TYPE = 'sp_tsx_text';
+	const PATH = /^\/?wp\/v2\/sp-tsx-text(?:\/(\d+))?(?=[/?]|$)/;
+	const { useEffect, useMemo, useRef } = wp.element;
+	const { dispatch, select, useSelect } = wp.data;
+	/** Pages opened since this document loaded. Another page can have saved their shared text since. */
+	const opened = new Set();
+
+	// The server gives a record's text only as a page shows it, and saves only the copy that was read.
+	wp.apiFetch.use((options, next) => {
+		const match = PATH.exec(options.path ?? '');
+		const page = match && select('core/editor')?.getCurrentPostId();
+		if (!page) return next(options);
+		const method = (options.method ?? 'GET').toUpperCase();
+		if (method === 'GET') return next({ ...options, path: wp.url.addQueryArgs(options.path, { sp_page: page }) });
+		if (!match[1] || !['POST', 'PUT', 'PATCH'].includes(method)) return next(options);
+		const record = select('core').getEntityRecord('postType', TYPE, Number(match[1]));
+		return next({ ...options, data: { ...options.data, _rev: record?._rev, sp_page: page } });
+	});
+
+	function receive(records) {
+		dispatch('core').receiveEntityRecords('postType', TYPE, records);
+		for (const { id } of records) dispatch('core').finishResolution('getEntityRecord', ['postType', TYPE, id]);
+	}
+
+	/** A revision on the canvas is not the text that would be saved. */
+	function historical() {
+		const preview = select('core/block-editor')?.getSettings()?.isPreviewMode;
+		return wp.hooks.applyFilters('spacepress.fieldBindingRevision', preview ? null : undefined, select('core/editor')) !== undefined;
+	}
+
+	/** The block's spec, values and setter with the component text this page shows its editor. */
+	function useComponentText(spec, attributes, setAttributes) {
+		const page = useSelect((read) => {
+			const editor = read('core/editor');
+			return editor?.getCurrentPostType() === 'sp_tsx_page' ? read('core').getEntityRecord('postType', 'sp_tsx_page', editor.getCurrentPostId()) : null;
+		}, []);
+		const id = page?.id;
+		useEffect(() => {
+			if (!page?.tsxShared?.length) return;
+			if (!opened.has(id)) {
+				opened.add(id);
+				receive(page.tsxShared);
+				return;
+			}
+			const include = page.tsxShared.map((record) => record.id);
+			wp.apiFetch({ path: wp.url.addQueryArgs('/wp/v2/sp-tsx-text', { context: 'edit', status: 'private', per_page: 100, include }) }).then(receive, () => {});
+		}, [id]);
+
+		const records = useSelect((read) => (page?.tsxShared ?? []).map((given) =>
+			read('core').hasEntityRecord('postType', TYPE, given.id) ? read('core').getEditedEntityRecord('postType', TYPE, given.id) : given
+		), [page]);
+		const merged = useMemo(() => {
+			const values = Object.assign({}, ...records);
+			const known = Object.entries(page?.tsxFields ?? {}).filter(([key, field]) => Object.hasOwn(field.record ? values : attributes, key));
+			if (!known.length) return { spec, values: {} };
+			const fields = { ...spec.fields, ...Object.fromEntries(known) };
+			return {
+				spec: { ...spec, fields, required: Object.keys(fields), sections: page.tsxSections ?? spec.sections },
+				values: Object.fromEntries(known.filter(([, field]) => field.record).map(([key]) => [key, values[key]])),
+			};
+		}, [spec, page, attributes, ...records]);
+
+		const last = useRef({});
+		function change(next) {
+			const own = {};
+			const edits = new Map();
+			for (const [key, value] of Object.entries(next)) {
+				const { record } = merged.spec.fields[key] ?? {};
+				if (record) edits.set(record, { ...edits.get(record), [key]: value });
+				else own[key] = value;
+			}
+			if (Object.keys(own).length) setAttributes(own);
+			if (!edits.size || historical()) return;
+			// Typing in one field is one step to undo, as it is in a block.
+			const now = Date.now();
+			const keys = Object.keys(next).join();
+			const isCached = last.current.keys === keys && now - last.current.at < 1000;
+			last.current = { keys, at: now };
+			for (const [record, values] of edits) dispatch('core').editEntityRecord('postType', TYPE, record, values, { isCached });
+		}
+
+		return { spec: merged.spec, attributes: { ...attributes, ...merged.values }, setAttributes: change };
+	}
+
+	window.spComponentText = { useComponentText };
+})(window.wp);

@@ -267,9 +267,9 @@
 		});
 	}
 
-	function edit(name, spec) {
-		const fields = spec.fields || {};
-		return function Edit({ attributes, setAttributes, isSelected, clientId, adapter }) {
+	function edit(name, base) {
+		return function Edit({ attributes, setAttributes, isSelected, clientId, adapter, spec = base }) {
+			const fields = spec.fields || {};
 			const blockProps = useBlockProps({ className: adapter ? 'sp-react-island-block' : 'sp-inline-block' });
 			const mounted = useRef(null);
 			const container = useRef(null);
@@ -660,6 +660,14 @@
 		};
 	}
 
+	/** A React page also edits the text of its component files. */
+	function pageEdit(name, spec) {
+		const Edit = edit(name, spec);
+		return function PageEdit(props) {
+			return el(Edit, { ...props, ...window.spComponentText.useComponentText(spec, props.attributes, props.setAttributes) });
+		};
+	}
+
 	function reactEdit(name, spec) {
 		const Edit = edit(name, spec);
 		const current = () => window.spReactBlocks?.[name];
@@ -737,7 +745,7 @@
 			category: 'design',
 			attributes,
 			supports: spec.supports || { html: false },
-			edit: spec.reactIsland ? reactEdit(name, spec) : edit(name, spec),
+			edit: spec.reactIsland ? reactEdit(name, spec) : spec.editableTsx ? pageEdit(name, spec) : edit(name, spec),
 			deprecated: spec.reactIsland ? [{ attributes, save: saveContent }] : [],
 			// Tier 3 React island blocks serialize static SSR HTML on save() for frontend hydrateRoot();
 			// Server TSX dynamic blocks render on the server and save only inner blocks.

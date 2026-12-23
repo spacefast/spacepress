@@ -1933,6 +1933,13 @@ final class AppRouter {
 		return 'code' === ( $route['editing'] ?? null ) && false === strpbrk( $route['pattern'], ':*' ) && $this->page_allowed( $route['guards'], $viewer );
 	}
 
+	/** Whether this viewer may open the page at this path. */
+	public function may_open( string $path ): bool {
+		$route  = $this->link_page( $path );
+		$viewer = CoreAccess::viewer();
+		return null !== $route && null !== $viewer && $this->page_allowed( $route['guards'] ?? array(), $viewer );
+	}
+
 	public function can_edit_tsx( string $route_id ): bool {
 		$path = $this->app['editableTsx'][ $route_id ]['path'] ?? null;
 		if ( null === $path || null !== $this->plugin->unavailable() || null !== $this->plugin->schema->frontend()

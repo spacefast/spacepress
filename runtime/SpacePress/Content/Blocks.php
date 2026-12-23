@@ -190,7 +190,12 @@ final class Blocks {
 					}
 				}
 				wp_enqueue_script( 'spacepress-inline', plugins_url( 'sp/Content/client/inline.js', \SpacePress\Wp\Runtime::file() ), array(), null, true );
-				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-core-data', 'wp-data', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
+				$client = array( 'spacepress-inline' );
+				if ( array() !== array_filter( array_column( $specs, 'editableTsx' ) ) ) {
+					$client[] = 'spacepress-component-text';
+					wp_enqueue_script( 'spacepress-component-text', plugins_url( 'sp/Content/client/shared.js', \SpacePress\Wp\Runtime::file() ), array( 'wp-api-fetch', 'wp-block-editor', 'wp-core-data', 'wp-data', 'wp-editor', 'wp-element', 'wp-hooks', 'wp-url' ), null, true );
+				}
+				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( ...$client, 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-core-data', 'wp-data', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
 				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs, JSON_HEX_TAG ) . ';', 'before' );
 			}
 		);
@@ -212,6 +217,7 @@ final class Blocks {
 			);
 			self::$registered[ $name ] = true;
 		}
+		self::$registered += array_fill_keys( array_keys( EditableTsx::text_block() ), true );
 		if ( array() !== self::$registered ) {
 			// Both KSES parsers sanitize block attributes inside wp_filter_post_kses.
 			foreach ( array( 'content_save_pre', 'excerpt_save_pre', 'content_filtered_save_pre' ) as $hook ) {
@@ -347,6 +353,23 @@ final class Blocks {
 		}
 
 		return $out;
+	}
+
+	/** The path that a mark holds. */
+	public static function marked_path( string $mark ): string {
+		$digits = array_flip( self::DIGITS );
+		$bits   = array();
+		foreach ( mb_str_split( $mark, 1, 'UTF-8' ) as $char ) {
+			if ( isset( $digits[ $char ] ) ) {
+				$bits[] = $digits[ $char ];
+			}
+		}
+		$path = '';
+		foreach ( array_chunk( $bits, 4 ) as $byte ) {
+			$path .= chr( array_reduce( $byte, static fn ( int $sum, int $bit ): int => $sum * 4 + $bit, 0 ) );
+		}
+
+		return $path;
 	}
 
 	/** Rendered HTML without the marks. */
@@ -831,7 +854,7 @@ final class Blocks {
 		if ( ! $has_owned ) {
 			return $content;
 		}
-		$all = self::all() + EditableTsx::blocks();
+		$all = self::all() + EditableTsx::blocks() + EditableTsx::text_block();
 		if ( array() === $all ) {
 			return $content;
 		}

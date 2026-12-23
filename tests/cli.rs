@@ -2033,8 +2033,12 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     let expected = serde_json::json!({ "state": "none", "start": "spacepress dev", "failed": true });
     assert_eq!(mcp.ok("dev_status", serde_json::json!({})), expected);
     assert_eq!(dev_status_json(project.path()), expected);
-    // The first start in progress: Studio has not registered the site yet, so it has no address.
+    // A `spacepress dev stop` that holds the session starts nothing.
     let pid = std::process::id();
+    let stop_owner = format!(r#"{{"pid":{pid},"stop":true}}"#);
+    std::fs::write(dev.join("session.json"), &stop_owner).unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({})), expected);
+    // The first start in progress: Studio has not registered the site yet, so it has no address.
     std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
     let first_start = mcp.ok("dev_status", serde_json::json!({}));
     assert_eq!(first_start["state"], "starting", "{first_start}");
@@ -2060,6 +2064,9 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     )
     .unwrap();
     assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "starting");
+    std::fs::write(dev.join("session.json"), &stop_owner).unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "stopped");
+    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
     let sync = first().args(["sync", "--check"]).arg(project.path()).output().unwrap();
     assert!(
         text(&sync.stderr).contains("the dev site is still starting"),

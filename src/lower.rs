@@ -2703,31 +2703,8 @@ impl Lowerer {
 use oxc_span::GetSpan;
 
 fn contains_constructor_return(body: &[Stmt]) -> bool {
-    body.iter().any(|s| match s {
-        Stmt::Return(Some(_), _) => true,
-        Stmt::Block(b)
-        | Stmt::While(_, b)
-        | Stmt::DoWhile(b, _)
-        | Stmt::For { body: b, .. }
-        | Stmt::ForOf { body: b, .. }
-        | Stmt::ForIn { body: b, .. } => contains_constructor_return(b),
-        Stmt::If(_, a, b) => {
-            contains_constructor_return(a) || b.as_ref().is_some_and(|b| contains_constructor_return(b))
-        }
-        Stmt::Try {
-            block,
-            handler,
-            finalizer,
-            ..
-        } => {
-            contains_constructor_return(block)
-                || handler.as_ref().is_some_and(|b| contains_constructor_return(b))
-                || finalizer.as_ref().is_some_and(|b| contains_constructor_return(b))
-        }
-        Stmt::Switch { cases, .. } => cases.iter().any(|(_, b)| contains_constructor_return(b)),
-        Stmt::Labeled(_, body, _) => contains_constructor_return(std::slice::from_ref(body)),
-        _ => false,
-    })
+    body.iter()
+        .any(|s| matches!(s, Stmt::Return(Some(_), _)) || s.bodies().any(contains_constructor_return))
 }
 
 fn check_parameter_pattern(pattern: &Pat, uninitialized: &[(&str, Span)], allow_functions: bool) -> Result<()> {
@@ -2770,7 +2747,7 @@ pub fn reads_identifier(value: &Expr, name: &str) -> bool {
 }
 
 fn check_parameter_default(value: &Expr, uninitialized: &[(&str, Span)], allow_functions: bool) -> Result<()> {
-    let children: Vec<&Expr> = match &value.kind {
+    match &value.kind {
         ExprKind::Func(function) if allow_functions => {
             for parameter in &function.params {
                 if let Some(default) = &parameter.default {
@@ -2798,50 +2775,25 @@ fn check_parameter_default(value: &Expr, uninitialized: &[(&str, Span)], allow_f
             )
             .help("initialize that value in the function body or pass it explicitly"));
         }
-        ExprKind::Yield { arg: None, .. } => vec![],
-        ExprKind::Yield { arg: Some(value), .. } | ExprKind::Update { target: value, .. } => vec![value],
-        ExprKind::Assign {
-            target: a, value: b, ..
-        } => vec![a, b],
-        ExprKind::AssignPattern(pattern, value) => pattern.exprs().into_iter().chain([&**value]).collect(),
-        _ => value.children(),
-    };
-    for child in children {
+        _ => {}
+    }
+    for child in value.children() {
         check_parameter_default(child, uninitialized, allow_functions)?;
     }
     Ok(())
 }
 
-fn parameter_body_has_bindings(body: &FnBody) -> bool {
-    fn statements(body: &[Stmt]) -> bool {
-        body.iter().any(|statement| match statement {
-            Stmt::Decl { .. } | Stmt::Func(_) | Stmt::ForOf { .. } | Stmt::ForIn { .. } => true,
-            Stmt::Block(body) | Stmt::While(_, body) | Stmt::DoWhile(body, _) => statements(body),
-            Stmt::Labeled(_, body, _) => statements(std::slice::from_ref(body)),
-            Stmt::If(_, yes, no) => statements(yes) || no.as_ref().is_some_and(|body| statements(body)),
-            Stmt::For { init, body, .. } => {
-                init.as_ref().is_some_and(|init| statements(std::slice::from_ref(init))) || statements(body)
-            }
-            Stmt::Try {
-                block,
-                param,
-                handler,
-                finalizer,
-            } => {
-                param.is_some()
-                    || statements(block)
-                    || handler.as_ref().is_some_and(|body| statements(body))
-                    || finalizer.as_ref().is_some_and(|body| statements(body))
-            }
-            Stmt::Switch { cases, .. } => cases.iter().any(|(_, body)| statements(body)),
-            Stmt::Exported(statement) => statements(std::slice::from_ref(statement)),
-            _ => false,
-        })
-    }
-    match body {
-        FnBody::Expr(_) => false,
-        FnBody::Block(body) => statements(body),
-    }
+fn has_bindings(body: &[Stmt]) -> bool {
+    body.iter().any(|statement| {
+        matches!(
+            statement,
+            Stmt::Decl { .. }
+                | Stmt::Func(_)
+                | Stmt::ForOf { .. }
+                | Stmt::ForIn { .. }
+                | Stmt::Try { param: Some(_), .. }
+        ) || statement.bodies().any(has_bindings)
+    })
 }
 
 fn check_parameter_statements(body: &[Stmt], uninitialized: &[(&str, Span)]) -> Result<()> {
@@ -2860,78 +2812,19 @@ fn check_parameter_statements(body: &[Stmt], uninitialized: &[(&str, Span)]) -> 
                 )
                 .help("define the function outside the parameter list and pass its name"));
             }
-            Stmt::Expr(value) | Stmt::Throw(value) | Stmt::ExportDefault(value) | Stmt::Return(Some(value), _) => {
-                check_parameter_default(value, uninitialized, false)?
-            }
-            Stmt::Block(body) => check_parameter_statements(body, uninitialized)?,
-            Stmt::While(value, body) | Stmt::DoWhile(body, value) => {
-                check_parameter_default(value, uninitialized, false)?;
-                check_parameter_statements(body, uninitialized)?;
-            }
-            Stmt::Labeled(_, body, _) => check_parameter_statements(std::slice::from_ref(body), uninitialized)?,
-            Stmt::If(value, yes, no) => {
-                check_parameter_default(value, uninitialized, false)?;
-                check_parameter_statements(yes, uninitialized)?;
-                if let Some(body) = no {
-                    check_parameter_statements(body, uninitialized)?;
-                }
-            }
-            Stmt::For {
-                init,
-                test,
-                update,
-                body,
-                ..
-            } => {
-                if let Some(init) = init {
-                    check_parameter_statements(std::slice::from_ref(init), uninitialized)?;
-                }
-                for value in [test, update].into_iter().flatten() {
-                    check_parameter_default(value, uninitialized, false)?;
-                }
-                check_parameter_statements(body, uninitialized)?;
-            }
             Stmt::ForOf { pat, iter, body, .. } => {
                 check_parameter_pattern(pat, uninitialized, false)?;
                 check_parameter_default(iter, uninitialized, false)?;
                 check_parameter_statements(body, uninitialized)?;
             }
-            Stmt::ForIn { target, iter, body, .. } => {
-                check_parameter_default(target, uninitialized, false)?;
-                check_parameter_default(iter, uninitialized, false)?;
-                check_parameter_statements(body, uninitialized)?;
-            }
-            Stmt::Try {
-                block,
-                handler,
-                finalizer,
-                ..
-            } => {
-                check_parameter_statements(block, uninitialized)?;
-                if let Some(body) = handler {
-                    check_parameter_statements(body, uninitialized)?;
-                }
-                if let Some(body) = finalizer {
-                    check_parameter_statements(body, uninitialized)?;
-                }
-            }
-            Stmt::Switch { disc, cases, .. } => {
-                check_parameter_default(disc, uninitialized, false)?;
-                for (test, body) in cases {
-                    if let Some(test) = test {
-                        check_parameter_default(test, uninitialized, false)?;
+            _ => {
+                for child in statement.children() {
+                    match child {
+                        StmtChild::Expr(value) => check_parameter_default(value, uninitialized, false)?,
+                        StmtChild::Body(body) => check_parameter_statements(body, uninitialized)?,
                     }
-                    check_parameter_statements(body, uninitialized)?;
                 }
             }
-            Stmt::Exported(statement) => check_parameter_statements(std::slice::from_ref(statement), uninitialized)?,
-            Stmt::Return(None, _)
-            | Stmt::Break(..)
-            | Stmt::Continue(..)
-            | Stmt::TypeAlias { .. }
-            | Stmt::Import { .. }
-            | Stmt::ExportNames { .. }
-            | Stmt::ExportAll { .. } => {}
         }
     }
     Ok(())
@@ -2942,7 +2835,7 @@ fn check_parameter_defaults(parameters: &[Param], body: &FnBody) -> Result<()> {
     if !parameters.iter().any(|p| p.default.is_some() || p.pat.has_default()) {
         return Ok(());
     }
-    let allow_functions = !parameter_body_has_bindings(body);
+    let allow_functions = !matches!(body, FnBody::Block(body) if has_bindings(body));
     for (index, parameter) in parameters.iter().enumerate() {
         let mut uninitialized = Vec::new();
         for later in &parameters[index..] {
@@ -2997,7 +2890,7 @@ fn func_assigns_own_name(func: &Func, name: &str) -> bool {
         if let Some(d) = &p.default {
             defaults.push(d);
         }
-        pattern_defaults(&p.pat, &mut defaults);
+        p.pat.defaults(&mut defaults);
     }
     if defaults.iter().any(|d| expr_assigns(d, name)) {
         return true;
@@ -3010,63 +2903,17 @@ fn func_assigns_own_name(func: &Func, name: &str) -> bool {
     }
 }
 
-/// The default expressions inside a binding pattern.
-fn pattern_defaults<'a>(pattern: &'a Pat, out: &mut Vec<&'a Expr>) {
-    match pattern {
-        Pat::Id(..) => {}
-        Pat::Default(inner, value) => {
-            out.push(value);
-            pattern_defaults(inner, out);
-        }
-        Pat::Obj { props, .. } => props.iter().for_each(|(_, p)| pattern_defaults(p, out)),
-        Pat::Arr { elems, .. } => elems.iter().flatten().for_each(|p| pattern_defaults(p, out)),
-    }
-}
-
 /// Whether `name` is a `var` declared anywhere in a function body, outside nested functions.
 fn hoists_var(body: &[Stmt], name: &str) -> bool {
-    body.iter().any(|s| match s {
-        Stmt::Decl {
-            kind: DeclKind::Var,
-            pat,
-            ..
-        } => pat.binds(name),
-        Stmt::For { init, body, .. } => {
-            init.as_deref()
-                .is_some_and(|i| hoists_var(std::slice::from_ref(i), name))
-                || hoists_var(body, name)
-        }
-        Stmt::ForOf {
-            kind: DeclKind::Var,
-            pat,
-            body,
-            ..
-        } => pat.binds(name) || hoists_var(body, name),
-        Stmt::ForIn {
-            kind: Some(DeclKind::Var),
-            target,
-            body,
-            ..
-        } => matches!(&target.kind, ExprKind::Ident(n) if n == name) || hoists_var(body, name),
-        Stmt::ForOf { body, .. }
-        | Stmt::ForIn { body, .. }
-        | Stmt::While(_, body)
-        | Stmt::DoWhile(body, _)
-        | Stmt::Block(body) => hoists_var(body, name),
-        Stmt::If(_, yes, no) => hoists_var(yes, name) || no.as_deref().is_some_and(|b| hoists_var(b, name)),
-        Stmt::Labeled(_, inner, _) | Stmt::Exported(inner) => hoists_var(std::slice::from_ref(inner), name),
-        Stmt::Try {
-            block,
-            handler,
-            finalizer,
-            ..
-        } => {
-            hoists_var(block, name)
-                || handler.as_deref().is_some_and(|b| hoists_var(b, name))
-                || finalizer.as_deref().is_some_and(|b| hoists_var(b, name))
-        }
-        Stmt::Switch { cases, .. } => cases.iter().any(|(_, b)| hoists_var(b, name)),
-        _ => false,
+    body.iter().any(|s| {
+        let declares = match s {
+            Stmt::Decl { kind, pat, .. } | Stmt::ForOf { kind, pat, .. } => *kind == DeclKind::Var && pat.binds(name),
+            Stmt::ForIn { kind, target, .. } => {
+                *kind == Some(DeclKind::Var) && matches!(&target.kind, ExprKind::Ident(n) if n == name)
+            }
+            _ => false,
+        };
+        declares || s.bodies().any(|body| hoists_var(body, name))
     })
 }
 
@@ -3136,6 +2983,7 @@ fn expr_assigns(x: &Expr, name: &str) -> bool {
             pattern.targets().iter().any(|t| target_is_name(t)) || expr_assigns(value, name)
         }
         ExprKind::Func(f) => func_assigns_own_name(f, name),
+        ExprKind::Yield { .. } => false,
         _ => x.children().into_iter().any(|c| expr_assigns(c, name)),
     }
 }

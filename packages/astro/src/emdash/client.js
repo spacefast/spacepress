@@ -41,8 +41,6 @@ function get(path) {
   return read;
 }
 const kinds = async () => (await site().describe()).kinds ?? {};
-/** The kind's slug field, or null: then an entry's id is its row id. */
-const slugField = async (kind) => (await kinds())[kind]?.slug ?? null;
 
 const query = (q) => {
   const p = new URLSearchParams();
@@ -50,9 +48,6 @@ const query = (q) => {
   const s = p.toString();
   return s ? `?${s}` : "";
 };
-
-// ------------------------------------------------------------------------------------------------
-// Blocks and entries
 
 /**
  * WordPress's rendered HTML as the Portable Text view the templates read: one block per top-level
@@ -221,9 +216,6 @@ const and = (...parts) => {
   return nonEmpty(where) ? where : undefined;
 };
 
-// ------------------------------------------------------------------------------------------------
-// Collections
-
 const fieldName = (name) => ({ published_at: "publishedAt", created_at: "createdAt", updated_at: "updatedAt" })[name] ?? name;
 
 /**
@@ -338,7 +330,7 @@ async function previewed(collection, slug, token) {
   }
   if (!Array.isArray(claim) || claim[0] !== collection || !Number.isInteger(claim[1])) return null;
   const staged = await site().request("GET", `${API}/${collection}/${claim[1]}/staged?preview=${encodeURIComponent(token)}`).then((r) => r.data).catch(() => null);
-  const field = await slugField(collection);
+  const field = (await kinds())[collection]?.slug;
   if (!staged?.row || String((field ? staged.row[field] : staged.row.id) ?? "") !== slug) return null;
   // A staged version isn't rendered by WordPress: its block markup is shown as saved.
   return { ...staged.row, __html: staged.row.body ?? "" };
@@ -379,9 +371,6 @@ export async function getTaxonomyTermsWithCacheHint(taxonomy, options = {}) {
   }
   return { data: roots, cacheHint: noCache };
 }
-
-// ------------------------------------------------------------------------------------------------
-// Site
 
 const mediaRef = async (id) => {
   if (!id) return undefined;
@@ -454,9 +443,6 @@ export async function getWidgetAreas() {
 export async function getSession() {
   return { user: null };
 }
-
-// ------------------------------------------------------------------------------------------------
-// Search and comments
 
 const escapeHtml = (v) => v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 /** The search words as one case-insensitive pattern, or null for a blank query. */
@@ -533,9 +519,6 @@ async function readComments(id, preview) {
       .map((c) => ({ id: String(c.id), parent: String(c.parent ?? 0), author: c.authorName ?? "", html: commentHtml(c.content ?? "") })),
   };
 }
-
-// ------------------------------------------------------------------------------------------------
-// The rest of the `emdash` surface the templates use
 
 export function decodeSlug(slug) {
   try {

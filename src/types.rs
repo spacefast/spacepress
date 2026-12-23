@@ -1286,11 +1286,6 @@ impl RowSource {
     }
 }
 
-/// A database row with relations loaded by `with`.
-pub fn with_relations(schema: &Schema, table: &str, base: Ty, rel: &str, nested: Ty) -> Ty {
-    RowSource::Database.with_relation(schema, table, base, rel, nested)
-}
-
 fn wire_omits(t: &Ty) -> bool {
     match t {
         Ty::Undefined | Ty::Void | Ty::Fn(..) | Ty::Unknown | Ty::Dynamic => true,

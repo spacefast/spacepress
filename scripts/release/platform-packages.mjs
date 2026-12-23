@@ -1,5 +1,5 @@
 // Packs one npm package per compiler target from the release archives, so `npm install spacepress`
-// gets the compiler from npm (an optionalDependency npm picks by os, cpu and libc) instead of
+// gets the compiler from npm (an optionalDependency npm picks by os and cpu) instead of
 // downloading it from the GitHub release. Each package carries the archive's executable and its
 // license notices unchanged; the archive's checksum was verified when the binary job made it.
 //
@@ -16,15 +16,15 @@ const exec = promisify(execFile);
 const CONTENTS = ['spacepress', 'LICENSE', 'LICENSING.md', 'SOURCE.json', 'Cargo.lock', 'licenses'];
 
 /** The package.json of a target's compiler package. */
-export function manifest(target, version) {
-  const { name, os, cpu, libc } = platformPackages[target];
+function manifest(target, version) {
+  const { name, os, cpu } = platformPackages[target];
   return {
     name, version,
     description: `The SpacePress compiler for ${target}. The spacepress package installs it; depend on spacepress instead.`,
     license: 'MIT',
     homepage: 'https://github.com/spacefast/spacepress/tree/main/packages/cli#readme',
     repository: { type: 'git', url: 'https://github.com/spacefast/spacepress.git', directory: 'packages/cli' },
-    os: [os], cpu: [cpu], ...(libc ? { libc: [libc] } : {}),
+    os: [os], cpu: [cpu],
     files: CONTENTS, preferUnplugged: true,
     publishConfig: { access: 'public' },
   };

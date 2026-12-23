@@ -47,8 +47,8 @@ pub(crate) struct ChunkedFunctions {
 }
 
 struct TopItem {
+    /// The function it declares, or `None` for any other statement.
     name: Option<String>,
-    is_function: bool,
     code: String,
     /// Part files (`part-<k>.php`) required lazily when this item's chunk loads.
     part_requires: Vec<String>,
@@ -215,12 +215,11 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, force: bool) -> Option
     let mut next_part_file_id: usize = 0;
 
     for mut item in items {
-        if item.is_function && item.code.len() > MAX_SINGLE_ITEM_BYTES {
+        if item.name.is_some() && item.code.len() > MAX_SINGLE_ITEM_BYTES {
             let extra = split_oversized_item(&mut item, &mut next_helper_id, &mut next_part_file_id);
             part_files.extend(extra);
         }
-        if item.is_function
-            && let Some(name) = &item.name
+        if let Some(name) = &item.name
             && let Some(route_id) = exclusive_owner.get(base_fn_name(name))
         {
             route_buckets.entry(route_id.clone()).or_default().push(item);
@@ -544,13 +543,20 @@ fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// After a `function`/`fn` keyword ending at `i`: the `)` closing its parameter list, past an
-/// optional by-reference `&`, or `None` when no balanced list follows.
-fn closure_params_end(bytes: &[u8], i: usize) -> Option<usize> {
-    let mut k = skip_ws(bytes, i);
+/// After a `function`/`fn` keyword ending at `i`: the next byte, past an optional by-reference `&`.
+fn closure_params_start(bytes: &[u8], i: usize) -> usize {
+    let k = skip_ws(bytes, i);
     if bytes.get(k) == Some(&b'&') {
-        k = skip_ws(bytes, k + 1);
+        skip_ws(bytes, k + 1)
+    } else {
+        k
     }
+}
+
+/// The `)` closing the parameter list of a `function`/`fn` keyword ending at `i`, or `None` when
+/// no balanced list follows.
+fn closure_params_end(bytes: &[u8], i: usize) -> Option<usize> {
+    let k = closure_params_start(bytes, i);
     if bytes.get(k) != Some(&b'(') {
         return None;
     }
@@ -576,6 +582,11 @@ fn skip_comment(bytes: &[u8], i: usize) -> Option<usize> {
         return Some((j + 2).min(n));
     }
     None
+}
+
+/// Advance past a comment or a quoted string starting at `i`.
+fn skip_comment_or_quoted(bytes: &[u8], i: usize) -> Option<usize> {
+    skip_comment(bytes, i).or_else(|| matches!(bytes[i], b'\'' | b'"').then(|| skip_quoted(bytes, i)))
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -781,16 +792,8 @@ fn parse_function_header(src: &str) -> Option<(HashSet<String>, usize)> {
     let mut i = 0;
     let mut found_fn = false;
     while i < n {
-        if let Some(next_i) = skip_comment(bytes, i) {
+        if let Some(next_i) = skip_comment_or_quoted(bytes, i) {
             i = next_i;
-            continue;
-        }
-        if bytes[i] == b'\'' {
-            i = skip_quoted(bytes, i);
-            continue;
-        }
-        if bytes[i] == b'"' {
-            i = skip_quoted(bytes, i);
             continue;
         }
         if is_ident_start(bytes[i]) {
@@ -823,19 +826,11 @@ fn parse_function_header(src: &str) -> Option<(HashSet<String>, usize)> {
     let mut params = HashSet::new();
     let mut paren_depth = 0i32;
     while i < n {
-        if let Some(next_i) = skip_comment(bytes, i) {
+        if let Some(next_i) = skip_comment_or_quoted(bytes, i) {
             i = next_i;
             continue;
         }
         let b = bytes[i];
-        if b == b'\'' {
-            i = skip_quoted(bytes, i);
-            continue;
-        }
-        if b == b'"' {
-            i = skip_quoted(bytes, i);
-            continue;
-        }
         if b == b'(' {
             paren_depth += 1;
             i += 1;
@@ -881,19 +876,11 @@ fn find_matching_delim(bytes: &[u8], open_idx: usize, open: u8, close: u8) -> Op
     let mut depth = 0i32;
     let mut i = open_idx;
     while i < n {
-        if let Some(next_i) = skip_comment(bytes, i) {
+        if let Some(next_i) = skip_comment_or_quoted(bytes, i) {
             i = next_i;
             continue;
         }
         let b = bytes[i];
-        if b == b'\'' {
-            i = skip_quoted(bytes, i);
-            continue;
-        }
-        if b == b'"' {
-            i = skip_quoted(bytes, i);
-            continue;
-        }
         if starts_heredoc(bytes, i) {
             return None;
         }
@@ -922,19 +909,11 @@ fn split_top_level_items(src: &str, inner_start: usize, inner_end: usize) -> Opt
     let mut brace = 0i32;
 
     while i < inner_end {
-        if let Some(next_i) = skip_comment(bytes, i) {
+        if let Some(next_i) = skip_comment_or_quoted(bytes, i) {
             i = next_i.min(inner_end);
             continue;
         }
         let b = bytes[i];
-        if b == b'\'' {
-            i = skip_quoted(bytes, i).min(inner_end);
-            continue;
-        }
-        if b == b'"' {
-            i = skip_quoted(bytes, i).min(inner_end);
-            continue;
-        }
         if bytes[i..inner_end].starts_with(b"<<<") {
             return None;
         }
@@ -1035,11 +1014,9 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
         // Reject inline destructuring `[...] = ...` inside an expression.
         if b == b'['
             && let Some(close_b) = find_matching_delim(bytes, i, b'[', b']')
+            && next_is_single_equals(bytes, close_b + 1)
         {
-            let k = skip_ws(bytes, close_b + 1);
-            if k < n && bytes[k] == b'=' && !matches!(bytes.get(k + 1), Some(b'=' | b'>')) {
-                return None;
-            }
+            return None;
         }
         match b {
             b'(' => {
@@ -1110,10 +1087,7 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
                         }
                     }
                     "fn" | "function" => {
-                        let mut k = skip_ws(bytes, i);
-                        if k < n && bytes[k] == b'&' {
-                            k = skip_ws(bytes, k + 1);
-                        }
+                        let k = closure_params_start(bytes, i);
                         if k < n && bytes[k] == b'(' {
                             let close_p = find_matching_delim(bytes, k, b'(', b')')?;
                             if lower == "fn" {
@@ -1432,10 +1406,7 @@ fn detect_stmt_start_assignment(bytes: &[u8], i: usize) -> Option<String> {
     if j == start {
         return None;
     }
-    let k = skip_ws(bytes, j);
-    if k < n
-        && bytes[k] == b'='
-        && !matches!(bytes.get(k + 1), Some(b'=' | b'>'))
+    if next_is_single_equals(bytes, j)
         && let Ok(name) = std::str::from_utf8(&bytes[start..j])
         && !is_superglobal(name)
         && name != "this"
@@ -1655,19 +1626,11 @@ fn has_top_level_fat_arrow(slice: &str) -> bool {
     let mut brace = 0i32;
     let mut i = 0;
     while i < n {
-        if let Some(next_i) = skip_comment(bytes, i) {
+        if let Some(next_i) = skip_comment_or_quoted(bytes, i) {
             i = next_i;
             continue;
         }
         let b = bytes[i];
-        if b == b'\'' {
-            i = skip_quoted(bytes, i);
-            continue;
-        }
-        if b == b'"' {
-            i = skip_quoted(bytes, i);
-            continue;
-        }
         match b {
             b'(' => paren += 1,
             b')' => paren -= 1,
@@ -1825,22 +1788,10 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
         let mut depth: i32 = 0;
         let mut seen_brace = false;
         let mut decl_name: Option<String> = None;
-        let mut is_function = false;
 
         while i < n {
             let b = bytes[i];
-            // Single-quoted string
-            if b == b'\'' {
-                i = skip_quoted(bytes, i);
-                continue;
-            }
-            // Double-quoted string
-            if b == b'"' {
-                i = skip_quoted(bytes, i);
-                continue;
-            }
-            // Line or block comment
-            if let Some(next_i) = skip_comment(bytes, i) {
+            if let Some(next_i) = skip_comment_or_quoted(bytes, i) {
                 i = next_i;
                 continue;
             }
@@ -1869,7 +1820,6 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
                     && let Ok(name) = std::str::from_utf8(&bytes[name_start..j])
                 {
                     decl_name = Some(name.to_string());
-                    is_function = true;
                 }
             }
             if b == b'{' {
@@ -1902,7 +1852,6 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
         let code = src[item_start..i].to_string();
         items.push(TopItem {
             name: decl_name,
-            is_function,
             code,
             part_requires: Vec::new(),
         });

@@ -183,7 +183,6 @@ test('packageSourceZip strips the workspace, normalizes file modes and rejects s
         output: path.join(dir, 'out-link'),
         revision: linkRev,
         checkout: repo,
-        version: '0.3.2',
       }),
       /Refusing non-regular Git entry in source archive: src\/link\.rs \(120000 blob\)/,
     );
@@ -212,7 +211,7 @@ test('compiler-assets.mjs requires spacepress-source.zip and records its checksu
     await writeFile(path.join(dir, `${runtimeName}.sha256`), `${runtimeDigest}  ${runtimeName}\n`);
 
     await assert.rejects(
-      writeCompilerAssets(dir, revision, version),
+      writeCompilerAssets(dir, revision),
       /Release assets missing: spacepress-source\.zip/,
     );
 
@@ -220,7 +219,7 @@ test('compiler-assets.mjs requires spacepress-source.zip and records its checksu
     const zipHash = createHash('sha256').update(zipBytes).digest('hex');
     await writeFile(path.join(dir, 'spacepress-source.zip'), zipBytes);
 
-    const manifest = await writeCompilerAssets(dir, revision, version);
+    const manifest = await writeCompilerAssets(dir, revision);
     assert.equal(manifest.version, version);
     assert.equal(manifest.revision, revision);
     assert.equal(manifest.files['spacepress-source.zip'], zipHash);

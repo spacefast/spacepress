@@ -118,7 +118,8 @@ export function lasting(project, file, program, kept) {
     if (unit?.type !== 'VariableDeclarator' || (unit.init && isFunction(unwrap(unit.init)))) continue;
     const init = unwrap(unit.init);
     const plain = !init || /^(Object|Array)Expression$|Literal$/.test(init.type) || (init.type === 'NewExpression' && /^(Map|Set|WeakMap|WeakSet|Array|Object)$/.test(init.callee.name ?? '')) || use.write;
-    if (!plain || !keeps(use)) continue;
+    // Text and numbers never change in place. Only a new value for the name does.
+    if (!plain || (/Literal$/.test(init?.type ?? '') && !use.write) || !keeps(use)) continue;
     out.add(use.node);
   }
   return [...out];
@@ -158,7 +159,7 @@ export const atLoad = (program) => program.body.flatMap((statement) => {
   return units(statement).filter((unit) => {
     const node = unit.declaration ?? unit;
     if (isFunction(node)) return false;
-    if (/^Class/.test(node.type)) return node.body.body.some((item) => item.static || item.type === 'StaticBlock') || Boolean(node.superClass && node.superClass.type !== 'Identifier');
+    if (/^Class/.test(node.type)) return node.body.body.some((item) => item.type === 'StaticBlock' || (item.static && /Property$/.test(item.type) && item.value && !isFunction(unwrap(item.value)))) || Boolean(node.superClass && node.superClass.type !== 'Identifier');
     if (unit.type === 'VariableDeclarator') return Boolean(unit.init) && !isFunction(unwrap(unit.init)) && runsCode(program, unit);
     return unit.type !== 'ExportDefaultDeclaration' || runsCode(program, unit);
   });

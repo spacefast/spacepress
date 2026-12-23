@@ -607,11 +607,18 @@ test('load-time code that could be a check is found in every kind of file', asyn
   assert.match(reasons(await pagesApp(t, { 'pages/index.js': loader, 'pages/_document.js': 'import { Html, Head, Main, NextScript } from "next/document"; if (process.env.OPEN !== "1") throw new Error("x"); export default function D() { return <Html><Head /><body><Main /><NextScript /></body></Html>; }' })), stops);
 });
 
+test('a static method is not load-time code, and a static value is', async (t) => {
+  const doc = (more) => pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': `import D, { Html, Head, Main, NextScript } from "next/document"; import { css } from "fela"; export default class X extends D { static async getInitialProps(ctx) { css(ctx); return D.getInitialProps(ctx); } ${more} render() { return <Html><Head /><body><Main /><NextScript /></body></Html>; } }` });
+  assert.deepEqual((await doc('')).blocks, []);
+  assert.match(reasons(await doc('static on = (() => { if (!process.env.OPEN) throw new Error("x"); })();')), /when _document loads|does more than collect styles/);
+});
+
 test('state kept between requests and parts of the request that are gone are refused', async (t) => {
   const view = { 'pages/index.js': 'export default function P() { return <p>x</p>; }' };
   const api = async (body) => reasons(await pagesApp(t, { ...view, 'pages/api/x.js': body }));
   assert.match(await api('const tries = new Map(); export default function h(req, res) { const n = (tries.get("a") ?? 0) + 1; tries.set("a", n); if (n > 2) return res.status(429).end(); res.json(n); }'), /keeps a value between requests/);
   assert.match(await api('let n = 0; export default function h(req, res) { n++; res.json(n); }'), /keeps a value between requests/);
+  assert.equal(await api('const KEY = "abc"; export default function h(req, res) { res.json(KEY.charAt(1) + KEY.normalize()); }'), '');
   assert.equal(await api('let db; const get = () => { if (!db) db = { a: 1 }; return db; }; let c; const d = () => (c ??= [1]); export default function h(req, res) { res.json([get(), d()]); }'), '');
   await refuses(t, { 'app/page.tsx': page, 'app/api/a/route.ts': 'const seen = new Set<string>(); export async function GET(request: Request) { seen.add("a"); return Response.json(seen.size); }' }, /keeps a value between requests/);
   assert.match(await api('const BLOCKED = ["1.2.3.4"]; export default function h(req, res) { if (BLOCKED.includes(req.socket?.remoteAddress)) return res.status(403).end(); res.json(1); }'), /no socket on its request/);

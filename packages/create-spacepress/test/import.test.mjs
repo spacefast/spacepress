@@ -1293,12 +1293,12 @@ test('the config Next.js reads is the one that is checked', async (t) => {
   // A public/ folder Next.js never served would become public.
   for (const run of ['', 'pnpm ', 'yarn ', 'npx ', 'bun --bun ', 'pnpm exec ', 'cross-env PORT=80 '])
     await refuses(t, { 'package.json': manifest({ dev: `${run}next dev src`, build: `${run}next build ./src/` }), 'public/list.csv': 'x', 'app/page.tsx': page }, /public\/list\.csv Next\.js runs in src\/ here/);
-  // A file loaded only for what it does can hold a check.
-  for (const load of ['import "./guard.js";', 'import { guard } from "./guard.js";', 'export * from "./guard.js";'])
-    await refuses(t, { 'next.config.mjs': `${load} export default {};`, 'guard.js': 'throw new Error("no");', 'app/page.tsx': page }, /next\.config\.mjs it loads \.\/guard\.js only for what that file does/);
-  for (const load of ['import type { Own } from "./own";', 'import { type Own } from "./own";'])
-    assert.deepEqual(plan(await app(t, { 'next.config.ts': `${load} export default {};`, 'own.ts': 'export type Own = string;', 'app/page.tsx': page })).blocks, []);
   await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build src' }), 'app/page.tsx': page }, /some scripts run Next\.js in src\//);
+  // An import nobody uses can still run a check.
+  for (const [load, from] of [['import "./guard.js";', './guard.js'], ['import { guard } from "./guard.js";', './guard.js'], ['export * from "./guard.js";', './guard.js'], ['import { guard } from "guard-package";', 'guard-package'], ['import "guard-package";', 'guard-package'], ['export { guard } from "guard-package";', 'guard-package'], ['import guard = require("guard-package");', 'guard-package']])
+    await refuses(t, { 'next.config.ts': `${load} export default {};`, 'guard.js': 'throw new Error("no");', 'app/page.tsx': page }, new RegExp(`next\\.config\\.ts it loads ${from} and uses nothing from it`));
+  for (const load of ['import type { Own } from "./own";', 'import { type Own } from "./own";', 'import type { Own } from "guard-package";', 'import { PHASE_PRODUCTION_BUILD } from "next/constants";', 'import mdx from "@next/mdx";', 'import path from "node:path"; const root = path.resolve(".");'])
+    assert.deepEqual(plan(await app(t, { 'next.config.ts': `${load} export default {};`, 'own.ts': 'export type Own = string;', 'app/page.tsx': page })).blocks, [], load);
 });
 
 test('an imported MDX file becomes a component with the elements it compiles to', async (t) => {
@@ -1311,8 +1311,8 @@ test('an imported MDX file becomes a component with the elements it compiles to'
   assert.match(state.files.get('sp/app/page.tsx'), /import Note from "\.\.\/components\/app\/note"/);
   assert.match(state.files.get('sp/components/app/note.tsx'), /<h1>\{"A note"\}<\/h1>.*<p>\{"Words"\}<\/p>/);
   assert.ok(state.remove.includes('mdx-components.tsx') && state.remove.includes('app/note.mdx'));
-  const typed = plan(await app(t, files({ 'mdx-components.tsx': 'import type { Own } from "./own"; export function useMDXComponents() { return {}; }', 'own.ts': 'export type Own = string;' })));
-  assert.deepEqual(typed.blocks, []);
+  for (const load of ['import type { Own } from "./own";', 'import type { Own } from "guard-package";', 'import { MDXComponents } from "mdx/types";'])
+    assert.deepEqual(plan(await app(t, files({ 'mdx-components.tsx': `${load} export function useMDXComponents() { return {}; }`, 'own.ts': 'export type Own = string;' }))).blocks, [], load);
 
   const heading = 'export function useMDXComponents(all: any) { return { ...all, h1: (props: any) => <h1 className="big" {...props} /> }; }';
   for (const [more, expected] of [
@@ -1327,8 +1327,10 @@ test('an imported MDX file becomes a component with the elements it compiles to'
     [{ 'app/page.tsx': page, 'app/a/page.mdx': '# Members\n\n```sh\nnpm test\n  ```\n\nexport default function Members({ children }) { return <Gate>{children}</Gate>; }\n\n```sh\nnpm test\n```\n' }, /a\/page\.mdx this MDX page imports code/],
     [{ 'app/note.mdx': '# A note\n\n```sh\nnpm test\n' + '   ```\n\nimport "./track.js";\n\n```sh\nx\n```\n' }, /note\.mdx this MDX file imports code/],
     [{ 'mdx-components.tsx': 'if (!process.env.LICENSE) throw new Error("no"); export function useMDXComponents() { return {}; }' }, /mdx-components\.tsx runs code when it loads/],
-    [{ 'mdx-components.tsx': 'import "./guard"; export function useMDXComponents() { return {}; }', 'guard.ts': 'throw new Error("no");' }, /mdx-components\.tsx runs code when it loads/],
-    [{ 'mdx-components.tsx': 'import { guard } from "./guard"; export function useMDXComponents() { return {}; }', 'guard.ts': 'throw new Error("no"); export const guard = 1;' }, /mdx-components\.tsx runs code when it loads/],
+    ...[['import "./guard";', './guard'], ['import { guard } from "./guard";', './guard'], ['import { guard } from "guard-package";', 'guard-package'], ['import "guard-package";', 'guard-package'], ['import React from "react";', 'react'], ['export { guard } from "guard-package";', 'guard-package'], ['import guard = require("guard-package");', 'guard-package']]
+      .map(([load, from]) => [{ 'mdx-components.tsx': `${load} export function useMDXComponents() { return {}; }`, 'guard.ts': 'throw new Error("no"); export const guard = 1;' }, new RegExp(`mdx-components\\.tsx imports ${from}, and loading that may run a check`)]),
+    [{ 'mdx-components.js': 'import { guard } from "guard-package"; export function useMDXComponents() { return {}; }' }, /mdx-components\.js imports guard-package/],
+    [{ 'mdx-components.js': 'const { guard } = require("guard-package"); export function useMDXComponents() { return {}; }' }, /mdx-components\.js runs code when it loads/],
     // A backtick in an attribute opens no code.
     [{ 'app/note.mdx': '<b title="`">{process.env.KEY}</b> and <b title="`">x</b>\n' }, /imports code, renders components/],
     [{ 'app/note.mdx': '# {process.env.KEY}\n' }, /imports code, renders components/],

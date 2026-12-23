@@ -4,7 +4,7 @@ import { posix } from 'node:path';
 import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
 import { sameRobots } from './robots.mjs';
-import { isType, loadsOnly } from './scope.mjs';
+import { isType, loads, uses } from './scope.mjs';
 import { atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
 import { nextFolders, startScripts } from './starts.mjs';
@@ -228,7 +228,7 @@ export function nextConfig(plan) {
   let node = config(program);
   if (!node) { plan.block(file, CHANGES); return rules; }
   const { imports, text } = plan.project.module(file);
-  for (const item of imports) if (loadsOnly(program, item) || (item.target && /^Export/.test(item.node?.type))) plan.block(file, `it loads ${item.source} only for what that file does, which may be a check. Move that into the pages it protects`);
+  for (const { source, names } of loads(program)) if (!/^next(\/|$)/.test(source) && !WRAPPERS.test(source) && ![...uses(program).found].some((use) => names.includes(use.name) && use.parent.type !== 'TSImportEqualsDeclaration')) plan.block(file, `it loads ${source} and uses nothing from it. Loading it may run a check. Move that into the pages it protects, or remove the import`);
   const from = (name) => imports.find((item) => item.node?.specifiers?.some((part) => part.local.name === name))?.source ?? new RegExp(`\\b${name}\\s*=\\s*require\\(["']([^"']+)["']\\)`).exec(text)?.[1] ?? '';
   node = unwrap(node);
   // `withMDX(config)`, `wrap()(config)`, or `const withMDX = require("@next/mdx")()` before it.

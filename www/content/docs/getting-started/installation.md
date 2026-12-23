@@ -82,7 +82,7 @@ Add `--dry-run` to see the report without changing your project. A dry run isn't
 These need your changes before the import can run:
 
 - **Start scripts the importer can't fully read.** What runs before Next.js may check visitors. So `dev`, `start` and any other `package.json` script that starts the site may only hold plain commands joined by `&&`: Next.js's or TanStack's own command, your other scripts, and tools from your dependencies such as `prisma generate`. Your own files, shell commands such as `rm`, a `&` or `;`, and Node options that load code are refused. Move other steps into a script that doesn't start the site.
-- **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements or runs code when it loads.
+- **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements, runs code when it loads or imports anything but types.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).

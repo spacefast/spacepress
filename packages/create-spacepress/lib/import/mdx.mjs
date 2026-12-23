@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { claim } from './claim.mjs';
 import { Edits, evaluate, isFunction, parseModule, tagName, unwrap, walk } from './ast.mjs';
-import { isType, liveNames, loadsOnly } from './scope.mjs';
+import { isType, loads } from './scope.mjs';
 import { atLoad } from './serverjs.mjs';
 
 /**
@@ -54,19 +54,18 @@ function plainElements(project, file) {
   return Boolean(made) && typeof made === 'object' && !Object.keys(made).length;
 }
 
-/** Whether a file does more when it loads than declare functions and fixed values. */
-function runsOnLoad({ program, imports }) {
-  const live = liveNames(program);
-  return atLoad(program).length > 0 || imports.some((item) => !item.typeOnly && (loadsOnly(program, item) || item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some((part) => part.importKind !== 'type' && live.has(part.local.name))));
-}
 /** Why Markdown would lose its look, when the app's mdx-components file gives it elements of its own. */
 export function replacesElements({ project, moved }) {
   // With two of them, which one counts depends on the bundler.
   const custom = project.files.filter((name) => /^(src\/)?mdx-components\.[jt]sx?$/.test(name));
   const own = custom.find((name) => !plainElements(project, name));
   if (own) return `${own} replaces the elements in this file. Turn it into a component`;
-  const busy = custom.find((name) => runsOnLoad(project.module(name)));
-  if (busy) return `${busy} runs code when it loads, and may be a check. Move that into the pages it protects`;
+  for (const name of custom) {
+    const { program, imports } = project.module(name);
+    const source = [...loads(program), ...imports.filter((item) => item.dynamic)].find((item) => item.source !== 'mdx/types')?.source;
+    if (source) return `${name} imports ${source}, and loading that may run a check. Move it into the pages it protects, or remove the import. Type imports can stay`;
+    if (atLoad(program).length) return `${name} runs code when it loads, and may be a check. Move that into the pages it protects`;
+  }
   for (const name of custom) moved.add(name);
   return undefined;
 }

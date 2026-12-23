@@ -563,12 +563,12 @@ final class KindUrls {
 		global $wpdb;
 		$alias ??= $wpdb->posts;
 		if ( '' === ( $sp['whereJoins'] ?? $sp['joins'] ?? '' ) ) {
-			return $wpdb->prepare( " AND ({$alias}.post_type <> %s", $type ) . ' OR (' . $conn->inlineParams( $sp['where'], $sp['params'] ) . '))';
+			return $wpdb->prepare( ' AND (%i.post_type <> %s', $alias, $type ) . ' OR (' . $conn->inlineParams( $sp['where'], $sp['params'] ) . '))';
 		}
 		// Scope joins inside an EXISTS subquery so multiple post types never share conflicting joins.
 		$sub_w = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
 
-		return $wpdb->prepare( " AND ({$alias}.post_type <> %s", $type )
+		return $wpdb->prepare( ' AND (%i.post_type <> %s', $alias, $type )
 			. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$alias}.ID AND ({$sub_w})))";
 	}
 

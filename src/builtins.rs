@@ -708,16 +708,13 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
             .map(Phase::place)
             .collect();
         return Err(Diag::new(span, message).help(if places.is_empty() {
-            c.overload.to_string()
+            instead(surface, name).unwrap_or(c.overload).to_string()
         } else {
             format!("it works {}: {}", places.join(" and "), c.overload)
         }));
     };
     if (accepted.min..=accepted.max).contains(&count) {
         return Ok(());
-    }
-    if let Some(instead) = instead(surface, name) {
-        return Err(Diag::new(span, format!("`{surface}.{name}()` isn't supported")).help(instead));
     }
     let message = format!("unsupported overload of `{surface}.{name}` ({count} arguments)");
     Err(Diag::new(span, message).help(format!("accepted contract: {}", c.overload)))

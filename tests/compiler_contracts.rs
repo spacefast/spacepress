@@ -2533,7 +2533,7 @@ fn host_globals_match_node_through_generated_php() {
             .env_remove("HOST_UNSET"),
     )["cases"]
         .clone();
-    assert_eq!(expected.as_object().unwrap().len(), 12, "{expected}");
+    assert_eq!(expected.as_object().unwrap().len(), 14, "{expected}");
     // Zero trims a process.env HMAC key (0.8's keyring rule); Node uses it as given.
     assert_eq!(expected["secrets"]["data"][0], false);
     expected["secrets"]["data"][0] = json!(true);

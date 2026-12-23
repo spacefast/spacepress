@@ -296,13 +296,16 @@ final class ContentPages {
 		}
 	}
 
-	/** A Page stored for this route by a site whose option was lost: found by its meta, any status. */
+	/**
+	 * A Page stored for this route by a site whose option was lost: found by its meta, any status.
+	 * The database may match `/Reports` for `/reports`, which can be another page with other readers.
+	 */
 	private function lost( string $route ): ?\WP_Post {
 		$found = get_posts(
 			array(
 				'post_type'        => 'page',
 				'post_status'      => array( 'publish', 'draft', 'pending', 'private', 'future', 'trash' ),
-				'numberposts'      => 1,
+				'numberposts'      => -1,
 				'orderby'          => 'ID',
 				'order'            => 'ASC',
 				'meta_key'         => self::META,
@@ -311,7 +314,13 @@ final class ContentPages {
 			)
 		);
 
-		return $found[0] ?? null;
+		foreach ( $found as $post ) {
+			if ( get_post_meta( $post->ID, self::META, true ) === $route ) {
+				return $post;
+			}
+		}
+
+		return null;
 	}
 
 	/**

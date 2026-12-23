@@ -209,17 +209,38 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
     table.files.sort();
     table.files.dedup();
     // Two files claiming one URL: `(a)/x/page.tsx` and `(b)/x/page.tsx`, or a page and a handler.
-    // Param names don't matter for matching, so `/blog/[id]` and `/blog/[slug]` collide too.
+    // Param names don't matter for matching, so `/blog/[id]` and `/blog/[slug]` collide too. Neither
+    // do capitals: `(staff)/Reports` and `(members)/reports` would share one stored Page.
     // Each URL shape's first route in table order.
     let mut shapes: HashMap<String, &Route> = HashMap::new();
     for route in &table.routes {
         match shapes.entry(shape(&route.segments)) {
-            std::collections::hash_map::Entry::Occupied(other) => diags.push(located(
-                fs,
-                &first.join(&route.file),
-                format!("{} and {} both serve {}", route.file, other.get().file, route.pattern()),
-                "give each URL one page.tsx or route.ts; route groups `(name)` don't add a segment",
-            )),
+            std::collections::hash_map::Entry::Occupied(other) => {
+                let literals = |route: &Route| {
+                    route
+                        .segments
+                        .iter()
+                        .filter(|s| matches!(s, Segment::Literal(_)))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                let (message, help) = if literals(route) == literals(other.get()) {
+                    (
+                        format!("{} and {} both serve {}", route.file, other.get().file, route.pattern()),
+                        "give each URL one page.tsx or route.ts; route groups `(name)` don't add a segment",
+                    )
+                } else {
+                    (
+                        format!(
+                            "the addresses of {} and {} differ only in capital letters",
+                            route.file,
+                            other.get().file
+                        ),
+                        "rename one: WordPress finds pages without regard to capitals, so one could show the other",
+                    )
+                };
+                diags.push(located(fs, &first.join(&route.file), message, help));
+            }
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(route);
             }
@@ -317,7 +338,7 @@ fn shape(segments: &[Segment]) -> String {
     segments
         .iter()
         .map(|s| match s {
-            Segment::Literal(l) => format!("/{l}"),
+            Segment::Literal(l) => format!("/{}", l.to_ascii_lowercase()),
             Segment::Param(_) => "/:".into(),
             Segment::CatchAll(_) => "/*".into(),
             Segment::OptionalCatchAll(_) => "/**".into(),
@@ -470,6 +491,7 @@ fn walk(
             }),
         }
     }
+    let mut names: HashMap<String, String> = HashMap::new();
     for path in entries {
         if !fs.is_dir(&path) || fs.is_symlink(&path) {
             continue;
@@ -485,15 +507,31 @@ fn walk(
                 continue;
             }
         };
-        if root
-            && segments.is_empty()
+        // Route groups and parameters aren't part of the address, so their capitals never matter.
+        if matches!(segment, Some(Segment::Literal(_)))
+            && let Some(other) = names.insert(name.to_ascii_lowercase(), name.clone())
+        {
+            diags.push(located(
+                fs,
+                &path,
+                format!("{other}/ and {name}/ differ only in capital letters"),
+                "rename one: macOS and Windows treat them as the same folder",
+            ));
+            continue;
+        }
+        // Behind a route group a lowercase name is allowed: sites already use some, such as `(site)/category`.
+        if segments.is_empty()
             && let Some(Segment::Literal(l)) = &segment
+            && (root || l.contains(|c: char| c.is_ascii_uppercase()))
             && crate::kind_url::is_app_reserved(l, false)
         {
             diags.push(located(
                 fs,
                 &path,
-                format!("sp/app/{name}/ would shadow /{name}, which WordPress or SpacePress serves"),
+                format!(
+                    "sp/{}/ would shadow /{name}, which WordPress or SpacePress serves",
+                    rel(&path)
+                ),
                 "rename the folder; wp-admin, login, REST and SpacePress's own paths stay reachable in every mode",
             ));
             continue;
@@ -605,12 +643,12 @@ pub fn parse_segment(name: &str) -> std::result::Result<Option<Segment>, Refusal
     let literal = !name.is_empty()
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_' | '~'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~'))
         && !name.ends_with('.');
     if !literal {
         return Err((
             format!("`{name}` isn't a URL segment SpacePress routes"),
-            "use lowercase letters, digits, `-`, `.`, `_` and `~` in folder names",
+            "use the letters a to z, digits, `-`, `.`, `_` and `~` in folder names",
         ));
     }
     Ok(Some(Segment::Literal(name.into())))
@@ -873,7 +911,11 @@ mod tests {
             Some(Segment::OptionalCatchAll("rest".into()))
         );
         assert_eq!(parse_segment("(marketing)").unwrap(), None);
-        for bad in ["post-[slug]", "@modal", "(.)photo", "About", "[]", "[a-b]", "x."] {
+        assert_eq!(
+            parse_segment("uploadToken").unwrap(),
+            Some(Segment::Literal("uploadToken".into()))
+        );
+        for bad in ["post-[slug]", "@modal", "(.)photo", "caf\u{e9}", "[]", "[a-b]", "x."] {
             assert!(parse_segment(bad).is_err(), "{bad} should be refused");
         }
     }

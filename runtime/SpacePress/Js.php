@@ -44,7 +44,7 @@ final class Js {
 			$v instanceof \Closure, $v instanceof Node\Ctor => throw new JsError( 'Function string coercion is not supported', 'TypeError' ),
 			$v instanceof Node\Dispatch => self::dynamicObjectTag( $v ),
 			$v instanceof \Stringable => (string) $v,
-			default => '[object Object]',
+			default => self::dynamicObjectTag( $v ),
 		};
 	}
 
@@ -1556,6 +1556,8 @@ final class Js {
 		if ( $object instanceof JsObject ) {
 			if ( $object->hasSymbol( $key ) ) {
 				return $object->getSymbol( $key ); }
+			if ( null !== $object->tag && JsSymbol::wellKnown( 'toStringTag' ) === $key ) {
+				return $object->tag; }
 			return $object->class?->symbolGet( $key, false ) ?? JsClass::absent();
 		}
 		if ( $object instanceof JsClass ) {

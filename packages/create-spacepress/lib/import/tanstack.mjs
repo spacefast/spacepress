@@ -73,6 +73,7 @@ export function planTanStack(plan) {
   const url = (path) => `/${path.split('/').filter((part) => part && !/^\(.*\)$/.test(part)).join('/')}`;
   for (const route of routes) route.dir = place(route.parts);
   for (const route of routes) if (!/\bserver\s*:/.test(project.read(route.file)) || /\bcomponent\s*:/.test(project.read(route.file))) plan.routes.push({ path: url(route.dir), file: route.file });
+  for (const route of routes) if (/[A-Z]/.test(route.dir.replace(/\[[^\]]*\]|\([^)]*\)/g, ''))) plan.note(route.file, `${url(route.dir)} only answers in these capital letters. TanStack Router accepts any`);
   if (!root) { plan.block(dir, 'found no __root.tsx'); return; }
   plan.current = root;
   convert(plan, root, { dir: '', root: true, layout: true });
@@ -168,6 +169,9 @@ function convert(plan, file, { dir, root = false, layout = false }) {
       if (!call) args.push(name);
     }
     if (layout) stripDocument(plan, api, file);
+    // WordPress prints the character set and the viewport itself.
+    const written = [...(api.headValues?.meta ?? []).filter((item) => !item.charSet && item.name !== 'viewport'), ...(api.headValues?.links ?? [])];
+    if (written.length) plan.block(file, 'move the tags written in <head> into head(), so they can become metadata');
 
     // Route.useLoaderData() and Route.useParams() read values the page now has in hand.
     const inside = fn && !hooks ? fn : undefined;

@@ -40,7 +40,8 @@ pub struct Page {
     pub source_hash: String,
     /// The URL path the route serves (`/about`).
     pub path: String,
-    /// The Page's slug: the route's last segment, or `home` for the root.
+    /// The Page's slug: the route's last segment in lowercase, as WordPress stores it, or `home`
+    /// for the root.
     pub slug: String,
     pub title: String,
     pub description: Option<String>,
@@ -217,7 +218,7 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
             }
         };
         let slug = match route.segments.last() {
-            Some(Segment::Literal(l)) => l.clone(),
+            Some(Segment::Literal(l)) => l.to_ascii_lowercase(),
             _ => "home".into(),
         };
         // `a-b/` and `a_b/` spell one stem; the path's hash keeps their functions apart.

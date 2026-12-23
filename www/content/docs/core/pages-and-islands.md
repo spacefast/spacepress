@@ -40,6 +40,14 @@ add an interactive island.
 | `not-found.tsx` | Render the 404 page. |
 | `login.tsx` | Customize the WordPress sign-in screen. |
 
+Folder names keep their capital letters: `api/uploadToken/route.ts` answers
+`/api/uploadToken` and not `/api/uploadtoken`. Two addresses can't differ only
+in capital letters, even in different route groups. A `page.md` whose folder is
+renamed gets a new WordPress Page, also when only its capitals change, and the
+old Page stays in WordPress. A file that has had an `id` in its front matter
+since it was first published keeps its Page and the edits. Adding the `id` later
+starts a new Page too.
+
 Export `const search = { page: f.integer().default(1) }` to parse a typed
 query parameter. Use `PageProps<typeof search>` to infer the parsed values.
 A name you declare is your page's, even one WordPress also uses, such as

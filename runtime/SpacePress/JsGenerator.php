@@ -18,7 +18,7 @@ final class JsGenerator {
 
 	/** A generator function value: each call creates a suspended generator object. */
 	public static function function( \Closure $body ): \Closure {
-		return static fn ( mixed ...$args ): self => new self( $body( ...$args ) );
+		return static fn ( mixed ...$args ): JsGenerator => new self( $body( ...$args ) );
 	}
 
 	public static function result( mixed $value, bool $done ): JsObject {

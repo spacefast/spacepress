@@ -141,6 +141,10 @@ fn run(flags: Flags) -> Result<(), String> {
         .project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", flags.project.display()))?;
+    // Before the compile writes anything: a local export builds the site it renders from.
+    if flags.site.is_none() {
+        crate::runtime_assets::resolve_runtime_dir().map_err(|e| e.to_string())?;
+    }
     let (built, _frontend) = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
         ds.iter()
             .map(|d| crate::diag::render(d, &project).trim_end().to_string())

@@ -247,6 +247,13 @@ fn write_runtime(store: &Store, tree: &[(String, Vec<u8>)]) -> Result<String, Di
     Ok(revision)
 }
 
+/// The runtime every build is stored with, checked before the store is written to.
+fn require_runtime() -> Result<(), Diag> {
+    crate::runtime_assets::resolve_runtime_dir()
+        .map(|_| ())
+        .map_err(io("load runtime"))
+}
+
 /// Compile captured sources into the store at `root` and record one build.
 ///
 /// `previous` is the build ID whose schema snapshot and migrations are the baseline. The runtime
@@ -257,6 +264,7 @@ pub fn compile_to_store(
     assets: &Path,
     previous: Option<&str>,
 ) -> Result<StoredBuild, Diag> {
+    require_runtime()?;
     let store = Store::open(root)?;
     let baseline = previous
         .map(|id| store.manifest(id).map(|m| (id, root.join("app").join(m.app))))
@@ -284,6 +292,7 @@ pub(crate) fn compile_to_store_against(
     {
         return Err(failure(format!("build store: invalid build id {id:?}")));
     }
+    require_runtime()?;
     compile_in(Store::open(root)?, sources, assets, baseline)
 }
 

@@ -4453,7 +4453,8 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
     let content = project.join("sp/dist/wp-content");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(content.join("spacepress-manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["runtime"], "1.0");
+    let version: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').collect();
+    assert_eq!(manifest["runtime"], version[..2].join("."));
     assert_eq!(manifest["app"], "blog");
     for slug in ["spacepress-runtime", "spacepress-identity", "spacepress-app-blog"] {
         let archive = std::fs::File::open(content.join("plugins").join(format!("{slug}.zip"))).unwrap();
@@ -8151,4 +8152,92 @@ export default async function Home({ db }: PageProps) {
     .unwrap();
     let stderr = check_fails(ro_page.path());
     assert!(stderr.contains("read-only `db`"), "{stderr}");
+}
+
+/// `SP_RUNTIME_DIR` naming a runtime of another series: neither a build nor a store compile writes
+/// anything, and what the last build wrote stays.
+#[test]
+fn a_runtime_of_another_series_is_refused_before_anything_is_written() {
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("mixed");
+    std::fs::create_dir(&project).unwrap();
+    let config = |fields: &str| {
+        let source = format!(
+            "import {{ defineConfig, table, f }} from \"spacepress\";\nexport const notes = table({{ {fields} }});\nexport default defineConfig({{ name: \"mixed\" }});\n"
+        );
+        std::fs::write(project.join("spacepress.config.ts"), source).unwrap();
+    };
+    /// Every file below `dir` with its bytes.
+    fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(tree(&path));
+            } else {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+        out
+    }
+    config("title: f.text()");
+    let built = first().arg("build").arg(&project).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let sources = work.path().join("sources");
+    let captured = first()
+        .arg("sources")
+        .arg(&project)
+        .arg("--out")
+        .arg(&sources)
+        .output()
+        .unwrap();
+    assert!(
+        captured.status.success(),
+        "{}",
+        String::from_utf8_lossy(&captured.stderr)
+    );
+
+    let runtime = work.path().join("runtime");
+    common::copy_tree(&root().join("runtime"), &runtime, &["apps", "node_modules", "vendor"]);
+    let schema = runtime.join("SpacePress/Schema.php");
+    let text = std::fs::read_to_string(&schema).unwrap();
+    let series = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+    let older = text.replacen(&format!("= '{series}'"), "= '0.9'", 1);
+    assert_ne!(older, text);
+    std::fs::write(&schema, older).unwrap();
+
+    // A new column, so a build that went on would write a migration as well as the plugins.
+    config("title: f.text(), body: f.text()");
+    let before = tree(&project);
+    let store = work.path().join("store");
+    let output = work.path().join("compiled");
+    let runs: [Vec<&std::ffi::OsStr>; 3] = [
+        vec!["build".as_ref(), project.as_ref()],
+        vec![
+            "compile-to-store".as_ref(),
+            sources.as_ref(),
+            store.as_ref(),
+            sources.as_ref(),
+        ],
+        vec![
+            "compile-sources".as_ref(),
+            sources.as_ref(),
+            output.as_ref(),
+            sources.as_ref(),
+        ],
+    ];
+    for args in runs {
+        let out = first().args(&args).env("SP_RUNTIME_DIR", &runtime).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            stderr.contains("is SpacePress 0.9,") && stderr.contains(&format!("this compiler is SpacePress {series}")),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(
+        tree(&project) == before,
+        "the refused build changed the project or its output"
+    );
+    assert!(!store.exists() && !output.exists());
 }

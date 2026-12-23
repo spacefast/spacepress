@@ -173,6 +173,29 @@ fn is_runtime_root(dir: &Path) -> bool {
     })
 }
 
+/// Refuses a runtime of another series (major.minor) than this compiler's: it would not load the
+/// `schema.php` written beside it, or lack what the app's PHP calls.
+fn require_series(dir: &Path) -> io::Result<()> {
+    const SCHEMA: &str = "SpacePress/Schema.php";
+    let schema = read_file_from(dir, SCHEMA)?.unwrap_or_default();
+    let schema = String::from_utf8_lossy(&schema);
+    let found = schema
+        .split_once("const SERIES")
+        .and_then(|(_, rest)| rest.split('\'').nth(1))
+        .unwrap_or("of an unknown version");
+    let wanted = crate::platform::SERIES;
+    if found == wanted {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "the PHP runtime in {} is SpacePress {found}, and this compiler is SpacePress {wanted} ({VERSION}). Use the runtime released with this compiler, or unset SP_RUNTIME_DIR",
+            dir.display()
+        ),
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ResolutionKey {
     runtime_dir: Option<OsString>,
@@ -270,6 +293,7 @@ fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) 
                 ),
             ));
         }
+        require_series(&dir)?;
         resolved_cache()
             .lock()
             .unwrap()
@@ -284,6 +308,7 @@ fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) 
     if pinned_sha256.is_none() && !release_override {
         let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
         if is_runtime_root(&local) {
+            require_series(&local)?;
             resolved_cache()
                 .lock()
                 .unwrap()
@@ -295,6 +320,7 @@ fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) 
     #[cfg(feature = "cli")]
     {
         let (cache_root, dir, sha256) = download::ensure_cached_runtime(&key, pinned_sha256)?;
+        require_series(&dir)?;
         resolved_cache().lock().unwrap().insert(
             key,
             CachedResolution::Downloaded {
@@ -1514,6 +1540,11 @@ mod download {
 mod tests {
     use super::*;
 
+    /// A runtime's `SpacePress/Schema.php`, as far as its series.
+    fn schema_of(series: &str) -> String {
+        format!("<?php\nfinal class Schema {{\n\tpublic const SERIES            = '{series}';\n}}\n")
+    }
+
     #[test]
     fn resolves_local_checkout_runtime_offline() {
         let dir = resolve_runtime_dir().expect("local checkout runtime");
@@ -1573,6 +1604,8 @@ mod tests {
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(&full, "<?php\n").unwrap();
         }
+        let schema = root.join("SpacePress/Schema.php");
+        std::fs::write(&schema, schema_of(crate::platform::SERIES)).unwrap();
 
         let key = ResolutionKey {
             runtime_dir: Some(root.as_os_str().to_os_string()),
@@ -1596,7 +1629,22 @@ mod tests {
 
         // Restoring the marker allows the subsequent lookup to succeed again.
         std::fs::write(&marker, "<?php\n").unwrap();
-        assert_eq!(resolve_runtime_dir_for_key(key, None).unwrap(), root);
+        assert_eq!(resolve_runtime_dir_for_key(key.clone(), None).unwrap(), root);
+
+        // Another series is refused, naming both; so is a runtime that declares none.
+        std::fs::write(&schema, schema_of("1.0")).unwrap();
+        let other = ResolutionKey {
+            runtime_dir: Some(root.join(".").into_os_string()),
+            ..key
+        };
+        let err = resolve_runtime_dir_for_key(other.clone(), None)
+            .unwrap_err()
+            .to_string();
+        let compiler = format!("this compiler is SpacePress {}", crate::platform::SERIES);
+        assert!(err.contains("is SpacePress 1.0,") && err.contains(&compiler), "{err}");
+        std::fs::remove_file(&schema).unwrap();
+        let err = resolve_runtime_dir_for_key(other, None).unwrap_err().to_string();
+        assert!(err.contains("of an unknown version"), "{err}");
     }
 
     #[cfg(unix)]
@@ -1788,40 +1836,59 @@ mod tests {
         }
 
         #[test]
-        fn unpinned_resolution_reuses_in_process_cache_without_refetching_receipt() {
+        fn a_downloaded_or_cached_runtime_of_another_series_is_refused() {
             let work = tempfile::tempdir().unwrap();
-            let mirror = work.path().join("mirror");
-            let cache = work.path().join("cache");
-            std::fs::create_dir_all(&mirror).unwrap();
+            let (key, name) = mirrored(work.path(), "1.0");
+            let refused = |key: ResolutionKey| resolve_runtime_dir_for_key(key, None).unwrap_err().to_string();
+            assert!(refused(key.clone()).contains("is SpacePress 1.0,"));
+            // Then from the cache alone, the mirror gone.
+            std::fs::remove_file(work.path().join("mirror").join(name)).unwrap();
+            let offline = ResolutionKey {
+                sp_offline: Some("1".into()),
+                ..key
+            };
+            assert!(refused(offline).contains("is SpacePress 1.0,"));
+        }
 
-            let archive_bytes = make_tar_gz(&[
+        /// A release mirror below `work` with a runtime archive of `series`, and the key that resolves
+        /// it into `work`'s cache; and the archive's name.
+        fn mirrored(work: &std::path::Path, series: &str) -> (ResolutionKey, String) {
+            let mirror = work.join("mirror");
+            std::fs::create_dir_all(&mirror).unwrap();
+            let archive = make_tar_gz(&[
                 ("SpacePress/bootstrap.php", b'0', b"<?php\n"),
+                ("SpacePress/Schema.php", b'0', super::schema_of(series).as_bytes()),
                 ("wp-plugin/spacepress-runtime.php", b'0', b"<?php\n"),
                 ("identity/spacepress-identity.php", b'0', b"<?php\n"),
                 ("admin/spacepress-admin.php", b'0', b"<?php\n"),
                 ("spacepress-plugin/spacepress.php", b'0', b"<?php\n"),
             ]);
-            let sha = crate::hex(Sha256::digest(&archive_bytes));
+            let sha = crate::hex(Sha256::digest(&archive));
             let name = super::super::archive_name();
-            std::fs::write(mirror.join(&name), &archive_bytes).unwrap();
+            std::fs::write(mirror.join(&name), &archive).unwrap();
             std::fs::write(mirror.join(format!("{name}.sha256")), format!("{sha}  {name}\n")).unwrap();
-
-            let base = Url::from_directory_path(&mirror).unwrap();
             let key = ResolutionKey {
                 runtime_dir: None,
-                release_base_url: Some(base.as_str().into()),
-                cache_dir: Some(cache.as_os_str().to_os_string()),
+                release_base_url: Some(Url::from_directory_path(&mirror).unwrap().as_str().into()),
+                cache_dir: Some(work.join("cache").into_os_string()),
                 xdg_cache_home: None,
                 local_app_data: None,
                 home: None,
                 sp_offline: None,
                 npm_offline: None,
             };
+            (key, name)
+        }
+
+        #[test]
+        fn unpinned_resolution_reuses_in_process_cache_without_refetching_receipt() {
+            let work = tempfile::tempdir().unwrap();
+            let (key, name) = mirrored(work.path(), crate::platform::SERIES);
 
             let first = resolve_runtime_dir_for_key(key.clone(), None).unwrap();
             // Remove the receipt from the mirror; a second lookup in the same process must not
             // re-request it.
-            std::fs::remove_file(mirror.join(format!("{name}.sha256"))).unwrap();
+            std::fs::remove_file(work.path().join("mirror").join(format!("{name}.sha256"))).unwrap();
             let second = resolve_runtime_dir_for_key(key, None).unwrap();
             assert_eq!(first, second);
         }

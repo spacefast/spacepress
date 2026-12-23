@@ -16332,7 +16332,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
             prefix.contains(r"\substr(\SpacePress\Js::iso(\SpacePress\Js::date($ms)),0,10)"),
             "{prefix}"
         );
-        // Before PHP 8.4, method calls on a new object require parentheses around the constructor.
+        // The constructor call is parenthesized before a method is called on it.
         let days = body("days_in_month");
         assert!(days.contains(r"return(new\SpacePress\JsDate("), "{days}");
         assert!(body("keep_date").contains(r"new\SpacePress\JsDate("));

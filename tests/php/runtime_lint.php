@@ -21,14 +21,14 @@ foreach ( $files as $file ) {
 }
 $count = count( $paths );
 $bad   = array();
-// PHP 8.3+ lints many files in one invocation; a failing batch is then linted file by file to name the culprits.
+// PHP lints many files in one invocation; a failing batch is then linted file by file to name the culprits.
 $lint = static function ( array $chunk ): array {
 	$out = array();
 	exec( escapeshellarg( PHP_BINARY ) . ' -l ' . implode( ' ', array_map( 'escapeshellarg', $chunk ) ) . ' 2>&1', $out, $code );
 
 	return array( $code, $out );
 };
-foreach ( array_chunk( $paths, PHP_VERSION_ID >= 80300 ? 200 : 1 ) as $chunk ) {
+foreach ( array_chunk( $paths, 200 ) as $chunk ) {
 	[$code, $out] = $lint( $chunk );
 	if ( 0 === $code ) {
 		continue;

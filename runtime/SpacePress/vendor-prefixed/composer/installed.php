@@ -182,18 +182,6 @@
       ),
       'dev_requirement' => false,
     ),
-    'symfony/polyfill-php83' => 
-    array (
-      'pretty_version' => 'v1.44.1',
-      'version' => '1.44.1.0',
-      'reference' => '8d93f651f4021e21a5f4bf8d993062bd7665d1b0',
-      'type' => 'library',
-      'install_path' => __DIR__ . '/../symfony/polyfill-php83',
-      'aliases' => 
-      array (
-      ),
-      'dev_requirement' => false,
-    ),
     'symfony/service-contracts' => 
     array (
       'pretty_version' => 'v3.8.1',

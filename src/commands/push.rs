@@ -25,6 +25,28 @@ fn short(id: &str) -> &str {
     &id[..id.len().min(12)]
 }
 
+/// An error naming what the site's server lacks, each as `Requirements::checks()` lists it.
+fn server_runs(site: &str, lacking: &[Value]) -> Result<(), String> {
+    if lacking.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = lacking
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {} (found {})",
+                c["label"].as_str().unwrap_or("?"),
+                c["required"].as_str().unwrap_or("?"),
+                c["found"].as_str().unwrap_or("none")
+            )
+        })
+        .collect();
+    Err(format!(
+        "{site} can't run SpacePress: it needs {}. That is changed on the server, not by a deployment.",
+        lines.join(", ")
+    ))
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let (mut project, mut site, mut dry) = (PathBuf::from("."), None, false);
     let mut it = args.iter();
@@ -52,6 +74,21 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     let api = Api::connect(&site)?;
     let mut info = api.get("/site", &[]).map_err(|e| e.to_string())?;
+    // Read before the plugin is updated: WordPress refuses a plugin its server is too old for, and
+    // says only that the package could not be installed.
+    let old: Vec<Value> = [
+        ("php", "PHP", crate::platform::PHP),
+        ("wordpress", "WordPress", crate::platform::WORDPRESS),
+    ]
+    .into_iter()
+    .filter(|(id, _, required)| {
+        info[*id]
+            .as_str()
+            .is_some_and(|found| !crate::wp_plugins::version::at_least(found, required))
+    })
+    .map(|(id, label, required)| json!({ "label": label, "required": required, "found": info[id] }))
+    .collect();
+    server_runs(&site, &old)?;
     if info["live"]["build"].is_string() && !dry {
         let client = api.sync_client()?;
         crate::sync::apply::before_push(&project, &site, &client)?;
@@ -160,24 +197,7 @@ fn run(args: &[String]) -> Result<(), String> {
     println!("compiled {} (build {})", built.manifest.name, short(&built.build_id));
     // What this build needs from the site: the plugins its compiled manifest names, at this
     // compiler's pinned versions and checksums.
-    let server = info["server"].as_array().cloned().unwrap_or_default();
-    if !server.is_empty() {
-        let lines: Vec<String> = server
-            .iter()
-            .map(|c| {
-                format!(
-                    "{} {} (found {})",
-                    c["label"].as_str().unwrap_or("?"),
-                    c["required"].as_str().unwrap_or("?"),
-                    c["found"].as_str().unwrap_or("none")
-                )
-            })
-            .collect();
-        return Err(format!(
-            "{site} can't run SpacePress: it needs {}. That is changed on the server, not by a deployment.",
-            lines.join(", ")
-        ));
-    }
+    server_runs(&site, info["server"].as_array().map_or(&[], Vec::as_slice))?;
     let hosted: Value = std::fs::read(store.join("app").join(&built.app_hash).join("manifest.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())

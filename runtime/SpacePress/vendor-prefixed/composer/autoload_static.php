@@ -8,14 +8,12 @@ class ComposerStaticInitSpacePressRuntime
 {
     public static $files = array (
         '18ded33f0655d3a8e443ffc27322a79a' => __DIR__ . '/..' . '/symfony/deprecation-contracts/function.php',
-        '53afc9a38226bfdb83e6af09f9915250' => __DIR__ . '/..' . '/symfony/polyfill-php83/bootstrap.php',
         '59bd426590c29ea93084f0b4086482d2' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/bootstrap.php',
     );
 
     public static $prefixLengthsPsr4 = array (
         'S' =>
         array (
-            'SpacePress\\Vendor\\Symfony\\Polyfill\\Php83\\' => 41,
             'SpacePress\\Vendor\\Symfony\\Polyfill\\Intl\\Normalizer\\' => 51,
             'SpacePress\\Vendor\\Symfony\\Contracts\\Service\\' => 44,
             'SpacePress\\Vendor\\Symfony\\Contracts\\HttpClient\\' => 47,
@@ -34,10 +32,6 @@ class ComposerStaticInitSpacePressRuntime
     );
 
     public static $prefixDirsPsr4 = array (
-        'SpacePress\\Vendor\\Symfony\\Polyfill\\Php83\\' =>
-        array (
-            0 => __DIR__ . '/..' . '/symfony/polyfill-php83',
-        ),
         'SpacePress\\Vendor\\Symfony\\Polyfill\\Intl\\Normalizer\\' =>
         array (
             0 => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer',
@@ -113,19 +107,8 @@ class ComposerStaticInitSpacePressRuntime
     public static $classMap = array (
         'Attribute' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Resources/stubs/Attribute.php',
         'SpacePress\\Vendor\\Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
-        'DateError' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateError.php',
-        'DateException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateException.php',
-        'DateInvalidOperationException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateInvalidOperationException.php',
-        'DateInvalidTimeZoneException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateInvalidTimeZoneException.php',
-        'DateMalformedIntervalStringException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateMalformedIntervalStringException.php',
-        'DateMalformedPeriodStringException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateMalformedPeriodStringException.php',
-        'DateMalformedStringException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateMalformedStringException.php',
-        'DateObjectError' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateObjectError.php',
-        'DateRangeError' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateRangeError.php',
         'Normalizer' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/Resources/stubs/Normalizer.php',
-        'Override' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/Override.php',
         'PhpToken' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Resources/stubs/PhpToken.php',
-        'SQLite3Exception' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/SQLite3Exception.php',
         'SpacePress\\Vendor\\AsyncAws\\Core\\AbstractApi' => __DIR__ . '/..' . '/async-aws/core/src/AbstractApi.php',
         'SpacePress\\Vendor\\AsyncAws\\Core\\AwsClientFactory' => __DIR__ . '/..' . '/async-aws/core/src/AwsClientFactory.php',
         'SpacePress\\Vendor\\AsyncAws\\Core\\AwsError\\AwsError' => __DIR__ . '/..' . '/async-aws/core/src/AwsError/AwsError.php',
@@ -1037,7 +1020,6 @@ class ComposerStaticInitSpacePressRuntime
         'SpacePress\\Vendor\\Symfony\\Polyfill\\Intl\\Normalizer\\Normalizer' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/Normalizer.php',
         'SpacePress\\Vendor\\Symfony\\Polyfill\\Php80\\Php80' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Php80.php',
         'SpacePress\\Vendor\\Symfony\\Polyfill\\Php80\\PhpToken' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/PhpToken.php',
-        'SpacePress\\Vendor\\Symfony\\Polyfill\\Php83\\Php83' => __DIR__ . '/..' . '/symfony/polyfill-php83/Php83.php',
         'SpacePress\\Vendor\\Webuni\\FrontMatter\\Document' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/webuni/front-matter/src/Document.php',
         'SpacePress\\Vendor\\Webuni\\FrontMatter\\FrontMatter' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/webuni/front-matter/src/FrontMatter.php',
         'SpacePress\\Vendor\\Webuni\\FrontMatter\\FrontMatterChain' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/webuni/front-matter/src/FrontMatterChain.php',

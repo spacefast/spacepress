@@ -1646,11 +1646,11 @@ const cases = await import("./sp/" + source);
 const oracle = oracleName ? await import("./sp/" + oracleName) : null;
 if (compare) {
   const expected = JSON.parse(readFileSync("./expected.json"));
-  const { results, phpVersion } = JSON.parse(readFileSync("./actual.json"));
+  const { results } = JSON.parse(readFileSync("./actual.json"));
   assert.deepEqual(Object.keys(results).sort(), Object.keys(expected).sort());
   for (const [name, entry] of Object.entries(expected)) {
     try {
-      if (oracle) oracle.check(name, entry.input, entry.output, results[name], phpVersion);
+      if (oracle) oracle.check(name, entry.input, entry.output, results[name]);
       else assert.deepEqual(results[name], entry.output);
     } catch (error) {
       throw new Error(name + ": compiled behavior differs from Node", { cause: error });
@@ -1712,9 +1712,7 @@ if (compare) {
             try { $results[$name] = $fn(new \SpacePress\JsObject(), $input); }
             catch (\Throwable $e) { throw new \RuntimeException($name . ': ' . $e->getMessage(), 0, $e); }
         }
-        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsObject([
-            'results' => new \SpacePress\JsObject($results), 'phpVersion' => PHP_VERSION_ID,
-        ]));
+        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsObject(['results' => new \SpacePress\JsObject($results)]));
         "#,
         &[
             &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),

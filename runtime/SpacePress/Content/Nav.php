@@ -307,9 +307,8 @@ final class Nav {
 	 * other character; then each space is a hyphen. `What's sp/app/?` is `whats-firstapp`, and
 	 * `C++ & Rust` is `c--rust`. A heading whose text keeps nothing is `section`.
 	 *
-	 * Two differences remain, both outside what headings say in practice: letters added to Unicode
-	 * after github-slugger's table (Unicode 13) are kept rather than dropped, and on PHP 8.2 a word
-	 * ending in a capital sigma lowercases to `σ`, not `ς` (8.3 follows JavaScript).
+	 * One difference remains, outside what headings say in practice: letters added to Unicode after
+	 * github-slugger's table (Unicode 13) are kept rather than dropped.
 	 */
 	public static function slug( string $text ): string {
 		$kept = (string) preg_replace( '/[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}\x{24B6}-\x{24E9}\x{1F130}-\x{1F149}\x{1F150}-\x{1F169}\x{1F170}-\x{1F189} \-]/u', '', mb_strtolower( $text ) );

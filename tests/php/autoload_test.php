@@ -50,4 +50,16 @@ eq( 'SpacePress\\Attestation autoloads through the runtime autoloader', class_ex
 $files = $vendor_files();
 class_exists( 'SpacePress\\Vendor\\AbsentAgain' );
 eq( 'misses do not reload vendor function files', $vendor_files(), $files );
+// On a PHP older than the minimum, a plugin whose files were replaced says so and loads nothing else:
+// each is run alone in a folder, where loading any other file would fail.
+foreach ( array( 'identity/spacepress-identity.php', 'wp-plugin/spacepress-runtime.php', 'spacepress-plugin/spacepress.php' ) as $plugin ) {
+	$source = (string) file_get_contents( __DIR__ . '/../../runtime/' . $plugin );
+	$file   = tempnam( sys_get_temp_dir(), 'sp-old-php' );
+	file_put_contents( $file, strtr( $source, array( "PHP_VERSION, '8.5'" => "PHP_VERSION, '99.0'", '{{phpVersion}}' => '99.0' ) ) );
+	$code = 'define( "ABSPATH", "/" ); function esc_html( $s ) { return $s; } function add_action( $hook, $fn ) { echo $hook, " "; $fn(); } require $argv[1]; echo "\nrest of the site";';
+	exec( escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) . ' ' . escapeshellarg( $file ) . ' 2>&1', $printed, $exit );
+	unlink( $file );
+	check( "$plugin only shows a notice on an older PHP", 0 === $exit && 2 === count( $printed ) && str_starts_with( $printed[0], 'admin_notices ' ) && str_contains( $printed[0], 'is not running. This site has PHP ' . PHP_VERSION ) && 'rest of the site' === $printed[1], $printed );
+	$printed = array();
+}
 finish( 'autoload' );

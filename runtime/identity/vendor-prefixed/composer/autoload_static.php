@@ -13,8 +13,6 @@ class ComposerStaticInitSpacePressIdentity
         'a31189bd131bebfe0e02ca7d17e48721' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/bootstrap.php',
         '59ef690d10a11b111eed1634e973e8f2' => __DIR__ . '/..' . '/symfony/polyfill-mbstring/bootstrap.php',
         '52c355c262d0d3a03041f8af6bc386ec' => __DIR__ . '/..' . '/symfony/string/Resources/functions.php',
-        'fb7635bd1f3967c5996f03e8f41f2099' => __DIR__ . '/..' . '/symfony/polyfill-php83/bootstrap.php',
-        'bba257d8811d14e6c0f7cef49cbaa80e' => __DIR__ . '/..' . '/symfony/polyfill-php84/bootstrap.php',
         '7ab5376a8aba202a2d209d898187898d' => __DIR__ . '/..' . '/symfony/polyfill-uuid/bootstrap.php',
         '35d735c4d8ba2d6bd7561489ea8d8e89' => __DIR__ . '/..' . '/symfony/clock/Resources/now.php',
     );
@@ -26,8 +24,6 @@ class ComposerStaticInitSpacePressIdentity
             'SpacePress\\Identity\\Vendor\\Webmozart\\Assert\\' => 44,
             'SpacePress\\Identity\\Vendor\\Webauthn\\' => 36,
             'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Uuid\\' => 49,
-            'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php84\\' => 50,
-            'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php83\\' => 50,
             'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Mbstring\\' => 53,
             'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Intl\\Normalizer\\' => 60,
             'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Intl\\Grapheme\\' => 58,
@@ -74,14 +70,6 @@ class ComposerStaticInitSpacePressIdentity
         'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Uuid\\' =>
         array (
             0 => __DIR__ . '/..' . '/symfony/polyfill-uuid',
-        ),
-        'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php84\\' =>
-        array (
-            0 => __DIR__ . '/..' . '/symfony/polyfill-php84',
-        ),
-        'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php83\\' =>
-        array (
-            0 => __DIR__ . '/..' . '/symfony/polyfill-php83',
         ),
         'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Mbstring\\' =>
         array (
@@ -187,21 +175,7 @@ class ComposerStaticInitSpacePressIdentity
 
     public static $classMap = array (
         'SpacePress\\Identity\\Vendor\\Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
-        'DateError' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateError.php',
-        'DateException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateException.php',
-        'DateInvalidOperationException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateInvalidOperationException.php',
-        'DateInvalidTimeZoneException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateInvalidTimeZoneException.php',
-        'DateMalformedIntervalStringException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateMalformedIntervalStringException.php',
-        'DateMalformedPeriodStringException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateMalformedPeriodStringException.php',
-        'DateMalformedStringException' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateMalformedStringException.php',
-        'DateObjectError' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateObjectError.php',
-        'DateRangeError' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/DateRangeError.php',
-        'Deprecated' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/Deprecated.php',
         'Normalizer' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/Resources/stubs/Normalizer.php',
-        'Override' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/Override.php',
-        'ReflectionConstant' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/ReflectionConstant.php',
-        'RoundingMode' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/RoundingMode.php',
-        'SQLite3Exception' => __DIR__ . '/..' . '/symfony/polyfill-php83/Resources/stubs/SQLite3Exception.php',
         'SpacePress\\Identity\\Vendor\\AESKW\\A128KW' => __DIR__ . '/..' . '/spomky-labs/aes-key-wrap/src/A128KW.php',
         'SpacePress\\Identity\\Vendor\\AESKW\\A192KW' => __DIR__ . '/..' . '/spomky-labs/aes-key-wrap/src/A192KW.php',
         'SpacePress\\Identity\\Vendor\\AESKW\\A256KW' => __DIR__ . '/..' . '/spomky-labs/aes-key-wrap/src/A256KW.php',
@@ -652,12 +626,6 @@ class ComposerStaticInitSpacePressIdentity
         'SpacePress\\Identity\\Vendor\\ParagonIE\\ConstantTime\\Encoding' => __DIR__ . '/..' . '/paragonie/constant_time_encoding/src/Encoding.php',
         'SpacePress\\Identity\\Vendor\\ParagonIE\\ConstantTime\\Hex' => __DIR__ . '/..' . '/paragonie/constant_time_encoding/src/Hex.php',
         'SpacePress\\Identity\\Vendor\\ParagonIE\\ConstantTime\\RFC4648' => __DIR__ . '/..' . '/paragonie/constant_time_encoding/src/RFC4648.php',
-        'SpacePress\\Identity\\Vendor\\Pdo\\Dblib' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/Pdo/Dblib.php',
-        'SpacePress\\Identity\\Vendor\\Pdo\\Firebird' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/Pdo/Firebird.php',
-        'SpacePress\\Identity\\Vendor\\Pdo\\Mysql' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/Pdo/Mysql.php',
-        'SpacePress\\Identity\\Vendor\\Pdo\\Odbc' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/Pdo/Odbc.php',
-        'SpacePress\\Identity\\Vendor\\Pdo\\Pgsql' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/Pdo/Pgsql.php',
-        'SpacePress\\Identity\\Vendor\\Pdo\\Sqlite' => __DIR__ . '/..' . '/symfony/polyfill-php84/Resources/stubs/Pdo/Sqlite.php',
         'SpacePress\\Identity\\Vendor\\Psr\\Clock\\ClockInterface' => __DIR__ . '/..' . '/psr/clock/src/ClockInterface.php',
         'SpacePress\\Identity\\Vendor\\Psr\\Container\\ContainerExceptionInterface' => __DIR__ . '/..' . '/psr/container/src/ContainerExceptionInterface.php',
         'SpacePress\\Identity\\Vendor\\Psr\\Container\\ContainerInterface' => __DIR__ . '/..' . '/psr/container/src/ContainerInterface.php',
@@ -1235,8 +1203,6 @@ class ComposerStaticInitSpacePressIdentity
         'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Intl\\Grapheme\\Grapheme' => __DIR__ . '/..' . '/symfony/polyfill-intl-grapheme/Grapheme.php',
         'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Intl\\Normalizer\\Normalizer' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/Normalizer.php',
         'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Mbstring\\Mbstring' => __DIR__ . '/..' . '/symfony/polyfill-mbstring/Mbstring.php',
-        'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php83\\Php83' => __DIR__ . '/..' . '/symfony/polyfill-php83/Php83.php',
-        'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php84\\Php84' => __DIR__ . '/..' . '/symfony/polyfill-php84/Php84.php',
         'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Uuid\\Uuid' => __DIR__ . '/..' . '/symfony/polyfill-uuid/Uuid.php',
         'SpacePress\\Identity\\Vendor\\Webauthn\\AttestationStatement\\AndroidKeyAttestationStatementSupport' => __DIR__ . '/..' . '/web-auth/webauthn-lib/src/AttestationStatement/AndroidKeyAttestationStatementSupport.php',
         'SpacePress\\Identity\\Vendor\\Webauthn\\AttestationStatement\\AppleAttestationStatementSupport' => __DIR__ . '/..' . '/web-auth/webauthn-lib/src/AttestationStatement/AppleAttestationStatementSupport.php',

@@ -6,7 +6,7 @@ namespace SpacePress\Wp;
 final class Platform {
 
 	public const WORDPRESS = '7.2';
-	public const PHP       = '8.2';
+	public const PHP       = '8.5';
 	public const MYSQL     = '8.0';
 	public const MARIADB   = '10.11';
 	/** The SQLite Database Integration plugin (WordPress Playground, sites without a MySQL server). */

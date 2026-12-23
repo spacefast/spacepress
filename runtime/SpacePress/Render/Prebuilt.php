@@ -41,9 +41,9 @@ final class Prebuilt {
 	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
 	/** REFUSED's value for a prerender whose code asked for no caching (Cache::asked()). */
-	public const ASKED = 'no-caching';
-	public const ACTION     = 'sp_prebuild';
-	public const ROUTE      = 'prerender';
+	public const ASKED  = 'no-caching';
+	public const ACTION = 'sp_prebuild';
+	public const ROUTE  = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
 	public const BATCH = 50;
 	/**

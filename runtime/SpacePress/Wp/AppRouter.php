@@ -2685,6 +2685,8 @@ final class AppRouter {
 	/** @param array<string, mixed> $head */
 	private function document( int $status, array $head, string $body ): never {
 		status_header( $status );
+		// What code asked for so far is remembered here: the headers below replace it.
+		\SpacePress\Render\Cache::asked();
 		if ( str_starts_with( $this->cacheControl, 'private' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			self::private_response();
 		}

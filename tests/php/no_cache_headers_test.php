@@ -136,20 +136,29 @@ function test_once( callable $call ): void {
 	}
 }
 add_filter( 'wp_using_themes', static fn ( bool $use ): bool => $use && ! isset( $_SERVER['HTTP_X_TEST_NO_THEME'] ) );
-// A plugin that acts on one hook: `X-Test-Plugin: <hook> <what>`.
-foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
+// Plugins that act on one hook each: `X-Test-Plugin: <hook> <what>, <hook> <what>`.
+foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_footer' ) as $hook ) {
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
-		[$on, $what] = explode( ' ', ( $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) . ' ' );
-		if ( $on !== $hook ) {
+		$plugins = array();
+		foreach ( explode( ', ', $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) as $plugin ) {
+			[$on, $what]    = explode( ' ', "$plugin " );
+			$plugins[ $on ] = $what;
+		}
+		if ( ! isset( $plugins[ $hook ] ) ) {
 			return $value;
 		}
-		match ( $what ) {
+		match ( $plugins[ $hook ] ) {
 			'asks'    => nocache_headers(),
 			// What PHP's session_start() sends.
 			'session' => header( 'Cache-Control: no-store, no-cache, must-revalidate' ),
 			'public'  => header( 'Cache-Control: public, max-age=86400' ),
 			'cookie'  => setcookie( 'seen', '1' ),
 			'filter'  => $value['Cache-Control'] = 'private',
+			// The same policy, written another way.
+			'adds'    => $value['Cache-Control'] .= ', no-transform',
+			'shuffles' => $value['Cache-Control'] = implode( ',', array_reverse( explode( ', ', strtoupper( $value['Cache-Control'] ) . ', no-cache' ) ) ),
+			// Another policy.
+			'drops'   => $value['Cache-Control'] = str_replace( ' no-store,', '', $value['Cache-Control'] ),
 			// Inside the filter itself: once, or it would call itself for ever.
 			'nested'  => test_once( 'nocache_headers' ),
 			// WordPress's own value, computed and not sent, while it computes the same.
@@ -226,16 +235,22 @@ eq( 'a route handler\'s own policy stands', $answer( '/data.json' ), array( 200,
 foreach ( array( '/asks/', '/raw/', '/shortcode/', '/cookie/' ) as $path ) {
 	eq( "$path is private", $answer( $path ), $kept );
 }
-foreach ( array( 'init', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_footer' ) as $hook ) {
 	foreach ( array( 'asks', 'session', 'cookie' ) as $what ) {
 		eq( "a page is private after a plugin's $what on $hook", $answer( '/plain/', "$hook $what" ), $kept );
 		eq( "and one WordPress has no post for, $what on $hook", $answer( '/items/one/', "$hook $what" ), $kept );
 	}
 }
 // On an address WordPress has no post for, it sends the same headers itself, at the same moments.
-foreach ( array( 'nocache_headers filter', 'nocache_headers session', 'nocache_headers nested', 'wp_headers filter', 'wp_headers asks', 'wp_headers session' ) as $plugin ) {
+foreach ( array( 'nocache_headers filter', 'nocache_headers drops', 'nocache_headers session', 'nocache_headers nested', 'wp_headers filter', 'wp_headers asks', 'wp_headers session' ) as $plugin ) {
 	eq( "a page WordPress has no post for is private after $plugin", $answer( '/items/one/', $plugin ), $kept );
 	eq( "and a missing page, $plugin", $answer( '/no/such/page/', $plugin ), array( 404, $private, 'no-cache', 'cancel' ) );
+}
+foreach ( array( 'adds', 'shuffles' ) as $what ) {
+	eq( "it stays shared when a filter $what directives", $answer( '/items/one/', "nocache_headers $what" ), $public );
+	eq( "and so does a missing page, $what", $answer( '/no/such/page/', "nocache_headers $what" ), array( 404, 'public, max-age=0, s-maxage=60, must-revalidate', 'cache', 'cancel' ) );
+	eq( "but not when code asks through that filter, $what", $answer( '/items/one/', "nocache_headers $what, wp asks" ), $kept );
+	eq( "an earlier request in the process does not count, $what", $answer( '/items/one/', "nocache_headers $what, init before" ), $public );
 }
 eq( 'reading the headers is not asking', $answer( '/items/one/', 'nocache_headers reads' ), $public );
 eq( 'nor is what an earlier request in the process asked', $answer( '/items/one/', 'init before' ), $public );
@@ -273,7 +288,7 @@ $c = \SpacePress\Wp\NginxStatic::mirrorRoot() . '/c';
 check( 'the web server\'s copy holds the page', is_file( "$c/plain/index.html" ) );
 check( 'and none of the others', ! is_dir( "$c/asks" ) && ! is_dir( "$c/raw" ) && ! is_dir( "$c/shortcode" ) && ! is_dir( "$c/cookie" ) );
 // A plugin that starts to ask: the stored copy goes at the next build, whichever hook it asks on.
-foreach ( array( 'init', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_footer' ) as $hook ) {
 	foreach ( array( 'asks', 'session' ) as $what ) {
 		update_option( 'test_plugin', "$hook $what" );
 		\SpacePress\Render\Prebuilt::build();

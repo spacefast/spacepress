@@ -239,7 +239,7 @@ final class Cache {
 	 * `nocache_headers`, last: the `WP` class sends these headers for every address it has no post for,
 	 * which many app pages have. Those are marked with a repeated `private`, so asked() can tell them
 	 * from the same headers sent by anyone else. Its others (a signed-in visitor, a post with a
-	 * password) count as asked for, and so does a value a filter changed.
+	 * password) count as asked for, and so does a value a filter gave another meaning.
 	 */
 	public static function from_core( mixed $headers ): mixed {
 		if ( ! is_array( $headers ) || ! is_string( $headers['Cache-Control'] ?? null ) ) {
@@ -256,11 +256,23 @@ final class Cache {
 			$caller = $trace[ $at + 2 ] ?? array();
 		}
 		if ( \WP::class === ( $caller['class'] ?? '' ) && is_404() && ! is_user_logged_in()
-			&& self::unfiltered() === $headers['Cache-Control'] && ! self::asked() ) {
+			&& self::directives( self::unfiltered() ) === self::directives( $headers['Cache-Control'] ) && ! self::asked() ) {
 			$headers['Cache-Control'] .= ', private';
 			self::$core                = $headers['Cache-Control'];
 		}
 		return $headers;
+	}
+
+	/**
+	 * What a `Cache-Control` says, whatever its order, case or repeats. `no-transform` is left out: it
+	 * forbids changing the body, and says nothing of who may keep it.
+	 *
+	 * @return list<string>
+	 */
+	private static function directives( string $policy ): array {
+		$directives = array_diff( array_unique( array_map( 'trim', explode( ',', strtolower( $policy ) ) ) ), array( 'no-transform' ) );
+		sort( $directives );
+		return $directives;
 	}
 
 	/** A prerender's answer is private whatever its code asks; marked, so that asked() still sees what a hook asks later. */
@@ -270,12 +282,12 @@ final class Cache {
 	}
 
 	/** WordPress's no-cache `Cache-Control` before any filter. */
-	private static function unfiltered(): ?string {
+	private static function unfiltered(): string {
 		global $wp_filter;
 		$hook = $wp_filter['nocache_headers'] ?? null;
 		unset( $wp_filter['nocache_headers'] );
 		try {
-			return wp_get_nocache_headers()['Cache-Control'] ?? null;
+			return (string) ( wp_get_nocache_headers()['Cache-Control'] ?? '' );
 		} finally {
 			if ( null !== $hook ) {
 				$wp_filter['nocache_headers'] = $hook; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Put back as it was.

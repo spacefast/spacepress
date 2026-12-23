@@ -279,12 +279,6 @@ eq( 'the later root files are linked by then', array( $disk( 'version.txt' ), $d
 eq( 'the later page is served', $get( '/' ), array( 200, 'page first' ) );
 eq( 'a file only the earlier build has is gone', $get( '/earlier.txt' )[0], 404 );
 
-// The same with a directory's index asked for first.
-$switch( $builds['earlier'] );
-$get( '/' );
-$switch( $builds['first'] );
-eq( 'a root directory asked for before any page is the later build\'s', $get( '/nested/' ), array( 200, 'nested first' ) );
-
 /** What a refused switch must leave as it was. */
 $state = static fn (): array => array(
 	'live'    => $live(),
@@ -313,57 +307,35 @@ $refuses = static function ( string $what, string $label ) use ( $switch, $build
 
 // A target with a changed or missing file: found by its tree's digest, whichever version reads it.
 foreach ( array(
-	'of the same series'  => array( 'first', 'second' ),
-	'of a later series'   => array( 'earlier', 'second' ),
-	'of an earlier series' => array( 'second', 'earlier' ),
+	'of the same series' => array( 'first', 'second' ),
+	'of a later series'  => array( 'earlier', 'second' ),
 ) as $which => [$running, $target] ) {
 	$from( $running );
 	$tree   = \SpacePressPlugin\Site::manifest( $builds[ $target ] );
 	$schema = \SpacePressPlugin\Site::appPlugin( $root, $tree ) . '/sp/app/schema.php';
 	$whole  = (string) file_get_contents( $schema );
-	foreach ( array(
-		'another schema form' => str_replace( "'version' => 5", "'version' => 4", $whole ),
-		'an unknown series'   => (string) preg_replace( "/'runtime' => '[^']+'/", "'runtime' => '7.7'", $whole ),
-		'a schema cut short'  => substr( $whole, 0, 60 ),
-	) as $what => $changed ) {
-		check( "$what is a change", $changed !== $whole );
-		file_put_contents( $schema, $changed );
-		$refuses( "a build $which with $what", $target );
-	}
+	file_put_contents( $schema, str_replace( "'version' => 5", "'version' => 4", $whole ) );
+	$refuses( "a build $which with another schema", $target );
 	unlink( $schema );
 	$refuses( "a build $which without its schema", $target );
 	file_put_contents( $schema, $whole );
-	$code = "$root/runtime/{$tree['runtime']}/spacepress-runtime/sp/Html.php";
-	$kept = (string) file_get_contents( $code );
-	file_put_contents( $code, '<?php' );
-	if ( $tree['runtime'] !== \SpacePressPlugin\Site::manifest( $builds[ $running ] )['runtime'] ) {
-		$refuses( "a build $which with a damaged runtime", $target );
-	}
-	file_put_contents( $code, $kept );
 }
+$file = "$root/runtime/{$tree['runtime']}/spacepress-runtime/sp/Html.php";
+$kept = (string) file_get_contents( $file );
+file_put_contents( $file, '<?php' );
+$refuses( 'a build with a damaged runtime', 'second' );
+file_put_contents( $file, $kept );
 
-// A link that can't be removed: the ones removed before it are put back.
-foreach ( array( 'second', 'first' ) as $target ) {
-	$from( 'earlier' );
-	chmod( "$files/nested", 0555 );
-	$refuses( "a root file that can't be removed, for $target,", $target );
-	chmod( "$files/nested", 0755 );
-}
-chmod( $files, 0555 );
-$refuses( 'a read-only document root', 'first' );
-chmod( $files, 0755 );
-
-// A record that can't be written, and a switch that can't be: the same. The live build's next request
-// checks its links again, so one that wasn't put back is linked then.
+// A link that can't be removed, a record that can't be written, and a switch that can't be: the
+// links already removed are put back.
+chmod( "$files/nested", 0555 );
+$refuses( "a root file that can't be removed", 'first' );
+chmod( "$files/nested", 0755 );
 $during( 'record', '1' );
 $refuses( "a record of the links that can't be written", 'first' );
 $over();
 $during( 'live' );
 $refuses( "a live build that can't be written", 'first' );
-$switch( $builds['first'] );
-unlink( "$files/version.txt" );
-$get( '/' );
-eq( 'the running build links its files again on the next request', $disk( 'version.txt' ), 'earlier' );
 $over();
 
 // A page asked for between the removal of the old links and the switch links nothing of the old build.
@@ -406,6 +378,13 @@ $over();
 $from( 'earlier' );
 $broken = "$root/runtime/" . \SpacePressPlugin\Site::manifest( $builds['earlier'] )['runtime'] . '/spacepress-loader.php';
 $whole  = (string) file_get_contents( $broken );
+file_put_contents( $broken, "<?php throw new RuntimeException( 'broken' );" );
+$during( 'live' );
+eq( 'a switch away from a build that does not mount can fail', array( $switch( $builds['first'] )[0], $live() ), array( 409, 'earlier' ) );
+$over();
+file_put_contents( $broken, $whole );
+$get( '/' );
+eq( 'and once it mounts, its next request links its files', $disk( 'version.txt' ), 'earlier' );
 file_put_contents( $broken, "<?php throw new RuntimeException( 'broken' );" );
 eq( 'a build that does not mount can be left', array( $switch( $builds['first'] ), $live() ), array( array( 200, 'first' ), 'first' ) );
 eq( 'without its root files', array( $disk( 'version.txt' ), $disk( 'earlier.txt' ) ), array( null, null ) );

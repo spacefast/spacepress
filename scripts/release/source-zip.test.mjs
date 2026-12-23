@@ -135,7 +135,7 @@ test('packageSourceZip strips the workspace, normalizes file modes and rejects s
     await writeFile(path.join(repo, 'src/host.rs'), 'pub fn host() {}\n');
     await writeFile(path.join(repo, 'src/platform.rs'), 'pub const SERIES: &str = "0.3";\n');
     await mkdir(path.join(repo, 'runtime/SpacePress'), { recursive: true });
-    await writeFile(path.join(repo, 'runtime/SpacePress/Schema.php'), "<?php\nfinal class Schema {\n\tpublic const SERIES = '0.3';\n}\n");
+    await writeFile(path.join(repo, 'runtime/SpacePress/Schema.php'), "<?php final class Schema { public const SERIES = '0.3'; }\n");
     await writeFile(path.join(repo, 'src/run.sh'), '#!/bin/sh\necho ok\n');
     await chmod(path.join(repo, 'src/run.sh'), 0o755);
     const git = (args) =>

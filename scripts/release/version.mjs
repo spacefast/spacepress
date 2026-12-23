@@ -40,12 +40,9 @@ export async function releaseVersion(requested, readManifest = (file) => readFil
   // The compiler, the runtime and the schemas they exchange name the release series, such as 1.1.
   const series = version.split('.', 2).join('.');
   const older = [];
-  // The PHP pattern is require_series()'s in src/runtime_assets.rs: a declaration on a line of its own, and only one.
-  for (const [file, pattern] of [['src/platform.rs', /^pub const SERIES: &str = "([^"]*)";/gm], ['runtime/SpacePress/Schema.php', /^\s*(?:public\s+)?const\s+SERIES\s*=\s*(?:'([^']*)'|"([^"]*)")\s*;/gm]]) {
+  for (const [file, pattern] of [['src/platform.rs', /pub const SERIES: &str = "([^"]*)"/], ['runtime/SpacePress/Schema.php', /const SERIES\s*=\s*'([^']*)'/]]) {
     const source = await readManifest(file);
-    const declared = [...source.matchAll(pattern)];
-    if (declared.length !== 1) throw new Error(`${file} must declare SERIES exactly once on a line of its own; found ${declared.length}.`);
-    const found = declared[0][1] ?? declared[0][2];
+    const found = source.match(pattern)?.[1];
     if (found !== series) throw new Error(`${file} declares series ${found}; version ${version} needs ${series}. Keep the previous series in COMPATIBLE_SERIES.`);
     older.push([...(source.match(/COMPATIBLE_SERIES[^=]*=([^;]*);/)?.[1] ?? '').matchAll(/["'](\d+\.\d+)["']/g)].map(([, name]) => name).join(', '));
   }

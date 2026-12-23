@@ -48,7 +48,7 @@ final class Connection {
 	/** True when the server-side transaction itself was lost or aborted (reconnect, failed savepoint recovery), so further SQL could autocommit. */
 	private bool $txAborted   = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** The snapshot conflict that made the server roll the open transaction back, for the outermost caller to see. */
-	private ?DbError $conflict = null;
+	private ?DbError $conflict  = null;
 	/** Prefix of a {@see run_shared()} statement; only MariaDB 11.4.2+ reads it, every other server sees a comment. */
 	private const SHARED_ROW = '/*M!110402 SET STATEMENT innodb_snapshot_isolation=0 FOR */ ';
 	private int $savepointSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.

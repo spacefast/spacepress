@@ -391,8 +391,14 @@ final class MarkdownTwins {
 		if ( null !== self::$twin ) {
 			// A `sp/app/` page renders its own twin, from its compiled output (rendering.md §5).
 			$app             = AppRouter::instance()?->twin( self::html_url(), $reads, $also, $search );
-			[$status, $body] = $app ?? self::document();
-			$headers         = self::headers();
+			if ( null === $app ) {
+				// What its blocks list ({@see Listings}): a write to those rows changes this copy too.
+				[$status, $body] = \SpacePress\Render\Reads::during( self::document( ... ), $reads, $also );
+				$search          = array();
+			} else {
+				[$status, $body] = $app;
+			}
+			$headers = self::headers();
 			if ( 200 === $status ) {
 				$headers['Link'] = '<' . self::canonical() . '>; rel="canonical"';
 			}
@@ -410,7 +416,7 @@ final class MarkdownTwins {
 			// the twin's own URL, apart from the page's record.
 			// A twin URL that can't be recorded (a query parameter its page doesn't declare) can't be
 			// purged, so no shared cache may keep it. Nor is one whose page asked for no caching recorded.
-			if ( null !== $app && 200 === $status && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
+			if ( 200 === $status && ( null !== $app || array() !== $reads || array() !== $also ) && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
 				$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
 				// Nor a prebuilt twin file, which no write would know to rebuild.
 				\SpacePress\Render\Prebuilt::unrecorded();

@@ -249,6 +249,7 @@ return array(
 	'SpacePress\\Wp\\KindUrls'                     => __DIR__ . '/Wp/KindUrls.php',
 	'SpacePress\\Wp\\Kinds'                        => __DIR__ . '/Wp/Kinds.php',
 	'SpacePress\\Wp\\Legacy'                       => __DIR__ . '/Wp/Legacy.php',
+	'SpacePress\\Wp\\Listings'                     => __DIR__ . '/Wp/Listings.php',
 	'SpacePress\\Wp\\LiveMarkdown'                 => __DIR__ . '/Wp/LiveMarkdown.php',
 	'SpacePress\\Wp\\LockBusy'                     => __DIR__ . '/Wp/LockBusy.php',
 	'SpacePress\\Wp\\Locked'                       => __DIR__ . '/Wp/Locked.php',

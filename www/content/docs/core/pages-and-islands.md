@@ -70,7 +70,9 @@ read the same records, such as the REST API.
    the page's Markdown copy, `<Live>` regions and `/llms.txt`.
 2. **The data.** Give the collection a `read`
    [access rule](/docs/core/queries-and-access#declarative-access-rules). It applies
-   wherever the records are read for a visitor.
+   to the API, to your pages, to a post's own address and to
+   [WordPress's own lists](/docs/core/queries-and-access#wordpresss-own-lists), such as
+   Latest Posts, archives and search.
 
 ```tsx
 // sp/app/members/layout.tsx
@@ -1158,7 +1160,8 @@ WordPress can make a response private at runtime. Examples include signed-in req
 
 A public page or post made in WordPress is cached the same way at its permalink,
 unless its layout is `request-private`. Saving it purges its URL. A block inside
-it that lists other content can stay up to one cache window behind. Pages with a
+it that lists other content can stay up to one cache window behind. If that content
+has a `read` rule that returns a filter, a write to any of its records purges the page. Pages with a
 password stay private, and so does a page whose plugin defines `DONOTCACHEPAGE`.
 
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.

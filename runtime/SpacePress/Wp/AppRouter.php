@@ -696,8 +696,9 @@ final class AppRouter {
 		}
 		if ( is_embed() ) {
 			// WordPress prints a post's title and excerpt here, outside the layouts.
-			$post = get_queried_object();
-			if ( $post instanceof \WP_Post && MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) {
+			$post   = get_queried_object();
+			$viewer = CoreAccess::viewer();
+			if ( $post instanceof \WP_Post && ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) || MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) ) {
 				$this->notFound();
 			}
 			return;

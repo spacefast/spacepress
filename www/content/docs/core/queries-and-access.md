@@ -173,6 +173,23 @@ Choose a rule for each operation you need to change.
 - Return a boolean from a function to allow or deny an operation. A create rule decides on the incoming data and must return a boolean.
 - Return a filter to restrict reads, updates, or deletes to matching rows. An attempt to update a row outside the filter returns `404`.
 
+### WordPress's own lists
+
+The `read` rule of a collection, and of WordPress's own posts and pages, also covers the lists WordPress makes while it renders a page for a visitor:
+
+- blocks such as Latest Posts, Query Loop, Page List and Latest Comments
+- archives, search results, sticky posts and previous and next links
+- `WP_Query`, `get_posts()`, `get_pages()`, `get_comments()` and `wp_get_archives()` in a theme or plugin
+- embeds of a post from the same site, a post's `/embed/` page and its oEmbed answer
+
+Each visitor sees the records the rule lets them read, and counts and page numbers match. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
+
+The rule doesn't filter lists in wp-admin's own code, scheduled jobs, WP-CLI, or plugin code that runs before WordPress has parsed the request. wp-admin's post lists and the REST API have their own checks. These can still name a hidden record on a page:
+
+- SQL that a plugin writes itself, and code that loads one post by its ID with `get_post()`
+- a classic menu item that links to the record, which shows its title
+- the number of posts WordPress stores with a category or tag
+
 ### Queries inside access rules
 
 Access functions on collections, tables, queries, mutations, routes and file buckets receive a read-only system `db`. Read rows with `db.<kind>.list()`. This read rule checks project membership without exposing

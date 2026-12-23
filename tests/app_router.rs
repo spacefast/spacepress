@@ -10244,7 +10244,37 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     )
     .unwrap();
     build(&layout_only);
-    let native = run_app("layout-only", &layout_only);
+    // Posts whose read rule returns a filter for everyone but editors.
+    let filter_app = dir.path().join("filter-app");
+    write_files(
+        &filter_app,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativefilter\", admin: false });\n",
+            ),
+            (
+                "sp/schema.ts",
+                "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\n",
+            ),
+            (
+                "sp/app/layout.tsx",
+                "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <main>{children}</main>;\n}\n",
+            ),
+        ],
+    );
+    build(&filter_app);
+    let (native, root_seen, group_seen, filter_seen) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| (run_app("layout-only", &layout_only), run_app("native-root", &root_app)));
+        let second = scope.spawn(|| {
+            (
+                run_app("native-group", &group_app),
+                run_app("native-filter", &filter_app),
+            )
+        });
+        let ((native, root), (group, filter)) = (first.join().unwrap(), second.join().unwrap());
+        (native, root, group, filter)
+    });
     assert_eq!(native["native_slug"]["cache"], "private, no-store, max-age=0");
     // An app without a page at `/`: a new front page purges the whole site.
     assert_eq!(native["purged"]["front page"], true);
@@ -10255,9 +10285,91 @@ fn native_wordpress_pages_render_inside_react_layouts() {
 
     let seen = serde_json::json!({
         "layout-only": native,
-        "root": run_app("native-root", &root_app),
-        "group": run_app("native-group", &group_app),
+        "root": root_seen,
+        "group": group_seen,
     });
+
+    // WordPress's own lists follow the read rule for each visitor. A post with a password stays
+    // listed; feeds, /llms.txt and Markdown copies are a signed-out visitor's, whoever asks.
+    let all = serde_json::json!(["Hidden by app", "Open entry", "Sealed entry"]);
+    let allowed = serde_json::json!(["Open entry", "Sealed entry"]);
+    let none = serde_json::json!([]);
+    for (app, lists, readers) in [
+        (
+            "group",
+            &seen["group"]["lists"],
+            ["reader", "writer", "chief"].as_slice(),
+        ),
+        ("filter", &filter_seen["lists"], ["chief"].as_slice()),
+    ] {
+        // What a visitor the rule refuses still sees: nothing, or what the filter leaves.
+        let rest = if app == "group" { &none } else { &allowed };
+        for who in ["visitor", "reader", "writer", "chief"] {
+            let seen = &lists[who];
+            let reads = readers.contains(&who);
+            for surface in ["latest", "loop"] {
+                assert_eq!(
+                    seen[surface],
+                    if reads { all.clone() } else { rest.clone() },
+                    "{app} {who} {surface}: {lists}"
+                );
+            }
+            for surface in [
+                "category",
+                "month",
+                "search",
+                "embedding",
+                "comments",
+                "own page",
+                "embed page",
+            ] {
+                let shown = seen[surface]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|text| text.as_str().unwrap().starts_with("Hidden"));
+                assert_eq!(shown, reads, "{app} {who} {surface}: {lists}");
+            }
+            for surface in ["feed", "llms", "markdown"] {
+                let shown = seen[surface].as_array().unwrap();
+                assert!(
+                    !shown.iter().any(|text| text.as_str().unwrap().starts_with("Hidden")),
+                    "{app} {who} {surface}: {lists}"
+                );
+                assert_eq!(
+                    shown.contains(&serde_json::json!("Open entry")),
+                    app == "filter",
+                    "{app} {who} {surface}: {lists}"
+                );
+            }
+            // A visitor who may not read posts can't open the post that runs these.
+            if app == "group" && !reads {
+                assert_eq!(seen["queries"], serde_json::Value::Null, "{lists}");
+                continue;
+            }
+            let titles = if reads {
+                serde_json::json!(["Digest", "Hidden by app", "Open entry", "Protected: Sealed entry"])
+            } else {
+                serde_json::json!(["Digest", "Open entry", "Protected: Sealed entry"])
+            };
+            let count = titles.as_array().unwrap().len();
+            assert_eq!(
+                seen["queries"],
+                serde_json::json!({
+                    "get_posts": titles, "ids": titles, "any": titles,
+                    "named": if reads { serde_json::json!(["Hidden by app"]) } else { none.clone() },
+                    "counted": [count, count],
+                    "archives": reads,
+                    "beside": [if reads { "Hidden by app" } else { "Open entry" }],
+                    "comments": i32::from(reads),
+                }),
+                "{app} {who}: {lists}"
+            );
+        }
+        assert_eq!(lists["outside"], 4, "{app}: {lists}");
+    }
+    assert_eq!(filter_seen["lists"]["purged"], serde_json::json!([true, true, true]));
+    assert_eq!(filter_seen["lists"]["after"], false);
 
     for (kind, marker) in [("root", "ROOT-CHROME"), ("group", "GROUP-CHROME")] {
         let app = &seen[kind];

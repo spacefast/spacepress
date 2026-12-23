@@ -557,17 +557,19 @@ final class KindUrls {
 	 * a read rule's clauses (CoreAccess::postClauses) cover. Other types pass.
 	 *
 	 * @param array<string, mixed> $sp
+	 * @param ?string $alias what the query, and the clauses, call the posts table; null for its own name
 	 */
-	public static function scoped( string $type, array $sp, Connection $conn ): string {
+	public static function scoped( string $type, array $sp, Connection $conn, ?string $alias = null ): string {
 		global $wpdb;
+		$alias ??= $wpdb->posts;
 		if ( '' === ( $sp['whereJoins'] ?? $sp['joins'] ?? '' ) ) {
-			return $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type ) . ' OR (' . $conn->inlineParams( $sp['where'], $sp['params'] ) . '))';
+			return $wpdb->prepare( " AND ({$alias}.post_type <> %s", $type ) . ' OR (' . $conn->inlineParams( $sp['where'], $sp['params'] ) . '))';
 		}
 		// Scope joins inside an EXISTS subquery so multiple post types never share conflicting joins.
 		$sub_w = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
 
-		return $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type )
-			. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->posts}.ID AND ({$sub_w})))";
+		return $wpdb->prepare( " AND ({$alias}.post_type <> %s", $type )
+			. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$alias}.ID AND ({$sub_w})))";
 	}
 
 	/** @return list<string> the slugs from the root down to $term */

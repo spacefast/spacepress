@@ -43,8 +43,10 @@ function fetch_page( string $url, string $cookie = '' ): array {
 $site = wpSite(
 	$argv[1],
 	array(
-		'wpContent' => $argv[2],
-		'users'     => array( 'reader' => 'subscriber', 'writer' => 'author' ),
+		'wpContent'   => $argv[2],
+		'users'       => array( 'reader' => 'subscriber', 'writer' => 'author', 'chief' => 'editor' ),
+		// One visitor's list must not come out of the cache for the next.
+		'objectCache' => 'native-filter' === $argv[1],
 		'muPlugins' => array(
 			'uncached' => <<<'PHP'
 <?php
@@ -54,6 +56,23 @@ add_action('sp_purge_urls', static function (array $paths): void {
 add_shortcode('uncached', static function (): string {
     defined('DONOTCACHEPAGE') || define('DONOTCACHEPAGE', true);
     return 'Yours alone.';
+});
+// What theme and plugin code finds: the titles of each query, and what it counts.
+add_shortcode('queries', static function (): string {
+    $all = ['numberposts' => -1, 'orderby' => 'title', 'order' => 'ASC', 'category_name' => 'news'];
+    $titles = static fn (array $posts): array => array_map(static fn ($post): string => get_the_title($post), array_values(array_filter($posts)));
+    $hidden = (int) get_option('test_hidden');
+    $query = new WP_Query(['post_type' => ['post', 'page'], 'category_name' => 'news', 'posts_per_page' => 1, 'orderby' => 'title', 'order' => 'ASC']);
+    return '<pre>' . base64_encode((string) wp_json_encode([
+        'get_posts' => $titles(get_posts($all)),
+        'ids' => $titles(get_posts(['fields' => 'ids'] + $all)),
+        'any' => $titles(get_posts(['post_type' => 'any'] + $all)),
+        'named' => $titles(get_posts(['post_type' => 'any', 'post__in' => [$hidden]])),
+        'counted' => [$query->found_posts, $query->max_num_pages],
+        'archives' => str_contains(wp_get_archives(['type' => 'postbypost', 'echo' => 0]), 'Hidden by app'),
+        'beside' => $titles([get_adjacent_post(false, '', true)]),
+        'comments' => count(get_comments(['post_id' => $hidden])),
+    ])) . '</pre>';
 });
 add_action('wp_footer', static function (): void {
     is_page('late-cart') && define('DONOTCACHEPAGE', true);
@@ -246,8 +265,61 @@ foreach ( array( 'Members note', 'Locked note' ) as $title ) {
 	);
 }
 
+// WordPress's own lists of a kind with a read rule show each visitor what the rule lets them read.
+$lists = array();
+if ( isset( $plugin->schema->collections()['posts']['access']['read'] ) ) {
+	require_once ABSPATH . 'wp-admin/includes/taxonomy.php';
+	$news   = wp_create_category( 'News' );
+	$listed = static fn ( string $title, string $day, array $more = array() ): int => $publish( $title, $more + array( 'post_type' => 'post', 'post_category' => array( $news ), 'post_date' => "2024-05-$day 10:00:00" ) );
+	$open   = $listed( 'Open entry', '01' );
+	$hidden = $listed( 'Hidden by app', '02', array( 'post_excerpt' => 'Hidden excerpt' ) );
+	$listed( 'Sealed entry', '04', array( 'post_password' => 'locked' ) );
+	update_option( 'test_hidden', $hidden );
+	stick_post( $hidden );
+	wp_insert_comment( array( 'comment_post_ID' => $hidden, 'comment_content' => 'Said there', 'comment_approved' => 1 ) );
+	$latest = '<!-- wp:latest-posts {"postsToShow":50,"displayPostContent":true,"displayPostContentRadio":"full_post"} /-->';
+	$loop   = '<!-- wp:query {"queryId":1,"query":{"perPage":50,"postType":"post","inherit":false}} --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- wp:post-content /--><!-- /wp:post-template --></div><!-- /wp:query -->';
+	$embed  = "<!-- wp:embed {\"url\":\"" . get_permalink( $hidden ) . "\"} --><figure class=\"wp-block-embed\"><div class=\"wp-block-embed__wrapper\">\n" . get_permalink( $hidden ) . "\n</div></figure><!-- /wp:embed -->";
+	foreach ( array( 'Latest' => $latest, 'Loop' => $loop, 'Embedding' => $embed, 'Said' => '<!-- wp:latest-comments /-->' ) as $title => $content ) {
+		$publish( $title, array( 'post_content' => $content ) );
+	}
+	// A post that lists the others, so the list is also in its own feed entry.
+	$listed( 'Digest', '03', array( 'post_content' => "[queries]$latest" ) );
+	$beside = (string) wp_parse_url( get_permalink( $hidden ), PHP_URL_PATH );
+	foreach ( array( 'visitor' => '', 'reader' => $login( 'reader' ), 'writer' => $login( 'writer' ), 'chief' => $login( 'chief' ) ) as $who => $with ) {
+		foreach ( array(
+			'latest'     => '/latest/',
+			'loop'       => '/loop/',
+			'embedding'  => '/embedding/',
+			'comments'   => '/said/',
+			'search'     => '/?s=app',
+			'category'   => '/category/news/',
+			'month'      => '/2024/05/',
+			'feed'       => '/feed/',
+			'llms'       => '/llms.txt',
+			'markdown'   => '/latest.md',
+			'own page'   => $beside,
+			'embed page' => $beside . 'embed/',
+		) as $surface => $path ) {
+			$body                      = fetch_page( $url . $path, $with )['body'];
+			$lists[ $who ][ $surface ] = array_values( array_filter( array( 'Hidden by app', 'Hidden excerpt', 'Open entry', 'Sealed entry' ), static fn ( string $text ): bool => str_contains( $body, $text ) ) );
+		}
+		$digest                   = fetch_page( $url . wp_parse_url( get_permalink( get_page_by_path( 'digest', OBJECT, 'post' ) ), PHP_URL_PATH ), $with )['body'];
+		$lists[ $who ]['queries'] = preg_match( '#<pre>([A-Za-z0-9+/=]+)</pre>#', $digest, $m ) ? json_decode( (string) base64_decode( $m[1] ), true ) : null;
+	}
+	// Outside a page, code sees every row.
+	$lists['outside'] = count( get_posts( array( 'numberposts' => -1, 'category_name' => 'news' ) ) );
+	if ( 'native-filter' === $argv[1] ) {
+		// The rule starts to hide a record: the pages that listed it go, and their Markdown copies.
+		$lists['purged']   = $purges( '/latest/', static fn () => wp_update_post( array( 'ID' => $open, 'post_title' => 'Hidden by app' ) ) );
+		$lists['purged'][] = in_array( '/latest.md', $GLOBALS['test_purged'], true );
+		$lists['after']    = str_contains( fetch_page( "$url/latest/" )['body'], 'Open entry' );
+	}
+}
+
 echo json_encode(
 	array(
+		'lists'                 => $lists,
 		'purged'                => $purged,
 		'rules'                 => $rules,
 		'previews'              => $previews,

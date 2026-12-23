@@ -31,6 +31,10 @@ function logo( doc: Document, source: Element ) {
 		const path = doc.createElementNS( ns, 'path' );
 		path.setAttribute( 'd', child.getAttribute( 'd' ) ?? '' );
 		if ( child.getAttribute( 'fill-rule' ) === 'evenodd' ) path.setAttribute( 'fill-rule', 'evenodd' );
+		// Icon sets mark their bounding box with a path that paints nothing.
+		for ( const key of [ 'fill', 'stroke' ] ) {
+			if ( child.getAttribute( key ) === 'none' ) path.setAttribute( key, 'none' );
+		}
 		svg.append( path );
 	}
 	return svg;
@@ -409,8 +413,8 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 			outline: 2px solid var(--wp-admin-theme-color, currentColor); outline-offset: -3px;
 		}
 		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
-		/* Gutenberg breaks long words in every block. The site decides that in public. */
-		.is-root-container .block-editor-block-list__block { overflow-wrap: inherit }
+		/* Gutenberg breaks long words in every block. The site decides that for its components. */
+		.is-root-container :is(.sp-inline-block, .sp-react-island-block) { overflow-wrap: inherit }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit] { cursor: text }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit]:is(:focus-visible, :hover) {
 			outline: 2px solid AccentColor;
@@ -423,6 +427,8 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 			border-radius: 3px;
 		}
 	`;
+	// Gutenberg's iframe paints its body white outside any layer. Uncover what a site's layers say.
+	if ( styles.length > 0 ) canvas.textContent += ':where(body) { margin: revert-layer; background-color: revert-layer }';
 	doc.head.append( canvas );
 	const sheets = styles.map( ( href ) => {
 		const link = doc.createElement( 'link' );

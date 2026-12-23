@@ -205,12 +205,13 @@ it( 'keeps an outline icon visible and leaves its paint servers behind', () => {
 	document.body.append( frame );
 	const { body } = frame.contentDocument;
 	const dispose = mountCanvasStyles( body, `<nav><svg viewBox="0 0 24 24" fill="none" stroke="url(/paint)" stroke-width="2" stroke-linecap="round">
-		<path d="M5 12h14" /></svg></nav><div data-sp-page-slot></div>`, [] );
+		<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 12h14" /></svg></nav><div data-sp-page-slot></div>`, [] );
 	const icon = body.querySelector( 'svg' );
 	expect( icon ).toHaveAttribute( 'fill', 'none' );
 	expect( icon ).toHaveAttribute( 'stroke', 'currentColor' );
 	expect( icon ).toHaveAttribute( 'stroke-width', '2' );
 	expect( icon ).toHaveAttribute( 'stroke-linecap', 'round' );
+	expect( icon.querySelectorAll( 'path[stroke="none"][fill="none"]' ) ).toHaveLength( 1 );
 	dispose();
 	frame.remove();
 } );

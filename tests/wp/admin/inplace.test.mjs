@@ -75,7 +75,7 @@ test('edit the visible block, insert content, review revisions and return to the
   await mkdir(join(app, 'sp/app/layered'));
   await writeFile(join(app, 'sp/app/layered/layered.css'), `
     @layer base, utilities;
-    @layer base { p, ul, h2 { margin: 0; padding: 0; font-size: inherit; line-height: inherit } ul { list-style: none } }
+    @layer base { body { margin: 0; background-color: rgb(17, 17, 17); color: rgb(238, 238, 238) } p, ul, h2 { margin: 0; padding: 0; font-size: inherit; line-height: inherit } ul { list-style: none } }
     @layer utilities {
       .hidden { display: none }
       @media (min-width: 1px) { .wide\\:block { display: block } }
@@ -417,9 +417,10 @@ title: Grid example
   }
 
   await t.test('the canvas gives a page the styles its visitors get, without those of wp-admin', async () => {
-    const read = (main) => [...main.querySelectorAll('*')].filter((node) => node.textContent.trim()).map((node) => {
+    const read = (main) => [main.ownerDocument.body, ...main.querySelectorAll('*')].filter((node) => node.textContent.trim()).map((node) => {
       const style = getComputedStyle(node);
-      return [node.localName, ...['display', 'fontSize', 'fontWeight', 'lineHeight', 'fontFamily', 'color', 'backgroundColor', 'marginTop',
+      // Gutenberg makes its body a flow-root, which holds the blocks' margins in.
+      return [node.localName, node.localName === 'body' || style.display, ...['fontSize', 'fontWeight', 'lineHeight', 'fontFamily', 'color', 'backgroundColor', 'marginTop',
         'marginBottom', 'paddingLeft', 'paddingTop', 'listStyleType', 'overflowWrap', 'borderTopWidth'].map((name) => style[name])];
     });
     const page = await visit('admin');

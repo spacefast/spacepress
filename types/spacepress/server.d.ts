@@ -117,7 +117,7 @@ export interface MoneyFormat {
 export declare function parseMinorUnits(text: string, format: MoneyFormat): number;
 
 /**
- * The answer a page keeps between requests, refreshed in the background: what a page converted from
+ * The answer a page keeps between requests, refreshed after a visit finds it old: what a page converted from
  * Next.js does with `getStaticProps` and `revalidate`. Call it in the page at `path`.
  *
  * - `path`: the page's address, with its parameters as they are (`/posts/caffè`).
@@ -126,7 +126,8 @@ export declare function parseMinorUnits(text: string, format: MoneyFormat): numb
  *
  * `load` returns JSON text with a `revalidate` field: the seconds that answer stays fresh, or 0 for
  * ever. It runs as a signed-out visitor. Gives that text, or null when the build's answer still stands.
- * An old answer is returned at once, and WP-Cron runs `load` again. A failed run keeps the old answer.
+ * A visit that finds the answer old still gets it at once, and schedules one run of `load` with WP-Cron.
+ * Nothing runs on a timer. A failed run keeps the old answer.
  */
 export declare function revalidated(page: { path: string; build: number; seconds: number }, load: () => Promise<string>): Promise<string | null>;
 

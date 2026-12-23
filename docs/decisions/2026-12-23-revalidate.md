@@ -9,8 +9,13 @@ PHP, as `getServerSideProps` already did, and WordPress keeps its answers.
 `data/build.mjs` still writes the page with the build's answer, which the build renders to HTML. A page that needs
 more first calls `revalidated()` from `"spacepress/server"` (`SpacePress\Render\Revalidate`). It returns null while
 the build's answer is the latest one, and the kept answer otherwise. It never makes a visitor wait for a refresh.
-An old answer schedules one `wp_schedule_single_event`, whose arguments name the option, so WordPress itself drops
-duplicates. The event renders the page as a signed-out visitor. That runs the page's own code with its own
+
+A visit starts each refresh, and it is for that page only. The first visit to reach WordPress after the window gets
+the saved page and schedules one `wp_schedule_single_event`. Its arguments name the option, so WordPress itself drops
+duplicates. Nothing runs on a timer, and a page nobody visits is never refreshed. On a host that sets
+`DISABLE_WP_CRON`, the event waits for the host's own cron run.
+
+The event renders the page as a signed-out visitor. That runs the page's own code with its own
 parameters, so there is no second list of loaders to keep in step with the pages. A named lock allows one refresh
 of an answer at a time. At most 100 refreshes wait at once, because WordPress reads all of its events on every
 request. A later visit schedules the rest.

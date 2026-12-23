@@ -1179,7 +1179,7 @@ export const revalidate = 60;
 
 The default is 300 seconds, which is also the longest. Use `0` to render the page for every visitor. A prebuilt page can't export it.
 
-To keep the data itself between requests, and load it again in the background, call `revalidated()`:
+To keep the data itself between requests, and load it again after a visit finds it old, call `revalidated()`:
 
 ```tsx
 import { revalidated } from "spacepress/server";
@@ -1196,7 +1196,7 @@ export default async function Rates() {
 }
 ```
 
-`path` is the page's own address, with its parameters. The function returns JSON text whose `revalidate` field says how many seconds the answer stays fresh, or `0` for ever. An old answer is shown at once while WP-Cron loads the next. If that fails, the old one stays. When the answer changes, SpacePress purges the page. Everyone gets the same answer, so the function runs signed out. A layout that sends signed-out visitors away also stops the refresh, which the site's error log says. `build` and `seconds` are for pages that already hold an answer from their build, as [imported Next.js pages](/docs/getting-started/installation#static-data-after-the-build) do.
+`path` is the page's own address, with its parameters. The function returns JSON text whose `revalidate` field says how many seconds the answer stays fresh, or `0` for ever. A visit that finds the answer old still gets it at once, and schedules one refresh of that page with WP-Cron. Nothing runs on a timer, so a page nobody visits is never refreshed. On a host that sets `DISABLE_WP_CRON`, the refresh waits for the host's own cron run. If a refresh fails, the old answer stays. When the answer changes, SpacePress purges the page. Everyone gets the same answer, so the function runs signed out. A layout that sends signed-out visitors away also stops the refresh, which the site's error log says. `build` and `seconds` are for pages that already hold an answer from their build, as [imported Next.js pages](/docs/getting-started/installation#static-data-after-the-build) do.
 
 ### Check a public response
 

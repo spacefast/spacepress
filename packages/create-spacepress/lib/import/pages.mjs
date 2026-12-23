@@ -800,6 +800,6 @@ export function writeStatic(plan) {
   const count = plan.staticPages.length;
   plan.note(STATIC, `runs getStaticProps for ${count} page${count === 1 ? '' : 's'} before each build, so ${count === 1 ? 'it is' : 'they are'} in the HTML`);
   const shown = new Set(plan.staticPages.map((item) => item.file));
-  for (const file of plan.live) if (shown.has(file)) plan.note(file, 'its getStaticProps also runs in PHP on the site, for `revalidate` and for addresses getStaticPaths doesn\'t list. WordPress keeps each answer and loads it again in the background with WP-Cron. Set the environment variables it reads on the site too. A page whose data has changed since the build appears once its JavaScript runs, until the next build');
+  for (const file of plan.live) if (shown.has(file)) plan.note(file, 'its getStaticProps also runs in PHP on the site, for `revalidate` and for addresses getStaticPaths doesn\'t list. WordPress keeps each answer. The first visit after the window still gets the saved page and schedules one refresh of that page with WP-Cron, so a page nobody visits is never refreshed. Set the environment variables it reads on the site too. A page whose data has changed since the build appears once its JavaScript runs, until the next build');
   for (const [file, why] of plan.still) if (shown.has(file)) plan.note(file, `its data stays as it was at the last build. \`revalidate\` doesn't refresh it, and an address getStaticPaths doesn't list answers 404. PHP can't run its getStaticProps: ${why}`);
 }

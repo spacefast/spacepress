@@ -423,6 +423,15 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 			outline-offset: 3px;
 			border-radius: 3px;
 		}
+		/* An outline takes no room, so marked text stays where visitors see it. */
+		body[data-sp-mark-fields] .is-root-container :is(.sp-inline-preview, .sp-react-island-canvas) :is([data-sp-edit], [data-sp-edit-media]):not(:focus-visible, :hover) {
+			outline: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
+			outline-offset: 3px;
+		}
+		/* The pieces of one sentence sit side by side, where wider marks would cross. */
+		body[data-sp-mark-fields] .is-root-container :is(.sp-inline-preview, .sp-react-island-canvas) :is(span, a, b, strong, em, i, code)[data-sp-edit]:not(:focus-visible, :hover) {
+			outline-offset: 0;
+		}
 		.is-root-container [data-sp-revealed] {
 			outline: 2px solid AccentColor;
 			outline-offset: 4px;

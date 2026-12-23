@@ -109,9 +109,11 @@ try {
   await plan("a.cta").click();
   await page.keyboard.press("Escape");
   await plan("a.cta").click();
-  const linkUrl = page.locator(".sp-inline-link input");
-  await linkUrl.waitFor();
-  await linkUrl.fill("/signup");
+  const popover = page.locator(".sp-inline-link");
+  await popover.getByLabel("Text", { exact: true }).fill("Join");
+  await popover.getByRole("combobox").fill("/signup");
+  await popover.getByRole("button", { name: "Apply", exact: true }).click();
+  await popover.waitFor({ state: "detached" });
   out.plansAttributes = await attributes(plans);
   await canvas().locator(`[data-block='${plans}'] [data-sp-edit='tiers.0.name']`, { hasText: "Team" }).waitFor();
   out.plansShown = await plan(".sp-inline-preview").evaluate((n) => [...n.querySelectorAll("li.tier")].map((li) => li.textContent));

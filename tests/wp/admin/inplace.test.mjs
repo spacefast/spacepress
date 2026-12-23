@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compiler, expect, root, serveApp, signIn } from './serve-app.mjs';
+import { compiler, expect, root, serveApp, signIn, toggleView } from './serve-app.mjs';
 
 test('edit the visible block, insert content, review revisions and return to the page', async (t) => {
   const app = await mkdtemp(join(tmpdir(), 'sp-inplace-'));
@@ -194,11 +194,10 @@ title: Grid example
   await expect(host.getByRole('menuitem', { name: 'Insert after' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(selected).toHaveCSS('color', 'rgb(17, 119, 68)');
-  const styles = host.getByRole('button', { name: 'Use page styles' });
-  await styles.click();
+  await toggleView(host, 'Use page styles');
   await expect(canvas.locator('header')).toHaveCount(0);
   await expect(selected).not.toHaveCSS('color', 'rgb(17, 119, 68)');
-  await styles.click();
+  await toggleView(host, 'Use page styles');
   const heading = selected.locator('[data-sp-edit="text"]');
   const middle = await heading.evaluate((el) => {
     const range = el.ownerDocument.createRange();
@@ -434,8 +433,15 @@ title: Grid example
     // Without the page's styles, the canvas is WordPress's own again.
     const admin = () => canvas.locator('body').evaluate(() => document.getElementById('common-css').sheet.disabled);
     assert.equal(await admin(), true);
-    await host.getByRole('button', { name: 'Use page styles', exact: true }).click();
+    await toggleView(host, 'Use page styles');
     await expect.poll(admin).toBe(false);
+    // The choice is saved for the next page, as Gutenberg saves its own view options.
+    await page.reload();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(canvas.locator('.sp-inline-preview').first()).toBeVisible({ timeout: 30000 });
+    await expect.poll(admin).toBe(false);
+    await toggleView(host, 'Use page styles');
+    await expect.poll(admin).toBe(true);
     await page.close();
   });
 
@@ -468,9 +474,9 @@ title: Grid example
     await expect(replace.getByAltText('New cover')).toHaveCount(2);
     await action('Save').first().click();
     await host.getByText('updated.', { exact: false }).first().waitFor();
-    await styles.click();
+    await toggleView(host, 'Use page styles');
     await expect(replace).toHaveCount(0);
-    await styles.click();
+    await toggleView(host, 'Use page styles');
     await expect(replace.getByAltText('New cover').first()).toHaveAttribute('src', media.source_url);
     await nav.getByRole('button', { name: 'Back to page' }).click();
     await expect(page.locator('h1')).toHaveText('Updated notes');

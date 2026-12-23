@@ -126,6 +126,17 @@ body.spacepress-admin {
 		background: var( --sp-muted-hover );
 	}
 
+	// wp-admin sets these labels in small capitals.
+	.block-editor-link-control .components-base-control__label {
+		color: var( --sp-fg );
+		font: 500 13px/1.4 var( --sp-font-sans );
+		text-transform: none;
+	}
+
+	.block-editor-link-control input.components-text-control__input,
+	.block-editor-link-control input.components-input-control__input,
+	.block-editor-link-control .block-editor-url-input input { font: 400 13px/1.4 var( --sp-font-sans ); }
+
 	// Gutenberg still uses @wordpress/components for these actions. Use its
 	// own hover, busy animation and focus ring, including in forced colors.
 	.components-button:is(.is-primary, .is-secondary):not(.has-icon, .is-small, .is-pressed) {

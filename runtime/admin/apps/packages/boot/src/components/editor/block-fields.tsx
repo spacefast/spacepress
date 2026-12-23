@@ -2,6 +2,8 @@ import { SectionFields, buttonProps, type SectionFieldsProps } from '@spacepress
 import { MediaUpload, MediaUploadCheck } from '@wordpress/block-editor';
 import { addFilter } from '@wordpress/hooks';
 import { __ } from '@wordpress/i18n';
+import { select } from '@wordpress/data';
+import { store as editorStore } from '@wordpress/editor';
 import { Button } from '@wordpress/ui';
 
 type BlockFields = Omit< SectionFieldsProps, 'renderMedia' >;
@@ -19,6 +21,10 @@ const renderMedia: SectionFieldsProps[ 'renderMedia' ] = ( { value, onSelect } )
 		</MediaUploadCheck>
 	</>
 );
+
+// A React page is one locked block, so Gutenberg's Block tab holds the page's own content.
+addFilter( 'i18n.gettext_default', 'spacepress/editor', ( translation: string, text: string ) =>
+	text === 'Block' && select( editorStore ).getCurrentPostType() === 'sp_tsx_page' ? __( 'Content', 'spacepress-admin' ) : translation );
 
 // The runtime's content-blocks script registers the blocks and owns their attributes.
 // It has its own controls for editors without SpacePress Admin.

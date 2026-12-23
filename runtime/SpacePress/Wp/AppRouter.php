@@ -1923,6 +1923,11 @@ final class AppRouter {
 		return 'tsx' === ( $route['editing'] ?? null ) && $this->can_edit_tsx( $route['id'] ) ? $route['id'] : null;
 	}
 
+	/** Whether a React page answers this path, editable or not. */
+	public function serves_page( string $path ): bool {
+		return null !== $this->link_page( $path );
+	}
+
 	public function can_edit_tsx( string $route_id ): bool {
 		$path = $this->app['editableTsx'][ $route_id ]['path'] ?? null;
 		if ( null === $path || null !== $this->plugin->unavailable() || null !== $this->plugin->schema->frontend()

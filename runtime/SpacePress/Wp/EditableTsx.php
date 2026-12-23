@@ -61,8 +61,8 @@ final class EditableTsx {
 			self::POST_TYPE,
 			array(
 				'labels'          => array(
-					'name'          => __( 'App Pages' ),
-					'singular_name' => __( 'App Page' ),
+					'name'          => __( 'Pages' ),
+					'singular_name' => __( 'Page' ),
 				),
 				'public'          => false,
 				'show_ui'         => true,

@@ -8494,7 +8494,7 @@ fn component_blocks_edit_in_the_block_editor() {
         seen["plansAttributes"],
         serde_json::json!({
             "heading": "Pick",
-            "ctaLabel": "Start",
+            "ctaLabel": "Join",
             "ctaHref": "/signup",
             "tiers": [{ "name": "Team", "price": 9 }, { "name": "Free", "price": 0 }]
         }),
@@ -8513,7 +8513,7 @@ fn component_blocks_edit_in_the_block_editor() {
         serde_json::json!([
             "<span class=\"badge\">Fresh<b> 4</b></span>",
             "<aside class=\"callout callout-warning\" role=\"note\"><div class=\"callout-body\"> <p class=\"wp-block-paragraph\">Mind the gap.</p> </div></aside>",
-            "<section class=\"plans\"><h2>Pick</h2><ul><li class=\"tier\"><b>Team</b> $9</li><li class=\"tier\"><b>Free</b> $0</li></ul><a class=\"cta\" href=\"/signup\">Start</a></section>"
+            "<section class=\"plans\"><h2>Pick</h2><ul><li class=\"tier\"><b>Team</b> $9</li><li class=\"tier\"><b>Free</b> $0</li></ul><a class=\"cta\" href=\"/signup\">Join</a></section>"
         ]),
         "{seen}"
     );
@@ -11248,9 +11248,14 @@ export default function Home() {
     <p>Drop in on Saturdays to print a poster or bind a book.</p>
     <ul>{workshops.map((item) => <li>{item.title}</li>)}</ul>
     <a href="/studio">See studio hours</a>
+    <small>{["Open", "every", "week"].join(" ")}</small>
   </main>;
 }
 "#,
+        ),
+        (
+            "sp/app/code/page.tsx",
+            r#"export default function Code() { return <main><h1>{["Set", "in", "code"].join(" ")}</h1></main>; }"#,
         ),
         (
             "sp/app/studio/hours/page.tsx",

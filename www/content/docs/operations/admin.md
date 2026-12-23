@@ -134,11 +134,11 @@ Open **Pages** in Admin and edit the draft. The document title or a leading plai
 
 In local development, sign in from the bar on the public page and choose **Edit**. On a Space, use **Edit** in the Space Bar. For supported records, Gutenberg opens at the visible top-level block. Choose **Back to page** after saving. **Revisions** lets you compare saved versions when the content type keeps them.
 
-The canvas shows the compiled site layout and page styles where available. Navigation, footers and other layout elements provide context and stay outside the saved blocks. Layout scripts and navigation stay inactive. Toggle **Use page styles** to work without the surrounding design.
+The canvas shows the compiled site layout and page styles where available. Navigation, footers and other layout elements provide context and stay outside the saved blocks. Layout scripts and navigation stay inactive. Turn off **Use page styles** in **Options → Appearance** to work without the surrounding design.
 
 ### Edit a React page
 
-Choose **Edit homepage** or the page path under **Content** on Home. In `spacepress dev`, you can also visit a fixed path such as `/studio/`, sign in as an editor and choose **Edit**. Click a heading or list item in the page to change it. The sidebar lists the page's sections. Open one to change its text, links, images and lists. Choose **Save** to show the changes to visitors immediately. [Sync them back into the original TSX](/docs/integrations/markdown-sync#pull-page-edits) before changing that file in code.
+Choose **Edit homepage** or the page path under **Content** on Home. In `spacepress dev`, you can also visit a fixed path such as `/studio/`, sign in as an editor and choose **Edit**. Text you can change has a dashed outline. Click it to edit it in place, or turn the outlines off with **Mark editable text** in **Options → Appearance**. Click a link to change its text and address in one place, or to search for the page it should open. The sidebar lists the page's sections. Open one to change its text, links, images and lists. Text that the page's code sets says so when you click it. Choose **Save** to show the changes to visitors immediately. [Sync them back into the original TSX](/docs/integrations/markdown-sync#pull-page-edits) before changing that file in code.
 
 ```tsx
 // sp/app/studio/page.tsx

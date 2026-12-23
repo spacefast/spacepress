@@ -3,18 +3,18 @@ import apiFetch from '@wordpress/api-fetch';
 import { attachCanvasStyles, mountCanvasStyles, onCanvasLoad, type ImageFields, type ImageSlot } from './site-layout';
 import { BlockPlacement } from './block-placement';
 import { SectionFocus } from './section-focus';
-import { ModePicker, type useCanvasMode } from './canvas-mode';
+import { CANVAS_PREFERENCES, ModePicker, useCanvasPreference, type useCanvasMode } from './canvas-mode';
 import { ComponentLibrary } from './component-library';
 import { RevisionVersions } from './revision-versions';
 import { NewFromPage } from './new-from-page';
 import { IconButton } from '@wordpress/ui';
-import { arrowLeft, styles } from '@wordpress/icons';
-import { PostLastRevision, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
+import { arrowLeft } from '@wordpress/icons';
+import { EditorHistoryRedo, EditorHistoryUndo, PostLastRevision, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { store as blockStore } from '@wordpress/block-editor';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-import { useRefEffect } from '@wordpress/compose';
+import { useRefEffect, useViewportMatch } from '@wordpress/compose';
 import { __ } from '@wordpress/i18n';
 import { store as adminStore } from '../../store';
 import type { PageEditing } from '../../store/types';
@@ -22,7 +22,7 @@ import { isEmbedded } from '../../embed';
 import { returnPath } from '../../return-link';
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs
-const { interfaceStore } = unlock( editorPrivateApis );
+const { interfaceStore, MoreMenuPreferenceItem, ViewMoreMenuGroup } = unlock( editorPrivateApis );
 
 type SiteLayout = {
 	imageFields?: ImageFields;
@@ -80,7 +80,7 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 	const page = ! preview && target?.postType === postType && target.postId === postId ? target : null;
 	const [ body, setBody ] = useState< HTMLElement | null >( null );
 	const [ presentation, setPresentation ] = useState< PageEditing | null >( null );
-	const [ styled, setStyled ] = useState( true );
+	const styled = useCanvasPreference( 'pageStyles' );
 	const [ resolved, setResolved ] = useState< SiteLayout | null >( null );
 	const supported = ! preview && ! postType.startsWith( 'wp_' ) && /^[1-9][0-9]*$/.test( postId );
 	// The same editor stays mounted after the first save. Refresh the layout
@@ -194,10 +194,10 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 			consume
 		);
 	}, [ page, site, clientId, selectBlock ] );
-	return { page, site, pageStyles, images, body, setBody, deck: presentation === page, styleRef, focusRef, revisionsRef, styled, setStyled };
+	return { page, site, pageStyles, images, body, setBody, deck: presentation === page, styleRef, focusRef, revisionsRef };
 }
 
-export function PageNavigation( { page, site, pageStyles, styled, setStyled, body, deck, canvas, children }: {
+export function PageNavigation( { page, site, pageStyles, body, deck, canvas, children }: {
 	canvas: ReturnType< typeof useCanvasMode >;
 	body: HTMLElement | null;
 	deck: boolean;
@@ -205,8 +205,6 @@ export function PageNavigation( { page, site, pageStyles, styled, setStyled, bod
 	site: SiteLayout | null;
 	pageStyles: string[];
 	children: ReactNode;
-	styled: boolean;
-	setStyled: ( value: boolean ) => void;
 } ) {
 	function leave() {
 		if ( isEmbedded() && window.parent !== window ) {
@@ -220,18 +218,20 @@ export function PageNavigation( { page, site, pageStyles, styled, setStyled, bod
 			window.location.assign( returnPath() ?? '/' );
 		}
 	}
+	// Gutenberg leaves out Undo and Redo below this width.
+	const roomy = useViewportMatch( 'medium' );
 	return (
-		<nav className="spacepress-page-navigation" data-sp-page-exit={ page ? '' : undefined } aria-label={ __( 'Page editing', 'spacepress-admin' ) }>
+		<nav className="spacepress-page-navigation" data-fixed={ canvas.fixed || undefined } data-sp-page-exit={ page ? '' : undefined } aria-label={ __( 'Page editing', 'spacepress-admin' ) }>
 			{ page ? (
 				<IconButton variant="minimal" tone="neutral" icon={ arrowLeft }
 					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leave } />
 			) : children }
 			{ body && ! canvas.fixed && <ModePicker { ...canvas } /> }
-			{ ( site?.layout || pageStyles.length ) ? (
-				<IconButton variant="minimal" tone="neutral" icon={ styles }
-					label={ __( 'Use page styles', 'spacepress-admin' ) }
-					aria-pressed={ styled } onClick={ () => setStyled( ! styled ) } />
-			) : null }
+			{ ! roomy && <><EditorHistoryUndo size="compact" /><EditorHistoryRedo size="compact" /></> }
+			<ViewMoreMenuGroup>
+				{ canvas.mode === 'content' && <MoreMenuPreferenceItem scope={ CANVAS_PREFERENCES } name="markFields" label={ __( 'Mark editable text', 'spacepress-admin' ) } /> }
+				{ ( site?.layout || pageStyles.length > 0 ) && <MoreMenuPreferenceItem scope={ CANVAS_PREFERENCES } name="pageStyles" label={ __( 'Use page styles', 'spacepress-admin' ) } /> }
+			</ViewMoreMenuGroup>
 			{ page && body && ! canvas.fixed && <SectionFocus key={ page.postId } body={ body } deck={ deck }
 				initial={ page.block } design={ canvas.mode === 'design' } /> }
 			{ canvas.mode === 'design' && <>

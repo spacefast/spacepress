@@ -45,3 +45,13 @@ export async function signIn(page, name) {
   await page.locator('#user_login').fill(name);
   await page.locator('#user_pass').fill('spacepress-test-' + name);
 }
+
+/** Turns a view option on or off in the editor's Options menu, under Appearance. */
+export async function toggleView(editor, name) {
+  await editor.locator('.editor-header').getByRole('button', { name: 'Options', exact: true }).click();
+  await editor.getByRole('menuitem', { name: 'Appearance', exact: true }).click();
+  await editor.getByRole('menuitemcheckbox', { name, exact: true }).click();
+  await editor.getByRole('menuitemcheckbox', { name, exact: true }).press('Escape');
+  await editor.getByRole('menuitem', { name: 'Appearance', exact: true }).press('Escape');
+  await expect(editor.getByRole('menu')).toHaveCount(0);
+}

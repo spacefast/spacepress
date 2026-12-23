@@ -1497,6 +1497,11 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   color: var(--sp-muted-fg);
 }
 
+.sp-ui-content-shared {
+  color: var(--sp-muted-fg);
+  font-size: 12px;
+}
+
 .sp-ui-content-locked:empty {
   display: none;
 }
@@ -1648,6 +1653,11 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   field-sizing: content;
   resize: none;
   min-height: 0;
+}
+
+/* The shared input box is one line high. A sentence can wrap. */
+.sp-ui-content-sentence > :has(> .sp-ui-content-parts) {
+  height: auto;
 }
 
 .sp-ui-content-parts {

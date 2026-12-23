@@ -2,8 +2,18 @@ import { useLayoutEffect, useState } from 'react';
 import { Button, DropdownMenu, MenuGroup, MenuItem } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 import { brush, chevronDown, play, typography } from '@wordpress/icons';
+import { dispatch, useSelect } from '@wordpress/data';
+import { store as preferencesStore } from '@wordpress/preferences';
 
 type Mode = 'content' | 'design' | 'interact';
+
+// Both are in Options, under Appearance.
+export const CANVAS_PREFERENCES = 'spacepress-admin';
+dispatch( preferencesStore ).setDefaults( CANVAS_PREFERENCES, { markFields: true, pageStyles: true } );
+
+export function useCanvasPreference( name: 'markFields' | 'pageStyles' ) {
+	return useSelect( ( select ) => !! select( preferencesStore ).get( CANVAS_PREFERENCES, name ), [ name ] );
+}
 
 export function useCanvasMode( body: HTMLElement | null, postType: string, postId: string, preview: boolean ) {
 	const [ editing, setEditing ] = useState< 'content' | 'design' >( 'design' );
@@ -31,6 +41,8 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 				.editor-visual-editor__post-title-wrapper { display: none !important; }
 				/* Gutenberg's room to scroll past the last block. A component's page ends at its footer. */
 				body.editor-styles-wrapper::after { height: revert-layer; }
+				/* The page is one block, so a frame around the selected block says nothing. */
+				.is-root-container > .sp-inline-block::after { display: none !important; }
 				body.editor-styles-wrapper .is-root-container,
 				body.editor-styles-wrapper .is-root-container > .sp-inline-block {
 					max-width: none !important;
@@ -45,6 +57,12 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 			delete body.dataset.spEditorMode;
 		};
 	}, [ body, preview, mode, fixed ] );
+
+	// Only typing shows which text a field holds, so it is marked until the editor turns that off.
+	const marked = useCanvasPreference( 'markFields' );
+	useLayoutEffect( () => {
+		if ( body && ! preview ) body.toggleAttribute( 'data-sp-mark-fields', marked && mode === 'content' );
+	}, [ body, preview, marked, mode ] );
 
 	return { mode, fixed, choose, exit: () => setInteracting( false ) };
 }

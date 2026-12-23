@@ -1612,15 +1612,15 @@ final class AppRouter {
 		return $this->withheld[ $key ];
 	}
 
-	/** Runs $fn as WordPress sees a signed-out visitor, also for code that asks it who is signed in. */
-	private static function signed_out( \Closure $fn ): mixed {
+	/** Runs $render as WordPress sees a signed-out visitor, also for code that asks it who is signed in. */
+	private static function signed_out( \Closure $render ): mixed {
 		$user     = get_current_user_id();
 		$name     = 'wp-postpass_' . COOKIEHASH;
 		$password = $_COOKIE[ $name ] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Put back as it was, never used.
 		unset( $_COOKIE[ $name ] );
 		wp_set_current_user( 0 );
 		try {
-			return $fn();
+			return $render();
 		} finally {
 			wp_set_current_user( $user );
 			if ( null !== $password ) {

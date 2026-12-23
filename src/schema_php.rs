@@ -919,8 +919,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                         .collect();
                     format!(", 'preloads' => [{}]", items.join(", "))
                 };
+                let plan = pl
+                    .plan
+                    .as_ref()
+                    .map(|plan| format!(", 'plan' => {}", php_json(&serde_json::json!(plan))))
+                    .unwrap_or_default();
                 format!(
-                    "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]]",
+                    "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]{plan}]",
                     pl.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
                     opt(&pl.error),
                     pl.styles.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
@@ -1020,6 +1025,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let mut option_names = std::collections::BTreeSet::new();
         for file in app.files.values().filter(|file| !file.image_private) {
             for dep in &file.image_dependencies {
+                if let crate::schema::RouteDependency::Option { name } = dep {
+                    option_names.insert(name);
+                }
+            }
+        }
+        if let Some(plan) = app.page_layout.as_ref().and_then(|layout| layout.plan.as_ref())
+            && !matches!(plan.class, crate::schema::CacheClass::RequestPrivate)
+        {
+            for dep in &plan.dependencies {
                 if let crate::schema::RouteDependency::Option { name } = dep {
                     option_names.insert(name);
                 }

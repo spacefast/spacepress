@@ -10248,6 +10248,10 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativegroup\", admin: false });\n",
         ),
         (
+            "sp/schema.ts",
+            "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() }, access: { read: \"authenticated\" } });\n",
+        ),
+        (
             "sp/app/layout.tsx",
             "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <div className=\"outer-root\">{children}</div>;\n}\n",
         ),
@@ -10286,17 +10290,34 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     };
     let layout_only = dir.path().join("layout-only");
     std::fs::create_dir_all(layout_only.join("sp/app")).unwrap();
-    for file in ["spacepress.config.ts", "sp/app/layout.tsx"] {
-        std::fs::copy(root_app.join(file), layout_only.join(file)).unwrap();
-    }
+    std::fs::write(
+        layout_only.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativelayout\", admin: false, permalinks: { notes: \"/notes/:slug\", memos: \"/memos/:slug\" } });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        layout_only.join("sp/schema.ts"),
+        "import { collection, extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() } });\nexport const notes = collection({ title: f.text(), slug: f.slug({ source: \"title\" }).optional(), body: f.richText().optional() }, { title: \"title\", content: \"body\", drafts: true, access: { create: \"author\", update: \"author\" } });\nexport const memos = collection({ title: f.text(), slug: f.slug({ source: \"title\" }).optional(), body: f.richText().optional() }, { title: \"title\", content: \"body\", drafts: true, access: { read: \"authenticated\", create: \"author\", update: \"author\" } });\n",
+    )
+    .unwrap();
+    // This layout's metadata asks WordPress who is signed in, so no page inside it is shared.
+    std::fs::write(
+        layout_only.join("sp/app/layout.tsx"),
+        "import type { LayoutProps } from \"spacepress/app\";\nimport { is_user_logged_in } from \"spacepress/server/wp\";\nexport function metadata() {\n  return { description: is_user_logged_in() ? \"Hello\" : \"Sign in\" };\n}\nexport default function Root({ children }: LayoutProps) {\n  return <div className=\"app-shell\"><header>ROOT-CHROME</header><main>{children}</main></div>;\n}\n",
+    )
+    .unwrap();
     build(&layout_only);
     let native = run_app("layout-only", &layout_only);
+    assert_eq!(native["native_slug"]["cache"], "private, no-store, max-age=0");
+    // An app without a page at `/`: a new front page purges the whole site.
+    assert_eq!(native["purged"]["front page"], true);
     assert_eq!(native["home"]["status"], 404);
     assert!(native["home"]["body"].as_str().unwrap().contains("ROOT-CHROME"));
     assert_eq!(native["native_slug"]["status"], 200);
     assert!(native["native_slug"]["body"].as_str().unwrap().contains("ROOT-CHROME"));
 
     let seen = serde_json::json!({
+        "layout-only": native,
         "root": run_app("native-root", &root_app),
         "group": run_app("native-group", &group_app),
     });
@@ -10366,6 +10387,30 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             assert_eq!(body.contains("name=\"post_password\""), locked, "{kind} {route}");
             assert_eq!(body.contains("Unpublished body"), !locked, "{kind} {route}");
         }
+        // A save purges the permalink, so only that address of a public page may be shared.
+        let shared = "public, max-age=0, s-maxage=300, must-revalidate";
+        let private = "private, no-store, max-age=0";
+        assert_eq!(app["native_slug"]["cache"], shared, "{kind}: {app}");
+        for other in [
+            &app["native_other_query"],
+            &app["native_viewer_cookie"],
+            &app["native_cart_cookie"],
+            &app["native_opted_out"],
+            &app["native_opted_out_late"],
+        ] {
+            assert_eq!(other, private, "{kind}: {app}");
+        }
+        // Shared, and purged at the address it was cached under.
+        assert_eq!(
+            app["purged"],
+            serde_json::json!({
+                "parent renamed": [true, true],
+                "then hidden": true,
+                "parent deleted": [true, true],
+                "comment spam": [kind == "root", true],
+            }),
+            "{kind}: {app}"
+        );
         assert_eq!(app["missing"]["status"], 404, "{kind} missing: {app}");
         assert_eq!(app["missing"]["hasThemeParts"], false, "{kind} missing: {app}");
         let missing_body = app["missing"]["body"].as_str().unwrap();
@@ -10377,6 +10422,38 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             missing_body.contains("Page not found"),
             "{kind} missing: {missing_body}"
         );
+    }
+    // The group app's posts are for signed-in readers.
+    let shared = "public, max-age=0, s-maxage=300, must-revalidate";
+    let private = "private, no-store, max-age=0";
+    // Without a rule, and in an extended collection anyone may read, a locked post asks for its password.
+    for kind in ["root", "layout-only"] {
+        assert_eq!(
+            seen[kind]["rules"],
+            serde_json::json!({
+                "Members note": { "visitor": [200, if kind == "root" { shared } else { private }, true, false], "unlocked": [200, private, true, false], "reader": [200, private, true, false] },
+                "Locked note": { "visitor": [200, private, false, true], "unlocked": [200, private, true, false], "reader": [200, private, false, true] },
+            }),
+            "{kind}"
+        );
+    }
+    let hidden = serde_json::json!([404, private, false, false]);
+    assert_eq!(
+        seen["group"]["rules"],
+        serde_json::json!({
+            "Members note": { "visitor": hidden, "unlocked": hidden, "reader": [200, private, true, false] },
+            "Locked note": { "visitor": hidden, "unlocked": hidden, "reader": [200, private, false, true] },
+        })
+    );
+    for kind in ["notes", "memos"] {
+        assert_eq!(
+            seen["layout-only"]["previews"][kind]["writer"],
+            serde_json::json!([200, true]),
+            "{kind}"
+        );
+        for other in ["reader", "visitor"] {
+            assert_eq!(seen["layout-only"]["previews"][kind][other][1], false, "{kind} {other}");
+        }
     }
     // Multi-group app nests outer root layout around the `(site)` pageLayout.
     let group_native = seen["group"]["native_slug"]["body"].as_str().unwrap();

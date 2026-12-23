@@ -56,16 +56,48 @@ you don't declare, such as `?feed=`, WordPress answers it. `?rest_route=` is
 always WordPress's. A missing optional search value becomes `null`. Search
 fields accept scalar columns and literal defaults. Validate values in the page.
 The router rejects fields with `.validate()` or a default callback.
-Use `export const access = "authenticated"` to require sign-in.
-A layout can also check `user` and redirect, or leave out `children`. SpacePress applies
-that to the page's Markdown copy, its `<Live>` regions and `/llms.txt`, and stores a
-`page.md` below it as a private WordPress page. SpacePress updates that status when it
-installs a build, when someone publishes the page and, on self-hosted sites, once a day. A page
-with a password stays published, because WordPress removes the password of a private page. WordPress's REST API, search, feeds and
-sitemap don't run layouts for posts and collection items. Set those posts to private, or protect
-a collection with its own [access rule](/docs/core/queries-and-access#declarative-access-rules).
+See [Protect a private page](#protect-a-private-page) to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
+
+### Protect a private page
+
+Protect the page and its data separately. A page rule doesn't cover other ways to
+read the same records, such as the REST API.
+
+1. **The page.** Export `access` from the page, or from a layout to cover every page
+   below it. SpacePress checks it before any of the page's code runs. It also covers
+   the page's Markdown copy, `<Live>` regions and `/llms.txt`.
+2. **The data.** Give the collection a `read`
+   [access rule](/docs/core/queries-and-access#declarative-access-rules). It applies
+   wherever the records are read for a visitor.
+
+```tsx
+// sp/app/members/layout.tsx
+import type { LayoutProps } from "spacepress/app";
+
+export const access = "authenticated";
+
+export default function Members({ children }: LayoutProps) {
+  return <main>{children}</main>;
+}
+```
+
+Don't rely on a check inside a layout, such as `if (!user) redirect("/")`, to keep
+content private. Use it to choose what a visitor sees. SpacePress applies the result
+to the Markdown copy, `<Live>` regions and `/llms.txt`, and stores a `page.md` below
+the layout as a private WordPress page. That status can be out of date. While the page
+is still published, anyone can read it through WordPress's REST API and search. With
+`access` on the layout, SpacePress stores the page as private without running the
+layout, and it stays private unless an editor publishes it.
+
+- SpacePress updates it when it installs a build, when someone publishes the page and,
+  on self-hosted sites, once a day. If the layout fails at that moment, the status stays
+  as it was.
+- A page with a password stays published, because WordPress removes the password of a
+  private page.
+- WordPress's REST API, search, feeds and sitemap don't run layouts for posts and
+  collection items. Set those posts to private, or use a collection's access rule.
 
 ### Share a layout with Gutenberg
 

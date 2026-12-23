@@ -6,7 +6,7 @@ resolver = "3"
 [package]
 name = "spacepress"
 default-run = "spacepress"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 # The Rust compiler and CLI are pure MIT. The GPL-2.0-or-later WordPress PHP
 # runtime plugins are packaged and downloaded separately; see LICENSING.md.

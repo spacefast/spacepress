@@ -9906,6 +9906,11 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             serde_json::json!({ "page": 404, "id": 404, "twin": 404, "sitemap": false, "listed": true }),
             "the installer's sample page is not public until someone edits it ({kind}): {app}"
         );
+        assert_eq!(
+            app["sample_imported"],
+            serde_json::json!({ "page": 200, "id": 200, "twin": 200, "sitemap": true, "listed": true }),
+            "someone's own page under the installer's title stays public ({kind}): {app}"
+        );
         assert_eq!(app["sample_chosen"], true, "{kind}: {app}");
         assert_eq!(
             app["sample_edited"],

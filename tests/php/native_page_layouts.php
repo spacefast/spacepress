@@ -111,6 +111,13 @@ $sample = static function () use ( $url ): array {
 	);
 };
 $sample_untouched = $sample();
+// Someone's own page, imported at #2 with the installer's title, slug and dates.
+$sample_text = get_post( 2 )->post_content;
+$wpdb->update( $wpdb->posts, array( 'post_content' => '<!-- wp:paragraph --><p>We bake bread in Ghent.</p><!-- /wp:paragraph -->' ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+$sample_imported = $sample();
+$wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
 // Chosen as the posts page, it is the owner's.
 update_option( 'page_for_posts', 2 );
 $sample_chosen = $sample();
@@ -144,6 +151,7 @@ echo json_encode(
 		'wrong_password'        => $summary( fetch_page( "$url/private-preview/", $cookie( 'wrong' ) ) ),
 		'unlocked'              => $summary( fetch_page( "$url/private-preview/", $cookie( 'locked' ) ) ),
 		'sample_untouched'      => $sample_untouched,
+		'sample_imported'       => $sample_imported,
 		'sample_chosen'         => $sample_chosen['sitemap'],
 		'sample_edited'         => $sample_edited,
 		'missing'               => $summary( fetch_page( "$url/does-not-exist/" ) ),

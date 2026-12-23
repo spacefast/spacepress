@@ -1728,10 +1728,10 @@ const withSyncEvent = (fn) => fn;
     serde_json::from_slice(&js_out.stdout).unwrap()
 }
 
-/// The loader keeps only a React component's signature, so one the build doesn't bundle compiled to
-/// a function that returns null: the page rendered without it and nothing said why.
+/// The loader keeps only a React component's signature, so one outside sp/components/, or exported
+/// only as the default, compiled to a function that returns null: the page rendered without it and nothing said why.
 #[test]
-fn a_react_component_the_build_does_not_bundle_is_refused() {
+fn a_react_component_the_server_cannot_render_is_refused() {
     let counter = |export: &str| {
         format!(
             "\"use client\";\nimport React, {{ useState }} from \"react\";\n{export} function Counter() {{ const [n, setN] = useState(0); return <button onClick={{() => setN(n + 1)}}>{{n}}</button>; }}\n"
@@ -1772,7 +1772,7 @@ fn a_react_component_the_build_does_not_bundle_is_refused() {
     ] {
         let err = compile_err(project(&files).path());
         assert!(
-            err.contains("`Counter` is a React component the build doesn't bundle")
+            err.contains("the server can't render the React component `Counter` from this file or export")
                 && err.contains("under sp/components/, export it by name"),
             "{}: {err}",
             files[0].0

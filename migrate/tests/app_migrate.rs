@@ -1144,10 +1144,10 @@ fn spacefast_content_only_root_adopts_native_posts_and_maps_realtime() {
             )
         })
         .collect();
-    // One error for the directory, located at its first file; nothing is carried as static.
+    // One error for the directory, located at its first post. 0.8 read no posts below it.
     assert_eq!(
         errors,
-        [("Z08_OMITTED_POSTS", "/content/posts", "content/posts/2026/later.html")],
+        [("Z08_OMITTED_POSTS", "/content/posts", "content/posts/hello.md")],
         "{refused:#}"
     );
     // A declared `collections.posts` turned off 0.8's structural default, so 0.8 only served the
@@ -1863,8 +1863,20 @@ fn a_client_entry_in_content_leaves_the_content_beside_it() {
     carried.sort();
     assert_eq!(carried, ["guide.md"], "{report:#}");
 
+    // 0.8 read the documents directly in content/posts/ as posts: a helper beside them was only code,
+    // and any other file only served.
+    std::fs::create_dir_all(site.join("content/posts/2026")).unwrap();
+    std::fs::write(site.join("content/posts/helpers.ts"), "export const x = 1;\n").unwrap();
+    std::fs::write(site.join("content/posts/notes.txt"), "Notes\n").unwrap();
+    std::fs::write(site.join("content/posts/2026/later.html"), "<p>Later</p>\n").unwrap();
+    let out = temp.path().join("helpers-out");
+    let (ok, report) = migrate(&site, &out, &["--space", "spc_migrate_test"]);
+    assert!(ok, "{report:#}");
+    let posts = out.join("public/content/posts");
+    assert!(posts.join("notes.txt").is_file() && posts.join("2026/later.html").is_file());
+    assert!(!posts.join("helpers.ts").exists());
+
     // What can't be carried is still refused, native posts among it.
-    std::fs::create_dir(site.join("content/posts")).unwrap();
     std::fs::write(site.join("content/posts/hello.md"), "# Hello\n").unwrap();
     std::fs::write(site.join("content/logo.png"), [0x89, 0x50, 0xff]).unwrap();
     let refused = |site: &Path, flags: &[&str]| -> Vec<(String, String)> {
@@ -1881,6 +1893,15 @@ fn a_client_entry_in_content_leaves_the_content_beside_it() {
         ("Z08_OMITTED_POSTS".to_string(), "content/posts/hello.md".to_string()),
     ];
     assert_eq!(refused(&site, &[]), expected);
+    // Every document 0.8 had a reader for, whatever the case of its extension.
+    std::fs::remove_file(site.join("content/posts/hello.md")).unwrap();
+    for post in ["a.markdown", "a.HTML", "a.htm", "a.blocks", "a.tsx"] {
+        let file = site.join("content/posts").join(post);
+        std::fs::write(&file, "Hello\n").unwrap();
+        let name = format!("content/posts/{post}");
+        assert_eq!(refused(&site, &[])[1], ("Z08_OMITTED_POSTS".to_string(), name));
+        std::fs::remove_file(file).unwrap();
+    }
 
     // The same for a client app without pages, whose own stylesheet travels once.
     let app = temp.path().join("app");

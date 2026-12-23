@@ -117,6 +117,16 @@ const REPOSITORY_ROOTS: &[&str] = &[".github", "test", "tests", "tools"];
 const CODE: &[&str] = &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
 /// zero-compile's `TYPESCRIPT_SOURCE_FILE`, never served wherever it is.
 const TYPESCRIPT: &[&str] = &["ts", "tsx", "mts", "cts"];
+/// The files 0.8 read as the Space's posts: zero-compile listed `content/posts/` itself, not the
+/// folders in it, and kept what `contentSyncFormatForSource` has a reader for.
+fn native_post(relative: &str) -> bool {
+    const FORMATS: &[&str] = &["md", "markdown", "html", "htm", "blocks", "tsx"];
+    relative
+        .strip_prefix("content/posts/")
+        .filter(|file| !file.contains('/'))
+        .and_then(|file| file.rsplit_once('.'))
+        .is_some_and(|(_, extension)| FORMATS.contains(&extension.to_ascii_lowercase().as_str()))
+}
 /// The rule files 0.8 compiled into routing instead of serving. The candidate doesn't carry them:
 /// in public/ they would publish at the root, which this converter hasn't shown to apply the same.
 const RULE_FILES: &[&str] = &["_redirects", "_headers"];
@@ -562,11 +572,11 @@ pub(super) fn sweep(
             continue;
         }
         // zero-compile's ZERO_STRUCTURAL_COLLECTIONS: without a declared `collections.posts`, 0.8
-        // rebuilt content/posts/ into the Space's native posts on every publish (and also served the
-        // files). The candidate adopts the existing post rows but doesn't rebuild them, so its posts
-        // would stop following these files. A declared `posts` collection had no such default:
-        // 0.8 only served the files, as the candidate does, and its `sync` has its own error.
-        if name.starts_with("content/posts/") && !declares_posts {
+        // rebuilt the documents in content/posts/ into the Space's native posts on every publish (and
+        // also served them). The candidate adopts the existing post rows but doesn't rebuild them, so
+        // its posts would stop following these files. A declared `posts` collection had no such
+        // default: 0.8 only served the files, as the candidate does, and its `sync` has its own error.
+        if native_post(&name) && !declares_posts {
             if !posts_reported {
                 posts_reported = true;
                 errors.push(file(fail(

@@ -1140,5 +1140,10 @@
     "name": "arrayFromRangeReceiver",
     "expression": "Array.from({ length: 2 }, function shift(this:{add:number}, _, i){return i + this.add;}, {add: 4})",
     "fold": true
+  },
+  {
+    "name": "collectionLookups",
+    "expression": "[new Set([1, 2, 2]).size, new Set([1, NaN]).has(NaN), new Set([-0]).has(0), new Set(['1']).has('2'), new Map([['a', 1], ['a', 2]]).get('a'), new Map([['a', 1]]).has('b')]",
+    "fold": true
   }
 ]

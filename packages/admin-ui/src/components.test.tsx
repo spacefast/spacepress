@@ -1538,6 +1538,48 @@ describe("@spacepress/admin-ui components", () => {
     expect(fileInput).toHaveClass("sp-ui-sr-only");
   });
 
+  test("a media field lists an image uploaded after the form loaded, and keeps its label on reopening", async () => {
+    let library: Array<{ id: number; title: { rendered: string } }> = [];
+    let reopened: Promise<void> | undefined;
+    const client = makeClient(async (req) => {
+      if (!req.path.startsWith("/wp/v2/media?")) return { status: 404, headers: {}, body: {} };
+      await reopened;
+      return { status: 200, headers: {}, body: library };
+    });
+
+    function Harness() {
+      const [values, setValues] = useState<Row>({ cover: null });
+      return (
+        <AdminClientProvider client={client}>
+          <Fields
+            fields={columns({ cover: { type: "media" } })}
+            values={values}
+            onChange={(key, value) => setValues((prev) => ({ ...prev, [key]: value }))}
+          />
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<Harness />);
+    const combo = screen.getByRole("combobox", { name: "Cover" });
+    await user.click(combo);
+    await screen.findByText("No matching records");
+    await user.keyboard("{Escape}");
+
+    library = [{ id: 55, title: { rendered: "Harbor" } }];
+    await user.click(combo);
+    await user.click(await screen.findByRole("option", { name: "Harbor" }));
+    expect(combo).toHaveValue("Harbor");
+
+    const held = Promise.withResolvers<void>();
+    reopened = held.promise;
+    await user.click(combo);
+    expect(combo).toHaveValue("Harbor");
+    await act(async () => held.resolve());
+    await screen.findByRole("option", { name: "Harbor" });
+  });
+
   test("ReferenceField prevents form submission when pressing Enter while open", async () => {
     const client = makeClient((req) => {
       if (req.path === "/spacepress/v1") {

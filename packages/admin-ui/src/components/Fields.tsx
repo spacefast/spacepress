@@ -177,6 +177,7 @@ function ReferenceField({
   const client = useAdminClient();
   const [query, setQuery] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [opened, setOpened] = useState(0);
   const [picked, setPicked] = useState<{
     client: typeof client;
     reference: Column["reference"];
@@ -212,7 +213,7 @@ function ReferenceField({
       }
       return client.searchMedia(search, signal);
     },
-    [client, column.reference?.collection, column.reference?.column, search],
+    [client, column.reference?.collection, column.reference?.column, search, opened],
   );
 
   const selected = scalar(value);
@@ -256,7 +257,11 @@ function ReferenceField({
           else if (reason === "clear-press") setQuery(null);
         }}
         onOpenChange={(open) => {
-          if (!open) setQuery(null);
+          if (!open) return setQuery(null);
+          // Records and media can be added after the form loads, so ask again.
+          // Keep the selected label while the new list is on its way.
+          if (match) setPicked({ client, reference: column.reference, option: match });
+          setOpened((count) => count + 1);
         }}
         onValueChange={(next, details) => {
           if (details.reason === "escape-key") return details.cancel();

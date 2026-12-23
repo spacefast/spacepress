@@ -698,6 +698,18 @@ final class Cache {
 		}
 	}
 
+	/** What a native page's render read: the post it shows or takes its address from ({@see record()}). */
+	public static function post_key( int $id ): string {
+		return 'post:' . $id;
+	}
+
+	/** A post was written: the native pages that show it, or have it in their address, wherever they were when they rendered. */
+	public static function post_written( int $id ): void {
+		if ( self::listening() ) {
+			self::changed( self::post_key( $id ), '*', true );
+		}
+	}
+
 	/** Extensions::onWritten: inside the write's transaction; Wp\Purges announces after commit. */
 	public static function written( string $op, string $collection, array $row, ?array $previous ): void {
 		if ( ! self::listening() ) {

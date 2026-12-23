@@ -47,6 +47,9 @@ $site = wpSite(
 		'muPlugins' => array(
 			'uncached' => <<<'PHP'
 <?php
+add_action('sp_purge_urls', static function (array $paths): void {
+    $GLOBALS['test_purged'] = array_merge($GLOBALS['test_purged'] ?? [], $paths);
+});
 add_shortcode('uncached', static function (): string {
     defined('DONOTCACHEPAGE') || define('DONOTCACHEPAGE', true);
     return 'Yours alone.';
@@ -172,8 +175,60 @@ $summary = static function ( array $res ): array {
 	);
 };
 
+// Each write purges the address the page was cached under, also one it no longer has.
+$purges  = static function ( string $path, callable $write ) use ( $url ): array {
+	\SpacePress\Wp\Purges::flush();
+	$cache                  = fetch_page( $url . $path )['cache'];
+	$GLOBALS['test_purged'] = array();
+	$write();
+	\SpacePress\Wp\Purges::flush();
+	return array( str_starts_with( $cache, 'public' ), in_array( $path, $GLOBALS['test_purged'], true ) );
+};
+$publish = static fn ( string $title, array $more = array() ): int => wp_insert_post(
+	$more + array(
+		'post_type'    => 'page',
+		'post_title'   => $title,
+		'post_name'    => sanitize_title( $title ),
+		'post_status'  => 'publish',
+		'post_content' => "$title body",
+	)
+);
+$parent  = $publish( 'Parent' );
+$child   = $publish( 'Child', array( 'post_parent' => $parent ) );
+$orphan  = $publish( 'Orphan', array( 'post_parent' => $publish( 'Leaving' ) ) );
+$entry   = $publish( 'Entry', array( 'post_type' => 'post' ) );
+$comment = wp_insert_comment( array( 'comment_post_ID' => $entry, 'comment_content' => 'Buy now', 'comment_approved' => 1 ) );
+$fronts  = array( $publish( 'Front one' ), $publish( 'Front two' ) );
+$purged  = array(
+	'parent renamed' => $purges( '/parent/child/', static fn () => wp_update_post( array( 'ID' => $parent, 'post_name' => 'moved' ) ) ),
+);
+// A render that began before the last write can refill the old address: the next write purges it again.
+$GLOBALS['test_purged'] = array();
+wp_update_post( array( 'ID' => $child, 'post_status' => 'private' ) );
+\SpacePress\Wp\Purges::flush();
+$purged['then hidden']    = in_array( '/parent/child/', $GLOBALS['test_purged'], true );
+$purged['parent deleted'] = $purges( '/leaving/orphan/', static fn () => wp_delete_post( (int) get_post( $orphan )->post_parent, true ) );
+$purged['comment spam']   = $purges( (string) wp_parse_url( get_permalink( $entry ), PHP_URL_PATH ), static fn () => wp_spam_comment( $comment ) );
+if ( 'layout-only' === $argv[1] ) {
+	update_option( 'show_on_front', 'page' );
+	update_option( 'page_on_front', $fronts[0] );
+	$purged['front page'] = $purges( '/', static fn () => update_option( 'page_on_front', $fronts[1] ) );
+	update_option( 'show_on_front', 'posts' );
+}
+// The kind's read rule holds on WordPress's own address too.
+$rules = array();
+foreach ( array( 'Members note', 'Locked note' ) as $title ) {
+	$publish( $title, array( 'post_type' => 'post', 'post_password' => 'Locked note' === $title ? 'locked' : '' ) );
+	$path            = (string) wp_parse_url( get_permalink( get_page_by_path( sanitize_title( $title ), OBJECT, 'post' ) ), PHP_URL_PATH );
+	$answer          = fetch_page( $url . $path );
+	$rules[ $title ] = array( $answer['status'], $answer['cache'], str_contains( $answer['body'], "$title body" ), str_contains( $answer['body'], 'post_password' ) );
+}
+
 echo json_encode(
 	array(
+		'purged'                => $purged,
+		'rules'                 => $rules,
+		'native_cart_cookie'    => fetch_page( "$url/legal-notice/", \SpacePress\Commerce\Module::sessionCookie() . '=1' )['cache'],
 		'stylesheet'            => get_stylesheet(),
 		'draft_layout'          => $draft_layout,
 		'saved_layout'          => $saved_layout,

@@ -10185,6 +10185,10 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativegroup\", admin: false });\n",
         ),
         (
+            "sp/schema.ts",
+            "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() }, access: { read: \"authenticated\" } });\n",
+        ),
+        (
             "sp/app/layout.tsx",
             "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <div className=\"outer-root\">{children}</div>;\n}\n",
         ),
@@ -10235,6 +10239,8 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     build(&layout_only);
     let native = run_app("layout-only", &layout_only);
     assert_eq!(native["native_slug"]["cache"], "private, no-store, max-age=0");
+    // An app without a page at `/`: a new front page purges it.
+    assert_eq!(native["purged"]["front page"][1], true);
     assert_eq!(native["home"]["status"], 404);
     assert!(native["home"]["body"].as_str().unwrap().contains("ROOT-CHROME"));
     assert_eq!(native["native_slug"]["status"], 200);
@@ -10317,11 +10323,23 @@ fn native_wordpress_pages_render_inside_react_layouts() {
         for other in [
             &app["native_other_query"],
             &app["native_viewer_cookie"],
+            &app["native_cart_cookie"],
             &app["native_opted_out"],
             &app["native_opted_out_late"],
         ] {
             assert_eq!(other, private, "{kind}: {app}");
         }
+        // Shared, and purged at the address it was cached under.
+        assert_eq!(
+            app["purged"],
+            serde_json::json!({
+                "parent renamed": [true, true],
+                "then hidden": true,
+                "parent deleted": [true, true],
+                "comment spam": [kind == "root", true],
+            }),
+            "{kind}: {app}"
+        );
         assert_eq!(app["missing"]["status"], 404, "{kind} missing: {app}");
         assert_eq!(app["missing"]["hasThemeParts"], false, "{kind} missing: {app}");
         let missing_body = app["missing"]["body"].as_str().unwrap();
@@ -10334,6 +10352,18 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             "{kind} missing: {missing_body}"
         );
     }
+    // The group app's posts are for signed-in readers.
+    let shared = "public, max-age=0, s-maxage=300, must-revalidate";
+    let private = "private, no-store, max-age=0";
+    assert_eq!(
+        seen["root"]["rules"],
+        serde_json::json!({ "Members note": [200, shared, true, false], "Locked note": [200, private, false, true] })
+    );
+    assert_eq!(
+        seen["group"]["rules"]["Members note"],
+        serde_json::json!([404, private, false, false])
+    );
+    assert_eq!(seen["group"]["rules"]["Locked note"][0], 404);
     // Multi-group app nests outer root layout around the `(site)` pageLayout.
     let group_native = seen["group"]["native_slug"]["body"].as_str().unwrap();
     assert!(group_native.contains("outer-root"), "{group_native}");

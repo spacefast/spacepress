@@ -569,6 +569,34 @@ foreach ( array( 'page_on_front', 'page_for_posts' ) as $option ) {
 	eq( "a sample page chosen as $option is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
 	update_option( $option, $chosen );
 }
+// An import can put someone's own page at #2 with the installer's title and slug, never saved since.
+$sample_text = get_post( 2 )->post_content;
+foreach ( array(
+	'replaced' => '<!-- wp:paragraph --><p>We bake bread in Ghent.</p><!-- /wp:paragraph -->',
+	'extended' => $sample_text . '<!-- wp:paragraph --><p>We bake bread in Ghent.</p><!-- /wp:paragraph -->',
+	'pictured' => $sample_text . '<!-- wp:image --><figure class="wp-block-image"><img src="/bakery.jpg" alt=""/></figure><!-- /wp:image -->',
+	'dynamic'  => $sample_text . '<!-- wp:latest-posts /-->',
+	'empty'    => '',
+) as $how => $content ) {
+	$wpdb->update( $wpdb->posts, array( 'post_content' => $content ), array( 'ID' => 2 ) );
+	clean_post_cache( 2 );
+	eq( "a sample page with $how text is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	eq( "a sample page with $how text shows Pages in the admin menu", Editing::pages_relevant( $plugin ), true );
+}
+// A changed address or language must not matter: the link is not compared, and other words are the owner's.
+$wpdb->update( $wpdb->posts, array( 'post_content' => str_replace( admin_url(), 'https://old.example/wp-admin/', $sample_text ) ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+eq( 'the installer\'s text from another address is still the installer\'s', Editing::untouched_starter_page( get_post( 2 ) ), true );
+$translated = static fn ( string $text, string $source ): string => '...or something like this:' === $source ? '...oder so etwas wie:' : $text;
+add_filter( 'gettext', $translated, 10, 2 );
+eq( 'text in another language than the site runs in is the owner\'s', Editing::untouched_starter_page( get_post( 2 ) ), false );
+remove_filter( 'gettext', $translated, 10 );
+// WordPress before the block editor installed the same words in plain HTML.
+$wpdb->update( $wpdb->posts, array( 'post_content' => preg_replace( '/<!--.*?-->/', '', $sample_text ) ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+eq( 'the same words in older markup are still the installer\'s', Editing::untouched_starter_page( get_post( 2 ) ), true );
+$wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
 $native_page = wp_insert_post(
 	array(
 		'post_type'   => 'page',

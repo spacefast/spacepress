@@ -598,7 +598,10 @@ pub fn intl_option_hint(kind: IntlKind, options: Option<&crate::ir::ArrEl>) -> O
         })
         .find_map(|(name, value)| {
             let (text, near) = match &value.kind {
+                // JavaScript converts "05" to 5, so text is left to the runtime.
+                ExprKind::Str(_) if name == "roundingIncrement" => return None,
                 ExprKind::Str(text) => (text.clone(), true),
+                ExprKind::Num(n) if *n > 5000.0 => (n.to_string(), false),
                 ExprKind::Num(n) => (n.floor().to_string(), false),
                 _ => return None,
             };

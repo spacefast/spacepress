@@ -5,6 +5,8 @@ const rounded = { maximumFractionDigits: 0, roundingMode: "halfEven", roundingIn
 new Intl.NumberFormat("en-US", rounded);
 const whole = { minimumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" };
 (10.25).toLocaleString("en-US", whole);
-// @ts-expect-error a rounding mode is text
-new Intl.NumberFormat("en-US", { roundingMode: 5 });
+const text = { maximumFractionDigits: 0, roundingIncrement: "5" };
+(10).toLocaleString("en-US", text);
+declare const settings: { maximumFractionDigits: number; roundingIncrement: string | null; roundingMode: string | null; trailingZeroDisplay: unknown };
+new Intl.NumberFormat("en-US", settings);
 export {};

@@ -136,14 +136,14 @@ export type DeletedMode = "exclude" | "include" | "only";
 export type Awaitable<T> = T | Promise<T>;
 
 /**
- * `Intl.NumberFormat` options newer than the ES2022 library. Any string or number is accepted, so options
- * kept in a variable work without `as const`. Inheriting them also fits a project with the ES2023 library.
+ * `Intl.NumberFormat` options newer than the ES2022 library. Any value is accepted, because JavaScript converts it:
+ * options kept in a variable work without `as const`. Inheriting them also fits a project with the ES2023 library.
  */
 interface RoundingOptions {
   /** 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500 or 5000. */
-  roundingIncrement?: number | undefined;
-  roundingMode?: "ceil" | "floor" | "expand" | "trunc" | "halfCeil" | "halfFloor" | "halfExpand" | "halfTrunc" | "halfEven" | (string & {}) | undefined;
-  trailingZeroDisplay?: "auto" | "stripIfInteger" | (string & {}) | undefined;
+  roundingIncrement?: {} | null | undefined;
+  roundingMode?: "ceil" | "floor" | "expand" | "trunc" | "halfCeil" | "halfFloor" | "halfExpand" | "halfTrunc" | "halfEven" | {} | null | undefined;
+  trailingZeroDisplay?: "auto" | "stripIfInteger" | {} | null | undefined;
 }
 
 declare global {

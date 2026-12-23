@@ -581,6 +581,7 @@ $library = static function (): int {
 $name = array(
 	'filename' => 'Harbour at dusk.png',
 	'alt'      => 'A "quiet" harbour',
+	'title'    => " The <b>\"old\"</b>\n harbour ",
 );
 eq( 'media begins', upload_begin( 'media', $media, $picture, $alice, $name )['status'], 201 );
 upload_part( 'media', $media, 0, substr( $picture, 0, 50 ), $alice );
@@ -616,6 +617,7 @@ $done = upload_part( 'media', $media, 50, substr( $picture, 50 ), $alice );
 $item = $done['data']['file'];
 eq( 'the last part answers the media item', array( $done['status'], $item['mime'], $item['width'], $item['height'], $item['alt'], $library() - $count ), array( 200, 'image/png', 40, 30, 'A "quiet" harbour', 1 ) );
 eq( 'it is the item GET /media answers', upload_send( 'GET', "media/{$item['id']}", $alice )['data'], $item );
+eq( 'it has the title it was sent with, as one line of plain text', get_post( $item['id'] )->post_title, 'The "old" harbour' );
 eq( 'its file has the name it came with', basename( (string) get_attached_file( $item['id'] ) ), 'Harbour-at-dusk.png' );
 // On a network the limit includes the remaining space, which the stored file has used up.
 update_option( 'sp_test_upload_limit', '1' );
@@ -631,6 +633,8 @@ $key  = $id();
 $two  = array( $sent( $key ), $sent( $key ) );
 eq( 'a whole picture sent twice is stored once', array( $two[0]['status'], $two[1]['data'], $library() - $count ), array( 201, $two[0]['data'], 2 ) );
 eq( 'media keeps the limit and types WordPress has', array( $brief( upload_begin( 'media', $id(), 'x', $alice, array( 'filename' => 'a.png' ), 1_000_000_000_000 ) ), $brief( upload_begin( 'media', $id(), 'x', $alice, array( 'filename' => 'a.php' ) ) ), $brief( upload_begin( 'media', $id(), 'x', $basic( 'sub' ), array( 'filename' => 'a.png' ) ) ) ), array( array( 413, 'payload_too_large' ), array( 422, 'invalid_input' ), array( 403, 'forbidden' ) ) );
+$titled = upload_send( 'POST', 'media', $alice, array( 'title' => $name['title'], 'file' => new \CURLStringFile( $picture, 'whole.png', 'image/png' ) ) );
+eq( 'a picture sent whole gets the same title', array( $titled['status'], get_post( $titled['data']['id'] )->post_title ), array( 201, 'The "old" harbour' ) );
 $fake = $id();
 upload_begin( 'media', $fake, $text, $alice, array( 'filename' => 'fake.png' ) );
 eq( 'a file that is not what its name says is refused', $brief( upload_part( 'media', $fake, 0, $text, $alice ) ), array( 422, 'invalid_input' ) );

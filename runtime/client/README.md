@@ -25,6 +25,18 @@ try {
 }
 ```
 
+To refuse an update or delete of a row that changed since you read it, send the row's `_rev`. The
+server answers 409 `stale_revision` when it has moved on. A row someone else has open in the editor
+answers 409 `locked`; `takeover: true` takes the lock.
+
+```ts
+await client.posts.update(post.id, { title: "New" }, { ifMatch: post._rev });
+await client.posts.delete(post.id, { ifMatch: post._rev });
+```
+
+A condition the server can't check is refused before anything is sent: `ifUnmodifiedSince` (a date is
+not a revision), two different revisions, or a revision on a kind whose rows have no `_rev`.
+
 For a changing feed, page in ID order with `keyset: "desc"` (newest first) or
 `"asc"`. Pass the cursor back with the same direction and filters. A null cursor
 means you reached the end. You can also subscribe to each page.
@@ -76,6 +88,9 @@ await guest.auth.upgrade();
 
 await client.auth.signOut();
 ```
+
+`client.auth.onChange(listener)` calls back when who is signed in changes, with null after a sign-out,
+and returns a function that stops it.
 
 ## Uploads
 
@@ -134,6 +149,9 @@ See `docs/realtime.md` in the SpacePress repo.
 `useMutation(write, { optimistic })` for a React frontend that runs outside SpacePress (Next.js,
 TanStack Start, an Astro island). It imports no React of its own. SpacePress's own pages don't run
 React. See `docs/realtime.md`.
+
+Calling a global's `get()` sends its request at once. In a component, pass the function, as in
+`useQuery(client.globals.settings.get)`: `get()` would send one on every render.
 
 ## On a WordPress page
 

@@ -254,6 +254,7 @@ final class Plugin {
 			}
 		);
 		Facade::register( $this );
+		\SpacePress\Render\Cache::watch();
 		AppRouter::register( $this );
 		ThemeStyles::register( $this );
 		SiteMeta::register( $this );

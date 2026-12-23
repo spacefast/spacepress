@@ -1952,6 +1952,12 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
         ("{ lang: [\"en\", \"es\"] }", "`metadata.lang` must be a string"),
         ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
+        ("{ modified: \"last week\" }", "`metadata.modified` must be a date"),
+        ("{ modified: \"2026-02-30\" }", "`metadata.modified` must be a date"),
+        (
+            "{ modified: \"2026-12-04T09:30\" }",
+            "`metadata.modified` must be a date",
+        ),
         (
             "{ scripts: [\"//evil.example/a.js\"] }",
             "`metadata.scripts` must be a list of script module URLs",
@@ -2061,15 +2067,6 @@ fn refuses_prebuilt_pages_that_depend_on_the_request() {
             "export const prerender = true;\nexport default function P() { return <p/>; }\n",
         )],
         "export `async function staticParams() { return [{ slug: \"…\" }]; }`",
-        "sp/app/blog/[slug]/page.tsx",
-    );
-    rejects(
-        &dir,
-        &[(
-            "sp/app/blog/[slug]/page.tsx",
-            "export async function staticParams() { return [{ slug: \"a\" }]; }\nexport default function P() { return <p/>; }\n",
-        )],
-        "exports `staticParams`, but it isn't prebuilt",
         "sp/app/blog/[slug]/page.tsx",
     );
     rejects(
@@ -2654,10 +2651,18 @@ fn frontend_modes_on_wordpress() {
     // metadata says `robots: { index: false }`, and not a route with parameters.
     assert_eq!(
         app["sitemap"]["urls"]["/wp-sitemap-spacepress-app-pages-1.xml"],
-        serde_json::json!(["/about/"]),
+        serde_json::json!(["/about/", "/things/7/", "/things/a%20b/"]),
         "{}",
         app["sitemap"]
     );
+    // A page has a date only when its `metadata.modified` gives one.
+    assert_eq!(
+        app["sitemap dates"],
+        serde_json::json!({ "about": "2026-11-09", "thing": null }),
+        "{}",
+        app["sitemap dates"]
+    );
+    assert_eq!(app["term purges"], true);
     assert_eq!(
         app["sitemap"]["urls"]["/wp-sitemap-spacepress-notes-1.xml"],
         sitemap["urls"]["/wp-sitemap-spacepress-notes-1.xml"]
@@ -9080,11 +9085,11 @@ fn static_routes_have_code_owned_pages() {
         (&seen["body class"], &seen["home body class"]),
         (&serde_json::json!(true), &serde_json::json!(true))
     );
-    // The sitemap lists the route once, from the app's pages; core's page sitemap leaves out code Pages
-    // and the installer's untouched sample page.
+    // The sitemap lists each route once, the home page included, from the app's pages; core's page
+    // sitemap leaves out code Pages and the installer's untouched sample page.
     assert_eq!(
-        (&seen["sitemap pages"], &seen["sitemap app"]),
-        (&serde_json::json!(3), &serde_json::json!(4))
+        (&seen["sitemap pages"], &seen["sitemap app"], &seen["sitemap home"]),
+        (&serde_json::json!(3), &serde_json::json!(5), &serde_json::json!(1))
     );
 }
 

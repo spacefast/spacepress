@@ -99,8 +99,8 @@ const MODULES: &[Module] = &[
                 path: "sp/app/api/[tag]/[operation]/page.tsx",
                 content: include_str!("add/api-reference/operation.tsx"),
                 // A static site prebuilds every page, so the dynamic one lists its URLs. A site that
-                // renders per request gets none: `staticParams` would make the page prebuilt, which
-                // a guarded layout above /api refuses.
+                // renders per request gets none: they would only be listed in its sitemap, and
+                // a guarded layout above /api keeps them out of it.
                 static_output: Some(StaticOutput {
                     after: "import { ApiFields }",
                     insert: include_str!("add/api-reference/static-params.tsx"),

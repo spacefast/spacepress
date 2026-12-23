@@ -536,13 +536,15 @@ describe("@spacepress/admin-ui client & transports", () => {
     };
     let stored = [3];
     let keepsLinks = false;
+    let reachable = true;
     const { transport, calls } = mockTransport(({ path, body }) => {
       const sent = (body ?? {}) as { moodIds?: number[]; meta?: { moodIds?: number[] } };
       if (path === "/spacepress/v1/trips/8") {
+        if (!reachable) throw new Error("Failed to fetch");
         stored = sent.moodIds ?? stored;
         return { status: 200, headers: {}, body: { data: { id: 8, moodIds: stored } } };
       }
-      expect(path).toBe("/wp/v2/sp_trips/8");
+      expect(["/wp/v2/sp_trips", "/wp/v2/sp_trips/8"]).toContain(path);
       if (keepsLinks) stored = sent.meta?.moodIds ?? stored;
       return { status: 200, headers: {}, body: { id: 8, title: { raw: "New" }, meta: { moodIds: stored } } };
     });
@@ -553,6 +555,11 @@ describe("@spacepress/admin-ui client & transports", () => {
       ["PATCH", "/spacepress/v1/trips/8"],
     ]);
     expect(calls[1]!.body).toEqual({ moodIds: [7, 3] });
+    // A record that was created is never reported as failed, or a second try would add another.
+    reachable = false;
+    expect(await client.save(trips, { title: "New", moodIds: [9] })).toMatchObject({ id: 8, moodIds: [7, 3] });
+    await expect(client.save(trips, { moodIds: [9] }, "8")).rejects.toThrow("Failed to fetch");
+    calls.length = 2;
     keepsLinks = true;
     expect(await client.save(trips, { moodIds: [] }, "8")).toMatchObject({ moodIds: [] });
     expect(calls).toHaveLength(3);

@@ -732,9 +732,13 @@ export class SpacepressAdminClient {
       method: id && !isNative ? "PATCH" : "POST",
       body: isNative ? this.toNative(c, values) : values,
     });
-    return isNative
-      ? this.saveDroppedLinks(c, values, this.fromNative(c, payload))
-      : this.fromFacadeRecord(c, payload);
+    if (!isNative) return this.fromFacadeRecord(c, payload);
+    const saved = this.fromNative(c, payload);
+    return this.saveDroppedLinks(c, values, saved).catch((error: unknown) => {
+      if (id) throw error;
+      // The record exists: reporting a failure would have it created again.
+      return saved;
+    });
   }
 
   /** WordPress's route on an older SpacePress answers 200 but keeps a list of links as it was. */

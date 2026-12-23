@@ -436,58 +436,28 @@ pub(super) fn collect_var_declarations<'a>(stmts: &'a [Stmt], out: &mut Vec<VarB
                 ann,
                 ..
             } => var_pattern(pat, if matches!(pat, Pat::Id(..)) { ann.as_ref() } else { None }, out),
-            Stmt::Block(body) | Stmt::While(_, body) | Stmt::DoWhile(body, _) => collect_var_declarations(body, out),
-            Stmt::Labeled(_, body, _) => collect_var_declarations(std::slice::from_ref(body), out),
-            Stmt::If(_, yes, no) => {
-                collect_var_declarations(yes, out);
-                if let Some(no) = no {
-                    collect_var_declarations(no, out);
-                }
-            }
-            Stmt::For { init, body, .. } => {
-                if let Some(init) = init {
-                    collect_var_declarations(std::slice::from_ref(init.as_ref()), out);
-                }
-                collect_var_declarations(body, out);
-            }
-            Stmt::ForOf { kind, pat, body, .. } => {
-                if *kind == DeclKind::Var {
-                    var_pattern(pat, None, out);
-                }
-                collect_var_declarations(body, out);
-            }
-            Stmt::ForIn { kind, target, body, .. } => {
-                if *kind == Some(DeclKind::Var)
-                    && let ExprKind::Ident(name) = &target.kind
-                {
+            Stmt::ForOf {
+                kind: DeclKind::Var,
+                pat,
+                ..
+            } => var_pattern(pat, None, out),
+            Stmt::ForIn {
+                kind: Some(DeclKind::Var),
+                target,
+                ..
+            } => {
+                if let ExprKind::Ident(name) = &target.kind {
                     out.push(VarBinding {
                         name,
                         span: target.span,
                         annotation: None,
                     });
                 }
-                collect_var_declarations(body, out);
-            }
-            Stmt::Try {
-                block,
-                handler,
-                finalizer,
-                ..
-            } => {
-                collect_var_declarations(block, out);
-                if let Some(body) = handler {
-                    collect_var_declarations(body, out);
-                }
-                if let Some(body) = finalizer {
-                    collect_var_declarations(body, out);
-                }
-            }
-            Stmt::Switch { cases, .. } => {
-                for (_, body) in cases {
-                    collect_var_declarations(body, out);
-                }
             }
             _ => {}
+        }
+        for body in stmt.bodies() {
+            collect_var_declarations(body, out);
         }
     }
 }

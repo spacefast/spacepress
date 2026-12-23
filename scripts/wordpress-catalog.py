@@ -140,28 +140,19 @@ def fetch(name):
     return data
 
 
+TS_TYPES = {"string": "string", "int": "number", "float": "number", "number": "number", "bool": "boolean",
+            "boolean": "boolean", "false": "false", "mixed": "unknown", "null": "null",
+            "string[]": "string[]", "int[]": "number[]"}
+
+
 def ty(php, where):
     """One PHP/phpdoc type as TypeScript, or raise."""
     parts = [p.strip() for p in php.split("|")] if isinstance(php, str) else php
     out = []
     for p in parts:
         p = p.lstrip("\\")
-        if p in ("string",):
-            out.append("string")
-        elif p in ("int", "float", "number"):
-            out.append("number")
-        elif p in ("bool", "boolean"):
-            out.append("boolean")
-        elif p == "false":
-            out.append("false")
-        elif p == "mixed":
-            out.append("unknown")
-        elif p == "null":
-            out.append("null")
-        elif p == "string[]":
-            out.append("string[]")
-        elif p == "int[]":
-            out.append("number[]")
+        if p in TS_TYPES:
+            out.append(TS_TYPES[p])
         elif p in SELECT_CLASSES or p == "WP_Query":
             out.append(p)
         else:

@@ -190,6 +190,8 @@ pub struct Analysis {
     /// name (`const fetch = …`) is the module's, which the browser doesn't have, so it is refused
     /// rather than read as the global.
     pub module_names: BTreeSet<String>,
+    /// The [`Self::module_names`] that are imports.
+    imported: BTreeSet<String>,
     /// Component-level bindings (props, derived getters) referenced directly by emitted JSX directives.
     pub directive_refs: BTreeSet<String>,
 }
@@ -400,7 +402,12 @@ pub fn analyse(
         match stmt {
             Stmt::Decl { pat, .. } => bind_names(pat, &mut a.module_names),
             Stmt::Func(func) => a.module_names.extend(func.name.clone()),
-            Stmt::Import { specs, .. } => a.module_names.extend(specs.iter().map(|s| s.local.clone())),
+            Stmt::Import { specs, .. } => {
+                for spec in specs {
+                    a.module_names.insert(spec.local.clone());
+                    a.imported.insert(spec.local.clone());
+                }
+            }
             _ => {}
         }
     }
@@ -2101,13 +2108,7 @@ impl Analysis {
                     ));
                 }
                 None if self.is_global(n) => n.clone(),
-                None => {
-                    return Err(refuse(
-                        e.span,
-                        format!("`{n}` isn't available in the browser"),
-                        "a client component reads its props, state, derived values and shared state; pass other data as a prop",
-                    ));
-                }
+                None => return Err(self.unavailable(n, e.span)),
             },
             ExprKind::Array(items) => format!(
                 "[{}]",
@@ -2461,6 +2462,32 @@ impl Analysis {
             ArrEl::Item(x) => self.js(x, scope)?,
             ArrEl::Spread(x) => format!("...{}", self.js(x, scope)?),
         })
+    }
+
+    /// Why client code can't read `n`: this compiler emits the component alone, without the rest of
+    /// its file or the code it imports.
+    fn unavailable(&self, n: &str, span: Span) -> Diag {
+        if self.imported.contains(n) {
+            return refuse(
+                span,
+                format!(
+                    "`{n}` isn't available in the browser: only the component is compiled for it, not the code it imports"
+                ),
+                "declare it inside the component, or make this file a React island, which bundles its imports: \"use client\" and `export const islandRuntime = \"react\"`",
+            );
+        }
+        if self.module_names.contains(n) {
+            return refuse(
+                span,
+                format!("`{n}` isn't available in the browser: it is declared outside the component"),
+                "declare it inside the component, or pass it as a prop",
+            );
+        }
+        refuse(
+            span,
+            format!("`{n}` isn't a name this component can read"),
+            format!("declare it in the component or pass it as a prop; if it is a browser API, write `window.{n}`"),
+        )
     }
 
     /// A name the browser itself has: a JavaScript or browser global the module doesn't shadow.
@@ -2888,6 +2915,12 @@ const BROWSER_GLOBALS: &[&str] = &[
     "clearInterval",
     "requestAnimationFrame",
     "cancelAnimationFrame",
+    "requestIdleCallback",
+    "cancelIdleCallback",
+    "performance",
+    "crypto",
+    "atob",
+    "btoa",
     "matchMedia",
     "getComputedStyle",
     "IntersectionObserver",
@@ -2896,6 +2929,14 @@ const BROWSER_GLOBALS: &[&str] = &[
     "URL",
     "URLSearchParams",
     "AbortController",
+    "Request",
+    "Response",
+    "WebSocket",
+    "EventSource",
+    "BroadcastChannel",
+    "FileReader",
+    "DOMParser",
+    "Image",
     "TextEncoder",
     "TextDecoder",
     "FormData",
@@ -2910,6 +2951,7 @@ const BROWSER_GLOBALS: &[&str] = &[
     "CustomEvent",
     "KeyboardEvent",
     "MouseEvent",
+    "PointerEvent",
 ];
 
 pub fn js_str(s: &str) -> String {
@@ -2924,132 +2966,28 @@ pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 /// Immediate child expressions of `e` (without descending into `ExprKind::Func` bodies).
 fn visit_direct_children(e: &Expr, go: &mut dyn FnMut(&Expr)) {
-    match &e.kind {
-        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().for_each(&mut *go),
-        ExprKind::Array(items) => items.iter().for_each(|i| match i {
-            ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
-        }),
-        ExprKind::Object(props) => props.iter().for_each(|p| match p {
-            Prop::KV(PropKey::Computed(k), v) => {
-                go(k);
-                go(v)
-            }
-            Prop::KV(_, v) | Prop::Spread(v) => go(v),
-            Prop::NullPrototype => {}
-        }),
-        ExprKind::Unary(_, x)
-        | ExprKind::IsNullish(x, _)
-        | ExprKind::Chain(x)
-        | ExprKind::NonNull(x)
-        | ExprKind::As(x, _)
-        | ExprKind::Await(x)
-        | ExprKind::Delete(x) => go(x),
-        ExprKind::Binary(_, l, r) | ExprKind::Logical(_, l, r) | ExprKind::In(l, r) | ExprKind::Instanceof(l, r) => {
-            go(l);
-            go(r)
-        }
-        ExprKind::Cond(c, t, x) => {
-            go(c);
-            go(t);
-            go(x)
-        }
-        ExprKind::Member { obj, .. } => go(obj),
-        ExprKind::Index { obj, index, .. } => {
-            go(obj);
-            go(index)
-        }
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            go(callee);
-            args.iter().for_each(|a| match a {
-                ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
-            })
-        }
-        ExprKind::Assign { target, value, .. } => {
-            go(target);
-            go(value)
-        }
-        ExprKind::Update { target, .. } => go(target),
-        ExprKind::Jsx(j) => j.exprs().into_iter().for_each(&mut *go),
-        _ => {}
+    if !matches!(e.kind, ExprKind::Yield { .. } | ExprKind::AssignPattern(..)) {
+        e.children().into_iter().for_each(go);
     }
 }
 
 /// Every expression a statement holds, including inside nested function bodies.
 fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
-    match s {
-        Stmt::Decl { pat, init, .. } => {
-            pattern_defaults(pat, f);
-            if let Some(e) = init {
-                f(e);
-            }
+    if let Stmt::Func(func) = s {
+        func_exprs(func, f);
+    }
+    for child in s.children() {
+        match child {
+            StmtChild::Expr(e) => f(e),
+            StmtChild::Body(body) => body.iter().for_each(|s| stmt_exprs(s, f)),
         }
-        Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => f(e),
-        Stmt::If(c, t, e) => {
-            f(c);
-            t.iter().for_each(|s| stmt_exprs(s, f));
-            e.iter().flatten().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Block(b) => b.iter().for_each(|s| stmt_exprs(s, f)),
-        Stmt::For {
-            init,
-            test,
-            update,
-            body,
-            ..
-        } => {
-            init.iter().for_each(|s| stmt_exprs(s, f));
-            test.iter().chain(update).for_each(&mut *f);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::ForOf { pat, iter, body, .. } => {
-            pattern_defaults(pat, f);
-            f(iter);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::ForIn { target, iter, body, .. } => {
-            f(target);
-            f(iter);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
-            f(test);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Labeled(_, body, _) => stmt_exprs(body, f),
-        Stmt::Switch { disc, cases, .. } => {
-            f(disc);
-            for (test, body) in cases {
-                test.iter().for_each(&mut *f);
-                body.iter().for_each(|s| stmt_exprs(s, f));
-            }
-        }
-        Stmt::Try {
-            block,
-            handler,
-            finalizer,
-            ..
-        } => {
-            block
-                .iter()
-                .chain(handler.iter().flatten())
-                .chain(finalizer.iter().flatten())
-                .for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Func(func) => func_exprs(func, f),
-        _ => {}
     }
 }
 
 fn pattern_defaults(pat: &Pat, f: &mut dyn FnMut(&Expr)) {
-    match pat {
-        Pat::Default(pat, default) => {
-            f(default);
-            pattern_defaults(pat, f);
-        }
-        Pat::Obj { props, .. } => props.iter().for_each(|(_, pat)| pattern_defaults(pat, f)),
-        Pat::Arr { elems, .. } => elems.iter().flatten().for_each(|pat| pattern_defaults(pat, f)),
-        Pat::Id(..) => {}
-    }
+    let mut defaults = Vec::new();
+    pat.defaults(&mut defaults);
+    defaults.into_iter().for_each(f);
 }
 
 fn func_exprs(func: &Func, f: &mut dyn FnMut(&Expr)) {
@@ -3079,6 +3017,10 @@ mod tests {
 
     /// The store module for the component `source` exports, or the first refusal's message.
     fn store(source: &str) -> std::result::Result<String, String> {
+        store_diag(source).map_err(|d| d.message)
+    }
+
+    fn store_diag(source: &str) -> std::result::Result<String, Diag> {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("spacepress.config.ts");
         std::fs::write(&entry, "export default {};\n").unwrap();
@@ -3088,7 +3030,12 @@ mod tests {
             format!("\"use client\";\n{source}\n"),
         )
         .unwrap();
-        let program = crate::loader::load(&entry).map_err(|d| d.message)?;
+        std::fs::write(
+            dir.path().join("sp/components/sweep.ts"),
+            "export function sweep(n: number): number { return n + 1; }\n",
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry)?;
         let (_, id) = program.components.first().expect("the component module");
         let module = &program.modules[*id];
         let func = module
@@ -3110,9 +3057,8 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &[],
-        )
-        .map_err(|d| d.message)?;
-        analysis.store().map_err(|d| d.message)
+        )?;
+        analysis.store()
     }
 
     const IMPORTS: &str =
@@ -3212,6 +3158,36 @@ export function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(fet
         ))
         .unwrap_err();
         assert!(err.contains("`fetch` isn't available in the browser"), "{err}");
+    }
+
+    #[test]
+    fn a_name_client_code_cannot_read_says_why() {
+        let refused = |top: &str, body: &str| {
+            store_diag(&format!(
+                "{IMPORTS}\n{top}\nexport function A() {{ const [n, setN] = useState(0); useMount(() => {{ {body} }}); return <b>{{n}}</b>; }}"
+            ))
+            .unwrap_err()
+        };
+        store(&format!(
+            "{IMPORTS}\nexport function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(performance.now()); new Image().src = \"/a.png\"; }}); return <b>{{n}}</b>; }}"
+        ))
+        .expect("browser globals");
+
+        let module = refused("const LEAN = 4;", "setN(LEAN);");
+        assert!(
+            module.message.contains("declared outside the component"),
+            "{}",
+            module.message
+        );
+        let imported = refused("import { sweep } from \"./sweep\";", "setN(sweep(1));");
+        assert!(
+            imported.message.contains("not the code it imports"),
+            "{}",
+            imported.message
+        );
+        assert!(imported.help.unwrap().contains("islandRuntime"));
+        let unknown = refused("", "setN(speechSynthesis);");
+        assert!(unknown.help.unwrap().contains("`window.speechSynthesis`"));
     }
 
     /// The reviewer's case: a timer and a listener a mount effect sets up run after it returns,
@@ -3426,7 +3402,7 @@ export function A({{ step }}: {{ step: number }}) {{
             ("useMount(() => { for (var v of []) {} });", "`var` isn't supported"),
             (
                 "useMount(() => { setN(secret); });",
-                "`secret` isn't available in the browser",
+                "`secret` isn't a name this component can read",
             ),
         ] {
             let err = store(&format!(

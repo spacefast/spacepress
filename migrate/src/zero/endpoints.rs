@@ -119,32 +119,7 @@ pub(super) fn returns(f: &Func) -> Vec<Span> {
             match s {
                 Stmt::Return(Some(e), _) => out.push(e.span),
                 Stmt::Return(None, span) => out.push(*span),
-                Stmt::If(_, a, b) => {
-                    walk(a, out);
-                    if let Some(b) = b {
-                        walk(b, out);
-                    }
-                }
-                Stmt::Block(ss) | Stmt::While(_, ss) | Stmt::DoWhile(ss, _) => walk(ss, out),
-                Stmt::Labeled(_, s, _) => walk(std::slice::from_ref(s), out),
-                Stmt::For { body, .. } | Stmt::ForOf { body, .. } | Stmt::ForIn { body, .. } => walk(body, out),
-                Stmt::Try {
-                    block,
-                    handler,
-                    finalizer,
-                    ..
-                } => {
-                    walk(block, out);
-                    for ss in [handler.as_ref(), finalizer.as_ref()].into_iter().flatten() {
-                        walk(ss, out);
-                    }
-                }
-                Stmt::Switch { cases, .. } => {
-                    for (_, ss) in cases {
-                        walk(ss, out);
-                    }
-                }
-                _ => {}
+                _ => s.bodies().for_each(|body| walk(body, out)),
             }
         }
     }

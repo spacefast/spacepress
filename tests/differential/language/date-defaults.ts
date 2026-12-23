@@ -20,4 +20,18 @@ export const givenDates = run(() =>
   ].map((s) => new Date(s).getTime()),
 );
 
+export const defaultFields = run(() => {
+  const date = new Date("2024-03-05T19:07:00Z");
+  return [
+    date.toLocaleDateString("en-GB", { timeZone: "UTC", hour: "numeric", minute: "2-digit" }),
+    date.toLocaleDateString("en-GB", { timeZone: "UTC", timeZoneName: "short" }),
+    date.toLocaleTimeString("en-GB", { timeZone: "UTC", month: "short", day: "numeric" }),
+    date.toLocaleString("en-GB", { timeZone: "UTC", timeZoneName: "short" }),
+    date.toLocaleDateString("en-GB", { timeZone: "UTC", month: "long" }),
+    new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", era: "short" }).format(date),
+    date.toLocaleTimeString("en-US", { timeZone: "UTC", hour: "numeric", dayPeriod: "long" }),
+    date.toLocaleDateString("en-US", { timeZone: "UTC", hour: "numeric", dayPeriod: "long" }),
+  ];
+});
+
 export default defineConfig({ name: "language-date-defaults" });

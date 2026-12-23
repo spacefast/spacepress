@@ -284,6 +284,8 @@ describe("rich text", () => {
     ]) expect([html, isEditable(html)]).toEqual([html, true]);
     for (const html of [
       "<!-- wp:paragraph --><p>Block</p><!-- /wp:paragraph -->",
+      '<!-- wp:spacer {"height":"50px"} /-->\n<p>Block</p>',
+      "<style>p{color:red}</style><p>Styled</p>",
       '<p class="lead">Styled</p>',
       "<ul><li><p>Spaced</p></li></ul>",
       '<p><img src="https://example.com/a.jpg" alt=""></p>',

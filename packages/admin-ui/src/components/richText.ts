@@ -11,7 +11,9 @@ export const extensions = [
   }),
 ];
 
-const parse = (html: string) => new DOMParser().parseFromString(html, "text/html").body;
+// Without the tag, a comment or <style> at the start would land outside the body, unseen.
+const parse = (html: string) =>
+  new DOMParser().parseFromString(`<body>${html}`, "text/html").body;
 
 /** Text written before the field had an editor: blank lines part its paragraphs. */
 export function toEditor(value: string): string {

@@ -720,6 +720,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             if let Some(loading) = &island.loading {
                 extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
             }
+            if island.router {
+                extra.push_str(", 'router' => true");
+            }
             let _ = writeln!(
                 out,
                 "        {} => ['scripts' => [{scripts}], 'links' => [{links}]{extra}],",

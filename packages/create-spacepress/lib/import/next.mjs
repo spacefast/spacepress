@@ -87,7 +87,7 @@ export function planNext(plan) {
     const out = posix.join('sp/app', group, route);
     if (/^(jpe?g|png|svg|ico|gif)$/.test(ext)) {
       // Next.js links the others only from pages in app/.
-      if (name === 'favicon' || (name === 'icon' && !route && appDir)) plan.copies.set(`sp/app/${name}.${ext}`, file);
+      if (name === 'favicon' || (name === 'icon' && !route && appDir)) plan.copies.set(`sp/app/${ext === 'ico' ? 'favicon' : name}.${ext}`, file);
       else if (name === 'opengraph-image' && !route && appDir) plan.copies.set(`opengraph-image.${ext}`, file);
       else plan.note(file, 'this image isn\'t picked up by its name in SpacePress. Put it in public/ and name it in metadata');
       plan.moved.add(file);

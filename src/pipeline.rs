@@ -550,7 +550,7 @@ pub(crate) fn build_with_options(
     }
     // Tier 3 React 19 islands: merge compiled namespaces with the manifest built by `@spacepress/frontend`.
     let mut react_island_by_component: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for (component, namespace, loading) in react_islands {
+    for (component, namespace, loading, router) in react_islands {
         react_island_by_component.insert(component, namespace.clone());
         let mut entry = program
             .react_islands_manifest
@@ -560,6 +560,7 @@ pub(crate) fn build_with_options(
         if entry.loading.is_none() {
             entry.loading = loading;
         }
+        entry.router = router;
         schema.react_islands.insert(namespace, entry);
     }
     // Components content may use as blocks, with their props as the block's attributes.

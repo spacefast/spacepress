@@ -43,7 +43,20 @@ final class Navigation {
 			$value = preg_match( '/(?:^|\s)' . $name . '=(["\'])(.*?)\1/', $language, $m ) === 1 ? $m[2] : '';
 			$data .= ' data-sp-' . $name . '="' . esc_attr( html_entity_decode( $value, ENT_QUOTES ) ) . '"';
 		}
+		// The scripts of the React islands on this page, for a page shown without loading a new document. A
+		// page with no link of its own can be reached by one, so this doesn't ask whether it has any.
+		$islands = null !== $language ? \SpacePress\Islands::reactScripts() : array();
+		$data   .= array() === $islands ? '' : ' data-sp-islands="' . esc_attr( implode( ' ', $islands ) ) . '"';
 		return '<div class="' . esc_attr( $class ) . '"' . $data . ' data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
+	}
+
+	/**
+	 * Printed after the region on a page that can navigate. WordPress reads the interactive elements of a
+	 * page in order, so by the time this one starts it has read the region, and React may draw in it
+	 * (client/router.js, @spacepress/frontend).
+	 */
+	public static function ready(): string {
+		return self::$used ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready"></span>' . "\n" : '';
 	}
 
 	/**

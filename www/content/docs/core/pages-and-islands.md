@@ -297,6 +297,32 @@ In a React island, write `<Link href="/notes">Notes</Link>`. It renders an
 ordinary anchor. React accepts `reloadDocument` and excludes the WordPress
 options `prefetch` and `requireAuth`.
 
+To show another page from React without loading a new document, export
+`islandRouter` from the island's file and dispatch a cancelable `sp:navigate`
+event. SpacePress cancels the event when it takes over, so load the address
+yourself when it doesn't:
+
+```tsx
+/** @jsxImportSource react */
+"use client";
+export const islandRuntime = "react";
+export const islandRouter = true;
+
+function open(href: string) {
+  const event = new CustomEvent("sp:navigate", { cancelable: true, detail: { href } });
+  if (document.dispatchEvent(event)) window.location.assign(href);
+}
+
+export function OpenNotes() {
+  return <button onClick={() => open("/notes")}>Notes</button>;
+}
+```
+
+`detail` also takes `replace: true`, to replace the history entry, and
+`scroll: false`, to keep the scroll position. An address that isn't a page of
+the app loads in full. An island in the root layout keeps its state when the
+next page has the same island with the same HTML from the build.
+
 ### Render a nested document
 
 A server component can render a tree of unknown depth. Give the nodes a

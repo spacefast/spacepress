@@ -454,7 +454,11 @@ function document(plan, file) {
   });
   walk(module.program, (node, ancestors) => {
     if (node.type !== 'JSXElement' || tagName(node) !== 'style' || ancestors.some((item) => item.type === 'JSXElement' && tagName(item) === 'Html')) return;
-    plan.note(`${file}:${line(module.text, node.start)}`, 'the CSS in this <style> was left out. Put it in a stylesheet that _app imports. SpacePress pages have no #__next element, so rules for it need another selector');
+    // Fixed CSS moves to the site's own stylesheet. A page is in #__next here too.
+    const item = node.openingElement.attributes.find((one) => one.name?.name === 'dangerouslySetInnerHTML');
+    const css = item?.value?.expression && evaluate(item.value.expression, scope(item))?.__html;
+    if (typeof css === 'string' && !/<\/style/i.test(css)) { plan.fontCss.add(css.trim()); return; }
+    plan.note(`${file}:${line(module.text, node.start)}`, 'the CSS in this <style> was left out. Put it in a stylesheet that _app imports');
   });
   const from = origin(plan.project, file, 'default');
   const base = (at) => { const node = nodeOf(plan.project, at.file, at.local); const value = unwrap(node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node); return isFunction(value) || /^Class/.test(value?.type ?? '') ? value : undefined; };
@@ -608,7 +612,7 @@ function island(plan, file, route, app, id) {
   browserModule(plan, file);
   if (app) browserModule(plan, app);
   plan.pagesShim = plan.shim = true;
-  plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return ${/#__next\b/.test(plan.nextRoot ??= plan.project.files.filter((name) => /\.([cm]?[jt]sx?|s?css)$/.test(name)).map((name) => plan.project.read(name)).join('\n')) ? '<div id="__next">' : ''}<PageRoot json={json}${app ? ' app={App}' : ''} page={Page} />${/#__next\b/.test(plan.nextRoot) ? '</div>' : ''};\n}\n`);
+  plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return <div id="__next"><PageRoot json={json}${app ? ' app={App}' : ''} page={Page} /></div>;\n}\n`);
   plan.islands.set(`${file}#default#page`, { id, file: out });
   return out;
 }

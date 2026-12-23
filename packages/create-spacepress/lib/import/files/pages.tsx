@@ -2,7 +2,7 @@
 // Browser stand-ins for the Pages Router APIs this app used before SpacePress. Yours to edit or replace.
 import { Children, Component, createContext, isValidElement, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ComponentType, FormHTMLAttributes, ReactNode } from "react";
-import { address, type Address } from "./browser";
+import { address, navigate, type Address } from "./browser";
 
 type Query = Record<string, string | string[] | undefined>;
 type Options = { shallow?: boolean; scroll?: boolean; locale?: string | false };
@@ -23,7 +23,7 @@ const listen = (run: () => void) => {
 };
 const current = () => window.location.pathname + window.location.search + window.location.hash;
 
-/** Moves within a page keep it loaded, as shallow routing did. Any other move loads a document. */
+/** Moves within a page keep it loaded, as shallow routing did. Any other move shows the next page. */
 function go(href: Address, as: Address | undefined, options: Options | undefined, replace: boolean): Promise<boolean> {
   const url = address(as ?? href);
   const target = new URL(url, window.location.href);
@@ -33,8 +33,10 @@ function go(href: Address, as: Address | undefined, options: Options | undefined
     window.history[replace ? "replaceState" : "pushState"](window.history.state, "", target);
     for (const run of changed) run();
     events.emit("routeChangeComplete", url, { shallow: true });
-  } else if (replace) window.location.replace(target);
-  else window.location.assign(target);
+  } else {
+    document.addEventListener("sp:navigated", () => events.emit("routeChangeComplete", url, { shallow: false }), { once: true });
+    navigate(target.href, { replace, scroll: options?.scroll });
+  }
   return Promise.resolve(true);
 }
 const actions = {

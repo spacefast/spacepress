@@ -1,8 +1,9 @@
 /** @jsxImportSource react */
 // Browser stand-ins for the router, link and image APIs this app used before SpacePress.
-// WordPress serves every page, so navigation loads a document. Yours to edit or replace.
+// WordPress serves every page. Links and the router show the next one without loading a new document, so
+// what the layout's components hold stays. Yours to edit or replace.
 import { lazy, Suspense, createContext, createElement, useContext, useMemo, useSyncExternalStore } from "react";
-import type { AnchorHTMLAttributes, ComponentType, ImgHTMLAttributes, ReactNode } from "react";
+import type { AnchorHTMLAttributes, ComponentType, ImgHTMLAttributes, MouseEvent, ReactNode } from "react";
 
 const listen = (change: () => void) => {
   const events = ["popstate", "hashchange", "sp:navigated"] as const;
@@ -17,9 +18,18 @@ export function useSearchParams() {
   const search = useAddress().split("?")[1] ?? "";
   return useMemo(() => new URLSearchParams(search), [search]);
 }
+type Move = { replace?: boolean; scroll?: boolean };
+/** SpacePress's router takes this event and shows the page. Without it, or for another site, the browser loads it. */
+export function navigate(href: string, { replace = false, scroll = true }: Move = {}): void {
+  const url = new URL(href, window.location.href);
+  const here = window.location;
+  const inPage = url.hash && url.pathname === here.pathname && url.search === here.search;
+  if (!inPage && url.origin === here.origin && !document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: url.href, replace, scroll } }))) return;
+  if (replace) here.replace(url); else here.assign(url);
+}
 const router = {
-  push: (href: string, _options?: unknown) => window.location.assign(href),
-  replace: (href: string, _options?: unknown) => window.location.replace(href),
+  push: (href: string, options?: Move) => navigate(href, { scroll: options?.scroll }),
+  replace: (href: string, options?: Move) => navigate(href, { replace: true, scroll: options?.scroll }),
   back: () => window.history.back(),
   forward: () => window.history.forward(),
   refresh: () => window.location.reload(),
@@ -35,21 +45,43 @@ export const PageParams = Params.Provider;
 export const useParams = <T = Record<string, string | string[]>>() => useContext(Params) as T;
 
 export type Address = string | { pathname?: string; query?: Record<string, unknown>; hash?: string };
+/** `{ pathname: "/users/[id]", query: { id: 7 } }` is /users/7. What the path doesn't use is the search. */
 export function address(href: Address): string {
   if (typeof href === "string") return href;
-  const query = new URLSearchParams(Object.entries(href.query ?? {}).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)])).toString();
-  return (href.pathname ?? "") + (query ? "?" + query : "") + (href.hash ?? "");
+  const query = { ...href.query };
+  const used = new Set<string>();
+  const path = (href.pathname ?? "").replace(/\/?\[(\[?)(\.\.\.)?([^[\]]+)\]\]?/g, (all, optional: string, _rest, name: string) => {
+    const value = query[name];
+    if (value == null && !optional) return all;
+    used.add(name);
+    const parts = [value ?? []].flat().map((part) => encodeURIComponent(String(part)));
+    return parts.length ? (all.startsWith("/") ? "/" : "") + parts.join("/") : "";
+  }) || (href.pathname ? "/" : "");
+  const search = new URLSearchParams(Object.entries(query).filter(([key, value]) => value != null && !used.has(key)).flatMap(([key, value]) => [value].flat().map((one) => [key, String(one)]))).toString();
+  return path + (search ? "?" + search : "") + (href.hash ?? "");
 }
-type NextLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & { href: Address; replace?: boolean; scroll?: boolean; prefetch?: unknown; children?: ReactNode };
-export function NextLink({ href, replace: _replace, scroll: _scroll, prefetch: _prefetch, ...rest }: NextLinkProps) {
-  return <a {...rest} href={address(href)} />;
+type NextLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & { href: Address; as?: Address; replace?: boolean; scroll?: boolean; shallow?: boolean; prefetch?: unknown; children?: ReactNode };
+/** `as` is the address the visitor sees, and WordPress finds the page by it. */
+export function NextLink({ href, as, replace, scroll, shallow: _shallow, prefetch: _prefetch, onClick, ...rest }: NextLinkProps) {
+  return <a {...rest} href={address(as ?? href)} onClick={(event) => { onClick?.(event); follow(event, { replace, scroll }); }} />;
+}
+/** Leaves every click to the browser that isn't a plain one on a link of this site. */
+function follow(event: MouseEvent<HTMLAnchorElement>, move: Move) {
+  const link = event.currentTarget;
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if ((link.target && link.target !== "_self") || link.hasAttribute("download") || link.origin !== window.location.origin) return;
+  if (link.hash && link.pathname === window.location.pathname && link.search === window.location.search) return;
+  event.preventDefault();
+  navigate(link.href, move);
 }
 type ImageSource = string | { src: string; width?: number; height?: number } | { default: { src: string } };
-type NextImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { src: ImageSource; fill?: boolean; priority?: boolean; preload?: boolean; quality?: unknown; placeholder?: unknown; blurDataURL?: unknown; unoptimized?: boolean; loader?: unknown };
-export function NextImage({ src, fill, priority, preload, quality: _q, placeholder: _p, blurDataURL: _b, unoptimized: _u, loader: _l, style, ...rest }: NextImageProps) {
+type NextImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { src: ImageSource; fill?: boolean; priority?: boolean; preload?: boolean; layout?: string; objectFit?: string; objectPosition?: string; quality?: unknown; placeholder?: unknown; blurDataURL?: unknown; unoptimized?: boolean; loader?: unknown };
+/** What the old `layout` prop did, as Next.js still reads it. */
+const LAYOUTS: Record<string, object> = { responsive: { width: "100%", height: "auto" }, intrinsic: { maxWidth: "100%", height: "auto" } };
+export function NextImage({ src, layout, objectFit, objectPosition, fill = layout === "fill", priority, preload, quality: _q, placeholder: _p, blurDataURL: _b, unoptimized: _u, loader: _l, style, ...rest }: NextImageProps) {
   const url = typeof src === "string" ? src : "default" in src ? src.default.src : src.src;
   const cover = fill ? { position: "absolute" as const, inset: 0, width: "100%", height: "100%" } : undefined;
-  return <img loading={priority || preload ? "eager" : "lazy"} decoding="async" {...rest} src={url} style={{ ...cover, ...style }} />;
+  return <img loading={priority || preload ? "eager" : "lazy"} decoding="async" {...rest} src={url} style={{ ...cover, ...(objectFit || objectPosition ? { objectFit, objectPosition } as object : undefined), ...style, ...(layout ? LAYOUTS[layout] : undefined) }} />;
 }
 export function dynamic<P extends object>(load: (() => Promise<ComponentType<P> | { default: ComponentType<P> }>) | { loader: () => Promise<ComponentType<P> | { default: ComponentType<P> }>; loading?: ComponentType }, options: { loading?: ComponentType; ssr?: boolean } = {}) {
   const run = typeof load === "function" ? load : load.loader;
@@ -80,15 +112,15 @@ export function routeHref({ to, href, params = {}, search, hash }: Target): stri
   return address({ pathname: path, query: search, hash: hash ? "#" + hash : "" });
 }
 type RouterLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & Target & { activeProps?: AnchorHTMLAttributes<HTMLAnchorElement>; inactiveProps?: AnchorHTMLAttributes<HTMLAnchorElement>; activeOptions?: { exact?: boolean }; preload?: unknown; resetScroll?: boolean; children?: ReactNode };
-export function RouterLink({ to, href, params, search, hash, replace: _r, activeProps, inactiveProps, activeOptions, preload: _p, resetScroll: _s, className, ...rest }: RouterLinkProps) {
+export function RouterLink({ to, href, params, search, hash, replace, activeProps, inactiveProps, activeOptions, preload: _p, resetScroll, className, onClick, ...rest }: RouterLinkProps) {
   const url = routeHref({ to, href, params, search, hash });
   const path = usePathname();
   const own = trimmed(url.split(/[?#]/)[0]);
   const active = path === own || (!activeOptions?.exact && own !== "/" && path.startsWith(own + "/"));
   const state = active ? activeProps : inactiveProps;
-  return <a {...rest} {...state} href={url} aria-current={active ? "page" : undefined} className={[className, state?.className].filter(Boolean).join(" ") || undefined} />;
+  return <a {...rest} {...state} href={url} aria-current={active ? "page" : undefined} className={[className, state?.className].filter(Boolean).join(" ") || undefined} onClick={(event) => { onClick?.(event); follow(event, { replace, scroll: resetScroll }); }} />;
 }
-export const RouterUseNavigate = () => (target: Target) => { const url = routeHref(target); target.replace ? window.location.replace(url) : window.location.assign(url); return Promise.resolve(); };
+export const RouterUseNavigate = () => (target: Target) => { const url = routeHref(target); navigate(url, { replace: target.replace }); return Promise.resolve(); };
 export const RouterUseRouter = () => ({ navigate: RouterUseNavigate(), invalidate: async () => window.location.reload(), history: window.history });
 export const RouterUseLocation = () => ({ pathname: usePathname(), searchStr: useSearchParams().toString() });
 

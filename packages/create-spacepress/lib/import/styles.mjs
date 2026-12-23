@@ -7,6 +7,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?/g;
 export const usesTailwind3 = (text) => /@tailwind\s+(base|components|utilities)|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["']/.test(text);
 
+/** Next.js runs Tailwind 3 only through a PostCSS config. Without one, browsers pass over its lines. */
+export const runsTailwind3 = (project) => !project.dependency('next') || project.manifest.postcss !== undefined || project.files.some((name) => /^(postcss\.config|\.postcssrc)(\.\w+)?$/.test(name));
+
 /** `config` is the path to the project's Tailwind config from this stylesheet's new place. */
 export function tailwind4(text, config) {
   const body = text.replace(OLD, '').replace(/@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["'][^;]*;/g, '');
@@ -43,7 +46,10 @@ export function convertStyle(plan, file, out, from = posix.dirname(out)) {
     } catch (error) { plan.block(file, `Sass can't compile this stylesheet: ${error.message.split('\n')[0]}`); return ''; }
     plan.note(file, `became ${out}, the CSS it compiles to. SpacePress has no Sass step for server styles, so edit that file from now on`);
   } else if (/\.less$/.test(file)) plan.block(file, 'SpacePress builds plain CSS and Tailwind. Compile this stylesheet to .css first');
-  if (usesTailwind3(text)) {
+  if (usesTailwind3(text) && !runsTailwind3(project)) {
+    text = text.replace(OLD, '');
+    plan.note(file, 'its @tailwind lines did nothing in Next.js, because the project has no PostCSS config. They were left out');
+  } else if (usesTailwind3(text)) {
     const config = project.files.find((name) => /^tailwind\.config\.[cm]?[jt]s$/.test(name));
     const path = config && posix.relative(from, config);
     text = tailwind4(text, path && (path.startsWith('.') ? path : `./${path}`));

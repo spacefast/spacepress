@@ -216,12 +216,13 @@ test('a package alias leaves an app\'s own function called require alone', async
   assert.match(loader, /require\("gate"\)/);
 });
 
-test('CSS a document writes for itself is named in the report when it is left out', async (t) => {
+test('CSS a document writes for itself moves to the site, or is named in the report', async (t) => {
   const helper = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const sheet = (css) => <style dangerouslySetInnerHTML={{ __html: css }} />; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [sheet("p { color: red }")] }; } }' });
   assert.match(helper.notes.map(({ reason }) => reason).join('\n'), /the CSS in this <style> was left out/);
   const state = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const css = "#__next { display: flex }"; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [<style dangerouslySetInnerHTML={{ __html: css }} />] }; } }' });
   assert.equal(reasons(state), '');
-  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /_document\.js:1 the CSS in this <style> was left out/);
+  assert.doesNotMatch(state.notes.map(({ reason }) => reason).join('\n'), /was left out/);
+  assert.match(state.files.get('sp/app/document.css'), /^#__next \{ display: flex \}$/m);
 });
 
 test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
@@ -1280,4 +1281,37 @@ test('every way to read a public Vite variable is renamed or refused', async (t)
   // Vite's browser code has no `process`, so this is how it asks whether it runs on the server.
   assert.match((await route('typeof process !== "undefined" ? "server" : window.location.origin')).text, /"undefined" !== "undefined" \? "server" : window\.location\.origin/);
   for (const [value, before] of [['env.VITE_A', 'const env = import.meta.env;'], ['m.env.VITE_A', 'const m = import.meta;'], ['VITE_A', 'const { VITE_A } = import.meta.env;']]) assert.match((await route(value, before)).reasons, /read each environment variable by its own name/, before);
+});
+
+test('islands with links load the router, and a page keeps the margin browsers give it', async (t) => {
+  const link = { 'app/page.tsx': '"use client"; import Link from "next/link"; export default function Page() { return <Link href="/a">a</Link>; }' };
+  const moves = (state) => [...state.files].filter(([file, text]) => file.startsWith('sp/components/islands/') && /export const islandRouter = true;/.test(text)).length;
+  assert.equal(moves(plan(await app(t, link))), 1);
+  assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
+  const margin = async (css) => plan(await app(t, { ...link, 'app/layout.tsx': `import "./globals.css"; ${layout}`, 'app/globals.css': css })).files.get('sp/app/document.css').includes('margin: revert-layer');
+  assert.equal(await margin('body { color: red; }'), true);
+  assert.equal(await margin('* { box-sizing: border-box; margin: 0; }'), false);
+  assert.equal(await margin('/* * { margin: 0 } */ p { margin: 0; }'), true);
+});
+
+test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
+  const files = { 'app/layout.tsx': `import "./globals.css"; ${layout}`, 'app/globals.css': '@tailwind base;\nbody { color: red; }', 'app/page.tsx': page };
+  const without = plan(await app(t, files));
+  assert.ok(!without.tailwind);
+  assert.match(without.notes.map(({ reason }) => reason).join(), /no PostCSS config/);
+  assert.ok(plan(await app(t, { ...files, 'postcss.config.js': 'module.exports = { plugins: { tailwindcss: {} } };' })).tailwind);
+});
+
+test('app/icon.ico becomes the icon SpacePress reads', async (t) => {
+  const { copies } = plan(await app(t, { 'app/icon.ico': 'x', 'app/page.tsx': page }));
+  assert.equal(copies.get('sp/app/favicon.ico'), 'app/icon.ico');
+});
+
+test('a handler reads its cookies back as a list', async () => {
+  const { answer } = await import('../lib/import/files/next-api.js');
+  const request = { query: { entries: () => [], getAll: () => [] }, params: {}, headers: {}, url: '/', method: 'GET', body: '' };
+  const seen = {};
+  const sent = JSON.parse(await answer((_req, res) => { seen.none = res.getHeader('Set-Cookie'); res.setHeader('Set-Cookie', 'a=1'); res.setHeader('X-One', 'b'); seen.one = res.getHeader('set-cookie'); seen.all = res.getHeaders(); res.end(); }, request, []));
+  assert.deepEqual(seen, { none: undefined, one: ['a=1'], all: { 'set-cookie': ['a=1'], 'x-one': 'b' } });
+  assert.equal(sent.headers['set-cookie'], 'a=1');
 });

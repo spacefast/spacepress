@@ -1,3 +1,4 @@
+import type { ReactNode } from "spacepress/app";
 // React's child rules: what renders, what renders nothing, and how numbers print.
 export function Values({ n, s, items }: { n: number; s: string; items: string[] }) {
   return (
@@ -44,5 +45,20 @@ export function Methods({ notes, query }: { notes: Note[]; query: string }) {
       </ul>
       <p>{notes.map((n) => n.id).reduce((a, b) => a + b, 0)}</p>
     </div>
+  );
+}
+
+type Code = { children: ReactNode; title?: string };
+
+// `children` among the props of an element is its content, unless content is written between its tags.
+const Code = (props: Code) => <code className="inline" {...props} />;
+const Own = (props: Code) => <code {...props}>own</code>;
+const Pre = ({ text }: { text: string }) => <pre {...{ children: text }} />;
+export function SpreadChildren({ text, count }: { text: string; count: number }) {
+  return (
+    <p>
+      <Code title="a">{text}</Code> <Code>{count}</Code> <Code><b>{text}</b>!</Code> <Own>{text}</Own>
+      <Pre text={text} /> <i children={text} /> <Code>{null}</Code>
+    </p>
   );
 }

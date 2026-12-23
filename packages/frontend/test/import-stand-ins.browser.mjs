@@ -1,0 +1,72 @@
+// The files the Next.js import adds to a project (packages/create-spacepress/lib/import/files), in Chromium.
+import assert from 'node:assert/strict';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromiumPath } from '../../../tests/differential/client/chromium.mjs';
+import { buildReactIslands } from '../src/index.mjs';
+import { playwright, writeFiles } from './helpers.mjs';
+
+test('links, the router and images behave as Next.js\'s do', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('./.stand-ins-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFiles(root, {
+    'package.json': '{"name":"stand-ins","private":true,"type":"module"}',
+    'sp/components/View.tsx': `"use client";
+      import { NextImage, NextLink, useRouter } from "../../src/spacepress/browser";
+      import { usePagesRouter } from "../../src/spacepress/pages";
+      const links: Record<string, any> = {
+        as: { href: "/post/[id]", as: "/post/7" }, both: { href: "/?postId=7", as: "/post/7" },
+        filled: { href: { pathname: "/users/[id]", query: { id: "a b", tab: "x" }, hash: "#top" } },
+        rest: { href: { pathname: "/docs/[...path]", query: { path: ["a", "b"] } } },
+        optional: { href: { pathname: "/docs/[[...path]]", query: {} } }, root: { href: { pathname: "/[[...path]]" } },
+        missing: { href: { pathname: "/users/[id]" } }, list: { href: { pathname: "/s", query: { q: ["1", "2"] } } },
+        plain: { href: "/next", replace: true, scroll: false }, hash: { href: "#here" }, away: { href: "https://other.test/x" }, tab: { href: "/next", target: "_blank" },
+      };
+      export function View() {
+        const router = useRouter(); const pages = usePagesRouter();
+        return <>{Object.entries(links).map(([id, props]) => <NextLink key={id} id={id} {...props as any}>{id}</NextLink>)}
+          <NextLink id="stopped" href="/next" onClick={(event) => event.preventDefault()}>stopped</NextLink>
+          <button id="push" onClick={() => router.push("/pushed")}>push</button>
+          <button id="dynamic" onClick={() => pages.push({ pathname: "/users/[id]", query: { id: 7 } })}>dynamic</button>
+          <div style={{ width: 300 }}><NextImage id="responsive" layout="responsive" src="/a.png" width={700} height={350} alt="" /></div></>;
+      }`,
+  });
+  await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files', import.meta.url)), path.join(root, 'src/spacepress'), { recursive: true });
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [] }] });
+  const browser = await playwright().chromium.launch({ executablePath: chromiumPath() });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', async (route) => {
+    const { pathname, hostname } = new URL(route.request().url());
+    if (pathname.startsWith('/spacepress-islands/')) return route.fulfill({ contentType: 'text/javascript', body: await readFile(path.join(root, 'public', pathname)) });
+    if (pathname === '/a.png') return route.fulfill({ status: 404 });
+    return route.fulfill({ contentType: 'text/html', body: pathname === '/' && hostname === 'site.test' ? `<!doctype html><body><div data-sp-react-island="demo/View" data-sp-props="{}"></div><script type="module" src="${manifest['demo/View'].scripts[0]}"></script>` : '<!doctype html><p>loaded</p>' });
+  });
+  await page.goto('http://site.test/');
+  await page.waitForSelector('#as');
+  assert.deepEqual(await page.$$eval('a', (all) => Object.fromEntries(all.map((a) => [a.id, a.getAttribute('href')]))), {
+    as: '/post/7', both: '/post/7', filled: '/users/a%20b?tab=x#top', rest: '/docs/a/b', optional: '/docs', root: '/', missing: '/users/[id]',
+    list: '/s?q=1&q=2', plain: '/next', hash: '#here', away: 'https://other.test/x', tab: '/next', stopped: '/next',
+  });
+  assert.deepEqual(await page.$eval('#responsive', (image) => { const box = image.getBoundingClientRect(); return [box.width, box.height]; }), [300, 150]);
+
+  // SpacePress's router takes the event. Every click that isn't a plain one on this site stays the browser's.
+  await page.evaluate(() => { window.asked = []; document.addEventListener('sp:navigate', (event) => { event.preventDefault(); window.asked.push(event.detail); }); addEventListener('click', (event) => { window.left = !event.defaultPrevented; event.preventDefault(); }); });
+  const click = async (id, options) => { await page.evaluate(() => { window.asked = []; }); await page.click(`#${id}`, options); return page.evaluate(() => [window.asked, window.left]); };
+  const to = (at, more) => [{ href: `http://site.test${at}`, replace: false, scroll: true, ...more }];
+  assert.deepEqual(await click('as'), [to('/post/7'), false]);
+  assert.deepEqual(await click('plain'), [to('/next', { replace: true, scroll: false }), false]);
+  assert.deepEqual(await click('push'), [to('/pushed'), true]);
+  assert.deepEqual(await click('dynamic'), [to('/users/7'), true]);
+  for (const id of ['hash', 'away', 'tab']) assert.deepEqual(await click(id), [[], true], id);
+  assert.deepEqual(await click('stopped'), [[], false]);
+  assert.deepEqual(await click('as', { modifiers: ['Control'] }), [[], true]);
+
+  // With no router on the page, the browser loads the address.
+  await page.goto('http://site.test/');
+  await page.click('#as');
+  await page.waitForURL('http://site.test/post/7');
+  assert.equal(await page.textContent('p'), 'loaded');
+});

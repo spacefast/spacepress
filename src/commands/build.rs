@@ -67,6 +67,7 @@ fn build_site_with(
                 )]);
             };
             bundled.loading = bundled.loading.or_else(|| entry.loading.take());
+            bundled.router = entry.router;
             *entry = bundled;
         }
     }

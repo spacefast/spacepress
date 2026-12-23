@@ -92,6 +92,8 @@ React components reach the first HTML in two ways:
 - **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`.
 - **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs, and the report names each one.
 
+Links and the router show the next page without loading a new document, as in Next.js, so what a component in the App Router's root layout holds stays. Each `pages/` page is its own island and starts `_app` again, so state kept there is lost when a visitor opens another page. An address that isn't one of the app's pages loads in full.
+
 `getStaticProps` data stays as it was at the last build. `revalidate` no longer refreshes it, and an address `getStaticPaths` doesn't list answers 404.
 
 ## What the starter contains

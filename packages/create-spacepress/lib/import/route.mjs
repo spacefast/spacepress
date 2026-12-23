@@ -67,9 +67,14 @@ export function rootLayout(plan, api) {
   plan.files.set('sp/app/document.css', '');
 }
 
+/** Undoes WordPress's own `:where(body) { margin: 0 }`: a margin from the project's styles or their layers still wins. */
+const MARGIN = '/* WordPress removes the margin browsers give a page. This puts it back where your styles set none. */\n:where(body) { margin: revert-layer; }\n';
+/** `* { margin: 0 }` is as weak as WordPress's rule, and an island's stylesheet comes before it. */
+const resetsMargin = ({ project }) => project.files.some((file) => /\.(css|scss|sass|less)$/.test(file) && [...project.read(file).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{};]+)\{([^{}]*)\}/g)].some(([, selector, rules]) => selector.split(',').some((one) => one.trim() === '*') && /(^|[;\s])margin\s*:/.test(rules)));
+
 export function finishDocument(plan) {
   if (!plan.files.has('sp/app/document.css')) return;
-  plan.files.set('sp/app/document.css', `/* WordPress wraps the page in one element. Let the body's own layout reach your markup. */\n.wp-site-blocks { display: contents; }\n${[...plan.fontCss].map((rule) => `${rule}\n`).join('')}`);
+  plan.files.set('sp/app/document.css', `/* WordPress wraps the page in one element. Let the body's own layout reach your markup. */\n.wp-site-blocks { display: contents; }\n${resetsMargin(plan) ? '' : MARGIN}/* A browser component sits in one more element. Your layout reaches what is in it. */\n[data-sp-react-island]:not([data-sp-loading]) { display: contents; }\n${[...plan.fontCss].map((rule) => `${rule}\n`).join('')}`);
   if (plan.bodyClasses.length) plan.files.set('sp/document.ts', `import { wp } from "spacepress/server/wp";\n\nexport const bodyClass = wp.filter("body_class", (_ctx, classes: string[]) => [...classes, ${[...new Set(plan.bodyClasses)].map((name) => JSON.stringify(name)).join(', ')}]);\n`);
   if (plan.activeLinks) {
     plan.files.set('sp/app/active-links.client.ts', `// Marks links to the current page, as the router's activeProps did.

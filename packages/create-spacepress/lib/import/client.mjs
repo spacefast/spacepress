@@ -19,6 +19,8 @@ const NEXT = {
   'next/navigation': { useRouter: 'useRouter', usePathname: 'usePathname', useSearchParams: 'useSearchParams', useParams: 'useParams', useServerInsertedHTML: 'useServerInsertedHTML', notFound: 'notFound', redirect: 'redirect' },
   'next/dynamic': { default: 'dynamic' },
 };
+/** The stand-ins that show another page. */
+const MOVES = new Set(['NextLink', 'useRouter', 'Router', 'usePagesRouter', 'withRouter', 'RouterLink', 'RouterUseRouter', 'RouterUseNavigate']);
 /** Types these packages export. The browser stand-ins declare the common ones. */
 const TYPES = new Set(['ImageProps', 'StaticImageData', 'ImageLoaderProps', 'LinkProps', 'NextPage', 'AppProps', 'NextPageContext', 'Metadata']);
 const TANSTACK = { '@tanstack/react-router': Object.fromEntries(['Link', 'useRouter', 'useNavigate', 'useLocation'].map((name) => [name, `Router${name[0].toUpperCase()}${name.slice(1)}`])) };
@@ -141,6 +143,7 @@ export function browserModule(plan, file, { prepare } = {}) {
       if (table && Object.hasOwn(table, name) && specifier.importKind !== 'type') {
         const from = PAGES[spec]?.[name] ? PAGES_SHIM : GOOGLE[spec] ? GOOGLE_SHIM : SHIM;
         if (from === GOOGLE_SHIM) plan.googleShim = true;
+        if (MOVES.has(table[name])) plan.moves = true;
         if (from === PAGES_SHIM) plan.pagesShim = true;
         (lines.get(from) ?? lines.set(from, []).get(from)).push(table[name] === local ? local : `${table[name]} as ${local}`);
       } else if (runs(specifier)) missing.push(name ?? '*');

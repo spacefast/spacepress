@@ -48,7 +48,11 @@ final class Islands {
 	/** Records that this request needs a Tier 3 React 19 island's frontend hydration bundle. */
 	public static function useReactIsland( string $namespace ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches existing camelCase public API and context() parameter name.
 		self::$used_react[ $namespace ] = true;
-		static $hooked                  = false;
+		// It moves between pages with the WordPress router (client/router.js), as `<Link>` does.
+		if ( true === ( Wp\Runtime::plugin()?->schema->reactIslands()[ $namespace ]['router'] ?? null ) ) {
+			Render\Navigation::used();
+		}
+		static $hooked = false;
 		if ( ! $hooked && function_exists( 'add_action' ) ) {
 			$hooked = true;
 			add_action( 'wp_footer', array( self::class, 'enqueue' ), 1 );
@@ -111,6 +115,32 @@ final class Islands {
 	}
 
 	/**
+	 * An island's `data-wp-key`. The WordPress router matches a page's elements to the next page's by
+	 * key, else by place. Matched by place, it reuses an island's element for other content (or the
+	 * reverse) and changes nodes React owns, so React fails when it unmounts and empties the element.
+	 * An island with build-time HTML also has a key per HTML: the router would edit that HTML in place.
+	 * The author's own `key` tells islands of one list apart.
+	 */
+	public static function routerKey( string $namespace, ?string $ssr_html = null, mixed $key = null ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches existing camelCase public API and context() parameter name.
+		$parts = ( null === $ssr_html ? '' : 'html:' . $ssr_html ) . ( Js::isNullish( $key ) ? '' : '|key:' . Js::str( $key ) );
+
+		return '' === $parts ? $namespace : $namespace . '-' . substr( hash( 'sha256', $parts ), 0, 12 );
+	}
+
+	/** An island as the block editor saved it, with its {@see routerKey()}. */
+	public static function keyed( string $saved, string $namespace ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
+		if ( ! class_exists( \WP_HTML_Tag_Processor::class ) ) {
+			return $saved;
+		}
+		$tags = new \WP_HTML_Tag_Processor( $saved );
+		if ( $tags->next_tag() ) {
+			$tags->set_attribute( 'data-wp-key', self::routerKey( $namespace, $saved ) );
+		}
+
+		return $tags->get_updated_html();
+	}
+
+	/**
 	 * Renders a Tier 3 React 19 `"use client"` island wrapper on the server:
 	 * - Serializes JSON props (excluding `children`) into `data-sp-props`.
 	 * - Preserves RSC-style server-rendered PHP `children` inside `<sp-slot style="display:contents">`.
@@ -155,6 +185,7 @@ final class Islands {
 
 		$attrs = array(
 			'data-sp-react-island' => $namespace,
+			'data-wp-key'          => self::routerKey( $namespace, null, $raw_props['key'] ?? null ),
 			'data-sp-props'        => $props_json,
 		);
 		if ( $has_children ) {
@@ -186,6 +217,12 @@ final class Islands {
 
 			if ( $use_ssr ) {
 				$attrs['data-sp-ssr'] = '1';
+				$attrs['data-wp-key'] = self::routerKey( $namespace, $ssr_html, $raw_props['key'] ?? null );
+				// The WordPress router removes comments from the page. React finds its way without the ones
+				// between two texts, but not without the ones around a Suspense boundary.
+				if ( str_contains( str_replace( '<!-- -->', '', $ssr_html ), '<!--' ) ) {
+					$attrs['data-sp-comments'] = '1';
+				}
 
 				return Html::element( 'div', $attrs, Html::raw( $body ) );
 			}
@@ -653,19 +690,11 @@ final class Islands {
 			if ( ! is_array( $island ) ) {
 				continue;
 			}
-			foreach ( is_array( $island['scripts'] ?? null ) ? $island['scripts'] : array() as $src ) {
-				if ( ! is_string( $src ) || '' === $src ) {
-					continue;
-				}
+			// Without client navigation support: client/router.js loads them for a page it shows.
+			foreach ( self::script_urls( $plugin, $island ) as $src => $url ) {
 				$handle = 'spacepress-react-island-' . substr( md5( $namespace . '|' . $src ), 0, 12 );
-				$url    = str_starts_with( $src, '/' )
-					? ( Wp\PublicFiles::script_url( $plugin, $src ) ?? home_url( $src ) )
-					: $src;
 				wp_register_script_module( $handle, $url, array(), null );
 				wp_enqueue_script_module( $handle );
-				if ( function_exists( 'wp_interactivity' ) ) {
-					wp_interactivity()->add_client_navigation_support_to_script_module( $handle );
-				}
 			}
 			foreach ( is_array( $island['links'] ?? null ) ? $island['links'] : array() as $link ) {
 				if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) ) {
@@ -691,6 +720,32 @@ final class Islands {
 				add_action( 'wp_head', array( self::class, 'printReactLinks' ), 5 );
 			}
 		}
+	}
+
+	/**
+	 * @param array<string, mixed> $island its entry in schema.php
+	 * @return array<string, string> each script's URL by the path the build gave it
+	 */
+	private static function script_urls( Wp\Plugin $plugin, array $island ): array {
+		$urls = array();
+		foreach ( is_array( $island['scripts'] ?? null ) ? $island['scripts'] : array() as $src ) {
+			if ( is_string( $src ) && '' !== $src ) {
+				$urls[ $src ] = str_starts_with( $src, '/' ) ? ( Wp\PublicFiles::script_url( $plugin, $src ) ?? home_url( $src ) ) : $src;
+			}
+		}
+
+		return $urls;
+	}
+
+	/** @return list<string> the script URLs of the React islands this request rendered */
+	public static function reactScripts(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
+		$plugin = Wp\Runtime::plugin();
+		$urls   = array();
+		foreach ( null === $plugin ? array() : array_keys( self::$used_react ) as $namespace ) {
+			array_push( $urls, ...array_values( self::script_urls( $plugin, $plugin->schema->reactIslands()[ $namespace ] ?? array() ) ) );
+		}
+
+		return array_values( array_unique( $urls ) );
 	}
 
 	/** Prints modulepreload `<link>` tags queued for Tier 3 React 19 islands. */

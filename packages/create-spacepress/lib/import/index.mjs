@@ -91,6 +91,7 @@ function output(state) {
   files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${source(options)});\n`);
   if (state.tailwind) files.set('browser/index.ts', '// Turns on the browser build, which compiles Tailwind. Import browser code from pages instead.\nexport {};\n');
   const react = state.islands.size > 0;
+  if (state.moves) for (const { file } of state.islands.values()) files.set(file, files.get(file).replace('export const islandRuntime = "react";\n', 'export const islandRuntime = "react";\n/** Its links show the next page without loading a new document. */\nexport const islandRouter = true;\n'));
   for (const { file } of state.islands.values()) if (state.unchecked.has(file) && !files.get(file).startsWith('// @ts-nocheck')) files.set(file, `// @ts-nocheck\n${files.get(file)}`);
   files.set('sp/tsconfig.json', `${JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'bundler', strict: true, noEmit: true, allowImportingTsExtensions: true, jsx: 'react-jsx', jsxImportSource: 'spacepress', rootDirs: ['..', './_generated/types/'], types: ['node'], ...(react ? {} : { paths: { react: ['../node_modules/spacepress/types/react-shim.d.ts'] } }) }, include: ['../spacepress.config.ts', '.'], exclude: ['dist'] }, null, 2)}\n`);
   const sources = new Set([...state.moved, ...state.browser.keys(), 'package.json']);

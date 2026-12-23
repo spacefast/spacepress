@@ -289,5 +289,13 @@
       "name": "",
       "items": []
     }
+  },
+  {
+    "component": "components/children.tsx#SpreadChildren",
+    "props": { "text": "<b> & \"it\"", "count": 0 }
+  },
+  {
+    "component": "components/children.tsx#SpreadChildren",
+    "props": { "text": "\nnext line", "count": 3 }
   }
 ]

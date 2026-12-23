@@ -48,13 +48,19 @@ const page = document.querySelector("[data-wp-router-region][data-sp-lang]");
 if (page) {
   new MutationObserver((changes) => {
     for (const name of new Set(changes.map((change) => change.attributeName.slice("data-sp-".length)))) {
+      if (name === "islands") {
+        // WordPress's router would load these as copies of its own, with a second React in them, and an
+        // island in another one's children couldn't read its context. The browser loads a module once.
+        for (const src of (page.getAttribute("data-sp-islands") ?? "").split(" ").filter(Boolean)) import(src).catch((error) => console.error(error));
+        continue;
+      }
       const value = page.getAttribute(`data-sp-${name}`);
       // A page cached by an earlier build says nothing of its language: keep the one shown.
       if (value === null) continue;
       if (value) document.documentElement.setAttribute(name, value);
       else document.documentElement.removeAttribute(name);
     }
-  }).observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir"] });
+  }).observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-islands"] });
 }
 
 const routerLink = (ref) =>
@@ -201,8 +207,68 @@ const settle = (form, html) => {
 
 const canPrefetch = (ref) => routerLink(ref) && sameTemplate(ref) && !getConfig("core/router")?.clientNavigationDisabled;
 
+// A page load starts at the element the fragment names, or else at the top. The router only swaps the
+// region, so the window stays where the click was: it is put where a load would put it, instantly, past a
+// page's `scroll-behavior: smooth`. Callers check that no later click or submit took over, and that the
+// router showed this page (it returns early when it didn't).
+const settleScroll = (href) => {
+  let id = new URL(href).hash.slice(1);
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    // A malformed escape names an id as written, as a page load reads it.
+  }
+  const target = id === "" ? null : document.getElementById(id);
+  if (target) target.scrollIntoView();
+  else window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+};
+
+// A React island's own links and `router.push()` ask for a page with a cancelable `sp:navigate` event
+// (`detail`: href, replace, scroll). Taking it cancels it; when nothing does, the island loads the page.
+// Only the server knows which addresses are app pages, so the page is fetched first, and anything that
+// isn't one with the same document marker (a file, an API route, a 404, another site after a redirect)
+// is loaded by the browser.
+const visit = async ({ href, replace = false, scroll = true }) => {
+  const navigation = ++forms.navigations;
+  const ticket = forms.ticket;
+  const current = () => forms.navigations === navigation && forms.ticket === ticket;
+  const load = () => (replace ? window.location.replace(href) : window.location.assign(href));
+  try {
+    const response = await fetch(href, { credentials: "same-origin", headers: { Accept: "text/html" } });
+    const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    const page = response.ok && type === "text/html" && new URL(response.url).origin === window.location.origin;
+    const html = page ? await response.text() : "";
+    if (!current()) return;
+    const template = /<body\b[^>]*\sdata-sp-template="([^"]*)"/.exec(html)?.[1];
+    if (template === undefined || template !== document.body.dataset.spTemplate || !html.includes("data-wp-router-region")) return load();
+    const { actions } = await import("@wordpress/interactivity-router");
+    const shown = new URL(response.url);
+    shown.hash = new URL(href).hash;
+    try {
+      await actions.navigate(shown.href, { html, force: true, replace });
+    } catch {
+      // As in `navigate` below: the page is in, and its fragment isn't a valid selector.
+    }
+    document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: shown.href } }));
+    if (scroll && current() && window.location.href === shown.href) settleScroll(shown.href);
+  } catch {
+    if (current()) load();
+  }
+};
+document.addEventListener("sp:navigate", (event) => {
+  const { href } = event.detail ?? {};
+  if (typeof href !== "string" || new URL(href, window.location.href).origin !== window.location.origin || getConfig("core/router")?.clientNavigationDisabled) return;
+  event.preventDefault();
+  void visit({ ...event.detail, href: new URL(href, window.location.href).href });
+});
+
 store("sp/router", {
   callbacks: {
+    // On the element after the region (Navigation::ready): React may draw in the region now.
+    ready() {
+      document.documentElement.dataset.spRouter = "ready";
+      document.dispatchEvent(new CustomEvent("sp:router-ready"));
+    },
     preparePrefetch() {
       const { ref } = getElement();
       // Core's document speculation and its region router have separate prefetch caches.
@@ -229,20 +295,7 @@ store("sp/router", {
         // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
       }
       document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
-      // A page load starts at the element the fragment names, or else at the top. The router only
-      // swaps the region, so the window stays where the click was: it is put where a load would
-      // put it, instantly, past a page's `scroll-behavior: smooth`. Not when another click or a
-      // form submit started since, or the router never showed this page (it returns early then).
-      if (forms.navigations !== navigation || forms.ticket !== ticket || window.location.href !== href) return;
-      let id = new URL(href).hash.slice(1);
-      try {
-        id = decodeURIComponent(id);
-      } catch {
-        // A malformed escape names an id as written, as a page load reads it.
-      }
-      const target = id === "" ? null : document.getElementById(id);
-      if (target) target.scrollIntoView();
-      else window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      if (forms.navigations === navigation && forms.ticket === ticket && window.location.href === href) settleScroll(href);
     }),
     *prefetch() {
       const { ref } = getElement();

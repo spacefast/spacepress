@@ -296,3 +296,37 @@ test('an island drawn during the build reads what the browser would, and no priv
   assert.ok(scripts.some((text) => text.includes('https://api.example.test/v1') && text.includes('live')));
   assert.equal(process.env.ISLAND_HOST, 'api.example.test');
 });
+
+test('the build-time HTML names the classes and files the bundle has', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.names-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  const files = {
+    'package.json': '{"name":"names","private":true,"type":"module"}',
+    'sp/components/card.module.css': '.box { color: red; }\n.wide { composes: box; width: 9px; }\n',
+    'sp/components/small.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    'sp/components/large.svg': `<svg xmlns="http://www.w3.org/2000/svg"><!--${'x'.repeat(9000)}--></svg>`,
+    'sp/components/Card.tsx': '"use client"; import styles from "./card.module.css"; import small from "./small.svg"; import large from "./large.svg"; export function Card() { return <p className={styles.wide}><img src={small} /><img src={large} /></p>; }',
+    'sp/components/Broken.tsx': '"use client"; export function Broken() { return <p>{window.name}</p>; }',
+  };
+  await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(root, file), text)));
+  const warned = [];
+  const { warn } = console;
+  console.warn = (text) => warned.push(text);
+  let manifest;
+  try {
+    manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'error', islands: ['Card', 'Broken'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] })) });
+  } finally { console.warn = warn; }
+  const html = manifest['demo/Card'].ssr.k;
+  const [, classes] = /class="([^"]+)"/.exec(html);
+  const sheet = await readFile(path.join(root, 'public', manifest['demo/Card'].links.find((link) => link.rel === 'stylesheet').href), 'utf8');
+  assert.equal(classes.split(' ').length, 2);
+  for (const name of classes.split(' ')) assert.ok(sheet.includes(`.${name}`), `${name} is in ${sheet}`);
+  const [first, second] = [...html.matchAll(/src="([^"]+)"/g)].map((found) => found[1]);
+  assert.match(first, /^data:image\/svg\+xml/);
+  assert.equal(await readFile(path.join(root, 'public', second), 'utf8'), files['sp/components/large.svg']);
+  assert.equal(manifest['demo/Broken'].ssr, undefined);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /Broken\.tsx: Broken isn't in the page's first HTML/);
+});
+

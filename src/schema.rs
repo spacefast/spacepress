@@ -1627,4 +1627,8 @@ pub struct ReactIsland {
     /// Optional loading policy (`"eager"`, `"visible"`, `"idle"`, or `"media:<query>"`).
     #[serde(default)]
     pub loading: Option<String>,
+    /// `export const islandRouter = true`: the island moves between pages with the WordPress router,
+    /// so a page that renders it loads that router.
+    #[serde(default)]
+    pub router: bool,
 }

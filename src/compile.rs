@@ -699,7 +699,7 @@ pub struct Compiler<'a, 'p> {
     /// Compiled `"use client"` / `"use interactive"` components (generator B): namespace → analysis.
     pub islands: Vec<crate::client_component::Analysis>,
     /// Compiled Tier 3 React 19 `"use client"` islands: (component key, namespace, optional loading policy).
-    pub react_islands: Vec<(String, String, Option<String>)>,
+    pub react_islands: Vec<(String, String, Option<String>, bool)>,
     fx: Option<FnCtx>,
     /// Inferred result type of each action handler (for the typed client).
     pub action_results: HashMap<String, Ty>,
@@ -1458,7 +1458,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn island_namespace_taken(&self, namespace: &str) -> bool {
         self.islands.iter().any(|a| a.namespace == namespace)
-            || self.react_islands.iter().any(|(_, ns, _)| ns == namespace)
+            || self.react_islands.iter().any(|(_, ns, _, _)| ns == namespace)
     }
 
     fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
@@ -1480,6 +1480,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let mut loading: Option<String> = None;
+            let mut router = false;
             let mut local_inits: HashMap<&str, &Expr> = HashMap::new();
             for stmt in &module.body {
                 if let Stmt::Decl {
@@ -1512,6 +1513,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     loading = crate::client_component::parse_island_loading(resolved)?;
                 }
+                if let Stmt::Exported(inner) = stmt
+                    && let Stmt::Decl {
+                        pat: Pat::Id(var_name, _),
+                        init: Some(init),
+                        ..
+                    } = inner.as_ref()
+                    && var_name == "islandRouter"
+                {
+                    let ExprKind::Bool(on) = init.kind else {
+                        return err(init.span, "islandRouter is the literal `true` or `false`");
+                    };
+                    router = on;
+                }
             }
             let key = closure_key(&root.closure);
             let f = &root.closure.func;
@@ -1542,7 +1556,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .entry((self.owner(), key, mode))
                     .or_insert_with(|| name.clone());
             }
-            self.react_islands.push((component.clone(), namespace, loading));
+            self.react_islands.push((component.clone(), namespace, loading, router));
             return Ok((root.slot.clone(), name));
         }
         // A `"use client"` / `"use interactive"` component (Generator B): analyse before its server body compiles.
@@ -8664,6 +8678,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         continue;
                     }
                     let v = self.value(value)?;
+                    if name == "children" && jsx.children.is_empty() {
+                        self.jsx_children_prop(&folded_tag, &v.ty, value.span)?;
+                    }
                     let php = if name.eq_ignore_ascii_case("style") {
                         self.jsx_style_type(&v.ty, value.span)?;
                         style_of(&v.php, &v.ty)
@@ -8699,6 +8716,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         }
                     };
                     for (key, (ty, _)) in &fields {
+                        // `<code {...props} />`: the element's content, unless it has its own.
+                        if key == "children" && jsx.children.is_empty() {
+                            self.jsx_children_prop(&folded_tag, ty, value.span)?;
+                        }
                         let literal = ty.str_literal();
                         self.jsx_attribute_rule(&folded_tag, key, literal, value, value.span)
                             .map_err(|d| d.help(format!("the spread sets `{key}`; write the attributes out")))?;
@@ -8980,6 +9001,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if compiled_attrs.len() != jsx.attrs.len() {
             return None;
         }
+        // `children` as a prop is content, which `Html::element` places.
+        if compiled_attrs.iter().any(|a| a.name == "children") {
+            return None;
+        }
         let mut attrs = Vec::with_capacity(compiled_attrs.len());
         for a in compiled_attrs {
             let val = match &a.expr.kind {
@@ -9102,6 +9127,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         self.folded_parts.insert(php.clone(), parts);
         php
+    }
+
+    /// `children` given as a prop: it meets the rules of content written between the tags.
+    fn jsx_children_prop(&self, tag: &str, ty: &Ty, span: Span) -> Result<()> {
+        if RAW_TEXT_TAGS.contains(&tag) {
+            return err_help(
+                span,
+                format!("`<{tag}>` takes only literal text"),
+                "its content isn't parsed as escaped text, so values can't be placed in it safely",
+            );
+        }
+        self.jsx_child_type(ty, span)
     }
 
     /// One attribute of an intrinsic element, named in the source or set by a closed spread,

@@ -2468,10 +2468,7 @@ pub(crate) fn compile_tree(
         "identity": schema.collections.values().any(|c| c.auth), "admin": schema.admin});
     let owns_frontend = schema.frontend.is_none()
         && (!page_paths.is_empty()
-            || schema
-                .app
-                .as_ref()
-                .is_some_and(|app| app.not_found.is_some() || app.page_layout.is_some())
+            || schema.app.as_ref().is_some_and(|app| app.not_found.is_some())
             || schema.collections.values().any(|c| c.url.is_some()));
     let mut manifest = serde_json::json!({"format":"spacepress.hosted.v1", "hostContract":crate::host_contract::HOST_CONTRACT, "compiler":VERSION, "app":built.schema.name,
         "wordpress":crate::platform::WORDPRESS, "php":crate::platform::PHP, "requires":requirements, "routes":routes, "pagePaths":page_paths, "ownsFrontend":owns_frontend,

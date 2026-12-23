@@ -124,8 +124,9 @@ export function hosts(program) {
       if (!/^(process|globalThis|global|window|self)$/.test(path.node.name) || !path.isReferencedIdentifier() || path.parent.type === 'TSParameterProperty') return;
       if (path.findParent((item) => isType(item.node))) return;
       const binding = path.scope.getBinding(path.node.name);
-      // `declare const process` only gives it a type.
-      if (!binding || binding.path.node.declare || binding.path.parent.declare) found.add(path.node);
+      // `declare const process` and `import type process` only give it a type.
+      const { node, parent } = binding?.path ?? {};
+      if (!binding || node.declare || parent.declare || node.importKind === 'type' || parent.importKind === 'type') found.add(path.node);
     },
   });
   return found;

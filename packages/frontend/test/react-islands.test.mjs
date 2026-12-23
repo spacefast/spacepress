@@ -280,10 +280,15 @@ test('an island drawn during the build reads what the browser would, and no priv
   await writeFile(path.join(root, '.env.development'), 'PUBLIC_NAME=dev\n');
   await writeFile(path.join(root, '.env.production'), 'PUBLIC_NAME=live\n');
   await writeFile(path.join(root, 'sp/components/Name.tsx'), 'const host = globalThis; export function Name() { return <p title={import.meta.env.PUBLIC_API}>{import.meta.env.PUBLIC_NAME}{process.env.ISLAND_HOST}{host.process?.env.ISLAND_HOST}</p>; }');
-  const manifest = await buildReactIslands({
-    root, dir: 'sp', logLevel: 'silent',
+  const other = await mkdtemp(fileURLToPath(new URL('../test/.island-env-', import.meta.url)));
+  t.after(() => rm(other, { recursive: true, force: true }));
+  await cp(root, other, { recursive: true });
+  // Two at once: neither may give the other its variables back too early.
+  const [manifest, second] = await Promise.all([root, other].map((project) => buildReactIslands({
+    root: project, dir: 'sp', logLevel: 'silent',
     islands: [{ id: 'island-name', namespace: 'demo/Name', source: 'sp/components/Name.tsx', exportName: 'Name', ssrCases: [{ key: 'plain', props: {}, hasChildren: false }] }],
-  });
+  })));
+  assert.deepEqual(second['demo/Name'].ssr, manifest['demo/Name'].ssr);
   assert.equal(manifest['demo/Name'].ssr.plain, '<p title="https://api.example.test/v1">live</p>');
   const assets = path.join(root, 'public/spacepress-islands');
   const scripts = await Promise.all((await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js')).map((name) => readFile(path.join(assets, name), 'utf8')));

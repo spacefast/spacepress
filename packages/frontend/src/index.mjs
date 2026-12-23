@@ -1013,6 +1013,8 @@ async function renderStaticSsr(root, islands) {
   return ssrByNamespace;
 }
 
+let islandBuilds = Promise.resolve();
+
 // Visitors get the HTML of a drawn island, so one that reads a private variable must find it empty, as
 // it does in the browser. What stays is public or belongs to the system.
 const drawable = /^(PUBLIC_.*|NODE_ENV|LC_.*|LANG|TZ|PATH|HOME|USERPROFILE|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR)$/i;
@@ -1201,9 +1203,14 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
 
       const result = {};
       if (!inputs.length) return { result, immutableFiles: [] };
-      // Drawing takes private variables out of process.env, which the bundle build may need.
-      const manifest = await viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel });
-      const ssrByNamespace = await renderStaticSsr(root, islands);
+      // Drawing takes private variables out of process.env, which a bundle build may need. So the two
+      // take turns, and so do builds that run at once.
+      const turn = islandBuilds.then(async () => [
+        await viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel }),
+        await renderStaticSsr(root, islands),
+      ]);
+      islandBuilds = turn.catch(() => {});
+      const [manifest, ssrByNamespace] = await turn;
       await mkdir(path.join(output, 'entrypoints'));
       const metadata = await Promise.all(islands.map((island) => {
         const info = islandEntries.get(island.namespace);

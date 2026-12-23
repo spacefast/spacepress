@@ -158,8 +158,18 @@ export function browserModule(plan, file, { prepare } = {}) {
   const own = /process|\\u/.test(module.text) ? hosts(module.program) : new Set();
   const isProcess = (raw) => { const node = unwrap(raw); return (own.has(node) && node.name === 'process') || (isMember(node) && named(node) === 'process' && own.has(unwrap(node.object))); };
   const isEnv = (raw) => { const node = unwrap(raw); return isMember(node) && named(node) === 'env' && (isProcess(node.object) || unwrap(node.object).type === 'MetaProperty'); };
-  let guarded = false;
-  if (own.size) walk(module.program, (node) => { if (node.type === 'UnaryExpression' && node.operator === 'typeof' && isProcess(node.argument)) guarded = true; });
+  const isTypeof = (node) => node?.type === 'UnaryExpression' && node.operator === 'typeof';
+  const guards = [];
+  let onlyEnv = true;
+  if (own.size) walk(module.program, (node, ancestors) => {
+    if (isTypeof(node) && isProcess(node.argument)) { guards.push(node); return false; }
+    if (unwrap(node) !== node || !isProcess(node)) return;
+    const holder = ancestors.find((item) => unwrap(item) !== node);
+    if (!isMember(holder) || named(holder) !== 'env') onlyEnv = false;
+  });
+  // Next.js gives browser code a `process` with only `env` in it. The build has one too, so a check for it
+  // must say the same in the browser, or the page would change once its JavaScript runs.
+  if (onlyEnv) for (const node of guards) edits.replace(node.start, node.end, '"object"');
   /** `process.env && …` only asks whether it is there. */
   const tested = (node, ancestors) => {
     for (const [i, at] of ancestors.entries()) {
@@ -187,9 +197,10 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (unwrap(node) === node && isProcess(node)) {
       const holder = ancestors.find((item, i) => unwrap(item) !== node);
       const part = isMember(holder) && unwrap(holder.object) === node ? named(holder) : undefined;
-      if (tested(node, ancestors)) return false;
+      // A browser has no such name at all, so anything but `typeof` throws.
+      if (isTypeof(holder) || (isMember(node) && tested(node, ancestors))) return false;
       if (part === undefined) { plan.block(at(node), ENV); return false; }
-      if (part !== 'env' && part !== 'browser' && !guarded) { plan.block(at(node), `browsers have no process.${part}. Check for it with typeof process first`); return false; }
+      if (part !== 'env' && part !== 'browser' && !guards.length) { plan.block(at(node), `browsers have no process.${part}. Check for it with typeof process first`); return false; }
     }
     if (unwrap(node) === node && isEnv(node)) { if (!tested(node, ancestors)) plan.block(at(node), ENV); return false; }
     if (node.type === 'MetaProperty' && node.meta.name === 'import' && !isMember(ancestors.find((item) => unwrap(item) !== node))) plan.block(at(node), ENV);

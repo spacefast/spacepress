@@ -773,7 +773,7 @@ test('browser code never gets a private environment variable, however it reads i
 });
 
 test('a component that reads the environment stays React, where a private variable is empty', async (t) => {
-  for (const declared of ['', 'declare const process: { env: Record<string, string | undefined> };', 'declare var process: any;']) for (const read of ['process.env.KEY', 'globalThis.process?.env.KEY']) {
+  for (const declared of ['', 'declare const process: { env: Record<string, string | undefined> };', 'declare var process: any;', 'import type process from "node:process";', 'import type * as process from "node:process";']) for (const read of ['process.env.KEY', 'globalThis.process?.env.KEY']) {
     const made = plan(await app(t, {
       'app/page.tsx': 'import { Menu } from "../menu"; export default async function Page({ searchParams }: { searchParams: Promise<{ name: string }> }) { const { name } = await searchParams; return <Menu name={name} />; }',
       'menu.tsx': `"use client"; import { useState } from "react"; ${declared} export function Menu({ name }: { name: string }) { const [open, setOpen] = useState(false); return <div><button onClick={() => setOpen(!open)}>{name}</button><p>{${read}}</p></div>; }`,
@@ -792,6 +792,11 @@ test('other things called process, and asking whether it exists, are left alone'
     ['type Run = (process: { id: string }) => void;'], ['class Job { constructor(private process: string) {} }'], ['', '(process as any).browser'],
     ['', 'typeof window.process === "object" && (window.process as any).type'], ['', 'typeof process !== "undefined" && process.env && process.env.NODE_ENV'],
   ]) assert.equal((await island(body, value)).reasons, '', `${body} ${value}`);
+  // A browser has no `process`, so only typeof can ask for it.
+  for (const value of ['process && process.env && process.env.NEXT_PUBLIC_A', '(() => { if (process) return process.env.NEXT_PUBLIC_A; })()']) assert.match((await island('', value)).reasons, /read each environment variable by its own name/, value);
+  // The build has one, and the browser must draw the same.
+  assert.match((await island('', 'typeof process !== "undefined" && process.env ? process.env.NEXT_PUBLIC_A : "none"')).text, /"object" !== "undefined" && process\.env \? import\.meta\.env\.PUBLIC_A/);
+  assert.match((await island('', 'typeof process !== "undefined" && process.platform')).text, /typeof process/);
   // Its own `global` isn't the runtime's.
   assert.match((await island('const global = { process: { env: { KEY: "shown" } } };', 'global.process.env.KEY')).text, /global\.process\.env\.KEY/);
   assert.match((await island('/* typeof process */', 'process.platform')).reasons, /browsers have no process\.platform/);

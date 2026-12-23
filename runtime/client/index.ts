@@ -938,7 +938,7 @@ export function createClient(options: ClientOptions = {}): Client {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
     // A `_live` POST is a read.
-    if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous);
+    if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous && !held() && !hasAuthHeader);
     const path = appRoute(route);
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = send.anonymous ? null : held();

@@ -21,6 +21,8 @@ export interface SpacePressSessionData {
   nonceSession?: string;
   /** The account the client keeps to (0: a static page opened signed out); the server refuses its requests as any other. */
   user?: number;
+  /** On a cached page of a host whose cookie may sign its visitor in on the API: where to ask for the account. */
+  session?: string;
 }
 
 export interface SpacePressSessionOptions {
@@ -96,6 +98,23 @@ function sameRoot(a: URL, b: URL | null): boolean {
 /** `url` as no cache or service worker has stored it: an earlier answer may be another account's. */
 const unstored = (url: string) => `${url}${url.includes("?") ? "&" : "?"}_=${crypto.randomUUID?.() ?? String(Math.random()).slice(2)}`;
 
+/** Whether a session of this cached page exists. */
+let pageHasSession = false;
+/**
+ * How long ago (seconds) a cached page's new client took its login. The page's first client may be created
+ * long after the page was opened (a component loads it on its first click), so it counts from the page's
+ * own request; a client created later, as after a sign-in, counts from its creation.
+ */
+function sessionAge(): () => string {
+  const clock = globalThis.performance;
+  // `now()` may stop while the device sleeps; the wall clock does not.
+  const elapsed = () => Math.max(clock.now(), Date.now() - clock.timeOrigin);
+  const page = clock.getEntriesByType("navigation")[0] as { fetchStart?: number } | undefined;
+  const since = pageHasSession ? elapsed() : page?.fetchStart ?? elapsed();
+  pageHasSession = true;
+  return () => (Math.max(0, elapsed() - since) / 1000).toFixed(3);
+}
+
 const SAME_ORIGIN = { credentials: "same-origin", mode: "same-origin", cache: "no-store" } as const;
 
 /** The session of the WordPress at `root`, or null when `root` isn't on the page's origin. */
@@ -108,7 +127,10 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
   const own = applies(pageData());
   // The WordPress to ask. An exported page names a hosted site, which this origin can't answer for.
   const at = named ?? onPageOrigin(own?.root);
-  const site = at === null ? "/" : siteOf(at);
+  const known = own !== null && (own.user !== undefined || at === null);
+  // A cached page names no account. The server refuses a login that began after the page was opened.
+  const age = own !== null && !known ? sessionAge() : null;
+  const question = own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`;
   let asking: Promise<void> | null = null;
 
   /**
@@ -121,11 +143,12 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
     let res: Response;
     let text: string;
     try {
-      res = await send(unstored(`${site}wp-admin/admin-ajax.php?action=spacepress_client`), { ...SAME_ORIGIN, redirect: "manual" });
+      res = await send(unstored(age === null ? question : `${question}&age=${age()}`), { ...SAME_ORIGIN, redirect: "manual" });
       text = await res.text();
     } catch (e) {
       throw options.error(0, "network_error", "WordPress session", e);
     }
+    if (res.status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
     const data = res.ok ? sessionData(text) : null;
     if (typeof data?.root === "string") {
       session.data = applies(data);
@@ -142,7 +165,7 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
 
   const session: SpacePressSession = {
     data: own,
-    known: own !== null && (own.user !== undefined || at === null),
+    known,
     nonce: own?.nonce,
     ready(write: boolean): Promise<void> {
       if (session.known || (!write && session.data !== null)) return Promise.resolve();

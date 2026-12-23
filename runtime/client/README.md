@@ -110,8 +110,7 @@ On a page SpacePress renders, `createClient()` with no options reads what the pa
 (`<script id="wp-script-module-data-@spacepress/client">`): the site's REST root, the app API's
 namespace and, for a signed-in visitor, the REST nonce. Every call is a `fetch` to those routes; the
 server checks each ability's input schema, permission and output and answers SpacePress's own errors.
-A visitor's page carries no nonce and stays cacheable. The client asks whose session it is before its first
-write there, so a write stays with one account as on a [static page](#on-a-static-page); reads don't ask. `wordpress: false` ignores the page's data; a
+A visitor's page carries no nonce and stays cacheable. `wordpress: false` ignores the page's data; a
 client given `url` ignores it too. `wordpress: true` uses the page's nonce even when `fetch`,
 `headers` or `auth` is set. These requests don't go through `wp.apiFetch`, so api-fetch middleware a
 plugin adds doesn't see them.
@@ -120,6 +119,12 @@ A WordPress error (`ability_invalid_input`, `rest_ability_cannot_execute`, `rest
 `rest_cookie_invalid_nonce`, …) reaches you as the same `SpacePressError` as anywhere else:
 `invalid_input` 422, `unauthenticated` 401, `forbidden` 403. When the page's nonce has expired while
 the page was open, the client gets a new one from WordPress once and sends the request again.
+
+A cached page names no visitor. The client asks WordPress who that is once, before its first write;
+reads don't ask. If a login began after the page was opened, the write fails with 409
+`session_changed` and isn't sent: reload the page. WordPress can tell when a SpacePress Identity login
+began, but not one a host makes itself (`determine_current_user`): there, the first write runs as
+whoever is signed in by then, and the page keeps to that account.
 
 ## On a static page
 

@@ -29,8 +29,10 @@ final class IdentityBridge implements Issuer {
 	 * For a request WordPress signed nobody in on: the user Identity's session cookie signs in on the
 	 * app's REST API in this browser, or 0. An error when Identity can't read who it is, and null on
 	 * another hostname than the site's, where that cookie signs in reads but not writes.
+	 * `sp_session_changed` when that session began after `$opened` (epoch seconds): the page may have
+	 * been opened as someone else.
 	 */
-	public static function cookie_user(): int|\WP_Error|null {
+	public static function cookie_user( ?float $opened = null ): int|\WP_Error|null {
 		if ( ! self::available() ) {
 			return 0;
 		}
@@ -39,13 +41,24 @@ final class IdentityBridge implements Issuer {
 			return $error;
 		}
 		try {
-			$user = (int) ( \SpacePress\Identity\Plugin::$sessions->rest_cookie_session()['wp_user_id'] ?? 0 );
+			$session = \SpacePress\Identity\Plugin::$sessions->rest_cookie_session();
+			if ( null === $session ) {
+				return 0;
+			}
 			$host = preg_replace( '~^https?://~i', '', \SpacePress\Identity\Sessions::siteOrigin() );
+			if ( 0 !== strcasecmp( $host, (string) ( $_SERVER['HTTP_HOST'] ?? '' ) ) ) {
+				return null;
+			}
 
-			return 0 !== $user && 0 !== strcasecmp( $host, (string) ( $_SERVER['HTTP_HOST'] ?? '' ) ) ? null : $user;
+			return null !== $opened && (int) $session['created_at'] > $opened ? \SpacePress\Islands::session_changed() : (int) $session['wp_user_id'];
 		} catch ( \SpacePress\Identity\Failure $e ) {
 			return $e->wpError();
 		}
+	}
+
+	/** Whether Identity's session cookie can sign in on the app's REST API, where a page's render doesn't see it. */
+	public static function cookie_auth(): bool {
+		return self::available() && (bool) apply_filters( 'sp_identity_rest_cookie_auth', false );
 	}
 
 	/** Whether this request sent an Identity access token that failed, which the API answers itself. */

@@ -33,6 +33,15 @@ function sameRoot(a, b) {
     return plain(a) || plain(b) || a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "");
 }
 const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${crypto.randomUUID?.() ?? String(Math.random()).slice(2)}`;
+let pageHasSession = false;
+function sessionAge() {
+    const clock = globalThis.performance;
+    const elapsed = ()=>Math.max(clock.now(), Date.now() - clock.timeOrigin);
+    const page = clock.getEntriesByType("navigation")[0];
+    const since = pageHasSession ? elapsed() : page?.fetchStart ?? elapsed();
+    pageHasSession = true;
+    return ()=>(Math.max(0, elapsed() - since) / 1000).toFixed(3);
+}
 const SAME_ORIGIN = {
     credentials: "same-origin",
     mode: "same-origin",
@@ -45,13 +54,15 @@ function createSession(options) {
     const send = options.fetch ?? ((input, init)=>globalThis.fetch(input, init));
     const own = applies(pageData());
     const at = named ?? onPageOrigin(own?.root);
-    const site = at === null ? "/" : siteOf(at);
+    const known = own !== null && (own.user !== undefined || at === null);
+    const age = own !== null && !known ? sessionAge() : null;
+    const question = own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`;
     let asking = null;
     async function ask() {
         let res;
         let text;
         try {
-            res = await send(unstored(`${site}wp-admin/admin-ajax.php?action=spacepress_client`), {
+            res = await send(unstored(age === null ? question : `${question}&age=${age()}`), {
                 ...SAME_ORIGIN,
                 redirect: "manual"
             });
@@ -59,6 +70,7 @@ function createSession(options) {
         } catch (e) {
             throw options.error(0, "network_error", "WordPress session", e);
         }
+        if (res.status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
         const data = res.ok ? sessionData(text) : null;
         if (typeof data?.root === "string") {
             session.data = applies(data);
@@ -76,7 +88,7 @@ function createSession(options) {
     }
     const session = {
         data: own,
-        known: own !== null && (own.user !== undefined || at === null),
+        known,
         nonce: own?.nonce,
         ready (write) {
             if (session.known || !write && session.data !== null) return Promise.resolve();
@@ -514,7 +526,7 @@ export function createClient(SCHEMA, options = {}) {
     const appRoute = (route)=>route.startsWith(API) ? api + route.slice(API.length) : route;
     async function exchange(method, route, send, retried, early) {
         const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-        if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous);
+        if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous && !held() && !hasAuthHeader);
         const path = appRoute(route);
         const headers = {
             accept: "application/json"

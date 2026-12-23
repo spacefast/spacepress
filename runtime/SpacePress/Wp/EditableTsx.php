@@ -12,6 +12,7 @@ use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\Render\Cache;
 use SpacePress\Render\Reads;
+use SpacePress\Render\Ui;
 use SpacePress\Sync\GitDispatch;
 
 /**
@@ -176,21 +177,26 @@ final class EditableTsx {
 		}
 		$fields = $page['fields'];
 		$known  = array_filter( $fields, static fn ( array $field ): bool => empty( $field['added'] ) );
-		try {
-			$html = self::render_with( $route, $attrs, $fields );
-			// A component can test a prop (`label === "sale"`), which a marked value never equals. Only
-			// the props recognized by their ending are likely to be one, so show those without marks.
-			if ( $known === $fields || Blocks::unmark( $html ) === self::render_with( $route, $attrs ) ) {
-				return $html;
-			}
-		} catch ( \Throwable $error ) {
-			// It can also be a key (`ICONS[label]`). A failure of the page itself comes back below.
-			error_log( '[spacepress] ' . $route . ' preview retried without editing marks: ' . $error::class );
+		if ( $known === $fields ) {
+			return self::render_with( $route, $attrs, $fields );
 		}
 		try {
-			return self::render_with( $route, $attrs, $known );
+			$html = self::render_with( $route, $attrs, $fields );
+			try {
+				$plain = self::render_with( $route, $attrs, $known );
+			} catch ( \Throwable ) {
+				return $html;
+			}
+			// A component can test a prop (`label === "sale"`), which a marked value never equals. Only
+			// the props recognized by their ending are likely to be one, so show those without marks.
+			return Blocks::unmark( $html ) === Blocks::unmark( $plain ) ? $html : $plain;
 		} catch ( \Throwable ) {
-			return self::render_with( $route, $attrs );
+			// It can also be a key (`ICONS[label]`). A failure of the page itself comes back below.
+			try {
+				return self::render_with( $route, $attrs, $known );
+			} catch ( \Throwable ) {
+				return self::render_with( $route, $attrs );
+			}
 		}
 	}
 
@@ -202,6 +208,8 @@ final class EditableTsx {
 			'values' => $values,
 			'marks'  => $marks,
 		);
+		// Two renders of the same values must give the same generated ids.
+		Ui::reset();
 		try {
 			return AppRouter::instance()->render_tsx_preview( $route );
 		} finally {
@@ -211,16 +219,32 @@ final class EditableTsx {
 
 	/** Whether these values break a page that renders with the ones it has. */
 	private static function breaks_page( string $route, array $values, array $current ): bool {
+		$error = self::render_error( $route, $values );
+		// Try again first: the page can depend on a service that failed once.
+		if ( null === $error || null !== self::render_error( $route, $current ) || null === self::render_error( $route, $values ) ) {
+			return false;
+		}
+		error_log( '[spacepress] ' . $route . ' save refused, the page fails with its values: ' . $error::class );
+
+		return true;
+	}
+
+	private static function render_error( string $route, array $values ): ?\Throwable {
+		// Nothing a page or plugin prints may reach the save response.
+		ob_start();
 		try {
 			self::render_with( $route, $values );
-			return false;
-		} catch ( \Throwable ) {
-			try {
-				self::render_with( $route, $current );
-				return true;
-			} catch ( \Throwable ) {
-				return false;
+			return null;
+		} catch ( DbError $error ) {
+			// The database may have ended the save's transaction. Let the caller retry all of it.
+			if ( $error->is_transient() ) {
+				throw $error;
 			}
+			return $error;
+		} catch ( \Throwable $error ) {
+			return $error;
+		} finally {
+			ob_end_clean();
 		}
 	}
 

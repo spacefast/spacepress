@@ -11093,6 +11093,12 @@ export default function Studio() {
 }"#,
         ),
         (
+            "sp/app/short/page.tsx",
+            r#"import { get_option } from "spacepress/server/wp";
+function Short({ title, noteLabel }: { title: string; noteLabel: string }) { return <p><i>{title.slice(0, 5)}</i><b>{noteLabel}</b></p>; }
+export default function Page() { return <main>{String(get_option("journal_short") || "")}<Short title="A long title" noteLabel="Note" /></main>; }"#,
+        ),
+        (
             "sp/app/internal/page.tsx",
             r#"export const editable = false; export default function Internal() { return <p>Code only</p>; }"#,
         ),

@@ -571,3 +571,44 @@ eq( 'With a revision to save against', is_string( $current['_rev'] ?? null ), tr
 $open                      = parse_blocks( $current['content']['raw'] )[0];
 $open['attrs'][ $heading ] = 'After the next build';
 eq( 'And it still saves', array( $save( $open, $current )->get_status(), EditableTsx::text( $route, $heading, 'Studio hours' ) ), array( 200, 'After the next build' ) );
+
+// A page that shortens an older prop and depends on something a plugin supplies.
+$short      = AppRouter::instance()->editable_tsx_route( '/short/' );
+$short_id   = EditableTsx::ensure_post( $short );
+$short_read = static fn () => $rest( 'GET', "sp-tsx-pages/$short_id", array( 'context' => 'edit' ) )->get_data();
+$short_copy = $short_read();
+$short_doc  = parse_blocks( $short_copy['content']['raw'] )[0];
+$shown      = $rest(
+	'POST',
+	'block-renderer/' . $short_doc['blockName'],
+	array(
+		'post_id'    => $short_id,
+		'context'    => 'edit',
+		'spEdit'     => 1,
+		'attributes' => $short_doc['attrs'],
+	)
+)->get_data()['rendered'] ?? '';
+check( 'Shortening one prop leaves the others editable in place', 1 === preg_match( '~<b>\x{2063}~u', $shown ), $shown );
+$fails = 1;
+$flaky = static function () use ( &$fails ): string {
+	echo 'stray output';
+	if ( $fails-- > 0 ) {
+		throw new RuntimeException( 'Service unavailable' );
+	}
+	return '';
+};
+add_filter( 'pre_option_journal_short', $flaky );
+$short_doc['attrs']['short__note_label_1'] = 'Changed';
+ob_start();
+$answer = $rest(
+	'POST',
+	"sp-tsx-pages/$short_id",
+	array(
+		'content' => serialize_block( $short_doc ),
+		'_rev'    => $short_copy['_rev'],
+	)
+);
+$printed = ob_get_clean();
+remove_filter( 'pre_option_journal_short', $flaky );
+eq( 'A failure that passes does not refuse a valid save', array( $answer->get_status(), EditableTsx::attr( $short, 'short__note_label_1', 'Note' ) ), array( 200, 'Changed' ) );
+eq( 'Nothing the page prints reaches the response', $printed, '' );

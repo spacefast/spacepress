@@ -1,0 +1,200 @@
+// The WordPress login a browser client belongs to. `spacepress build` copies this file next to
+// `index.ts`; it has no dependencies, so another client of the same REST API can use it too
+// (`createSession` with `sessionFetch`). Do not edit the copy.
+//
+// The browser sends its login cookie with every request, so a request runs as whoever is signed in
+// when it arrives. A session names the account it started with on each request, and the server
+// refuses it once another account is signed in (`SpacePress\Islands::refuse_other_user`).
+
+/**
+ * What a SpacePress page prints for the client (`SpacePress\Islands::clientData`), and what WordPress
+ * answers a page that prints nothing: the REST root as a path on the site, the app API's namespace,
+ * and a signed-in visitor's REST nonce. A signed-out page (cached, prebuilt, exported) has no nonce.
+ */
+export interface SpacePressSessionData {
+  root?: string;
+  api?: string;
+  sse?: boolean;
+  nonce?: string;
+  nonceEndpoint?: string;
+  /** Proof that the nonce belongs to the WordPress login session that rendered the page. */
+  nonceSession?: string;
+  /** The account the client keeps to (0: a static page opened signed out); the server refuses its requests as any other. */
+  user?: number;
+}
+
+export interface SpacePressSessionOptions {
+  /** The REST root requests go to, when the caller names it. Default: the page's own WordPress. */
+  root?: string;
+  /** The error a failed request rejects with. */
+  error: (status: number, code: string, detail: string, cause?: unknown) => Error;
+  fetch?: (input: string, init: RequestInit) => Promise<Response>;
+  /** The question a page that prints no data asks was answered: with the data, or null when there is none. */
+  onData?: (data: SpacePressSessionData | null) => void;
+}
+
+export interface SpacePressSession {
+  /** What the page printed or WordPress answered; null when it has no answer. */
+  data: SpacePressSessionData | null;
+  /** False on a static page until WordPress has said whose session this is. */
+  known: boolean;
+  /** The current REST nonce of a signed-in visitor. */
+  nonce: string | undefined;
+  /** Asks for the session when it isn't known yet. Nothing may be sent before it resolves. */
+  ready(): Promise<void>;
+  /** Replaces an expired nonce while the same login is active; false when there is no new one. */
+  renew(): Promise<boolean>;
+}
+
+/** The data a page prints, or null. */
+export function pageData(): SpacePressSessionData | null {
+  // The script element WordPress prints, by tag and type as well as id: post content may carry an
+  // element with the same id (kses allows `id`), which getElementById would find first.
+  const doc = (globalThis as { document?: { querySelector(selector: string): { textContent: string | null } | null } }).document;
+  return sessionData(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent);
+}
+
+function sessionData(text: string | null | undefined): SpacePressSessionData | null {
+  try {
+    const data: unknown = JSON.parse(text ?? "");
+    return typeof data === "object" && data !== null && !Array.isArray(data) ? (data as SpacePressSessionData) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `url` when it is on the page's own origin, where the browser's login cookie goes along; else null.
+ */
+function onPageOrigin(url: string | undefined): URL | null {
+  const here = (globalThis as { location?: { href: string } }).location?.href;
+  if (url === undefined || here === undefined) return null;
+  try {
+    const parsed = new URL(url, here);
+    return parsed.origin !== "null" && parsed.origin === new URL(here).origin ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The path of the WordPress a REST root belongs to: `/` for `/wp-json`, `/blog/` for `/blog/?rest_route=/`. */
+function siteOf(root: URL): string {
+  const path = root.searchParams.has("rest_route") ? `${root.pathname}/` : root.pathname.replace(/\/+$/, "").replace(/[^/]*$/, "");
+  return path.replace(/[^/]+\.php\/+$/, "").replace(/\/+$/, "") + "/";
+}
+
+/** Whether two REST roots are the same one, written with or without pretty permalinks. */
+function sameRoot(a: URL, b: URL | null): boolean {
+  if (b === null || siteOf(a) !== siteOf(b)) return false;
+  const plain = (url: URL) => url.searchParams.has("rest_route");
+  return plain(a) || plain(b) || a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "");
+}
+
+/** `url` as no cache or service worker has stored it: an earlier answer may be another account's. */
+const unstored = (url: string) => `${url}${url.includes("?") ? "&" : "?"}_=${crypto.randomUUID?.() ?? String(Math.random()).slice(2)}`;
+
+const SAME_ORIGIN = { credentials: "same-origin", mode: "same-origin", cache: "no-store" } as const;
+
+/** The session of the WordPress at `root`, or null when `root` isn't on the page's origin. */
+export function createSession(options: SpacePressSessionOptions): SpacePressSession | null {
+  const named = onPageOrigin(options.root);
+  if (options.root !== undefined && named === null) return null;
+  const site = named === null ? "/" : siteOf(named);
+  /** Data of another REST API on this origin has nothing to say about the named one. */
+  const applies = (data: SpacePressSessionData | null) => (data !== null && (named === null || sameRoot(named, onPageOrigin(data.root))) ? data : null);
+  const send = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
+  let asking: Promise<void> | null = null;
+
+  /**
+   * Asks WordPress for what a rendered page prints, once (`SpacePress\Islands::client_session`). A
+   * server that has no such answer (an exported site, an older runtime) leaves the client a visitor.
+   * Anything else (offline, a service worker's fallback page, an access gate) fails the request,
+   * which is never sent as a visitor's instead, and the next request asks again.
+   */
+  async function ask(): Promise<void> {
+    let res: Response;
+    let text: string;
+    try {
+      res = await send(unstored(`${site}wp-admin/admin-ajax.php?action=spacepress_client`), { ...SAME_ORIGIN, redirect: "manual" });
+      text = await res.text();
+    } catch (e) {
+      throw options.error(0, "network_error", "WordPress session", e);
+    }
+    const data = res.ok ? sessionData(text) : null;
+    if (typeof data?.root === "string") {
+      session.data = applies(data);
+      session.nonce = session.data?.nonce;
+    } else if (![400, 404, 405].includes(res.status)) {
+      // A frontend that names its `root` may forward only that path to WordPress and answer this one
+      // itself, with its own page or a redirect. Its request goes out as before; the next one asks again.
+      if (named !== null && res.status < 500) return options.onData?.(null);
+      throw options.error(0, "network_error", `WordPress session: unexpected answer (HTTP ${res.status})`);
+    }
+    session.known = true;
+    options.onData?.(session.data);
+  }
+
+  const own = applies(pageData());
+  const session: SpacePressSession = {
+    data: own,
+    known: own !== null,
+    nonce: own?.nonce,
+    ready(): Promise<void> {
+      if (session.known) return Promise.resolve();
+      return (asking ??= ask().finally(() => {
+        asking = null;
+      }));
+    },
+    /** The server issues a fresh nonce only while the login session that got the first one is active. */
+    async renew(): Promise<boolean> {
+      const { nonceEndpoint, nonceSession } = session.data ?? {};
+      if (typeof nonceEndpoint !== "string" || typeof nonceSession !== "string") return false;
+      let res: Response;
+      let text: string;
+      try {
+        res = await send(unstored(nonceEndpoint), { ...SAME_ORIGIN, headers: { "x-spacepress-rest-session": nonceSession } });
+        text = res.ok ? (await res.text()).trim() : "";
+      } catch {
+        return false;
+      }
+      if (res.status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
+      if (!/^[a-z0-9]{10}$/i.test(text)) return false;
+      session.nonce = text;
+      return true;
+    },
+  };
+  return session;
+}
+
+/** Whether WordPress refused the request's nonce. The app API puts core's error code in a header. */
+export function nonceExpired(res: Response, body: unknown): boolean {
+  return res.status === 403 && (
+    (body as { code?: unknown } | null | undefined)?.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce"
+  );
+}
+
+/**
+ * `fetch` for a client of its own making: each request waits for the session, names its account and
+ * carries its nonce, and is sent once more when only the nonce had expired. A request that brings an
+ * `Authorization` header or a nonce, omits credentials or goes to another origin is sent as it is.
+ */
+export function sessionFetch(session: SpacePressSession, send: typeof fetch = (input, init) => globalThis.fetch(input, init)): typeof fetch {
+  return (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
+    const url = input instanceof Request ? input.url : String(input);
+    if (headers.has("authorization") || headers.has("x-wp-nonce") || init.credentials === "omit" || onPageOrigin(url) === null) return send(input, init);
+    await session.ready();
+    const attempt = () => {
+      if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
+      if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
+      return send(input instanceof Request ? input.clone() : input, { ...init, headers, credentials: "same-origin" });
+    };
+    let res = await attempt();
+    const sent = headers.get("x-wp-nonce");
+    if (sent !== null && res.status === 403 && !(init.body instanceof ReadableStream)
+      && nonceExpired(res, await res.clone().json().catch(() => null)) && (await session.renew())) res = await attempt();
+    const renewed = sent === null ? null : res.headers.get("x-wp-nonce");
+    if (renewed) session.nonce = renewed;
+    return res;
+  }) as typeof fetch;
+}

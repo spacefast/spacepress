@@ -182,20 +182,25 @@ fn strip_ts_to_js(source: &str, filename: &str) -> String {
 /// `oxc_transformer` nor `oxc_semantic`.
 fn embed_client_js(manifest: &Path, out_dir: &Path) {
     let index_path = manifest.join("runtime/client/index.ts");
+    let session_path = manifest.join("runtime/client/session.ts");
     let commerce_path = manifest.join("runtime/client/commerce.ts");
     let cart_store_path = manifest.join("runtime/client/cart-store.ts");
     println!("cargo:rerun-if-changed={}", index_path.display());
+    println!("cargo:rerun-if-changed={}", session_path.display());
     println!("cargo:rerun-if-changed={}", commerce_path.display());
     println!("cargo:rerun-if-changed={}", cart_store_path.display());
 
     let client_ts = std::fs::read_to_string(&index_path).expect("read runtime/client/index.ts");
-    let client_body = client_ts
+    let session_ts = std::fs::read_to_string(&session_path).expect("read runtime/client/session.ts");
+    let index_body = client_ts
         .lines()
         .filter(|line| {
             !line.starts_with("import ") && !line.starts_with("export type *") && *line != "export { SCHEMA };"
         })
         .collect::<Vec<_>>()
         .join("\n");
+    // One module: what `index.ts` imports from `session.ts` is its own there.
+    let client_body = format!("{}\n{index_body}", session_ts.replace("\nexport ", "\n"));
     // The TypeScript bodies too, which `client::browser_source` puts after the app's types.
     std::fs::write(out_dir.join("client_runtime_body.ts"), &client_body).expect("write client_runtime_body.ts");
     let client_js = strip_ts_to_js(&client_body, "client.ts");

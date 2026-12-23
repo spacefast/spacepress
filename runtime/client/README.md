@@ -138,6 +138,14 @@ not sent as a visitor's. The next request asks again.
 The page's origin must send `/wp-json/` and `/wp-admin/admin-ajax.php` to WordPress. A page that only
 makes public calls doesn't need the second: use `wordpress: false`.
 
+A client given the page's own site as `url` (`createClient({ url: location.origin + "/wp-json" })`) keeps
+to one account in the same way. If that address isn't a SpacePress site, or something else answers
+`/wp-admin/admin-ajax.php`, its requests are sent as before.
+
+Another client of the same REST API can use `session.ts`, beside this file, on its own:
+`createSession({ error })` asks for the session, and `sessionFetch(session)` is a `fetch` that keeps to
+its account. A refused request is answered with 409.
+
 ## Other origins, Node, mobile
 
 `url` is the site's REST root: `https://example.test/wp-json`, or `https://example.test/?rest_route=`

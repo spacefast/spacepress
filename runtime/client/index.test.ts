@@ -52,7 +52,7 @@ let mod: any;
 async function load(schemaTs: string): Promise<unknown> {
   const dir = mkdtempSync(join(tmpdir(), "spacepress-client-"));
   dirs.push(dir);
-  copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), join(dir, "index.ts"));
+  for (const file of ["index.ts", "session.ts"]) copyFileSync(join(dirname(fileURLToPath(import.meta.url)), file), join(dir, file));
   writeFileSync(join(dir, "schema.ts"), schemaTs);
   writeFileSync(join(dir, "types.ts"), TYPES_TS);
   return import(pathToFileURL(join(dir, "index.ts")).href);
@@ -2485,6 +2485,8 @@ test("a successful write that returns a nonce error code as data runs once", asy
 async function onStaticPage(session: () => Promise<Response> | Response, run: (sent: { path: string; init: RequestInit }[]) => Promise<void>, answer: (path: string, init: RequestInit) => Response = () => new Response("null")) {
   const sent: { path: string; init: RequestInit }[] = [];
   const saved = globalThis.fetch;
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { href: `${HERE}/offline.html`, search: "" } });
   globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const [, path, unique] = /^(.*?)(?:[?&]_=([\w-]+))?$/.exec(String(input))!;
     if (unique) uniques.add(unique);
@@ -2495,8 +2497,11 @@ async function onStaticPage(session: () => Promise<Response> | Response, run: (s
     await run(sent);
   } finally {
     globalThis.fetch = saved;
+    if (location) Object.defineProperty(globalThis, "location", location);
+    else delete (globalThis as { location?: unknown }).location;
   }
 }
+const HERE = "https://blog.test";
 /** What made each session and renewal request's URL one no cache has stored. */
 const uniques = new Set<string>();
 const SESSION = "/wp-admin/admin-ajax.php?action=spacepress_client";
@@ -2568,9 +2573,9 @@ test("a static page's first write sends the input as it was when called", async 
   });
 });
 
-test("a client with its own url or credential never asks for the page's session", async () => {
+test("a client for another origin or with its own credential never asks for the page's session", async () => {
   await onStaticPage(() => Response.json(signedIn), async (sent) => {
-    for (const options of [{ url: "/wp-json" }, { wordpress: false }, { nonce: "mine" }, { headers: { authorization: "Basic x" } }, { auth: {} }]) {
+    for (const options of [{ url: "https://other.test/wp-json" }, { url: `${HERE}/wp-json`, wordpress: false }, { url: `${HERE}/wp-json`, headers: { authorization: "Basic x" } }, { wordpress: false }, { nonce: "mine" }, { headers: { authorization: "Basic x" } }, { auth: {} }]) {
       await mod.createClient(options).actions.approveComment({ id: 1 });
     }
     assert.equal(sent.some((s) => s.path === SESSION), false);
@@ -2594,4 +2599,69 @@ test("a static page's event stream opens after the session is known, with its no
     assert.equal(opened.length, 1);
     assert.match(opened[0], /^\/sub\/rest\/acme\/v2\/_events\?.*_wpnonce=n0nce/);
   }, () => Response.json({ data: { results: [{ changed: true, data: [], token: "t" }], revisions: {} } }));
+});
+
+test("a `url` on the page's own origin keeps the client to the account it started with, at the address it names", async () => {
+  for (const [given, asks, calls] of [
+    [{ url: `${HERE}/wp-json` }, SESSION, `${HERE}/wp-json/spacepress/v1/files/decks`],
+    [{ url: "/wp-json" }, SESSION, "/wp-json/spacepress/v1/files/decks"],
+    [{ url: `${HERE}/?rest_route=/` }, SESSION, `${HERE}/?rest_route=%2Fspacepress%2Fv1%2Ffiles%2Fdecks`],
+    [{ url: `${HERE}/blog/index.php?rest_route=/` }, `/blog${SESSION}`, `${HERE}/blog/index.php?rest_route=%2Fspacepress%2Fv1%2Ffiles%2Fdecks`],
+    [{ url: `${HERE}/blog/api`, api: "acme/v2" }, `/blog${SESSION}`, `${HERE}/blog/api/acme/v2/files/decks`],
+  ] as const) {
+    const sent: { url: string; init: RequestInit }[] = [];
+    const root = given.url.includes("/blog/") ? ("api" in given ? "/blog/api/" : "/blog/wp-json/") : "/wp-json/";
+    await onStaticPage(() => Response.json({ ...signedIn, root }), async () => {
+      const inner = globalThis.fetch;
+      globalThis.fetch = ((input: string, init: RequestInit = {}) => {
+        const url = input.replace(/[?&]_=[\w-]+$/, "");
+        sent.push({ url, init });
+        return url === asks ? Promise.resolve(Response.json({ ...signedIn, root })) : inner(input, init);
+      }) as typeof fetch;
+      const error = await mod.createClient(given).files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+      assert.deepEqual([error.status, error.code], [409, "session_changed"], given.url);
+      assert.deepEqual(sent.map((s) => s.url), [asks, calls], given.url);
+      assert.deepEqual([header(sent[1].init, "x-spacepress-user"), header(sent[1].init, "x-wp-nonce")], ["7", "n0nce"], given.url);
+    }, () => Response.json({ type: "about:blank", title: "Conflict", status: 409, code: "session_changed", detail: "changed" }, { status: 409 }));
+  }
+});
+
+test("a `url` on the page's origin that isn't this WordPress gets no nonce and still works", async () => {
+  const other = () => Response.json({ ...signedIn, root: "/elsewhere/wp-json/" });
+  for (const answer of [other, () => new Response("<!doctype html>"), () => new Response(null, { status: 302 }), () => new Response("", { status: 403 }), () => new Response("", { status: 404 })]) {
+    await onStaticPage(answer, async (sent) => {
+      await mod.createClient({ url: `${HERE}/wp-json` }).actions.approveComment({ id: 1 });
+      const { init } = sent[sent.length - 1];
+      assert.deepEqual([sent.length, header(init, "x-wp-nonce"), header(init, "x-spacepress-user")], [2, undefined, undefined]);
+    });
+  }
+  for (const down of [() => Promise.reject(new TypeError("offline")), () => new Response("", { status: 503 })]) {
+    await onStaticPage(down, async (sent) => {
+      const error = await mod.createClient({ url: `${HERE}/wp-json` }).actions.approveComment({ id: 1 }).catch((e: unknown) => e);
+      assert.deepEqual([error.status, sent.length], [0, 1], "nothing is written while the account is unknown");
+    });
+  }
+});
+
+test("another client's `fetch` names the account, renews an expired nonce once and leaves other requests alone", async () => {
+  const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
+  let account = 7;
+  const answer = (_path: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    if (headers.get("x-wp-nonce") === "n0nce") return Response.json({ code: "rest_cookie_invalid_nonce" }, { status: 403 });
+    return headers.get("x-spacepress-user") === String(account) ? new Response("stored") : new Response("", { status: 409 });
+  };
+  await onStaticPage(() => Response.json(signedIn), async (sent) => {
+    const session = createSession({ error: (status: number, code: string, detail: string) => Object.assign(new Error(detail), { status, code }) });
+    const send = sessionFetch(session);
+    const upload = () => send("/wp-json/spacepress/v1/files/decks", { method: "POST", body: new Blob(["x"]) });
+    assert.equal(await (await upload()).text(), "stored");
+    assert.deepEqual(sent.map((s) => s.path), [SESSION, "/wp-json/spacepress/v1/files/decks", "/renew", "/wp-json/spacepress/v1/files/decks"]);
+    account = 8;
+    assert.equal((await upload()).status, 409);
+    for (const [input, init] of [["https://other.test/x", {}], ["/x", { credentials: "omit" }], ["/x", { headers: { authorization: "Bearer t" } }]] as const) {
+      await send(input, init);
+      assert.equal(new Headers(sent[sent.length - 1].init.headers).get("x-spacepress-user"), null);
+    }
+  }, (path, init) => (path === "/renew" ? new Response("abcdef1234") : answer(path, init)));
 });

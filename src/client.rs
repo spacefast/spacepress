@@ -300,6 +300,9 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "Issued",
     "OidcTokens",
     "BrowserGlobals",
+    "SpacePressSession",
+    "SpacePressSessionData",
+    "SpacePressSessionOptions",
 ];
 
 pub(crate) fn reserved_type_name(name: &str) -> bool {
@@ -1007,7 +1010,7 @@ pub fn files(
     }
     // The copied runtime half of the client is MIT; its notice travels with it. `react.ts` is the
     // optional hooks entry point: it imports no React, so it type-checks in a project without one.
-    for f in ["index.ts", "react.ts", "README.md", "LICENSE"] {
+    for f in ["index.ts", "session.ts", "react.ts", "README.md", "LICENSE"] {
         if let Some(bytes) = runtime(&format!("client/{f}")) {
             let mut text = String::from_utf8_lossy(bytes).replace("{{name}}", &schema.name);
             if f == "index.ts" && schema.store.is_some() {
@@ -1038,6 +1041,7 @@ pub(crate) fn registry_value(c: &Column, insert: bool) -> String {
 /// The runtime half of the typed client (pure MIT under `runtime/client/`), compiled in so the
 /// browser compiler and offline CLI checks write the exact same client without needing the PHP runtime.
 const CLIENT_RUNTIME: &str = include_str!("../runtime/client/index.ts");
+const CLIENT_SESSION: &[u8] = include_bytes!("../runtime/client/session.ts");
 const CLIENT_REACT: &[u8] = include_bytes!("../runtime/client/react.ts");
 const CLIENT_README: &[u8] = include_bytes!("../runtime/client/README.md");
 const CLIENT_LICENSE: &[u8] = include_bytes!("../runtime/client/LICENSE");
@@ -1055,6 +1059,7 @@ const COMMERCE_NOTICE: &str = "\nPortions are adapted from Spacefast's Woo Store
 pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
     match rel {
         "client/index.ts" => Some(CLIENT_RUNTIME.as_bytes()),
+        "client/session.ts" => Some(CLIENT_SESSION),
         "client/react.ts" => Some(CLIENT_REACT),
         "client/README.md" => Some(CLIENT_README),
         "client/LICENSE" => Some(CLIENT_LICENSE),
@@ -1164,6 +1169,20 @@ mod tests {
             },
         );
         assert_eq!(names(&schema).globals["pageOptions"], "PageOptionsRow");
+    }
+
+    #[test]
+    fn a_kind_named_like_a_client_type_gets_a_name_of_its_own() {
+        // The one-file client holds the app's types and the runtime's together.
+        let session = String::from_utf8_lossy(CLIENT_SESSION);
+        let declared: Vec<&str> = session
+            .lines()
+            .filter_map(|line| line.strip_prefix("export interface ")?.split(' ').next())
+            .collect();
+        assert_eq!(declared.len(), 3, "{declared:?}");
+        for name in declared {
+            assert!(reserved_type_name(name), "{name}");
+        }
     }
 
     #[test]

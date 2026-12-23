@@ -5695,6 +5695,7 @@ fn client_components_hydrate_in_the_browser() {
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .env("SP_WP_SCRIPT_DEBUG", "1")
+        .env("SP_SERVE_MU", root().join("tests/differential/client/browser-mu.php"))
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -5802,7 +5803,9 @@ fn client_components_hydrate_in_the_browser() {
             "visitor": null,
             "member": seen["signed"]["me"],
             "before": { "likes": 101 },
+            "uploaded": "photo.txt",
             "after": { "status": 409, "code": "session_changed" },
+            "refused": { "status": 409, "code": "session_changed" },
             "again": { "likes": 101 },
         }),
         "{seen}"

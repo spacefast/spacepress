@@ -12,7 +12,7 @@ use crate::sync::uid::{for_file, valid as valid_uid};
 use crate::sync::{Deferred, Report, write_atomic, yaml_out};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub struct Options {
@@ -243,22 +243,46 @@ fn projected_digest(item: &Item, hidden_body: bool) -> String {
     }
 }
 
+/// A collection's files as one run read them.
+#[derive(Default)]
+struct Files {
+    by_uid: IndexMap<String, File>,
+    /// Every file could be read, so a record without one was deleted.
+    clean: bool,
+    /// Records of a folder tree whose file is there but refused, or has no place: not deleted, so
+    /// this run leaves them and their base alone.
+    held: HashSet<String>,
+}
+
 /// Every record file of a collection by uid; files without a uid get one written in first.
-fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<String, File>, bool) {
-    match &c.shape {
-        Shape::File(name) => return read_single(c, name, report),
-        Shape::Bundle(entry) => return read_bundles(c, entry, report),
-        Shape::Flat | Shape::Tree => {}
+fn read_files(c: &Collection, report: &mut Report, check: bool) -> Files {
+    let whole = match &c.shape {
+        Shape::File(name) => Some(read_single(c, name, report)),
+        Shape::Bundle(entry) => Some(read_bundles(c, entry, report)),
+        Shape::Flat | Shape::Tree => None,
+    };
+    if let Some((by_uid, clean)) = whole {
+        return Files {
+            by_uid,
+            clean,
+            ..Files::default()
+        };
     }
+    let mut held = HashSet::new();
     let mut clean = true;
     let entries = match std::fs::read_dir(&c.dir) {
         Ok(entries) => entries,
         // No directory yet: genuinely no files (spacepress pull creates it).
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (IndexMap::new(), true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Files {
+                clean: true,
+                ..Files::default()
+            };
+        }
         // Anything else would look like every file was deleted: report it and infer no deletions.
         Err(e) => {
             report.fail(format!("{}: {e}", report.rel(&c.dir)));
-            return (IndexMap::new(), false);
+            return Files::default();
         }
     };
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -321,6 +345,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             .to_string_lossy()
             .replace('\\', "/");
         let place = if c.nested() {
+            let uid = front.get("uid").and_then(Value::as_str).filter(|uid| valid_uid(uid));
             match tree_place(&below, &c.format) {
                 Ok((slug, parent)) => {
                     let slug_col = c.slug_col();
@@ -328,6 +353,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                         report.fail(format!(
                             "{rel}: `{key}` comes from where the file is; remove it from the front matter"
                         ));
+                        held.extend(uid.map(String::from));
                         clean = false;
                         continue;
                     }
@@ -336,6 +362,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                 }
                 Err(message) => {
                     report.fail(format!("{rel}: {message}"));
+                    held.extend(uid.map(String::from));
                     clean = false;
                     continue;
                 }
@@ -398,28 +425,30 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     }
     // Each file's parent is its folder's index file, by uid, as the site stores it.
     for (uid, parent) in parents {
-        let value = match parent {
-            None => Value::Null,
-            Some(p) => match by_path
-                .get(&p)
-                .map(String::as_str)
-                .or_else(|| layout::folder_uid(&p).filter(|draft| read.contains_key(*draft)))
-            {
-                Some(parent_uid) => Value::String(parent_uid.to_string()),
-                None => {
-                    let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
-                    report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
-                    clean = false;
-                    read.shift_remove(&uid);
-                    continue;
-                }
-            },
-        };
+        let value =
+            match parent {
+                None => Value::Null,
+                Some(p) => match by_path.get(&p).map(String::as_str).or_else(|| {
+                    layout::folder_uid(&p).filter(|draft| read.contains_key(*draft) || held.contains(*draft))
+                }) {
+                    Some(parent_uid) => Value::String(parent_uid.to_string()),
+                    None => {
+                        let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
+                        report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
+                        clean = false;
+                        read.shift_remove(&uid);
+                        held.insert(uid);
+                        continue;
+                    }
+                },
+            };
         if let Some((_, record, _)) = read.get_mut(&uid) {
             record["fields"]["parent"] = value;
         }
     }
-    let out = read
+    // A refused copy of a file that was read as well holds nothing back.
+    held.retain(|uid| !read.contains_key(uid));
+    let by_uid = read
         .into_iter()
         .map(|(uid, (path, record, bytes))| {
             let file = File {
@@ -431,7 +460,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             (uid, file)
         })
         .collect();
-    (out, clean)
+    Files { by_uid, clean, held }
 }
 
 /// Whether every folder named by a uid, with pages in it, still stands for that draft: its index file is
@@ -460,6 +489,15 @@ fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
         let text = std::fs::read_to_string(file).ok()?;
         c.parse(&text).ok().map(|(front, _)| front)
     };
+    // The uids of files outside a folder of that name, read once and only when a folder has no index.
+    let elsewhere = std::cell::LazyCell::new(|| {
+        let outside = |file: &PathBuf| {
+            let uid = front(file)?.get("uid")?.as_str()?.to_string();
+            let inside = file.ancestors().skip(1).any(|folder| folder.ends_with(&uid));
+            (!inside).then_some(uid)
+        };
+        files.iter().filter_map(outside).collect::<HashSet<String>>()
+    });
     let mut hold = true;
     for folder in folders {
         let index = folder.join(format!("index.{}", c.format));
@@ -467,10 +505,7 @@ fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .filter(|name| valid_uid(name));
-        let moved = |file: &PathBuf| {
-            !file.starts_with(&folder) && front(file).is_some_and(|f| f.get("uid").and_then(Value::as_str) == uid)
-        };
-        if uid.is_some() && !index.exists() && files.iter().any(moved) {
+        if !index.exists() && uid.is_some_and(|uid| elsewhere.contains(uid)) {
             continue;
         }
         let front = front(&index).unwrap_or_default();
@@ -1321,7 +1356,11 @@ fn collection(
     if c.nested() && !draft_folders_hold(c, report) {
         return Ok(());
     }
-    let (files, clean) = read_files(c, report, options.check || options.adopt);
+    let Files {
+        by_uid: files,
+        clean,
+        held,
+    } = read_files(c, report, options.check || options.adopt);
     let mut remote = pull(client, c).map_err(|p| report.problem(&c.name, &p))?;
     if let Shape::File(name) = &c.shape {
         let live = remote
@@ -1344,6 +1383,7 @@ fn collection(
         .keys()
         .chain(remote.keys())
         .chain(base_entries.keys())
+        .filter(|uid| !held.contains(*uid))
         .cloned()
         .collect::<indexmap::IndexSet<String>>()
         .into_iter()
@@ -1778,11 +1818,11 @@ fn perform(
 fn reappeared(c: &Collection, uid: &str) -> Result<Option<PathBuf>, String> {
     if matches!(c.shape, Shape::File(_) | Shape::Bundle(_)) {
         let mut scratch = Report::new(&c.dir);
-        let (files, clean) = read_files(c, &mut scratch, true);
-        if !clean {
+        let files = read_files(c, &mut scratch, true);
+        if !files.clean {
             return Err(scratch.failures.join("; "));
         }
-        return Ok(files.get(uid).map(|f| f.path.clone()));
+        return Ok(files.by_uid.get(uid).map(|f| f.path.clone()));
     }
     let mut pending = vec![c.dir.clone()];
     while let Some(dir) = pending.pop() {
@@ -2137,7 +2177,7 @@ pub fn resolve(
         if c.nested() && !draft_folders_hold(&c, report) {
             continue;
         }
-        let (files, _) = read_files(&c, report, true);
+        let files = read_files(&c, report, true).by_uid;
         let remote = pull(client, &c).map_err(|p| report.problem("site", &p))?;
         note_places(&c, &files, &remote, &bases.collection(&site, &c.name));
         let in_files = files.get(uid);

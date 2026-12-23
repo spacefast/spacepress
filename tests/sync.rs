@@ -2370,9 +2370,6 @@ fn a_file_edited_while_resolve_deletes_it_is_kept() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
-/// A folder tree of Markdown syncs with a hierarchical kind: a file's folders are its parent chain
-/// and its name its slug, so neither is written in front matter; a page moved on the site moves
-/// its file, and a page that gains children becomes its folder's index file.
 /// Resolving a conflict moves one file, so a draft's folder can be without its index, or named by a uid
 /// after the draft got a slug, until the next sync moves the rest.
 #[test]
@@ -2477,6 +2474,63 @@ fn a_folder_tree_settles_after_a_conflict_on_a_draft_or_its_pages() {
     assert_eq!(row("Remote again")["parent"], *id);
     assert!(dir.join("new-parent/index.md").exists() && dir.join("new-parent/child.md").exists());
     assert!(!dir.join(uid).exists());
+}
+
+/// A page trashed on the site stays trashed when its draft folder's own file can't be placed for a run.
+#[test]
+fn a_trashed_page_stays_trashed_after_its_parents_file_was_refused() {
+    let (project, site) = setup();
+    let dir = project.join("content/docs");
+    let run = |code: i32| {
+        let out = sync(&project, &site, &["--only", "docs"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+        text
+    };
+    let create = |fields: serde_json::Value| {
+        let (s, answer) = site.call("POST", "/docs", Some(fields));
+        assert_eq!(s, 201, "{answer}");
+        answer["data"].clone()
+    };
+    let draft = create(serde_json::json!({ "title": "Draft", "status": "draft" }));
+    let id = &draft["id"];
+    site.sql(&format!("UPDATE {{prefix}}posts SET post_name = '' WHERE ID = {id}"));
+    let uid = draft["uid"].as_str().unwrap();
+    // Sorted before and after the draft's folder: the page can be read before its parent, or after.
+    for (n, (refused, slug, message)) in [
+        ("guides/page.md", "", "its folder has no guides/index.md"),
+        ("zz/page.md", "", "its folder has no zz/index.md"),
+        ("Invalid.md", "", "`Invalid` isn't a slug"),
+        ("page.md", "slug: x\n", "`slug` comes from where the file is"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slug_name = format!("child-{n}");
+        let child =
+            create(serde_json::json!({ "title": "Child", "slug": slug_name, "status": "published", "parent": id }));
+        run(0);
+        let index = dir.join(uid).join("index.md");
+        let file = dir.join(uid).join(format!("{slug_name}.md"));
+        assert!(index.exists() && file.exists(), "{refused}");
+        let text = std::fs::read_to_string(&index).unwrap();
+        let moved = dir.join(refused);
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::remove_file(&index).unwrap();
+        std::fs::write(&moved, text.replacen("---\n", &format!("---\n{slug}"), 1)).unwrap();
+        let (s, _) = site.call("DELETE", &format!("/docs/{}", child["id"]), None);
+        assert!(s < 300, "{s}");
+        let said = run(1);
+        assert!(said.contains(message), "{said}");
+
+        std::fs::remove_file(&moved).unwrap();
+        std::fs::create_dir_all(dir.join(uid)).unwrap();
+        std::fs::write(&index, text).unwrap();
+        run(0);
+        assert!(!file.exists(), "{refused}");
+        assert!(site.rows("docs").iter().all(|r| r["id"] != child["id"]), "{refused}");
+        assert!(site.rows("docs").iter().any(|r| r["id"] == *id), "{refused}");
+    }
 }
 
 #[test]
@@ -2740,6 +2794,9 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
+/// A folder tree of Markdown syncs with a hierarchical kind: a file's folders are its parent chain
+/// and its name its slug, so neither is written in front matter; a page moved on the site moves
+/// its file, and a page that gains children becomes its folder's index file.
 #[test]
 fn a_folder_tree_syncs_with_a_hierarchical_kind_both_ways() {
     let (project, site) = setup();

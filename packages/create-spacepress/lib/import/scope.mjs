@@ -116,13 +116,15 @@ export function reachable(program, roots, { except } = {}) {
   return { kept, used, typed };
 }
 
-/** Where a file reads `process` itself, and not something of its own by that name. */
-export function processes(program) {
+/** Where a file reads the runtime's own `process` or global object, and not something of its own by that name. */
+export function hosts(program) {
   const found = new Set();
   traverse({ type: 'File', program }, {
     Identifier(path) {
-      if (path.node.name !== 'process' || !path.isReferencedIdentifier()) return;
-      if (!path.scope.getBinding('process')) found.add(path.node);
+      if (!/^(process|globalThis|global|window|self)$/.test(path.node.name) || !path.isReferencedIdentifier()) return;
+      const binding = path.scope.getBinding(path.node.name);
+      // `declare const process` only gives it a type.
+      if (!binding || binding.path.node.declare || binding.path.parent.declare) found.add(path.node);
     },
   });
   return found;

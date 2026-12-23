@@ -708,6 +708,11 @@ server-provided `children` where they belong in the React tree, including
 inside a portal. SpacePress moves the server markup there. Avoid copying it
 or calling `createRoot` on an island yourself.
 
+The build renders an island to HTML when its props are fixed. The island can read
+`PUBLIC_` environment variables through `import.meta.env`, as in
+`import.meta.env.PUBLIC_NAME`. Other variables are empty there, as they are in
+the browser. Read them in a page and pass what the visitor may see as a prop.
+
 ### Publish a React island from source
 
 When a host captures your source before compiling it, run `npx spacepress frontend`

@@ -751,7 +751,7 @@ test('browser code never gets a private environment variable, however it reads i
     return { reasons: reasons(plan), text: [...plan.browser.values()].join('\n') };
   };
   const draw = (value, before = '') => `${before} export default function P() { const [n, go] = useReducer((x) => x + 1, 1); return <p onClick={go}>{n}{${value}}</p>; }`;
-  for (const read of ['process.env.KEY', 'process?.env?.KEY', 'process["env"]["KEY"]', 'globalThis.process.env.KEY', 'window.process?.env.KEY']) {
+  for (const read of ['process.env.KEY', 'process?.env?.KEY', 'process["env"]["KEY"]', 'globalThis.process.env.KEY', 'window.process?.env.KEY', 'proc\\u0065ss.env.KEY']) {
     const { reasons: refused, text } = await client(draw(read));
     assert.equal(refused, '', read);
     assert.doesNotMatch(text, /KEY/, read);
@@ -759,6 +759,13 @@ test('browser code never gets a private environment variable, however it reads i
   for (const [value, before] of [['process.env[n]'], ['env.KEY', 'const { env } = process;'], ['p.env.KEY', 'const p = process;'], ['p.env.KEY', 'import p from "process"; const q = p;'], ['KEY', 'const { KEY } = process?.env;'], ['process[n]'], ['JSON.stringify(process.env)'], ['(process).env[n]'], ['{ ...process.env }.KEY']]) {
     assert.match((await client(draw(value, before))).reasons, /read each environment variable by its own name/, `${before} ${value}`);
   }
+  // A type for `process` doesn't make it the file's own.
+  const typed = plan(await app(t, { 'app/page.tsx': 'import { C } from "../c"; export default function Page() { return <C />; }', 'c.tsx': '"use client"; import { useReducer } from "react"; declare const process: { env: Record<string, string | undefined> }; export function C() { const [n, go] = useReducer((x: number) => x + 1, 1); return <p onClick={go}>{n}{process.env.KEY}{process.env.NEXT_PUBLIC_NAME}</p>; }' })).browser.get('c.tsx');
+  assert.doesNotMatch(typed, /KEY/);
+  assert.match(typed, /import\.meta\.env\.PUBLIC_NAME/);
+  // <style jsx> repeats a spread to read its class.
+  assert.doesNotMatch((await client('const pick = (v) => ({ title: v }); export default function P() { const [n, go] = useReducer((x) => x + 1, 1); return <div><p onClick={go} {...pick(process.env.KEY)}>{n}</p><style jsx>{`p { color: red; }`}</style></div>; }')).text, /KEY/);
+  assert.match((await client(draw('process.platform'))).reasons, /browsers have no process\.platform/);
   assert.match((await client(draw('process?.env?.NEXT_PUBLIC_NAME'))).text, /import\.meta\.env\.PUBLIC_NAME/);
   assert.match((await client(draw('process?.env?.NODE_ENV'))).text, /process\.env\.NODE_ENV/);
   assert.equal((await client('export default function P({ process, job }) { const [n, go] = useReducer((x) => x + 1, 1); return <p onClick={() => { job.process(process); go(); }}>{n}{process}{typeof window}</p>; }')).reasons, '');

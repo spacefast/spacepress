@@ -62,7 +62,7 @@ export const keyOf = (property) => property.computed ? undefined : property.key?
 // Written twice, the last one counts.
 export const property = (object, name) => object?.properties.findLast((item) => keyOf(item) === name);
 export const unwrap = (node) => {
-  while (node && ['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'ParenthesizedExpression'].includes(node.type)) node = node.expression;
+  while (node && ['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion', 'ParenthesizedExpression'].includes(node.type)) node = node.expression;
   return node;
 };
 export const isFunction = (node) => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node?.type);

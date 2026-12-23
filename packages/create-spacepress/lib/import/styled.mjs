@@ -69,7 +69,7 @@ export function styledJsx(program, edits, block) {
     const { openingElement: element } = node;
     const own = attribute(node, 'className');
     const spread = element.attributes.findLast((item) => item.type === 'JSXSpreadAttribute');
-    if (!own && spread) edits.insert(element.attributes.at(-1).end, ` className={${JSON.stringify(`${classes} `)} + ((${edits.text.slice(spread.argument.start, spread.argument.end)}).className ?? "")}`);
+    if (!own && spread) edits.insert(element.attributes.at(-1).end, () => ` className={${JSON.stringify(`${classes} `)} + ((${edits.render(spread.argument.start, spread.argument.end)}).className ?? "")}`);
     else if (!own) edits.insert(element.name.end, ` className=${JSON.stringify(classes)}`);
     else if (own.value?.type === 'StringLiteral') edits.replace(own.value.start, own.value.end, JSON.stringify(`${classes} ${own.value.value}`));
     else if (own.value) edits.replace(own.value.start, own.value.end, () => `{${JSON.stringify(`${classes} `)} + (${edits.render(own.value.expression.start, own.value.expression.end)} || "")}`);

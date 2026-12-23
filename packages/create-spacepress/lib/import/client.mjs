@@ -7,7 +7,7 @@ import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
 import { isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
-import { liveNames, processes, uses } from './scope.mjs';
+import { hosts, liveNames, uses } from './scope.mjs';
 import { HOSTS, hosted } from './serverjs.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
@@ -85,6 +85,7 @@ function placeAsset(plan, file) {
 /** A renamed file can sit beside its old copy, so its import says which one. */
 export const renamed = (from, to) => posix.basename(from) === posix.basename(to) ? '' : posix.extname(to);
 
+const ENV = 'read each environment variable by its own name in browser code, as in process.env.NAME';
 const isMember = (node) => /^(Optional)?MemberExpression$/.test(node?.type ?? '');
 /** The name a member is read by, or undefined when it is worked out. */
 const named = ({ computed, property }) => computed ? unwrap(property).type === 'StringLiteral' ? unwrap(property).value : undefined : property.name;
@@ -154,10 +155,12 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (text) edits.replace(item.node.start, item.node.end, text); else edits.remove(item.node);
   }
   styledJsx(module.program, edits, (node, reason) => plan.block(at(node), reason));
-  const own = /\bprocess\b/.test(module.text) ? processes(module.program) : new Set();
-  const isProcess = (raw) => { const node = unwrap(raw); return own.has(node) || (isMember(node) && named(node) === 'process' && /^(globalThis|global|window|self)$/.test(unwrap(node.object).name ?? '')); };
-  const isEnv = (raw) => { const node = unwrap(raw); return isMember(node) && named(node) === 'env' && isProcess(node.object); };
-  walk(module.program, (node, [parent]) => {
+  const own = /process|\\u/.test(module.text) ? hosts(module.program) : new Set();
+  const isProcess = (raw) => { const node = unwrap(raw); return (own.has(node) && node.name === 'process') || (isMember(node) && named(node) === 'process' && own.has(unwrap(node.object))); };
+  const isEnv = (raw) => { const node = unwrap(raw); return isMember(node) && named(node) === 'env' && (isProcess(node.object) || unwrap(node.object).type === 'MetaProperty'); };
+  const guarded = /typeof\s+process\b/.test(module.text);
+  walk(module.program, (node, ancestors) => {
+    const [parent] = ancestors;
     if (dropped.has(node)) return false;
     if (node.type === 'CallExpression' && node.callee.name === 'require') plan.block(at(node), 'browser code loads this with require(). Use import instead');
     // `new Worker(new URL("../lib/w.js", import.meta.url))`
@@ -170,17 +173,26 @@ export function browserModule(plan, file, { prepare } = {}) {
       return false;
     }
     // An island is also drawn during the build, where every variable has its value.
-    if (isProcess(node) && !(parent?.type === 'UnaryExpression' && parent.operator === 'typeof') && !(isMember(parent) && parent.object === node && ![undefined, 'env'].includes(named(parent))) && !/^TS/.test(parent?.type ?? '')
-      || isEnv(node)) { plan.block(at(node), 'read each environment variable by its own name in browser code, as in process.env.NAME'); return false; }
-    if (node.type === 'StringLiteral' && /^(Import|Export|ImportExpression|CallExpression)/.test(parent?.type ?? '') && (parent.source === node || parent.callee?.type === 'Import') && /^(node:)?process$/.test(node.value)) plan.block(at(node), 'read each environment variable by its own name in browser code, as in process.env.NAME');
+    if (isProcess(node)) {
+      const holder = ancestors.find((item, i) => unwrap(item) !== node);
+      const part = isMember(holder) && unwrap(holder.object) === node ? named(holder) : undefined;
+      if (/^TS(TypeQuery|QualifiedName)$/.test(holder?.type) || (holder?.type === 'UnaryExpression' && holder.operator === 'typeof')) return false;
+      if (part === undefined) { plan.block(at(node), ENV); return false; }
+      if (part !== 'env' && part !== 'browser' && !guarded) { plan.block(at(node), `browsers have no process.${part}. Check for it with typeof process first`); return false; }
+    }
+    if (isEnv(node)) { plan.block(at(node), ENV); return false; }
+    if (node.type === 'StringLiteral' && /^(Import|Export|ImportExpression|CallExpression)/.test(parent?.type ?? '') && (parent.source === node || parent.callee?.type === 'Import') && /^(node:)?process$/.test(node.value)) plan.block(at(node), ENV);
     if (!isMember(node)) return;
     // `views[typeof window]` keeps every view in the browser's download.
     if (node.computed && /typeof\s+(window|document)\b/.test(module.text.slice(node.property.start, node.property.end))) plan.block(at(node), 'this picks code by whether it runs in a browser, so the server\'s code would be sent too. Write it as `if (typeof window === "undefined")`');
-    const text = module.text.slice(node.start, node.end);
-    const variable = isEnv(node.object) ? named(node) : undefined;
-    const name = /^NEXT_PUBLIC_(\w+)$/.exec(variable ?? '')?.[1] ?? /^import\.meta\.env\.VITE_(\w+)$/.exec(text)?.[1];
-    if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(variable ?? `VITE_${name}`));
-    if (name) { edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`); plan.env.add(`${variable ?? `VITE_${name}`} → PUBLIC_${name}`); return false; }
+    const read = isEnv(node.object) ? named(node) : undefined;
+    const vite = read !== undefined && !isProcess(unwrap(node.object).object);
+    // Vite's own: MODE, DEV, PROD, SSR and BASE_URL. It leaves out what isn't public.
+    if (vite && !read.startsWith('VITE_')) return false;
+    const variable = vite ? undefined : read;
+    const name = (vite ? /^VITE_(\w+)$/ : /^NEXT_PUBLIC_(\w+)$/).exec(read ?? '')?.[1];
+    if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(read));
+    if (name) { edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`); plan.env.add(`${read} → PUBLIC_${name}`); return false; }
     if (variable === 'NODE_ENV') { edits.replace(node.start, node.end, 'process.env.NODE_ENV'); return false; }
     if (variable !== undefined) {
       // Next.js leaves a private variable empty in the browser. Its value must not start to travel.

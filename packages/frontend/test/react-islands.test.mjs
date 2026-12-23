@@ -268,3 +268,17 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
     await assert.rejects(buildReactIslands(options), /"notFound" is not exported/);
   });
 });
+
+test('an island drawn during the build reads the same PUBLIC_ variables as the browser', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.island-env-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  await writeFile(path.join(root, 'package.json'), '{"name":"island-env","private":true,"type":"module"}');
+  await writeFile(path.join(root, '.env'), 'PUBLIC_NAME=Ada\nPRIVATE_KEY=hidden\n');
+  await writeFile(path.join(root, 'sp/components/Name.tsx'), 'export function Name() { return <p>{import.meta.env.PUBLIC_NAME}{import.meta.env.PRIVATE_KEY}{process.env.PRIVATE_KEY}</p>; }');
+  const manifest = await buildReactIslands({
+    root, dir: 'sp', logLevel: 'silent',
+    islands: [{ id: 'island-name', namespace: 'demo/Name', source: 'sp/components/Name.tsx', exportName: 'Name', ssrCases: [{ key: 'plain', props: {}, hasChildren: false }] }],
+  });
+  assert.equal(manifest['demo/Name'].ssr.plain, '<p>Ada</p>');
+});

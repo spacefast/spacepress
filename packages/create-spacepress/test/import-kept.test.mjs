@@ -256,8 +256,10 @@ const bad = {
  usable: ['import { createClient } from "redis"; let c; const get = async () => { if (!c || !c.isOpen) { c = createClient(); await c.connect(); } return c; }; ' + h('res.json(await (await get()).get("a"));')],
  useTwice: ['import { Pool } from "pg"; let pool; const get = () => (pool ??= new Pool()); const a = () => get().query("select 1"); const b = async () => { const p = get(); return p.query("select 2"); }; ' + h('if (req.query.x) return res.json(await a()); try { res.json([await a(), await b()]); } catch (e) { res.status(500).json({ e: e.message }); }')],
  wrapperTwo: ['import { withDb } from "../../lib/l"; export default withDb(async (req, res, db) => { res.json(await db.query("select 1")); });', 'import { Pool } from "pg"; let pool; const get = () => { if (!pool) pool = new Pool(); return pool; }; export const withDb = (fn) => async (req, res) => { const db = get(); return fn(req, res, db); };'],
+ sortSame: ['const posts = [{ d: 2 }, { d: 1 }]; ' + h('res.json(posts.sort((a, b) => a.d - b.d));')],
 };
 const good = {
+ ownEmitter: ['import { EventEmitter } from "node:events"; class Job extends EventEmitter {} ' + h('const job = new Job(); job.on("done", () => {}); job.emit("done"); res.json(1);')],
  poolLoad: ['import { Pool } from "pg"; const pool = new Pool({ url: process.env.U }); pool.on("error", (e) => console.error(e)); ' + h('res.json((await pool.query("select 1")).rows);')],
  poolEach: ['import { Pool } from "pg"; const get = () => new Pool({ url: process.env.U }); ' + h('res.json((await get().query("select 1")).rows);')],
  readyState: ['import mongoose from "mongoose"; ' + 'const connect = async () => { if (mongoose.connection.readyState >= 1) return; await mongoose.connect(process.env.URI); }; ' + h('await connect(); res.json(1);')],
@@ -285,7 +287,6 @@ const good = {
  chunks: [h('const all = []; for await (const c of req) all.push(c); req.on("end", () => all.push(1)); res.json(all.length);')],
  constant: ['const KEY = "abc"; ' + h('res.json(KEY.charAt(1) + KEY.normalize());')],
  sortCopy: ['const posts = [{ d: 2 }, { d: 1 }]; ' + h('res.json([...posts].sort((a, b) => a.d - b.d));')],
- sortSame: ['const posts = [{ d: 2 }, { d: 1 }]; ' + h('res.json(posts.sort((a, b) => a.d - b.d));')],
  filterPush: ['const posts = [1, 2]; ' + h('const l = posts.filter((p) => p > 1); l.push(3); res.json(l);')],
  reduce: ['const posts = [{ id: 1 }]; ' + h('res.json(posts.reduce((all, p) => { all[p.id] = p; return all; }, {}));')],
  local: ['const make = () => { const o = {}; o.a = 1; return o; }; ' + h('const o = make(); o.b = 2; const l = []; l.push(o); res.json(l);')],

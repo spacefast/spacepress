@@ -367,7 +367,7 @@ class Flow {
     for (const item of items) if (item.memory && (name ? !READS.test(name) : item.limits && item.node)) this.change(node, item, env);
     for (const one of given) if (one.limits && one.node && this.last) this.writes.add(node);
     // `door.once("claim", …)` answers the first visitor only.
-    for (const item of items) { if (env.kept && name === 'once') item.single = true; if (/^(on|once|addListener|prepend\w*Listener)$/.test(name) || (name === 'emit' && item.single)) this.change(node, item, env); }
+    for (const [item, base] of pairs) { if (env.kept && name === 'once') base.single = true; if (/^(on|once|addListener|prepend\w*Listener)$/.test(name) || (name === 'emit' && base.single)) this.change(node, item, env); }
     const first = items.filter((item) => item.spec && !item.node);
     const says = first.map((item) => name ?? item.name ?? '');
     // It may write to a Map, a Set or an empty list it is given, and `set(object, …)` says that it does.
@@ -480,7 +480,7 @@ class Flow {
       case 'take': case 'drop': return many(inside());
       case 'toArray': case 'union': case 'intersection': case 'difference': case 'symmetricDifference': return this.list(node, env, union(inside(), this.items(this.every(args), env, node)));
       case 'forEach': case 'some': case 'every': case 'findIndex': case 'findLastIndex': { const items = held(); return this.plain(run(items, keys(), on), items); }
-      case 'sort': run(inside(), inside()); return on;
+      case 'sort': run(inside(), inside()); for (const item of on) this.change(node, item, env); return on;
       case 'toSorted': { const items = inside(); run(items, items); return this.list(node, env, items); }
       case 'reduce': case 'reduceRight': { const items = inside(); const total = this.list(node, env, NOTHING, 'total'); const held = [...total][0]; this.into(held.any, args.list.length > 1 ? second : items); this.into(held.any, run(held.any, items, NOTHING, on)); return held.any; }
       case 'slice': case 'toReversed': case 'toSpliced': case 'with': return this.list(node, env, union(inside(), name === 'with' || name === 'toSpliced' ? this.every(args) : NOTHING));

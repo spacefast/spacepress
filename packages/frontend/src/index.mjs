@@ -941,6 +941,7 @@ async function renderStaticSsr(root, islands) {
     configFile: false,
     logLevel: 'silent',
     publicDir: false,
+    envPrefix: 'PUBLIC_',
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' } },
     // The SSR plugin below resolves React to Node's instance in the project.

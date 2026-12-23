@@ -738,6 +738,10 @@ fn react_islands_with(
         r#"
 import { readFileSync } from 'node:fs';
 const payload = JSON.parse(readFileSync(0, 'utf8'));
+// This also draws islands to HTML, which visitors get. An island that reads a private variable finds
+// it empty here, as it does in the browser.
+const kept = /^(PUBLIC_.*|LC_.*|PATH|PATHEXT|HOME|USERPROFILE|TMPDIR|TMP|TEMP|LANG|TZ|TERM|CI|NO_COLOR|FORCE_COLOR|NODE_ENV|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|APPDATA|LOCALAPPDATA)$/i;
+for (const name of Object.keys(process.env)) if (!kept.test(name)) delete process.env[name];
 const { buildReactIslands } = await import(payload.module);
 await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, logLevel: 'warn' });
 "#,
@@ -864,6 +868,27 @@ pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn islands_are_drawn_without_private_variables() {
+        let project = tempfile::tempdir().unwrap();
+        // Stands in for the frontend package, and writes down what an island could read.
+        let module = Module::default();
+        let source = "import { writeFileSync } from 'node:fs'; \
+            const early = Object.keys(process.env); \
+            export const buildReactIslands = () => writeFileSync('seen.json', JSON.stringify(early));";
+        module
+            .0
+            .set(format!("data:text/javascript,{}", source.replace(' ', "%20")))
+            .unwrap();
+        // Cargo gives every test its CARGO_ variables, which stand for the project's private ones.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        react_islands_with(project.path(), "sp", &[], &module).unwrap();
+        let seen: Vec<String> =
+            serde_json::from_slice(&std::fs::read(project.path().join("seen.json")).unwrap()).unwrap();
+        assert!(seen.iter().any(|name| name.eq_ignore_ascii_case("PATH")), "{seen:?}");
+        assert!(!seen.iter().any(|name| name.starts_with("CARGO")), "{seen:?}");
+    }
 
     #[test]
     fn a_duplicate_descriptor_cannot_keep_a_finished_build_locked() {

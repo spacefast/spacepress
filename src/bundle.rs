@@ -286,10 +286,11 @@ fn capture_after_build(
     let mut public_files = Vec::new();
     capture_assets(&scoped, &project.join("public"), project, &mut public_files)?;
     public_files.sort();
-    let present = |file: &str| public_files.binary_search(&format!("public/{file}")).is_ok();
-    crate::assets::require_frontend_styles(program, present)?;
-    crate::assets::require_react_islands(&built.schema, present)?;
+    // Discovery comes before the browser build, so nothing it makes is there yet.
     if !discover_browser {
+        let present = |file: &str| public_files.binary_search(&format!("public/{file}")).is_ok();
+        crate::assets::require_frontend_styles(program, present)?;
+        crate::assets::require_react_islands(&built.schema, present)?;
         crate::assets::require_browser_imports(program, &built.schema, &scoped, &project.join("public"))?;
     }
     Ok(Capture {

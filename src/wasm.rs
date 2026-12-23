@@ -1138,6 +1138,43 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         }
     }
 
+    /// `sf check` captures a clean checkout, before any browser build: that an entry, a stylesheet and a
+    /// React block have no built files yet is no error there. A capture to publish still needs them.
+    #[test]
+    fn a_check_of_a_clean_checkout_needs_no_built_browser_files() {
+        let entry = "import \"./head.client.ts\";";
+        let style = "import \"./page.css\";";
+        let mut refused = Vec::new();
+        for (imports, block) in [
+            (entry.to_string(), false),
+            (style.to_string(), false),
+            (String::new(), true),
+            (format!("{entry}\n{style}"), true),
+        ] {
+            let mut files = serde_json::json!({
+                "package.json": r#"{"devDependencies":{"@spacepress/frontend":"1"}}"#,
+                "spacepress.config.ts": "export default { name: \"example\" };",
+                "sp/server.ts": "import { query } from \"spacepress\";\nexport const stats = query({}, () => ({ ok: true }));\n",
+                "sp/app/page.tsx": format!("{imports}\nexport default function Page() {{ return <main>Hello</main>; }}"),
+                "sp/app/head.client.ts": "import { createClient } from \"../_generated/client\";\nvoid createClient().actions.stats();",
+                "sp/app/page.css": "main { color: red; }",
+            });
+            if block {
+                files["sp/components/Card.tsx"] = "\"use client\";\nimport { createClient } from \"../_generated/client\";\nexport const islandRuntime = \"react\";\nexport const blocks = [\"Card\"];\nexport function Card() { return <p>{typeof createClient}</p>; }".into();
+            }
+            let capture = |discover: bool| -> serde_json::Value {
+                let request = serde_json::json!({ "project": "/example", "files": files, "discoverBrowser": discover });
+                serde_json::from_str(&operation("sources", &request.to_string())).unwrap()
+            };
+            let checked = capture(true);
+            if !checked["check"].is_null() {
+                refused.push(format!("{imports:?}, block {block}: {}", checked["check"]["diagnostics"][0]["message"]));
+            }
+            assert_eq!(capture(false)["check"]["ok"], false, "{imports:?}, block {block}");
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
+    }
+
     #[test]
     fn sources_preserves_multiple_loader_diagnostics() {
         let files = serde_json::json!({

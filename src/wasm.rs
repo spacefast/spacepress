@@ -493,6 +493,7 @@ pub fn operation(operation: &str, request: &str) -> String {
                         &project,
                         request["packages"].as_bool().unwrap_or(true),
                         request["discoverBrowser"] == true,
+                        request["checkContent"] == true,
                     ) {
                         Ok(output) => Ok(serde_json::to_value(output).unwrap()),
                         Err(diagnostics) => {
@@ -1019,6 +1020,29 @@ export const badGlobals = query({ access: "anyone" }, async () => {
                 .any(|m| m.contains("`db.globals`") && m.contains("db.<global>.get()")),
             "expected db.globals replacement in {messages:#?}"
         );
+    }
+
+    /// A host seeds every synced kind, with or without `seed: true`, so its check covers them all.
+    #[test]
+    fn a_host_check_names_the_synced_file_the_seed_would_refuse() {
+        let capture = |section: &str, check: bool| -> serde_json::Value {
+            let request = serde_json::json!({ "project": "/help", "checkContent": check, "files": {
+                "spacepress.config.ts": "import { defineConfig, collection, f } from 'spacepress'; export const articles = collection({ title: f.text(), section: f.select(['start', 'billing']), body: f.richText().optional() }, { content: 'body', sync: 'content/articles/*.md' }); export default defineConfig({ name: 'help' });",
+                "content/articles/photos.md": format!("---\ntitle: Photos\nsection: {section}\n---\nHello\n"),
+            }});
+            serde_json::from_str(&operation("sources", &request.to_string())).unwrap()
+        };
+        let refused = capture("picture", true);
+        let problem = &refused["check"]["diagnostics"][0];
+        assert_eq!(
+            problem["message"], "section must be one of: start, billing",
+            "{refused}"
+        );
+        assert_eq!(problem["location"]["file"], "content/articles/photos.md");
+        assert_eq!(problem["location"]["line"], 3);
+        assert!(capture("start", true)["app"].is_string());
+        // A publish still captures it: the site may already hold the record.
+        assert!(capture("picture", false)["app"].is_string());
     }
 
     #[test]

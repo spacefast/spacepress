@@ -20,7 +20,7 @@ export const releases: Release[] = [
       {
         topic: "Upgrade",
         href: "/docs/getting-started/installation#upgrade-an-existing-app",
-        text: "App plugins and standalone Identity now require WordPress 7.2 or later. On 7.1, upgrade WordPress before replacing the plugins or pushing the new build. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
+        text: "App plugins and standalone Identity now require WordPress 7.2 and PHP 8.5 or later. Upgrade a server on an older version of either before replacing the plugins or pushing the new build. Until then, `spacepress push` stops before it changes the site. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
       },
       {
         topic: "Next.js and TanStack Start",

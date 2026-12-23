@@ -95,7 +95,8 @@ final class ResumableUpload {
 	 * @param ?callable(): int $store stores the file and returns its id; the target's own way by default
 	 */
 	public static function once( UploadTarget $target, string $upload_id, string $path, array $spec, Viewer $viewer, ?callable $store = null ): array {
-		return db()->transaction(
+		// The transaction starts with {@see claim()}, not before it.
+		return db()->reading(
 			static function () use ( $target, $upload_id, $path, $spec, $viewer, $store ): array {
 				$size              = (int) filesize( $path );
 				[$digest, $sha256] = self::digests( $path );
@@ -316,8 +317,9 @@ final class ResumableUpload {
 	}
 
 	/**
-	 * The upload's row, made when this is the first request to name it, and locked. Before any other read:
-	 * MySQL's snapshot must not predate the file a request ahead of this one stored. A refusal undoes it.
+	 * The upload's row, made when this is the first request to name it, and locked. This statement starts the
+	 * transaction ({@see \SpacePress\Db::reading()}): MySQL's snapshot must not predate the file a request
+	 * ahead of this one stored. A refusal undoes it.
 	 */
 	private static function claim( UploadTarget $target, string $id, Viewer $viewer ): array {
 		// An upsert takes the exclusive lock at once: INSERT IGNORE then FOR UPDATE can deadlock two workers.

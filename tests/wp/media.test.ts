@@ -652,4 +652,14 @@ test("on MariaDB, workers racing on one upload write each part once and store on
     return [r.status, (await r.json()).data?.id];
   }));
   assert.deepEqual([new Set(whole.map(([status]) => status)), new Set(whole.map(([, file]) => file)).size, count() - before], [new Set([201]), 1, 2]);
+
+  const attachments = () => Number(sql("SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'attachment'")[0].n);
+  const had = attachments();
+  const pictures = await Promise.all(Array.from({ length: 4 }, async () => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(SPLIT_PNG)], { type: "image/png" }), "race.png");
+    const r = await fetch(`${api}/media`, { method: "POST", body: form, headers: { ...auth("author"), "idempotency-key": key } });
+    return [r.status, (await r.json()).data?.id];
+  }));
+  assert.deepEqual([new Set(pictures.map(([status]) => status)), new Set(pictures.map(([, item]) => item)).size, attachments() - had], [new Set([201]), 1, 1]);
 });

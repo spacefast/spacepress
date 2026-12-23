@@ -126,6 +126,19 @@ $hosted = array(
 	'requires' => array( 'woocommerce' => '>=11.3.0' ),
 );
 file_put_contents( "$root/app/$app/manifest.json", json_encode( $hosted ) );
+/** Names the example's trees by what they now hold, as an upload does, and makes a ready build of them. */
+$seal = static function () use ( $root, &$app, &$runtime, &$manifest, &$bytes, &$build ): void {
+	foreach ( array( 'app', 'runtime' ) as $kind ) {
+		$manifest[ $kind ] = \SpacePressPlugin\Trees::digest( "$root/$kind/{$$kind}" );
+		rename( "$root/$kind/{$$kind}", "$root/$kind/{$manifest[ $kind ]}" );
+		$$kind = $manifest[ $kind ];
+	}
+	$bytes = json_encode( $manifest );
+	$build = hash( 'sha256', $bytes );
+	file_put_contents( "$root/build/$build.json", $bytes );
+	file_put_contents( "$root/ready/$build.json", '{}' );
+};
+$seal();
 /** Whether $fn throws a RuntimeException whose message holds $needle. */
 $throwsWith = static function ( callable $fn, string $needle ): bool {
 	try {
@@ -166,6 +179,7 @@ file_put_contents(
 		)
 	)
 );
+$seal();
 \SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(), $build );
@@ -173,6 +187,7 @@ eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(
 $later_dir = "$root/app/$app/plugins/spacepress-app-example/sp/app";
 wp_mkdir_p( $later_dir );
 file_put_contents( "$later_dir/schema.php", "<?php return array( 'version' => 5, 'runtime' => '999.0' );" );
+$seal();
 update_option( \SpacePressPlugin\Site::LIVE, str_repeat( '0', 64 ) );
 $links   = get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION );
 $problem = null;
@@ -182,7 +197,8 @@ try {
 	$problem = $e->getMessage();
 }
 eq( 'a build of a later series can be made live, and links its files itself', array( $problem, \SpacePressPlugin\Site::live(), get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION ) ), array( null, $build, $links ) );
-unlink( "$later_dir/schema.php" );
+unlink( "$root/app/$app/plugins/spacepress-app-example/sp/app/schema.php" );
+$seal();
 
 // Multi-part DB-staged push uploads (no local flock/filesystem temp part dependency).
 $tree_tmp = sys_get_temp_dir() . '/spacepress-part-tree-' . bin2hex( random_bytes( 4 ) );
@@ -478,6 +494,7 @@ check( 'rollback refuses an unfinalized prepared build', $throwsWith( static fn 
 eq( 'rejected rollback leaves Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
 // Rolling back to an earlier live build must also preserve Site::PREPARED.
 file_put_contents( "$root/app/$app/manifest.json", json_encode( array( 'format' => 'spacepress.hosted.v1' ) ) );
+$seal();
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'rolling back to an earlier live build keeps Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
 

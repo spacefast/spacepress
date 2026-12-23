@@ -6,6 +6,8 @@ import { isScript, manifestAt } from './project.mjs';
 
 /** Programs that run a file, or tasks written in one. */
 const RUNS_CODE = /^(node|nodejs|deno|tsx|ts-node[\w-]*|vite-node|nodemon|pm2[\w-]*|forever|jiti|esno|babel-node|zx|(ba|z|da)?sh|env|exec|turbo|nx|lerna|wireit|gulp|grunt|jake|nps|moon|rush|nest|node-dev|srvx)$/;
+/** Tools that read or remove the files they are given, and never run them. */
+const READS = /^(eslint|prettier|biome|oxlint|stylelint|tsc|rimraf|del|kill-port|wait-on|tailwindcss|sass)$/;
 const LAUNCHERS = /^(npm|npx|pnpm|pnpx|yarn|bun|bunx|next|vite|cross-env|srvx)$/;
 const CODE = ['', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.sh', '.bash', '/index.js', '/index.ts'];
 const VERBS = /^(dev|build|start|preview|lint|info|export|telemetry|typegen|upgrade|analyze|optimize|experimental-[\w-]+)$/;
@@ -83,6 +85,7 @@ class Scripts {
     const key = [name, ...more].join(' ');
     if (this.seen.has(key)) return undefined;
     this.seen.add(key);
+    if (this.seen.size > 200) return 'calls too many other scripts';
     if (!Object.hasOwn(this.all, name)) return `runs a "${name}" script that isn't there`;
     const inside = (own, extra) => { const why = Object.hasOwn(this.all, own) && this.text(this.all[own], extra); return why ? `${why} (in the "${own}" script)` : undefined; };
     return first([inside(`pre${name}`), this.text(this.all[name], more), inside(`post${name}`)]);
@@ -126,11 +129,12 @@ class Scripts {
       if (/^--(require|import|preload|(experimental-)?loader)(=|$)/.test(word) || (word === '-r' && /^[./]/.test(own[i + 1] ?? ''))) return `gives ${tool} the option ${word}, which can load more code`;
       if (/^\w+=/.test(word)) return setting(word);
       if (/[\s;&|<>()]/.test(word)) return this.text(word);
+      if (READS.test(tool)) return undefined;
       if (/[$*?[]/.test(word)) return `gives ${tool} \`${word}\`, which is worked out when it runs`;
       // `start-server-and-test start …` runs a script by its name.
       if (Object.hasOwn(this.all, word)) return this.script(word);
       if (this.tools.get(word) === 'own') return this.command([word]);
-      return !/^--config(=|$)/.test(word) && own[i - 1] !== '--config' && word.split(/[=,:]/).some((part) => part && this.file(part)) ? `gives ${tool} the file ${word}, which it may run` : undefined;
+      return !/^--config(=|$)/.test(word) && !/^(-c|--config)$/.test(own[i - 1] ?? '') && word.split(/[=,:]/).some((part) => part && this.file(part)) ? `gives ${tool} the file ${word}, which it may run` : undefined;
     }), at < 0 ? undefined : first([this.variables(), this.command(args.slice(at))])]);
   }
   /** Settings in the .env files that a command reads before it starts Node.js. */
@@ -139,7 +143,7 @@ class Scripts {
     return undefined;
   }
   /** A code file of the project that a word names, with or without its extension. */
-  file(word) { const path = posix.normalize(word); return CODE.map((end) => path + end).find((name) => this.project.has(name) && isCode(name)); }
+  file(word) { const path = posix.normalize(/^\.\/?$/.test(word) ? this.project.manifest.main ?? 'index' : word).replace(/\/$/, ''); return CODE.map((end) => path + end).find((name) => this.project.has(name) && isCode(name)); }
   manager(tool, args) {
     const [verb, ...rest] = args;
     if (!verb) return `runs ${tool} install, which can run more scripts`;

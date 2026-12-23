@@ -1381,7 +1381,7 @@ test('Tailwind stays installed only for the plugins that load it', async (t) => 
 
 const site = (scripts, more = {}) => JSON.stringify({ name: 'demo', scripts: { dev: 'next dev', build: 'next build', start: 'next start', ...scripts }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, devDependencies: Object.fromEntries(['@graphql-codegen/cli', 'concurrently', 'contentlayer', 'convex', 'cross-env', 'dotenv-cli', 'eslint', 'kill-port', 'npm-run-all', 'prisma', 'sanity', 'serve', 'start-server-and-test', 'supabase', 'tailwindcss', 'typescript', 'velite'].map((name) => [name, '~1.0.0'])), ...more });
 const tanstack = (scripts) => JSON.stringify({ name: 'demo', type: 'module', scripts: { dev: 'vite dev', build: 'vite build', ...scripts }, dependencies: start, devDependencies: { srvx: '1.0.0', typescript: '5.0.0' } });
-const gate = { 'gate.js': 'require("http");', 'guard.js': 'require("http");', 'pick.js': '' };
+const gate = { 'index.js': '', 'gate.js': 'require("http");', 'guard.js': 'require("http");', 'pick.js': '' };
 
 test('a script that starts the site is refused unless every part of it is understood', async (t) => {
   const refused = {
@@ -1395,7 +1395,7 @@ test('a script that starts the site is refused unless every part of it is unders
       { start: 'echo "require(1)" >> node_modules/next/dist/bin/next && next start' }, { start: 'sh -c "node \\"gate.js\\" & next start"' },
     ],
     'can run any code|runs a file with node|may run': [
-      ...['node .', 'node -r ./guard.js .', 'node server.cjs', 'node build/server.js', 'nodemon', 'pm2 start server.js', 'sh start.sh', 'tsx gate.ts', 'env -S node gate.js', 'node gate.js && next start', 'node -r ./guard.js node_modules/.bin/next start', 'node --import ./guard.mjs ./node_modules/next/dist/bin/next start', 'concurrently "node gate.js" "next start"', 'dotenv -- node gate.js', 'npm run-script guard', 'yarn node gate.js', 'prisma generate --schema gate.js && next start'].map((text) => ({ start: text, guard: 'node guard.js' })),
+      ...['node .', 'node -r ./guard.js .', 'node server.cjs', 'node build/server.js', 'nodemon', 'pm2 start server.js', 'sh start.sh', 'tsx gate.ts', 'env -S node gate.js', 'node gate.js && next start', 'node -r ./guard.js node_modules/.bin/next start', 'node --import ./guard.mjs ./node_modules/next/dist/bin/next start', 'concurrently "node gate.js" "next start"', 'dotenv -- node gate.js', 'npm run-script guard', 'yarn node gate.js', 'prisma generate --schema gate.js && next start', 'prisma . && next start'].map((text) => ({ start: text, guard: 'node guard.js' })),
       { prestart: 'node gate.js' }, { start: 'run-p "go:*"', 'go:web': 'next start', 'go:gate': 'node gate.js' }, { start: 'pnpm go', go: 'next start', prego: 'tsx gate.ts' },
     ],
     'can load more code|gives npm the option|gives next another config': [
@@ -1406,6 +1406,7 @@ test('a script that starts the site is refused unless every part of it is unders
       ...['./start.sh', '$RUN', 'docker compose -f prod.compose.yml up -d', 'make start', 'npx unknown-gate', 'npx -c "node gate.js"', 'bun gate.js', 'bun --preload ./guard.js next start', 'caddy run'].map((text) => ({ start: text })), { dev: 'npm run clean && next dev', clean: 'rm -rf .next' },
     ],
     'which is another app': [{ start: 'next start other' }],
+    'calls too many': [{ start: 'npm run start -- -p' }],
   };
   for (const [why, list] of Object.entries(refused)) for (const scripts of list) {
     const state = plan(await app(t, { ...gate, 'app/page.tsx': page, 'package.json': site(scripts) }));
@@ -1420,21 +1421,22 @@ test('a script that starts the site is refused unless every part of it is unders
 });
 
 test('ordinary scripts are accepted, and one that runs the project\'s code is named in the report', async (t) => {
+  const own = { ...gate, 'lib/index.js': '', 'codegen.js': '' };
   for (const scripts of [
     { dev: 'next dev --turbopack', build: 'next build --turbopack', lint: 'eslint' }, { dev: 'bun --bun next dev', start: 'bun --bun next start' }, { dev: 'next' }, { dev: 'next -p 1234' },
     { dev: "NODE_OPTIONS='--inspect' next dev" }, { dev: 'cross-env NODE_OPTIONS=--no-deprecation next dev', start: 'cross-env NODE_ENV=production PORT=80 next start -H 0.0.0.0' }, { dev: 'NODE_OPTIONS=--max-old-space-size=8192 next dev' },
     { start: 'next start -p $PORT' }, { start: 'next start -p ${PORT:-3000}' }, { dev: 'next dev --port=3001' }, { dev: 'SKIP_ENV_VALIDATION=1 next dev' }, { start: 'APP_ENV=production next start' }, { dev: 'NEXT_PUBLIC_SITE=http://localhost next dev' }, { dev: 'next dev --experimental-https -H 0.0.0.0 -p 3000' },
-    { predev: 'npm run typegen', typegen: 'sanity schema extract && sanity typegen generate' }, { predev: 'graphql-codegen' }, { predev: 'prisma generate' }, { predev: 'supabase start' }, { predev: 'npx kill-port 3000' }, { dev: 'npm run lint && next dev', lint: 'eslint .' },
+    { predev: 'npm run typegen', typegen: 'sanity schema extract && sanity typegen generate' }, { predev: 'graphql-codegen' }, { predev: 'prisma generate' }, { predev: 'supabase start' }, { predev: 'npx kill-port 3000' }, { dev: 'npm run lint && next dev', lint: 'eslint . lib "lib/**/*.js"' },
     { predev: 'convex dev --until-success', dev: 'npm-run-all --parallel dev:frontend dev:backend', 'dev:frontend': 'next dev', 'dev:backend': 'convex dev' }, { dev: 'concurrently --kill-others-on-fail "npm run dev:web" "convex dev"', 'dev:web': 'next dev' }, { dev: 'concurrently "npm:dev:*"', 'dev:web': 'next dev' },
     { start: 'serve out' }, { start: 'npx serve@latest out' }, { start: 'npm run serve', serve: 'node .next/standalone/server.js' }, { prod: 'npm run build && npm run start' }, { 'test:e2e': 'start-server-and-test start http://localhost:3000 cypress' },
     { 'docker:up': 'docker compose up -d --build', clean: 'rm -rf .next', storybook: 'storybook dev -p 6006' },
   ]) {
-    const state = plan(await app(t, { ...gate, 'app/page.tsx': page, 'package.json': site(scripts) }));
+    const state = plan(await app(t, { ...own, 'app/page.tsx': page, 'package.json': site(scripts) }));
     assert.deepEqual(state.blocks, [], JSON.stringify(scripts));
     assert.doesNotMatch(state.notes.map(({ reason }) => reason).join('\n'), /code the importer didn't read/, JSON.stringify(scripts));
   }
-  for (const scripts of [{ site: 'node gate.js' }, { staging: 'node -r ./guard.js .' }, { live: 'sh up.sh' }, { startProd: 'bun gate.js' }, { 'start:worker': 'tsx worker.ts' }]) {
-    const state = plan(await app(t, { ...gate, 'app/page.tsx': page, 'package.json': site(scripts) }));
+  for (const scripts of [{ site: 'node gate.js' }, { staging: 'node -r ./guard.js .' }, { live: 'sh up.sh' }, { startProd: 'bun gate.js' }, { 'start:worker': 'tsx worker.ts' }, { predev: 'graphql-codegen -c codegen.js' }]) {
+    const state = plan(await app(t, { ...own, 'app/page.tsx': page, 'package.json': site(scripts) }));
     assert.deepEqual(state.blocks, []);
     assert.match(state.notes.map(({ reason }) => reason).join('\n'), new RegExp(`the script "${Object.keys(scripts)[0]}" runs code the importer didn't read`));
   }

@@ -61,6 +61,8 @@ The importer moves App Router and TanStack pages, layouts, loaders and API route
 
 Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails or you stop the import, your files are put back. To undo a finished import, run `npx create-spacepress@latest --undo-import`. It stops if you've edited the converted files since. Files a build or a later install wrote move to `.spacepress-import-kept/`, in case some are yours. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
 
+**The importer checks your app's code and its `package.json` scripts, not your hosting.** Logins, address rules, headers and redirects in Docker, Kubernetes, nginx, a shell script, a folder above the app or your host's dashboard don't come along. Set them up again with [`export const access`](/docs/core/pages-and-islands) or on the new host. Every import and dry run ends with this reminder and names the files that look like hosting settings. A few well-known ones, such as a root `nginx.conf`, `Caddyfile` or `vercel.json` with rules, are refused.
+
 Add `--dry-run` to see the report without changing your project. A dry run isn't free of side effects: like an import, it runs your app's own Sass and MDX packages to compile those files, so use it on code you trust. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
 
 | In your app | In SpacePress |
@@ -79,8 +81,7 @@ Add `--dry-run` to see the report without changing your project. A dry run isn't
 
 These need your changes before the import can run:
 
-- **A site that doesn't start with the framework's own command.** The importer refuses a server of your own, Node options such as `-r ./guard.js` or `NODE_OPTIONS`, and any other start command it doesn't know. It looks in `package.json`, Dockerfiles, Compose files, shell scripts and similar files, because what runs before Next.js may check visitors.
-- **Login rules in an nginx, Caddy or `app.yaml` file.** Use `export const access` instead. The report names files like these that the importer didn't read.
+- **Start scripts the importer can't fully read.** What runs before Next.js may check visitors. So `dev`, `start` and any other `package.json` script that starts the site may only hold plain commands joined by `&&`: Next.js's or TanStack's own command, your other scripts, and tools from your dependencies such as `prisma generate`. Your own files, shell commands such as `rm`, a `&` or `;`, and Node options that load code are refused. Move other steps into a script that doesn't start the site.
 - **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements or runs code when it loads.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.

@@ -408,6 +408,34 @@ fn a_file_behind_a_symlink_is_refused_before_it_is_read() {
         assert!(!out.join("sp/app/page.tsx").exists() && !out.join("sp/components").exists());
     }
 
+    // An import that climbs out of the project is refused as written, though a link outside leads back.
+    for (import, inside) in [
+        ("../components/Card.astro", true),
+        ("../../../alias/src/components/Card.astro", false),
+    ] {
+        let root = project(&format!("climbs-{}", !inside));
+        let page = format!("---\nimport Card from '{import}';\n---\n<Card />");
+        fs::write(root.join("src/pages/index.astro"), page).unwrap();
+        if !inside {
+            symlink(&root, temp.path().join("alias")).unwrap();
+        }
+        let out = root.with_extension("out");
+        let (ok, report) = migrate(&root, &out, &[]);
+        assert!(ok, "{report}");
+        let entries = report["entries"].as_array().unwrap();
+        let page = entries
+            .iter()
+            .find(|e| e["pointer"] == "/src/pages/index.astro")
+            .unwrap();
+        assert_eq!(page["outcome"], if inside { "mapped" } else { "review" }, "{report}");
+        assert_eq!(
+            page["reason"].as_str().unwrap().contains("leaves the project"),
+            !inside,
+            "{report}"
+        );
+        assert_eq!(out.join("sp/components/astro/components/Card.tsx").exists(), inside);
+    }
+
     // The project itself can be a link: its own path is the author's choice.
     symlink(temp.path().join("plain"), temp.path().join("linked")).unwrap();
     let (ok, report) = migrate(&temp.path().join("linked"), &temp.path().join("linked-out"), &[]);

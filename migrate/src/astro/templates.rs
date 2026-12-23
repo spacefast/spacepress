@@ -5,7 +5,7 @@ mod slots;
 use crate::{
     config::{Entry, Failure, entry, fail, translate::q},
     project,
-    zero::unlinked,
+    zero::{client::normalize, unlinked},
 };
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
@@ -170,6 +170,13 @@ fn template(
                     return Err(format!("review the import of {spec:?} in {}", input.display()));
                 }
                 let import = input.parent().expect("source parent").join(spec);
+                // By its written path: a link outside can lead back in.
+                if normalize(&import).is_none() {
+                    return Err(format!(
+                        "the import of {spec:?} in {} leaves the project",
+                        input.display()
+                    ));
+                }
                 unlinked(&Disk, root, &import).map_err(|e| e.reason)?;
                 let target = root
                     .join(import)

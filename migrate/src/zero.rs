@@ -1,5 +1,5 @@
 //! A one-time source transformation. No legacy runtime is installed in the target.
-mod client;
+pub(crate) mod client;
 pub(crate) mod codes;
 mod endpoints;
 mod manifest;
@@ -690,6 +690,10 @@ fn collect_sources(
     out: &mut BTreeMap<PathBuf, String>,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), Failure> {
+    // By its written path: a link outside can lead back in.
+    if client::normalize(path).is_none() {
+        return Err(fail("", "source import escapes the capsule directory"));
+    }
     unlinked(fs, root, path)?;
     let absolute = fs.canonicalize(&root.join(path)).map_err(|e| {
         fail(

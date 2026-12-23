@@ -204,8 +204,8 @@ fn alive(pid: u64) -> bool {
 /// The project's dev site as data, for `spacepress dev status --json` and `spacepress mcp`'s `dev_status`.
 /// `state` is `none` (unregistered), `starting`, `stopped` or `running`. `starting` is a `spacepress dev`
 /// process that holds the site but has not reported it ready (SpacePress answering) yet: from its first
-/// build, before Studio registers a new site, and even when Studio already serves the port. `failed` marks a start that ended before
-/// registration. `watching` says whether a `spacepress dev`
+/// build, before Studio registers a new site, and even when Studio already serves the port. `failed`
+/// marks a start that ended before registration. `watching` says whether a `spacepress dev`
 /// process is rebuilding it on save, and `pid` is that process. `error` reports a failed restart or
 /// the watcher's last failed build (`message` and `diagnostics`), so a running site that does not
 /// serve the current source says so; it is null after a build that succeeded. `project` is canonical.

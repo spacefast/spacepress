@@ -6414,45 +6414,41 @@ CODE
 		check( 'MySQL named-lock holder still rejects expired lease when row owner changed', $stolen_mysql_caught );
 	}
 
-	// A transaction longer than the lease (a large content seed) keeps it. Nothing else can prove
-	// ownership once the row expires, so it is renewed from half its life on.
+	// A transaction longer than the lease (a large content seed) keeps it, and the row is renewed
+	// once the transaction has ended, whether it committed or rolled back.
 	$held    = new ReflectionProperty( \SpacePress\Wp\Connection::class, 'heldLeases' );
-	$in_long = static function ( string $name ) use ( $conn, $locksTable, $held ): mixed {
+	$in_long = static function ( bool $undo ) use ( $conn, $locksTable, $held ): array {
 		return $conn->locked(
-			$name,
+			'phase5:long',
 			0,
-			static function () use ( $conn, $locksTable, $held, $name ): array {
+			static function () use ( $conn, $locksTable, $held, $undo ): array {
 				// Most of the lease has passed: 5 seconds are left, in the row and in memory.
 				$left   = time() + 5;
 				$leases = $held->getValue( $conn );
-				$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( $left, $name ) );
-				$leases[ $name ]['expires'] = $left;
+				$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( $left, 'phase5:long' ) );
+				$leases['phase5:long']['expires'] = $left;
 				$held->setValue( $conn, $leases );
-				$inside = null;
+				$inside = 0;
 				try {
 					$conn->transaction(
-						static function () use ( $conn, $held, $name, &$inside ): void {
+						static function () use ( $conn, $held, $undo, &$inside ): void {
 							$conn->run( 'SELECT 1' );
-							$inside = $held->getValue( $conn )[ $name ]['expires'];
-							if ( 'phase5:long_rollback' === $name ) {
-								throw new RuntimeException( 'undo' );
+							$inside = $held->getValue( $conn )['phase5:long']['expires'];
+							if ( $undo ) {
+								throw new DomainException( 'undo' );
 							}
 						}
 					);
-				} catch ( RuntimeException $e ) {
-					if ( 'undo' !== $e->getMessage() ) {
-						throw $e;
-					}
+				} catch ( DomainException ) {
 				}
+				$row = $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:long' ) )[0];
 
-				return array( $inside - $left, $held->getValue( $conn )[ $name ]['expires'] - $left, $conn->sqlite() );
+				return array( $inside - $left > 60, (int) $row['expires_at'] - $left > 60 );
 			}
 		);
 	};
-	[ $during, $after ] = $in_long( 'phase5:long' );
-	check( 'a long transaction renews its lease', $during > 60 && $after > 60 );
-	[ $during, $after, $sqlite ] = $in_long( 'phase5:long_rollback' );
-	check( 'a rollback takes the renewal of a SQLite lease row back', $during > 60 && ( $sqlite ? 0 === $after : $after > 60 ) );
+	eq( 'a long transaction keeps its lease, and its row is renewed', $in_long( false ), array( true, true ) );
+	eq( 'a long transaction that rolls back keeps its lease, and its row is renewed', $in_long( true ), array( true, true ) );
 	if ( $conn->sqlite() ) {
 		$stolen_in_transaction = false;
 		try {

@@ -548,8 +548,6 @@ final class EditorSave {
 		throw $e; // a wp_die handler that returns
 	}
 
-	// ================================================================ authorization
-
 	private static function authorize_or_die(): void {
 		$top = self::top();
 		try {
@@ -786,8 +784,6 @@ final class EditorSave {
 
 		return array( array() === $data ? null : $data, array_map( 'strval', array_keys( $data ) ) );
 	}
-
-	// ================================================================ transaction
 
 	private static function open( string $owner, string $collection, ?int $postId, ?array $before, ?array $declared, array $supplied ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$scope = self::scope( $owner, $collection, $postId, $before, $declared, $supplied, nested: false, transactional: true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

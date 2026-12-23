@@ -406,8 +406,6 @@ final class BrandUpgrade
         return is_string($prefix) && $prefix !== '' ? $prefix : 'spacepress';
     }
 
-    // ================================================================ the plan
-
     /**
      * Every rename this site needs, as exact old => new names, read without changing anything.
      *
@@ -878,8 +876,6 @@ final class BrandUpgrade
 
         return $found;
     }
-
-    // ================================================================ applying it
 
     /** @return array<string, int> */
     private static function apply(Connection $db, array $plan): array
@@ -1503,8 +1499,6 @@ final class BrandUpgrade
             }
         }
     }
-
-    // ================================================================ helpers
 
     /** @return list<string> tables named `$name` exactly, or starting with it */
     private static function existingTables(Connection $db, string $name, bool $exact = false): array

@@ -72,8 +72,6 @@ final class MarkdownTwins {
 		return $plugins;
 	}
 
-	// ================================================================ public API
-
 	/**
 	 * The twin of a URL or root-relative path: `/x/` and `/x` → `/x.md`, the home URL → `/index.md`,
 	 * scheme, host and query string kept. Purges use the same rule for each URL's `.md` twin.
@@ -341,8 +339,6 @@ final class MarkdownTwins {
 		return (string) apply_filters( 'sp_content_signal', self::CONTENT_SIGNAL );
 	}
 
-	// ================================================================ hooks
-
 	/** do_parse_request: `/llms.txt` answers here; a `.md` URI is parsed as its HTML URL. */
 	public static function parseRequest( bool $parse ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! $parse || false !== self::$negotiated || is_admin() || ! in_array( self::method(), array( 'GET', 'HEAD' ), true ) ) {
@@ -538,8 +534,6 @@ final class MarkdownTwins {
 		printf( '<link rel="alternate" type="text/markdown" href="%s" />' . "\n", esc_url( self::twin( self::html_url() ) ) );
 	}
 
-	// ================================================================ documents
-
 	/** @return array{int, string} the status and twin of the main query */
 	private static function document(): array {
 		$kind = self::kind();
@@ -685,8 +679,6 @@ final class MarkdownTwins {
 		return $page > 0 ? (string) get_permalink( $page ) : null;
 	}
 
-	// ================================================================ helpers
-
 	/**
 	 * HTML or stored text as one plain line: tags dropped, entities decoded, whitespace collapsed. A
 	 * `<` that would start a tag (one spelled `&lt;b&gt;` decodes to it) stays `&lt;`, so no HTML
@@ -808,7 +800,8 @@ final class MarkdownTwins {
 			return $readable && KindUrls::published( $post );
 		}
 
-		return true;
+		// The router answers the installer's untouched sample page with a 404.
+		return null === AppRouter::instance() || ! Editing::untouched_starter_page( $post );
 	}
 
 	/**

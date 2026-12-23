@@ -394,8 +394,6 @@ final class Feeds {
 		return $urls;
 	}
 
-	// ------------------------------------------------------------------ the feed's items
-
 	/**
 	 * `request`: a feed is answered as a signed-out visitor, whoever asks, and in full. A feed that
 	 * doesn't exist is a 404, not an empty document: a kind with `feed: false`, a term a signed-out
@@ -1167,8 +1165,6 @@ final class Feeds {
 			'site'  => get_bloginfo( 'name', 'display' ),
 		);
 	}
-
-	// ------------------------------------------------------------------ head links
 
 	/**
 	 * Runs a page render: the feeds its loops ask to link are this document's once it finishes, and

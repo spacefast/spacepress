@@ -94,43 +94,7 @@ $wide_columns = array(
 		'type'   => 'timestamp',
 		'system' => true,
 	),
-	'author'       => array(
-		'type'     => 'integer',
-		'readOnly' => true,
-		'system'   => true,
-	),
-	'createdAt'    => array(
-		'type'     => 'timestamp',
-		'notNull'  => true,
-		'default'  => array( 'now' => true ),
-		'readOnly' => true,
-		'system'   => true,
-	),
-	'updatedAt'    => array(
-		'type'     => 'timestamp',
-		'notNull'  => true,
-		'default'  => array( 'now' => true ),
-		'onUpdate' => array( 'now' => true ),
-		'readOnly' => true,
-		'system'   => true,
-	),
-	'deletedAt'    => array(
-		'type'     => 'timestamp',
-		'readOnly' => true,
-		'system'   => true,
-	),
-	'deletedBy'    => array(
-		'type'     => 'integer',
-		'readOnly' => true,
-		'system'   => true,
-	),
-	'deletedGroup' => array(
-		'type'     => 'text',
-		'rules'    => array( 'max' => 36 ),
-		'hidden'   => true,
-		'readOnly' => true,
-		'system'   => true,
-	),
+	...systemColumns(),
 );
 
 $wide_meta_cols = array( 'sku', 'code', 'tags', 'photos', 'extra', 'seo', 'seo_meta', 'steps' );

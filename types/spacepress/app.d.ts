@@ -125,6 +125,8 @@ export interface Metadata {
   viewport?: string;
   /** `<meta name="theme-color">`: the browser's own chrome color. */
   themeColor?: string;
+  /** When the page's content last changed (`"2026-12-04"` or an ISO timestamp): its sitemap `lastmod`. */
+  modified?: string;
   /**
    * More `<link>`s for the head (`rel="alternate"` with `hreflang`, `rel="preload"` with `as` and
    * `crossorigin`, icons with `sizes`, …). Each layout's and the page's all appear, each once.
@@ -175,8 +177,8 @@ export type Access = AccessRule | { page?: AccessRule; handlers: AccessRule };
 export type Guard = Access;
 
 /**
- * `export async function staticParams(): Promise<StaticParams<"blog/[slug]">>` in a prebuilt dynamic
- * page: one entry per page to build, with a value for each folder parameter (Astro's `getStaticPaths`).
+ * `export async function staticParams(): Promise<StaticParams<"blog/[slug]">>` in a dynamic page: one
+ * entry per URL to prebuild, or to list in the sitemap when the page renders per request, with a value for each folder parameter (Astro's `getStaticPaths`).
  */
 export type StaticParams<R extends keyof Routes | string = string> = Params<R>[];
 

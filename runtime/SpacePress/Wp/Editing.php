@@ -363,9 +363,9 @@ final class Editing {
 	/**
 	 * Whether a Page is the installer's own, the sample page (#2) or the privacy policy draft (#3), and
 	 * nobody has saved it since (no later modification date and no revision) or chosen it as the front
-	 * page or posts page. The sample page must also still hold the installer's text: an import can give
-	 * someone's own page the same id, title and dates. The texts are the ones of the language WordPress
-	 * runs in now: a site installed in another language keeps its sample page.
+	 * page or posts page. The sample page must also still hold the installer's content: an import can give
+	 * someone's own page the same id, title and dates. The texts are the ones this request has loaded, so
+	 * a site installed in another language keeps its sample page.
 	 */
 	public static function untouched_starter_page( ?\WP_Post $post ): bool {
 		if ( null === $post || 'page' !== $post->post_type || $post->post_modified_gmt !== $post->post_date_gmt ) {
@@ -373,7 +373,7 @@ final class Editing {
 		}
 		$starter = match ( $post->ID ) {
 			2       => __( 'sample-page' ) === $post->post_name && __( 'Sample Page' ) === $post->post_title
-				&& self::sample_page_text() === self::plain_text( $post->post_content ),
+				&& self::is_installer_sample( $post ),
 			3       => 'draft' === $post->post_status && __( 'Privacy Policy' ) === $post->post_title
 				&& (int) get_option( 'wp_page_for_privacy_policy' ) === $post->ID,
 			default => false,
@@ -389,27 +389,32 @@ final class Editing {
 		);
 	}
 
-	/** The text `wp_install_defaults()` gives the sample page, without the markup, which differs between WordPress versions. */
-	private static function sample_page_text(): string {
-		return self::plain_text(
-			implode(
-				' ',
-				array(
-					__( "This is an example page. It's different from a blog post because it will stay in one place and will show up in your site navigation (in most themes). Most people start with an About page that introduces them to potential site visitors. It might say something like this:" ),
-					__( "Hi there! I'm a bike messenger by day, aspiring actor by night, and this is my website. I live in Los Angeles, have a great dog named Jack, and I like pi&#241;a coladas. (And gettin' caught in the rain.)" ),
-					__( '...or something like this:' ),
-					__( 'The XYZ Doohickey Company was founded in 1971, and has been providing quality doohickeys to the public ever since. Located in Gotham City, XYZ employs over 2,000 people and does all kinds of awesome things for the Gotham community.' ),
-					/* translators: First page content. %s: Site admin URL. */
-					__( 'As a new WordPress user, you should go to <a href="%s">your dashboard</a> to delete this page and create new pages for your content. Have fun!' ),
-				)
+	/**
+	 * Whether page #2 still has the content and the meta `wp_install_defaults()` gives it. Only the site
+	 * address in its dashboard link may differ. Anything else, another WordPress version's markup too,
+	 * makes the page the owner's: showing the sample page does less harm than hiding someone's own.
+	 */
+	private static function is_installer_sample( \WP_Post $post ): bool {
+		$paragraph = static fn ( string $text ): string => "<!-- wp:paragraph -->\n<p>$text</p>\n<!-- /wp:paragraph -->";
+		$quote     = static fn ( string $text ): string => "<!-- wp:quote -->\n<blockquote class=\"wp-block-quote\">\n{$paragraph( $text )}\n</blockquote>\n<!-- /wp:quote -->";
+		$installed = implode(
+			"\n\n",
+			array(
+				$paragraph( __( "This is an example page. It's different from a blog post because it will stay in one place and will show up in your site navigation (in most themes). Most people start with an About page that introduces them to potential site visitors. It might say something like this:" ) ),
+				$quote( __( "Hi there! I'm a bike messenger by day, aspiring actor by night, and this is my website. I live in Los Angeles, have a great dog named Jack, and I like pi&#241;a coladas. (And gettin' caught in the rain.)" ) ),
+				$paragraph( __( '...or something like this:' ) ),
+				$quote( __( 'The XYZ Doohickey Company was founded in 1971, and has been providing quality doohickeys to the public ever since. Located in Gotham City, XYZ employs over 2,000 people and does all kinds of awesome things for the Gotham community.' ) ),
+				/* translators: First page content. %s: Site admin URL. */
+				$paragraph( __( 'As a new WordPress user, you should go to <a href="%s">your dashboard</a> to delete this page and create new pages for your content. Have fun!' ) ),
 			)
 		);
-	}
+		if ( preg_replace( '#(<a href=")https?://[^"?\#]+/wp-admin/(">)#', '$1%s$2', $post->post_content ) !== $installed ) {
+			return false;
+		}
+		// The editor's lock says that someone opened the page, not that they saved it.
+		$meta = array_diff_key( get_post_meta( $post->ID ), array( '_edit_lock' => true ) );
 
-	/** Content less the paragraph, quote and link markup the installer uses, so an added image or block still shows. */
-	private static function plain_text( string $html ): string {
-		$text = preg_replace( '#<!-- /?wp:(?:paragraph|quote) -->|</?(?:p|blockquote|a)\b[^>]*>#', ' ', $html );
-		return trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( (string) $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+		return array() === $meta || array( '_wp_page_template' => array( 'default' ) ) === $meta;
 	}
 
 	public static function pages_relevant( Plugin $plugin ): bool {

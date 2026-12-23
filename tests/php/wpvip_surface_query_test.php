@@ -576,6 +576,11 @@ foreach ( array(
 	'extended' => $sample_text . '<!-- wp:paragraph --><p>We bake bread in Ghent.</p><!-- /wp:paragraph -->',
 	'pictured' => $sample_text . '<!-- wp:image --><figure class="wp-block-image"><img src="/bakery.jpg" alt=""/></figure><!-- /wp:image -->',
 	'dynamic'  => $sample_text . '<!-- wp:latest-posts /-->',
+	'linked'   => str_replace( admin_url(), 'https://bakery.example/order', $sample_text ),
+	'styled'   => str_replace( '<p>...or', '<p class="lead">...or', $sample_text ),
+	'spaced'   => $sample_text . "\n\n<!-- wp:paragraph -->\n<p></p>\n<!-- /wp:paragraph -->",
+	'tagged'   => str_replace( 'Have fun!', '<a-bakery></a-bakery>Have fun!', $sample_text ),
+	'invalid'  => "\xff",
 	'empty'    => '',
 ) as $how => $content ) {
 	$wpdb->update( $wpdb->posts, array( 'post_content' => $content ), array( 'ID' => 2 ) );
@@ -591,12 +596,22 @@ $translated = static fn ( string $text, string $source ): string => '...or somet
 add_filter( 'gettext', $translated, 10, 2 );
 eq( 'text in another language than the site runs in is the owner\'s', Editing::untouched_starter_page( get_post( 2 ) ), false );
 remove_filter( 'gettext', $translated, 10 );
-// WordPress before the block editor installed the same words in plain HTML.
-$wpdb->update( $wpdb->posts, array( 'post_content' => preg_replace( '/<!--.*?-->/', '', $sample_text ) ), array( 'ID' => 2 ) );
-clean_post_cache( 2 );
-eq( 'the same words in older markup are still the installer\'s', Editing::untouched_starter_page( get_post( 2 ) ), true );
 $wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
 clean_post_cache( 2 );
+// Meta set without saving the page is the owner's work too. An open editor's lock is not.
+foreach ( array(
+	'_thumbnail_id'     => '7',
+	'_wp_page_template' => 'wide.php',
+	'opening_hours'     => '9-17',
+) as $key => $value ) {
+	$before = get_post_meta( 2, $key, true );
+	update_post_meta( 2, $key, $value );
+	eq( "a sample page with its own $key is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	'' === $before ? delete_post_meta( 2, $key ) : update_post_meta( 2, $key, $before );
+}
+update_post_meta( 2, '_edit_lock', time() . ':1' );
+eq( 'a sample page someone only opened is still untouched', Editing::untouched_starter_page( get_post( 2 ) ), true );
+delete_post_meta( 2, '_edit_lock' );
 $native_page = wp_insert_post(
 	array(
 		'post_type'   => 'page',

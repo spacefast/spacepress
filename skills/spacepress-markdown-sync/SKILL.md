@@ -36,6 +36,8 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.5+). Requires the 
 
 2. Keep front matter schema-valid and avoid raw HTML comments (`<!-- ... -->`) inside Markdown bodies. Each synced record keeps an immutable `uid` so renames and slug changes stay linked — never reuse a deleted record's `uid` for a brand-new file.
 
+   Sync names a file after its record's slug. The first sync renames a new file whose name differs, and a kind without a slug field gets `<uid>.md`. List the folder again after a sync before editing a file by its old path.
+
 3. Check sync state and perform a 3-way merge:
 
    ```bash

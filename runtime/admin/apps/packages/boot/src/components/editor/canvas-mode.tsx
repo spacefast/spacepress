@@ -15,6 +15,8 @@ dispatch( preferencesStore ).setDefaults( CANVAS_PREFERENCES, { markFields: true
 const FIELDS = '.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas)';
 // A link is marked by its text or picture, or itself when neither can be edited.
 const BARE_LINK = '[data-sp-edit-url]:not(:has([data-sp-edit], [data-sp-edit-media]))';
+// Twice, to be as specific as the rule for a bare link.
+const SHARED = '[data-sp-shared][data-sp-shared]';
 const RESTING = ':not(:focus-visible, :hover, [data-sp-revealed])';
 const FIELD_STYLES = `
 	${ FIELDS } [data-sp-edit] { cursor: text }
@@ -32,6 +34,13 @@ const FIELD_STYLES = `
 	/* The pieces of one sentence sit side by side, where wider marks would cross. */
 	body[data-sp-mark-fields] ${ FIELDS } :is(span, a, b, strong, em, i, code)[data-sp-edit]${ RESTING } {
 		outline-offset: 0;
+	}
+	/* A text that other pages show too has the color Gutenberg gives synced patterns. */
+	${ FIELDS } ${ SHARED }:is(:focus-visible, :hover) {
+		outline-color: var(--wp-block-synced-color);
+	}
+	body[data-sp-mark-fields] ${ FIELDS } ${ SHARED }${ RESTING } {
+		outline-color: color-mix(in srgb, var(--wp-block-synced-color) 75%, currentColor);
 	}
 	.is-root-container [data-sp-revealed] {
 		outline: 2px solid AccentColor;

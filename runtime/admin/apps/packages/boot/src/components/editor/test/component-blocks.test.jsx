@@ -11,7 +11,9 @@ import * as url from '@wordpress/url';
 // editor slots, network and the app's compiled React adapter are fixtures.
 jest.mock( '@wordpress/fields', () => ( {} ) );
 let home = 'https://example.com';
-const apiFetch = jest.fn();
+let tsxPage = null;
+const editRecord = jest.fn();
+const apiFetch = Object.assign( jest.fn(), { use: jest.fn() } );
 const card = {
 	tag: 'PriceCard',
 	reactIsland: 'demo/PriceCard',
@@ -40,7 +42,12 @@ beforeAll( () => {
 			resolveSelect: () => ( {
 				getPostTypes: async () => [ { slug: 'page', labels: { singular_name: 'Page' } } ],
 			} ),
-			select: () => ( {} ), useSelect: ( read ) => read( ( name ) => ( name === 'core' ? { getEntityRecord: () => ( { home } ) } : {} ) ),
+			select: () => ( { getSettings: () => ( {} ) } ),
+			dispatch: () => ( { receiveEntityRecords: () => {}, finishResolution: () => {}, editEntityRecord: editRecord } ),
+			useSelect: ( read ) => read( ( name ) => ( {
+				core: { getEntityRecord: ( kind ) => ( kind === 'root' ? { home } : tsxPage ), hasEntityRecord: () => false },
+				'core/editor': { getCurrentPostType: () => ( tsxPage ? 'sp_tsx_page' : 'post' ), getCurrentPostId: () => tsxPage?.id },
+			}[ name ] ?? {} ) ),
 		},
 	};
 	window.spContentBlocks = {
@@ -84,6 +91,7 @@ beforeAll( () => {
 		'demo/badge': { tag: 'Badge', reactIsland: 'demo/Badge', fields: {} },
 	};
 	window.spInline = require( '../../../../../../../../SpacePress/Content/client/inline' );
+	require( '../../../../../../../../SpacePress/Content/client/shared' );
 	require( '../../../../../../../../SpacePress/Content/client/blocks' );
 } );
 
@@ -438,6 +446,52 @@ describe( 'links and fixed text on a React page', () => {
 		await settle();
 		expect( container.querySelector( 'h1 b' ) ).toBeNull();
 		expect( seen.current ).toEqual( initial );
+	} );
+
+	describe( 'with text that other pages show too', () => {
+		const shared = ( label, sharedWith, more = {} ) => ( { kind: 'text', label, file: 'components/closing.tsx', sharedName: 'Closing banner', sharedWith, record: 11, ...more } );
+		const html = ( values ) => page( values ).replace( '</main>', `<h2>${ mark( 'c_1_heading', 'Closing' ) }</h2><a class="go" href="${ mark( 'c_1_href', '/go/', true ) }">${ mark( 'c_1_go', 'Go' ) }</a></main>` );
+		const given = ( sharedWith, more ) => ( {
+			id: 7,
+			tsxFields: { c_1_heading: shared( 'Heading', sharedWith, more ), c_1_go: shared( 'Link text', sharedWith, more ), c_1_href: { ...shared( 'Link address', sharedWith, more ), kind: 'url' } },
+			tsxShared: [ { id: 11, c_1_heading: 'Closing', c_1_go: 'Go', c_1_href: '/go/' } ],
+		} );
+		beforeEach( () => editRecord.mockClear() );
+		afterEach( () => { tsxPage = null; } );
+
+		it( 'marks it, and names it and its other pages when it is clicked', async () => {
+			tsxPage = given( [ '/es/', '/pricing/', '/story/' ] );
+			const { container } = await open( {}, 'main h2', fireEvent.click, html );
+			expect( container.querySelector( 'main h2' ) ).toHaveAttribute( 'data-sp-shared' );
+			expect( container.querySelector( 'main h1' ) ).not.toHaveAttribute( 'data-sp-shared' );
+			const note = document.querySelector( '.sp-inline-shared' );
+			expect( note ).toHaveTextContent( 'Closing banner · Also on 3 other pages' );
+			await act( async () => { fireEvent.click( within( note ).getByRole( 'button', { name: 'Also on 3 other pages' } ) ); } );
+			expect( within( note ).getAllByRole( 'listitem' ).map( ( item ) => item.textContent ) ).toEqual( [ '/es/', '/pricing/', '/story/' ] );
+			await act( async () => { fireEvent.click( container.querySelector( 'main h1' ) ); } );
+			expect( document.querySelector( '.sp-inline-shared' ) ).toBeNull();
+		} );
+
+		it.each( [
+			[ [ '/es/' ], {}, 'Also on /es/' ],
+			[ [], { sharedMore: true }, 'Also on other pages' ],
+			[ [ '/a/', '/b/' ], { sharedMore: true }, 'Also on 2 other pages and more' ],
+			[ [], {}, 'Shared content' ],
+		] )( 'says where else it shows: %j %j', async ( sharedWith, more, where ) => {
+			tsxPage = given( sharedWith, more );
+			await open( {}, 'main h2', fireEvent.click, html );
+			expect( document.querySelector( '.sp-inline-shared' ) ).toHaveTextContent( 'Closing banner · ' + where );
+		} );
+
+		it( 'names it in the popover of a link, and edits the shared record instead of the page', async () => {
+			tsxPage = given( [ '/es/' ] );
+			const { seen, initial } = await open( {}, '.go', fireEvent.click, html );
+			expect( document.querySelector( '.sp-inline-shared' ) ).toBeNull();
+			expect( document.querySelector( '.sp-inline-link' ) ).toHaveTextContent( 'Closing banner · Also on /es/' );
+			fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value: 'Start' } } );
+			expect( editRecord ).toHaveBeenCalledWith( 'postType', 'sp_tsx_text', 11, { c_1_go: 'Start' }, { isCached: false } );
+			expect( seen.current ).toEqual( initial );
+		} );
 	} );
 
 	describe( 'in a list', () => {

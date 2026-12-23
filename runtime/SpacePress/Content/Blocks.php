@@ -193,7 +193,7 @@ final class Blocks {
 				$client = array( 'spacepress-inline' );
 				if ( array() !== array_filter( array_column( $specs, 'editableTsx' ) ) ) {
 					$client[] = 'spacepress-component-text';
-					wp_enqueue_script( 'spacepress-component-text', plugins_url( 'sp/Content/client/shared.js', \SpacePress\Wp\Runtime::file() ), array( 'wp-api-fetch', 'wp-block-editor', 'wp-core-data', 'wp-data', 'wp-editor', 'wp-element', 'wp-hooks', 'wp-url' ), null, true );
+					wp_enqueue_script( 'spacepress-component-text', plugins_url( 'sp/Content/client/shared.js', \SpacePress\Wp\Runtime::file() ), array( 'wp-api-fetch', 'wp-block-editor', 'wp-core-data', 'wp-data', 'wp-editor', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
 				}
 				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( ...$client, 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-core-data', 'wp-data', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
 				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs, JSON_HEX_TAG ) . ';', 'before' );

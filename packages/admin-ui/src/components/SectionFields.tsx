@@ -1,7 +1,7 @@
 // Page content as sections: an outline first, then one section's fields. The host owns the
 // document, so every edit goes out as a path (`tiers.0.name`) and a value.
-import { Button, IconButton, InputControl, InputLayout, SearchInput, SelectControl, SwitchControl, TextareaControl } from "@wordpress/ui";
-import { arrowDown, arrowUp, chevronLeft, copy, plus, trash } from "@wordpress/icons";
+import { Button, Icon, IconButton, InputControl, InputLayout, SearchInput, SelectControl, SwitchControl, TextareaControl } from "@wordpress/ui";
+import { arrowDown, arrowUp, chevronLeft, copy, plus, symbol, trash } from "@wordpress/icons";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
@@ -14,6 +14,8 @@ export type ContentField = {
   fields?: Record<string, ContentField>;
   required?: string[];
   minItems?: number;
+  /** Content that other pages show too. A change here changes them. */
+  shared?: { name: string; where: string; pages: string[] };
 };
 
 type Values = Record<string, unknown>;
@@ -25,6 +27,8 @@ export type SectionFieldsProps = {
   sections?: string[][][];
   required?: string[];
   values: Values;
+  /** Names of shared content whose saved edits wait, because its code changed before they were synced. */
+  held?: string[];
   /** The path last chosen on the page, or null for content that isn't a field. A new object marks it again. */
   active?: { path: string | null } | null;
   onChange: Change;
@@ -36,7 +40,7 @@ export type SectionFieldsProps = {
   renderMedia: (props: { value: string; label: string; onSelect: (url: string) => void }) => ReactNode;
 };
 
-type Shared = Pick<SectionFieldsProps, "createItem" | "renderMedia" | "onChange"> & { activePath?: string };
+type Host = Pick<SectionFieldsProps, "createItem" | "renderMedia" | "onChange"> & { activePath?: string };
 
 const top = (path: string) => path.split(".")[0]!;
 const string = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
@@ -65,7 +69,7 @@ export function describeSection(lines: string[][], fields: Record<string, Conten
   };
 }
 
-function ListField({ path, field, value, ...shared }: { path: string; field: ContentField; value: unknown } & Shared) {
+function ListField({ path, field, value, ...shared }: { path: string; field: ContentField; value: unknown } & Host) {
   const { onChange, createItem, activePath } = shared;
   const items = Array.isArray(value) ? (value as unknown[]) : [];
   const item = field.item ?? { kind: "text" };
@@ -104,7 +108,7 @@ function ListField({ path, field, value, ...shared }: { path: string; field: Con
 
 function Control({ path, field, value, required, hideLabel = false, ...shared }: {
   path: string; field: ContentField; value: unknown; required?: boolean; hideLabel?: boolean;
-} & Shared) {
+} & Host) {
   const { onChange, renderMedia, activePath } = shared;
   const label = field.label || path;
   const base = { label, hideLabelFromVision: hideLabel, className: "sp-ui-field", "data-active": activePath === path || undefined };
@@ -147,7 +151,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
 }
 
 /** One sentence whose pieces have their own formatting on the page: a single box with a part per piece. */
-function Sentence({ keys, label, values, onChange, activePath }: { keys: string[]; label: string; values: Values } & Shared) {
+function Sentence({ keys, label, values, onChange, activePath }: { keys: string[]; label: string; values: Values } & Host) {
   const id = useId();
   return (
     <div className="sp-ui-content-sentence">
@@ -166,7 +170,7 @@ function Sentence({ keys, label, values, onChange, activePath }: { keys: string[
   );
 }
 
-function Line({ keys, fields, values, required, ...shared }: { keys: string[]; fields: Record<string, ContentField>; values: Values; required?: string[] } & Shared) {
+function Line({ keys, fields, values, required, ...shared }: { keys: string[]; fields: Record<string, ContentField>; values: Values; required?: string[] } & Host) {
   const parts = keys.filter((key) => fields[key]?.kind === "text" && !/ alt$/i.test(fields[key]?.label ?? ""));
   const sentence = parts.length > 1;
   return (
@@ -179,7 +183,45 @@ function Line({ keys, fields, values, required, ...shared }: { keys: string[]; f
   );
 }
 
-export function SectionFields({ fields, sections, required, values, active, onChange, onReveal, createItem, renderMedia }: SectionFieldsProps) {
+type Run = { shared?: ContentField["shared"]; lines: string[][] };
+
+/** The lines of a section, split where they pass from the page's own content to shared content. */
+function runsOf(lines: string[][], fields: Record<string, ContentField>): Run[] {
+  const runs: Run[] = [];
+  for (const line of lines) {
+    let same = false;
+    for (const key of line) {
+      const shared = fields[key]?.shared;
+      const last = runs.at(-1);
+      if (last && last.shared?.name === shared?.name && last.shared?.where === shared?.where) {
+        if (same) last.lines.at(-1)!.push(key);
+        else last.lines.push([key]);
+      } else {
+        runs.push({ shared, lines: [[key]] });
+      }
+      same = true;
+    }
+  }
+  return runs;
+}
+
+function SharedContent({ shared, children }: { shared: NonNullable<ContentField["shared"]>; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="sp-ui-content-shared" aria-labelledby={id}>
+      <div className="sp-ui-content-shared-head">
+        <Icon icon={symbol} size={20} />
+        <h3 id={id}>{shared.name}</h3>
+        {shared.pages.length > 1
+          ? <details><summary>{shared.where}</summary><ul>{shared.pages.map((page) => <li key={page}>{page}</li>)}</ul></details>
+          : <p>{shared.where}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function SectionFields({ fields, sections, required, values, held, active, onChange, onReveal, createItem, renderMedia }: SectionFieldsProps) {
   const groups = useMemo(() => {
     const listed = (sections ?? []).map((lines) => lines.map((line) => line.filter((key) => fields[key])).filter((line) => line.length))
       .filter((lines) => lines.length);
@@ -213,8 +255,11 @@ export function SectionFields({ fields, sections, required, values, active, onCh
     focusNext.current = null;
   }, [current]);
 
-  if (!groups.length) return null;
-  const shared = { onChange, createItem, renderMedia, activePath: active?.path ?? undefined };
+  const waiting = held?.map((name) => (
+    <p key={name} className="sp-ui-content-locked">Saved edits to {name} aren't shown, because its code changed before they were synced. Run spacepress sync to review them.</p>
+  ));
+  if (!groups.length) return waiting?.length ? <div className="sp-ui-content">{waiting}</div> : null;
+  const host = { onChange, createItem, renderMedia, activePath: active?.path ?? undefined };
   const locked = <p role="status" className="sp-ui-content-locked">{active?.path === null && "The text you selected is set in the page's code."}</p>;
   function show(index: number) {
     setOpen(index);
@@ -223,10 +268,11 @@ export function SectionFields({ fields, sections, required, values, active, onCh
 
   if (current === null || !groups[current]) {
     const needle = query.trim().toLowerCase();
-    const rows = groups.map((lines, index) => ({ index, ...describeSection(lines, fields, values, index) }))
+    const rows = groups.map((lines, index) => ({ index, shared: lines.flat().every((key) => fields[key]?.shared), ...describeSection(lines, fields, values, index) }))
       .filter((row) => row.search.includes(needle));
     return (
       <div ref={root} className="sp-ui-content">
+        {waiting}
         {locked}
         {groups.length > 8 && (
           <SearchInput aria-label="Search page content" placeholder="Search" value={query} onValueChange={setQuery} />
@@ -236,6 +282,7 @@ export function SectionFields({ fields, sections, required, values, active, onCh
             <li key={row.index}>
               <button type="button" data-section={row.index} onClick={() => { focusNext.current = "h2"; show(row.index); }}>
                 <span>{row.title}</span>
+                {row.shared && <i role="img" aria-label="Shared content"><Icon icon={symbol} size={20} /></i>}
                 {row.summary && <small>{row.summary}</small>}
               </button>
             </li>
@@ -248,6 +295,7 @@ export function SectionFields({ fields, sections, required, values, active, onCh
   const lines = groups[current]!;
   return (
     <div ref={root} className="sp-ui-content">
+      {waiting}
       {locked}
       {!single && (
         <div className="sp-ui-content-head">
@@ -258,7 +306,10 @@ export function SectionFields({ fields, sections, required, values, active, onCh
         </div>
       )}
       <div className="sp-ui-content-fields" key={current}>
-        {lines.map((line) => <Line key={line[0]} {...shared} keys={line} fields={fields} values={values} required={required} />)}
+        {runsOf(lines, fields).map((run) => {
+          const content = run.lines.map((line) => <Line key={line[0]} {...host} keys={line} fields={fields} values={values} required={required} />);
+          return run.shared ? <SharedContent key={run.lines[0]![0]} shared={run.shared}>{content}</SharedContent> : content;
+        })}
       </div>
     </div>
   );

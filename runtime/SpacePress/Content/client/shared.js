@@ -7,6 +7,7 @@
 	const PATH = /^\/?wp\/v2\/sp-tsx-text(?:\/(\d+))?(?=[/?]|$)/;
 	const { useEffect, useMemo, useRef } = wp.element;
 	const { dispatch, select, useSelect } = wp.data;
+	const { __, _n, sprintf } = wp.i18n;
 	/** Pages opened since this document loaded. Another page can have saved their shared text since. */
 	const opened = new Set();
 
@@ -25,6 +26,17 @@
 	function receive(records) {
 		dispatch('core').receiveEntityRecords('postType', TYPE, records);
 		for (const { id } of records) dispatch('core').finishResolution('getEntityRecord', ['postType', TYPE, id]);
+	}
+
+	/** What the editor says about a shared text: its name, and where else a change shows. */
+	function describe({ sharedName: name, sharedWith: pages = [], sharedMore }) {
+		const count = pages.length;
+		const where =
+			!count ? (sharedMore ? __('Also on other pages') : __('Shared content'))
+			: sharedMore ? sprintf(_n('Also on %d other page and more', 'Also on %d other pages and more', count), count)
+			: count === 1 ? sprintf(__('Also on %s'), pages[0])
+			: sprintf(__('Also on %d other pages'), count);
+		return { name, where, pages };
 	}
 
 	/** A revision on the canvas is not the text that would be saved. */
@@ -57,10 +69,11 @@
 		const merged = useMemo(() => {
 			const values = Object.assign({}, ...records);
 			const known = Object.entries(page?.tsxFields ?? {}).filter(([key, field]) => Object.hasOwn(field.record ? values : attributes, key));
-			if (!known.length) return { spec, values: {} };
-			const fields = { ...spec.fields, ...Object.fromEntries(known) };
+			const held = page?.tsxHeld ?? [];
+			if (!known.length) return { spec: { ...spec, held }, values: {} };
+			const fields = { ...spec.fields, ...Object.fromEntries(known.map(([key, field]) => [key, field.record ? { ...field, shared: describe(field) } : field])) };
 			return {
-				spec: { ...spec, fields, required: Object.keys(fields), sections: page.tsxSections ?? spec.sections },
+				spec: { ...spec, held, fields, required: Object.keys(fields), sections: page.tsxSections ?? spec.sections },
 				values: Object.fromEntries(known.filter(([, field]) => field.record).map(([key]) => [key, values[key]])),
 			};
 		}, [spec, page, attributes, ...records]);

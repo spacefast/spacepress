@@ -45,6 +45,27 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(closing).toHaveText('Closing words', { timeout: 40000 });
   await expect(canvas.locator('h1[data-sp-edit]')).toHaveText('Title one');
 
+  // What other pages show too is marked and named, on the page and beside it.
+  const color = (field) => field.evaluate((element) => {
+    const probe = element.ownerDocument.body.appendChild(element.ownerDocument.createElement('i'));
+    probe.style.color = 'var(--wp-block-synced-color)';
+    const synced = element.ownerDocument.defaultView.getComputedStyle(probe).color;
+    probe.remove();
+    return element.ownerDocument.defaultView.getComputedStyle(element).outlineColor === synced;
+  });
+  await closing.click();
+  assert.equal(await color(closing), true);
+  // An administrator can open the guarded page, so it is named too.
+  const others = ['/members/', '/story/'];
+  const note = host.locator('.sp-inline-shared');
+  await expect(note).toHaveText('Closing banner · Also on 2 other pages');
+  await note.getByRole('button', { name: 'Also on 2 other pages', exact: true }).click();
+  await expect(note.getByRole('listitem')).toHaveText(others);
+  const section = host.getByRole('region', { name: 'Closing banner' });
+  await section.getByText('Also on 2 other pages').click();
+  await expect(section.getByRole('listitem')).toHaveText(others);
+  if (process.env.SP_COMPONENT_SHOT) await page.screenshot({ path: process.env.SP_COMPONENT_SHOT + '.click.png', animations: 'disabled' });
+
   // One undo history, and a panel that names what else the change touches.
   await edit(closing, 'Closing typed');
   await button('Undo').click();
@@ -102,6 +123,8 @@ test('edit text of a shared component beside the page and sync it into its file'
   const title = storyHost.frameLocator('iframe[name="editor-canvas"]').locator('h1[data-sp-edit]');
   await expect(title).toHaveText('Story words', { timeout: 40000 });
   await title.click();
+  assert.equal(await color(title), false);
+  await expect(storyHost.locator('.sp-inline-shared')).toHaveCount(0);
   await title.fill('Story typed');
   await title.press('Enter');
   const own = story.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-pages\/\d+(\?|$)/.test(res.url()));

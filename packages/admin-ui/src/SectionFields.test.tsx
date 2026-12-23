@@ -67,6 +67,35 @@ it("says when the chosen text isn't a field", () => {
   expect(screen.getByRole("list", { name: "Page sections" })).toBeInTheDocument();
 });
 
+describe("content that other pages show too", () => {
+  const shared = { name: "Closing banner", where: "Also on 3 other pages", pages: ["/es/", "/pricing/", "/story/"] };
+  const mixed = { ...fields, link_url_1: { ...fields.link_url_1!, shared }, link_text_1: { ...fields.link_text_1!, shared } };
+
+  it("stands apart from the page's own, with its name and pages", () => {
+    render(<SectionFields {...props} fields={mixed} active={{ path: "heading_1" }} />);
+    const group = screen.getByRole("region", { name: "Closing banner" });
+    expect(within(group).getByText("Also on 3 other pages")).toBeInTheDocument();
+    expect(within(group).getAllByRole("listitem", { hidden: true }).map((page) => page.textContent)).toEqual(shared.pages);
+    expect(within(group).getByLabelText("Link text")).toHaveValue("Go");
+    expect(within(group).queryByLabelText("Heading")).toBeNull();
+    expect(screen.getByLabelText("Heading")).toHaveValue("Open studio");
+  });
+
+  it("is marked in the outline where it is a whole section", () => {
+    render(<SectionFields {...props} fields={{ ...mixed, heading_2: { ...fields.heading_2!, shared }, plans: { ...fields.plans!, shared } }} />);
+    const [own, whole] = within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button");
+    expect(within(own!).queryByRole("img", { name: "Shared content" })).toBeNull();
+    expect(within(whole!).getByRole("img", { name: "Shared content" })).toBeInTheDocument();
+  });
+});
+
+it("says when saved edits wait because the code changed, even with nothing else to edit", () => {
+  const { rerender } = render(<SectionFields {...props} held={["Closing banner"]} />);
+  expect(screen.getByText(/^Saved edits to Closing banner/)).toBeInTheDocument();
+  rerender(<SectionFields {...props} fields={{}} sections={[]} held={["Closing banner"]} />);
+  expect(screen.getByText(/^Saved edits to Closing banner/)).toBeInTheDocument();
+});
+
 it("skips the outline for one section and keeps fields a build left out of its sections", () => {
   const { rerender } = render(<SectionFields {...props} fields={{ title: text("Title") }} sections={[]} values={{ title: "Card" }} />);
   expect(screen.getByLabelText("Title")).toHaveValue("Card");

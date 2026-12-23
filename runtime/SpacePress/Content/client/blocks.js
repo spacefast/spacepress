@@ -107,7 +107,7 @@
 	// toolbar and inspector in agreement about which choices can be cleared.
 	function settings(spec, attributes, setAttributes, view) {
 		const fields = Object.entries(spec.fields || {});
-		if (!fields.length) {
+		if (!fields.length && !spec.held?.length) {
 			return null;
 		}
 		const toolbar = [];
@@ -136,7 +136,7 @@
 		});
 		// SpacePress Admin groups the fields by page section.
 		const grouped = wp.hooks.applyFilters('spacepress.blockFields', null, {
-			fields: spec.fields, sections: spec.sections, required: spec.required, values: attributes, createItem: inline.empty, ...view,
+			fields: spec.fields, sections: spec.sections, required: spec.required, held: spec.held, values: attributes, createItem: inline.empty, ...view,
 		});
 		return el(
 			Fragment,
@@ -246,9 +246,12 @@
 		return path && !/^\/[/\\]/.test(path) ? path : url;
 	}
 
+	const FIELD = '[data-sp-edit], [data-sp-edit-media], [data-sp-edit-url]';
+	const pathOf = ({ dataset }) => dataset.spEdit ?? dataset.spEditMedia ?? dataset.spEditUrl;
+
 	/** Whether an element of a new preview takes the place of an element of the last one. */
 	function sameElement(a, b) {
-		const shows = (element) => element.dataset.spEdit ?? element.dataset.spEditMedia ?? element.dataset.spEditUrl ?? element.textContent;
+		const shows = (element) => pathOf(element) ?? element.textContent;
 		return a.localName === b.localName && shows(a) === shows(b);
 	}
 
@@ -267,6 +270,20 @@
 		});
 	}
 
+	/** Names the shared content a text belongs to, and the other pages a change shows on. */
+	function SharedNote({ shared, live }) {
+		const [open, setOpen] = useState(false);
+		const many = shared.pages.length > 1;
+		const mark = { color: 'var(--wp-block-synced-color, #7a00df)', fontWeight: 500 };
+		return el('div', { style: { padding: '8px 12px', width: 'max-content', maxWidth: 280 } },
+			el('p', { role: live ? 'status' : undefined, style: { margin: 0 } }, el('span', { style: mark }, shared.name), ' · ', many ? null : shared.where),
+			many ? el(Button, { variant: 'link', 'aria-expanded': open, onClick: () => setOpen(!open) }, shared.where) : null,
+			many && open
+				? el('ul', { 'aria-label': shared.where, tabIndex: 0, style: { margin: '4px 0 0', maxHeight: 160, overflow: 'auto' } }, shared.pages.map((path) => el('li', { key: path, style: { margin: 0 } }, path)))
+				: null
+		);
+	}
+
 	function edit(name, base) {
 		return function Edit({ attributes, setAttributes, isSelected, clientId, adapter, spec = base }) {
 			const fields = spec.fields || {};
@@ -280,6 +297,8 @@
 			const [active, setActive] = useState(null);
 			// The element whose text was clicked, when that is set in the page's code.
 			const [locked, setLocked] = useState(null);
+			// The shared text that was clicked.
+			const [shared, setShared] = useState(null);
 			const media = useRef({ open: null, path: null });
 			// The address as last typed in the open popover.
 			const typedAddress = useRef(null);
@@ -326,6 +345,8 @@
 				setItem(stay);
 			}, [attributes]);
 
+			const sharedBy = (path) => fields[path?.split('.')[0]]?.shared;
+
 			// Selecting the block again starts without the last popover.
 			useEffect(() => {
 				if (isSelected) return;
@@ -333,6 +354,7 @@
 				setLink(null);
 				setItem(null);
 				setLocked(null);
+				setShared(null);
 			}, [isSelected]);
 
 			// The preview's HTML is placed by hand, so React never re-renders over a prop being typed.
@@ -358,6 +380,13 @@
 				const box = link?.anchor.getBoundingClientRect();
 				node.replaceChildren(template.content);
 				setLocked(nextLocked());
+				for (const target of node.querySelectorAll(FIELD)) {
+					target.toggleAttribute('data-sp-shared', !!sharedBy(pathOf(target)));
+				}
+				setShared((current) => {
+					const anchor = current && Array.from(node.querySelectorAll(FIELD)).find((target) => pathOf(target) === current.path);
+					return anchor ? { path: current.path, anchor } : null;
+				});
 				for (const target of node.querySelectorAll('[data-sp-edit]')) {
 					target.setAttribute('tabindex', '0');
 					target.setAttribute('role', 'textbox');
@@ -473,6 +502,7 @@
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
 				// The canvas still shows the item where it was, so this path is another item's by now.
 				if ((path || itemPath) && changes.current.some((now, i) => i && movedItem(path || itemPath, fields, changes.current[i - 1], now))) {
+					setShared(null);
 					setLink(null);
 					setItem(null);
 					return;
@@ -484,6 +514,7 @@
 				const fixed = !chosen && !!shown && !same.length;
 				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : fixed ? { path: null } : null);
 				setLocked(fixed ? target : null);
+				setShared(sharedBy(chosen) ? { path: chosen, anchor: text || picture || url || owner || target } : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
 				// From the keyboard, the popover takes the focus when it has all of the link's text.
 				const label = url && labelOf(url);
@@ -610,6 +641,7 @@
 					? el(
 							Popover,
 							{ key: link.path, anchor: link.anchor, placement: 'bottom-start', shift: true, onClose: closeLink, focusOnMount: link.keyboard ? 'firstElement' : false, className: 'sp-inline-link' },
+							sharedBy(link.path) ? el(SharedNote, { shared: sharedBy(link.path), live: !panel }) : null,
 							link.label
 								? el('div', { style: { padding: '16px 16px 0' } },
 										el(TextControl, { label: __('Text'), value: inline.get(attributes, link.label) ?? '', onChange: (value) => update(link.label, value), __next40pxDefaultSize: true }))
@@ -639,6 +671,14 @@
 							Popover,
 							{ anchor: locked, placement: 'top-start', shift: true, onClose: () => setLocked(null), focusOnMount: false, className: 'sp-inline-note' },
 							el('p', { role: panel ? undefined : 'status', style: { margin: 0, padding: '8px 12px', width: 'max-content', maxWidth: 280 } }, __('This text is set in the page’s code.'))
+						)
+					: null,
+				isSelected && !link && shared && shared.anchor.isConnected && sharedBy(shared.path)
+					? el(
+							Popover,
+							// A list item's own buttons are above it when the panel is closed.
+							{ key: shared.path, anchor: shared.anchor, placement: !panel && item ? 'bottom-start' : 'top-start', shift: true, onClose: () => setShared(null), focusOnMount: false, className: 'sp-inline-shared' },
+							el(SharedNote, { shared: sharedBy(shared.path), live: !panel })
 						)
 					: null,
 				!panel && isSelected && item && item.anchor && item.anchor.isConnected && listField

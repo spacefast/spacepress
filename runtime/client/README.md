@@ -120,6 +120,24 @@ A WordPress error (`ability_invalid_input`, `rest_ability_cannot_execute`, `rest
 `invalid_input` 422, `unauthenticated` 401, `forbidden` 403. When the page's nonce has expired while
 the page was open, the client gets a new one from WordPress once and sends the request again.
 
+## On a static page
+
+`createClient()` with no options works the same on a page WordPress doesn't render, such as a file in
+`public/` or a PWA's cached shell. Its first request asks WordPress who is signed in; you don't fetch
+a nonce or any other page data yourself.
+
+A client keeps the login it started with. If that login ends or another account signs in, its next
+request, an upload included, fails with 409 `session_changed`. Create a new client then, and after a
+visitor signs in. To hold work for later, store the `id` from `client.auth.me()` with it, and send it
+only through a client whose `auth.me()` returns the same `id`. A service worker must pass requests to
+`/wp-json/` and `/wp-admin/` through: a stored answer may be another account's.
+
+If WordPress can't be reached, or something else answers for it, the request fails with status 0 and is
+not sent as a visitor's. The next request asks again.
+
+The page's origin must send `/wp-json/` and `/wp-admin/admin-ajax.php` to WordPress. A page that only
+makes public calls doesn't need the second: use `wordpress: false`.
+
 ## Other origins, Node, mobile
 
 `url` is the site's REST root: `https://example.test/wp-json`, or `https://example.test/?rest_route=`

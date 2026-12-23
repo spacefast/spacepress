@@ -8,6 +8,20 @@ declare(strict_types=1);
  */
 
 /**
+ * A list on one of core's own routes, over HTTP with an application password (`name:password`): [status, total, ids].
+ * The list must not be empty, so two that match prove something.
+ *
+ * @return array{int, ?string, list<int>}
+ */
+function wpCoreList( WpSite $site, string $credential, string $route, string $query = '' ): array {
+	$r   = wpHttp( $site->url() . "/wp-json/wp/v2/$route?$query", 'GET', array( 'Authorization: Basic ' . base64_encode( $credential ) ) );
+	$ids = array_column( json_decode( $r['body'], true ), 'id' );
+	check( "/wp/v2/$route?$query lists rows", 200 === $r['status'] && array() !== $ids, $r['body'] );
+
+	return array( $r['status'], $r['headers']['x-wp-total'][0] ?? null, $ids );
+}
+
+/**
  * One HTTP request. Each header name is lowercased and holds the list of values the response sent.
  * $body, when given, is sent as the request body; $curl adds options (CURLOPT_PATH_AS_IS, ...).
  *

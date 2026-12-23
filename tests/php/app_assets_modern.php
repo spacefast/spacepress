@@ -75,6 +75,17 @@ foreach ( $xpath->query( '//img' ) as $img ) {
 	);
 }
 
+$story_page = new DOMDocument();
+$story_page->loadHTML( wpGet( "$url/story/" )['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
+$story = array();
+foreach ( ( new DOMXPath( $story_page ) )->query( '//main//img' ) as $img ) {
+	$story[ $img->getAttribute( 'class' ) ] = array(
+		'width'   => $img->getAttribute( 'width' ),
+		'height'  => $img->getAttribute( 'height' ),
+		'loading' => $img->getAttribute( 'loading' ),
+	);
+}
+
 $rawNode    = $xpath->query( '//*[@data-raw]' )->item( 0 );
 $cssUrlNode = $xpath->query( '//*[@data-css-url]' )->item( 0 );
 $cssUrlHref = $cssUrlNode instanceof DOMElement ? $cssUrlNode->getAttribute( 'data-css-url' ) : '';
@@ -114,6 +125,7 @@ foreach ( $xpath->query( '//meta[@property="og:image"]' ) as $og ) {
 echo json_encode(
 	array(
 		'status'             => $page['status'],
+		'story'              => $story,
 		'forcedExternal'     => $external_xpath->query( '//link[starts-with(@id, "spacepress-app-small-")]' )->length,
 		'inlineStyles'       => $inlineStyles,
 		'externalStyles'     => $externalStyles,

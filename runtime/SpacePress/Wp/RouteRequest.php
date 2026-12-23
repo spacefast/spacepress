@@ -46,7 +46,7 @@ final class RouteRequest {
 		if ( null === $user ) {
 			return null;
 		}
-		if ( IdentityBridge::available() && \SpacePress\Identity\Bearer::token() !== null ) {
+		if ( IdentityBridge::bearer() ) {
 			return $user;
 		}
 		// An application password core accepted is never a route credential.

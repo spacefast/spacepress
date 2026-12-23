@@ -213,6 +213,13 @@ pub struct CollVal {
     pub entries: Vec<(Value, Value)>,
 }
 
+impl CollVal {
+    /// The name its methods go by in the built-in contract.
+    pub fn surface(&self) -> &'static str {
+        if self.set { "set" } else { "map" }
+    }
+}
+
 /// Registered, well-known and module symbols are identified by name; others by allocation.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SymbolVal {

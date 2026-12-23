@@ -514,3 +514,9 @@ test('an import keeps only the names the page still uses', async (t) => {
   assert.match(state.files.get('sp/components/data/pages/index.js'), /import \{ hidden \} from/);
   assert.match(reasons(await pagesApp(t, { 'lib/c.js': 'module.exports = { a: 1 };', 'pages/index.js': 'import { a } from "../lib/c"; export async function getServerSideProps() { return { props: { a } }; }\nexport default function P() { return <p>x</p>; }' })), /uses this CommonJS file/);
 });
+
+test('a page that names next/image\'s props type gets one of its own', async (t) => {
+  const state = plan(await app(t, { 'app/page.tsx': 'import Image, { type ImageProps } from "next/image"; function Pic(props: Omit<ImageProps, "src">) { return <Image {...props} src="/a.png" />; } export default function Page() { return <Pic alt="a" />; }' }));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('sp/app/page.tsx'), /type ImageProps = \{ src: string/);
+});

@@ -262,12 +262,13 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     edits.remove(node);
     if (typeOnly || spec === 'next' || spec === 'server-only') return;
     for (const specifier of specifiers) {
+      // A type, so it never counts as used by code that runs.
+      if (spec === 'next/image' && specifier.imported?.name === 'ImageProps') { head.push(IMAGE_PROPS.replace('ImageProps', specifier.local.name)); continue; }
       if (api.used && !api.used.has(specifier.local.name)) continue;
       const name = specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.imported?.name;
       const local = specifier.local.name;
       const known = { 'next/link:default': 'NextLink', 'next/image:default': 'NextImage', '@tanstack/react-router:Link': 'RouterLink', '@tanstack/react-router:Outlet': 'Outlet', 'next/server:NextResponse': 'NextResponse', 'next/server:NextRequest': 'NextRequest', 'next/dynamic:default': 'dynamic' }[`${spec}:${name}`];
       if (specifier.importKind === 'type') continue;
-      if (`${spec}:${name}` === 'next/image:ImageProps') { head.push(IMAGE_PROPS); continue; }
       if (known) names[known] = local;
       else if (['next/navigation:notFound', 'next/navigation:redirect', 'next/navigation:permanentRedirect', '@tanstack/react-router:notFound', '@tanstack/react-router:redirect'].includes(`${spec}:${name}`)) names[name] = local;
       else if (/^next\/font\/(google|local)$/.test(spec) || /^geist\/font/.test(spec)) (names.fonts ??= new Map()).set(local, spec.startsWith('geist') ? { geist: local } : { family: name === 'default' ? null : name.replaceAll('_', ' ') });

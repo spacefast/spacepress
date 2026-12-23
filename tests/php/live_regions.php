@@ -316,5 +316,46 @@ $out['region endpoint']    = array(
 	'rendered' => $renders() - $was,
 );
 
+// A layout can redirect a visitor or leave its children out. No other address may then show what it
+// kept back, and a signed-in viewer still gets the pages.
+$answer = static function ( string $path, array $headers = array() ) use ( $url ): array {
+	$ch = curl_init( $url . $path );
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 30,
+			CURLOPT_HTTPHEADER     => $headers,
+		)
+	);
+	$body = (string) curl_exec( $ch );
+
+	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), preg_match_all( '/MEMBERS (?:PAGE|REGION|DOC)|your first post/', $body, $m ) ? array_values( array_unique( $m[0] ) ) : array() );
+};
+$out['layout keeps back'] = array();
+foreach ( array(
+	'/gate/redirect/',
+	'/gate/redirect.md',
+	'/gate/redirect/doc/',
+	'/gate/redirect/doc.md',
+	'/gate/swap/',
+	'/gate/swap.md',
+	'/gate/swap/doc/',
+	'/gate/swap/doc.md',
+	'/hello-world/',
+	'/hello-world.md',
+	'/llms.txt',
+	'/markdown-export.json',
+	'/wp-json/wp/v2/pages?per_page=100',
+	'/?s=MEMBERS',
+) as $path ) {
+	$out['layout keeps back'][ $path ] = $answer( $path );
+}
+foreach ( array( 'redirect', 'swap' ) as $gate ) {
+	$out['layout keeps back'][ "region $gate" ] = $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ) )[0] );
+	$out['layout lets in'][ $gate ]             = array( $answer( "/gate/$gate/", $editor ), $answer( "/gate/$gate/doc/", $editor ), $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ), $editor )[0] ) );
+}
+$out['layout llms'] = str_contains( (string) file_get_contents( "$url/llms.txt" ), '/gate/' );
+
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

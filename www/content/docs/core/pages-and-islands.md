@@ -57,6 +57,11 @@ always WordPress's. A missing optional search value becomes `null`. Search
 fields accept scalar columns and literal defaults. Validate values in the page.
 The router rejects fields with `.validate()` or a default callback.
 Use `export const access = "authenticated"` to require sign-in.
+A layout can also check `user` and redirect, or leave out `children`. SpacePress applies
+that to the page's Markdown copy, its `<Live>` regions and `/llms.txt`, and stores a
+`page.md` below it as a private WordPress page. WordPress's REST API, search and feeds
+don't run layouts for posts written in WordPress. Set those posts to private, or protect
+a collection with its own [access rule](/docs/core/queries-and-access#declarative-access-rules).
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
 

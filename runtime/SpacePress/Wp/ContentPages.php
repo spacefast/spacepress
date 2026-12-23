@@ -58,10 +58,10 @@ final class ContentPages {
 			return;
 		}
 		$self = self::$instance = new self( $plugin, $pages ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		// After the app's post types (0) and its migrations (1). A managed build stores them from
-		// initialize ({@see install()}): booting it writes nothing.
+		// After what a layout can render is registered: versions() runs the layouts. A managed build
+		// stores them from initialize ({@see install()}): booting it writes nothing.
 		if ( Runtime::installs() ) {
-			add_action( 'init', array( $self, 'store' ), 2 );
+			add_action( 'init', array( $self, 'store' ), 11 );
 		}
 		// Preserve the original before the first edit. Core ignores autosaves when
 		// comparing with the latest revision and skips an unchanged document.
@@ -99,8 +99,27 @@ final class ContentPages {
 		);
 	}
 
+	/** @var ?array<string, array<string, mixed>> {@see versions()} */
+	private ?array $versions = null;
+
+	/**
+	 * The pages as the site stores them. One whose layouts keep a signed-out visitor from it is
+	 * stored private, as a page under a `guard` is: WordPress's REST API and search run no layout.
+	 */
+	private function versions(): array {
+		return $this->versions ??= array_map(
+			static fn ( array $page ): array => 'publish' === $page['status'] && true === AppRouter::instance()?->withheld( $page['path'], null )
+				? array(
+					'status' => 'private',
+					'digest' => $page['digest'] . ':private',
+				) + $page
+				: $page,
+			$this->pages
+		);
+	}
+
 	private function build(): string {
-		return $this->build ??= substr( hash( 'sha256', (string) wp_json_encode( $this->pages ) ), 0, 16 );
+		return $this->build ??= substr( hash( 'sha256', (string) wp_json_encode( $this->versions() ) ), 0, 16 );
 	}
 
 	/** Stores this build's file versions now, for a managed build's initialize; nothing without content pages. */
@@ -126,7 +145,7 @@ final class ContentPages {
 			return array();
 		}
 		$steps = array();
-		foreach ( $self->pages as $route => $page ) {
+		foreach ( $self->versions() as $route => $page ) {
 			$entry = $state['pages'][ $route ] ?? null;
 			if ( in_array( $page['digest'], $entry['applied'] ?? array(), true ) ) {
 				continue;
@@ -165,7 +184,7 @@ final class ContentPages {
 	private function apply(): void {
 		$bodies = require $this->plugin->dir . '/sp/app/content.php';
 		$state  = $this->state( true );
-		foreach ( $this->pages as $route => $page ) {
+		foreach ( $this->versions() as $route => $page ) {
 			$entry   = $state['pages'][ $route ] ?? null;
 			$applied = $entry['applied'] ?? array();
 			if ( in_array( $page['digest'], $applied, true ) ) {
@@ -506,8 +525,9 @@ final class ContentPages {
 			return null;
 		}
 		$editor = self::editor( $post );
-		// A guarded route stores its Page private; the router's guard already admitted this viewer.
-		$public = 'publish' === $post->post_status || ( 'private' === $post->post_status && ( $this->pages[ $route ]['status'] ?? null ) === 'private' );
+		// Stored private for its guard or layouts, which the router runs around it for this viewer.
+		$stored = $this->state()['pages'][ $route ]['status'] ?? $this->pages[ $route ]['status'] ?? null;
+		$public = 'publish' === $post->post_status || ( 'private' === $post->post_status && 'private' === $stored );
 		if ( ! $public && ! $editor ) {
 			return null;
 		}

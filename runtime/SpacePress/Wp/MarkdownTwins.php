@@ -407,7 +407,7 @@ final class MarkdownTwins {
 			}
 			// A `.md` URL's twin is shared like an anonymous page (it is rendered as one): what it
 			// read decides which writes purge it, as for the page (rendering.md §6.2). Recorded under
-			// the twin's own URL: the page's layouts read more than the twin, and keep their record.
+			// the twin's own URL, apart from the page's record.
 			// A twin URL that can't be recorded (a query parameter its page doesn't declare) can't be
 			// purged, so no shared cache may keep it. Nor is one whose page asked for no caching recorded.
 			if ( null !== $app && 200 === $status && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
@@ -709,14 +709,13 @@ final class MarkdownTwins {
 		return $headers;
 	}
 
-	/** Whether an app guard covers this WordPress URL, including kind items listed by /llms.txt. */
+	/** Whether an app guard or layout keeps a signed-out visitor from this URL, or from `$post` at it. */
 	private static function guarded( string $url, ?\WP_Post $post = null ): bool {
 		$router = AppRouter::instance();
 		$path   = self::relative( (string) wp_parse_url( $url, PHP_URL_PATH ) );
 		return null !== $router && ( '/' !== $path || ! AppRouter::wordPressHomeQuery( $url ) )
 			&& ( $router->guarded( $path, $post?->post_type ?? '' ) || $router->withheld( $path, $post ) );
 	}
-
 
 	/**
 	 * Batch-check anonymous read visibility for SpacePress posts in one `findMany` per collection,

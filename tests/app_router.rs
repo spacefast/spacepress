@@ -5439,7 +5439,39 @@ fn live_regions_answer_page_reads() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // What a layout keeps back shows at no other address: a Markdown copy, a listing, the REST API,
+    // search or a region's own answer.
+    let mut take = |key: &str| seen.as_object_mut().unwrap().remove(key).unwrap();
+    assert_eq!(
+        take("layout keeps back"),
+        serde_json::json!({
+            "/gate/redirect/": [302, []],
+            "/gate/redirect.md": [404, []],
+            "/gate/redirect/doc/": [302, []],
+            "/gate/redirect/doc.md": [404, []],
+            "/gate/swap/": [200, []],
+            "/gate/swap.md": [404, []],
+            "/gate/swap/doc/": [200, []],
+            "/gate/swap/doc.md": [404, []],
+            "/hello-world/": [200, []],
+            "/hello-world.md": [404, []],
+            "/llms.txt": [200, []],
+            "/markdown-export.json": [200, []],
+            "/wp-json/wp/v2/pages?per_page=100": [200, []],
+            "/?s=MEMBERS": [200, []],
+            "region redirect": "error 404 not_found",
+            "region swap": "error 404 not_found",
+        })
+    );
+    assert_eq!(
+        take("layout lets in"),
+        serde_json::json!({
+            "redirect": [[200, ["MEMBERS PAGE", "MEMBERS REGION"]], [200, ["MEMBERS DOC"]], "changed"],
+            "swap": [[200, ["MEMBERS PAGE", "MEMBERS REGION"]], [200, ["MEMBERS DOC"]], "changed"],
+        })
+    );
+    assert_eq!(take("layout llms"), false);
     assert_eq!(
         seen,
         serde_json::json!({

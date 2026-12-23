@@ -360,6 +360,10 @@ fn collect_file_fns(file: &crate::schema::AppFile, visit: &mut impl FnMut(&str))
     if let Some(sp) = &file.static_params {
         visit(sp);
     }
+    if let Some(kept) = &file.kept {
+        visit(&kept.until);
+        visit(&kept.load);
+    }
     if let Some(Access::Fn(g)) = &file.guard {
         visit(g);
     }

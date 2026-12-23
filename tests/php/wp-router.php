@@ -10,6 +10,8 @@ declare(strict_types=1);
  * parses `/wp-json/...` itself, as behind a real web server. SP_TEST_SITE names the site directory.
  */
 
+// A web server resolves a link anew on each request; a worker's realpath cache would keep one another worker replaced.
+clearstatcache( true );
 $dir  = getenv( 'SP_TEST_SITE' ) ?: throw new RuntimeException( 'SP_TEST_SITE is not set' );
 $site = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
 $core = $site['core'];

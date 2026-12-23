@@ -104,28 +104,42 @@ eq( 'a password scoped under the earlier key cannot deploy on a settled site', a
 // refused when WooCommerce is missing/inactive or HPOS is enabled, and accepted once WooCommerce
 // meets the build floor with legacy order storage enabled.
 $root    = \SpacePressPlugin\Site::store();
-$app     = str_repeat( 'a', 64 );
-$runtime = str_repeat( 'b', 64 );
-wp_mkdir_p( "$root/app/$app/plugins/spacepress-app-example" );
-wp_mkdir_p( "$root/runtime/$runtime" );
-wp_mkdir_p( "$root/build" );
-wp_mkdir_p( "$root/ready" );
-file_put_contents( "$root/runtime/$runtime/spacepress-loader.php", '<?php' );
-$manifest = array(
-	'format'  => 'spacepress.build.v1',
-	'name'    => 'example',
-	'runtime' => $runtime,
-	'app'     => $app,
+foreach ( array( 'app', 'runtime', 'build', 'ready' ) as $dir ) {
+	wp_mkdir_p( "$root/$dir" );
+}
+/** A ready build whose app has this hosted manifest, its trees stored under their digests. */
+$store_build = static function ( array $hosted ) use ( $root ): array {
+	$ids = array();
+	foreach ( array(
+		'runtime' => array( 'spacepress-loader.php', '<?php' ),
+		'app'     => array( 'manifest.json', json_encode( $hosted ) ),
+	) as $kind => [$file, $body] ) {
+		$staged = "$root/$kind/staged";
+		wp_mkdir_p( $staged );
+		file_put_contents( "$staged/$file", $body );
+		$ids[ $kind ] = \SpacePressPlugin\Trees::digest( $staged );
+		is_dir( "$root/$kind/{$ids[ $kind ]}" ) ? \SpacePressPlugin\Trees::remove( $staged ) : rename( $staged, "$root/$kind/{$ids[ $kind ]}" );
+	}
+	wp_mkdir_p( "$root/app/{$ids['app']}/plugins/spacepress-app-example" );
+	$manifest = array(
+		'format'  => 'spacepress.build.v1',
+		'name'    => 'example',
+		'runtime' => $ids['runtime'],
+		'app'     => $ids['app'],
+	);
+	$bytes    = json_encode( $manifest );
+	$build    = hash( 'sha256', $bytes );
+	file_put_contents( "$root/build/$build.json", $bytes );
+	file_put_contents( "$root/ready/$build.json", '{}' );
+
+	return array( $manifest, $bytes, $build );
+};
+[$manifest, $bytes, $build] = $store_build(
+	array(
+		'format'   => 'spacepress.hosted.v1',
+		'requires' => array( 'woocommerce' => '>=11.3.0' ),
+	)
 );
-$bytes    = json_encode( $manifest );
-$build    = hash( 'sha256', $bytes );
-file_put_contents( "$root/build/$build.json", $bytes );
-file_put_contents( "$root/ready/$build.json", '{}' );
-$hosted = array(
-	'format'   => 'spacepress.hosted.v1',
-	'requires' => array( 'woocommerce' => '>=11.3.0' ),
-);
-file_put_contents( "$root/app/$app/manifest.json", json_encode( $hosted ) );
 /** Whether $fn throws a RuntimeException whose message holds $needle. */
 $throwsWith = static function ( callable $fn, string $needle ): bool {
 	try {
@@ -157,15 +171,9 @@ delete_option( 'woocommerce_custom_orders_table_enabled' );
 \SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'qualified WooCommerce builds are accepted for deployment and rollback', \SpacePressPlugin\Site::live(), $build );
-file_put_contents(
-	"$root/app/$app/manifest.json",
-	json_encode(
-		array(
-			'format'   => 'spacepress.hosted.v1',
-			'requires' => array(),
-		)
-	)
-);
+$hosted                     = array( 'format' => 'spacepress.hosted.v1' );
+[$manifest, $bytes, $build] = $store_build( $hosted );
+[ 'app' => $app, 'runtime' => $runtime ] = $manifest;
 \SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(), $build );
@@ -463,7 +471,7 @@ update_option( \SpacePressPlugin\Site::PREPARED, $prep_build, false );
 check( 'rollback refuses an unfinalized prepared build', $throwsWith( static fn () => \SpacePressPlugin\Receiver::rollback( $prep_build ), 'prepared migrations awaiting finalization' ) );
 eq( 'rejected rollback leaves Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
 // Rolling back to an earlier live build must also preserve Site::PREPARED.
-file_put_contents( "$root/app/$app/manifest.json", json_encode( array( 'format' => 'spacepress.hosted.v1' ) ) );
+file_put_contents( "$root/app/$app/manifest.json", json_encode( $hosted ) );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'rolling back to an earlier live build keeps Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
 

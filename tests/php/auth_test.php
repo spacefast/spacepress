@@ -697,6 +697,29 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 	eq( 'on another hostname an Identity cookie names no account', array( $status, isset( $data['root'] ), array_key_exists( 'user', (array) $data ) ), array( 200, true, false ) );
 	eq( 'and a signed-out page still does', $get( $ask, array( 'Host: www.example.test' ) )[1]['user'] ?? null, 0 );
 
+	// A cached page names no account, and asks before its first write with how long ago it was opened.
+	$page = static function () use ( $own ): array {
+		$_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] = '1';
+		$user                                   = get_current_user_id();
+		wp_set_current_user( 0 );
+		$data = \SpacePress\Islands::clientData( array() );
+		wp_set_current_user( $user );
+		unset( $_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] );
+
+		return $data;
+	};
+	eq( 'a signed-out render says where to ask who its visitor is, and names nobody', array_intersect_key( $page(), array_flip( array( 'session', 'user', 'nonce' ) ) ), array( 'session' => $ask ) );
+	eq( 'on a host that did not opt in it says nothing', array_key_exists( 'session', \SpacePress\Islands::clientData( array() ) ), false );
+	$began = static fn ( array $as, int $ago ) => $identityDb->run( "UPDATE {$identityDb->prefix}sessions SET created_at=%d WHERE secret_hash=%s", time() - $ago, \SpacePress\Identity\Sessions::digest( substr( $as[1], strlen( 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' ) ) ) );
+	$began( $own, 100 );
+	$other = $cookie( $wp->userId( 'admin' ) );
+	$began( $other, 20 );
+	$open = "$ask&age=60";
+	eq( 'the login the page was opened with is named', array( ( $answer = $get( $open, $own ) )[0], $answer[1]['user'] ?? null ), array( 200, $editor ) );
+	eq( 'one that began after the page was opened is refused', array( ( $answer = $get( $open, $other ) )[0], $answer[1]['code'] ?? null, isset( $answer[1]['user'] ) ), array( 409, 'session_changed', false ) );
+	eq( 'and named to a page opened since', $get( "$ask&age=5", $other )[1]['user'] ?? null, $wp->userId( 'admin' ) );
+	eq( 'a signed-out one is nobody\'s', $get( $open, array( $own[0] ) )[1]['user'] ?? null, 0 );
+
 	// Unreadable accounts are no sign-out: the client must ask again, not go on as a visitor.
 	$login = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $editor, time() + HOUR_IN_SECONDS, 'logged_in', \WP_Session_Tokens::get_instance( $editor )->create( time() + HOUR_IN_SECONDS ) ) );
 	eq( 'a login cookie names its account', $get( $ask, array( $login ) )[1]['user'] ?? null, $editor );

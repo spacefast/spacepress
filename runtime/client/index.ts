@@ -796,8 +796,10 @@ interface PageData {
   nonceEndpoint?: string;
   /** Proof that the nonce belongs to the WordPress login session that rendered the page. */
   nonceSession?: string;
-  /** The account the client keeps to (0: a static page opened signed out); the server refuses its requests as any other. */
+  /** The account the client keeps to (0: a page opened signed out); the server refuses its requests as any other. */
   user?: number;
+  /** On a cached page, which names no account though the visitor's cookie may: where to ask for it. */
+  session?: string;
 }
 function pageData(): PageData | null {
   // The script element WordPress prints, by tag and type as well as id: post content may carry an
@@ -814,6 +816,23 @@ const CLIENT_SESSION = "/wp-admin/admin-ajax.php?action=spacepress_client";
  * namespace with its first request.
  */
 const API = "app:";
+
+/** Whether a client of this cached page exists. */
+let pageHasClient = false;
+/**
+ * How long ago (seconds) a cached page's new client took its login. The page's first client may be created
+ * long after the page was opened (a component loads it on its first click), so it counts from the page's
+ * own request; a client created later, as after a sign-in, counts from its creation.
+ */
+function clientAge(): () => string {
+  const clock = globalThis.performance;
+  // `now()` may stop while the device sleeps; the wall clock does not.
+  const elapsed = () => Math.max(clock.now(), Date.now() - clock.timeOrigin);
+  const page = clock.getEntriesByType("navigation")[0] as { fetchStart?: number } | undefined;
+  const since = pageHasClient ? elapsed() : page?.fetchStart ?? elapsed();
+  pageHasClient = true;
+  return () => (Math.max(0, elapsed() - since) / 1000).toFixed(3);
+}
 
 /** `url` as no cache or service worker has stored it: an earlier answer may be another account's. */
 const unstored = (url: string) => `${url}${url.includes("?") ? "&" : "?"}_=${randomString(9)}`;
@@ -936,10 +955,16 @@ export function createClient(options: ClientOptions = {}): Client {
     if (cookie) nonce ??= data?.nonce;
     pageNonce = cookie && nonce !== undefined && nonce === data?.nonce;
   }
-  useSite(usesSite ? pageData() : null);
+  const printed = usesSite ? pageData() : null;
+  useSite(printed);
   /** A static page: nothing is sent before WordPress has said whose session this is. */
   let unasked = cookie && site === null;
   const hasAuthHeader = Object.keys(options.headers ?? {}).some((k) => k.toLowerCase() === "authorization");
+  /**
+   * A cached page names no account, though the visitor's cookie may sign in on the API: WordPress is
+   * asked before the first write, which would otherwise run as whoever signed in since.
+   */
+  let writeUnasked = cookie && !hasAuthHeader && printed?.user === undefined && typeof printed?.session === "string" ? { url: printed.session, age: clientAge() } : null;
   // Session storage is keyed as before the client ran abilities: by `url`, else the default API URL.
   const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
   const app: string = SCHEMA.app;
@@ -1008,7 +1033,8 @@ export function createClient(options: ClientOptions = {}): Client {
 
   let sessionRequest: Promise<void> | null = null;
   /**
-   * Asks WordPress for what a rendered page prints, once per client. A server that has no such answer
+   * Asks WordPress for what a rendered page prints, once per client: a static page before its first
+   * request, a cached one before its first write. A server that has no such answer
    * (an exported site, an older runtime) leaves the client a visitor. Anything else (offline, a
    * service worker's fallback page, an access gate) fails the request, which is never sent as a
    * visitor's instead, and the next request asks again.
@@ -1018,15 +1044,18 @@ export function createClient(options: ClientOptions = {}): Client {
       let res: Response;
       let text: string;
       try {
-        res = await doFetch(unstored(CLIENT_SESSION), { credentials: "same-origin", mode: "same-origin", cache: "no-store", redirect: "manual" });
+        const url = writeUnasked ? `${writeUnasked.url}&age=${writeUnasked.age()}` : CLIENT_SESSION;
+        res = await doFetch(unstored(url), { credentials: "same-origin", mode: "same-origin", cache: "no-store", redirect: "manual" });
         text = await res.text();
       } catch (e) {
         throw failure("WordPress session", e);
       }
+      if (res.status === 409) throw authError(409, "session_changed", "The WordPress login session changed. Reload the page.");
       const data = res.ok ? (parseObject(text) as PageData | null) : null;
       if (typeof data?.root === "string") useSite(data);
       else if (![400, 404, 405].includes(res.status)) throw networkError(`WordPress session: unexpected answer (HTTP ${res.status})`);
       unasked = false;
+      writeUnasked = null;
       connect();
     })().finally(() => {
       sessionRequest = null;
@@ -1050,7 +1079,8 @@ export function createClient(options: ClientOptions = {}): Client {
   async function exchange(method: string, route: string, send: Send, retried: boolean, early?: (res: Response) => boolean) {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-    if (unasked) await askSession();
+    const writes = method !== "GET" && route !== `${API}/_live` && !send.anonymous;
+    if (unasked || (writeUnasked && writes && !held())) await askSession();
     const path = appRoute(route);
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = send.anonymous ? null : held();

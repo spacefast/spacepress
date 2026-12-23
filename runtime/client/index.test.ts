@@ -2577,6 +2577,69 @@ test("a client with its own url or credential never asks for the page's session"
   });
 });
 
+/** A cached page of a host whose cookie may sign its visitor in on the API: the page names nobody. */
+const cachedPage = { root: "/wp-json/", api: "/spacepress/v1", sse: false, session: "/sub/wp-admin/admin-ajax.php?action=spacepress_client" };
+/** Runs on that page, with `session` answering who the visitor is. */
+async function onCachedPage(data: Record<string, unknown>, session: () => Promise<Response> | Response, run: (sent: { path: string; init: RequestInit }[], ages: number[]) => Promise<void>) {
+  const ages: number[] = [];
+  await onWordPressPage(() => onStaticPage(() => assert.fail("not a static page"), (sent) => run(sent, ages), (path) => {
+    const age = /^\/sub\/wp-admin\/admin-ajax\.php\?action=spacepress_client&age=([\d.]+)$/.exec(path)?.[1];
+    if (age === undefined) return Response.json(path.includes("/posts-list/") ? { rows: [] } : path.includes("/wp-abilities/") ? null : { data: path.endsWith("/_live") ? { results: [{ changed: true, data: 0, token: "t" }], revisions: {} } : null });
+    ages.push(Number(age));
+    return session() as Response;
+  }), [], data);
+}
+const asked = (sent: { path: string }[]) => sent.filter((s) => s.path.includes("admin-ajax.php")).length;
+
+test("a cached page asks who its visitor is once, before the first write, and its reads ask nothing", async () => {
+  await onCachedPage(cachedPage, () => Response.json({ ...cachedPage, user: 7 }), async (sent, ages) => {
+    const client = mod.createClient();
+    await client.posts.list();
+    await client.posts.count();
+    assert.equal(asked(sent), 0, "a visitor who only reads costs no request");
+    await Promise.all([client.actions.approveComment({ id: 1 }), client.files.decks.upload(new Blob(["x"]), { filename: "a.txt" }).catch(() => undefined)]);
+    await client.actions.approveComment({ id: 2 });
+    assert.equal(asked(sent), 1);
+    const at = sent.findIndex((s) => s.path.includes("admin-ajax.php"));
+    assert.deepEqual(sent.slice(0, at).map((s) => header(s.init, "x-spacepress-user")), [undefined, undefined]);
+    assert.deepEqual(sent.slice(at + 1).map((s) => header(s.init, "x-spacepress-user")), ["7", "7", "7"], "every write names the account");
+    assert.ok(ages[0] >= 0);
+  });
+});
+
+test("a cached page's write is not sent once another login has begun since the page was opened", async () => {
+  await onCachedPage(cachedPage, () => Response.json({ code: "session_changed" }, { status: 409 }), async (sent) => {
+    const client = mod.createClient();
+    for (let i = 1; i <= 2; i++) {
+      const error = await client.actions.approveComment({ id: 1 }).catch((e: unknown) => e);
+      assert.deepEqual([error.status, error.code], [409, "session_changed"]);
+      assert.deepEqual([sent.length, asked(sent)], [i, i], "only the question was sent");
+    }
+  });
+});
+
+test("a cached page's write waits for an answer it can't get, and asks again next time", async () => {
+  let up = false;
+  await onCachedPage(cachedPage, () => (up ? Response.json({ ...cachedPage, user: 0 }) : new Response("", { status: 503 })), async (sent) => {
+    const client = mod.createClient();
+    await assert.rejects(client.actions.approveComment({ id: 1 }), mod.SpacePressError);
+    assert.equal(sent.length, 1);
+    up = true;
+    await client.actions.approveComment({ id: 1 });
+    assert.equal(header(sent[2].init, "x-spacepress-user"), "0", "a signed-out page stays a visitor's");
+  });
+});
+
+test("a page that names its account, one with nowhere to ask, and a client with its own credential ask nothing", async () => {
+  const { session: _, ...earlier } = cachedPage;
+  for (const [data, options] of [[{ ...cachedPage, user: 7, nonce: "n0nce" }, {}], [earlier, {}], [cachedPage, { headers: { authorization: "Basic x" } }], [cachedPage, { nonce: "mine" }], [cachedPage, { auth: {} }], [cachedPage, { url: "/wp-json" }], [cachedPage, { wordpress: false }]] as const) {
+    await onCachedPage(data, () => assert.fail("asked"), async (sent) => {
+      await mod.createClient(options).actions.approveComment({ id: 1 });
+      assert.deepEqual([sent.length, asked(sent)], [1, 0]);
+    });
+  }
+});
+
 test("a static page's event stream opens after the session is known, with its nonce", async () => {
   const opened: string[] = [];
   class Source {

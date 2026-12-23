@@ -9,6 +9,7 @@ import {
   formatOrderCustomer,
   formatOrderDate,
   formatOrderMoney,
+  formatOrderQuantity,
   isNonZeroMoney,
   statusIntent,
 } from "./commerce.js";
@@ -120,6 +121,12 @@ export function OrderDetailView({
       setNotice("Order marked as shipped.");
     } catch (reason: unknown) {
       setError(formatErrorMessage(reason));
+      // The order may have changed elsewhere, or shipped before the answer was lost.
+      const refreshed = await client.read(c, id).catch(() => null);
+      if (refreshed) {
+        setSaved({ initial: initialRow, row: refreshed.row });
+        onRecordSaved?.(refreshed.row);
+      }
     } finally {
       setBusy(false);
     }
@@ -247,10 +254,6 @@ export function OrderDetailView({
                   <tbody>
                     {lines.map((line, index) => {
                       const lineName = text(line.name)?.trim() || "Item";
-                      const qty =
-                        typeof line.quantity === "number" && Number.isFinite(line.quantity)
-                          ? line.quantity
-                          : 1;
                       const variation =
                         typeof line.variation === "number" && line.variation > 0
                           ? line.variation
@@ -263,7 +266,7 @@ export function OrderDetailView({
                               <div className="sp-ui-order-muted">Variation #{variation}</div>
                             ) : null}
                           </td>
-                          <td className="sp-ui-order-num">×{qty}</td>
+                          <td className="sp-ui-order-num">{formatOrderQuantity(line.quantity)}</td>
                           <td className="sp-ui-order-num">
                             {formatOrderMoney(line.total ?? line.subtotal, currency)}
                           </td>

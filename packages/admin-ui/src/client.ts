@@ -393,8 +393,12 @@ export class SpacepressAdminClient {
     return fields;
   }
 
+  /** An absolute link keeps its host, since a store can answer on several domains. */
   private resolvePublicHref(link: string): string | undefined {
-    if (!link.startsWith("/")) return link;
+    if (!link.startsWith("/")) {
+      const url = new URL(link);
+      return url.username || url.password ? undefined : link;
+    }
     if (!this.publicUrl) return undefined;
     try {
       const base = new URL(this.publicUrl);

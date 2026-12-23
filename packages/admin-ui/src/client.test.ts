@@ -551,8 +551,9 @@ describe("@spacepress/admin-ui client & transports", () => {
     const link = (url: unknown, status = "published") => client.viewLink(products, { id: 1, status, url });
     expect(link("https://shop.test/product/mug/")).toBe("https://shop.test/product/mug/");
     expect(link("/product/mug/")).toBe("https://shop.test/product/mug/");
+    expect(link("https://www.shop.test/product/mug/")).toBe("https://www.shop.test/product/mug/");
     expect(link("/product/mug/", "draft")).toBeUndefined();
-    for (const url of ["javascript:alert(1)", "//other.test/mug", "", null]) expect(link(url)).toBeUndefined();
+    for (const url of ["javascript:alert(1)", "//other.test/mug", "https://a:b@shop.test/mug", "", null]) expect(link(url)).toBeUndefined();
   });
 
   test("completeOrder runs the app's own ability and refuses an invalid ID or an unnamed app", async () => {

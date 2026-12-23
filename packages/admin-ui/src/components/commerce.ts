@@ -76,15 +76,25 @@ export function formatOrderCustomer(row: Row): string {
   return "Guest";
 }
 
+function orderQuantity(value: unknown): number | undefined {
+  const quantity = typeof value === "string" && value.trim() ? Number(value) : value;
+  return typeof quantity === "number" && Number.isFinite(quantity) ? quantity : undefined;
+}
+
+/** A line's quantity, or a dash when the order doesn't say. */
+export function formatOrderQuantity(value: unknown): string {
+  const quantity = orderQuantity(value);
+  return quantity === undefined ? "—" : `×${quantity}`;
+}
+
 export function formatOrderLinesSummary(lines: unknown): { short: string; full: string } | null {
   if (!Array.isArray(lines) || lines.length === 0) return null;
   const parts: string[] = [];
   for (const entry of lines) {
     if (!isRow(entry)) continue;
     const name = text(entry.name)?.trim() || "Item";
-    const qty =
-      typeof entry.quantity === "number" && Number.isFinite(entry.quantity) ? entry.quantity : 1;
-    parts.push(`${qty}× ${name}`);
+    const quantity = orderQuantity(entry.quantity);
+    parts.push(quantity === undefined ? name : `${quantity}× ${name}`);
   }
   if (parts.length === 0) return null;
   const full = parts.join(", ");

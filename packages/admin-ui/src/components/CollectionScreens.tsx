@@ -18,16 +18,16 @@ function systemOmit(c: Collection): string[] {
 }
 
 function RecordUid({ uid }: { uid: string }) {
-  const [copied, setCopied] = useState(false);
+  const [message, setMessage] = useState("");
   const copy = () => {
     if (typeof navigator === "undefined" || !navigator.clipboard) return;
     void navigator.clipboard
       .writeText(uid)
       .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        setMessage("Copied");
+        setTimeout(() => setMessage(""), 1500);
       })
-      .catch(() => undefined);
+      .catch(() => setMessage("Couldn’t copy. Select the UID instead."));
   };
   return (
     <div className="sp-ui-field">
@@ -36,9 +36,12 @@ function RecordUid({ uid }: { uid: string }) {
         <code className="sp-ui-cell-code sp-ui-uid-value">{uid}</code>
         {typeof navigator !== "undefined" && navigator.clipboard ? (
           <Button type="button" {...buttonProps("ghost", "compact")} onClick={copy}>
-            {copied ? "Copied" : "Copy"}
+            Copy
           </Button>
         ) : null}
+        <span role="status" className="sp-ui-order-muted">
+          {message}
+        </span>
       </div>
     </div>
   );

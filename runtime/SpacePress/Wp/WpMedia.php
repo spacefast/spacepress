@@ -9,6 +9,7 @@ use SpacePress\Dialect;
 use SpacePress\HttpError;
 use SpacePress\Media;
 use SpacePress\Media\Images;
+use SpacePress\Media\TitledMedia;
 use SpacePress\Wp\Media\ImageCdn;
 use SpacePress\Schema;
 use SpacePress\Source;
@@ -28,7 +29,7 @@ use SpacePress\Store;
  * focal point writes new files inside the transaction, a rollback removes only those, a commit
  * removes only the files they replaced, and no other size ever shares or changes a SpacePress file.
  */
-final class WpMedia implements Media {
+final class WpMedia implements TitledMedia {
 
 	public const FOCAL = '_sp_focal';
 	/** @var list<string> sizes that failed to render during the last metadata pass */
@@ -339,8 +340,12 @@ final class WpMedia implements Media {
 		}
 	}
 
-	public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null, ?string $title = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		if ( ! is_file( $tmpPath ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return $this->upload_titled( $tmpPath, $filename, $user, $alt, null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	public function upload_titled( string $tmp_path, string $filename, ?array $user, ?string $alt, ?string $title ): array {
+		if ( ! is_file( $tmp_path ) ) {
 			throw HttpError::invalidInput( 'No file was uploaded', '/file' );
 		}
 		require_once ABSPATH . 'wp-admin/includes/file.php';
@@ -350,9 +355,9 @@ final class WpMedia implements Media {
 		$name   = sanitize_file_name( basename( str_replace( '\\', '/', $filename ) ) ?: 'file' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$upload = array(
 			'name'     => $name,
-			'tmp_name' => $tmpPath, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'tmp_name' => $tmp_path,
 			'error'    => 0,
-			'size'     => (int) filesize( $tmpPath ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'size'     => (int) filesize( $tmp_path ),
 		);
 		$moved  = wp_handle_sideload( $upload, array( 'test_form' => false ) );
 		if ( isset( $moved['error'] ) ) {

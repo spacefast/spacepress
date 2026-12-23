@@ -1339,6 +1339,7 @@ export function createClient(SCHEMA, options = {}) {
         }
     };
     const fail = (s, error)=>{
+        s.failed = error !== s.error;
         for (const to of [
             ...s.subscribers
         ])guarded(()=>to.onError?.(error));
@@ -1491,7 +1492,8 @@ export function createClient(SCHEMA, options = {}) {
             if (error.status === 401 || error.status === 403 || error.status === 404) cacheEntries.delete(s.key);
             const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
             s.error = error;
-            if (!same) emit(s);
+            if (!same || s.failed) emit(s);
+            s.failed = false;
             return false;
         }
         s.answered = Math.max(s.answered, request);
@@ -1527,8 +1529,9 @@ export function createClient(SCHEMA, options = {}) {
             token: s.token,
             sid: s.sid
         });
-        const recovered = s.error !== undefined;
+        const recovered = s.error !== undefined || s.failed;
         s.error = undefined;
+        s.failed = false;
         if (changed || dropped || recovered) emit(s);
         return changed;
     };
@@ -1632,6 +1635,12 @@ export function createClient(SCHEMA, options = {}) {
                                         ...directDue,
                                         ...stillDue
                                     ];
+                                    for (const entry of probeDue){
+                                        const [key, s] = entry;
+                                        if (!s.failed || subscriptions.get(key) !== s || stillDue.includes(entry)) continue;
+                                        s.failed = false;
+                                        emit(s);
+                                    }
                                 } else if (probe.status === 404 || probe.status === 405) {
                                     syncSupported = false;
                                     due = [
@@ -1816,6 +1825,7 @@ export function createClient(SCHEMA, options = {}) {
                 sent: 0,
                 answered: 0,
                 sentAtWrite: 0,
+                failed: false,
                 run,
                 running: false,
                 ranAt: 0
@@ -2072,7 +2082,7 @@ export function createClient(SCHEMA, options = {}) {
         if (!isObject(result) || !("data" in result)) throw networkError("POST /_live: the answer has no result");
         return result.data;
     }
-    function query(descriptor, deps, run, refuse, keyed, own = false) {
+    function query(descriptor, deps, run, refuse, keyed, own = false, started) {
         const key = stableStringify(descriptor.op === "page" ? [
             "page",
             descriptor.args.url,
@@ -2086,7 +2096,7 @@ export function createClient(SCHEMA, options = {}) {
                 keyed
             ] : []
         ]);
-        let started;
+        started?.catch(()=>{});
         const promise = ()=>started ??= run();
         const read = {
             key,
@@ -2107,11 +2117,14 @@ export function createClient(SCHEMA, options = {}) {
         };
         return read;
     }
-    const abilityQuery = (op, name, input, abilityName, annotations)=>query({
+    const abilityQuery = (op, name, input, abilityName, annotations, now = false)=>{
+        const run = (signal)=>ability(abilityName, input, annotations, undefined, signal);
+        return query({
             op,
             id: name,
             args: input
-        }, [], (signal)=>ability(abilityName, input, annotations, undefined, signal), undefined, undefined, true);
+        }, [], run, undefined, undefined, true, now ? run() : undefined);
+    };
     function conditions(options) {
         const out = {};
         if (options?._rev !== undefined) out._rev = options._rev;
@@ -2404,16 +2417,19 @@ export function createClient(SCHEMA, options = {}) {
             return [
                 name,
                 meta.readonly ? Object.assign(run, {
-                    [ACTION_QUERY]: read
+                    [READ]: read
                 }) : run
             ];
         })),
         globals: Object.fromEntries(SCHEMA.globals.map((name)=>{
             const k = SCHEMA.abilities.globals[name];
+            const get = (now)=>abilityQuery("global", name, {}, `global-${k}-get`, readonly, now);
             return [
                 name,
                 {
-                    get: ()=>abilityQuery("global", name, {}, `global-${k}-get`, readonly),
+                    get: Object.assign(()=>get(true), {
+                        [READ]: ()=>get(false)
+                    }),
                     update: (patch)=>wrote((onRevisions)=>ability(`global-${k}-update`, isObject(patch) ? patch : {}, {}, onRevisions), `global:${name}`)
                 }
             ];
@@ -2444,7 +2460,7 @@ const pageReads = new WeakMap();
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
-const ACTION_QUERY = Symbol.for("sp/actionQuery");
+const READ = Symbol.for("sp/read");
 export function pageRead(client, url, region, deps) {
     const read = pageReads.get(client) ?? (()=>{
         throw new TypeError("pageRead() needs a client from createClient()");

@@ -3432,7 +3432,11 @@ final class Db {
 			Access::require( Access::MEDIA['create'], $viewer, 'create', null, 'upload media' );
 		}
 
-		return $this->transaction( fn () => $this->media->upload( $tmpPath, $filename, $this->actor, $alt, $title ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return $this->transaction(
+			fn () => null !== $title && $this->media instanceof Media\TitledMedia
+				? $this->media->upload_titled( $tmpPath, $filename, $this->actor, $alt, $title ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				: $this->media->upload( $tmpPath, $filename, $this->actor, $alt ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		);
 	}
 
 	public function mediaGet( int $id ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

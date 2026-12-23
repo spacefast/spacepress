@@ -119,6 +119,9 @@ See `docs/realtime.md` in the SpacePress repo.
 TanStack Start, an Astro island). It imports no React of its own. SpacePress's own pages don't run
 React. See `docs/realtime.md`.
 
+Calling a global's `get()` sends its request at once. In a component, pass the function, as in
+`useQuery(client.globals.settings.get)`: `get()` would send one on every render.
+
 ## On a WordPress page
 
 On a page SpacePress renders, `createClient()` with no options reads what the page prints for it

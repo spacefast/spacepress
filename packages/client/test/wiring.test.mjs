@@ -195,7 +195,7 @@ test('an action query takes a seed, polls at the slow bound, and reports a refus
   let answer = () => ({ n: 1 });
   const { client, calls } = recorded(() => answer(), { realtime: { transport: false, pollMs: { min: 1000, max: 10_000 } } });
   const got = [];
-  const stop = client.actions.stats[Symbol.for('sp/actionQuery')]({}).subscribe((d) => got.push(d), (e) => got.push(e.status), { token: 't', data: { n: 0 } });
+  const stop = client.actions.stats[Symbol.for('sp/read')]({}).subscribe((d) => got.push(d), (e) => got.push(e.status), { token: 't', data: { n: 0 } });
   t.after(() => stop());
   await turn();
   assert.deepEqual(got, [{ n: 0 }, { n: 1 }]);
@@ -212,6 +212,58 @@ test('calling an action or awaiting a global works as before', async () => {
   assert.equal(calls.length, 1, 'an action runs when it is called');
   assert.deepEqual(await sent, { path: 'stats' });
   assert.deepEqual(await client.globals.settings.get(), { path: 'global-settings-get' });
+});
+
+test('a global is read when get() is called, so a later write does not change the answer', async () => {
+  let title = 'One';
+  const { client, calls } = recorded(({ path, input }) => {
+    if (path === 'global-settings-update') title = input.title;
+    return { title };
+  });
+  const before = client.globals.settings.get();
+  assert.deepEqual(calls.map((c) => c.path), ['global-settings-get']);
+  await client.globals.settings.update({ title: 'Two' });
+  assert.deepEqual(await before, { title: 'One' });
+});
+
+test('a hook takes a global as a reference, a function or a read, and rendering again asks nothing', async (t) => {
+  for (const [name, target] of [['reference', () => settings], ['function', (client) => client.globals.settings.get], ['read', (client) => client.globals.settings.get()]]) {
+    const { client, calls } = recorded(() => ({ title: 'One' }));
+    setClient(client);
+    t.after(() => setClient(null));
+    const component = fakeReact();
+    const { useQuery } = createHooks(component.React);
+    const held = target(client);
+    const read = () => component.render(() => useQuery(held));
+    read();
+    await turn();
+    const sent = calls.length;
+    if (name !== 'read') assert.equal(sent, 1, name);
+    for (let i = 0; i < 3; i++) assert.deepEqual(read(), { data: { title: 'One' }, error: undefined, loading: false }, name);
+    await turn();
+    assert.equal(calls.length, sent, name);
+    component.unmount();
+  }
+});
+
+test('a read that fails and then answers the same data again reports it, so the error goes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const live = (changed) => ({ results: [{ changed, token: 't', ...(changed ? { data: [1] } : {}) }], revisions: { posts: 1 } });
+  const down = () => problem(500, 'internal');
+  const cases = {
+    'an action': [{ sync: false }, (client) => client.actions.stats[Symbol.for('sp/read')]({}), [() => [1], down, () => [1]]],
+    'a list': [{ sync: false }, (client) => client.posts.list(), [() => live(true), down, () => live(false)]],
+    'a list whose probe failed': [{}, (client) => client.posts.list(), [() => live(true), down, ({ path }) => (path === '/_sync' ? new Response(null, { status: 304 }) : live(false))]],
+  };
+  for (const [name, [realtime, read, answers]] of Object.entries(cases)) {
+    let at = 0;
+    const { client } = recorded((call) => answers[Math.min(at++, 2)](call), { realtime: { transport: false, pollMs: 200, ...realtime } });
+    const got = [];
+    const stop = read(client).subscribe((d) => got.push(d), (e) => got.push(e.status));
+    for (let i = 0; i < 12; i++) { await turn(); await turn(); t.mock.timers.tick(200); }
+    stop();
+    assert.deepEqual(got, [[1], 500, [1]], name);
+  }
 });
 
 // ---- a hidden tab

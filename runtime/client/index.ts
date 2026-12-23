@@ -1588,6 +1588,8 @@ export function createClient(options: ClientOptions = {}): Client {
     answered: number;
     /** `sent` when the last write through this client returned. */
     sentAtWrite: number;
+    /** Whether the subscribers were last told of a failure that is not the server's answer to this read. */
+    failed: boolean;
     /** A read `_live` doesn't answer (an action, a global): what runs it. */
     run?: (signal: AbortSignal) => Promise<unknown>;
     /** Whether `run` is out, and when it was last sent (epoch ms). */
@@ -1756,6 +1758,7 @@ export function createClient(options: ClientOptions = {}): Client {
   };
   /** Tells every subscriber of `s` about `error`, each in its own guarded call. */
   const fail = (s: Subscription, error: SpacePressError) => {
+    s.failed = error !== s.error;
     for (const to of [...s.subscribers]) guarded(() => to.onError?.(error));
   };
   const notFoundError = (kind?: string) =>
@@ -1875,7 +1878,8 @@ export function createClient(options: ClientOptions = {}): Client {
       // A read that stays refused reports it once, not on every poll.
       const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
       s.error = error;
-      if (!same) emit(s);
+      if (!same || s.failed) emit(s);
+      s.failed = false;
       return false;
     }
     // An answer with data (fresh, or "not modified" over what is held) holds every write committed
@@ -1907,8 +1911,9 @@ export function createClient(options: ClientOptions = {}): Client {
     const now = Date.now();
     if (changed || s.lastFullAt === 0 || now - s.lastFullAt >= SYNC_TRUST_MS) s.lastFullAt = now;
     if (s.has) touchCache(key, { descriptor: s.descriptor, deps: s.deps, data: s.data, token: s.token, sid: s.sid });
-    const recovered = s.error !== undefined;
+    const recovered = s.error !== undefined || s.failed;
     s.error = undefined;
+    s.failed = false;
     if (changed || dropped || recovered) emit(s);
     return changed;
   };
@@ -2012,6 +2017,13 @@ export function createClient(options: ClientOptions = {}): Client {
                       (s.due || anyDep(s, (d) => bumped.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])),
                   );
                   due = [...directDue, ...stillDue];
+                  // What is held is current again: it replaces the failure reported since.
+                  for (const entry of probeDue) {
+                    const [key, s] = entry;
+                    if (!s.failed || subscriptions.get(key) !== s || stillDue.includes(entry)) continue;
+                    s.failed = false;
+                    emit(s);
+                  }
                 } else if (probe.status === 404 || probe.status === 405) {
                   syncSupported = false;
                   due = [...directDue, ...probeDue];
@@ -2201,6 +2213,7 @@ export function createClient(options: ClientOptions = {}): Client {
         sent: 0,
         answered: 0,
         sentAtWrite: 0,
+        failed: false,
         run,
         running: false,
         ranAt: 0,
@@ -2433,13 +2446,14 @@ export function createClient(options: ClientOptions = {}): Client {
   /**
    * `refuse`: why this read can't be subscribed to (it can still be awaited). `keyed`: arguments
    * that tell two reads apart without being sent with the subscription (a paginate's `offset`).
-   * `own`: a subscription runs `run` again instead of asking `_live`.
+   * `own`: a subscription runs `run` again instead of asking `_live`. `started`: a request already out.
    */
-  function query<T>(descriptor: ReadCall, deps: readonly string[], run: (signal?: AbortSignal) => Promise<T>, refuse?: string, keyed?: Json, own = false): Query<T> {
+  function query<T>(descriptor: ReadCall, deps: readonly string[], run: (signal?: AbortSignal) => Promise<T>, refuse?: string, keyed?: Json, own = false, started?: Promise<T>): Query<T> {
     // A page read is keyed apart from every kind read, whatever a kind is called.
     const key = stableStringify(descriptor.op === "page" ? ["page", descriptor.args.url, descriptor.args.region] : [descriptor.kind, descriptor.op, descriptor.id ?? null, descriptor.args ?? {}, ...(keyed ? [keyed] : [])]);
-    // Nothing is sent until the read is awaited or subscribed to.
-    let started: Promise<T> | undefined;
+    // Unless `started`, nothing is sent until the read is awaited or subscribed to. A hook may take a
+    // started read and never await it: its failure is the subscription's to report.
+    started?.catch(() => {});
     const promise = () => (started ??= run());
     const read: Omit<Query<T>, typeof Symbol.toStringTag> & {
       [Symbol.toStringTag]: string;
@@ -2462,9 +2476,11 @@ export function createClient(options: ClientOptions = {}): Client {
     return read as Query<T>;
   }
 
-  /** A readonly ability of the app as a read: nothing runs until it is awaited or subscribed to. */
-  const abilityQuery = (op: "action" | "global", name: string, input: Json, abilityName: string, annotations: Annotations) =>
-    query({ op, id: name, args: input }, [], (signal) => ability(abilityName, input, annotations, undefined, signal), undefined, undefined, true);
+  /** A readonly ability of the app as a read. `now` runs it at once; else it runs when awaited or subscribed to. */
+  const abilityQuery = (op: "action" | "global", name: string, input: Json, abilityName: string, annotations: Annotations, now = false) => {
+    const run = (signal?: AbortSignal) => ability(abilityName, input, annotations, undefined, signal);
+    return query({ op, id: name, args: input }, [], run, undefined, undefined, true, now ? run() : undefined);
+  };
 
   /** A write's conditions (`_rev`, `takeover`) as ability input. */
   function conditions(options?: WriteConditions): Json {
@@ -2642,14 +2658,15 @@ export function createClient(options: ClientOptions = {}): Client {
         const run = (input?: unknown) => wrote((onRevisions) => ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions));
         // A query action is also a read, which `useLive(api.<name>(input))` subscribes to.
         const read = (input?: unknown) => abilityQuery("action", name, isObject(input) ? input : {}, meta.ability, meta);
-        return [name, meta.readonly ? Object.assign(run, { [ACTION_QUERY]: read }) : run];
+        return [name, meta.readonly ? Object.assign(run, { [READ]: read }) : run];
       }),
     ),
     globals: Object.fromEntries(
       SCHEMA.globals.map((name: string) => {
         const k: string = (SCHEMA.abilities.globals as Record<string, string>)[name];
+        const get = (now: boolean) => abilityQuery("global", name, {}, `global-${k}-get`, readonly, now);
         return [name, {
-          get: () => abilityQuery("global", name, {}, `global-${k}-get`, readonly),
+          get: Object.assign(() => get(true), { [READ]: () => get(false) }),
           update: (patch: unknown) => wrote((onRevisions) => ability(`global-${k}-update`, isObject(patch) ? patch : {}, {}, onRevisions), `global:${name}`),
         }];
       }),
@@ -2670,7 +2687,8 @@ const pageReads = new WeakMap<object, (url: string, region: string, deps: readon
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
-const ACTION_QUERY = Symbol.for("sp/actionQuery");
+/** On a function that asks at once (a query action, a global's `get`): the same read, not sent yet. A hook calls it on every render. */
+const READ = Symbol.for("sp/read");
 
 /**
  * @internal SpacePress's own `<Live>` regions only; not part of the client's API. One region of one of

@@ -1480,7 +1480,19 @@ impl Builder<'_> {
                     "Media library items, one page at a time.",
                 )
                 .params(paged())
-                .params([search()])
+                .params([
+                    search(),
+                    query(
+                        "media_type",
+                        "Only this family of files, such as `image` or `video`.",
+                        json!({ "type": "string" }),
+                    ),
+                    query(
+                        "mime_type",
+                        "Only this file type, such as `image/png`. WordPress ignores a type it doesn't accept uploads of.",
+                        json!({ "type": "string" }),
+                    ),
+                ])
                 .ok(200, page(self.own_ref("Media")))
                 .errors(&[400]),
             );
@@ -1495,8 +1507,8 @@ impl Builder<'_> {
                 )
                 .rule(&author)
                 .body(upload(
-                    "The file, as the multipart field `file`, with optional alt text.",
-                    json!({ "alt": { "type": "string" } }),
+                    "The file, as the multipart field `file`, with optional alt text and title. Without a title, the file's name is used.",
+                    json!({ "alt": { "type": "string" }, "title": { "type": "string" } }),
                 ))
                 .ok(201, envelope("The new media item.", media.clone()))
                 .errors(&[413]),
@@ -1754,7 +1766,7 @@ impl Builder<'_> {
                 "Account",
                 "auth.config",
                 "Sign-in settings",
-                "Where SpacePress Identity signs users in (null without it), whether guests are allowed, and the sign-in providers it offers.",
+                "Where SpacePress Identity signs users in (null without it), whether guests are allowed, and the sign-in providers it offers (left out without it).",
             )
             .rule(&Access::anyone())
             .ok(
@@ -1764,7 +1776,7 @@ impl Builder<'_> {
                     json!({ "type": "object", "properties": {
                 "issuer": { "type": ["string", "null"] }, "guests": { "type": "boolean" },
                 "providers": { "type": "array", "items": { "type": "string" } },
-            }, "required": ["issuer", "guests", "providers"] }),
+            }, "required": ["issuer", "guests"] }),
                 ),
             ),
         );
@@ -2157,6 +2169,22 @@ mod tests {
             doc["paths"]["/posts"]
         );
         assert_eq!(doc["paths"]["/posts/{id}"]["get"]["operationId"], "posts.get");
+    }
+
+    /// What a site without SpacePress Identity answers (`SpacePress\Auth\Module::route`).
+    #[test]
+    fn the_sign_in_settings_describe_a_site_without_identity() {
+        let doc = document(
+            "import { collection, f } from \"spacepress\";\n\
+             export const notes = collection({ title: f.text() }, { title: \"title\" });\n",
+        );
+        let response = &doc["paths"]["/auth/config"]["get"]["responses"]["200"];
+        let settings = &response["content"]["application/json"]["schema"]["properties"]["data"];
+        let answer = json!({ "issuer": null, "guests": false });
+        for name in settings["required"].as_array().unwrap() {
+            assert!(answer.get(name.as_str().unwrap()).is_some(), "{name} is not answered");
+        }
+        assert_eq!(settings["properties"]["providers"]["type"], "array");
     }
 
     #[test]

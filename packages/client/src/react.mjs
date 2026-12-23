@@ -10,7 +10,7 @@
 let boundClient = null;
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
-const ACTION_QUERY = Symbol.for("sp/actionQuery");
+const READ = Symbol.for("sp/read");
 
 function readCachedState(target, client) {
   if (!target || typeof target !== "object") return undefined;
@@ -54,7 +54,7 @@ function resolveQuery(ref, args) {
   if (typeof ref === "function") {
     if (args === "skip" || args === false || args === null) return null;
     if (ref.__sp === "queryFn" && ref.op === "get" && args === undefined) return null;
-    return resolveQuery(ref(args));
+    return resolveQuery((ref[READ] ?? ref)(args));
   }
   if (ref.__sp === "query") {
     const client = boundClient;
@@ -75,13 +75,12 @@ function resolveQuery(ref, args) {
     return null;
   }
   if (ref.__sp === "actionQuery") {
-    return boundClient?.actions?.[ref.name]?.[ACTION_QUERY]?.(ref.input) ?? null;
+    return boundClient?.actions?.[ref.name]?.[READ]?.(ref.input) ?? null;
   }
   if (ref.__sp === "global") {
     const client = boundClient;
     const g = client?.globals?.[ref.name];
-    if (g && typeof g.get === "function") return g.get();
-    return null;
+    return g?.get?.[READ]?.() ?? null;
   }
   return ref;
 }

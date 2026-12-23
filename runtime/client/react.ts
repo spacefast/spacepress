@@ -19,6 +19,7 @@ import type { Client, ClientCache, Query, SpacePressError } from "./index.ts";
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
+const READ = Symbol.for("sp/read");
 
 type CachedSnapshot = { has: true; data: unknown } | { error: SpacePressError } | undefined;
 
@@ -143,7 +144,7 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
     let options: UseQueryOptions<T>;
     if (typeof queryOrFn === "function") {
       options = maybeOptions ?? {};
-      query = argsOrOptions === "skip" || argsOrOptions === false || argsOrOptions === null ? null : queryOrFn(argsOrOptions);
+      query = argsOrOptions === "skip" || argsOrOptions === false || argsOrOptions === null ? null : ((queryOrFn as { [READ]?: typeof queryOrFn })[READ] ?? queryOrFn)(argsOrOptions);
     } else {
       query = queryOrFn;
       options = (argsOrOptions ?? {}) as UseQueryOptions<T>;

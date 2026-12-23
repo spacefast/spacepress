@@ -1495,7 +1495,8 @@ final class Facade {
 				throw HttpError::invalidInput( "$name must be a string", "/$name" );
 			}
 			if ( null !== $value ) {
-				$fields[ $field ] = wp_unslash( $value );
+				// The title as WpMedia cleans it; an empty one leaves the name to core, which takes the file's.
+				$fields[ $field ] = 'title' === $name ? sanitize_text_field( wp_unslash( $value ) ) : wp_unslash( $value );
 			}
 		}
 		$request->set_body_params( $fields );

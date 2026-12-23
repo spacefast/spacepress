@@ -40,7 +40,7 @@ export function planTanStack(plan) {
   if (project.has('tsr.config.json')) {
     // It can rename the routes folder or leave files out of the site.
     const usual = { target: 'react', routesDirectory: `./${dir}`, generatedRouteTree: './src/routeTree.gen.ts', routeFileIgnorePrefix: '-', quoteStyle: null, semicolons: null, disableLogging: null, autoCodeSplitting: null, $schema: null };
-    const own = Object.entries(project.json('tsr.config.json')).filter(([key, value]) => !(key in usual) || (usual[key] !== null && String(value).replace(/^\.\//, '') !== usual[key].replace(/^\.\//, ''))).map(([key]) => key);
+    const own = Object.entries(project.json('tsr.config.json')).filter(([key, value]) => !Object.hasOwn(usual, key) || (usual[key] !== null && String(value).replace(/^\.\//, '') !== usual[key].replace(/^\.\//, ''))).map(([key]) => key);
     if (own.length) plan.block('tsr.config.json', `its ${own.join(', ')} changes which files are routes. Use the default names, then remove it`);
     plan.moved.add('tsr.config.json');
   }

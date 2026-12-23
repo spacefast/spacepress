@@ -20,7 +20,7 @@ pub fn check(files: &BTreeMap<PathBuf, String>) -> Result<pipeline::Built, Failu
     let diagnostic = |d: diag::Diag| fail("", diag::render(&d, root)).spanned(d.span, root);
     let program = loader::load_from(Rc::new(memory), &root.join("spacepress.config.ts"))
         .map_err(|mut errors| diagnostic(errors.remove(0)))?;
-    pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None)
+    pipeline::build(root, &program, || Ok(pipeline::Previous::none()))
         .map_err(|mut errors| diagnostic(errors.remove(0)))
 }
 

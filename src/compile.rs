@@ -16264,8 +16264,7 @@ mod php_layout_tests {
         for name in ["pantry", "kitchen-sink", "blog"] {
             let project = root.join("examples").join(name);
             let program = crate::loader::load(&project.join("spacepress.config.ts")).unwrap();
-            let built =
-                crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).unwrap();
+            let built = crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none())).unwrap();
             assert_eq!(crate::php_layout::format(&built.functions_php), built.functions_php);
             if name == "blog" {
                 assert!(built.functions_php.contains("@return bool|array"));
@@ -16305,13 +16304,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
         )
         .unwrap();
         let program = crate::loader::load(&entry).unwrap();
-        let built = crate::pipeline::build(
-            project.path(),
-            &program,
-            || Ok(crate::pipeline::Previous::none()),
-            |_| None,
-        )
-        .unwrap();
+        let built = crate::pipeline::build(project.path(), &program, || Ok(crate::pipeline::Previous::none())).unwrap();
         assert!(built.functions_php.contains("callback at `function action__probe(.ts:"));
         assert!(built.functions_php.contains("\nfunction action__probe__root("));
         assert_eq!(built.functions_php.matches("\nfunction action__probe(").count(), 1);
@@ -16322,8 +16315,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
     fn native_projections_emit_direct_php_and_preserve_fallbacks() {
         let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/language");
         let program = crate::loader::load(&project.join("native-projections.ts")).unwrap();
-        let built =
-            crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).unwrap();
+        let built = crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none())).unwrap();
         let body = |name: &str| {
             built
                 .functions_php
@@ -16357,8 +16349,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
     fn source_names_and_fallthrough_contracts_survive_php_spelling() {
         let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/language");
         let program = crate::loader::load(&project.join("php-names.ts")).unwrap();
-        let built =
-            crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).unwrap();
+        let built = crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none())).unwrap();
         let body = |name: &str| {
             built
                 .functions_php

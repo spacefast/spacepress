@@ -2,6 +2,7 @@
 // test/import/import.browser.mjs runs whole imported apps on WordPress.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -859,6 +860,31 @@ test('undo keeps an edited lockfile, and removes one the install added', async (
   }
 });
 
+test('undo keeps files someone put into the backup folder', async (t) => {
+  const root = await app(t, loading);
+  const before = await snapshot(root);
+  await apply(plan(root), root);
+  for (const dir of ['app/notes', '.new']) await mkdir(join(root, BACKUP, dir), { recursive: true });
+  for (const file of ['todo.txt', 'app/notes/a.md', '.next', '.new/a.md']) await writeFile(join(root, BACKUP, file), file);
+  // What an import that was killed leaves is not theirs.
+  await writeFile(join(root, BACKUP, `.new-${randomUUID()}`), 'half');
+  assert.deepEqual((await undo(root)).moved.sort(), ['.new/a.md', '.next', 'app/notes/a.md', 'todo.txt'].map((file) => `${BACKUP}/${file}`));
+  for (const file of ['todo.txt', 'app/notes/a.md', '.next', '.new/a.md']) assert.equal(await readFile(join(root, KEPT, BACKUP, file), 'utf8'), file);
+  await rm(join(root, KEPT), { recursive: true });
+  assert.deepEqual(await snapshot(root), before);
+});
+
+test('undo works with a folder called .next in the backup folder', async (t) => {
+  const root = await app(t, loading);
+  const before = await snapshot(root);
+  await apply(plan(root), root);
+  await mkdir(join(root, BACKUP, '.next/cache'), { recursive: true });
+  await writeFile(join(root, BACKUP, '.next/cache/a'), 'a');
+  assert.deepEqual((await undo(root)).moved, [`${BACKUP}/.next/cache/a`]);
+  await rm(join(root, KEPT), { recursive: true });
+  assert.deepEqual(await snapshot(root), before);
+});
+
 test('--undo-import takes no other option, so a dry run never undoes anything', async (t) => {
   const root = await app(t, loading);
   await apply(plan(root), root);
@@ -893,6 +919,21 @@ test('files Next.js passes over because of their extension don\'t become pages',
   await refuses(t, { 'app/page.tsx': page, 'pages/drafts.md': '# Draft\n' }, /pages\/drafts\.md Next\.js doesn't serve this file.*Move it out of pages\//);
   await refuses(t, { ...only(['tsx', 'mdoc']), 'app/page.tsx': page, 'app/a/page.mdoc': '# A\n' }, /page\.mdoc has no automatic/);
   assert.deepEqual(paths(plan(await app(t, { ...only(['tsx', 'md']), 'app/page.tsx': page, 'app/notes/page.md': '# Notes\n' }))), ['/', '/notes']);
+});
+
+test('files Next.js reads from app/ count without a page beside them, whatever their name', async (t) => {
+  const pages = { 'pages/index.js': 'export default function P() { return <p>x</p>; }' };
+  const rule = 'export default function robots() { return { rules: { userAgent: "*", disallow: "/private/" } }; }';
+  const beside = async (files) => { const root = await app(t, files, only); await rm(join(root, 'app/layout.tsx')); return plan(root); };
+  assert.match(reasons(await beside({ ...pages, 'app/robots.ts': rule })), /app\/robots\.ts WordPress serves its own robots\.txt/);
+  assert.match(reasons(await pagesApp(t, { ...pages, 'src/app/robots.ts': rule })), /in different places/);
+  const state = await beside({ ...pages, 'app/sitemap.ts': 'export default function sitemap() { return []; }', 'app/manifest.json': '{}', 'app/favicon.ico': 'x', 'app/icon.png': 'x', 'app/constructor.ts': 'export {};', 'app/_private/robots.ts': rule });
+  assert.deepEqual(state.blocks, []);
+  const notes = state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n');
+  for (const expected of [/app\/sitemap\.ts left out/, /app\/manifest\.json left out/, /app\/icon\.png this image isn't picked up/]) assert.match(notes, expected);
+  assert.equal(state.copies.get('sp/app/favicon.ico'), 'app/favicon.ico');
+  // Names every JavaScript object has are ordinary file and import names.
+  assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, 'app/constructor.ts': 'export {};', 'app/toString.ts': 'export {};' })).blocks, []);
 });
 
 test('robots.txt rules are refused unless WordPress\'s own file says the same', async (t) => {
@@ -948,6 +989,52 @@ test('startup and entry files are only left out when they do nothing else', asyn
   const wrapped = 'import { StrictMode, startTransition } from "react"; import { StartClient } from "@tanstack/react-start/client"; import { hydrateRoot } from "react-dom/client"; startTransition(() => { hydrateRoot(document, <StrictMode><StartClient /></StrictMode>); });';
   const ssr = 'import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server"; import { getRouter } from "./router"; export default createStartHandler({ createRouter: getRouter })(defaultStreamHandler);';
   assert.deepEqual(plan(await app(t, app2({ ...router('', ''), 'src/client.tsx': wrapped, 'src/ssr.tsx': ssr }), start)).blocks, []);
+});
+
+test('an entry file is left out only when it does what the template\'s does', async (t) => {
+  const app2 = (files) => ({ 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', ...files });
+  const tree = { 'src/routeTree.gen.ts': 'export const routeTree = {} as any;', 'src/router.tsx': 'import { createRouter } from "@tanstack/react-router"; import { routeTree } from "./routeTree.gen"; export const getRouter = () => createRouter({ routeTree });' };
+  const guard = 'import handler from "@tanstack/react-start/server-entry"; import { withAuth } from "./server/router"; import { createServerEntry } from "@tanstack/react-start/server-entry"; export default createServerEntry({ fetch: withAuth(handler.fetch) });';
+  for (const [text, more] of [
+    [guard, { 'src/server/router.ts': 'export const withAuth = (next) => next;' }],
+    [guard.replace('./server/router', './router'), { 'src/router.tsx': `${tree['src/router.tsx']} export const withAuth = (next) => next;` }],
+    ['import { routeTree } from "./server/routeTree.gen"; import handler from "@tanstack/react-start/server-entry"; export default handler;', { 'src/server/routeTree.gen.ts': 'export const routeTree = 1;' }],
+    ['import handler from "@tanstack/react-start/server-entry"; enum Mode { X = process.exit(1) } export default handler;'],
+    ['import handler from "@tanstack/react-start/server-entry"; namespace Mode { process.exit(1); } export default handler;'],
+    ['import handler from "@tanstack/react-start/server-entry"; import x = require("./x"); export default handler;'],
+  ]) await refuses(t, app2({ ...tree, ...more, 'src/server.ts': text }), /server\.ts this file handles every request/, start);
+  for (const text of ['import handler, { createServerEntry } from "@tanstack/react-start/server-entry"; type Mode = 1; declare namespace X { const y: 1; } export default createServerEntry({ fetch: handler.fetch });', 'import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server"; import { getRouter } from "./router"; export default createStartHandler({ createRouter: getRouter })(defaultStreamHandler);']) assert.deepEqual(plan(await app(t, app2({ ...tree, 'src/server.ts': text }), start)).blocks, []);
+  // Only the tree made from the routes folder has the pages this import reads.
+  await refuses(t, app2({ 'src/other/routeTree.gen.ts': 'export const routeTree = 1;', 'src/router.tsx': 'import { createRouter } from "@tanstack/react-router"; import { routeTree } from "./other/routeTree.gen"; export const getRouter = () => createRouter({ routeTree });' }), /does more than create the router/, start);
+  const open = 'import { StrictMode, startTransition } from "react"; import { hydrateRoot, createRoot } from "react-dom/client"; import { StartClient } from "@tanstack/react-start/client"; import { getRouter } from "./router"; ';
+  for (const more of [
+    'import { createBrowserHistory } from "@tanstack/react-router"; document.location.pathname === "/old" && createBrowserHistory().replace("/new"); hydrateRoot(document, <StartClient />);',
+    'hydrateRoot(document, <StartClient />, { onRecoverableError: () => { location.href = "/x"; } });', 'hydrateRoot(document.body, <StartClient />);', 'hydrateRoot(document, <StartClient onLoad={document.open} />);',
+    'const root = hydrateRoot(document, <StartClient />); root.unmount();', 'hydrateRoot(document, <main><StartClient /></main>);', 'enum Go { X = location.replace("/x") } hydrateRoot(document, <StartClient />);',
+  ]) await refuses(t, app2({ ...tree, 'src/client.tsx': open + more }), /client\.tsx this file runs extra code/, start);
+  for (const more of ['const router = getRouter(); hydrateRoot(document, <StartClient router={router} />);', 'const root = createRoot(document.getElementById("root")!); startTransition(() => root.render(<StrictMode><StartClient /></StrictMode>));']) assert.deepEqual(plan(await app(t, app2({ ...tree, 'src/client.tsx': open + more }), start)).blocks, []);
+});
+
+test('an app whose route tree was never written is told how to write it', async (t) => {
+  const files = { 'src/routes/__root.tsx': root, 'src/router.tsx': 'import { createRouter } from "@tanstack/react-router"; import { routeTree } from "./routeTree.gen"; export const getRouter = () => createRouter({ routeTree });' };
+  for (const [scripts, command] of [[{ 'generate-routes': 'tsr generate' }, 'generate-routes'], [{ dev: 'vite dev' }, 'dev']]) {
+    const dir = await app(t, { ...files, 'package.json': JSON.stringify({ name: 'demo', dependencies: start, scripts }) }, start);
+    const said = () => { const text = reasons(plan(dir)); if (text) throw new Error(text); };
+    assert.throws(said, new RegExp(`Run \`npm run ${command}\` once, then import again`));
+  }
+});
+
+test('TanStack\'s own blank template imports', async (t) => {
+  const state = plan(await app(t, {
+    'tsr.config.json': '{ "target": "react" }',
+    'vite.config.ts': 'import { defineConfig } from "vite"; import { tanstackStart } from "@tanstack/react-start/plugin/vite"; import viteReact from "@vitejs/plugin-react"; const config = defineConfig({ resolve: { tsconfigPaths: true }, plugins: [tanstackStart(), viteReact()] }); export default config;',
+    'src/router.tsx': 'import { createRouter as createTanStackRouter } from "@tanstack/react-router"; import { routeTree } from "./routeTree.gen"; export function getRouter() { const router = createTanStackRouter({ routeTree, scrollRestoration: true, defaultPreload: "intent", defaultPreloadStaleTime: 0 }); return router; } declare module "@tanstack/react-router" { interface Register { router: ReturnType<typeof getRouter> } }',
+    'src/routeTree.gen.ts': 'export const routeTree = {} as any;', 'src/styles.css': 'body { margin: 0 }',
+    'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: Home }); function Home() { return <main><h1>Welcome to TanStack Start</h1></main>; }',
+    'src/routes/__root.tsx': 'import { HeadContent, Scripts, createRootRoute } from "@tanstack/react-router"; import appCss from "../styles.css?url"; export const Route = createRootRoute({ head: () => ({ meta: [{ charSet: "utf-8" }, { title: "TanStack Start Starter" }], links: [{ rel: "stylesheet", href: appCss }] }), shellComponent: RootDocument }); function RootDocument({ children }: { children: React.ReactNode }) { return <html lang="en"><head><HeadContent /></head><body>{children}<Scripts /></body></html>; }',
+  }, start));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('sp/app/layout.tsx'), /import (type )?\{[^}]*\bReactNode\b[^}]*\} from "spacepress\/app"[\s\S]*\{ children: ReactNode \}/);
 });
 
 test('query names WordPress keeps for itself are refused where it answers them', async (t) => {

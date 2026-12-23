@@ -7,7 +7,7 @@ import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, pa
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
-import { liveNames } from './scope.mjs';
+import { declared, liveNames } from './scope.mjs';
 import { atLoad, environment, mayMatter } from './serverjs.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { native } from './native.mjs';
@@ -620,7 +620,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       for (const name of ['suppressHydrationWarning', 'suppressContentEditableWarning']) { const item = attribute(node, name); if (item) edits.replace(item.start, item.end, ''); }
     } else if (node.type === 'Identifier' && islands.has(node.name) && !/^(Import|JSX)/.test(parent?.type ?? '') && !(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) && !(parent?.type === 'ObjectProperty' && parent.key === node && !parent.shorthand)) {
       blockHere(node, `${node.name} runs in the browser, so server code can only render it as <${node.name} />`);
-    } else if (node.type === 'TSQualifiedName' && node.left.name === names.React) {
+    // React's types also come as a global, without an import.
+    } else if (node.type === 'TSQualifiedName' && node.left.name === (names.React ?? (declared(module.program).has('React') ? undefined : 'React'))) {
       if (TYPES.has(node.right.name)) { if (node.right.name === 'PropsWithChildren') withChildren(); else types.add(node.right.name); edits.replace(node.start, node.end, node.right.name); }
     } else if (node.type === 'MemberExpression' && !node.computed && /^(process\.env\.NEXT_PUBLIC_|import\.meta\.env\.VITE_)\w+$/.test(text.slice(node.start, node.end))) {
       const name = node.property.name;

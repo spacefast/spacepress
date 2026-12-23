@@ -74,6 +74,7 @@ export class Project {
       const found = [candidate, ...SCRIPT.map((ext) => candidate + ext), ...SCRIPT.map((ext) => stem + ext), ...SCRIPT.map((ext) => `${candidate}/index${ext}`), `${candidate}.d.ts`].find((file) => this.has(file));
       if (found) return found;
     }
+    if (/(^|\/)routeTree\.gen(\.ts)?$/.test(bare)) throw new ImportError(`${from}: can't find "${specifier}", which TanStack writes. Run \`npm run ${this.manifest.scripts?.['generate-routes'] ? 'generate-routes' : 'dev'}\` once, then import again`);
     if (bare.startsWith('.')) throw new ImportError(`${from}: can't find "${specifier}"`);
     return null;
   }

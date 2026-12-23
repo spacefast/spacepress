@@ -527,7 +527,10 @@ fn walk(
             diags.push(located(
                 fs,
                 &path,
-                format!("sp/{}/ would shadow /{name}, which WordPress or SpacePress serves", rel(&path)),
+                format!(
+                    "sp/{}/ would shadow /{name}, which WordPress or SpacePress serves",
+                    rel(&path)
+                ),
                 "rename the folder; wp-admin, login, REST and SpacePress's own paths stay reachable in every mode",
             ));
             continue;

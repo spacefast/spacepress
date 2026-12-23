@@ -280,7 +280,11 @@ fn app_router_serves_pages_on_wordpress() {
         }
     }
     assert!(
-        access["capitals"].as_object().unwrap().values().all(|shown| shown == false),
+        access["capitals"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|shown| shown == false),
         "{}",
         access["capitals"]
     );
@@ -1168,7 +1172,8 @@ fn page_md_is_a_wordpress_page() {
     // The record keeps what the last applied file said, so the next file is compared with it.
     assert_eq!(seen["third record"], "draft");
     let exports = seen["published draft"].as_array().expect("editor export");
-    assert_eq!(exports.len(), 1, "{exports:?}");
+    let files: Vec<String> = exports.iter().map(|page| text(&page["file"])).collect();
+    assert_eq!(files, ["app/(site)/guide/page.md", "app/news/page.md"], "{exports:?}");
     let published = spacepress::sync::front_matter::parse_document(&text(&exports[0]["source"])).unwrap();
     assert_eq!(published.front["title"], "Field guide, revised");
     assert!(!published.front.contains_key("status"));
@@ -1677,10 +1682,21 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         ],
     );
     for (file, message) in [
-        ("sp/app/(staff)/WP-Content/page.md", "sp/app/(staff)/WP-Content/ would shadow /WP-Content"),
-        ("sp/app/(a)/(b)/wp-admin/page.tsx", "sp/app/(a)/(b)/wp-admin/ would shadow /wp-admin"),
+        (
+            "sp/app/(staff)/WP-Content/page.md",
+            "sp/app/(staff)/WP-Content/ would shadow /WP-Content",
+        ),
+        (
+            "sp/app/(a)/(b)/wp-admin/page.tsx",
+            "sp/app/(a)/(b)/wp-admin/ would shadow /wp-admin",
+        ),
     ] {
-        rejects(&dir, &[(file, if file.ends_with(".md") { "# Pay\n" } else { page })], message, file.rsplit_once('/').unwrap().0);
+        rejects(
+            &dir,
+            &[(file, if file.ends_with(".md") { "# Pay\n" } else { page })],
+            message,
+            file.rsplit_once('/').unwrap().0,
+        );
     }
     // WordPress finds a page.md's stored Page without regard to capitals, so members would read the staff's.
     rejects(

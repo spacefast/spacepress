@@ -13,7 +13,7 @@ export const PAGES = {
 };
 /** Names of `@next/third-parties/google`, and the file that stands in for it. */
 export const GOOGLE_SHIM = 'src/spacepress/google.tsx';
-export const GOOGLE = { '@next/third-parties/google': Object.fromEntries(['GoogleAnalytics', 'sendGAEvent', 'GoogleTagManager', 'sendGTMEvent', 'GoogleMapsEmbed', 'YouTubeEmbed'].map((name) => [name, name])) };
+export const GOOGLE = { __proto__: null, '@next/third-parties/google': Object.fromEntries(['GoogleAnalytics', 'sendGAEvent', 'GoogleTagManager', 'sendGTMEvent', 'GoogleMapsEmbed', 'YouTubeEmbed'].map((name) => [name, name])) };
 export const googleShimSource = template('google.tsx');
 export const pagesShimSource = template('pages.tsx');
 /** Runs a request-time loader. */

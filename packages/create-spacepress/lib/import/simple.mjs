@@ -1,5 +1,6 @@
 // Which code can be left out: only forms known to do nothing else. Everything not listed here counts as doing something.
 import { isFunction, keyOf, unwrap } from './ast.mjs';
+import { isType } from './scope.mjs';
 
 const LITERAL = /^(String|Numeric|Boolean|Null)Literal$/;
 const PARTS = { TemplateLiteral: (node) => node.expressions, ArrayExpression: (node) => node.elements, LogicalExpression: (node) => [node.left, node.right], BinaryExpression: (node) => [node.left, node.right], ConditionalExpression: (node) => [node.test, node.consequent, node.alternate] };
@@ -32,7 +33,7 @@ function callable(raw, names, more) {
 /** Whether statements are only simple expressions and constants, which become `names` for the next ones. */
 export function simpleStatements(statements, names, more) {
   return statements.every((item) => {
-    if (/^(TS|EmptyStatement)/.test(item.type)) return true;
+    if (isType(item) || item.type === 'EmptyStatement') return true;
     if (item.type === 'ExpressionStatement') return simple(item.expression, names, more);
     return item.type === 'VariableDeclaration' && item.kind === 'const' && item.declarations.every(({ id, init }) => {
       if (id.type !== 'Identifier' || names.has(id.name) || !simple(init, names, more)) return false;

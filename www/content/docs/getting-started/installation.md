@@ -85,6 +85,7 @@ These need your changes before the import can run:
 - **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
 - **Build plugins.** Babel plugins that write code, such as Relay's or Linaria's, and Turbopack loaders. SpacePress runs neither. Babel steps that only remove types are fine, and so is a Turbopack alias that gives one package another's name.
 - **Parallel routes, `getInitialProps` and React 17 or older.** Change these in your app first.
+- **`ScriptOnce` and the devtools in TanStack's default template.** Its blank template (`--blank`) imports as it is. In the default one, move the theme script into a `.client.ts` file and remove the devtools from `__root.tsx`.
 
 React components reach the first HTML in two ways:
 

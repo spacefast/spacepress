@@ -31,7 +31,7 @@ fn render_diags(ds: &[diag::Diag], root: &Path) -> String {
 fn compile_ok(root: &Path) -> pipeline::Built {
     let entry = root.join("spacepress.config.ts");
     let program = loader::load(&entry).unwrap_or_else(|d| panic!("load failed:\n{}", diag::render(&d, root)));
-    pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None)
+    pipeline::build(root, &program, || Ok(pipeline::Previous::none()))
         .unwrap_or_else(|ds| panic!("build failed:\n{}", render_diags(&ds, root)))
 }
 
@@ -39,7 +39,7 @@ fn compile_err(root: &Path) -> String {
     let entry = root.join("spacepress.config.ts");
     match loader::load_all(&entry) {
         Err(ds) => render_diags(&ds, root),
-        Ok(program) => match pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None) {
+        Ok(program) => match pipeline::build(root, &program, || Ok(pipeline::Previous::none())) {
             Err(ds) => render_diags(&ds, root),
             Ok(_) => panic!("expected build failure for {}", root.display()),
         },

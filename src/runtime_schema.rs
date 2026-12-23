@@ -1078,7 +1078,7 @@ mod tests {
             let fs = Rc::new(crate::wasm::Memory::new(files));
             let program = crate::loader::load_from(fs, &project.join("spacepress.config.ts"))
                 .map_err(|diagnostics| diagnostics.into_iter().next().expect("a diagnostic"))?;
-            pipeline::build(project, &program, || Ok(Previous::none()), |_| None)
+            pipeline::build(project, &program, || Ok(Previous::none()))
                 .map_err(|diagnostics| diagnostics.into_iter().next().expect("a diagnostic"))
         })
     }
@@ -1338,7 +1338,7 @@ mod tests {
                 &project.join("spacepress.config.ts"),
             )
             .map_err(|d| d.into_iter().next().expect("a diagnostic"))?;
-            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None)
+            pipeline::build(&project, &program, || Ok(Previous::none()))
                 .map(|built| built.schema)
                 .map_err(|d| d.into_iter().next().expect("a diagnostic"))
         })
@@ -1439,7 +1439,7 @@ mod tests {
                 &project.join("spacepress.config.ts"),
             )
             .map_err(|d| d.into_iter().next().expect("a diagnostic"))?;
-            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None)
+            pipeline::build(&project, &program, || Ok(Previous::none()))
                 .map(|built| built.schema)
                 .map_err(|d| d.into_iter().next().expect("a diagnostic"))
         })
@@ -1502,7 +1502,7 @@ mod tests {
                 &project.join("spacepress.config.ts"),
             )
             .map_err(|d| d.into_iter().next().expect("a diagnostic"))?;
-            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None)
+            pipeline::build(&project, &program, || Ok(Previous::none()))
                 .map(|built| built.schema)
                 .map_err(|d| d.into_iter().next().expect("a diagnostic"))
         })

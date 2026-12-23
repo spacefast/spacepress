@@ -140,7 +140,7 @@ export function Part3Ecosystem() {
         />
         <p>
           The <code>product()</code> declaration connects the catalog to Markdown files. WooCommerce handles
-          orders. For a cart in an external React app, import <code>createCartHooks</code> from the generated <code>sp/_generated/client/cart-react.ts</code> and pass in React. The resulting <code>useCartCount()</code> hook gives you the count for a cart link. See the <Link href="/docs/integrations/woocommerce">WooCommerce guide</Link>.
+          orders. For a cart in an external React app, import <code>createCartHooks</code> from the generated <code>sp/_generated/client/cart-react</code> and pass in React. The resulting <code>useCartCount()</code> hook gives you the count for a cart link. See the <Link href="/docs/integrations/woocommerce">WooCommerce guide</Link>.
         </p>
       </HandbookChapter>
 

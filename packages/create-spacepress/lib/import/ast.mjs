@@ -290,7 +290,7 @@ export function runsCode(program, statement) {
     // Reading a property runs its getter, if some file here has one. The same goes for its own toString or iterator.
     if (program.getters && /^(MemberExpression|ObjectPattern)$/.test(node.type)) found = true;
     if (program.converters && converted(node).some((item) => !fixed(item, program))) found = true;
-    if (found || /^TS/.test(node.type)) return /^TS(As|Satisfies|NonNull)Expression$/.test(node.type) ? undefined : false;
+    if (found || isType(node)) return false;
     if (isFunction(node) || /^(Object|Class)(Private)?Method$/.test(node.type)) {
       // A callback given to an array method runs now. Other functions run later.
       return callsBack(parent, node) ? undefined : false;
@@ -338,7 +338,7 @@ export function effects(program, except) {
   return program.body.filter((statement) => {
     if (statement === except || quietLog(program, statement)) return false;
     if (!DECLARES.test(statement.type)) return statement.expression?.type !== 'AssignmentExpression' || statement.expression.left.property?.name !== 'displayName';
-    if (/^(Import|Export|Function|TS|Empty)/.test(statement.type)) return false;
+    if (/^(Import|Export|Function|Empty)/.test(statement.type) || isType(statement)) return false;
     return units(statement).some((unit) => { const names = bound(unit); return runsCode(program, unit) && !found.some((use) => use.part !== unit && !use.write && names.has(use.name)); });
   });
 }

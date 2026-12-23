@@ -54,6 +54,7 @@ export function planPages(plan, files, markdown) {
     if (/\.(test|spec|stories)$/.test(name(file))) continue;
     plan.current = file;
     if (/%[0-9a-f]{2}/i.test(route) || route.split('/').some((part) => /^[_.(@]/.test(part))) { plan.block(file, 'SpacePress folders can\'t use this name. Rename it'); continue; }
+    if (/\.mdoc$/.test(file)) { plan.block(file, 'this Markdoc page has no automatic SpacePress equivalent. Turn it into plain Markdown, or a page in JavaScript'); continue; }
     if (/^api(\/|$)/.test(name(file))) { api(plan, file, route); continue; }
     if (/\.mdx$/.test(file) && mdxPage(plan, file)) { plan.routes.push({ path: `/${route}`, file }); page(plan, file, route, app, `${posix.join('sp/app', route)}/page.tsx`); continue; }
     if (/\.mdx?$/.test(file)) { plan.routes.push({ path: `/${route}`, file }); markdown(plan, file, posix.join('sp/app', route)); continue; }

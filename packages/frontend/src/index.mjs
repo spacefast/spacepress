@@ -600,7 +600,8 @@ function readFields(el) {
   const fields = fieldsOf(el);
   const active = fields.indexOf(document.activeElement);
   const changed = fields.map((field) => field.type === "checkbox" || field.type === "radio" ? field.checked !== field.defaultChecked && { checked: field.checked }
-    : field.type !== "file" && (field.localName === "select" ? [...field.options].some((option) => option.selected !== option.defaultSelected) : field.value !== field.defaultValue) && { value: field.value });
+    : field.localName === "select" ? [...field.options].some((option) => option.selected !== option.defaultSelected) && { options: [...field.options].map((option) => [option.value, option.selected]) }
+    : field.type !== "file" && field.value !== field.defaultValue && { value: field.value });
   if (active < 0 && !changed.some(Boolean)) return null;
   let range;
   try { range = active < 0 ? undefined : [fields[active].selectionStart, fields[active].selectionEnd]; } catch { /* not a text field */ }
@@ -613,9 +614,16 @@ function writeFields(el, { shape, changed, active, range }) {
     const field = fields[i];
     if (!was) return;
     if ("checked" in was) { if (field.checked !== was.checked) field.click(); return; }
+    if (was.options) {
+      const options = [...field.options];
+      if (options.length !== was.options.length || options.some((option, at) => option.value !== was.options[at][0])) return;
+      options.forEach((option, at) => { if (field.multiple || was.options[at][1]) option.selected = was.options[at][1]; });
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
     // Through the prototype, so React sees the change and tells the component.
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, was.value);
-    field.dispatchEvent(new Event(field.localName === "select" ? "change" : "input", { bubbles: true }));
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   });
   if (active >= 0) {
     fields[active].focus({ preventScroll: true });
@@ -1017,9 +1025,11 @@ let islandBuilds = Promise.resolve();
 
 // Visitors get the HTML of a drawn island, so one that reads a private variable must find it empty, as
 // it does in the browser. What stays is public or belongs to the system.
-const drawable = /^(PUBLIC_.*|NODE_ENV|LC_.*|LANG|TZ|PATH|HOME|USERPROFILE|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR)$/i;
+const drawable = /^(PUBLIC_.*|NODE_ENV|LC_.*|LANG|TZ)$/;
+// Windows writes these in any case, such as Path.
+const system = new RegExp('^(PATH|HOME|USERPROFILE|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR)$', process.platform === 'win32' ? 'i' : '');
 function hidePrivateVariables() {
-  const hidden = Object.entries(process.env).filter(([name]) => !drawable.test(name));
+  const hidden = Object.entries(process.env).filter(([name]) => !drawable.test(name) && !system.test(name));
   for (const [name] of hidden) delete process.env[name];
   return () => { for (const [name, value] of hidden) process.env[name] ??= value; };
 }

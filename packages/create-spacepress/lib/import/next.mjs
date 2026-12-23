@@ -3,7 +3,8 @@ import { posix } from 'node:path';
 import { Code, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
 import { layoutGuard } from './guard.mjs';
-import { hostRules, nextConfig } from './hosting.mjs';
+import { hostRules, nextConfig, onlyCalls } from './hosting.mjs';
+import { fileRobots, sameRobots } from './robots.mjs';
 import { planPages, writeStatic } from './pages.mjs';
 import { claimRoute } from './claim.mjs';
 import { island, serverModule } from './server.mjs';
@@ -17,18 +18,38 @@ export const isNext = (project) => Boolean(project.dependency('next'));
 
 export function planNext(plan) {
   const { project } = plan;
-  const appDir = ['app', 'src/app'].find((dir) => project.files.some((file) => file.startsWith(`${dir}/`) && /\/(page|route|layout)\.\w+$/.test(file)));
-  const all = project.files.filter((file) => /^(src\/)?pages\/.+\.([jt]sx?|mdx?)$/.test(file));
-  const pages = all.filter((file) => file.startsWith(all.some((name) => name.startsWith('pages/')) ? 'pages/' : 'src/pages/'));
+  const rules = nextConfig(plan);
+  /** Whether Next.js takes this file for a route or a layout. It passes over the others without a word. */
+  const served = (file) => rules.extensions.includes(/[^.]*$/.exec(file)[0]);
+  const ROUTE = /\/(page|route|layout|template|default|loading|error|global-error|not-found)\.([jt]sx?|mdx?|mdoc)$/;
+  const isRoute = (dir) => (file) => file.startsWith(`${dir}/`) && ROUTE.test(file);
+  let appDir = ['app', 'src/app'].find((dir) => project.files.some(isRoute(dir)));
+  const inPages = (dir) => project.files.filter((file) => file.startsWith(`${dir}/`) && /\.([jt]sx?|mdx?|mdoc)$/.test(file));
+  const pagesDir = inPages('pages').length ? 'pages' : 'src/pages';
+  const pages = inPages(pagesDir).filter(served);
+  const passed = [...(appDir ? project.files.filter(isRoute(appDir)) : []), ...inPages(pagesDir)].filter((file) => !served(file));
+  for (const file of passed) {
+    const why = `Next.js doesn't serve this file, because pageExtensions leaves out ${/[^.]*$/.exec(file)[0]}`;
+    // SpacePress refuses to build beside a pages/ folder.
+    if (file.startsWith('pages/')) plan.block(file, `${why}. Move it out of pages/, or delete it`);
+    else plan.note(file, `${why}. It stays where it is and isn't part of the site`);
+  }
+  if (appDir && !project.files.some((file) => isRoute(appDir)(file) && served(file))) appDir = undefined;
   if (!appDir && !pages.length) { plan.block('app', 'found no app/ or pages/ folder with pages'); return; }
   // The layout in app/ never wrapped pages/. A route group keeps it that way.
   const group = appDir && pages.length ? '(app)' : '';
   const source = project.files.find((file) => /^(tsconfig|jsconfig)\.json$/.test(file));
   plan.jsxSource = source && project.json(source).compilerOptions?.jsxImportSource;
   hostRules(plan);
-  const telemetry = (file) => { const { imports, program } = project.module(file); return imports.every((item) => /^(@vercel\/otel|@opentelemetry\/.+)$/.test(item.source)) && program.body.every((item) => /^Import/.test(item.type) || item.declaration?.id?.name === 'register'); };
+  const telemetry = (file) => {
+    const { imports, program } = project.module(file);
+    const rest = program.body.filter((item) => !/^Import/.test(item.type));
+    const register = rest.length === 1 && rest[0].type === 'ExportNamedDeclaration' && rest[0].declaration;
+    const fn = register?.declarations ? register.declarations.length === 1 && unwrap(register.declarations[0].init) : register;
+    return isFunction(fn) && (fn.id ?? register.declarations?.[0].id)?.name === 'register' && fn.body.type === 'BlockStatement' && fn.body.body.length > 0
+      && imports.every((item) => /^(@vercel\/otel|@opentelemetry\/.+)$/.test(item.source)) && onlyCalls(fn.body.body, imports);
+  };
   for (const file of project.files) if (/^(src\/)?instrumentation\.[cm]?[jt]s$/.test(file) && telemetry(file)) { plan.moved.add(file); plan.note(file, 'left out: it only sets up OpenTelemetry for the Next.js server, which no longer runs'); } else if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'this file runs before every request and may protect pages. Replace it with `export const access` in the layouts it guards, then delete it');
-  const rules = nextConfig(plan);
   if (pages.length) planPages(plan, pages, markdown);
   if (!appDir) { forward(plan, rules); finish(plan); return; }
 
@@ -38,7 +59,13 @@ export function planNext(plan) {
     if (!dir) continue;
     const route = dir.slice(appDir.length + 1);
     if (route.split('/').some((part) => part.startsWith('_'))) continue;
-    if (!['page', 'layout', 'route', 'template', 'default', 'loading', 'error', 'global-error', 'not-found', 'robots', 'sitemap', 'manifest', 'icon', 'apple-icon', 'favicon', 'opengraph-image', 'twitter-image'].includes(name)) continue;
+    // icon1.png and icon2.png are icons too.
+    const kind = name.replace(/^((?:apple-)?icon|(?:opengraph|twitter)-image)\d$/, '$1');
+    if (ROUTE.test(file) && !served(file)) continue;
+    if (ext === 'mdoc') { plan.block(file, 'this Markdoc page has no automatic SpacePress equivalent. Turn it into page.tsx, or plain Markdown'); continue; }
+    if (!['page', 'layout', 'route', 'template', 'default', 'loading', 'error', 'global-error', 'not-found', 'robots', 'sitemap', 'manifest', 'icon', 'apple-icon', 'favicon', 'opengraph-image', 'twitter-image'].includes(kind)) continue;
+    // Next.js reads these two only at the root.
+    if (['robots', 'manifest'].includes(name) && route) continue;
     if (route.split('/').some((part) => part.startsWith('@') || /^\(\.+\)/.test(part))) { plan.block(file, 'parallel and intercepted routes have no SpacePress equivalent. Render this part from its page'); continue; }
     if (/%[0-9a-f]{2}/i.test(route)) { plan.block(file, 'SpacePress folders can\'t escape characters with %. Rename this folder'); continue; }
     routes.push({ file, route, name, ext });
@@ -60,7 +87,8 @@ export function planNext(plan) {
     else if (name === 'not-found') { if (route) { plan.moved.add(file); plan.note(file, 'SpacePress has one 404 page, sp/app/not-found.tsx. This nested one was left out'); } else simple(plan, file, 'sp/app/not-found.tsx'); }
     else if (name === 'error') errorPage(plan, file, out);
     else if (name === 'loading' || name === 'global-error' || name === 'default') { plan.moved.add(file); if (name === 'loading') plan.note(file, 'left out: a SpacePress page arrives complete, so there is no loading state'); }
-    else if (['robots', 'sitemap', 'manifest'].includes(name)) { plan.moved.add(file); plan.note(file, name === 'manifest' ? 'left out: put a manifest.webmanifest in public/ and link it in metadata' : `left out: WordPress serves its own ${name === 'robots' ? 'robots.txt' : 'sitemap'}. Check it before you launch`); }
+    else if (name === 'robots') { plan.moved.add(file); if (ext === 'txt' || served(file)) sameRobots(plan, file, ext === 'txt' ? undefined : fileRobots(plan, file)); }
+    else if (['sitemap', 'manifest'].includes(name)) { plan.moved.add(file); plan.note(file, name === 'manifest' ? 'left out: put a manifest.webmanifest in public/ and link it in metadata' : 'left out: WordPress serves its own sitemap. Check it before you launch'); }
     else plan.block(file, `${name}.${ext} has no automatic SpacePress equivalent`);
   }
   plan.current = undefined;

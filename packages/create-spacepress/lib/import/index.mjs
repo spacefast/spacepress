@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
-import { BACKUP, apply, leaves, undo } from './apply.mjs';
+import { BACKUP, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { Project, isScript, isStyle, relativeImport } from './project.mjs';
@@ -429,6 +429,7 @@ export async function importApp(args, version) {
   const directories = args.filter((arg) => !arg.startsWith('-'));
   if (unknown || directories.length > 1) throw new Error(usage);
   const root = resolve(directories[0] ?? '.');
+  if (flags.has('--undo-import') && flags.size > 1) throw new Error('--undo-import takes no other options. It puts the files back right away. Nothing was changed.');
   const say = (text) => { if (!flags.has('--json')) process.stdout.write(text); };
   if (!existsSync(join(root, 'package.json'))) throw new Error(`${root} has no package.json. Run this in the app's own folder.`);
   if (flags.has('--undo-import')) { const { count, left } = await undo(root); say(`Your app is back as it was: ${count} file${count === 1 ? '' : 's'} restored. Run your package manager's install to bring its packages back.\n${left.includes('.sp') ? 'The .sp folder still holds the local SpacePress site and what you wrote in it. Delete it if you don\'t need that.\n' : ''}${left.includes('sp') ? 'The sp folder still holds files the import didn\'t write.\n' : ''}`); return 0; }
@@ -467,6 +468,7 @@ export async function importApp(args, version) {
       report.next = `${manager} run dev`;
       if (!flags.has('--no-install')) {
         const code = await run(manager, ['install'], root);
+        await installed(root);
         if (code !== 0) throw new Error(`The app was converted, but ${manager} install failed. Fix the error above and run ${manager} install. The files the import replaced are in ${BACKUP}.`);
       }
     }

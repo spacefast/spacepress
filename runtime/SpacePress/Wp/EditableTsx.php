@@ -10,6 +10,8 @@ use SpacePress\Html;
 use SpacePress\HttpError;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
+use SpacePress\Render\Cache;
+use SpacePress\Render\Reads;
 use SpacePress\Sync\GitDispatch;
 
 /**
@@ -180,6 +182,8 @@ final class EditableTsx {
 		if ( ( self::$preview['route'] ?? null ) === $route && self::$preview['blog'] === $blog ) {
 			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key );
 		}
+		// Every read, an unedited page's and a memoized one too: the first edit changes this render.
+		Reads::option( $self->option( $route ) );
 		if ( ! isset( $self->values[ $blog ][ $route ] ) ) {
 			$entry                           = $self->entry( $route );
 			$self->values[ $blog ][ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
@@ -200,6 +204,35 @@ final class EditableTsx {
 		$items = self::value( $route, $key );
 
 		return null === $items ? $literal : new JsArray( array_map( static fn ( $item ) => is_array( $item ) ? new JsObject( $item ) : $item, $items ) );
+	}
+
+	/**
+	 * What a render read besides rows, without the edited text. Whether the redirect to a page's one
+	 * address may be shared goes by this: the text shown there is no part of that redirect.
+	 *
+	 * @param list<string> $also
+	 * @return list<string>
+	 */
+	public static function without_text( array $also ): array {
+		$text = null === self::$instance ? null : 'option:' . self::$instance->prefix();
+
+		return null === $text ? $also : array_values( array_filter( $also, static fn ( string $read ): bool => ! str_starts_with( $read, $text ) ) );
+	}
+
+	/**
+	 * What a render of $route at $uri read besides rows, for the read index: a save names the page's own
+	 * address itself, so its text needs no record there. Every other URL that shows the text does.
+	 *
+	 * @param list<string> $also
+	 * @return list<string>
+	 */
+	public static function recorded( array $also, string $route, string $uri ): array {
+		$page = self::$instance?->pages[ $route ] ?? null;
+		if ( null === $page || wp_parse_url( home_url( AppRouter::address( $page['path'] ) ), PHP_URL_PATH ) !== $uri ) {
+			return $also;
+		}
+
+		return array_values( array_diff( $also, array( 'option:' . self::$instance->option( $route ) ) ) );
 	}
 
 	public static function has_route( string $route ): bool {
@@ -468,7 +501,7 @@ final class EditableTsx {
 					}
 					unset( $this->values[ $blog ][ $route ] );
 					try {
-						self::on_blog( $blog, static fn () => clean_post_cache( $id ) );
+						Runtime::on_blog( $blog, static fn () => clean_post_cache( $id ) );
 					} catch ( \Throwable $error ) {
 						// Keep the original save error and let the other rollback callbacks run.
 						error_log( '[spacepress] TSX page ' . $id . ' rolled back but cache cleanup failed: ' . $error::class );
@@ -502,15 +535,18 @@ final class EditableTsx {
 				$overrides[ $key ] = $attrs[ $key ];
 			}
 		}
-		if ( $overrides === $entry['overrides'] ) {
-			return;
+		// The same text saved again still purges: the last purge may not have reached the host.
+		if ( $overrides !== $entry['overrides'] ) {
+			$this->store( $route, $id, $overrides, $entry );
+			// The dispatch job and its Action Scheduler delivery must commit with the document.
+			GitDispatch::notify();
 		}
-		$this->store( $route, $id, $overrides, $entry );
-		// The dispatch job and its Action Scheduler delivery must commit with the document.
-		GitDispatch::notify();
 		// Purges collects URLs now and flushes them only after the transaction commits.
+		// The page's own address needs no record, and copies cached before text was recorded have none.
 		$url = home_url( $page['path'] );
 		Purges::announce( array( $url, trailingslashit( $url ) ) );
+		Cache::pageWritten( $page['path'] );
+		Cache::optionWritten( $this->option( $route ) );
 	}
 
 	public static function can_export(): bool {
@@ -588,8 +624,12 @@ final class EditableTsx {
 			&& get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'];
 	}
 
+	private function prefix(): string {
+		return 'sp_' . $this->plugin->schema->name() . '_tsx_';
+	}
+
 	private function option( string $route ): string {
-		return 'sp_' . $this->plugin->schema->name() . '_tsx_' . hash( 'sha256', $route );
+		return $this->prefix() . hash( 'sha256', $route );
 	}
 
 	private function entry( string $route ): array {
@@ -615,21 +655,6 @@ final class EditableTsx {
 			: update_option( $key, $entry, true );
 		if ( ! $saved || $this->entry( $route ) !== $entry ) {
 			throw new HttpError( 500, 'tsx_save_failed', __( 'The page could not be saved. Try again.' ) );
-		}
-	}
-
-	/** A plugin can update another blog's page and switch back before the transaction ends. */
-	private static function on_blog( int $blog, callable $callback ): void {
-		$switched = get_current_blog_id() !== $blog;
-		try {
-			if ( $switched ) {
-				switch_to_blog( $blog );
-			}
-			$callback();
-		} finally {
-			if ( $switched ) {
-				restore_current_blog();
-			}
 		}
 	}
 
@@ -663,7 +688,7 @@ final class EditableTsx {
 			remove_filter( "option_{$key}", $read, PHP_INT_MIN );
 			try {
 				if ( $saved ) {
-					self::on_blog( $blog, $evict );
+					Runtime::on_blog( $blog, $evict );
 				}
 			} finally {
 				unset( $this->values[ $blog ][ $route ] );

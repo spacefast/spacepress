@@ -6414,6 +6414,63 @@ CODE
 		check( 'MySQL named-lock holder still rejects expired lease when row owner changed', $stolen_mysql_caught );
 	}
 
+	// A transaction longer than the lease (a large content seed) keeps it, and the row is renewed
+	// once the transaction has ended, whether it committed or rolled back.
+	$held    = new ReflectionProperty( \SpacePress\Wp\Connection::class, 'heldLeases' );
+	$in_long = static function ( bool $undo ) use ( $conn, $locksTable, $held ): array {
+		return $conn->locked(
+			'phase5:long',
+			0,
+			static function () use ( $conn, $locksTable, $held, $undo ): array {
+				// Most of the lease has passed: 5 seconds are left, in the row and in memory.
+				$left   = time() + 5;
+				$leases = $held->getValue( $conn );
+				$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( $left, 'phase5:long' ) );
+				$leases['phase5:long']['expires'] = $left;
+				$held->setValue( $conn, $leases );
+				$inside = 0;
+				try {
+					$conn->transaction(
+						static function () use ( $conn, $held, $undo, &$inside ): void {
+							$conn->run( 'SELECT 1' );
+							$inside = $held->getValue( $conn )['phase5:long']['expires'];
+							if ( $undo ) {
+								throw new DomainException( 'undo' );
+							}
+						}
+					);
+				} catch ( DomainException ) {
+				}
+				$row = $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:long' ) )[0];
+
+				return array( $inside - $left > 60, (int) $row['expires_at'] - $left > 60 );
+			}
+		);
+	};
+	eq( 'a long transaction keeps its lease, and its row is renewed', $in_long( false ), array( true, true ) );
+	eq( 'a long transaction that rolls back keeps its lease, and its row is renewed', $in_long( true ), array( true, true ) );
+	if ( $conn->sqlite() ) {
+		$stolen_in_transaction = false;
+		try {
+			$conn->locked(
+				'phase5:long_stolen',
+				0,
+				static function () use ( $conn, $locksTable, $held ): void {
+					$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( str_repeat( 'b', 32 ), time() + 60, 'phase5:long_stolen' ) );
+					$leases = $held->getValue( $conn );
+					$leases['phase5:long_stolen']['expires'] = time();
+					$held->setValue( $conn, $leases );
+					$conn->transaction( static fn () => $conn->run( 'SELECT 1' ) );
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+			$stolen_in_transaction = true;
+		} finally {
+			$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:long_stolen' ) );
+		}
+		check( 'a long transaction does not take back a lease another worker holds', $stolen_in_transaction );
+	}
+
 	// Review regression: network locks (`spacepress-network:...`) use `$wpdb->base_prefix` even when site prefix differs.
 	$wpdb_ref       = $conn->wpdb();
 	$orig_prefix    = $wpdb_ref->prefix;

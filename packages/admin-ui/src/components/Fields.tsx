@@ -177,6 +177,7 @@ function ReferenceField({
   const client = useAdminClient();
   const [query, setQuery] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [opened, setOpened] = useState(0);
   const [picked, setPicked] = useState<{
     client: typeof client;
     reference: Column["reference"];
@@ -212,12 +213,12 @@ function ReferenceField({
       }
       return client.searchMedia(search, signal);
     },
-    [client, column.reference?.collection, column.reference?.column, search],
+    [client, column.reference?.collection, column.reference?.column, search, opened],
   );
 
   const selected = scalar(value);
   const choices = options.kind === "ready" && search === (query ?? "") ? options.value : [];
-  // Closing a search reloads page one, which may never include the picked row.
+  // Closing a search or reopening reloads page one, which may never include the picked row.
   // Only keep the label for this value and source, and prefer fresher results.
   const retained =
     picked?.client === client &&
@@ -228,8 +229,8 @@ function ReferenceField({
       : undefined;
   const match = choices.find((o) => o.value === selected);
   if (picked && !retained) setPicked(undefined);
-  else if (picked && match && match.label !== picked.option.label) {
-    setPicked({ ...picked, option: match });
+  else if (match && match.label !== retained?.label) {
+    setPicked({ client, reference: column.reference, option: match });
   }
   const selectedOption = match ?? retained ??
     (value != null ? { value: selected, label: `#${selected} (current)` } : null);
@@ -257,6 +258,8 @@ function ReferenceField({
         }}
         onOpenChange={(open) => {
           if (!open) setQuery(null);
+          // Records and media can be added after the form loads, so ask again.
+          else setOpened((count) => count + 1);
         }}
         onValueChange={(next, details) => {
           if (details.reason === "escape-key") return details.cancel();

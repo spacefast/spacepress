@@ -11,7 +11,7 @@ import {
   Textarea,
   TextareaControl,
 } from "@wordpress/ui";
-import { Fragment, Suspense, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { Component, Fragment, Suspense, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
 import {
@@ -212,6 +212,17 @@ export function useFieldDrafts(tree?: FieldTree): FieldDrafts {
     });
   }, []);
   return { drafts: current, change, valid: current.size === 0 };
+}
+
+/** Shows `content` when a control fails, such as an editor that didn't load after a release. */
+class Fallback extends Component<{ content: ReactNode; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override render() {
+    return this.state.failed ? this.props.content : this.props.children;
+  }
 }
 
 function FileField({
@@ -757,21 +768,8 @@ function FieldInput({
       next === "" && !c.required && (["email", "url", "date"].includes(c.type) || c.min !== undefined);
     onChange(clears ? null : next);
   };
-  if (c.type === "richText" && RichTextField) {
-    return (
-      <Suspense fallback={<p role="status" className="sp-ui-help">Loading {c.label.toLowerCase()}…</p>}>
-        <RichTextField
-          column={c}
-          value={scalar(value)}
-          disabled={disabled}
-          invalid={invalid}
-          onChange={changeText}
-        />
-      </Suspense>
-    );
-  }
   if (c.multiline || c.type === "richText") {
-    return (
+    const plain = (
       <TextareaControl
         label={c.label}
         description={c.help}
@@ -783,6 +781,20 @@ function FieldInput({
         aria-invalid={invalid || undefined}
         onValueChange={changeText}
       />
+    );
+    if (c.type !== "richText" || !RichTextField) return plain;
+    return (
+      <Fallback content={plain}>
+        <Suspense fallback={<p role="status" className="sp-ui-help">Loading {c.label.toLowerCase()}…</p>}>
+          <RichTextField
+            column={c}
+            value={scalar(value)}
+            disabled={disabled}
+            invalid={invalid}
+            onChange={changeText}
+          />
+        </Suspense>
+      </Fallback>
     );
   }
   if (isTime(c)) {

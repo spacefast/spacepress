@@ -285,6 +285,7 @@ describe("rich text", () => {
     for (const html of [
       "<!-- wp:paragraph --><p>Block</p><!-- /wp:paragraph -->",
       '<p class="lead">Styled</p>',
+      "<ul><li><p>Spaced</p></li></ul>",
       '<p><img src="https://example.com/a.jpg" alt=""></p>',
       "<table><tbody><tr><td>Cell</td></tr></tbody></table>",
       "<p>Before</p><iframe src=\"https://example.com\"></iframe>",
@@ -312,6 +313,26 @@ describe("rich text", () => {
     edit({ body: { type: "richText" } }, { body });
     expect(await screen.findByDisplayValue(body)).toBeVisible();
     screen.getByText(/edited as HTML/);
+  });
+
+  test("an editor that fails to load leaves the text as HTML and the form usable", async () => {
+    const log = jest.spyOn(console, "error").mockImplementation(() => {});
+    const { client } = site();
+    const Broken = lazy(() => Promise.reject(new Error("Failed to fetch")));
+    render(
+      <AdminClientProvider client={client} richText={Broken}>
+        <DocumentForm
+          fields={columns({ name: { type: "text" }, body: { type: "richText" } })}
+          initial={{ name: "Trip", body: "<p>Hello</p>" }}
+          editing
+          disabled={false}
+          submit={async () => {}}
+        />
+      </AdminClientProvider>,
+    );
+    expect(await screen.findByDisplayValue("<p>Hello</p>")).toBeEnabled();
+    expect(screen.getByDisplayValue("Trip")).toBeEnabled();
+    log.mockRestore();
   });
 
   test("required text is asked for on saving", async () => {

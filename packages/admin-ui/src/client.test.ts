@@ -525,6 +525,39 @@ describe("@spacepress/admin-ui client & transports", () => {
     expect(client.viewLink({ ...notes, columns: columns({ _link: { type: "text" } }) }, row)).toBeUndefined();
   });
 
+  test("links an older WordPress route leaves as they were are saved through the SpacePress route", async () => {
+    const trips: Collection = {
+      name: "trips", label: "Trips", primaryKey: "id", kindType: "post", title: "title",
+      columns: columns({
+        title: { type: "text" },
+        moodIds: { type: "refList", references: { collection: "moods", column: "id" } },
+      }),
+      access: {},
+    };
+    let stored = [3];
+    let keepsLinks = false;
+    const { transport, calls } = mockTransport(({ path, body }) => {
+      const sent = (body ?? {}) as { moodIds?: number[]; meta?: { moodIds?: number[] } };
+      if (path === "/spacepress/v1/trips/8") {
+        stored = sent.moodIds ?? stored;
+        return { status: 200, headers: {}, body: { data: { id: 8, moodIds: stored } } };
+      }
+      expect(path).toBe("/wp/v2/sp_trips/8");
+      if (keepsLinks) stored = sent.meta?.moodIds ?? stored;
+      return { status: 200, headers: {}, body: { id: 8, title: { raw: "New" }, meta: { moodIds: stored } } };
+    });
+    const client = new SpacepressAdminClient({ transport, native: { trips: { path: "/wp/v2/sp_trips" } } });
+    expect(await client.save(trips, { title: "New", moodIds: [7, 3] }, "8")).toMatchObject({ title: "New", moodIds: [7, 3] });
+    expect(calls.map(({ method, path }) => [method, path])).toEqual([
+      ["POST", "/wp/v2/sp_trips/8"],
+      ["PATCH", "/spacepress/v1/trips/8"],
+    ]);
+    expect(calls[1]!.body).toEqual({ moodIds: [7, 3] });
+    keepsLinks = true;
+    expect(await client.save(trips, { moodIds: [] }, "8")).toMatchObject({ moodIds: [] });
+    expect(calls).toHaveLength(3);
+  });
+
   test("facade list reads continuation cursor when perPage=100 reaches the API limit cap", async () => {
     const notes: Collection = {
       name: "notes",

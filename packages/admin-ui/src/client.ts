@@ -733,8 +733,23 @@ export class SpacepressAdminClient {
       body: isNative ? this.toNative(c, values) : values,
     });
     return isNative
-      ? this.fromNative(c, payload)
+      ? this.saveDroppedLinks(c, values, this.fromNative(c, payload))
       : this.fromFacadeRecord(c, payload);
+  }
+
+  /** WordPress's route on an older SpacePress answers 200 but keeps a list of links as it was. */
+  private async saveDroppedLinks(c: Collection, values: Row, saved: Row): Promise<Row> {
+    const ids = (value: unknown) => (Array.isArray(value) ? value : []).join();
+    const dropped = Object.keys(values).filter(
+      (key) => c.columns[key]?.type === "refList" && key in saved && ids(saved[key]) !== ids(values[key]),
+    );
+    if (!dropped.length) return saved;
+    const row = await this.requestRow({
+      path: this.facadePath(c, String(saved[c.primaryKey])),
+      method: "PATCH",
+      body: Object.fromEntries(dropped.map((key) => [key, values[key]])),
+    });
+    return { ...saved, ...Object.fromEntries(dropped.map((key) => [key, row[key]])) };
   }
 
   async remove(c: Collection, id: string): Promise<void> {

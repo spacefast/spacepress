@@ -83,7 +83,7 @@ export function isEditable(value: string): boolean {
     ),
   );
   const after = parse(holder.innerHTML);
-  unwrapItems(before);
+  // As it would be saved: a paragraph of its own in a list item would be lost.
   unwrapItems(after);
   return canonical(before) === canonical(after);
 }

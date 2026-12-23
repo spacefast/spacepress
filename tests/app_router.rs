@@ -10318,7 +10318,7 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             ),
             (
                 "sp/schema.ts",
-                "import { collection, extend, f } from \"spacepress\";\n// A filter without its value: nobody reads these, and other lists still answer.\nexport const memos = collection({ title: f.text() }, { title: \"title\", access: { read: ({ user }) => { const ids: number[] = user ? [] : []; return { author: ids[0]! }; } } });\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\n",
+                "import { collection, extend, f, table } from \"spacepress\";\nexport const projects = table({ name: f.text(), open: f.boolean().default(true) });\n// A filter without its value: nobody reads these, and other lists still answer.\nexport const memos = collection({ title: f.text() }, { title: \"title\", access: { read: ({ user }) => { const ids: number[] = user ? [] : []; return { author: ids[0]! }; } } });\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional(), project: f.ref(projects).optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" }, OR: [{ project: { isNull: true } }, { project: { open: true } }] } } });\n",
             ),
             (
                 "sp/app/layout.tsx",
@@ -10435,6 +10435,10 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     }
     assert_eq!(filter_seen["lists"]["purged"], serde_json::json!([true, true, true]));
     assert_eq!(filter_seen["lists"]["after"], false);
+    assert_eq!(
+        filter_seen["lists"]["empty listing"],
+        serde_json::json!([false, true, true])
+    );
 
     for (kind, marker) in [("root", "ROOT-CHROME"), ("group", "GROUP-CHROME")] {
         let app = &seen[kind];

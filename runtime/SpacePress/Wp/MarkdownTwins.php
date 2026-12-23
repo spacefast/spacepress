@@ -393,7 +393,14 @@ final class MarkdownTwins {
 			$app             = AppRouter::instance()?->twin( self::html_url(), $reads, $also, $search );
 			if ( null === $app ) {
 				// What its blocks list ({@see Listings}): a write to those rows changes this copy too.
-				[$status, $body] = \SpacePress\Render\Reads::during( self::document( ... ), $reads, $also );
+				[$status, $body] = \SpacePress\Render\Reads::during(
+					static function (): array {
+						Listings::replay();
+						return self::document();
+					},
+					$reads,
+					$also
+				);
 				$search          = array();
 			} else {
 				[$status, $body] = $app;

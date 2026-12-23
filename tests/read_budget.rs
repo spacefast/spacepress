@@ -71,6 +71,11 @@ fn prepare_www(work: &Path, project: &Path) {
     // checks Cargo.toml against the two npm packages: the copy keeps them where it looks.
     copy(&root().join("scripts/release"), &work.join("scripts/release"));
     std::fs::copy(root().join("Cargo.toml"), work.join("Cargo.toml")).unwrap();
+    // It also compares the release series the compiler and the runtime declare.
+    for file in ["src/platform.rs", "runtime/SpacePress/Schema.php"] {
+        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(root().join(file), work.join(file)).unwrap();
+    }
     for package in ["packages/cli", "packages/create-spacepress"] {
         std::fs::create_dir_all(work.join(package)).unwrap();
         std::fs::copy(

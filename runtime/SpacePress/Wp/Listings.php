@@ -23,6 +23,8 @@ use SpacePress\Viewer;
  *   (`content.rendered` in REST, a block preview). Everything outside it sees
  *   every row: wp-admin, REST's own queries (which have their own checks), cron, WP-CLI, the
  *   migrations and install checks on `init`, and a write in progress.
+ * - Core's REST routes for search, comments and media ask for the same condition ({@see VISIBLE}): their
+ *   own checks don't know the rule, or leave the hidden ones in the total.
  * - What: the rule and nothing else, as {@see CoreAccess::admits()} asks for a post's own page.
  *   WordPress still decides which statuses a query lists, and lists a post with a password.
  * - How: a condition in the query's SQL, so counts and pages are right and no post is asked about on
@@ -39,6 +41,9 @@ final class Listings {
 	/** The cache group whose last change stands for the rows of the app's own tables. */
 	private const ROWS = 'sp_rows';
 
+	/** The query argument with which a REST route asks for what its reader may read. */
+	private const VISIBLE = 'sp_visible';
+
 	/** @var array<string, string> post type => its kind, for the kinds with a read rule */
 	private static array $kinds = array();
 	/** The site the kinds are of: another site of the network has its own app, or none. */
@@ -49,6 +54,8 @@ final class Listings {
 	private static bool $trusted = false;
 	/** WP_Embed asks for an embed next, which it stores for every visitor ({@see embed()}). */
 	private static bool $storing = false;
+	/** @var list<array{0: array<string, array{ids: list<int|string>, listed: bool}>, 1: list<string>}> what conditions read before any render recorded it: the main query's */
+	private static array $before = array();
 	/** @var array<string, array{0: string, 1: array<string, array{ids: list<int|string>, listed: bool}>, 2: list<string>}> conditions by kind, table alias and filter, with what they read */
 	private static array $compiled = array();
 
@@ -58,9 +65,7 @@ final class Listings {
 		self::$site     = get_current_blog_id();
 		foreach ( $plugin->schema->collections() as $name => $spec ) {
 			$type = $spec['wp']['postType'] ?? null;
-			$rule = Access::collectionRules( $spec )['read'];
-			if ( is_string( $type ) && CoreAccess::collectionIn( $plugin->schema, $type ) === (string) $name
-				&& 'anyone' !== ( $rule['role'] ?? null ) && true !== ( $rule['allow'] ?? null ) ) {
+			if ( is_string( $type ) && CoreAccess::collectionIn( $plugin->schema, $type ) === (string) $name && self::ruled( $spec ) ) {
 				self::$kinds[ $type ] = (string) $name;
 			}
 		}
@@ -78,6 +83,7 @@ final class Listings {
 			'shutdown',
 			static function (): void {
 				self::$answering = false;
+				self::$before    = array();
 			},
 			PHP_INT_MIN,
 			0
@@ -92,7 +98,12 @@ final class Listings {
 		add_filter( 'get_next_post_where', $adjacent, PHP_INT_MAX );
 		add_filter( 'getarchives_where', static fn ( mixed $where ): mixed => is_string( $where ) ? $where . self::condition( $GLOBALS['wpdb']->posts ) : $where, PHP_INT_MAX );
 		add_action( 'pre_get_comments', array( self::class, 'comments' ), PHP_INT_MAX );
-		add_filter( 'comments_clauses', array( self::class, 'comment_clauses' ), PHP_INT_MAX );
+		add_filter( 'comments_clauses', array( self::class, 'comment_clauses' ), PHP_INT_MAX, 2 );
+		foreach ( array( 'rest_post_search_query', 'rest_comment_query', 'rest_attachment_query' ) as $hook ) {
+			add_filter( $hook, static fn ( mixed $args ): mixed => is_array( $args ) ? array( self::VISIBLE => true ) + $args : $args, PHP_INT_MAX );
+		}
+		add_filter( 'rest_request_before_callbacks', array( self::class, 'terms_of' ), PHP_INT_MAX, 3 );
+		add_filter( 'rest_prepare_nav_menu_item', array( self::class, 'menu_item' ), PHP_INT_MAX, 2 );
 		add_filter( 'is_post_embeddable', array( self::class, 'embeddable' ), PHP_INT_MAX, 2 );
 		add_filter( 'embed_oembed_html', array( self::class, 'embed' ), PHP_INT_MAX, 2 );
 		add_filter(
@@ -122,6 +133,13 @@ final class Listings {
 				}
 			}
 		);
+	}
+
+	/** Whether a kind's read rule can keep a record from anyone. */
+	public static function ruled( array $spec ): bool {
+		$rule = Access::collectionRules( $spec )['read'];
+
+		return 'anyone' !== ( $rule['role'] ?? null ) && true !== ( $rule['allow'] ?? null );
 	}
 
 	/** Whether a query made now is part of what a visitor is shown. */
@@ -156,14 +174,15 @@ final class Listings {
 	 * the rows the visitor may read. Empty outside a render, and when the rules leave nothing out.
 	 *
 	 * @param ?list<string> $types the post types the query names, or null when it may hold any
+	 * @param bool          $asked a REST route asked for it ({@see VISIBLE}), so it needs no render
 	 */
-	private static function condition( string $alias, ?array $types = null ): string {
+	private static function condition( string $alias, ?array $types = null, bool $asked = false ): string {
 		$kinds = null === $types ? self::$kinds : array_intersect_key( self::$kinds, array_fill_keys( $types, true ) );
-		if ( array() === $kinds || ! self::rendering() ) {
+		if ( array() === $kinds || ! ( $asked ? ! self::$trusted && get_current_blog_id() === self::$site : self::rendering() ) ) {
 			return '';
 		}
 
-		return self::trusted(
+		$ask = static fn (): string => self::trusted(
 			static function () use ( $kinds, $alias ): string {
 				global $wpdb;
 				$viewer = self::viewer();
@@ -181,6 +200,20 @@ final class Listings {
 				return $wpdb->remove_placeholder_escape( $sql );
 			}
 		);
+		if ( Reads::recording() ) {
+			return $ask();
+		}
+		$sql            = Reads::during( $ask, $reads, $also );
+		self::$before[] = array( $reads, $also );
+
+		return $sql;
+	}
+
+	/** A render that shows what the main query found depends on what its condition read, also when it found nothing. */
+	public static function replay(): void {
+		foreach ( self::$before as [$reads, $also] ) {
+			Reads::replay( $reads, $also );
+		}
 	}
 
 	/** SQL for the rows of a kind its read rule lets the visitor read: empty for every row, null for none. */
@@ -250,7 +283,16 @@ final class Listings {
 			return '';
 		}
 
-		return self::condition( $GLOBALS['wpdb']->posts, $any || array() === $types || in_array( '', $types, true ) ? null : $types );
+		$asked = true === $query->get( self::VISIBLE );
+		$posts = $GLOBALS['wpdb']->posts;
+		if ( $asked && array( 'attachment' ) === $types ) {
+			// As core hides the files of a private post, but not from whoever uploaded them.
+			$sql = self::condition( 'sp_on', null, true );
+
+			return '' === $sql ? '' : $GLOBALS['wpdb']->prepare( ' AND (%i.post_author = %d OR ', $posts, get_current_user_id() ) . self::on( "$posts.post_parent", $sql ) . ')';
+		}
+
+		return self::condition( $posts, $any || array() === $types || in_array( '', $types, true ) ? null : $types, $asked );
 	}
 
 	/** `posts_clauses_request`, last. */
@@ -291,13 +333,12 @@ final class Listings {
 			return $posts;
 		}
 		$kept = self::readable( $posts, $sql );
-		$lost = count( $posts ) - count( $kept );
-		if ( $lost > 0 && (int) $query->found_posts > 0 ) {
-			// The total is the plugin's: only what this page of it lost is known.
-			$query->found_posts = max( count( $kept ), (int) $query->found_posts - $lost );
-			if ( (int) $query->get( 'posts_per_page' ) > 0 ) {
-				$query->max_num_pages = (int) ceil( $query->found_posts / (int) $query->get( 'posts_per_page' ) );
-			}
+		if ( count( $kept ) < count( $posts ) && (int) $query->found_posts <= count( $posts ) && (int) $query->max_num_pages < 2 && (int) $query->get( 'paged' ) < 2 ) {
+			// The plugin found no more than these, so the numbers are known, and a search whose only match
+			// is hidden says so to nobody. On more pages only the plugin knows how many are left: changing
+			// its numbers by what this page lost would drop the last page and differ from page to page.
+			$query->found_posts   = min( (int) $query->found_posts, count( $kept ) );
+			$query->max_num_pages = min( (int) $query->max_num_pages, count( $kept ) );
 		}
 
 		return $kept;
@@ -353,22 +394,64 @@ final class Listings {
 
 	/** `pre_get_comments`: WordPress caches comments by the query's arguments, so the condition joins them. */
 	public static function comments( \WP_Comment_Query $query ): void {
-		$sql = self::condition( 'sp_on' );
+		$sql = self::condition( 'sp_on', null, true === ( $query->query_vars[ self::VISIBLE ] ?? null ) );
 		if ( '' !== $sql ) {
 			$query->query_vars['cache_domain'] = ( $query->query_vars['cache_domain'] ?? 'core' ) . ':' . md5( $sql . wp_cache_get_last_changed( 'posts' ) );
 		}
 	}
 
 	/** `comments_clauses`: Latest Comments names the post each comment is on. */
-	public static function comment_clauses( mixed $clauses ): mixed {
+	public static function comment_clauses( mixed $clauses, mixed $query = null ): mixed {
 		global $wpdb;
-		$sql = is_array( $clauses ) ? self::condition( 'sp_on' ) : '';
+		$sql = is_array( $clauses ) ? self::condition( 'sp_on', null, $query instanceof \WP_Comment_Query && true === ( $query->query_vars[ self::VISIBLE ] ?? null ) ) : '';
 		if ( '' !== $sql ) {
 			$where            = trim( (string) ( $clauses['where'] ?? '' ) );
-			$clauses['where'] = ( '' === $where ? '' : "($where) AND " ) . "(EXISTS (SELECT 1 FROM {$wpdb->posts} sp_on WHERE sp_on.ID = {$wpdb->comments}.comment_post_ID{$sql}) OR NOT EXISTS (SELECT 1 FROM {$wpdb->posts} sp_post WHERE sp_post.ID = {$wpdb->comments}.comment_post_ID))";
+			$clauses['where'] = ( '' === $where ? '' : "($where) AND " ) . self::on( "{$wpdb->comments}.comment_post_ID", $sql );
 		}
 
 		return $clauses;
+	}
+
+	/** SQL: what is on post `$column` is on one that `$sql` lets through, there called `sp_on`, or on none. */
+	private static function on( string $column, string $sql ): string {
+		$posts = $GLOBALS['wpdb']->posts;
+
+		return "(EXISTS (SELECT 1 FROM $posts sp_on WHERE sp_on.ID = $column$sql) OR NOT EXISTS (SELECT 1 FROM $posts sp_post WHERE sp_post.ID = $column))";
+	}
+
+	/** Whether a file is attached to a record its reader may not read, as {@see of()} decides for the list. */
+	public static function withholds_file( \WP_Post $file ): bool {
+		$user = get_current_user_id();
+
+		return ( 0 === $user || $user !== (int) $file->post_author ) && self::hides( (int) $file->post_parent ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Two variables.
+	}
+
+	/** `rest_prepare_nav_menu_item`: whoever can edit posts can list these. An item without a label of its own has the record's title. */
+	public static function menu_item( mixed $response, mixed $item = null ): mixed {
+		if ( ! $response instanceof \WP_REST_Response || ! is_object( $item ) || 'post_type' !== ( $item->type ?? null ) || ! self::hides( (int) ( $item->object_id ?? 0 ) ) ) {
+			return $response;
+		}
+		$data = $response->get_data();
+		if ( isset( $data['url'] ) ) {
+			$data['url'] = '';
+		}
+		if ( isset( $data['title'] ) && '' === (string) get_post_field( 'post_title', (int) $item->ID, 'raw' ) ) {
+			$data['title'] = array_fill_keys( array_keys( (array) $data['title'] ), '' );
+		}
+		$response->set_data( $data );
+
+		return $response;
+	}
+
+	/** `rest_request_before_callbacks`: core lists the terms of any published post (`?post=`), whoever may read it. */
+	public static function terms_of( mixed $response, mixed $handler, mixed $request ): mixed {
+		$check = is_array( $handler ) ? $handler['permission_callback'] ?? null : null;
+		if ( null !== $response || ! $request instanceof \WP_REST_Request || ! is_array( $check ) || ! ( $check[0] ?? null ) instanceof \WP_REST_Terms_Controller
+			|| ! in_array( $request->get_method(), array( 'GET', 'HEAD' ), true ) || ! self::hides( absint( is_scalar( $request['post'] ) ? $request['post'] : 0 ) ) ) {
+			return $response;
+		}
+
+		return new \WP_Error( 'rest_forbidden_context', __( 'Sorry, you are not allowed to view terms for this post.' ), array( 'status' => rest_authorization_required_code() ) );
 	}
 
 	private static function admits( \WP_Post $post ): bool {

@@ -787,6 +787,10 @@ $target    = array_values( array_filter( (array) ( $page['records'] ?? array() )
 );
 check( 'an author can\'t trash another author\'s post through sync', 404 === $sx && get_post_status( $hello ) === 'publish', array( $sx, $px, get_post_status( $hello ) ) );
 
+$found = new WP_REST_Request( 'GET', '/wp/v2/search' );
+$found->set_query_params( array( 'search' => 'Hello native' ) );
+$found = rest_do_request( $found );
+eq( 'core\'s search finds a post with a permalink of the app\'s once', array( array_column( $found->get_data(), 'id' ), $found->get_headers()['X-WP-Total'] ), array( array( $hello ), 1 ) );
 // Without sp/app/ the theme renders these addresses, under the same rule.
 $wp->actAs( null );
 $both = array( 'post_status' => 'publish', 'post_name' => 'same-name' );
@@ -810,6 +814,21 @@ file_put_contents( WPMU_PLUGIN_DIR . '/print-loop.php', <<<'PHP'
 // What the query found, before a redirect goes to one post's address.
 isset( $_GET['name'] ) && add_action( 'template_redirect', static function (): void {
 	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $GLOBALS['wp_query']->posts, 'post_title' ), null ) );
+	exit;
+}, -10 );
+// A search service that knows no rule: `found` results, two to a page.
+isset( $_GET['found'] ) && add_filter( 'posts_pre_query', static function ( mixed $posts, WP_Query $query ): mixed {
+	if ( ! $query->is_main_query() ) {
+		return $posts;
+	}
+	$ids                  = array_slice( array_map( 'intval', explode( ',', $_GET['ids'] ) ), 0, (int) $_GET['found'] );
+	$query->found_posts   = count( $ids );
+	$query->max_num_pages = (int) ceil( count( $ids ) / 2 );
+	return array_slice( $ids, 2 * ( max( 1, (int) $query->get( 'paged' ) ) - 1 ), 2 );
+}, 10, 2 );
+isset( $_GET['found'] ) && add_action( 'template_redirect', static function (): void {
+	global $wp_query;
+	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $wp_query->posts, 'post_title' ), $wp_query->found_posts, $wp_query->max_num_pages ) );
 	exit;
 }, -10 );
 // A plugin that rewrites the page takes its own buffer back.
@@ -856,6 +875,10 @@ eq( 'a draft behind a hidden post of the same name stays hidden', $see( str_repl
 $trackback = wpHttp( $wp->url() . "/?p=$concealed&tb=1" );
 eq( 'a trackback address doesn\'t name a hidden post', array( $trackback['status'], $trackback['headers']['location'] ?? null ), array( 404, null ) );
 eq( 'a plugin can still rewrite the theme\'s page', $see( wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) . '?rewrite=1' ), array( 200, array( array( 'Rewritten' ), 'Rewritten' ), true ) );
+$service = static fn ( int $found, int $page = 1 ): mixed => $see( "/?s=any&found=$found&paged=$page&ids=$concealed,$open,$hello" )[1];
+eq( 'a search service whose only match is hidden finds nothing', $service( 1 ), array( array(), 0, 0 ) );
+eq( 'its one page of results counts what is shown', $service( 2 ), array( array( 'Open entry' ), 1, 1 ) );
+eq( 'on more pages its own numbers stand, the same on each', array( $service( 3 ), $service( 3, 2 ) ), array( array( array( 'Open entry' ), 3, 2 ), array( array( get_the_title( $hello ) ), 3, 2 ) ) );
 eq( 'robots.txt depends on no rule', $see( '/?robots=1' ), array( 200, null, false ) );
 $titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
 sort( $titles );

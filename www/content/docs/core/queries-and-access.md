@@ -181,19 +181,24 @@ The `read` rule of a collection, and of WordPress's own posts and pages, also co
 - archives, search results, sticky posts and previous and next links
 - `WP_Query`, `get_posts()`, `get_pages()`, `get_comments()` and `wp_get_archives()` in a theme or plugin
 - embeds of a post from the same site, a post's `/embed/` page and its oEmbed answer
+- WordPress's REST API, including search, comments, media and the terms of a post
 
-Each visitor sees the records the rule lets them read, and counts and page numbers match. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
+Each visitor sees the records the rule lets them read, and counts and page numbers match. If a plugin answers a list itself, such as an external search service, hidden records are left out of each page, but the plugin's own total and page count can still include them. Filter by the rule in that service if the numbers matter. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
 
 A page below a hidden parent page is left out of `get_pages()` lists too, because WordPress builds those from the top page down.
 
 When the rule is a function, archives and other pages your theme renders stay out of shared caches. Pages in `sp/app/` and WordPress pages inside its layout can still be shared, and a write to a record the rule looks at purges them.
 
-This filter doesn't apply in wp-admin, scheduled jobs, WP-CLI, or plugin code that runs before WordPress has parsed the request. wp-admin's post lists, SpacePress's API and WordPress's REST routes for posts and collections check the rule themselves. WordPress's REST routes for pages and for search don't, so set a page to private if it must stay out of those.
+This filter doesn't apply in wp-admin, scheduled jobs, WP-CLI, or plugin code that runs before WordPress has parsed the request. wp-admin's post lists, SpacePress's API and WordPress's REST routes check the rule themselves.
+
+Once pages or one of their fields has a `read` rule, `/wp/v2/pages` answers as `/wp/v2/posts` does. A page the reader may not read is not found, and so is a page with a password unless the request has it. Fields with their own `read` rule are left out. Without a rule, WordPress's own answers don't change.
 
 These can also show that a hidden record exists, or name it:
 
 - SQL that a plugin writes itself, and code that loads one post by its ID with `get_post()`
-- a classic menu item that links to the record, which shows its title
+- a classic menu item that links to the record, which shows its title on the page
+- the address of a page below a hidden page, which contains the hidden page's slug
+- the file of an attachment, for whoever has its address
 - the days marked in the Calendar block
 - post counts, such as those of a category, tag or author
 

@@ -500,6 +500,50 @@ fn native_posts_run_on_wordpress() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// tests/php/native_rest_rules_test.php: core's REST routes, with a read rule on WordPress's posts and
+/// pages that answers yes or no, and with one that returns a filter for everyone but editors.
+#[test]
+fn core_rest_follows_the_read_rule() {
+    let run = |name: &str, rule: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sp")).unwrap();
+        std::fs::write(
+            dir.path().join("spacepress.config.ts"),
+            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"rest{name}\", admin: false }});\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("sp/schema.ts"),
+            format!("import {{ extend, f }} from \"spacepress\";\nexport const posts = extend(\"posts\", {{ access: {{ read: {rule} }} }});\nexport const pages = extend(\"pages\", {{ fields: {{ internal: f.text().optional().access({{ read: \"editor\" }}) }}, access: {{ read: {rule} }} }});\n"),
+        )
+        .unwrap();
+        let out = first().args(["build", "--quiet"]).arg(dir.path()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("php")
+            .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/native_rest_rules_test.php"))
+            .arg(dir.path().join("sp/dist/wp-content"))
+            .arg(name)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| run("members", "\"authenticated\""));
+        scope.spawn(|| {
+            run(
+                "filter",
+                "({ user }) => user?.role === \"editor\" || user?.role === \"admin\" ? true : { title: { ne: \"Hidden by app\" } }",
+            );
+        });
+    });
+}
+
 #[test]
 fn taxonomy_sync_is_supported_with_persistent_term_identity() {
     let out = first()

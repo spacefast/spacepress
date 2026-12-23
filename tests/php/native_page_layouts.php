@@ -324,6 +324,18 @@ if ( isset( $plugin->schema->collections()['posts']['access']['read'] ) ) {
 		$lists['purged']   = $purges( '/latest/', static fn () => wp_update_post( array( 'ID' => $open, 'post_title' => 'Hidden by app' ) ) );
 		$lists['purged'][] = in_array( '/latest.md', $GLOBALS['test_purged'], true );
 		$lists['after']    = str_contains( fetch_page( "$url/latest/" )['body'], 'Open entry' );
+		// A listing with nothing in it for a visitor depends on the rule too: the entry's project opens.
+		$project = \SpacePress\db()->insert( 'projects', array( 'name' => 'Launch', 'open' => false ), true )[0]['id'];
+		$waiting = $publish( 'Waiting entry', array( 'post_type' => 'post', 'post_category' => array( wp_create_category( 'Quiet' ) ) ) );
+		\SpacePress\db()->update( 'posts', array( 'project' => $project ), array( 'id' => $waiting ), true );
+		$quiet                  = static fn (): bool => str_contains( fetch_page( "$url/category/quiet.md" )['body'], 'Waiting entry' );
+		$lists['empty listing'] = array( $quiet() );
+		\SpacePress\Wp\Purges::flush();
+		$GLOBALS['test_purged'] = array();
+		\SpacePress\db()->update( 'projects', array( 'open' => true ), array( 'id' => $project ), true );
+		\SpacePress\Wp\Purges::flush();
+		$GLOBALS['wp_object_cache']->save();
+		array_push( $lists['empty listing'], in_array( '/category/quiet.md', $GLOBALS['test_purged'], true ), $quiet() );
 	}
 }
 

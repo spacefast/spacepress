@@ -117,9 +117,17 @@ PHP,
 			'host' => <<<'PHP'
 <?php
 // The host's page caches: Batcache, marked on the response when told to drop it, and a purge listener.
-$GLOBALS['batcache'] = new stdClass();
+$GLOBALS['batcache'] = (object) array( 'cancel' => false );
+// As Batcache does: its buffer starts first, holds the whole answer, and stores what is there when it ends.
+if ( isset( $_SERVER['HTTP_X_TEST_STORE'] ) ) {
+	ob_start( static function ( string $body ): string {
+		file_put_contents( WP_CONTENT_DIR . '/stored.json', json_encode( $GLOBALS['batcache']->cancel ? null : preg_grep( '/^cache-control/i', headers_list() ) ) );
+		return $body;
+	} );
+}
 function batcache_clear_url( string $url ): void {}
 function batcache_cancel(): void {
+	$GLOBALS['batcache']->cancel = true;
 	if ( ! headers_sent() ) {
 		header( 'X-Test-Batcache: cancel' );
 	}
@@ -137,7 +145,7 @@ function test_once( callable $call ): void {
 }
 add_filter( 'wp_using_themes', static fn ( bool $use ): bool => $use && ! isset( $_SERVER['HTTP_X_TEST_NO_THEME'] ) );
 // Plugins that act on one hook each: `X-Test-Plugin: <hook> <what>, <hook> <what>`.
-foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'rss2_head', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
 		$plugins = array();
 		foreach ( explode( ', ', $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) as $plugin ) {
@@ -158,6 +166,12 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'wp', 'te
 			'argument' => header( 'Cache-Control: public, max-age=300, no-cache="Set-Cookie"' ),
 			'untidy'  => header( 'Cache-Control: max-age=0; private' ),
 			'cookie'  => setcookie( 'seen', '1' ),
+			'exits'   => exit,
+			'throws'  => throw new RuntimeException( 'half a page' ),
+			'flushes' => ob_flush(),
+			// Another answer opened inside this one.
+			'opens'   => \SpacePress\Render\Cache::guard( 'public, max-age=0, s-maxage=300', true ),
+			'closes'  => \SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false ),
 			'filter'  => $value['Cache-Control'] = 'private',
 			// The same policy, written another way.
 			'adds'    => $value['Cache-Control'] .= ', no-transform',
@@ -276,10 +290,51 @@ eq( '/llms.txt too', $answer( '/llms.txt', 'init asks' ), $kept );
 eq( 'and a route handler\'s public answer', $answer( '/data.json', 'init asks' ), $kept );
 
 // What another plugin sends later does not take the request back.
-foreach ( array( 'init asks, wp_loaded public', 'init session, wp_loaded public', 'wp_head asks, wp_footer public', 'wp_head session, wp_body_open public', 'wp_head session, wp_footer public', 'wp_body_open session, wp_footer public', 'template_redirect asks, wp_footer public', 'wp session, template_redirect public', 'template_redirect session, sp_app_rendered public', 'sp_app_rendered session, wp_head public' ) as $plugins ) {
+foreach ( array( 'wp_headers filter, send_headers public', 'send_headers asks, wp public', 'send_headers session, wp public', 'init asks, wp_loaded public', 'init session, wp_loaded public', 'wp_head asks, wp_footer public', 'wp_head session, wp_body_open public', 'wp_head session, wp_footer public', 'wp_body_open session, wp_footer public', 'template_redirect asks, wp_footer public', 'wp session, template_redirect public', 'template_redirect session, sp_app_rendered public', 'sp_app_rendered session, wp_head public' ) as $plugins ) {
 	eq( "a page stays private after $plugins", $answer( '/plain/', $plugins ), $kept );
 	eq( "and one WordPress has no post for, $plugins", $answer( '/items/one/', $plugins ), $kept );
 }
+// A page that is private already has the last word too, whoever made it private.
+foreach ( array( '/asks/', '/raw/', '/shortcode/', '/cookie/', '/plain/?undeclared=1' ) as $path ) {
+	foreach ( array( 'wp_head public', 'wp_footer public', 'wp_footer opens' ) as $plugin ) {
+		eq( "$path stays private after $plugin", $answer( $path, $plugin ), $kept );
+	}
+}
+eq( 'an answer opened inside a page can make it private', $answer( '/plain/', 'wp_footer closes' ), $kept );
+eq( 'and no more public than it was', $answer( '/plain/', 'wp_footer opens' ), $public );
+// A page that does not reach its end, or whose first part has left.
+eq( 'a page cut short is not shared', $answer( '/plain/', 'wp_footer exits' ), $kept );
+eq( 'nor one that fails half-way', array_slice( $answer( '/plain/', 'wp_footer throws' ), 1 ), array_slice( $kept, 1 ) );
+eq( 'nor one flushed before its end', $answer( '/plain/', 'wp_body_open flushes' ), $kept );
+eq( 'whatever is sent after that', $answer( '/plain/', 'wp_body_open flushes, wp_footer public', 'X-Test-Store: 1' ), $kept );
+// The feed's template runs hooks as well, with a theme and without one.
+foreach ( array( 'rss2_head asks', 'rss2_head session', 'wp session, rss2_head public' ) as $plugin ) {
+	eq( "a feed is private after $plugin", $answer( '/feed/', $plugin ), $kept );
+	eq( "and without a theme, $plugin", $answer( '/feed/', $plugin, 'X-Test-No-Theme: 1' ), $kept );
+}
+// A validator belongs to the shared page alone.
+$conditional = static function ( string $plugin = '', ?string $tag = null ) use ( $url ): array {
+	$response = wpHttp( "$url/plain/", headers: array( "X-Test-Plugin: $plugin", ...( null === $tag ? array() : array( "If-None-Match: $tag" ) ) ) );
+	return array( $response['status'], $response['headers']['etag'][0] ?? null, $response['headers']['cache-control'][0] ?? null, '' === $response['body'] );
+};
+$tag = $conditional()[1];
+check( 'a shared page has an ETag', is_string( $tag ), $tag );
+eq( 'and answers it with an empty 304 no cache keeps', $conditional( '', $tag ), array( 304, $tag, $private, true ) );
+eq( 'a page that turns private has none and is sent whole', $conditional( 'wp_footer asks', $tag ), array( 200, null, $private, false ) );
+// What Batcache finds when its own buffer ends, after the page's.
+$kept_by_batcache = static function ( string $path, string $plugin = '' ) use ( $answer, $site ): mixed {
+	$answer( $path, $plugin, 'X-Test-Store: 1' );
+	$found = json_decode( (string) file_get_contents( $site->content . '/stored.json' ), true );
+	return null === $found ? null : array_values( $found );
+};
+eq( 'Batcache keeps a shared page with its policy', $kept_by_batcache( '/plain/' ), array( "Cache-Control: $shared" ) );
+foreach ( array( 'wp_footer asks', 'wp_footer session', 'wp_footer exits', 'wp_head session, wp_footer public' ) as $plugin ) {
+	eq( "and none after $plugin", $kept_by_batcache( '/plain/', $plugin ), null );
+}
+eq( 'nor a page that asked itself', $kept_by_batcache( '/asks/', 'wp_footer public' ), null );
+eq( 'nor a feed whose template asked', $kept_by_batcache( '/feed/', 'rss2_head asks' ), null );
+eq( 'HEAD tells the same as GET', wpHttp( "$url/plain/", 'HEAD' )['headers']['cache-control'], array( $shared ) );
+
 // Whole directive names count, whatever their argument.
 foreach ( array( 'named', 'quoted' ) as $what ) {
 	eq( "a page stays shared after a $what policy", $answer( '/plain/', "template_redirect $what" ), $public );
@@ -322,7 +377,7 @@ foreach ( array( 'init', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head'
 		eq( 'and the page is again after it stops', $stored(), array( 'plain' ) );
 	}
 }
-foreach ( array( 'init asks, wp_loaded public', 'wp_head asks, wp_footer public', 'wp_head session, wp_footer public' ) as $plugins ) {
+foreach ( array( 'init asks, wp_loaded public', 'send_headers asks, wp public', 'wp_head asks, wp_footer public', 'wp_head session, wp_footer public', 'wp_footer exits' ) as $plugins ) {
 	update_option( 'test_plugin', $plugins );
 	\SpacePress\Render\Prebuilt::build();
 	eq( "nothing is stored after $plugins", $stored(), array() );

@@ -2584,20 +2584,15 @@ final class AppRouter {
 			}
 		}
 		$cc          = null;
-		$has_edge    = false;
 		$has_etag    = false;
-		$has_expires = false;
 		$sets_cookie = false;
 		foreach ( $headers as $name => $value ) {
 			$lower = strtolower( (string) $name );
 			if ( 'cache-control' === $lower ) {
 				$cc = (string) $value;
-			} elseif ( strtolower( \SpacePress\Render\Cache::EDGE_HEADER ) === $lower ) {
-				$has_edge = true;
+				unset( $headers[ $name ] ); // Cache::guard() sends it.
 			} elseif ( 'etag' === $lower ) {
 				$has_etag = true;
-			} elseif ( 'expires' === $lower ) {
-				$has_expires = true;
 			} elseif ( 'set-cookie' === $lower ) {
 				$sets_cookie = true;
 			}
@@ -2609,7 +2604,6 @@ final class AppRouter {
 		$has_auth  = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| isset( $_SERVER['PHP_AUTH_USER'] );
-		$asked     = \SpacePress\Render\Cache::asked();
 		$is_public = 200 === $status
 			&& ! $this->rewritten_miss
 			&& ( 'GET' === $method || 'HEAD' === $method )
@@ -2618,7 +2612,7 @@ final class AppRouter {
 			&& ! \SpacePress\Render\Cache::refuses( $cc )
 			&& preg_match( '/(?:s-maxage|max-age)=([1-9]\d*)/i', $cc ) === 1
 			&& ! $sets_cookie
-			&& ! $asked
+			&& ! \SpacePress\Render\Cache::asked()
 			&& ! $has_auth
 			&& ! ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() )
 			&& ! isset( $_COOKIE['pll_language'] )
@@ -2626,10 +2620,6 @@ final class AppRouter {
 			&& ! \SpacePress\Render\Cache::viewerCookie()
 			&& ! ( function_exists( 'get_option' )
 				&& ! RoutePlan::sitePublic() );
-		if ( $asked && null !== $cc && ! \SpacePress\Render\Cache::refuses( $cc ) ) {
-			$headers                  = array_filter( $headers, static fn ( $name ): bool => strcasecmp( (string) $name, 'Cache-Control' ) !== 0, ARRAY_FILTER_USE_KEY );
-			$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
-		}
 		if ( $body instanceof \Closure ) {
 			// A verified attachment already has a digest. Never buffer it in Batcache
 			// or advertise a private request as a publicly reusable download.
@@ -2640,7 +2630,7 @@ final class AppRouter {
 				unset( $headers['Content-Length'], $headers['Content-Range'] );
 			}
 			if ( ! $is_public ) {
-				$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
+				$cc = \SpacePress\Render\Cache::PRIVATE;
 			}
 		}
 		// On public cacheable GET/HEAD route.ts responses, emit ETag + edge-safe 304 Not Modified
@@ -2649,7 +2639,7 @@ final class AppRouter {
 			$etag = \SpacePress\Validator::bytes( $body );
 			if ( \SpacePress\Validator::matches( $etag ) ) {
 				status_header( 304 );
-				\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+				\SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false );
 				foreach ( $headers as $name => $value ) {
 					$lower = strtolower( (string) $name );
 					if ( 'vary' === $lower || str_starts_with( $lower, 'access-control-' ) ) {
@@ -2662,18 +2652,11 @@ final class AppRouter {
 			$headers['ETag'] = $etag;
 		}
 		status_header( $status );
-		if ( $is_public && ! $has_expires ) {
-			header_remove( 'Expires' );
-		}
+		\SpacePress\Render\Cache::guard( $cc, $is_public );
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}
-		if ( ! $is_public ) {
-			header( \SpacePress\Render\Cache::EDGE_HEADER . ': no-cache', true );
-		} elseif ( ! $has_edge ) {
-			header( \SpacePress\Render\Cache::EDGE_HEADER . ': cache', true );
-		}
-		if ( ( ! $is_public || $body instanceof \Closure ) && function_exists( 'batcache_cancel' ) ) {
+		if ( $body instanceof \Closure && function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel();
 		}
 		if ( 'HEAD' !== $method ) {
@@ -2685,12 +2668,11 @@ final class AppRouter {
 	/** @param array<string, mixed> $head */
 	private function document( int $status, array $head, string $body ): never {
 		status_header( $status );
-		// What code asked for so far is remembered here: the headers below replace it.
-		\SpacePress\Render\Cache::asked();
 		if ( str_starts_with( $this->cacheControl, 'private' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			self::private_response();
+			self::private_response( \SpacePress\Render\Prebuilt::prerendering() );
+		} else {
+			\SpacePress\Render\Cache::guard( $this->cacheControl, true, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-		\SpacePress\Render\Cache::send( $this->cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		// Never store non-200 documents (such as short-TTL public 404s) in origin Batcache.
 		if ( 200 !== $status && function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel();
@@ -2698,7 +2680,6 @@ final class AppRouter {
 		if ( \SpacePress\Render\Prebuilt::prerendering() ) {
 			// The prebuild writes a file only from an answer the router rendered for it.
 			header( 'X-SpacePress-Prerendered: 1' );
-			\SpacePress\Render\Cache::prerendered();
 		}
 		header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
 		// SpacePress writes the only <title> and canonical for its pages.
@@ -2784,53 +2765,11 @@ final class AppRouter {
 		\SpacePress\Render\Ui::enqueue();
 		$this->scripts( $head );
 		if ( ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) === 'HEAD' ) {
+			\SpacePress\Render\Cache::complete();
 			exit;
-		}
-		// Held until the page is printed: what a hook asks for on the way decides its headers.
-		if ( str_starts_with( $this->cacheControl, 'public' ) || \SpacePress\Render\Prebuilt::prerendering() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			ob_start();
 		}
 		\SpacePress\Render\Forms::expire( 'document' );
 		$this->plain( $head, $body, $status );
-	}
-
-	private function finishPage( int $status ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( \SpacePress\Render\Prebuilt::prerendering() && ! headers_sent() ) {
-			if ( 200 === $status && \SpacePress\Render\Cache::asked() ) {
-				\SpacePress\Render\Prebuilt::unrecorded();
-			}
-			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
-		}
-		if ( str_starts_with( $this->cacheControl, 'public' ) && ! headers_sent() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			// Core or a plugin can enqueue a nonce or set a cookie while the document is printed.
-			\SpacePress\Render\Cache::finishPage( $this->cacheControl, $status ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			// Emit a fast xxh128 ETag on buffered 200 public HTML responses and answer conditional
-			// `If-None-Match` with 304 Not Modified. Mark the 304 itself private/no-cache so WP Cloud
-			// edge never caches a 304 and replays it to visitors without If-None-Match.
-			if ( 200 === $status && ob_get_level() > 0 && ! \SpacePress\Render\Prebuilt::prerendering() ) {
-				$still_public = false;
-				foreach ( headers_list() as $h ) {
-					if ( stripos( $h, 'Cache-Control:' ) === 0 ) {
-						$still_public = str_starts_with( trim( substr( $h, 14 ) ), 'public' );
-					}
-				}
-				if ( $still_public ) {
-					$buf = ob_get_contents();
-					if ( is_string( $buf ) && '' !== $buf ) {
-						\SpacePress\Content\Code::cache_public_blocks( $buf );
-						$etag = \SpacePress\Validator::bytes( $buf );
-						header( 'ETag: ' . $etag );
-						if ( \SpacePress\Validator::matches( $etag ) ) {
-							ob_end_clean();
-							status_header( 304 );
-							\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
-							header( 'ETag: ' . $etag );
-							exit;
-						}
-					}
-				}
-			}
-		}
 	}
 
 	/**
@@ -2865,8 +2804,7 @@ final class AppRouter {
 		$final_shareable = $shareable
 			&& '' !== $final_location
 			&& ! str_contains( $final_location, '?' )
-			&& in_array( $final_status, array( 301, 308 ), true )
-			&& ! \SpacePress\Render\Cache::asked();
+			&& in_array( $final_status, array( 301, 308 ), true );
 		self::send_redirect_cache( $final_shareable, $window );
 		return true;
 	}
@@ -2874,7 +2812,7 @@ final class AppRouter {
 	private static function send_redirect_cache( bool $shareable, int $window = \SpacePress\Render\Cache::WINDOW ): void {
 		if ( $shareable ) {
 			[$control] = \SpacePress\Render\Cache::policy( 200, true, false, $window );
-			\SpacePress\Render\Cache::send( $control );
+			\SpacePress\Render\Cache::guard( $control, true );
 			// Batcache's redirect hit path drops response headers and mishandles 308: keep redirects on the edge cache only.
 			if ( function_exists( 'batcache_cancel' ) ) {
 				batcache_cancel();
@@ -2882,14 +2820,11 @@ final class AppRouter {
 			return;
 		}
 		self::private_response();
-		\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
 	}
 
-	private static function private_response(): void {
+	private static function private_response( bool $hold = false ): void {
 		nocache_headers();
-		if ( function_exists( 'batcache_cancel' ) ) {
-			batcache_cancel();
-		}
+		\SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false, $hold );
 	}
 
 	/** The languages written right to left when their tag names no script. */
@@ -2975,7 +2910,10 @@ final class AppRouter {
 		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n";
 		wp_footer();
 		echo "</body>\n</html>\n";
-		$this->finishPage( $status );
+		// Code blocks are kept between requests only from a page everyone may see.
+		if ( \SpacePress\Render\Cache::complete() && 200 === $status ) {
+			\SpacePress\Content\Code::cache_public_blocks( (string) ob_get_contents() );
+		}
 		exit;
 	}
 }

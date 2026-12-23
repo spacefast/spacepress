@@ -360,11 +360,11 @@ final class Prebuilt {
 	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
 	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
 	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
-	 * The same for a render whose code asked for no caching.
+	 * The same for a render whose code asked for no caching, or that stopped before its end ($why).
 	 */
-	public static function unrecorded(): void {
+	public static function unrecorded( ?string $why = null ): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
-			self::refuse( Cache::asked() ? self::ASKED : self::UNRECORDED );
+			self::refuse( $why ?? ( Cache::asked() ? self::ASKED : self::UNRECORDED ) );
 		}
 	}
 

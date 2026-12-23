@@ -379,7 +379,8 @@ foreach ( array( 'redirect', 'swap' ) as $gate ) {
 	$out['layout keeps back'][ "region $gate" ] = $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ) )[0] );
 	$out['layout lets in'][ $gate ]             = array( $answer( "/gate/$gate/", $editor ), $answer( "/gate/$gate/doc/", $editor ), $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ), $editor )[0] ) );
 }
-$out['layout llms'] = str_contains( (string) file_get_contents( "$url/llms.txt" ), '/gate/' );
+// Every page below /gate/ is kept back in this build, except the late one.
+$out['layout llms'] = 1 === preg_match( '#/gate/(?!late/)#', (string) file_get_contents( "$url/llms.txt" ) );
 
 // A layout whose answer changes with the site's data. Its pages' status in WordPress follows at each
 // install check, a layout that fails changes nothing, and a Page an editor made private stays so.

@@ -1,3 +1,3 @@
 # Late doc
 
-NOTICE LATE
+Open to everyone in the first build.

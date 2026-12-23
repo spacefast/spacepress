@@ -1,6 +1,250 @@
 // Generated from runtime/client/index.ts by packages/client/scripts/sync.mjs.
 // @spacepress/client: zero-dependency fetch client supporting WordPress Abilities and SpacePress REST.
 
+const MIB = 1_048_576;
+const WHOLE = MIB;
+const SMALLEST_PART = MIB / 4;
+const ATTEMPTS = 8;
+const PART_TIMEOUT_MS = 180_000;
+export function uploadRequests(url, send = (input, init)=>globalThis.fetch(input, init)) {
+    return async ({ path, method, headers, body, signal })=>{
+        const res = await send(url + path, {
+            method,
+            headers: {
+                accept: "application/json",
+                ...headers
+            },
+            body,
+            signal
+        });
+        const text = await res.text();
+        let answer;
+        try {
+            answer = text === "" ? undefined : JSON.parse(text);
+        } catch  {}
+        if (res.ok && (text === "" || answer !== undefined)) return answer?.data;
+        throw Object.assign(new Error(String(answer?.detail ?? answer?.message ?? `HTTP ${res.status}`)), {
+            status: res.ok ? 0 : res.status,
+            code: typeof answer?.code === "string" ? answer.code : "http_error"
+        });
+    };
+}
+const statusOf = (e)=>{
+    const status = e?.status;
+    return typeof status === "number" ? status : 0;
+};
+const codeOf = (e)=>e?.code;
+function passing(e) {
+    const status = statusOf(e);
+    return [
+        0,
+        408,
+        425,
+        429,
+        460
+    ].includes(status) || status >= 500 || codeOf(e) === "upload_offset_mismatch" || status === 413 && codeOf(e) !== "payload_too_large" && codeOf(e) !== "quota_exceeded";
+}
+export async function sendFile(send, file, options = {}, fields = {}) {
+    const { signal, onProgress } = options;
+    const id = options.uploadId ?? randomId();
+    if (!/^[\w-]{22,64}$/.test(id)) throw new TypeError("uploadId takes 22 to 64 random letters, digits, - or _: crypto.randomUUID()");
+    signal?.throwIfAborted();
+    const filename = options.filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload");
+    const total = file.size;
+    const progress = (loaded)=>onProgress?.({
+            loaded,
+            total
+        });
+    const stored = (result)=>{
+        progress(total);
+        return result;
+    };
+    let failures = 0;
+    const failed = async (e)=>{
+        if (signal?.aborted) throw signal.reason;
+        if (!passing(e) || ++failures > ATTEMPTS) throw e;
+        await pause(Math.min(500 * 2 ** (failures - 1), 30_000) * (0.75 + Math.random() / 2), signal);
+    };
+    const whole = ()=>{
+        const form = new FormData();
+        form.append("file", file, filename);
+        for (const [name, value] of Object.entries(fields))form.append(name, value);
+        return send({
+            path: "",
+            method: "POST",
+            headers: {
+                "idempotency-key": id
+            },
+            body: form,
+            signal
+        });
+    };
+    let lost;
+    if (total <= WHOLE) {
+        progress(0);
+        try {
+            return stored(await whole());
+        } catch (e) {
+            if (signal?.aborted || !passing(e)) throw e;
+            lost = e;
+        }
+    }
+    let limit;
+    while(limit === undefined){
+        try {
+            const answer = await send({
+                path: "/tus",
+                method: "GET",
+                signal
+            });
+            limit = typeof answer?.chunkBytes === "number" ? answer.chunkBytes : 0;
+        } catch (e) {
+            if (codeOf(e) === "session_changed") throw e;
+            if (passing(e)) await failed(e);
+            else limit = 0;
+        }
+    }
+    if (limit <= 0) {
+        if (lost !== undefined) throw lost;
+        progress(0);
+        return stored(await whole());
+    }
+    const digest = await digestOf(file, signal);
+    const metadata = (more)=>Object.entries({
+            filename,
+            uploadId: id,
+            ...digest === undefined ? {} : {
+                digest
+            },
+            ...fields,
+            ...more
+        }).map(([name, value])=>`${name} ${base64(new TextEncoder().encode(value))}`).join(",");
+    const tus = {
+        "tus-resumable": "1.0.0"
+    };
+    let part = Math.min(WHOLE, limit);
+    let refusedSize = 0;
+    let begun = false;
+    let restarts = 0;
+    let offset;
+    let patch = true;
+    let through = false;
+    for(;;){
+        signal?.throwIfAborted();
+        const bytes = offset === undefined ? undefined : await file.slice(offset, offset + part).arrayBuffer();
+        const checksum = bytes && globalThis.crypto?.subtle ? base64(await sha256(bytes)) : undefined;
+        const started = Date.now();
+        try {
+            let state;
+            if (offset === undefined || bytes === undefined) {
+                state = await send({
+                    path: "/tus",
+                    method: "POST",
+                    headers: {
+                        ...tus,
+                        "upload-length": String(total),
+                        "upload-metadata": metadata(begun ? {
+                            same: "1"
+                        } : {})
+                    },
+                    signal
+                });
+                begun = true;
+            } else {
+                const headers = {
+                    ...tus,
+                    "content-type": "application/offset+octet-stream",
+                    "upload-offset": String(offset)
+                };
+                if (checksum !== undefined) headers["upload-checksum"] = `sha256 ${checksum}`;
+                if (!patch) headers["x-http-method-override"] = "PATCH";
+                state = await timed(PART_TIMEOUT_MS, signal, (limited)=>send({
+                        path: `/tus/${id}`,
+                        method: patch ? "PATCH" : "POST",
+                        headers,
+                        body: bytes,
+                        signal: limited
+                    }));
+                through = true;
+                failures = 0;
+                if (bytes.byteLength >= refusedSize) refusedSize = 0;
+                state ??= {
+                    offset: offset + bytes.byteLength,
+                    file: null
+                };
+                const took = Date.now() - started;
+                if (took < 4_000) part = Math.min(part * 2, limit);
+                else if (took > 15_000) part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
+            }
+            if (state?.file) return stored(state.file);
+            if (typeof state?.offset !== "number") throw new Error("The site did not say where the upload stands");
+            offset = state.offset;
+            progress(offset);
+        } catch (e) {
+            if (signal?.aborted) throw signal.reason;
+            offset = undefined;
+            if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
+            if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {
+                const size = part;
+                part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
+                if (statusOf(e) === 413 || refusedSize === size) limit = part;
+                refusedSize = size;
+                if (!through) {
+                    patch = !patch;
+                    if ([
+                        403,
+                        405,
+                        501
+                    ].includes(statusOf(e)) && codeOf(e) === "http_error" && !patch) continue;
+                }
+            }
+            await failed(e);
+        }
+    }
+}
+async function timed(ms, signal, run) {
+    const limited = new AbortController();
+    const stop = ()=>limited.abort(signal?.reason);
+    const timer = setTimeout(stop, ms);
+    signal?.addEventListener("abort", stop, {
+        once: true
+    });
+    try {
+        return await run(limited.signal);
+    } finally{
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+    }
+}
+function pause(ms, signal) {
+    const target = globalThis;
+    return new Promise((resolve, reject)=>{
+        const done = ()=>{
+            clearTimeout(timer);
+            target.removeEventListener?.("online", done);
+            signal?.removeEventListener("abort", done);
+            if (signal?.aborted) reject(signal.reason);
+            else resolve();
+        };
+        const timer = setTimeout(done, ms);
+        target.addEventListener?.("online", done);
+        signal?.addEventListener("abort", done);
+    });
+}
+const sha256 = async (bytes)=>new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+async function digestOf(file, signal) {
+    if (!globalThis.crypto?.subtle) return undefined;
+    const digests = new Uint8Array(Math.ceil(file.size / MIB) * 32);
+    for(let block = 0; block * MIB < file.size; block++){
+        signal?.throwIfAborted();
+        digests.set(await sha256(await file.slice(block * MIB, (block + 1) * MIB).arrayBuffer()), block * 32);
+    }
+    return Array.from(await sha256(digests), (byte)=>byte.toString(16).padStart(2, "0")).join("");
+}
+function base64(bytes) {
+    return btoa(Array.from(bytes, (byte)=>String.fromCharCode(byte)).join(""));
+}
+const randomId = ()=>Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte)=>byte.toString(16).padStart(2, "0")).join("");
 function registry() {
     const g = globalThis;
     return g.__spRealtime ??= {
@@ -420,7 +664,10 @@ export function createClient(SCHEMA, options = {}) {
         const sendNonce = sendsNonce(tokens);
         if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
         if (typeof body === "string") headers["content-type"] = "application/json";
-        for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
+        for (const [k, v] of Object.entries({
+            ...send.headers,
+            ...options.headers
+        }))headers[k.toLowerCase()] = v;
         if (cookie && site?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(site.user);
         const init = {
             method,
@@ -1999,13 +2246,18 @@ export function createClient(SCHEMA, options = {}) {
                 })
         };
     }
-    const upload = (route, file, fields, filename)=>{
-        const form = new FormData();
-        form.append("file", file, filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload"));
-        for (const [k, v] of Object.entries(fields))form.append(k, v);
-        return request("POST", route, {
-            form
-        });
+    const upload = (route, file, opts, fields)=>{
+        const from = currentSid();
+        return sendFile(async ({ path, method, headers, body, signal })=>{
+            if (currentSid() !== from && !(currentSid() === guestSid && guestFromSid === from)) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+            const answer = await request(method, route + path, {
+                headers,
+                form: body,
+                signal,
+                raw: true
+            });
+            return answer?.data;
+        }, file, opts, fields);
     };
     const client = {
         media: {
@@ -2013,9 +2265,9 @@ export function createClient(SCHEMA, options = {}) {
                     query: listParams(q)
                 }),
             get: (id)=>request("GET", `${API}/media/${seg(id)}`),
-            upload: (file, opts = {})=>upload(`${API}/media`, file, opts.alt !== undefined ? {
+            upload: (file, opts = {})=>upload(`${API}/media`, file, opts, opts.alt !== undefined ? {
                     alt: opts.alt
-                } : {}, opts.filename),
+                } : {}),
             update: (id, patch)=>request("PATCH", `${API}/media/${seg(id)}`, {
                     json: patch
                 }),
@@ -2024,7 +2276,7 @@ export function createClient(SCHEMA, options = {}) {
         files: Object.fromEntries(SCHEMA.buckets.map((bucket)=>[
                 bucket,
                 {
-                    upload: (file, opts = {})=>upload(`${API}/files/${seg(bucket)}`, file, {}, opts.filename),
+                    upload: (file, opts = {})=>upload(`${API}/files/${seg(bucket)}`, file, opts),
                     get: (id)=>request("GET", `${API}/files/${seg(bucket)}/${seg(id)}`),
                     delete: (id)=>request("DELETE", `${API}/files/${seg(bucket)}/${seg(id)}`)
                 }

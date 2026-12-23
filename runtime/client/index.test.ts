@@ -52,7 +52,7 @@ let mod: any;
 async function load(schemaTs: string): Promise<unknown> {
   const dir = mkdtempSync(join(tmpdir(), "spacepress-client-"));
   dirs.push(dir);
-  copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), join(dir, "index.ts"));
+  for (const file of ["index.ts", "uploads.ts"]) copyFileSync(join(dirname(fileURLToPath(import.meta.url)), file), join(dir, file));
   writeFileSync(join(dir, "schema.ts"), schemaTs);
   writeFileSync(join(dir, "types.ts"), TYPES_TS);
   return import(pathToFileURL(join(dir, "index.ts")).href);

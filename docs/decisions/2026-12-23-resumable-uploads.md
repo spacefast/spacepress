@@ -13,7 +13,7 @@ and five minutes. So the runtime answers a subset of [tus 1.0](https://tus.io/pr
 
 - Up to 1 MiB: the multipart request, as before, now with an `Idempotency-Key`. If its answer is lost,
   the client asks the tus route about the same key: it gets the stored file, or sends the bytes there.
-- Larger: tus. The client first asks `GET …/tus`, once per bucket. An older site answers 404 and gets the
+- Larger: tus. The client first asks `GET …/tus`. An older site answers 404 and gets the
   multipart request before any byte was sent. The question uses no new header, so another origin's
   preflight passes on an older site too. An older site ignores the key, so there a lost answer stays an error.
 
@@ -46,7 +46,7 @@ else at the end, because a part of a JSON or Office file does not show its type.
 ## Unfinished parts
 
 They live in the private files directory, never in a public path. Their bytes count towards the
-bucket's quota while an upload grows. One visitor has at most 50 unfinished uploads and 2.5 GiB, one site
+bucket's quota while an upload grows. One visitor has at most 500 unfinished uploads and 2.5 GiB, one site
 10 GiB (`sp_uploads_partial_bytes`); a single upload is always allowed. After 24 hours without a write
 the next upload or the existing hourly maintenance removes them. Stored files are never removed. The record
 of a finished upload lasts seven days, like other receipts.

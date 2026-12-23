@@ -137,7 +137,7 @@ final class Facade {
 			'rest_allowed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
 			&& self::cors_route( (string) $request->get_route() )
-			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match' ) ) : $headers,
+			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match', 'Tus-Resumable', 'Upload-Length', 'Upload-Offset', 'Upload-Metadata', 'Upload-Checksum', 'X-HTTP-Method-Override' ) ) : $headers,
 			10,
 			2
 		);
@@ -145,7 +145,7 @@ final class Facade {
 			'rest_exposed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
 			&& self::cors_route( (string) $request->get_route() )
-			? array_merge( $headers, array( SyncTransport::HEADER_REVISIONS, 'X-SpacePress-Live-Token', 'ETag' ) ) : $headers,
+			? array_merge( $headers, array( SyncTransport::HEADER_REVISIONS, 'X-SpacePress-Live-Token', 'ETag', 'Location', 'Tus-Resumable', 'Upload-Offset', 'Upload-Length', 'Upload-Expires' ) ) : $headers,
 			10,
 			2
 		);
@@ -205,7 +205,8 @@ final class Facade {
 			}
 		}
 		[$status, $headers, $body] = $answer;
-		status_header( $status );
+		// tus's own status: WordPress leaves the response a 200 for a status it has no name for.
+		status_header( $status, 460 === $status ? 'Checksum Mismatch' : '' );
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}
@@ -336,7 +337,7 @@ final class Facade {
 		if ( isset( $plugin->schema->globals()[ $name ] ) && count( $segments ) === 1 ) {
 			return self::global( $plugin, $method, $name, $body );
 		}
-		if ( \SpacePress\Extensions::routeHandler( $name ) !== null && ( 'media' !== $name || ( $segments[2] ?? null ) === 'file' ) ) {
+		if ( \SpacePress\Extensions::routeHandler( $name ) !== null && ( 'media' !== $name || 'tus' === ( $segments[1] ?? null ) || ( $segments[2] ?? null ) === 'file' ) ) {
 			// SpacePress's own features with no core route (sign-in, sync, private files and the
 			// streams of uploads kept off the web root): their one implementation, under the facade's
 			// prefix. Media rows themselves are the built-in kind, served by core's media route.
@@ -363,7 +364,7 @@ final class Facade {
 		if ( count( $segments ) === 1 ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'POST' ) );
 			if ( 'POST' === $method && 'media' === $kind['type'] ) {
-				return self::json( 201, array( 'data' => Kinds::row( $kind, self::upload( $base ) ) ) );
+				return self::json( 201, array( 'data' => self::upload( $kind ) ) );
 			}
 			self::gate( $kind, 'POST' === $method ? 'create' : 'list' );
 			if ( 'POST' === $method && 'comments' === $kind['type'] && \SpacePress\Render\Forms::posted() ) {
@@ -1478,12 +1479,12 @@ final class Facade {
 	/**
 	 * `POST /media`: a multipart upload (`file`, optional `alt`) as core's `POST /wp/v2/media`, which
 	 * keeps core's file validation, metadata and hooks, with SpacePress's media rules around it
-	 * ({@see Media\Rest}).
+	 * ({@see Media\Rest}). An `Idempotency-Key` stores the file once, however often it is sent.
 	 */
-	private static function upload( string $route ): mixed {
+	private static function upload( array $kind ): mixed {
 		// Core's own upload handling reports the other upload errors.
 		$file    = \SpacePress\Media\Files::upload_field( $_FILES );
-		$request = new \WP_REST_Request( 'POST', $route );
+		$request = new \WP_REST_Request( 'POST', $kind['route'] );
 		$request->set_file_params( array( 'file' => $file ) );
 		$alt = $_POST['alt'] ?? null;
 		if ( null !== $alt && ! is_string( $alt ) ) {
@@ -1491,7 +1492,79 @@ final class Facade {
 		}
 		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => wp_unslash( $alt ) ) );
 
-		return self::unwrap( self::run( $request ) );
+		$row       = null;
+		$store     = static function () use ( $kind, $request, &$row ): int {
+			$row = Kinds::row( $kind, self::unwrap( self::run( $request ) ) );
+
+			return (int) $row['id'];
+		};
+		$upload_id = \SpacePress\Media\ResumableUpload::key( self::headers() );
+		$error     = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
+		if ( null === $upload_id || UPLOAD_ERR_OK !== $error ) {
+			$store();
+
+			return $row;
+		}
+
+		return \SpacePress\Media\ResumableUpload::once(
+			new Media\LibraryTarget(),
+			$upload_id,
+			(string) $file['tmp_name'],
+			array( 'filename' => (string) ( $file['name'] ?? 'file' ) ),
+			CoreAccess::requireViewer(),
+			$store
+		);
+	}
+
+	/** Store a file that arrived in parts as `POST /media` stores one: through core's route, with its checks and hooks. */
+	public static function store_media( string $path, string $filename, ?string $alt ): int {
+		$kind    = self::media_kind();
+		$request = new \WP_REST_Request( 'POST', $kind['route'] );
+		$request->set_headers(
+			array(
+				'content-type'        => 'application/octet-stream',
+				'content-disposition' => 'attachment; filename="upload"',
+			)
+		);
+		// Core takes a raw body as a string. It gets one byte, and the real file before it looks at it.
+		$request->set_body( '-' );
+		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => $alt ) );
+		$swap = static function ( array $file ) use ( $path, $filename ): array {
+			@unlink( $file['tmp_name'] );
+
+			return array(
+				'tmp_name' => $path,
+				'name'     => $filename,
+			) + $file;
+		};
+		$response = Hooks::with( 'wp_handle_sideload_prefilter', $swap, PHP_INT_MIN, 1, static fn () => self::run( $request ) );
+		if ( 500 === $response->get_status() && 'rest_upload_sideload_error' === ( $response->get_data()['code'] ?? null ) ) {
+			throw HttpError::invalidInput( (string) $response->get_data()['message'], '/file' );
+		}
+
+		return (int) self::unwrap( $response )['id'];
+	}
+
+	/** One media item as `GET /media/{id}` answers the caller. */
+	public static function media( int $id ): ?array {
+		$kind = self::media_kind();
+
+		return Kinds::row( $kind, self::dispatch( 'GET', "{$kind['route']}/$id", self::context( $kind ) ) );
+	}
+
+	private static function media_kind(): array {
+		return Kinds::all( Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' ) )['media'];
+	}
+
+	/** Core's own check of who may add a media file, and of which image types the server can process. */
+	public static function require_media_upload( ?string $mime ): void {
+		$request = new \WP_REST_Request( 'POST', '/wp/v2/media' );
+		$request->set_file_params( array( 'file' => array( 'type' => $mime ) ) );
+		$allowed = get_post_type_object( 'attachment' )->get_rest_controller()->create_item_permissions_check( $request );
+		if ( true !== $allowed ) {
+			$error = is_wp_error( $allowed ) ? $allowed : new \WP_Error( 'rest_forbidden', __( 'Sorry, you are not allowed to do that.' ), array( 'status' => rest_authorization_required_code() ) );
+			throw self::from_wp_error( $error, rest_authorization_required_code() );
+		}
 	}
 
 	/** `GET`/`PATCH /settings` (spec §2.1): core's settings for admins; the index's public fields for others. */

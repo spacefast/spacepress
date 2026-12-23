@@ -1,0 +1,557 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SpacePress\Media;
+
+use SpacePress\HttpError;
+use SpacePress\Jobs\Storage;
+use SpacePress\Js;
+use SpacePress\Response;
+use SpacePress\Viewer;
+use SpacePress\Wp\Connection;
+use SpacePress\Wp\Facade;
+use SpacePress\Wp\WpFiles;
+
+use function SpacePress\db;
+
+/**
+ * Uploads that continue from the bytes the site already has: tus 1.0 (creation, checksum, expiration,
+ * termination) at `<target>/tus`. See docs/decisions/2026-12-23-resumable-uploads.md.
+ *
+ *   GET        …/tus        → { chunkBytes }: the largest part this site takes
+ *   POST       …/tus        → 201: begins an upload, or answers where the same one stands
+ *   GET/HEAD   …/tus/{id}   → its offset, and the stored file once it is finished
+ *   PATCH      …/tus/{id}   → 204 with the new offset; the last part stores the file and answers it
+ *   DELETE     …/tus/{id}   → 204: forgets an unfinished upload
+ *
+ * The caller names the upload with a random id. Its row in `sp__uploads` belongs to one account and is
+ * locked for each write, so one worker at a time appends, and the last part, the stored file and the
+ * finished mark commit together. The bytes wait in the private files directory.
+ */
+final class ResumableUpload {
+
+	private const VERSION = '1.0.0';
+	/** Unfinished parts are removed this long after their last write. */
+	private const PART_TTL = 86_400;
+	/** A finished upload answers a repeated request this long, like {@see \SpacePress\Jobs\Receipts}. */
+	private const DONE_TTL       = 604_800;
+	private const CHUNK          = 8_388_608;
+	private const BLOCK          = 1_048_576;
+	private const SITE_BYTES     = 10_737_418_240;
+	private const MAX_UNFINISHED = 500;
+	private const NO_STORE       = array( 'Cache-Control' => 'private, no-store' );
+
+	public static function register(): void {
+		\SpacePress\SystemTables::register(
+			'__sp_uploads',
+			array(
+				'CREATE TABLE IF NOT EXISTS `{prefix}sp__uploads` (`id` CHAR(64) NOT NULL, `app` VARCHAR(191) NOT NULL, `target` CHAR(64) NOT NULL, `userId` BIGINT UNSIGNED NOT NULL, `visitor` CHAR(64) NOT NULL, `spec` TEXT NOT NULL, `size` BIGINT NOT NULL, `received` BIGINT NOT NULL, `digest` CHAR(64) NULL, `resultId` BIGINT UNSIGNED NULL, `writtenAt` BIGINT NOT NULL, PRIMARY KEY (`id`), KEY `written` (`writtenAt`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
+			)
+		);
+	}
+
+	/** @param list<string> $rest the path below `<target>/tus` */
+	public static function dispatch( UploadTarget $target, string $method, array $rest, string $body, Viewer $viewer, array $headers ): Response {
+		if ( null === WpFiles::parts_root() || count( $rest ) > 1 ) {
+			throw HttpError::notFound( 'No such upload route' );
+		}
+		if ( 'GET' !== $method && self::VERSION !== ( $headers['tus-resumable'] ?? null ) ) {
+			throw new HttpError( 412, 'unsupported_version', 'Send Tus-Resumable: ' . self::VERSION );
+		}
+		if ( array() === $rest ) {
+			\SpacePress\App::allow( $method, array( 'GET', 'POST' ) );
+
+			return 'POST' === $method ? self::create( $target, $viewer, $headers ) : Response::json( array( 'chunkBytes' => self::chunk_bytes() ), 200, self::NO_STORE );
+		}
+		\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'PATCH', 'DELETE' ) );
+		$id  = self::row_id( $target, $rest[0] );
+		$row = self::row( $id, $viewer, in_array( $method, array( 'PATCH', 'DELETE' ), true ) );
+		if ( null === $row ) {
+			throw self::missing();
+		}
+		if ( 'DELETE' === $method ) {
+			if ( null === $row['resultId'] ) {
+				self::forget( $id );
+			}
+
+			return Response::raw( '', 204, self::NO_STORE + self::tus() );
+		}
+		$target->check( $row['size'], $row['spec'], $viewer );
+		if ( null === $row['resultId'] && 'PATCH' === $method ) {
+			return self::append( $target, $row, $body, $viewer, $headers );
+		}
+		// The last part again, after its answer was lost: the client then asks where the upload stands.
+		if ( 'PATCH' === $method && self::offset( $headers ) !== $row['size'] ) {
+			throw self::moved( $row['size'] );
+		}
+
+		return self::state( $target, $row, 200 );
+	}
+
+	/**
+	 * A whole file sent in one request under an upload id: stored once, however often it is sent.
+	 *
+	 * @param ?callable(): int $store stores the file and returns its id; the target's own way by default
+	 */
+	public static function once( UploadTarget $target, string $upload_id, string $path, array $spec, Viewer $viewer, ?callable $store = null ): array {
+		return db()->transaction(
+			static function () use ( $target, $upload_id, $path, $spec, $viewer, $store ): array {
+				$size              = (int) filesize( $path );
+				[$digest, $sha256] = self::digests( $path );
+				$id                = self::row_id( $target, $upload_id );
+				$row               = self::claim( $target, $id, $viewer );
+				if ( null !== $row['resultId'] ) {
+					$target->check( $size, $spec, $viewer );
+
+					return self::finished( $target, $row, $size, $digest );
+				}
+				$stored = null !== $store ? $store() : $target->store( $path, $size, $sha256, $spec, $viewer );
+				self::save( $id, $spec, $size, $size, $digest, $stored );
+				// Parts of the same upload that an earlier attempt sent.
+				Storage::connection()->afterCommit( static fn () => self::unlink( $id ) );
+
+				return $target->stored( $stored ) ?? throw self::gone();
+			}
+		);
+	}
+
+	/** The upload id a request names in `Idempotency-Key`. A key anyone could guess is ignored, as every key was before. */
+	public static function key( array $headers ): ?string {
+		$key = $headers['idempotency-key'] ?? null;
+
+		return is_string( $key ) && self::valid( $key ) ? $key : null;
+	}
+
+	private static function create( UploadTarget $target, Viewer $viewer, array $headers ): Response {
+		$size = self::integer( $headers['upload-length'] ?? null ) ?? throw new HttpError( 400, 'invalid_input', 'Send the file size as Upload-Length' );
+		$meta = self::metadata( $headers['upload-metadata'] ?? '' );
+		$name = $meta['uploadId'] ?? bin2hex( random_bytes( 16 ) );
+		if ( ! self::valid( $name ) ) {
+			throw HttpError::invalidInput( 'An upload id is 22 to 64 random letters, digits, "-" or "_"', '/uploadId' );
+		}
+		$digest = $meta['digest'] ?? null;
+		if ( null !== $digest && 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $digest ) ) {
+			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/digest' );
+		}
+		$spec = array( 'filename' => $meta['filename'] ?? 'upload' ) + array_intersect_key( $meta, array_flip( array( 'key', 'alt' ) ) );
+		$id   = self::row_id( $target, $name );
+		$row  = self::claim( $target, $id, $viewer );
+		$target->check( $size, $spec, $viewer );
+		$headers = array( 'Location' => Facade::url( '/' . implode( '/', array_map( 'rawurlencode', explode( '/', $target->name() ) ) ) . '/tus/' . $name ) );
+		if ( null !== $row['resultId'] ) {
+			self::finished( $target, $row, $size, $digest );
+
+			return self::state( $target, $row, 201, $headers );
+		}
+		// Only a digest proves that these are the bytes the parts came from, unless the client says it sent those itself.
+		$same     = ( null !== $digest || isset( $meta['same'] ) ) && $digest === $row['digest'] && $size === $row['size'] && self::live( $row );
+		$received = $same ? $row['received'] : 0;
+		self::require_room( $target, $row, $received, $size - $received );
+		if ( ! $same ) {
+			self::unlink( $id );
+		}
+		$row = self::save( $id, $spec, $size, $received, $digest ) + $row;
+		if ( 0 === $size ) {
+			$row = self::finish( $target, $row, $viewer );
+		}
+		Storage::connection()->afterCommit( static fn () => self::sweep() );
+
+		return self::state( $target, $row, 201, $headers );
+	}
+
+	private static function append( UploadTarget $target, array $row, string $body, Viewer $viewer, array $headers ): Response {
+		if ( 'application/offset+octet-stream' !== strtolower( trim( explode( ';', $headers['content-type'] ?? '' )[0] ) ) ) {
+			throw new HttpError( 415, 'unsupported_media_type', 'Send a part as application/offset+octet-stream' );
+		}
+		$offset = self::offset( $headers );
+		if ( ! self::live( $row ) ) {
+			throw self::missing();
+		}
+		if ( $offset !== $row['received'] ) {
+			throw self::moved( $row['received'] );
+		}
+		$length = strlen( $body );
+		if ( 0 === $length && (int) ( $headers['content-length'] ?? 0 ) > 0 ) {
+			throw new HttpError( 413, 'part_too_large', 'The part is larger than this server accepts (post_max_size)' );
+		}
+		if ( $length > $row['size'] - $offset ) {
+			throw HttpError::invalidInput( 'The part goes past the end of the file', '/size' );
+		}
+		self::verify( $headers['upload-checksum'] ?? null, $body );
+		self::require_room( $target, $row, $offset, $length );
+		$path = self::path( $row['id'] );
+		self::write( $path, $offset, $body );
+		$row = self::save( $row['id'], $row['spec'], $row['size'], $offset + $length, $row['digest'] ) + $row;
+		try {
+			if ( $row['received'] === $row['size'] ) {
+				return self::state( $target, self::finish( $target, $row, $viewer ), 200 );
+			}
+			if ( 0 === $offset && $length > 0 ) {
+				$target->start( $path );
+			}
+		} catch ( HttpError $e ) {
+			if ( 422 === $e->status ) {
+				// This file will never be accepted. Without its bytes the upload starts over ({@see live()}).
+				self::unlink( $row['id'] );
+			}
+			throw $e;
+		}
+
+		return Response::raw( '', 204, self::NO_STORE + self::tus( $row ) );
+	}
+
+	/** Every byte is here: check them, store the file and remember which one it became. */
+	private static function finish( UploadTarget $target, array $row, Viewer $viewer ): array {
+		$path = self::path( $row['id'] );
+		if ( 0 === $row['size'] ) {
+			self::write( $path, 0, '' );
+		}
+		[$digest, $sha256] = self::digests( $path );
+		if ( null !== $row['digest'] && ! hash_equals( $row['digest'], $digest ) ) {
+			throw new HttpError( 422, 'file_digest_mismatch', 'The uploaded file does not match its digest. Upload it again.', '/file' );
+		}
+		// Storing consumes its source. A link keeps the parts for another try when storing fails.
+		$source = $path . '.commit';
+		@unlink( $source );
+		if ( ! function_exists( 'link' ) || ! @link( $path, $source ) ) {
+			$source = $path;
+		}
+		try {
+			$stored = $target->store( $source, $row['size'], $sha256, $row['spec'], $viewer );
+		} finally {
+			if ( $source !== $path ) {
+				@unlink( $source );
+			}
+		}
+		Storage::connection()->afterCommit( static fn () => self::unlink( $row['id'] ) );
+
+		return self::save( $row['id'], $row['spec'], $row['size'], $row['size'], $digest, $stored ) + $row;
+	}
+
+	/** A repeated request for a finished upload is answered only for the same file. */
+	private static function finished( UploadTarget $target, array $row, int $size, ?string $digest ): array {
+		if ( $size !== $row['size'] || ( null !== $digest && $digest !== $row['digest'] ) ) {
+			throw new HttpError( 409, 'idempotency_mismatch', 'This upload id was used for a different file' );
+		}
+
+		return $target->stored( $row['resultId'] ) ?? throw self::gone();
+	}
+
+	private static function state( UploadTarget $target, array $row, int $status, array $headers = array() ): Response {
+		$file = null === $row['resultId'] ? null : ( $target->stored( $row['resultId'] ) ?? throw self::gone() );
+		if ( null === $file && ! self::live( $row ) ) {
+			throw self::missing();
+		}
+
+		return Response::json(
+			array(
+				'offset' => $row['received'],
+				'size'   => $row['size'],
+				'file'   => $file,
+			),
+			$status,
+			$headers + self::NO_STORE + self::tus( $row )
+		);
+	}
+
+	/** @return array<string, string> */
+	private static function tus( ?array $row = null ): array {
+		$headers = array( 'Tus-Resumable' => self::VERSION );
+		if ( null !== $row ) {
+			$headers += array(
+				'Upload-Offset' => (string) $row['received'],
+				'Upload-Length' => (string) $row['size'],
+			);
+			if ( null === $row['resultId'] ) {
+				$headers['Upload-Expires'] = gmdate( 'D, d M Y H:i:s \G\M\T', $row['writtenAt'] + self::PART_TTL );
+			}
+		}
+
+		return $headers;
+	}
+
+	// ================================================================ rows
+
+	private static function table( Connection $db ): string {
+		return '`' . $db->prefix() . 'sp__uploads`';
+	}
+
+	private static function run( string $sql, array $params ): array {
+		$db = Storage::connection();
+
+		return $db->run( str_replace( '{uploads}', self::table( $db ), $sql ), $params );
+	}
+
+	/** The site keeps a hash: a copy of its database holds no usable upload id. */
+	private static function row_id( UploadTarget $target, string $upload_id ): string {
+		if ( ! self::valid( $upload_id ) ) {
+			throw self::missing();
+		}
+
+		return hash( 'sha256', (string) json_encode( array( get_current_blog_id(), db()->schema()->name(), $target->name(), $upload_id ), JSON_THROW_ON_ERROR ) );
+	}
+
+	/** The upload, locked for this transaction when asked. Another account never sees or continues it. */
+	private static function row( string $id, Viewer $viewer, bool $lock ): ?array {
+		$row = self::run( 'SELECT * FROM {uploads} WHERE `id` = ?' . ( $lock ? ' FOR UPDATE' : '' ), array( $id ) )[0] ?? null;
+		if ( null === $row ) {
+			return null;
+		}
+		if ( (int) $row['userId'] !== self::user( $viewer ) ) {
+			throw new HttpError( 409, 'session_changed', 'This upload was begun by another account' );
+		}
+
+		return array(
+			'id'        => $id,
+			'spec'      => json_decode( (string) $row['spec'], true, 8, JSON_THROW_ON_ERROR ),
+			'size'      => (int) $row['size'],
+			'received'  => (int) $row['received'],
+			'digest'    => $row['digest'],
+			'resultId'  => null === $row['resultId'] ? null : (int) $row['resultId'],
+			'writtenAt' => (int) $row['writtenAt'],
+			'visitor'   => (string) $row['visitor'],
+		);
+	}
+
+	/**
+	 * The upload's row, made when this is the first request to name it, and locked. Before any other read:
+	 * MySQL's snapshot must not predate the file a request ahead of this one stored. A refusal undoes it.
+	 */
+	private static function claim( UploadTarget $target, string $id, Viewer $viewer ): array {
+		// An upsert takes the exclusive lock at once: INSERT IGNORE then FOR UPDATE can deadlock two workers.
+		self::run(
+			'INSERT INTO {uploads} (`id`, `app`, `target`, `userId`, `visitor`, `spec`, `size`, `received`, `writtenAt`) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?) ON DUPLICATE KEY UPDATE `id` = VALUES(`id`)',
+			array( $id, db()->schema()->name(), self::target_id( $target->name() ), self::user( $viewer ), self::visitor( $viewer ), '{}', self::now() )
+		);
+
+		return self::row( $id, $viewer, true ) ?? throw new \RuntimeException( 'The upload was not recorded' );
+	}
+
+	/** @return array{spec: array, size: int, received: int, digest: ?string, resultId: ?int, writtenAt: int} */
+	private static function save( string $id, array $spec, int $size, int $received, ?string $digest, ?int $result = null ): array {
+		$now = self::now();
+		self::run(
+			'UPDATE {uploads} SET `spec` = ?, `size` = ?, `received` = ?, `digest` = ?, `resultId` = ?, `writtenAt` = ? WHERE `id` = ?',
+			array( json_encode( $spec, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE ), $size, $received, $digest, $result, $now, $id )
+		);
+
+		return array(
+			'spec'      => $spec,
+			'size'      => $size,
+			'received'  => $received,
+			'digest'    => $digest,
+			'resultId'  => $result,
+			'writtenAt' => $now,
+		);
+	}
+
+	private static function target_id( string $name ): string {
+		return hash( 'sha256', $name );
+	}
+
+	private static function user( Viewer $viewer ): int {
+		return (int) ( $viewer->user['id'] ?? 0 );
+	}
+
+	/** Whose unfinished uploads are counted together: an account, or the address of someone signed out. */
+	private static function visitor( Viewer $viewer ): string {
+		$user = self::user( $viewer );
+
+		return hash_hmac( 'sha256', 0 !== $user ? "user:$user" : 'address:' . ( $_SERVER['REMOTE_ADDR'] ?? 'local' ), Files::storage()->secret() );
+	}
+
+	/** Limits what unfinished uploads take together: the visitor's, the site's, and the bucket's quota. */
+	private static function require_room( UploadTarget $target, array $row, int $received, int $more ): void {
+		$other = self::run(
+			'SELECT COALESCE(SUM(`received`), 0) AS site, COALESCE(SUM(CASE WHEN `visitor` = ? THEN `received` ELSE 0 END), 0) AS own, COALESCE(SUM(CASE WHEN `visitor` = ? THEN 1 ELSE 0 END), 0) AS n,'
+			. ' COALESCE(SUM(CASE WHEN `app` = ? AND `target` = ? THEN `received` ELSE 0 END), 0) AS target, COALESCE(SUM(CASE WHEN `app` = ? AND `target` <> ? THEN `received` ELSE 0 END), 0) AS files'
+			. ' FROM {uploads} WHERE `resultId` IS NULL AND `writtenAt` >= ? AND `id` <> ?',
+			array( $row['visitor'], $row['visitor'], db()->schema()->name(), self::target_id( $target->name() ), db()->schema()->name(), self::target_id( 'media' ), self::now() - self::PART_TTL, $row['id'] )
+		)[0];
+		$mine  = $received + $more;
+		$limit = (int) apply_filters( 'sp_uploads_partial_bytes', self::SITE_BYTES );
+		foreach ( array(
+			array( (int) $other['own'], intdiv( $limit, 4 ) ),
+			array( (int) $other['site'], $limit ),
+		) as [$used, $most] ) {
+			// One upload alone may be larger than the limit.
+			if ( $used > 0 && $used + $mine > $most ) {
+				throw self::busy();
+			}
+		}
+		if ( (int) $other['n'] >= self::MAX_UNFINISHED ) {
+			throw self::busy();
+		}
+		$target->room( (int) $other['target'] + $mine, (int) $other['files'] + $mine );
+	}
+
+	/** Remove parts nobody wrote to for a day, and the records of uploads finished a week ago. Stored files stay. */
+	public static function sweep(): void {
+		$parts = self::now() - self::PART_TTL;
+		$done  = self::now() - self::DONE_TTL;
+		$where = '((`resultId` IS NULL AND `writtenAt` < ?) OR (`resultId` IS NOT NULL AND `writtenAt` < ?))';
+		try {
+			foreach ( self::run( "SELECT `id` FROM {uploads} WHERE $where ORDER BY `writtenAt` LIMIT 50", array( $parts, $done ) ) as $old ) {
+				db()->transaction(
+					static function () use ( $old, $where, $parts, $done ): void {
+						// Again under the row's lock: its upload may have continued meanwhile.
+						if ( self::run( "SELECT `id` FROM {uploads} WHERE `id` = ? AND $where FOR UPDATE", array( $old['id'], $parts, $done ) ) !== array() ) {
+							self::forget( $old['id'] );
+						}
+					}
+				);
+			}
+		} catch ( \Throwable $e ) {
+			error_log( '[spacepress] Could not remove expired uploads: ' . $e->getMessage() );
+		}
+	}
+
+	private static function forget( string $id ): void {
+		self::unlink( $id );
+		self::run( 'DELETE FROM {uploads} WHERE `id` = ?', array( $id ) );
+	}
+
+	/** Whether an unfinished upload can continue: written to within a day, and its bytes are still here. */
+	private static function live( array $row ): bool {
+		if ( $row['writtenAt'] < self::now() - self::PART_TTL ) {
+			return false;
+		}
+		$path = self::path( $row['id'] );
+		clearstatcache( true, $path );
+
+		return 0 === $row['received'] || ( is_file( $path ) && filesize( $path ) >= $row['received'] );
+	}
+
+	// ================================================================ bytes
+
+	private static function path( string $id ): string {
+		return WpFiles::parts_root() . '/.uploads/' . $id;
+	}
+
+	private static function unlink( string $id ): void {
+		$path = self::path( $id );
+		if ( is_file( $path ) ) {
+			@unlink( $path );
+		}
+	}
+
+	private static function write( string $path, int $offset, string $bytes ): void {
+		WpFiles::protect();
+		$dir  = dirname( $path );
+		$file = is_dir( $dir ) || wp_mkdir_p( $dir ) ? @fopen( $path, 'c+b' ) : false;
+		if ( false === $file ) {
+			throw self::unwritable();
+		}
+		try {
+			@chmod( $path, 0600 );
+			// A write whose transaction failed can have left bytes after the offset.
+			if ( ! ftruncate( $file, $offset ) || 0 !== fseek( $file, $offset ) || fwrite( $file, $bytes ) !== strlen( $bytes ) || ! fflush( $file ) ) {
+				throw self::unwritable();
+			}
+		} finally {
+			fclose( $file );
+		}
+	}
+
+	/** @return array{string, string} the digest of the file's 1 MiB blocks' digests, which a browser can compute too, and its SHA-256 */
+	private static function digests( string $path ): array {
+		$file = @fopen( $path, 'rb' );
+		if ( false === $file ) {
+			throw new HttpError( 422, 'file_unreadable', 'Cannot read the uploaded file', '/file' );
+		}
+		$blocks = hash_init( 'sha256' );
+		$whole  = hash_init( 'sha256' );
+		try {
+			while ( ! feof( $file ) ) {
+				$block = stream_get_contents( $file, self::BLOCK );
+				if ( false === $block ) {
+					throw new HttpError( 422, 'file_unreadable', 'Cannot read the uploaded file', '/file' );
+				}
+				if ( '' !== $block ) {
+					hash_update( $blocks, hash( 'sha256', $block, true ) );
+					hash_update( $whole, $block );
+				}
+			}
+		} finally {
+			fclose( $file );
+		}
+
+		return array( hash_final( $blocks ), hash_final( $whole ) );
+	}
+
+	/** `Upload-Checksum: sha256 <base64>` of one part, when the client sends it. */
+	private static function verify( ?string $checksum, string $body ): void {
+		if ( null === $checksum ) {
+			return;
+		}
+		[$algorithm, $value] = array_pad( explode( ' ', $checksum, 2 ), 2, '' );
+		if ( 'sha256' !== $algorithm ) {
+			throw new HttpError( 400, 'invalid_input', 'Upload-Checksum takes sha256' );
+		}
+		if ( ! hash_equals( base64_encode( hash( 'sha256', $body, true ) ), $value ) ) {
+			throw new HttpError( 460, 'upload_checksum_mismatch', 'The part does not match its checksum. Send it again.' );
+		}
+	}
+
+	/** The largest part to ask for: PHP holds a request's body in memory. */
+	private static function chunk_bytes(): int {
+		$post   = wp_convert_hr_to_bytes( (string) ini_get( 'post_max_size' ) );
+		$memory = intdiv( wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) ), 8 );
+
+		return min( self::CHUNK, $post > 0 ? $post : self::CHUNK, $memory > 0 ? $memory : self::CHUNK );
+	}
+
+	// ================================================================ requests
+
+	private static function now(): int {
+		return intdiv( Js::now(), 1000 );
+	}
+
+	private static function valid( string $upload_id ): bool {
+		return 1 === preg_match( '/\A[A-Za-z0-9_-]{22,64}\z/', $upload_id );
+	}
+
+	private static function integer( mixed $value ): ?int {
+		return is_string( $value ) && 1 === preg_match( '/\A\d{1,15}\z/', $value ) ? (int) $value : null;
+	}
+
+	private static function offset( array $headers ): int {
+		return self::integer( $headers['upload-offset'] ?? null ) ?? throw new HttpError( 400, 'invalid_input', 'Send where the part begins as Upload-Offset' );
+	}
+
+	/** @return array<string, string> `Upload-Metadata`: comma-separated `name base64(value)` pairs */
+	private static function metadata( string $header ): array {
+		$out = array();
+		foreach ( array_filter( array_map( 'trim', explode( ',', $header ) ) ) as $pair ) {
+			[$name, $value] = array_pad( explode( ' ', $pair, 2 ), 2, '' );
+			$decoded        = base64_decode( $value, true );
+			if ( false === $decoded || ! mb_check_encoding( $decoded, 'UTF-8' ) || strlen( $decoded ) > 4096 ) {
+				throw new HttpError( 400, 'invalid_input', "Upload-Metadata has an invalid value for $name" );
+			}
+			$out[ $name ] = $decoded;
+		}
+
+		return $out;
+	}
+
+	private static function missing(): HttpError {
+		return new HttpError( 404, 'upload_not_found', 'This upload does not exist or has expired. Start it again.' );
+	}
+
+	private static function moved( int $offset ): HttpError {
+		return new HttpError( 409, 'upload_offset_mismatch', "The next part begins at byte $offset" );
+	}
+
+	private static function gone(): HttpError {
+		return new HttpError( 410, 'upload_deleted', 'The file this upload stored was deleted' );
+	}
+
+	private static function busy(): HttpError {
+		return new HttpError( 429, 'too_many_uploads', 'Too many unfinished uploads. Try again when some have finished.' );
+	}
+
+	private static function unwritable(): HttpError {
+		return new HttpError( 503, 'uploads_unavailable', 'Cannot write the uploaded part' );
+	}
+}

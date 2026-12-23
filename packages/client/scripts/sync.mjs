@@ -17,7 +17,10 @@ source = source
   .replace(/^import \{ SCHEMA \} from "\.\/schema\.ts";\n/m, "")
   .replace(/^import type .* from "\.\/types\.ts";\n/m, "")
   .replace(/^export type \* from "\.\/types\.ts";\n/m, "")
-  .replace(/^export \{ SCHEMA \};\n/m, "");
+  .replace(/^export \{ SCHEMA \};\n/m, "")
+  .replace(/^(?:import|export) .* from "\.\/uploads\.ts";\n/gm, "");
+
+source = readFileSync(join(repo, "runtime/client/uploads.ts"), "utf8") + "\n" + source;
 
 // Parameterize createClient(schema, options) and bind(schema), passing schema into dependencies().
 source = source.replace(

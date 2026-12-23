@@ -1,0 +1,67 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SpacePress\Media;
+
+use SpacePress\HttpError;
+use SpacePress\Viewer;
+
+/** Uploads into one private `files()` bucket. */
+final class BucketTarget implements UploadTarget {
+
+	private readonly array $bucket;
+
+	public function __construct( private readonly string $bucket_name ) {
+		$this->bucket = Files::bucket( $bucket_name );
+	}
+
+	public function name(): string {
+		return 'files/' . $this->bucket_name;
+	}
+
+	public function check( int $size, array $spec, Viewer $viewer ): void {
+		Files::require( $this->bucket, $this->bucket_name, 'create', $viewer, null );
+		if ( $size > $this->bucket['maxBytes'] ) {
+			throw new HttpError( 413, 'payload_too_large', "Files in $this->bucket_name are limited to {$this->bucket['maxBytes']} bytes", '/size' );
+		}
+		if ( isset( $spec['key'] ) ) {
+			Files::key( $spec['key'] );
+		}
+	}
+
+	public function room( int $target_bytes, int $app_bytes ): void {
+		Files::checkQuota( $this->bucket, $this->bucket_name, $target_bytes, space_bytes: $app_bytes );
+	}
+
+	public function start( string $path ): void {
+		$mime = Files::mime( $path );
+		// A part of a text, JSON or Office file can look like another type; these can't.
+		if ( 1 === preg_match( '#\A(?:(?:image|audio|video)/|application/pdf\z)#', $mime ) ) {
+			Files::require_type( $this->bucket, $this->bucket_name, $mime );
+		}
+	}
+
+	public function store( string $path, int $size, string $sha256, array $spec, Viewer $viewer ): int {
+		$response = Files::finalizeUpload(
+			$this->bucket_name,
+			static fn (): array => array(
+				'path'    => $path,
+				'cleanup' => false,
+			),
+			$spec['filename'],
+			$sha256,
+			$viewer,
+			key: $spec['key'] ?? null,
+			expected_size: $size
+		);
+
+		return (int) $response->data['id'];
+	}
+
+	public function stored( int $id ): ?array {
+		$row = Files::storage()->getMany( array( $id ) )[ $id ] ?? null;
+
+		return null === $row ? null : Files::present( $row );
+	}
+}

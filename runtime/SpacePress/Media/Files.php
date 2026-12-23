@@ -137,10 +137,8 @@ final class Files {
 		if ( $size > (int) $bucket['maxBytes'] ) {
 			throw new HttpError( 413, 'payload_too_large', "Files in $name are limited to {$bucket['maxBytes']} bytes" );
 		}
-		$mime = ( new \finfo( FILEINFO_MIME_TYPE ) )->file( $tmpPath ) ?: 'application/octet-stream'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
-		if ( ! self::accepts( $bucket['accept'], $mime ) ) {
-			throw HttpError::invalidInput( "$name accepts " . implode( ', ', $bucket['accept'] ) . "; this file is $mime", '/file' );
-		}
+		$mime = self::mime( $tmpPath ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		self::require_type( $bucket, $name, $mime );
 		$digest = hash_file( 'sha256', $tmpPath ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Existing parameter.
 		if ( false === $digest ) {
 			throw new HttpError( 422, 'file_unreadable', 'Cannot read the uploaded file', '/file' );
@@ -383,8 +381,9 @@ final class Files {
 	/**
 	 * Enforce optional bucket-level (`$bucket['quotaBytes']` / `sp_files_bucket_quota_bytes`)
 	 * and space-level (`sp_files_space_quota_bytes`) byte quotas before storing `$incoming_bytes`.
+	 * `$space_bytes` counts more than `$incoming_bytes` towards the space: parts waiting in other buckets.
 	 */
-	public static function checkQuota( array $bucket, string $name, int $incoming_bytes, ?FileStorage $storage = null, bool $for_update = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
+	public static function checkQuota( array $bucket, string $name, int $incoming_bytes, ?FileStorage $storage = null, bool $for_update = false, ?int $space_bytes = null ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
 		$quotas       = self::quotas( $bucket, $name );
 		$bucket_quota = $quotas['bucket'];
 		$space_quota  = $quotas['space'];
@@ -399,8 +398,9 @@ final class Files {
 			}
 		}
 		if ( null !== $space_quota ) {
-			$used = $indexed->usedBytes( null, $for_update );
-			if ( $incoming_bytes > $space_quota || $used > ( $space_quota - $incoming_bytes ) ) {
+			$used        = $indexed->usedBytes( null, $for_update );
+			$space_bytes = $space_bytes ?? $incoming_bytes;
+			if ( $space_bytes > $space_quota || $used > ( $space_quota - $space_bytes ) ) {
 				throw new HttpError( 413, 'quota_exceeded', "Space file quota of $space_quota bytes exceeded", '/size' );
 			}
 		}
@@ -847,6 +847,19 @@ final class Files {
 
 	private static function message( string $bucket, int $id, int $exp ): string {
 		return "$bucket/$id/$exp";
+	}
+
+	/** The type the file's own bytes show, never the one its uploader names. */
+	public static function mime( string $path ): string {
+		$mime = ( new \finfo( FILEINFO_MIME_TYPE ) )->file( $path );
+
+		return $mime ? $mime : 'application/octet-stream';
+	}
+
+	public static function require_type( array $bucket, string $name, string $mime ): void {
+		if ( ! self::accepts( $bucket['accept'], $mime ) ) {
+			throw HttpError::invalidInput( "$name accepts " . implode( ', ', $bucket['accept'] ) . "; this file is $mime", '/file' );
+		}
 	}
 
 	/** @param list<string> $accept `type/subtype` or `type/*` */

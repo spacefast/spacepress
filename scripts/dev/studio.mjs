@@ -316,7 +316,8 @@ export async function lock(state, purpose = {}) {
 // for another stop. A start that comes later is not this command's to stop.
 async function lockToStop(state) {
   const current = () => json(join(state, 'session.json')).catch(() => null);
-  const completed = () => json(join(state, 'state.json')).catch(() => null);
+  // The last completed start. A missing record and one that can't be read each equal only themselves.
+  const completed = () => json(join(state, 'state.json')).catch((error) => ({ startedAt: error.code === 'ENOENT' ? null : false }));
   const startedAgain = () => new Error('The site was started again, so it was left running. Run spacepress dev stop again to stop it.');
   const asked = await current();
   const before = await completed();
@@ -337,8 +338,9 @@ async function lockToStop(state) {
         const release = await lock(state, { stop: true });
         // A --no-watch start can have come and gone since. The start that was asked may still have completed.
         const latest = await completed();
-        if (!latest || latest.startedAt === before?.startedAt || latest.session === asked?.pid) return release;
+        if (latest.startedAt === before.startedAt || (asked && latest.session === asked.pid)) return release;
         await release();
+        if (!latest.startedAt || before.startedAt === false) throw new Error('Could not tell whether the site was started again, so it was left as it is. Run spacepress dev stop again to stop it.');
         throw startedAgain();
       } catch (error) { if (!error.busy || Date.now() > claimDeadline) throw error; }
     }

@@ -449,7 +449,33 @@ test('dev stop leaves a later completed start running, and stops the one it aske
   }
 });
 
-test('a start cancelled while it reads the site changes nothing on it', { timeout: 30000 }, async (t) => {
+test('dev stop leaves the site as it is when it cannot tell whether it was started again', { timeout: 30000 }, async (t) => {
+  const site = await standInSite(t);
+  assert.equal((await site.start('--no-watch').ended).code, 0);
+  const [stateFile, sessionFile] = ['state.json', 'session.json'].map((name) => join(site.state, name));
+  const first = await readFile(stateFile, 'utf8');
+  const asked = site.run('-e', 'setInterval(() => {}, 1000)').pid;
+  // The record of the last start is lost, or damaged, while the command waits.
+  for (const lose of [() => rm(stateFile), () => writeFile(stateFile, '{')]) {
+    await writeFile(stateFile, first);
+    await writeFile(sessionFile, JSON.stringify({ pid: asked }));
+    const stop = site.stop();
+    await until(t, () => site.has('app/.sp/dev/stop'));
+    await lose();
+    await rm(sessionFile);
+    const ended = await stop.ended;
+    assert.equal(ended.code, 1, ended.stdout);
+    assert.match(ended.stderr, /Could not tell whether the site was started again/);
+    assert.equal(await site.count('stop'), 0);
+    assert.equal(await site.locked(), false);
+  }
+  // With no record before or after, there is no other start to protect.
+  await rm(stateFile);
+  assert.equal((await site.stop().ended).code, 0);
+  assert.equal(await site.has('online'), false);
+});
+
+test('a start cancelled while it reads the site does not configure it', { timeout: 30000 }, async (t) => {
   const site = await standInSite(t);
   const watcher = await site.watch();
   const reads = await site.count('status');

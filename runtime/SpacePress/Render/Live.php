@@ -118,9 +118,9 @@ final class Live {
 
 	/** {@see \SpacePress\Islands::apart()} */
 	public static function apart( \Closure $render ): mixed {
-		$was            = array( self::$rendered, self::$page, self::$capture );
-		self::$page     = null;
-		self::$capture  = null;
+		$was           = array( self::$rendered, self::$page, self::$capture );
+		self::$page    = null;
+		self::$capture = null;
 		try {
 			return $render();
 		} finally {

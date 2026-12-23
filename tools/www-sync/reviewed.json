@@ -80,8 +80,8 @@
   "content/docs/integrations/woocommerce.md": {
     "uid": "zr_9ea0ec70d2a7500a544d",
     "before": "sha256:96b952b96fb5984f1a15caa2005015accd70abc7c14a4c1ea9d3804e42a331c5",
-    "after": "sha256:e8a2388f2bb69f5d34a09b6ff82e5d2f05a101317f88ef53071ee6d8cbfed04f",
-    "source": "sha256:afeaf385b74553843c939ac3285f1feadc88c5eaefeb6d5f8fdd19a16525a22b"
+    "after": "sha256:82b867d4ff7724dfbfca58cd2bec536a0d8329e9d055a1e7a19ab8ab2322b7c0",
+    "source": "sha256:228bda0db5cb2e3742ff1c35f45df6ef4e137d621283131b5e16a34f0d0ff463"
   },
   "content/docs/operations/admin.md": {
     "uid": "zr_626d1bb925432e521de2",

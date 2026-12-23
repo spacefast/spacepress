@@ -58,7 +58,7 @@ Each order carries `transactionId`, the payment's ID at the gateway, and `transa
 
 ## Optimistic cart updates in React
 
-When a project exports `store()`, the client in `sp/_generated/client/` includes the cart: `createCartClient()` and `createCartStore()`. For React, import `createCartHooks` from `./sp/_generated/client/cart-react`. Call `createCartHooks(React)` to obtain `useCart()` and `useCartCount()` with optimistic item quantity updates and automatic rollback on failure.
+When a project exports `store()`, the client in `sp/_generated/client/` includes the cart: `createCartClient()` and `createCartStore()`. `spacepress build` also writes `commerce.ts`, `cart-store.ts` and `cart-react.ts` there, which export the same code. For React, import `createCartHooks` from `./sp/_generated/client/cart-react`. Call `createCartHooks(React)` to obtain `useCart()` and `useCartCount()` with optimistic item quantity updates and automatic rollback on failure.
 
 If a token cart checkout succeeds and the cart refresh fails, `checkout()` still returns the order. The store sets `stale` until WooCommerce returns the current cart.
 

@@ -240,7 +240,7 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
         setState((s) => ({ ...s, pending: s.pending - 1 }));
         return result;
       } catch (e) {
-        for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();
+        for (const update of updates.reverse()) update.rollback();
         const error = e instanceof Error ? e : new Error(String(e));
         setState((s) => ({ pending: s.pending - 1, error }));
         throw e;

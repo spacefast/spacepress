@@ -30,7 +30,7 @@ fn success(out: Output) -> Output {
 }
 
 #[test]
-fn an_app_without_a_store_has_no_cart_code() {
+fn cart_code_comes_and_goes_with_the_store() {
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("spacepress.config.ts");
     let client = project.path().join("sp/_generated/client");
@@ -40,10 +40,13 @@ fn an_app_without_a_store_has_no_cart_code() {
         std::fs::write(&config, source).unwrap();
         success(cli("generate", project.path()));
         assert!(client.join("index.ts").is_file());
-        assert_eq!(client.join("cart-react.ts").exists(), has_store);
+        // The files released guides named for the cart.
+        for file in ["commerce.ts", "cart-store.ts", "cart-react.ts"] {
+            assert_eq!(client.join(file).exists(), has_store, "{file}");
+        }
         let out = Command::new("node")
             .args(["--input-type=module", "-e"])
-            .arg("const [client, react] = await Promise.all(process.argv.slice(1).map((file) => import(file))); console.log(typeof client.createClient, typeof client.createCartClient, typeof client.createCartHooks, typeof react.createHooks, typeof react.createCartHooks);")
+            .arg("import { pathToFileURL } from 'node:url'; const [client, react] = await Promise.all(process.argv.slice(1).map((file) => import(pathToFileURL(file).href))); console.log(typeof client.createClient, typeof client.createCartClient, typeof client.createCartHooks, typeof react.createHooks, typeof react.createCartHooks);")
             .args(["index.ts", "react.ts"].map(|file| client.join(file)))
             .output()
             .unwrap();
@@ -52,10 +55,33 @@ fn an_app_without_a_store_has_no_cart_code() {
             String::from_utf8_lossy(&success(out).stdout).trim(),
             format!("function {cart} {cart} function {cart}")
         );
-        // What an earlier version wrote for a store.
-        std::fs::write(client.join("commerce.ts"), "").unwrap();
-        success(cli("generate", project.path()));
-        assert!(!client.join("commerce.ts").exists());
+    }
+}
+
+/// Builds between two releases wrote these two modules, now part of the client. An import of one would keep
+/// running old code here and fail in a clean checkout. A file of the author's own stays.
+#[test]
+fn a_build_removes_client_modules_it_no_longer_writes() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("spacepress.config.ts"),
+        "import {defineConfig} from 'spacepress'; export default defineConfig({name:'modules'});",
+    )
+    .unwrap();
+    let client = project.path().join("sp/_generated/client");
+    std::fs::create_dir_all(&client).unwrap();
+    let session = "// The WordPress login a browser client belongs to. `spacepress build` copies this file next to\n// `index.ts`;\nexport const old = 1;\n";
+    let uploads = "// Uploads that continue after a dropped connection. `spacepress build` copies this file next to\r\n// `index.ts`;\r\nexport const old = 1;\r\n";
+    std::fs::write(client.join("session.ts"), session).unwrap();
+    std::fs::write(client.join("uploads.ts"), uploads).unwrap();
+    success(cli("generate", project.path()));
+    for file in ["session.ts", "uploads.ts"] {
+        assert!(!client.join(file).exists(), "{file}");
+        std::fs::write(client.join(file), "export const mine = 1;\n").unwrap();
+    }
+    success(cli("generate", project.path()));
+    for file in ["session.ts", "uploads.ts"] {
+        assert!(client.join(file).exists(), "{file} is the author's");
     }
 }
 

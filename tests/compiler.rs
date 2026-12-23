@@ -4001,7 +4001,7 @@ fn an_apps_types_never_clash_with_the_clients() {
 const file = new Blob(["x"]);
 const stop = new AbortController();
 const client = createClient();
-export const same: typeof client = fromJs();
+export const hubFromJs: Promise<string | null | undefined> = fromJs().hubs.list({ limit: 1 }).then((rows) => rows[0]?.note);
 export const upload: Promise<number> = client.files.clips.upload(file, { signal: stop.signal, onProgress: ({ loaded, total }) => void (loaded / total) }).then((saved) => saved.id);
 export const own = sendFile(uploadRequests("https://example.test/files"), file, { signal: stop.signal });
 export const stopListening: () => void = client.auth.onChange((session) => { const guest: boolean | undefined = session?.guest; void guest; });
@@ -4055,6 +4055,245 @@ export const wrong: Promise<number> = client.hubs.list().then((rows) => rows[0]!
     let out = tsc()
         .arg("--project")
         .arg(project)
+        .output()
+        .expect("tsc (or TSC) must be installed to check generated clients");
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A project of one config and one `sp/server.ts`, generated. Returns its folder.
+fn client_project(store: bool, server: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
+    let shop = if store {
+        "import { store } from \"spacepress/commerce\";\nexport const shop = store({ currency: \"EUR\", country: \"PL\" });\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        format!(
+            "import {{ defineConfig }} from \"spacepress\";\n{shop}export default defineConfig({{ name: \"app\" }});\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("sp/server.ts"), server).unwrap();
+    let out = first().arg("generate").arg(tmp.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    tmp
+}
+
+/// An app that `tsc` compiles to JavaScript runs in Node with the client `tsc` compiled beside it: nothing
+/// the client's modules import is missing from the output.
+#[test]
+fn the_client_runs_in_an_app_compiled_by_tsc() {
+    let rewrite = "--rewriteRelativeImportExtensions";
+    for store in [false, true] {
+        let tmp = client_project(
+            store,
+            "import { f, table } from \"spacepress\";\nexport const hubs = table({ note: f.text() });\n",
+        );
+        let project = tmp.path();
+        for (module, resolution, extensions) in [
+            ("commonjs", "node", Some(rewrite)),
+            ("esnext", "bundler", Some(rewrite)),
+            // Neither setting for `.ts` imports.
+            ("commonjs", "node", None),
+        ] {
+            let what = format!("{module}, {extensions:?}, store {store}");
+            let suffix = if extensions.is_some() { ".ts" } else { "" };
+            let index = if extensions.is_some() { "/index.ts" } else { "" };
+            let mut entry = format!(
+                r#"import {{ createClient, SCHEMA, SpacePressError }} from "./sp/_generated/client{index}";
+const send = async (input: unknown): Promise<Response> => Response.json(String(input).includes("hubs-list") ? {{ rows: [{{ id: 1, note: "hi" }}], cursor: null }} : {{}});
+const client = createClient({{ url: "https://x.test/wp-json", fetch: send as typeof fetch }});
+void client.hubs.list().then((rows) => console.log(SCHEMA.app, rows.length, typeof SpacePressError), (error) => console.log("failed", error));
+"#
+            );
+            // In an app with a store, the hooks take the cart from `index.ts` by its full name.
+            if extensions.is_some() || !store {
+                entry += &format!(
+                    "import {{ createHooks }} from \"./sp/_generated/client/react{suffix}\";\nconsole.log(typeof createHooks);\n"
+                );
+            }
+            if store && extensions.is_some() {
+                entry += r#"import { cart } from "./sp/_generated/client/index.ts";
+import { cart as fromCommerce, WooStoreError } from "./sp/_generated/client/commerce.ts";
+import { createCartStore, type WooCartState } from "./sp/_generated/client/cart-store.ts";
+import { createCartHooks, type CartHooks } from "./sp/_generated/client/cart-react.ts";
+import { createCartHooks as fromReact } from "./sp/_generated/client/react.ts";
+const state: WooCartState = createCartStore().snapshot();
+const hooks: CartHooks = createCartHooks({ useSyncExternalStore: (_subscribe, snapshot) => snapshot() });
+console.log(cart === fromCommerce, createCartHooks === fromReact, typeof WooStoreError, typeof state, typeof hooks.useCart);
+"#;
+            }
+            std::fs::write(project.join("entry.ts"), entry).unwrap();
+            let kind = if module == "esnext" { "module" } else { "commonjs" };
+            std::fs::write(project.join("package.json"), format!("{{\"type\":\"{kind}\"}}")).unwrap();
+            let _ = std::fs::remove_dir_all(project.join("dist"));
+            let out = tsc()
+                .current_dir(project)
+                .args([
+                    "--strict",
+                    "--target",
+                    "es2022",
+                    "--lib",
+                    "es2022,dom",
+                    "--outDir",
+                    "dist",
+                ])
+                .args(["--module", module, "--moduleResolution", resolution])
+                .args(extensions)
+                .arg("entry.ts")
+                .output()
+                .expect("tsc (or TSC) must be installed to check generated clients");
+            assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stdout));
+            let out = Command::new("node")
+                .arg(project.join("dist/entry.js"))
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(printed.contains("app 1 function"), "{what}: {printed}");
+            assert_eq!(
+                printed.contains("true true function object function"),
+                store && extensions.is_some(),
+                "{what}: {printed}"
+            );
+        }
+    }
+}
+
+/// `client.js` and `client.d.ts` are whole on their own: copied out they type-check and run, and an app
+/// that imports them where they are keeps the layout of its `tsc` output.
+#[test]
+fn client_js_and_its_declarations_need_no_other_file() {
+    for store in [false, true] {
+        let tmp = client_project(
+            store,
+            "import { f, table } from \"spacepress\";\ntype QueryΔ = { name: string; children: QueryΔ[] };\nexport const hubs = table({ note: f.text(), tree: f.json<QueryΔ>() });\n",
+        );
+        let project = tmp.path();
+        for dir in ["src", "copied/client"] {
+            std::fs::create_dir_all(project.join(dir)).unwrap();
+        }
+        for file in ["client.js", "client.d.ts"] {
+            std::fs::copy(
+                project.join("sp/_generated/client").join(file),
+                project.join("copied/client").join(file),
+            )
+            .unwrap();
+        }
+        std::fs::write(project.join("package.json"), "{\"type\":\"module\"}").unwrap();
+        let entry = |client: &str| {
+            let cart = if store {
+                format!(
+                    "import {{ createCartHooks }} from \"{client}\";\nvoid createCartHooks({{ useSyncExternalStore: (_subscribe, snapshot) => snapshot() }}).useCart;\n"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                r#"{cart}import {{ createClient, SCHEMA, type Collections, type Hub, type HubInsert, type Id, type SchemaDescriptor }} from "{client}";
+const app: "app" = SCHEMA.app;
+const kind: SchemaDescriptor["collections"]["hubs"]["path"] = "hubs";
+const insert: HubInsert = {{ note: "hi", tree: {{ name: "a", children: [] }} }};
+export const name = (hub: Hub, row: Collections["hubs"]["row"], id: Id<"hubs">): string[] => [hub.tree?.children[0]?.name ?? "", row.note ?? "", String(id)];
+// @ts-expect-error a descriptor is constant
+SCHEMA.app = "other";
+console.log(app, kind, insert.note, typeof createClient({{ url: "https://x.test/wp-json" }}).hubs.list);
+"#
+            )
+        };
+        std::fs::write(project.join("src/entry.ts"), entry("../sp/_generated/client/client.js")).unwrap();
+        std::fs::write(project.join("copied/entry.ts"), entry("./client/client.js")).unwrap();
+        let compile = |args: &[&str]| {
+            let out = tsc()
+                .current_dir(project)
+                .args([
+                    "--strict",
+                    "--target",
+                    "es2022",
+                    "--lib",
+                    "es2022,dom",
+                    "--module",
+                    "esnext",
+                    "--moduleResolution",
+                    "bundler",
+                ])
+                .args(args)
+                .output()
+                .expect("tsc (or TSC) must be installed to check generated clients");
+            assert!(
+                out.status.success(),
+                "store {store}: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+        compile(&["--outDir", "dist", "src/entry.ts"]);
+        compile(&["copied/entry.ts"]);
+        for file in ["dist/entry.js", "copied/entry.js"] {
+            let out = Command::new("node").arg(project.join(file)).output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "app hubs hi function",
+                "{file}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+/// Where an app and the client both have a type of one name, the client folder exports the app's, and the
+/// client's as `SpacePress$<name>`. The modules for the hooks and the cart export the client's own. A name
+/// of the app's that only begins like one of the client's (`QueryΔ`) takes nothing from it.
+#[test]
+fn a_type_the_app_shares_with_the_client_leaves_both_in_reach() {
+    let tmp = client_project(
+        true,
+        r#"import { f, global, table } from "spacepress";
+type QueryΔ = { name: string; children: QueryΔ[] };
+export const pages = table({ tree: f.json<QueryΔ>() });
+export const cartHooks = global({ note: f.text().optional() });
+export const signedIn = global({ note: f.text().optional() });
+export const wooCartState = global({ note: f.text().optional() });
+"#,
+    );
+    let using = tmp.path().join("use.ts");
+    std::fs::write(
+        &using,
+        r#"import { createClient, type CartHooks as Own, type Query, type SignedIn, type SpacePress$SignedIn, type WooCartState as OwnState } from "./sp/_generated/client";
+import type { Query as FromJs, SpacePress$CartHooks } from "./sp/_generated/client/client.js";
+import { createCartHooks, type CartHooks } from "./sp/_generated/client/cart-react";
+import type { CartHooks as FromReact } from "./sp/_generated/client/react";
+import type { WooCartState } from "./sp/_generated/client/cart-store";
+export const notes = (a: Own, b: SignedIn, c: OwnState): (string | null)[] => [a.note, b.note, c.note];
+export const hooks: CartHooks = createCartHooks({ useSyncExternalStore: (_subscribe, snapshot) => snapshot() });
+export const same: [FromReact, SpacePress$CartHooks] = [hooks, hooks];
+export const stale = (state: WooCartState): WooCartState["cart"] => state.cart;
+export const stop = createClient().auth.onChange((session: SpacePress$SignedIn | null) => { const guest: boolean | undefined = session?.guest; void guest; });
+export const queries: [Query<number>, FromJs<number>] = [createClient().pages.count(), createClient().pages.count()];
+"#,
+    )
+    .unwrap();
+    let out = tsc()
+        .args([
+            "--strict",
+            "--noEmit",
+            "--target",
+            "ES2022",
+            "--module",
+            "ESNext",
+            "--moduleResolution",
+            "bundler",
+            "--lib",
+            "ES2022,DOM",
+        ])
+        .arg(&using)
         .output()
         .expect("tsc (or TSC) must be installed to check generated clients");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));

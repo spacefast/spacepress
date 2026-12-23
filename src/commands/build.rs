@@ -346,14 +346,25 @@ fn emit_browser_modules(project: &Path, built: &Built) -> std::io::Result<()> {
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
     }
-    // Modules earlier versions wrote for a store, now part of client.js, and the cart's hooks of a removed store.
-    let retired = ["commerce.ts", "cart-store.ts"];
-    let cart = built.schema.store.is_none().then_some(crate::client::CART_REACT);
-    for name in retired.into_iter().chain(cart) {
-        if let Err(e) = std::fs::remove_file(client_dir.join(name))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(e);
+    // Git doesn't remove generated files when an app loses its store.
+    if built.schema.store.is_none() {
+        for name in crate::client::cart_files() {
+            if let Err(e) = std::fs::remove_file(client_dir.join(name))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+        }
+    }
+    // Copies builds wrote between two releases, now part of the client.
+    for name in ["session.ts", "uploads.ts"] {
+        let path = client_dir.join(name);
+        if std::fs::read_to_string(&path).is_ok_and(|text| {
+            text.lines()
+                .next()
+                .is_some_and(|line| line.contains("`spacepress build` copies this file next to"))
+        }) {
+            std::fs::remove_file(path)?;
         }
     }
     Ok(())

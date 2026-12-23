@@ -7,7 +7,7 @@ all of it there. Don't edit it: `spacepress build` rewrites it.
 | --- | --- |
 | `./sp/_generated/client` | The client, with your app's types. |
 | `./sp/_generated/client/react` | The same app's hooks for React. |
-| `./sp/_generated/client/client.js` | The client as one browser file, for a page without a bundler. |
+| `./sp/_generated/client/client.js` | The client as one browser file, for a page without a bundler. `client.d.ts` has its types; the two work without the other files. |
 
 A kind's list, get, create, update, delete, offset pagination and staged steps and the app's actions
 run as WordPress Abilities through core's run route
@@ -236,4 +236,5 @@ visitor's WordPress login is used, and the client handles its nonce.
 
 This folder is MIT (see its LICENSE). It needs no TypeScript settings with `"moduleResolution": "bundler"`.
 Node runs `./sp/_generated/client/index.ts` and `client.js` as they are, by their full names.
-If your app has a type with the name of one of the client's, such as `SignedIn`, that name is your app's here.
+If your app has a type with the name of one of the client's, such as `SignedIn`, that name is your app's here,
+and the client's is `SpacePress$SignedIn`. `react` and `cart-react` export the client's own types by their names.

@@ -157,6 +157,7 @@ final class Blocks {
 						'required'    => $spec['required'] ?? array(),
 						'children'    => ! empty( $spec['children'] ),
 						'reactIsland' => $react_ns,
+						'editableTsx' => ! empty( $spec['editableTsx'] ),
 						'supports'    => $spec['supports'] ?? null,
 					);
 					if ( null !== $react_ns && null !== $plugin && is_array( $react_islands[ $react_ns ] ?? null ) ) {
@@ -188,7 +189,7 @@ final class Blocks {
 					}
 				}
 				wp_enqueue_script( 'spacepress-inline', plugins_url( 'sp/Content/client/inline.js', \SpacePress\Wp\Runtime::file() ), array(), null, true );
-				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-i18n', 'wp-url' ), null, true );
+				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
 				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs, JSON_HEX_TAG ) . ';', 'before' );
 			}
 		);

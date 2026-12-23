@@ -795,9 +795,10 @@ final class PublicFiles {
 	}
 
 	/**
-	 * Resolves a `public/` file the document root has no link for: the top-level `index.html` (or
-	 * `index.htm`), asked for by name, a shipped generated frontend asset path (for cached HTML or
-	 * saved links to older root URLs), or a file whose parent directory shadows an app route.
+	 * Resolves a `public/` file the document root had no link for when the request came: the top-level
+	 * `index.html` (or `index.htm`), asked for by name, a shipped generated frontend asset path (for
+	 * cached HTML or saved links to older root URLs), a file whose parent directory shadows an app
+	 * route, or one linked since ({@see maybe_sync_symlinks()} runs before the request is answered).
 	 *
 	 * @return ?array{file: string, immutable: bool}
 	 */
@@ -810,7 +811,7 @@ final class PublicFiles {
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
-		if ( ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) ) {
+		if ( ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! self::linked( $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );
@@ -827,6 +828,13 @@ final class PublicFiles {
 			'file'      => $real,
 			'immutable' => $generated && isset( self::immutable_map( $plugin )[ $rel ] ),
 		);
+	}
+
+	/** Whether the document root has a link at `$rel`. */
+	private static function linked( string $rel ): bool {
+		$root = self::document_root();
+
+		return null !== $root && is_link( $root . '/' . $rel );
 	}
 
 	/** Whether any parent directory prefix of `$rel` (e.g. `docs` for `docs/guide.pdf`) matches an app route. */

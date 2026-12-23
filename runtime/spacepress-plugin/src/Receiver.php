@@ -837,21 +837,44 @@ final class Receiver {
 				Site::checkCommerce( $manifest, true );
 				$root = (string) Site::root();
 				Trees::mirror_build( $root, Site::assets(), $manifest );
-				$canSyncPublic = class_exists( \SpacePress\Wp\PublicFiles::class ) && class_exists( \SpacePress\Schema::class ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				if ( $canSyncPublic && ! method_exists( \SpacePress\Wp\PublicFiles::class, 'syncSymlinksForDir' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$app    = Site::appPlugin( $root, $manifest );
+				$file   = $app . '/sp/app/schema.php';
+				$sync   = class_exists( \SpacePress\Wp\PublicFiles::class ) && class_exists( \SpacePress\Schema::class ) && is_file( $file );
+				$schema = $sync ? self::readable_schema( $file ) : null;
+				if ( $sync && ! method_exists( \SpacePress\Wp\PublicFiles::class, null === $schema ? 'removeSymlinks' : 'syncSymlinksForDir' ) ) {
 					throw new \RuntimeException( 'Active runtime cannot synchronize public files during rollback.' );
 				}
+				// Everything that can refuse the build is above: from here on it is live.
 				Site::makeLive( $build, $manifest, 'rollback' );
-				if ( $canSyncPublic ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$appDir     = Site::appPlugin( $root, $manifest ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$schemaFile = $appDir . '/sp/app/schema.php'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					if ( is_file( $schemaFile ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						$assetsPublic = Site::appPlugin( Site::assets(), $manifest ) . '/public'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $appDir, $assetsPublic, \SpacePress\Schema::load( $schemaFile ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					}
+				if ( null !== $schema ) {
+					\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $app, Site::appPlugin( Site::assets(), $manifest ) . '/public', $schema );
+				} elseif ( $sync ) {
+					// The build's own runtime links its root files on its first request. Until then a root
+					// file has to reach WordPress, not the previous build's copy.
+					\SpacePress\Wp\PublicFiles::removeSymlinks();
 				}
 			}
 		);
+	}
+
+	/**
+	 * A build's schema as the running runtime reads it, or null when the build declares a series this
+	 * runtime does not know, which only the build's own runtime reads. Any other schema that does not
+	 * load is damaged, and refuses the build.
+	 */
+	private static function readable_schema( string $file ): ?\SpacePress\Schema {
+		$known = defined( \SpacePress\Schema::class . '::COMPATIBLE_SERIES' ) ? \SpacePress\Schema::COMPATIBLE_SERIES : array( \SpacePress\Schema::SERIES );
+		try {
+			$raw    = require $file;
+			$series = is_array( $raw ) && is_int( $raw['version'] ?? null ) ? $raw['runtime'] ?? null : null;
+			if ( is_string( $series ) && preg_match( '/\A\d+\.\d+\z/', $series ) === 1 && ! in_array( $series, $known, true ) ) {
+				return null;
+			}
+
+			return \SpacePress\Schema::load( $file );
+		} catch ( \Throwable $error ) {
+			throw new \RuntimeException( 'This build\'s schema cannot be loaded: ' . $error->getMessage(), 0, $error );
+		}
 	}
 }
 

@@ -1,6 +1,222 @@
 // Generated from runtime/client/index.ts by packages/client/scripts/sync.mjs.
 // @spacepress/client: zero-dependency fetch client supporting WordPress Abilities and SpacePress REST.
 
+function pageData() {
+    const doc = globalThis.document;
+    return sessionData(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent);
+}
+function sessionData(text) {
+    try {
+        const data = JSON.parse(text ?? "");
+        return typeof data === "object" && data !== null && !Array.isArray(data) ? data : null;
+    } catch  {
+        return null;
+    }
+}
+function onPageOrigin(url) {
+    const page = globalThis;
+    const href = page.location?.href;
+    if (url === undefined || href === undefined) return null;
+    try {
+        const origin = page.origin ?? new URL(href).origin;
+        const base = page.document?.baseURI ?? href;
+        const parsed = new URL(url, base.startsWith("blob:") ? origin : base);
+        parsed.pathname = parsed.pathname.replace(/\/{2,}/g, "/");
+        return parsed.origin !== "null" && parsed.origin === origin ? parsed : null;
+    } catch  {
+        return null;
+    }
+}
+function siteOf(root) {
+    const path = root.searchParams.has("rest_route") ? `${root.pathname}/` : root.pathname.replace(/\/+$/, "").replace(/[^/]*$/, "");
+    return path.replace(/[^/]+\.php\/+$/, "").replace(/\/+$/, "") + "/";
+}
+function within(url, root) {
+    if (root === null) return false;
+    if (url.searchParams.has("rest_route")) return siteOf(url) === siteOf(root);
+    const path = (u)=>`${u.pathname.replace(/\/index\.php(?=\/)/, "").replace(/\/+$/, "")}/`;
+    return !root.searchParams.has("rest_route") && path(url).startsWith(path(root));
+}
+const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${crypto.randomUUID?.() ?? String(Math.random()).slice(2)}`;
+let pageHasSession = false;
+function sessionAge() {
+    const clock = globalThis.performance;
+    const elapsed = ()=>Math.max(clock.now(), Date.now() - clock.timeOrigin);
+    const page = clock.getEntriesByType("navigation")[0];
+    const since = pageHasSession ? elapsed() : page?.fetchStart ?? elapsed();
+    pageHasSession = true;
+    return ()=>(Math.max(0, elapsed() - since) / 1000).toFixed(3);
+}
+const SAME_ORIGIN = {
+    credentials: "same-origin",
+    mode: "same-origin",
+    cache: "no-store"
+};
+function createSession(options) {
+    const named = onPageOrigin(options.root);
+    if (options.root !== undefined && named === null) return null;
+    const applies = (data)=>data !== null && (named === null || within(named, onPageOrigin(data.root))) ? data : null;
+    const send = options.fetch ?? ((input, init)=>globalThis.fetch(input, init));
+    const own = applies(pageData());
+    const at = named ?? onPageOrigin(own?.root);
+    const known = own !== null && (own.user !== undefined || own.nonce !== undefined || at === null);
+    const age = own !== null && !known ? sessionAge() : null;
+    const question = `${at?.origin ?? ""}${own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`}`;
+    let asking = null;
+    const unexpected = (status)=>options.error(0, "network_error", `WordPress session: unexpected answer (HTTP ${status})`);
+    async function get(url) {
+        try {
+            const res = await send(unstored(url), {
+                ...SAME_ORIGIN,
+                redirect: "manual"
+            });
+            const text = await res.text();
+            return {
+                status: res.status,
+                body: res.ok || res.status === 409 ? sessionData(text) : null
+            };
+        } catch (e) {
+            throw options.error(0, "network_error", "WordPress session", e);
+        }
+    }
+    async function ask() {
+        const { status, body } = await get(age === null ? question : `${question}&age=${age()}`);
+        if (status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
+        let data = null;
+        if (typeof body?.root === "string") data = applies(body);
+        else if (own?.session !== undefined || (at === null ? ![
+            400,
+            404,
+            405
+        ].includes(status) : [
+            408,
+            425,
+            429
+        ].includes(status) || status >= 500)) throw unexpected(status);
+        if (data === null) data = await whoami();
+        session.data = data ?? own;
+        session.nonce = session.data?.nonce;
+        session.known = true;
+        options.onData?.(session.data);
+    }
+    async function whoami() {
+        const { status, body } = await get(options.me());
+        if ([
+            400,
+            404,
+            405
+        ].includes(status)) return null;
+        if (body === null || !("data" in body)) throw unexpected(status);
+        return {
+            ...own,
+            root: options.root ?? own?.root ?? "/wp-json/",
+            user: body.data?.id ?? 0
+        };
+    }
+    const session = {
+        data: own,
+        get credentials () {
+            return session.known || session.data !== null ? "same-origin" : "omit";
+        },
+        get root () {
+            return options.root ?? session.data?.root;
+        },
+        known,
+        nonce: own?.nonce,
+        ready (write, signal) {
+            if (session.known || !write && session.data !== null) return Promise.resolve();
+            asking ??= ask().finally(()=>{
+                asking = null;
+            });
+            const answered = write || at === null ? asking : asking.catch(()=>undefined);
+            if (!signal) return answered;
+            return new Promise((resolve, reject)=>{
+                const abort = ()=>reject(signal.reason);
+                if (signal.aborted) abort();
+                signal.addEventListener("abort", abort, {
+                    once: true
+                });
+                answered.then(resolve, reject).finally(()=>signal.removeEventListener("abort", abort));
+            });
+        },
+        async renew () {
+            const { nonceEndpoint, nonceSession } = session.data ?? {};
+            if (typeof nonceEndpoint !== "string" || typeof nonceSession !== "string") return false;
+            let res;
+            let text;
+            try {
+                res = await send(unstored(nonceEndpoint), {
+                    ...SAME_ORIGIN,
+                    headers: {
+                        "x-spacepress-rest-session": nonceSession
+                    }
+                });
+                text = res.ok ? (await res.text()).trim() : "";
+            } catch  {
+                return false;
+            }
+            if (res.status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
+            if (!/^[a-z0-9]{10}$/i.test(text)) return false;
+            session.nonce = text;
+            return true;
+        }
+    };
+    return session;
+}
+function nonceExpired(res, body) {
+    return res.status === 403 && (body?.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
+}
+function bodyNow(body) {
+    if (body instanceof FormData) {
+        const copy = new FormData();
+        for (const [name, value] of body){
+            if (typeof value === "string") copy.append(name, value);
+            else copy.append(name, value, value.name);
+        }
+        return copy;
+    }
+    if (body instanceof URLSearchParams) return new URLSearchParams(body);
+    return body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new Blob([
+        body
+    ]) : body;
+}
+function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, init)) {
+    return async (input, given = {})=>{
+        const request = input instanceof Request ? input : null;
+        const address = request?.url ?? String(input);
+        const init = {
+            ...given,
+            body: bodyNow(given.body)
+        };
+        const headers = new Headers(init.headers ?? request?.headers);
+        const url = onPageOrigin(address);
+        const elsewhere = ()=>url === null || session.root !== undefined && !within(url, onPageOrigin(session.root));
+        if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(request ?? address, given);
+        const kept = request?.clone();
+        const method = (init.method ?? request?.method ?? "GET").toUpperCase();
+        const overridden = headers.has("x-http-method-override") || url?.searchParams.has("_method") === true;
+        await session.ready(overridden || method !== "GET" && method !== "HEAD", init.signal ?? request?.signal);
+        if (elsewhere()) return send(kept ?? address, {
+            ...init,
+            headers
+        });
+        const attempt = ()=>{
+            if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
+            if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
+            return send(kept?.clone() ?? address, {
+                ...init,
+                headers,
+                credentials: session.credentials
+            });
+        };
+        let res = await attempt();
+        const sent = headers.get("x-wp-nonce");
+        if (sent !== null && res.status === 403 && !(init.body instanceof ReadableStream) && nonceExpired(res, await res.clone().json().catch(()=>null)) && await session.renew()) res = await attempt();
+        const renewed = sent === null ? null : res.headers.get("x-wp-nonce");
+        if (renewed) session.nonce = renewed;
+        return res;
+    };
+}
 function registry() {
     const g = globalThis;
     return g.__spRealtime ??= {
@@ -253,13 +469,7 @@ function restUrl(root, route, query) {
     ].filter(Boolean).join("&");
     return path.replace(/\/+$/, "") + route + (suffix ? `?${suffix}` : "");
 }
-function pageData() {
-    const doc = globalThis.document;
-    return parseObject(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent);
-}
-const CLIENT_SESSION = "/wp-admin/admin-ajax.php?action=spacepress_client";
 const API = "app:";
-const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${randomString(9)}`;
 const browser = ()=>globalThis;
 const PKCE_KEY = "spacepress.auth.pkce";
 function base64url(bytes) {
@@ -290,27 +500,35 @@ export function createClient(SCHEMA, options = {}) {
     if (!SCHEMA || typeof SCHEMA !== "object" || !SCHEMA.collections) {
         throw new TypeError("createClient(schema, options?) requires a SpacePress SCHEMA descriptor (or use bind(SCHEMA))");
     }
-    const usesSite = options.wordpress !== false && options.url === undefined;
-    const cookie = usesSite && (options.wordpress === true || options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined);
     const givenApi = options.api === undefined ? undefined : "/" + options.api.replace(/^\/+|\/+$/g, "");
     const given = givenApi !== undefined && options.url !== undefined ? {
         root: options.url,
         api: givenApi
     } : null;
     let { root, api } = given ?? endpoints(options.url ?? "/wp-json");
-    let site = null;
-    let nonce = options.nonce;
-    let pageNonce = false;
+    const session = options.wordpress === true || options.wordpress !== false && options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined ? createSession({
+        root: options.url === undefined ? undefined : root,
+        me: ()=>restUrl(root, `${api}/me`),
+        fetch: (input, init)=>doFetch(input, init),
+        error: (status, code, detail, cause)=>status !== 0 ? authError(status, code, detail) : cause === undefined ? networkError(detail) : failure(detail, cause),
+        onData: (data)=>{
+            asked = true;
+            useSite(data);
+            if (sseRestart !== null) syncTransport();
+            else connect();
+        }
+    }) : null;
+    let asked = session === null || session.data !== null;
     function useSite(data) {
-        site = data;
+        if (options.url !== undefined) return;
         if (typeof data?.root === "string" && data.root !== "") root = data.root;
         if (givenApi !== undefined) api = givenApi;
         else if (typeof data?.api === "string" && data.api.startsWith("/")) api = data.api;
-        if (cookie) nonce ??= data?.nonce;
-        pageNonce = cookie && nonce !== undefined && nonce === data?.nonce;
     }
-    useSite(usesSite ? pageData() : null);
-    let unasked = cookie && site === null;
+    const site = session?.data ?? (options.wordpress === false || options.url !== undefined ? null : pageData());
+    useSite(site);
+    const pageNonce = ()=>options.nonce === undefined || options.nonce === site?.nonce ? session?.nonce : undefined;
+    const currentNonce = ()=>pageNonce() ?? options.nonce;
     const hasAuthHeader = Object.keys(options.headers ?? {}).some((k)=>k.toLowerCase() === "authorization");
     const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
     const app = SCHEMA.app;
@@ -374,42 +592,13 @@ export function createClient(SCHEMA, options = {}) {
             throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
         }
     }
-    let sessionRequest = null;
-    function askSession() {
-        return sessionRequest ??= (async ()=>{
-            let res;
-            let text;
-            try {
-                res = await doFetch(unstored(CLIENT_SESSION), {
-                    credentials: "same-origin",
-                    mode: "same-origin",
-                    cache: "no-store",
-                    redirect: "manual"
-                });
-                text = await res.text();
-            } catch (e) {
-                throw failure("WordPress session", e);
-            }
-            const data = res.ok ? parseObject(text) : null;
-            if (typeof data?.root === "string") useSite(data);
-            else if (![
-                400,
-                404,
-                405
-            ].includes(res.status)) throw networkError(`WordPress session: unexpected answer (HTTP ${res.status})`);
-            unasked = false;
-            connect();
-        })().finally(()=>{
-            sessionRequest = null;
-        });
-    }
-    const sendsNonce = (tokens)=>nonce !== undefined && (options.nonce !== undefined || !tokens);
+    const sendsNonce = (tokens)=>currentNonce() !== undefined && (options.nonce !== undefined || !tokens);
     const bearerExpired = (error)=>error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token");
     const refreshFor = async (tokens, started)=>currentSid() === started && await renew(tokens) && currentSid() === started;
     const appRoute = (route)=>route.startsWith(API) ? api + route.slice(API.length) : route;
     async function exchange(method, route, send, retried, early) {
         const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-        if (unasked) await askSession();
+        if (session && !session.known) await session.ready((send.account || method !== "GET" && route !== `${API}/_live`) && !send.anonymous && !held() && !hasAuthHeader, send.signal);
         const path = appRoute(route);
         const headers = {
             accept: "application/json"
@@ -418,10 +607,11 @@ export function createClient(SCHEMA, options = {}) {
         const started = currentSid();
         if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
         const sendNonce = sendsNonce(tokens);
-        if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
+        const nonce = sendNonce ? currentNonce() : undefined;
+        if (nonce !== undefined) headers["x-wp-nonce"] = nonce;
         if (typeof body === "string") headers["content-type"] = "application/json";
         for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
-        if (cookie && site?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(site.user);
+        if (session?.data?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(session.data.user);
         const init = {
             method,
             headers,
@@ -432,22 +622,20 @@ export function createClient(SCHEMA, options = {}) {
         };
         if (sendNonce) init.credentials = "same-origin";
         else if (tokens) init.credentials = "omit";
-        const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
+        else if (session && !headers.authorization) init.credentials = session.credentials;
+        const sentPageNonce = nonce !== undefined && pageNonce() === nonce && headers["x-wp-nonce"] === nonce;
         const address = restUrl(root, path, send.query?.toString());
         const label = `${method} ${path}`;
         let { res, parsed } = await call(address, init, label, early);
-        const expired = res.status === 403 && (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
-        if (expired && sentPageNonce && !retried && currentSid() === started) {
-            const fresh = await freshNonce();
-            if (fresh !== null && currentSid() === started) {
-                nonce = fresh;
-                headers["x-wp-nonce"] = fresh;
+        if (session && sentPageNonce && !retried && currentSid() === started && nonceExpired(res, parsed)) {
+            if (await session.renew() && currentSid() === started) {
+                headers["x-wp-nonce"] = session.nonce;
                 ({ res, parsed } = await call(address, init, label, early));
                 retried = true;
             }
         }
         const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
-        if (renewed) nonce = renewed;
+        if (session && renewed) session.nonce = renewed;
         const bearer = tokens !== null && headers.authorization === `Bearer ${tokens.accessToken}` ? tokens : null;
         return {
             res,
@@ -482,27 +670,6 @@ export function createClient(SCHEMA, options = {}) {
             }
         }
         throw error;
-    }
-    async function freshNonce() {
-        const endpoint = site?.nonceEndpoint;
-        const session = site?.nonceSession;
-        if (typeof endpoint !== "string" || typeof session !== "string") return null;
-        try {
-            const res = await doFetch(unstored(endpoint), {
-                credentials: "same-origin",
-                mode: "same-origin",
-                cache: "no-store",
-                headers: {
-                    "x-spacepress-rest-session": session
-                }
-            });
-            if (res.status === 409) throw authError(409, "session_changed", "The WordPress login session changed. Reload the page.");
-            const text = res.ok ? (await res.text()).trim() : "";
-            return /^[a-z0-9]{10}$/i.test(text) ? text : null;
-        } catch (error) {
-            if (error instanceof SpacePressError) throw error;
-            return null;
-        }
     }
     function unwrapped(parsed, send, label) {
         if (send.raw) return parsed === undefined ? null : parsed;
@@ -723,7 +890,9 @@ export function createClient(SCHEMA, options = {}) {
                 handoff
             });
         },
-        me: ()=>request("GET", `${API}/me`),
+        me: ()=>request("GET", `${API}/me`, {
+                account: true
+            }),
         async signOut (opts = {}) {
             const current = held();
             const from = currentSid();
@@ -797,7 +966,7 @@ export function createClient(SCHEMA, options = {}) {
     let sseDisabled = false;
     let sseReconnects = 0;
     let sseRestart = null;
-    const sseWanted = ()=>!unasked && !sseDisabled && !held() && !hasAuthHeader && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && site?.sse === true);
+    const sseWanted = ()=>asked && !sseDisabled && !held() && !hasAuthHeader && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && (session?.data ?? site)?.sse === true);
     const createSseTransport = ()=>({
             connect (deliverNotice, setStatus) {
                 let source = null;
@@ -835,6 +1004,7 @@ export function createClient(SCHEMA, options = {}) {
                         topics: topicsParam
                     });
                     const sendCreds = sendsNonce(held());
+                    const nonce = currentNonce();
                     if (sendCreds && nonce !== undefined) params.set("_wpnonce", nonce);
                     const url = restUrl(root, appRoute(`${API}/_events`), params.toString());
                     source = new EventSourceCtor(url, sendCreds ? {

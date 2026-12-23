@@ -20,8 +20,8 @@ final class DbError extends \RuntimeException {
 	}
 
 	/** A snapshot conflict or a deadlock: the server has rolled the whole transaction back, not only the statement. */
-	public function ends_transaction(): bool {
-		return in_array( $this->getCode(), array( self::SNAPSHOT_CONFLICT, 1213 ), true );
+	public static function ends_transaction( int $errno ): bool {
+		return in_array( $errno, array( self::SNAPSHOT_CONFLICT, 1213 ), true );
 	}
 
 	/** The 409 a caller gets for a snapshot conflict; any other error as it is. */

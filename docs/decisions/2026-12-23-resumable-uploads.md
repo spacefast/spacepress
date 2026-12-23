@@ -61,13 +61,15 @@ What is stored never exceeds a quota: the commit checks it under the quota lock,
 Before that, an upload is refused early when its own size does not fit next to the stored files. Other people's
 unfinished parts are not counted, because an abandoned upload would then block a bucket for a day. So stored files and
 parts together can take more disk than the quota: about twice as much when one upload waits, more when several
-do, up to the limits above.
+do, up to the limits above. The room for unfinished parts is read without a lock, so uploads that send a part at the same
+moment can pass it together, each by at most that one part.
 
 An upload without bytes takes no room, but a row. One visitor can have 2000 of them, enough for many people behind
 one address. A row stores at most 4 KB of names and alt text.
 
 An upload expires 24 hours after its last part, or an hour after it began when none came. Every upload and the
-existing hourly maintenance remove expired ones, those with bytes first. Stored files are never removed. The
+existing hourly maintenance remove expired ones, those with bytes first. Bytes that can't be removed keep their
+record and are tried again an hour later. Stored files are never removed. The
 record of a finished upload lasts seven days, like other receipts.
 
 A site with S3 uploads and no private local directory (`sp_private_dir`) does not offer tus and keeps the
@@ -88,3 +90,7 @@ upload continues after a drop but not after a reload.
   which previews use, other writes wait that long.
 - A bucket's `maxBytes` is now the real limit. Before, PHP's `upload_max_filesize` (2 MB by default) often
   applied first, also for signed-out visitors where the bucket lets anyone upload.
+- After a rollback to a runtime without this, nothing there knows the records in `sp__uploads`. A page that is
+  still open and sends an already stored file again with the same `uploadId` stores a second copy, which someone
+  has to delete by hand. Unfinished parts stay in `.uploads` in the private files directory until the newer runtime
+  is back and removes them. An operator who stays on the older one can delete that directory.

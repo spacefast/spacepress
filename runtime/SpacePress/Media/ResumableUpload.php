@@ -437,9 +437,13 @@ final class ResumableUpload {
 		}
 	}
 
+	/** Its row goes last: while bytes could not be removed, it is all that knows of them, and they are tried again in an hour. */
 	private static function forget( string $id ): void {
-		self::unlink( $id );
-		self::run( 'DELETE FROM {uploads} WHERE `id` = ?', array( $id ) );
+		if ( self::unlink( $id ) ) {
+			self::run( 'DELETE FROM {uploads} WHERE `id` = ?', array( $id ) );
+		} else {
+			self::run( 'UPDATE {uploads} SET `expiresAt` = ? WHERE `id` = ?', array( self::now() + self::EMPTY_TTL, $id ) );
+		}
 	}
 
 	/** Whether an unfinished upload can continue: it has not expired, and its bytes are still here. */
@@ -459,16 +463,17 @@ final class ResumableUpload {
 		return WpFiles::parts_root() . '/.uploads/' . $id;
 	}
 
-	/** The parts, and the link a worker killed while storing them left. */
-	private static function unlink( string $id ): void {
-		if ( null === WpFiles::parts_root() ) {
-			return;
-		}
-		foreach ( array( self::path( $id ), self::path( $id ) . '.commit' ) as $path ) {
-			if ( is_file( $path ) ) {
-				@unlink( $path );
+	/** Remove the parts, and the link a worker killed while storing them left. False when some are still there. */
+	private static function unlink( string $id ): bool {
+		$gone = true;
+		foreach ( null === WpFiles::parts_root() ? array() : array( self::path( $id ), self::path( $id ) . '.commit' ) as $path ) {
+			if ( is_file( $path ) && ! @unlink( $path ) ) {
+				clearstatcache( true, $path );
+				$gone = $gone && ! is_file( $path );
 			}
 		}
+
+		return $gone;
 	}
 
 	private static function write( string $path, int $offset, string $bytes ): void {

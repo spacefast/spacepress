@@ -525,6 +525,18 @@ $kept = $here( $away );
 ResumableUpload::sweep();
 eq( 'parts outlive a while without their directory, and go afterwards', array( $kept, $here( $away ) ), array( true, false ) );
 
+$stuck = $id();
+upload_begin( 'files/docs', $stuck, $text, $alice );
+upload_part( 'files/docs', $stuck, 0, substr( $text, 0, 16 ), $alice );
+$age( $stuck, 86_500 );
+chmod( \SpacePress\Wp\WpFiles::parts_root() . '/.uploads', 0500 );
+ResumableUpload::sweep();
+chmod( \SpacePress\Wp\WpFiles::parts_root() . '/.uploads', 0700 );
+$kept = array( $here( $stuck ), $records() );
+$age( $stuck, 3700 );
+ResumableUpload::sweep();
+eq( 'parts that could not be removed are tried again an hour later', array( $kept, $here( $stuck ) ), array( array( true, 0 ), false ) );
+
 $killed = $id();
 upload_begin( 'files/docs', $killed, $text, $alice );
 upload_part( 'files/docs', $killed, 0, substr( $text, 0, 16 ), $alice );

@@ -641,6 +641,7 @@ pub fn compile(
     assets: &Path,
     previous: Option<&Path>,
 ) -> Result<serde_json::Value, Diag> {
+    crate::runtime_assets::resolve_runtime_dir().map_err(io)?;
     compile_tree(source, output, assets, previous, true).map(|compiled| compiled.manifest)
 }
 

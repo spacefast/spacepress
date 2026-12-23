@@ -229,7 +229,8 @@ eq( 'a subscriber can\'t mark a recipe tested', $site->call( 'PATCH', "/recipes/
 [$status, $marked] = $site->call( 'PATCH', "/recipes/$recipeId", $tested, as: 'host' );
 eq( 'an editor marks the recipe tested', array( $status, $marked['tested']['by'] ?? null, $marked['tested']['current'] ?? null ), array( 200, $site->userId( 'host' ), true ) );
 check( 'the recipe page says it was tested', str_contains( visit( '/recipes/weekday-sourdough/' )[1], 'Tested in our kitchen' ) );
-$site->call( 'PATCH', "/recipes/$recipeId", array( 'servings' => 8 ), as: 'host' );
+[$status, $changed] = $site->call( 'PATCH', "/recipes/$recipeId", array( 'servings' => 12 ), as: 'host' );
+eq( 'an editor changes the servings', array( $status, $changed['servings'] ?? null ), array( 200, 12 ) );
 check( 'an edit outside the tracked fields leaves it tested', str_contains( visit( '/recipes/weekday-sourdough/' )[1], 'Tested in our kitchen' ) );
 $site->call( 'PATCH', "/recipes/$recipeId", array( 'title' => 'Weekday sourdough loaf' ), as: 'host' );
 check( 'a new title makes the test out of date', str_contains( visit( '/recipes/weekday-sourdough/' )[1], 'Changed since we last tested it' ) );

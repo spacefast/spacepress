@@ -4028,6 +4028,30 @@ export const wrong: Promise<number> = client.hubs.list().then((rows) => rows[0]!
         .to_string(),
     )
     .unwrap();
+    // The client's own TypeScript, against this app's types: nothing else checks it once it is joined.
+    let source = project.join("source");
+    std::fs::create_dir(&source).unwrap();
+    for name in [
+        "index",
+        "session",
+        "uploads",
+        "react",
+        "commerce",
+        "cart-store",
+        "cart-react",
+    ] {
+        let file = format!("{name}.ts");
+        std::fs::copy(root().join("runtime/client").join(&file), source.join(&file)).unwrap();
+    }
+    for file in ["types.ts", "schema.ts"] {
+        std::fs::copy(client.join(file), source.join(file)).unwrap();
+    }
+    std::fs::write(
+        source.join("all.ts"),
+        "import \"./index.ts\";\nimport \"./react.ts\";\nimport \"./cart-react.ts\";\n",
+    )
+    .unwrap();
+    tsc_client(&source.join("all.ts"), true, "the client's source");
     let out = tsc()
         .arg("--project")
         .arg(project)

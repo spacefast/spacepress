@@ -2,8 +2,8 @@
   "content/docs/core/actions-jobs-routes.md": {
     "uid": "zr_cafaa9320a72607c6f4f",
     "before": "sha256:5ede6de3db13f586dea3434d3d77076fe38d34259b6be9fa88ce801d9ec93197",
-    "after": "sha256:82a579cba98995495e42b7eae638457d928d6cb11e0f4879c8223063c985055a",
-    "source": "sha256:900a53f255bd6c284f6d5d31828c4bfe3227952ace176adffc2ea063d95ebb88"
+    "after": "sha256:42e6099c5f91c3039323871011971a548db630c653bcd69999c939ea100c8bbe",
+    "source": "sha256:13f2d02c56f4c5d9a6455434adeec1c6ba408fb08de987f19982a8d94918c89a"
   },
   "content/docs/core/index.md": {
     "uid": "zr_d0b2392cf818d42828f0",
@@ -50,8 +50,8 @@
   "content/docs/integrations/astro-and-clients.md": {
     "uid": "zr_989fad54379af473492f",
     "before": "sha256:c7fb8db4c661ef0edb867480fe67baa112df1b57c7af9985544ca552dca48dae",
-    "after": "sha256:ab8332d3c05535b8f8c583a08bbff10c440e7d6c138e3d6fbd6961e0ad202294",
-    "source": "sha256:2dbe67e0de35278e8e19d91a35786edb632e824feb876195b8163ec775258013"
+    "after": "sha256:6193dfaaf3d6b310f4ea9cfa193a896bf04b8a77843657c6b27e2eeef16deba8",
+    "source": "sha256:9555c87cf628778afff439455ca5aabf952152a3d9e7e219865fb2177e301887"
   },
   "content/docs/integrations/docs-package.md": {
     "uid": "zr_6b4be474d059a9533797",
@@ -80,8 +80,8 @@
   "content/docs/integrations/woocommerce.md": {
     "uid": "zr_9ea0ec70d2a7500a544d",
     "before": "sha256:96b952b96fb5984f1a15caa2005015accd70abc7c14a4c1ea9d3804e42a331c5",
-    "after": "sha256:0e729707262e421077931683af6637f5cdaffec152288d0639233f7f98439c6c",
-    "source": "sha256:7d4384f4614635e17c897a24c52c665d4bf8a70ec811de8f1ba24c8f7016048f"
+    "after": "sha256:e8a2388f2bb69f5d34a09b6ff82e5d2f05a101317f88ef53071ee6d8cbfed04f",
+    "source": "sha256:afeaf385b74553843c939ac3285f1feadc88c5eaefeb6d5f8fdd19a16525a22b"
   },
   "content/docs/operations/admin.md": {
     "uid": "zr_626d1bb925432e521de2",

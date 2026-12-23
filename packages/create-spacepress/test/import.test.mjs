@@ -1414,7 +1414,8 @@ test('a script that starts the site is refused unless every part of it is unders
   }
   // The project's own code under a command's name.
   await refuses(t, { 'app/page.tsx': page, 'package.json': site({ start: 'gate && next start' }, { devDependencies: { gate: 'file:./gate' } }) }, /runs gate, which is this project's own code/);
-  await refuses(t, { 'app/page.tsx': page, '.env': 'NODE_OPTIONS="-r ./guard.js"', 'package.json': site({ start: 'dotenv -- next start' }) }, /reads \.env, which gives Node\.js the option -r/);
+  for (const [file, text] of [['.env', 'dotenv -- next start'], ['config/app.env', 'dotenv -e config/app.env -- next start'], ['config/app.env', 'dotenv -e=./config/app.env next start']])
+    await refuses(t, { 'app/page.tsx': page, [file]: 'NODE_OPTIONS="-r ./guard.js"', 'package.json': site({ start: text }) }, /reads .*\.env, which gives Node\.js the option -r/);
 
   const plain = 'const next = require("next"); const app = next({}); app.prepare();';
   for (const name of ['server.js', 'server.cjs', 'server.cts', 'bin/www.cjs']) await refuses(t, { 'app/page.tsx': page, [name]: plain }, /this file starts the app's own server/);

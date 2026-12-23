@@ -135,11 +135,12 @@ class Scripts {
       if (Object.hasOwn(this.all, word)) return this.script(word);
       if (this.tools.get(word) === 'own') return this.command([word]);
       return !/^--config(=|$)/.test(word) && !/^(-c|--config)$/.test(own[i - 1] ?? '') && word.split(/[=,:]/).some((part) => part && this.file(part)) ? `gives ${tool} the file ${word}, which it may run` : undefined;
-    }), at < 0 ? undefined : first([this.variables(), this.command(args.slice(at))])]);
+    }), at < 0 ? undefined : first([this.variables(own), this.command(args.slice(at))])]);
   }
   /** Settings in the .env files that a command reads before it starts Node.js. */
-  variables() {
-    for (const file of this.project.files) if (/^\.env[^/]*$/.test(file)) for (const [, name, value] of this.project.read(file).matchAll(/^\s*(?:export\s+)?(\w+)\s*=\s*(.*)$/gm)) if (name === 'NODE_OPTIONS' || LOADS.test(name)) { const why = setting(`${name}=${value.trim().replace(/^(['"])(.*)\1$/, '$2')}`); if (why) return `reads ${file}, which ${why}`; }
+  variables(words = []) {
+    const named = words.flatMap((word) => word.split(/[=,]/)).map((word) => posix.normalize(word));
+    for (const file of this.project.files) if (/^\.env[^/]*$/.test(file) || named.includes(file)) for (const [, name, value] of this.project.read(file).matchAll(/^\s*(?:export\s+)?(\w+)\s*=\s*(.*)$/gm)) if (name === 'NODE_OPTIONS' || LOADS.test(name)) { const why = setting(`${name}=${value.trim().replace(/^(['"])(.*)\1$/, '$2')}`); if (why) return `reads ${file}, which ${why}`; }
     return undefined;
   }
   /** A code file of the project that a word names, with or without its extension. */

@@ -612,7 +612,7 @@ final class Db {
 	 * without reading the rows. This count precedes any filtering by onRead extensions.
 	 * The caller runs it on the store's connection.
 	 *
-	 * @return array{sql: string, params: list<int|float|string|null>, locks: bool}
+	 * @return array{sql: string, params: list<int|float|string|null>}
 	 */
 	public function countQuery( string $collection, mixed $where = null, ?Viewer $viewer = null, array $extra = array(), bool $forUpdate = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		return $this->current(

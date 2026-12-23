@@ -173,9 +173,9 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     capture_for_host(fs, project, packages, false, false)
 }
 
-/// With `check_content`, a synced file the seed would refuse is an error at that file, as in
-/// `spacepress check`. A publish captures without it: a site keeps a record it already has whatever
-/// the file says.
+/// With `check_content`, a synced file the seed would refuse is an error at that file. It covers
+/// every synced kind, because a host seeds them all. A publish captures without it: a site keeps a
+/// record it already has whatever the file says.
 pub(crate) fn capture_for_host(
     fs: Rc<dyn Fs>,
     project: &Path,

@@ -1556,7 +1556,7 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
             };
             out.push(
                 Diag::new(at, format!("a {directive} file is a .tsx component"))
-                    .help("a component goes in a .tsx file under sp/components/; a helper file takes no directive, and only a React island (`export const islandRuntime = \"react\"`) can import it")
+                    .help("a component goes in a .tsx file under sp/components/; a helper file takes no directive, and code that runs in the browser can call it only from a React island (`export const islandRuntime = \"react\"`)")
                     .code(diag::Code::Import),
             );
         }

@@ -2473,7 +2473,7 @@ impl Analysis {
                 format!(
                     "`{n}` isn't available in the browser: only the component is compiled for it, not the code it imports"
                 ),
-                "declare it inside the component, or add `export const islandRuntime = \"react\"` to bundle this file and its imports as a React island",
+                "declare it inside the component, or make this file a React island, which bundles its imports: \"use client\" and `export const islandRuntime = \"react\"`",
             );
         }
         if self.module_names.contains(n) {

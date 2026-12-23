@@ -14,8 +14,8 @@
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
     "before": "sha256:86a7466880a019b300bfb8c05a0a8fbf82970cdbecd61204bffca9153c5ea152",
-    "after": "sha256:c9f21802449b762e3b71961af6b8068280278564e9db4a746dc1ccf14caf89c8",
-    "source": "sha256:2977caedb0fe829208b27e1635daefddd7386ce3339eb882838e7c950e99b689"
+    "after": "sha256:9a4e432a87460addb0cd9beb171cbb2b1ec1c389d9b2471e9a2ae9fe5c53522d",
+    "source": "sha256:9b855aea660a1516bb768ea39f6a787925b3fe78359cdc7488415324fd9cb657"
   },
   "content/docs/core/queries-and-access.md": {
     "uid": "zr_863af58e96e756fc5907",
@@ -37,7 +37,7 @@
   },
   "content/docs/getting-started/installation.md": {
     "uid": "zr_7920cac7a56f3e471e53",
-    "before": "sha256:c2b862241b160df12ee7348f60d196163c3b2fa105af8a42cd3e4325b4b765bd",
+    "before": "sha256:1d6488710e41910cd61e3ce1170d8d86b826243776dab4b07be0a6d85d6b1c14",
     "after": "sha256:9d593221f94c3c0b5b5aea8914664e8dbc55f7015db76c01067877b57016c5d5",
     "source": "sha256:06b452e097a86aaddd9ade7cf2088c9ba7a8ac7375b05f90d79c4af6cc03726d"
   },
@@ -55,9 +55,9 @@
   },
   "content/docs/integrations/docs-package.md": {
     "uid": "zr_6b4be474d059a9533797",
-    "before": "sha256:1c1743a5fd59d03221aa544baadba718c50fc8d2171710d9feac1eabf0a7b82c",
-    "after": "sha256:a3c3f1e3217455ea923adbf6c022481578bcc6c46886a0c0969943e87f03cc3e",
-    "source": "sha256:3fd37c577ee4a494d3b458028fa95e204f9e9aa484d00c2014cedf2b5c795b0a"
+    "before": "sha256:a3c3f1e3217455ea923adbf6c022481578bcc6c46886a0c0969943e87f03cc3e",
+    "after": "sha256:33996abd6fc3839ca2d58f73062e3c2cfa36042a841ba68f7eab13c0f691e67c",
+    "source": "sha256:233a58c6ed325c3068069d9148c0dc0d2cb82f8fa3f3c213064c76ef7f4a98a6"
   },
   "content/docs/integrations/index.md": {
     "uid": "zr_4e2087ae3b5b429ccc1b",
@@ -67,37 +67,37 @@
   },
   "content/docs/integrations/markdown-sync.md": {
     "uid": "zr_b52abeed3074aa6e7cf3",
-    "before": "sha256:538202f3bb9e42dc257baa66c78481567891d92c1a0b6080161882ebeab846c2",
-    "after": "sha256:eaed90f57e085a14319d17f954658020c8060248bdda6795bf1c12fd1c4c0129",
-    "source": "sha256:6ea858907825dabbc2ccc86fcb6dbbb238a70d26640f6fc8cf31537049d3bab4"
+    "before": "sha256:eaed90f57e085a14319d17f954658020c8060248bdda6795bf1c12fd1c4c0129",
+    "after": "sha256:3d5d423e7e5a4d705d8f35120e673b76af3834b2086e972f6bc413132632b97a",
+    "source": "sha256:adc9c5f06a65d1602781e2015a8442d2f5d40ae82293308d0e29a61f7d3558b4"
   },
   "content/docs/integrations/react-email.md": {
     "uid": "zr_b8218b94d9e38e5891cc",
-    "before": "sha256:8e569a01a129a2f263802169cc3ae3c58ed26d7f5b1d5f84d35a30bbb404435c",
+    "before": "sha256:cfd9db968a59531bc9b53490de5f2ec1a391c6e176fef768f938927be90cc69d",
     "after": "sha256:fcdf1c95896b7e929c7739a468fefbc350c7d783635f60b1f6465e724345c699",
     "source": "sha256:0951385f1e8f9191a3fa302229c56c918ff828904b5835e8a1c8ebfde0c1873b"
   },
   "content/docs/integrations/woocommerce.md": {
     "uid": "zr_9ea0ec70d2a7500a544d",
-    "before": "sha256:51f62a39e4448371033e31c1cf1ce7864199167703c5c1b78a64840bf797f7aa",
-    "after": "sha256:96b952b96fb5984f1a15caa2005015accd70abc7c14a4c1ea9d3804e42a331c5",
-    "source": "sha256:9be385dd3b5ef06e9e83f1fcbd1ca74cd8a884a580097c0038f8d0fea834746e"
+    "before": "sha256:96b952b96fb5984f1a15caa2005015accd70abc7c14a4c1ea9d3804e42a331c5",
+    "after": "sha256:0e729707262e421077931683af6637f5cdaffec152288d0639233f7f98439c6c",
+    "source": "sha256:7d4384f4614635e17c897a24c52c665d4bf8a70ec811de8f1ba24c8f7016048f"
   },
   "content/docs/operations/admin.md": {
     "uid": "zr_626d1bb925432e521de2",
     "before": "sha256:6b9b6d31d850dfb834e4b9165d0585d632be58e87c61e42ca441c32bfd0edc5f",
-    "after": "sha256:44b9c69b45fd0474a79615b8b5637bb6647d1c15b7d5fe3c894fb8dd30120b3d",
-    "source": "sha256:b2a8764851e354583910aa2c0cd8ed79e194ef37a061d5e093a5b053991f6603"
+    "after": "sha256:992517ffdc4bbb0e06368901179ca032cebf0e8ec03930cb7dbb20d94d1c17c4",
+    "source": "sha256:25f3f27bd6e69b23cee5e3b023772caa5485b8f17a7b8ceeca39795fb9d8229a"
   },
   "content/docs/operations/cli-and-deploy.md": {
     "uid": "zr_3f4039830d3c09ef98d3",
     "before": "sha256:7efd802310f2c9abf09d048521066930a7f36cd1b95d2549b75390edfd9f0a48",
-    "after": "sha256:202fbd1e30dfa3246a525b80f4069063222eedb33ecd1c887343eab354d03607",
-    "source": "sha256:29f21d9a025dceb82f03319cdd1822d4cca11bed8dd95c0d15fd82e7bf4aa6dd"
+    "after": "sha256:8cd3bb81846cb92129d3fa46bac06bbabadae2147f9003d212d720d7df11a9c3",
+    "source": "sha256:e0f93b2a2b44a8c15b787f54d375444a4cf5ce59ee80b2d2c6176d80c308400b"
   },
   "content/docs/operations/deploy-self-hosted.md": {
     "uid": "zr_41c9d0b1a28e7f34c004",
-    "before": "sha256:69e88ea68ad5209f85a496bf5febd8aa9540a3d6d1d41ca6960837f7efb73b03",
+    "before": "sha256:3fd6bfa74a1ed2d068bb40a0f5d783ac2c349f4a346bfbb23072275a1101dd05",
     "after": "sha256:204f1fb2a5a4189eefb17d5ccdb92b51017ad6eafca342915f05bd15d438e1c6",
     "source": "sha256:fae23451dceb15e7cfa067cdd486769ba91fe58f0c5d8b1ba81c3e2ad36e55a6"
   },
@@ -121,13 +121,13 @@
   },
   "content/docs/operations/mcp-and-agents.md": {
     "uid": "zr_4adbd715279f7cefffe5",
-    "before": "sha256:01dd8c143b527cc9c92c9f735575dc56dc4e57d10348d6e0f85a6297fe4be166",
-    "after": "sha256:8f2723f0714944894ae9db5308c88e143d71a4dcaef914c8aa420749bd096ab7",
-    "source": "sha256:b8b4e0a972eddf30e4c14fb633ddf68dc5d8ddc69649ea4adba8e06d34b6fa2d"
+    "before": "sha256:8f2723f0714944894ae9db5308c88e143d71a4dcaef914c8aa420749bd096ab7",
+    "after": "sha256:eaa928b222cd0ef2252794e79f5dc14b46bdb443777ee025f38ee5c107caa941",
+    "source": "sha256:c0b7134d7f79d700d1f7e2cae6d4490b4ad56c5a5eaacae1b3d5ec1e2246e037"
   },
   "content/docs/reference/host-contract.md": {
     "uid": "zr_9d24b40254b01bf6ed82",
-    "before": "sha256:ec36c1eaf92a58cec990b4fbc3e207e606ec47a452ff208846942f58537c1543",
+    "before": "sha256:267265718fec782c9ee5b35fe7b530ef2f914310b7ea0e5a986b1e2bad366189",
     "after": "sha256:60335f2b6bbf3ded83007cb56a09a5cca3d23749b0ce3a3edf639bd8699c8eaf",
     "source": "sha256:12bc8c86c089c2939a393b180a5b0af7f3c4c0e9361df4122f549acdd1b4b28d"
   },
@@ -139,7 +139,7 @@
   },
   "content/docs/reference/language-support.md": {
     "uid": "zr_c6c11b99cba5510e6b91",
-    "before": "sha256:c17cb3c40926f88112f8872b18326b2d24114c92ac99755fbf285eb4a54b5c5b",
+    "before": "sha256:014dd7610b79dd300f3bbdfa58cf8939855f1c86402c1814e022c5267087112b",
     "after": "sha256:873058a958116998b87dc547681dd9cc4a87851a599926874b1a27de1e6de393",
     "source": "sha256:f3c2f8818ff7a4392494514b7ad3383dcefcabef088155505f4cb3683c8b6fd4"
   },

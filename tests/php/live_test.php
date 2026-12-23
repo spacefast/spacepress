@@ -1102,8 +1102,13 @@ eq( '_sync returns 304 Not Modified when unchanged', array( $st304, $body304 ), 
 eq( '_sync 304 keeps Cache-Control private', $hdr304['Cache-Control'], 'private, no-store' );
 
 // Object cache holds the warmed counter and invalidates monotonically on committed mutation (not rollback).
-$cached_before = \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL );
-eq( 'object cache holds warmed todos revision', $cached_before, $todos_rev );
+$cached_revision = static function ( string $kind ): mixed {
+	$versions = \SpacePress\Live\Versions::class;
+	$gen      = wp_cache_get( $versions::gen_key( $kind, $versions::ALL ), $versions::CACHE_GROUP );
+
+	return is_int( $gen ) ? wp_cache_get( $versions::cache_key( $kind, $versions::ALL, $gen ), $versions::CACHE_GROUP ) : false;
+};
+eq( 'object cache holds warmed todos revision', $cached_revision( 'todos' ), $todos_rev );
 
 rolledBack( $db->transaction( ... ), static fn () => $db->insert( 'todos', array( 'title' => 'rolled-back-sync' ) ) );
 [$st_after_rb] = $sync_route( null, array( 'topics' => "todos:$todos_rev" ) );
@@ -1237,7 +1242,7 @@ $db->insert( 'todos', array( 'title' => 'exact-db-version' ) );
 $db_ver_after   = \SpacePress\Live\Versions::read( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
 $fast_ver_after = \SpacePress\Live\Versions::read_fast( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
 eq( 'read_fast matches exact committed DB version', array( $db_ver_after, $fast_ver_after ), array( $db_ver_before + 1, $db_ver_before + 1 ) );
-eq( 'cached_version matches exact committed DB version after warm', \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL ), $db_ver_after );
+eq( 'object cache holds the exact committed DB version after warm', $cached_revision( 'todos' ), $db_ver_after );
 
 // RuntimeSchema reserves `cache` so a collection cannot shadow client.cache.
 $cache_refused = false;

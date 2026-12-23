@@ -81,8 +81,6 @@ final class ContentPages {
 		add_filter( 'sp_markdown_twin', static fn ( bool $has, \WP_Post $post ): bool => $has && $self->routeOf( $post->ID ) === null, 10, 2 );
 	}
 
-	// ------------------------------------------------------------------ storing
-
 	private function option(): string {
 		return 'sp_' . $this->plugin->schema->name() . '_content';
 	}
@@ -466,8 +464,6 @@ final class ContentPages {
 		);
 	}
 
-	// ------------------------------------------------------------------ lookups
-
 	private function routeOf( int $post ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $this->byPost ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$this->byPost = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -520,8 +516,6 @@ final class ContentPages {
 		return null !== $user && user_can( (int) $user, 'edit_post', $post->ID );
 	}
 
-	// ------------------------------------------------------------------ rendering
-
 	/** The compiled component of a `page.md` route: the Page's title and content as WordPress renders them. */
 	public static function html( string $route ): Html {
 		$post = self::$instance?->visible( $route ) ?? Halt::notFound();
@@ -568,8 +562,6 @@ final class ContentPages {
 
 		return new JsObject( $out );
 	}
-
-	// ------------------------------------------------------------------ URLs
 
 	/** `page_link`: the route's path, as the route and `<Link>` spell it, is the Page's permalink. */
 	public function link( string $link, int $post ): string {

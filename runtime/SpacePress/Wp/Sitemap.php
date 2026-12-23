@@ -372,8 +372,6 @@ final class Sitemap {
 		return $out;
 	}
 
-	// ================================================================ users
-
 	/** Core's author query, narrowed to the users whose row the users kind's read rule shows a visitor. */
 	private static function readableUsers( Plugin $plugin, array $args ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$collection = $plugin->schema->auth()['collection'] ?? null;
@@ -424,8 +422,6 @@ final class Sitemap {
 
 		return $args;
 	}
-
-	// ================================================================ kinds
 
 	/** @var array<string, list<int>> a kind's listed ids, once per request */
 	private static array $listed = array();
@@ -686,8 +682,6 @@ final class Sitemap {
 	private static function everyLocale( Plugin $plugin, string $kind ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $plugin->schema->locales() !== null && ( $plugin->schema->collection( $kind )['localized'] ?? false ) ? array( 'locale' => '*' ) : array();
 	}
-
-	// ================================================================ app pages
 
 	/** @var ?list<array{array<string, mixed>, string}> each (route, path) the app may list, once per request */
 	private static ?array $app_paths = null;

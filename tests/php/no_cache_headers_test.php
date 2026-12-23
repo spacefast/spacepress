@@ -123,7 +123,17 @@ $GLOBALS['batcache'] = (object) array( 'cancel' => false );
 if ( isset( $_SERVER['HTTP_X_TEST_STORE'] ) || get_option( 'test_buffer' ) ) {
 	ob_start( static function ( string $body ): string {
 		file_put_contents( WP_CONTENT_DIR . '/stored.json', json_encode( $GLOBALS['batcache']->cancel ? null : preg_grep( '/^cache-control/i', headers_list() ) ) );
-		return $body;
+		if ( ! preg_grep( '#^content-type: text/markdown#i', headers_list() ) ) {
+			return $body;
+		}
+		// The host's last word on Markdown, after every other buffer has ended.
+		return match ( get_option( 'test_buffer' ) ) {
+			'asks'     => nocache_headers() ?? $body,
+			'private'  => header( 'Cache-Control: private, no-store, max-age=0' ) ?? $body,
+			'empties'  => '',
+			'replaces' => 'Partial',
+			default    => $body,
+		};
 	} );
 }
 function batcache_clear_url( string $url ): void {}
@@ -131,6 +141,9 @@ function batcache_cancel(): void {
 	$GLOBALS['batcache']->cancel = true;
 	if ( ! headers_sent() ) {
 		header( 'X-Test-Batcache: cancel' );
+		if ( get_option( 'test_buffer' ) === 'cancels' && preg_grep( '#^content-type: text/markdown#i', headers_list() ) ) {
+			test_once( static fn () => header( 'Cache-Control: no-store' ) );
+		}
 	}
 }
 add_filter( 'sp_nginx_static_mirror', '__return_true' );
@@ -443,7 +456,12 @@ eq( 'but not Markdown that asks at the end', array( $stored(), $twins() ), array
 update_option( 'test_plugin', 'shutdown reprints' );
 \SpacePress\Render\Prebuilt::build();
 eq( 'Markdown printed again at the end is stored', array( $stored(), $twins() ), array( array( 'plain' ), array( 'plain.md' ) ) );
-update_option( 'test_plugin', 'shutdown cleans' );
+delete_option( 'test_plugin' );
+foreach ( array( 'asks', 'private', 'cancels', 'empties', 'replaces' ) as $host ) {
+	update_option( 'test_buffer', $host );
+	\SpacePress\Render\Prebuilt::build();
+	eq( "nor when the host $host as its buffer ends", array( $stored(), $twins() ), array( array( 'plain' ), array() ) );
+}
 foreach ( array( '1', '' ) as $buffer ) {
 	update_option( 'test_buffer', $buffer );
 	foreach ( array( 'cleans', 'replaces', 'closes and cleans' ) as $what ) {

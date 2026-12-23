@@ -50,7 +50,7 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 
 ## Import a Next.js or TanStack Start app
 
-This needs a release after 1.0.1. Run one command in the app's own folder. Start from a clean Git tree with its dependencies installed.
+Run one command in the app's own folder. Start from a clean Git tree with its dependencies installed.
 
 ```bash
 npx create-spacepress@latest --import

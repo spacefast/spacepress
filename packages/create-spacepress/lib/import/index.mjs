@@ -112,7 +112,7 @@ function output(state) {
   if (react) manifest.dependencies = { ...manifest.dependencies, react: project.dependency('react'), 'react-dom': project.dependency('react-dom') ?? project.dependency('react') };
   const major = /\d+/.exec(project.dependency('react') ?? '')?.[0] ?? '19';
   if (state.typesFor) manifest.devDependencies = { '@types/react': `^${major}`, '@types/react-dom': `^${major}`, ...manifest.devDependencies };
-  manifest.devDependencies = { ...manifest.devDependencies, spacepress: process.env.SP_CLI_PACKAGE || state.version || '1.0.1' };
+  manifest.devDependencies = { ...manifest.devDependencies, spacepress: process.env.SP_CLI_PACKAGE || state.version || '1.1.0' };
   files.set('package.json', `${JSON.stringify(manifest, null, 2)}\n`);
   const ignore = project.root && existsSync(join(project.root, '.gitignore')) ? '\n' : '';
   state.ignore = `${ignore}# SpacePress\n.sp/\nsp/dist/\nsp/_generated/*\n!sp/_generated/migrations/\n!sp/_generated/wp-plugins.lock.json\n!sp/_generated/plugins.lock.json\npublic/spacepress-assets/\npublic/spacepress-styles/\npublic/spacepress-islands/\n`;

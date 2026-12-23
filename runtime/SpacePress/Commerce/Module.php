@@ -672,10 +672,11 @@ final class Module {
 
 	/**
 	 * Woo's session cookie reached Woo on this request: {@see isolateSharedCart()} did not take it
-	 * out, so what Woo prints may be this visitor's cart. Such an answer is never a shared one.
+	 * out, so what Woo prints may be this visitor's cart. Such an answer is never a shared one, also
+	 * when Woo runs beside an app that declares no shop.
 	 */
 	public static function cartSession( Plugin $plugin ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return $plugin->schema->commerce() !== null && isset( $_COOKIE[ self::sessionCookie() ] );
+		return isset( $_COOKIE[ self::sessionCookie() ] );
 	}
 
 	/** @return list<int> */

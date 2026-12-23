@@ -167,11 +167,13 @@ final class Seed {
 		if ( $dry || ! $remember ) {
 			return self::apply( $plugin, $directory, $dry, $expectedHashes, $remember, $runtime ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
-		return Migrator::locked(
+		$receipt = Migrator::locked(
 			$plugin->connection(),
 			'seed',
 			static fn (): array => self::apply( $plugin, $directory, false, $expectedHashes, true, $runtime ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		);
+		\SpacePress\Wp\ContentPages::seeded();
+		return $receipt;
 	}
 
 	private static function apply( Plugin $plugin, string $directory, bool $dry, ?array $expectedHashes, bool $remember, ?string $runtime ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

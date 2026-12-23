@@ -56,9 +56,48 @@ you don't declare, such as `?feed=`, WordPress answers it. `?rest_route=` is
 always WordPress's. A missing optional search value becomes `null`. Search
 fields accept scalar columns and literal defaults. Validate values in the page.
 The router rejects fields with `.validate()` or a default callback.
-Use `export const access = "authenticated"` to require sign-in.
+See [Protect a private page](#protect-a-private-page) to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
+
+### Protect a private page
+
+Protect the page and its data separately. A page rule doesn't cover other ways to
+read the same records, such as the REST API.
+
+1. **The page.** Export `access` from the page, or from a layout to cover every page
+   below it. SpacePress checks it before any of the page's code runs. It also covers
+   the page's Markdown copy, `<Live>` regions and `/llms.txt`.
+2. **The data.** Give the collection a `read`
+   [access rule](/docs/core/queries-and-access#declarative-access-rules). It applies
+   wherever the records are read for a visitor.
+
+```tsx
+// sp/app/members/layout.tsx
+import type { LayoutProps } from "spacepress/app";
+
+export const access = "authenticated";
+
+export default function Members({ children }: LayoutProps) {
+  return <main>{children}</main>;
+}
+```
+
+Don't rely on a check inside a layout, such as `if (!user) redirect("/")`, to keep
+content private. Use it to choose what a visitor sees. SpacePress applies the result
+to the Markdown copy, `<Live>` regions and `/llms.txt`, and stores a `page.md` below
+the layout as a private WordPress page. That status can be out of date. While the page
+is still published, anyone can read it through WordPress's REST API and search. With
+`access` on the layout, SpacePress stores the page as private without running the
+layout, and it stays private unless an editor publishes it.
+
+- SpacePress updates it when it installs a build, when someone publishes the page and,
+  on self-hosted sites, once a day. If the layout fails at that moment, the status stays
+  as it was.
+- A page with a password stays published, because WordPress removes the password of a
+  private page.
+- WordPress's REST API, search, feeds and sitemap don't run layouts for posts and
+  collection items. Set those posts to private, or use a collection's access rule.
 
 ### Share a layout with Gutenberg
 
@@ -652,7 +691,9 @@ A third argument takes `filename`, `onProgress`, `signal` and `uploadId`. The up
 
 ### Browser code in handlers and effects
 
-Handlers and effects take ordinary browser code: loops (`for`, `for…of`, `for…in`, `while`, `do…while`) with `break`, `continue` and labels, `switch`, `try`, `throw`, and nested callbacks, including `async` ones such as a click listener that awaits `navigator.clipboard.writeText(…)`. They can call browser globals such as `fetch`, `localStorage`, `setTimeout`, `requestAnimationFrame`, `IntersectionObserver` and `URL`, and set page properties such as `document.title` or `window.location.href`. State still changes only through its setter, and props are read-only.
+Handlers and effects take ordinary browser code: loops (`for`, `for…of`, `for…in`, `while`, `do…while`) with `break`, `continue` and labels, `switch`, `try`, `throw`, and nested callbacks, including `async` ones such as a click listener that awaits `navigator.clipboard.writeText(…)`. They can call browser globals such as `fetch`, `localStorage`, `setTimeout`, `requestAnimationFrame`, `IntersectionObserver`, `performance` and `URL`, and set page properties such as `document.title` or `window.location.href`. State still changes only through its setter, and props are read-only. Write a browser API the build doesn't recognize as `window.<name>`.
+
+Only the component is compiled for the browser, not the rest of its file or the code it imports. Declare a constant or helper inside the component, or pass a value as a prop. To share a helper between components, bundle them as [React islands](#react-islands-with-npm-packages) with `export const islandRuntime = "react"`; their imports are bundled too.
 
 A callback that runs later, such as a timer, an event listener or a promise callback, can read derived values and refs and call the component's other handlers: the compiler runs those reads in the scope of the handler that set the callback up (the Interactivity API's `withScope`). A handler can call another handler; `await` the call when the other handler is `async`. `this`, `arguments` and `var` aren't supported in client code: read the element from the event or a `useRef()`, use a rest parameter, and declare with `let` or `const`.
 
@@ -1116,6 +1157,11 @@ Run `spacepress check --json` and inspect `routePlan` for each route's cache cla
 | `unknown` | The compiler could not establish the route's dependencies. |
 
 WordPress can make a response private at runtime. Examples include signed-in requests, WooCommerce cart requests, and pages that set a cookie.
+
+A public page or post made in WordPress is cached the same way at its permalink,
+unless its layout is `request-private`. Saving it purges its URL. A block inside
+it that lists other content can stay up to one cache window behind. Pages with a
+password stay private, and so does a page whose plugin defines `DONOTCACHEPAGE`.
 
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 

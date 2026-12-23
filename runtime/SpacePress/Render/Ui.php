@@ -37,6 +37,16 @@ final class Ui {
 		self::$seq  = 0;
 	}
 
+	/** {@see \SpacePress\Islands::apart()} */
+	public static function apart( \Closure $render ): mixed {
+		$was = array( self::$used, self::$seq );
+		try {
+			return $render();
+		} finally {
+			[self::$used, self::$seq] = $was;
+		}
+	}
+
 	/** Whether this request rendered any built-in UI primitive. */
 	public static function used(): bool {
 		return self::$used;

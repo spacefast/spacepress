@@ -25,6 +25,8 @@ type OptionSearch = {
   /** Results for what is typed now, never for an earlier search. */
   choices: Choice[];
   pending: boolean;
+  /** Records and media can be added after the form loads, so opening asks again. */
+  reload: () => void;
   state: LoadState<Choice[]>;
 };
 
@@ -32,6 +34,7 @@ function useOptionSearch(column: Column): OptionSearch {
   const client = useAdminClient();
   const [query, setQuery] = useState<string | null>(null);
   const [settled, setSettled] = useState("");
+  const [opened, setOpened] = useState(0);
   useEffect(() => {
     if (!query) {
       setSettled("");
@@ -42,7 +45,7 @@ function useOptionSearch(column: Column): OptionSearch {
   }, [query]);
   const state = useAsyncLoad(
     (signal) => search(client, column, settled, signal),
-    [client, column.reference?.collection, column.reference?.column, column.accept, settled],
+    [client, column.reference?.collection, column.reference?.column, column.accept, settled, opened],
   );
   const current = settled === (query ?? "");
   return {
@@ -50,6 +53,7 @@ function useOptionSearch(column: Column): OptionSearch {
     setQuery,
     choices: state.kind === "ready" && current ? state.value : [],
     pending: state.kind === "loading" || !current,
+    reload: () => setOpened((count) => count + 1),
     state,
   };
 }
@@ -108,7 +112,7 @@ function OptionCombobox({
   clearable?: boolean;
   onChange: (choice: Choice | null) => void;
 }) {
-  const { query, setQuery, pending, state } = search;
+  const { query, setQuery, pending, reload, state } = search;
   return (
     <Field.Root className="sp-ui-field" disabled={disabled}>
       <Field.Label className={hideLabel ? "sp-ui-sr-only" : "sp-ui-label"}>{label}</Field.Label>
@@ -123,7 +127,8 @@ function OptionCombobox({
           else if (reason === "clear-press") setQuery(null);
         }}
         onOpenChange={(open) => {
-          if (!open) setQuery(null);
+          if (open) reload();
+          else setQuery(null);
         }}
         onValueChange={(next, details) => {
           if (details.reason === "escape-key") return details.cancel();
@@ -187,8 +192,12 @@ export function ReferenceField({
   const search = useOptionSearch(column);
   const id = typeof value === "string" || typeof value === "number" ? String(value) : "";
   const listed = search.choices.find((option) => option.value === id);
-  // Closing a search reloads page one, which may never include the picked record.
+  // Closing a search or reopening reloads page one, which may never include the picked record.
   const chosen = useChosen(column, id && !listed && search.state.kind !== "loading" ? [id] : []);
+  // Keep the name for the next reload.
+  useEffect(() => {
+    if (listed) chosen.add([listed]);
+  }, [listed]);
   const selected = id ? (listed ?? chosen.choice(id)) : null;
   return (
     <OptionCombobox

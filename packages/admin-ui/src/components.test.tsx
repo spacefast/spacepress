@@ -1538,6 +1538,102 @@ describe("@spacepress/admin-ui components", () => {
     expect(fileInput).toHaveClass("sp-ui-sr-only");
   });
 
+  test("a media field lists an image uploaded after the form loaded, and keeps its name on reopening", async () => {
+    let library: Array<{ id: number; title: { rendered: string } }> = [];
+    let reopened: Promise<void> | undefined;
+    const client = makeClient(async (req) => {
+      if (!req.path.startsWith("/wp/v2/media?")) return { status: 404, headers: {}, body: {} };
+      await reopened;
+      return { status: 200, headers: {}, body: library };
+    });
+
+    function Harness() {
+      const [values, setValues] = useState<Row>({ cover: null });
+      return (
+        <AdminClientProvider client={client}>
+          <Fields
+            fields={columns({ cover: { type: "media" } })}
+            values={values}
+            onChange={(key, value) => setValues((prev) => ({ ...prev, [key]: value }))}
+          />
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<Harness />);
+    const combo = screen.getByRole("combobox", { name: "Choose an existing file" });
+    await user.click(combo);
+    await screen.findByText("No matches");
+    await user.keyboard("{Escape}");
+
+    library = [
+      { id: 55, title: { rendered: "Harbor" } },
+      { id: 56, title: { rendered: "Pier" } },
+    ];
+    await user.click(combo);
+    await user.click(await screen.findByRole("option", { name: "Harbor" }));
+    const chosen = screen.getByRole("list", { name: "Cover" });
+    expect(chosen).toHaveTextContent("Harbor");
+
+    const held = Promise.withResolvers<void>();
+    reopened = held.promise;
+    await user.click(combo);
+    expect(chosen).toHaveTextContent("Harbor");
+    await act(async () => held.resolve());
+    await screen.findByRole("option", { name: "Pier" });
+  });
+
+  test("a reference keeps the name of its saved record while its list loads again", async () => {
+    let reopened: Promise<void> | undefined;
+    const client = makeClient(async (req) => {
+      if (req.path === "/spacepress/v1") {
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            data: {
+              kinds: {
+                authors: {
+                  type: "table",
+                  label: "Authors",
+                  primaryKey: "id",
+                  title: "name",
+                  columns: { id: { type: "integer" }, name: { type: "text" } },
+                  access: { read: "anyone" },
+                },
+              },
+              globals: {},
+            },
+          },
+        };
+      }
+      await reopened;
+      return { status: 200, headers: {}, body: { data: [{ id: 7, name: "Ada" }] } };
+    });
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <Fields
+          fields={columns({
+            authorId: { type: "integer", references: { collection: "authors", column: "id" } },
+          })}
+          values={{ authorId: 7 }}
+          onChange={() => {}}
+        />
+      </AdminClientProvider>,
+    );
+    const combo = screen.getByRole("combobox", { name: "Author" });
+    await waitFor(() => expect(combo).toHaveValue("Ada"));
+
+    const held = Promise.withResolvers<void>();
+    reopened = held.promise;
+    await user.click(combo);
+    expect(combo).toHaveValue("Ada");
+    await act(async () => held.resolve());
+    await screen.findByRole("option", { name: "Ada" });
+  });
+
   test("ReferenceField prevents form submission when pressing Enter while open", async () => {
     const client = makeClient((req) => {
       if (req.path === "/spacepress/v1") {

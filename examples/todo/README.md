@@ -21,7 +21,7 @@ Clone the full SpacePress repository. The example installs `@spacepress/todo` fr
 
 ```sh
 npm install --prefix examples/todo
-npx spacepress@1.0.1 dev examples/todo
+npx spacepress@1.1.0 dev examples/todo
 ```
 
 Open the printed URL to explore shared tasks. Sign in locally to try adding a task, moving it between board columns and opening its detail page. Visit `/wp-admin/new/` for the SpacePress Admin dashboard.

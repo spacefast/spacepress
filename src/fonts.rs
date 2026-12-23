@@ -206,15 +206,6 @@ pub fn is_supported_ext(ext: &str) -> bool {
     matches!(ext, "woff2" | "ttf" | "otf")
 }
 
-/// Format label for CSS `@font-face` `format('...')`.
-pub fn css_format(file: &str) -> &'static str {
-    match file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
-        Some("woff2") => "woff2",
-        Some("otf") => "opentype",
-        _ => "truetype",
-    }
-}
-
 /// Build the WordPress.com CSS2 stylesheet URL for one family and style.
 pub fn wpcom_css2_url(family: &str, weights: &[u16], style: &str) -> String {
     let encoded = family.replace(' ', "+");

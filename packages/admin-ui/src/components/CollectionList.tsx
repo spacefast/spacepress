@@ -87,21 +87,16 @@ export type CollectionListProps = {
   headerActions?: ReactNode;
 };
 
-const dateFormatter = new Intl.DateTimeFormat(undefined, {
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-});
+const dateFormat = { year: "numeric", month: "short", day: "numeric" } as const;
+const dateFormatter = new Intl.DateTimeFormat(undefined, dateFormat);
+const dayFormatter = new Intl.DateTimeFormat(undefined, { ...dateFormat, timeZone: "UTC" });
 
 function formatDate(value: unknown): string {
   if (typeof value !== "string" || !value) return "—";
-  // A calendar day has no time zone. Read as UTC, it is the day before in the Americas.
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (day) {
-    const date = new Date(2000, 0);
-    // The constructor would read the year 99 as 1999.
-    date.setFullYear(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
-    return dateFormatter.format(date);
+  // A calendar day has no time zone. Shown in the reader's, it is the day before in the Americas.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const day = new Date(value);
+    return Number.isNaN(day.getTime()) ? value : dayFormatter.format(day);
   }
   const normalized =
     value.includes("T") && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? `${value}Z` : value;

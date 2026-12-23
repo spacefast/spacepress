@@ -698,8 +698,7 @@ final class Islands {
 				continue;
 			}
 			// Without client navigation support: client/router.js loads them for a page it shows.
-			foreach ( self::script_urls( $plugin, $island ) as $src => $url ) {
-				$handle = 'spacepress-react-island-' . substr( md5( $namespace . '|' . $src ), 0, 12 );
+			foreach ( self::script_urls( $plugin, $namespace, $island ) as $handle => $url ) {
 				wp_register_script_module( $handle, $url, array(), null );
 				wp_enqueue_script_module( $handle );
 			}
@@ -731,25 +730,32 @@ final class Islands {
 
 	/**
 	 * @param array<string, mixed> $island its entry in schema.php
-	 * @return array<string, string> each script's URL by the path the build gave it
+	 * @return array<string, string> each script's URL by its script module id
 	 */
-	private static function script_urls( Wp\Plugin $plugin, array $island ): array {
+	private static function script_urls( Wp\Plugin $plugin, string $namespace, array $island ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
 		$urls = array();
 		foreach ( is_array( $island['scripts'] ?? null ) ? $island['scripts'] : array() as $src ) {
 			if ( is_string( $src ) && '' !== $src ) {
-				$urls[ $src ] = str_starts_with( $src, '/' ) ? ( Wp\PublicFiles::script_url( $plugin, $src ) ?? home_url( $src ) ) : $src;
+				$handle          = 'spacepress-react-island-' . substr( md5( $namespace . '|' . $src ), 0, 12 );
+				$urls[ $handle ] = str_starts_with( $src, '/' ) ? ( Wp\PublicFiles::script_url( $plugin, $src ) ?? home_url( $src ) ) : $src;
 			}
 		}
 
 		return $urls;
 	}
 
-	/** @return list<string> the script URLs of the React islands this request rendered */
+	/** @return list<string> the addresses a page loads the scripts of this request's React islands from */
 	public static function reactScripts(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
 		$plugin = Wp\Runtime::plugin();
 		$urls   = array();
 		foreach ( null === $plugin ? array() : array_keys( self::$used_react ) as $namespace ) {
-			array_push( $urls, ...array_values( self::script_urls( $plugin, $plugin->schema->reactIslands()[ $namespace ] ?? array() ) ) );
+			foreach ( self::script_urls( $plugin, $namespace, $plugin->schema->reactIslands()[ $namespace ] ?? array() ) as $handle => $url ) {
+				// As WordPress prints it: from another address, a browser would run a second copy with its own React.
+				$url = apply_filters( 'script_module_loader_src', $url, $handle );
+				if ( is_string( $url ) && '' !== $url ) {
+					$urls[] = str_replace( ' ', '%20', $url );
+				}
+			}
 		}
 
 		return array_values( array_unique( $urls ) );

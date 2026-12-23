@@ -1,0 +1,188 @@
+// Usage: node island-moves.mjs <url> [case,...]
+// Moves between pages that something else crosses: Back, a new fragment, a form, a theme switch, a plugin
+// (tests/app_router.rs `react_islands_survive_navigation`, with island-moves-mu.php). Every case has a browser
+// context of its own. Prints what each one saw as JSON.
+import { launch } from "./chromium.mjs";
+
+const [url, only] = process.argv.slice(2);
+const browser = await launch();
+const cases = {};
+
+const open = async (page, path) => {
+  await page.goto(url + path);
+  await page.waitForFunction(() => document.documentElement.dataset.spRouter === "ready" && [...document.querySelectorAll("[data-sp-react-island]")].every((el) => el.dataset.spHydrated === "1"));
+  await page.evaluate(() => {
+    window.mark = true;
+    window.moved = 0;
+    document.addEventListener("sp:navigated", () => { window.moved++; });
+  });
+};
+const go = (page, href) => page.evaluate((to) => !document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: to } })), href);
+const heading = (page, text) => page.waitForFunction((want) => document.querySelector("h1")?.textContent === want, text);
+const moved = (page, times) => page.waitForFunction((want) => window.moved >= want, times);
+const at = (page) => page.evaluate(() => `${location.pathname.replace(/(.)\/$/, "$1")}${location.search}${location.hash} ${document.querySelector("h1")?.textContent}`);
+const shallow = (page, to) => page.evaluate((address) => history.pushState({ ...history.state, spShown: history.state?.spShown ?? location.pathname + location.search }, "", address), to);
+/** Holds the requests `test` picks: `asked` once one is on its way, and `release()` lets them go and waits for the answer. */
+const hold = async (page, test) => {
+  let free;
+  const held = new Promise((resolve) => { free = resolve; });
+  await page.route(test, async (route) => { await held; await route.continue().catch(() => {}); });
+  const asked = page.waitForRequest((request) => test(new URL(request.url())));
+  return { asked, release: async () => { const answer = page.waitForEvent("requestfinished", (request) => test(new URL(request.url()))).catch(() => {}); free(); await answer; } };
+};
+/** What was still to happen has happened: nothing loads, and the page has drawn many times since. */
+const settled = async (page) => {
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(async () => { for (let frame = 0; frame < 40; frame++) await new Promise((resolve) => requestAnimationFrame(resolve)); });
+};
+const color = (page) => page.$eval("#styled", (el) => getComputedStyle(el).color);
+const words = (address) => address.pathname.startsWith("/words");
+
+cases.sameByIsland = async (page) => {
+  await open(page, "/styled/");
+  await go(page, "/styled/");
+  await moved(page, 1);
+  return [await color(page), await page.evaluate(() => window.mark)];
+};
+cases.sameByLink = async (page) => {
+  // Reached by a link, so WordPress's router knows the page by its HTML, which has no such stylesheet.
+  await open(page, "/words/");
+  await page.click("#to-styled");
+  await moved(page, 1);
+  await page.waitForSelector("#made", { state: "attached" });
+  await page.click("#to-styled");
+  await moved(page, 2);
+  return [await color(page), await page.evaluate(() => window.mark)];
+};
+cases.form = async (page) => {
+  await open(page, "/styled/");
+  for (const times of [1, 2]) {
+    await page.click("#vote");
+    await page.waitForSelector("#voted");
+    await moved(page, times);
+  }
+  return [await color(page), await page.evaluate(() => window.mark)];
+};
+cases.theme = async (page) => {
+  await open(page, "/styled/");
+  await page.evaluate(() => {
+    for (const id of ["dark", "light"]) document.head.append(Object.assign(document.createElement("style"), { id, textContent: `:root { --${id}: 1; }` }));
+    document.getElementById("dark").sheet.disabled = true;
+  });
+  const off = () => page.evaluate(() => ["dark", "light"].filter((id) => document.getElementById(id).sheet.disabled).join());
+  const seen = [];
+  await page.click("#to-words");
+  await heading(page, "Words");
+  seen.push(await off());
+  await page.goBack();
+  await heading(page, "Styled");
+  seen.push(await off());
+  await go(page, "/words/");
+  await heading(page, "Words");
+  seen.push(await off());
+  return seen;
+};
+cases.fragment = async (page) => {
+  await open(page, "/styled/");
+  const page2 = await hold(page, words);
+  await go(page, "/words/");
+  await page2.asked;
+  await page.evaluate(() => { location.hash = "part"; });
+  await page2.release();
+  await heading(page, "Words");
+  return at(page);
+};
+cases.address = async (page) => {
+  await open(page, "/styled/");
+  const byIsland = await hold(page, words);
+  await go(page, "/words/");
+  await byIsland.asked;
+  await page.evaluate(() => history.replaceState(history.state, "", "?q=1"));
+  await byIsland.release();
+  await heading(page, "Words");
+  return at(page);
+};
+cases.addressByLink = async (page) => {
+  await open(page, "/styled/");
+  const byLink = await hold(page, words);
+  await page.click("#to-words");
+  await byLink.asked;
+  await shallow(page, "?q=1");
+  await byLink.release();
+  await heading(page, "Words");
+  return at(page);
+};
+const back = (start, test) => async (page) => {
+  await open(page, "/styled/");
+  await shallow(page, "?t=1");
+  await shallow(page, "?t=2");
+  const next = await hold(page, test);
+  await start(page);
+  await next.asked;
+  await page.goBack({ waitUntil: "commit" }).catch(() => {});
+  await next.release();
+  await settled(page);
+  return at(page);
+};
+cases.backByLink = back((page) => page.click("#to-words"), words);
+cases.backByIsland = back((page) => go(page, "/words/"), words);
+// The page's HTML is in, and its stylesheet isn't.
+cases.backAtStyles = back((page) => go(page, "/late/"), (address) => address.pathname.endsWith("/late.css"));
+// The page's HTML is in, and WordPress's router isn't.
+cases.backAtRouter = async (page) => {
+  const router = await hold(page, (address) => address.pathname.includes("/interactivity-router/index"));
+  await open(page, "/styled/");
+  await shallow(page, "?t=1");
+  await shallow(page, "?t=2");
+  await go(page, "/words/");
+  await router.asked;
+  await page.goBack({ waitUntil: "commit" }).catch(() => {});
+  await router.release();
+  await settled(page);
+  return at(page);
+};
+cases.acts = async (page) => {
+  const seen = {};
+  const count = async (name) => (await fetch(`${url}/?acts=${name}`)).json();
+  for (const [name, path] of [["nothing", "/no-such-page/"], ["handler", "/api/hello"], ["archive", "/?tag=x&"], ["missing", "/item/9/"], ["page", "/item/1/"]]) {
+    await open(page, "/styled/");
+    const address = `${path}${path.includes("?") ? "" : "?"}act=${name}`;
+    await go(page, address);
+    await page.waitForFunction((want) => location.search.includes(want), `act=${name}`);
+    await settled(page);
+    seen[name] = [...await count(name), await page.evaluate(() => window.mark === true)];
+  }
+  return seen;
+};
+cases.oneReact = async (page) => {
+  const files = new Map();
+  page.on("request", (request) => {
+    const { pathname, href } = new URL(request.url());
+    if (/spacepress-islands\/entrypoints\//.test(pathname)) files.set(pathname, (files.get(pathname) ?? new Set()).add(href));
+  });
+  await open(page, "/words/");
+  await page.click("#to-alone");
+  await page.waitForSelector("#count");
+  await settled(page);
+  await page.goBack();
+  await heading(page, "Words");
+  await open(page, "/alone/");
+  return [files.size > 0, [...files.values()].every((addresses) => addresses.size === 1 && [...addresses][0].includes("cdn=1"))];
+};
+
+const out = {};
+const errors = [];
+const queue = Object.entries(cases).filter(([name]) => !only || only.split(",").includes(name));
+await Promise.all([1, 2, 3, 4].map(async () => {
+  for (let next; (next = queue.shift());) {
+    const [name, run] = next;
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on("pageerror", (error) => errors.push(`${name}: ${error}`));
+    out[name] = await run(page).catch((error) => `failed: ${String(error.message).split("\n")[0]}`);
+    await context.close();
+  }
+}));
+await browser.close();
+process.stdout.write(JSON.stringify({ ...out, errors }));

@@ -224,24 +224,45 @@ const settleScroll = (href) => {
 };
 
 // WordPress's router turns off every stylesheet the next page's HTML doesn't name, also the ones scripts
-// added (CSS-in-JS, a lazy component's CSS), which nothing would turn on again. Its own arrive as `preload`.
+// added (CSS-in-JS, a lazy component's CSS), and turns on every one it knew the page with. So each one a
+// script added gets back the state it had when the navigation started. The router's own arrive as `preload`.
 const added = new Set();
+let was = null;
+const remember = () => {
+  was ??= new Map([...added].map((node) => [node, node.sheet?.disabled ?? false]));
+};
 new MutationObserver((changes) => {
-  for (const change of changes) for (const node of change.addedNodes) if (/^(style|link)$/i.test(node.nodeName) && node.media !== "preload") added.add(node);
+  for (const change of changes) for (const node of change.addedNodes) {
+    if (!/^(style|link)$/i.test(node.nodeName) || node.media === "preload") continue;
+    added.add(node);
+    was?.set(node, node.sheet?.disabled ?? false);
+  }
 }).observe(document.head, { childList: true });
+const restoreStyles = () => {
+  for (const [{ sheet, isConnected }, disabled] of was ?? []) if (sheet && isConnected) sheet.disabled = disabled;
+  if (!loading) was = null;
+};
+// Navigations WordPress's router is loading: it has to see Back to give them up.
+let loading = 0;
+const show = async (actions, href, options) => {
+  remember();
+  loading++;
+  try {
+    await actions.navigate(href, options);
+  } finally {
+    loading--;
+    restoreStyles();
+  }
+};
 // The address of the page WordPress's router shows. It has no page for an address an island added with
 // `pushState({ ...history.state, spShown })` for the page it is on, and would reload on Back to it.
 let shown = pagePath(window.location.href);
 const core = store("core/router");
-let moved = false;
-// The ones a script had turned off itself, such as a theme's, stay off.
-let off = new Set();
 watch(() => {
-  if (core.state.navigating) off = new Set([...added].filter(({ sheet }) => sheet?.disabled));
+  if (core.state.navigating) remember();
+  else restoreStyles();
 });
-const restoreStyles = () => {
-  for (const node of added) if (node.sheet && node.isConnected && !off.has(node)) node.sheet.disabled = false;
-};
+let moved = false;
 watch(() => {
   const { url } = core.state;
   // The first value is the server's own spelling of this page's address.
@@ -249,10 +270,14 @@ watch(() => {
   moved = true;
   restoreStyles();
 });
+// A new fragment (`location.hash = "a"`) also fires `popstate`, and isn't Back or Forward.
+let entry = null;
+window.navigation?.addEventListener("currententrychange", (event) => {
+  entry = event.navigationType;
+});
 let pops = 0;
-// `<Link>` navigations that are still loading: WordPress's router has to see Back to give them up.
-let loading = 0;
 window.addEventListener("popstate", (event) => {
+  if (window.navigation ? entry !== "traverse" : event.state === null) return;
   pops++;
   if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;
   event.stopImmediatePropagation();
@@ -262,13 +287,13 @@ window.addEventListener("popstate", (event) => {
 // A React island's own links and `router.push()` ask for a page with a cancelable `sp:navigate` event
 // (`detail`: href, replace, scroll). Taking it cancels it; when nothing does, the island loads the page.
 // Only the server knows which addresses are app pages, so the page is fetched first, and anything that
-// isn't one with the same document marker (a file, an API route, a 404, another site after a redirect)
+// isn't one with the same document marker (a file, an API route, another site after a redirect)
 // is loaded by the browser.
 const visit = async ({ href, replace = false, scroll = true }) => {
   const navigation = ++forms.navigations;
   const ticket = forms.ticket;
   const latest = () => forms.navigations === navigation && forms.ticket === ticket;
-  // Back or Forward while the page loads wins over it. An address the app itself changes doesn't.
+  // Back or Forward wins until the page is shown. An address the app itself changes doesn't.
   const left = pops;
   const current = () => latest() && pops === left;
   const load = () => (replace ? window.location.replace(href) : window.location.assign(href));
@@ -277,21 +302,24 @@ const visit = async ({ href, replace = false, scroll = true }) => {
   try {
     const response = await fetch(href, { credentials: "same-origin", headers: { Accept: "text/html", "X-SP-Navigate": "1" } });
     const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-    const page = response.ok && type === "text/html" && new URL(response.url).origin === window.location.origin;
+    // The app's own 404 or error page is shown from this answer too: asking again could act twice.
+    const page = type === "text/html" && new URL(response.url).origin === window.location.origin;
     const html = page ? await response.text() : "";
     if (!current()) return;
     const template = /<body\b[^>]*\sdata-sp-template="([^"]*)"/.exec(html)?.[1];
     if (template === undefined || template !== document.body.dataset.spTemplate || !html.includes("data-wp-router-region")) return load();
     const { actions } = await import("@wordpress/interactivity-router");
+    if (!current()) return;
     const next = new URL(response.url);
     next.hash = new URL(href).hash;
     try {
-      await actions.navigate(next.href, { html, force: true, replace });
+      await show(actions, next.href, { html, force: true, replace });
     } catch {
       // As in `navigate` below: the page is in, and its fragment isn't a valid selector.
     }
+    if (pops !== left || shown !== pagePath(next.href)) return;
     document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: next.href, asked: href } }));
-    if (scroll && latest() && window.location.href === next.href) settleScroll(next.href);
+    if (scroll && latest()) settleScroll(next.href);
   } catch {
     if (current()) load();
   }
@@ -329,14 +357,11 @@ store("sp/router", {
       const ticket = forms.ticket;
       const { actions } = yield import("@wordpress/interactivity-router");
       const href = ref.href;
-      loading++;
       try {
-        yield actions.navigate(href);
+        yield show(actions, href);
       } catch {
         // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
         // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
-      } finally {
-        loading--;
       }
       document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
       if (forms.navigations === navigation && forms.ticket === ticket && window.location.href === href) settleScroll(href);
@@ -475,13 +500,12 @@ store("sp/router", {
         // `force` puts this render in the router's page cache under the page's URL, so going back
         // to it shows what the visitor last saw, and nothing fetches the page again. Coming back to
         // the page the form is on replaces its history entry instead of adding one.
-        yield actions.navigate(href, {
+        yield show(actions, href, {
           html,
           force: true,
           replace: pagePath(href) === from,
           screenReaderAnnouncement: false,
         });
-        restoreStyles();
         document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
         // A form whose action succeeded starts over, as it does when the browser loads the page
         // without this script (Forms::outcome marks the form).

@@ -72,6 +72,7 @@ final class AppRouter {
 			return;
 		}
 		self::$instance = new self( $plugin, $app );
+		self::$instance->refuse_navigation();
 		if ( isset( $app['imageRevision'] ) ) {
 			Images::register();
 		}
@@ -82,6 +83,26 @@ final class AppRouter {
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
 		add_filter( 'pre_handle_404', array( self::$instance, 'paged' ), 10, 2 );
 		add_filter( 'request', array( self::$instance, 'home_search' ), 0 );
+	}
+
+	/**
+	 * client/router.js asks for an address that may not be an app page. When it isn't one, the answer is
+	 * empty and the browser loads the address itself. WordPress mounts the app on `plugins_loaded`, so
+	 * this is before `init` and `wp_loaded`, where plugins act on a request (add to a cart, say): they
+	 * see the address once.
+	 */
+	private function refuse_navigation(): void {
+		if ( ! isset( $_SERVER['HTTP_X_SP_NAVIGATE'] ) || 'GET' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) {
+			return;
+		}
+		$path = $this->path( false );
+		if ( null !== $path && null !== $this->templateFor( $path ) && empty( $_GET['rest_route'] ) // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Asks whose address this is.
+			&& ! ( '/' === $path && self::wordPressHomeQuery( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ) ) ) {
+			return;
+		}
+		nocache_headers();
+		status_header( 204 );
+		exit;
 	}
 
 	/**
@@ -554,7 +575,7 @@ final class AppRouter {
 			return false;
 		}
 		parse_str( $query, $vars );
-		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? array() ), self::$instance?->home_names() ?? array() ) !== array();
+		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? get_class_vars( \WP::class )['public_query_vars'] ), self::$instance?->home_names() ?? array() ) !== array();
 	}
 
 	/** Only a destination the app owns and whose policy always requires a session can skip the guest redirect. */
@@ -591,13 +612,6 @@ final class AppRouter {
 			return $parse;
 		}
 		$path = $this->path( false );
-		// client/router.js asks for an address that may not be a page. Nothing else answers it here, since that
-		// could do something: the browser asks for that address itself, once.
-		if ( 'GET' === ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) && isset( $_SERVER['HTTP_X_SP_NAVIGATE'] ) && ( null === $path || null === $this->templateFor( $path ) ) ) {
-			nocache_headers();
-			status_header( 204 );
-			exit;
-		}
 		if ( isset( $this->app['imageRevision'] ) && null !== $path && str_starts_with( $path, '/__sp/og/' ) ) {
 			$this->image( $path );
 		}

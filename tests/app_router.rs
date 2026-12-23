@@ -5937,6 +5937,7 @@ fn react_islands_survive_navigation() {
         .arg(root().join("tests/php/serve_built.php"))
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
+        .env("SP_SERVE_MU", root().join("tests/differential/client/island-moves-mu.php"))
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -5948,6 +5949,11 @@ fn react_islands_survive_navigation() {
         .to_string();
     let out = Command::new("node")
         .arg(root().join("tests/differential/client/island-navigation.mjs"))
+        .arg(&url)
+        .output()
+        .unwrap();
+    let moves = Command::new("node")
+        .arg(root().join("tests/differential/client/island-moves.mjs"))
         .arg(&url)
         .output()
         .unwrap();
@@ -5967,6 +5973,26 @@ fn react_islands_survive_navigation() {
             "kept": "total 1", "pushed": "#label", "document": "first document", "api": { "hello": "file" },
             "alone": "kept", "items": ["two", "three", "four"], "colors": ["rgb(1, 2, 3)", "rgb(1, 2, 3)"], "drawn": ["kept", 1], "slow": "/words/", "gets": [204, 200],
             "/about/": [200, false], "/home/about/": [200, true], "errors": []
+        })
+    );
+    assert!(moves.status.success(), "{}", String::from_utf8_lossy(&moves.stderr));
+    let seen: serde_json::Value = serde_json::from_slice(&moves.stdout).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            // Stylesheets that scripts added keep the state the scripts gave them.
+            "sameByIsland": ["rgb(1, 2, 3)", true], "sameByLink": ["rgb(1, 2, 3)", true], "form": ["rgb(1, 2, 3)", true],
+            "theme": ["dark", "dark", "dark"],
+            // Back wins until the page is shown, and a new fragment or address isn't Back.
+            "fragment": "/words Words", "address": "/words Words", "addressByLink": "/words Words",
+            "backByLink": "/styled?t=1 Styled", "backByIsland": "/styled?t=1 Styled",
+            "backAtStyles": "/styled?t=1 Styled", "backAtRouter": "/styled?t=1 Styled",
+            // Plugins act on each address once (`init`, `wp_loaded`), and only app pages stay in the document.
+            "acts": {
+                "nothing": [1, 1, false], "handler": [1, 1, false], "archive": [1, 1, false],
+                "missing": [1, 1, true], "page": [1, 1, true]
+            },
+            "oneReact": [true, true], "errors": []
         })
     );
 }

@@ -297,5 +297,9 @@
   {
     "component": "components/children.tsx#SpreadChildren",
     "props": { "text": "\nnext line", "count": 3 }
+  },
+  {
+    "component": "components/children.tsx#RawTextSpread",
+    "props": { "name": "a \"b\"" }
   }
 ]

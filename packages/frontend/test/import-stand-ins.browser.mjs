@@ -20,6 +20,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
         as: { href: "/post/[id]", as: "/post/7" }, both: { href: "/?postId=7", as: "/post/7" },
         filled: { href: { pathname: "/users/[id]", query: { id: "a b", tab: "x" }, hash: "#top" } },
         rest: { href: { pathname: "/docs/[...path]", query: { path: ["a", "b"] } } },
+        empty: { href: { pathname: "/[...path]", query: { path: ["", "evil.test"] } } }, hole: { href: { pathname: "/docs/[...path]", query: { path: ["a", "", "b"] } } },
         optional: { href: { pathname: "/docs/[[...path]]", query: {} } }, root: { href: { pathname: "/[[...path]]" } },
         missing: { href: { pathname: "/users/[id]" } }, list: { href: { pathname: "/s", query: { q: ["1", "2"] } } },
         plain: { href: "/next", replace: true, scroll: false }, hash: { href: "#here" }, away: { href: "https://other.test/x" }, tab: { href: "/next", target: "_blank" },
@@ -57,7 +58,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   await page.goto('http://site.test/');
   await page.waitForSelector('#as');
   assert.deepEqual(await page.$$eval('a', (all) => Object.fromEntries(all.map((a) => [a.id, a.getAttribute('href')]))), {
-    as: '/post/7', both: '/post/7', filled: '/users/a%20b?tab=x#top', rest: '/docs/a/b', optional: '/docs', root: '/', missing: '/users/[id]',
+    as: '/post/7', both: '/post/7', filled: '/users/a%20b?tab=x#top', rest: '/docs/a/b', empty: '/[...path]?path=&path=evil.test', hole: '/docs/[...path]?path=a&path=&path=b', optional: '/docs', root: '/', missing: '/users/[id]',
     list: '/s?q=1&q=2', plain: '/next', hash: '#here', away: 'https://other.test/x', tab: '/next', stopped: '/next', top: '#',
   });
   assert.deepEqual(await page.$eval('#responsive', (image) => { const box = image.getBoundingClientRect(); return [box.width, box.height]; }), [300, 150]);
@@ -82,9 +83,13 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   await page.evaluate(() => { window.heard = window.heard.filter(([, url]) => url !== '/users/7'); });
   await click('push');
   await page.evaluate(() => { for (const asked of ['/post/7', '/pushed']) document.dispatchEvent(new CustomEvent('sp:navigated', { detail: { asked: `http://site.test${asked}` } })); });
+  // A new fragment isn't Back: the move goes on.
+  await click('as');
+  await page.evaluate(async () => { const changed = new Promise((resolve) => addEventListener('hashchange', resolve, { once: true })); location.hash = 'part'; await changed; document.dispatchEvent(new CustomEvent('sp:navigated', { detail: { asked: 'http://site.test/post/7' } })); });
   await click('shallow');
   assert.deepEqual(await page.evaluate(() => window.heard), [
     ['routeChangeStart', '/post/7', false], ['routeChangeError', '/post/7', true], ['routeChangeStart', '/pushed', false], ['routeChangeComplete', '/pushed', false],
+    ['routeChangeStart', '/post/7', false], ['routeChangeComplete', '/post/7', false],
     ['routeChangeStart', '/?tab=1', true], ['routeChangeComplete', '/?tab=1', true],
   ]);
 

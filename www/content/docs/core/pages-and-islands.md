@@ -209,7 +209,8 @@ export const metadata = {
 `<Link>` navigation within one template swaps only the page and keeps the
 document, head included: the new page's title changes, and its other head tags
 (links, JSON-LD, meta tags) stay as the first page printed them until a full
-load. Crawlers load each page fully, so they always read its own head. A script
+load. A stylesheet that a script added, as CSS-in-JS libraries do, also stays on
+for later pages. One that a script turned off stays off. Crawlers load each page fully, so they always read its own head. A script
 module the next page names loads on that navigation, once per document, as a
 `"use client"` component's code does. A classic script doesn't: it runs when a
 document loads. Put behaviour a page needs after a navigation in a script

@@ -24,6 +24,10 @@ type Step = "start" | "complete" | "cancel";
 export const moves = new Set<(what: Step, address: string) => void>();
 const tell = (what: Step, url: URL) => { for (const run of moves) run(what, url.pathname + url.search + url.hash); };
 let cancel: (() => void) | undefined;
+/** A new fragment also fires `popstate`, and isn't Back or Forward. */
+let entry: string | undefined;
+const entries = typeof window === "undefined" ? undefined : (window as unknown as { navigation?: EventTarget }).navigation;
+entries?.addEventListener("currententrychange", (event) => { entry = (event as Event & { navigationType?: string }).navigationType; });
 /** The Pages Router's: shows `href` at another address, when that is the page already open. */
 export const mask: { open?: (href: string, as: string, move: Move) => boolean } = {};
 /** SpacePress's router takes this event and shows the page. Without it, or for another site, the browser loads it. */
@@ -35,8 +39,8 @@ export function navigate(href: string, { replace = false, scroll = true }: Move 
     cancel?.();
     const end = (what: Step) => { document.removeEventListener("sp:navigated", shown); window.removeEventListener("popstate", left); cancel = undefined; tell(what, url); };
     const shown = (event: Event) => { if ((event as CustomEvent).detail?.asked === url.href) end("complete"); };
-    const left = () => end("cancel");
-    cancel = left;
+    const left = (event: PopStateEvent) => { if (entries ? entry === "traverse" : event.state !== null) end("cancel"); };
+    cancel = () => end("cancel");
     tell("start", url);
     document.addEventListener("sp:navigated", shown);
     window.addEventListener("popstate", left);
@@ -69,9 +73,10 @@ export function address(href: Address): string {
   const used = new Set<string>();
   const path = (href.pathname ?? "").replace(/\/?\[(\[?)(\.\.\.)?([^[\]]+)\]\]?/g, (all, optional: string, _rest, name: string) => {
     const value = query[name];
-    if (value == null && !optional) return all;
-    used.add(name);
     const parts = [value ?? []].flat().map((part) => encodeURIComponent(String(part)));
+    // An empty part would make `//name`, which is another site. Next.js finds no page for one either.
+    if ((value == null && !optional) || parts.includes("")) return all;
+    used.add(name);
     return parts.length ? (all.startsWith("/") ? "/" : "") + parts.join("/") : "";
   }) || (href.pathname ? "/" : "");
   const search = new URLSearchParams(Object.entries(query).filter(([key, value]) => value != null && !used.has(key)).flatMap(([key, value]) => [value].flat().map((one) => [key, String(one)]))).toString();
@@ -125,7 +130,7 @@ export type AppProps<_Props = any> = { Component: ComponentType<any>; pageProps:
 type Target = { to?: string; href?: string; params?: Record<string, unknown>; search?: Record<string, unknown>; hash?: string; replace?: boolean };
 export function routeHref({ to, href, params = {}, search, hash }: Target): string {
   if (href) return href;
-  const path = (to ?? window.location.pathname).split("/").map((part) => part === "$" ? String(params._splat ?? "") : part.startsWith("$") ? encodeURIComponent(String(params[part.slice(1)] ?? "")) : part).join("/");
+  const path = (to ?? window.location.pathname).split("/").map((part) => part === "$" ? String(params._splat ?? "") : part.startsWith("$") ? encodeURIComponent(String(params[part.slice(1)] ?? "")) : part).join("/").replace(/^\/{2,}/, "/");
   return address({ pathname: path, query: search, hash: hash ? "#" + hash : "" });
 }
 type RouterLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & Target & { activeProps?: AnchorHTMLAttributes<HTMLAnchorElement>; inactiveProps?: AnchorHTMLAttributes<HTMLAnchorElement>; activeOptions?: { exact?: boolean }; preload?: unknown; resetScroll?: boolean; children?: ReactNode };

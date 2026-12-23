@@ -8680,10 +8680,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         continue;
                     }
                     let v = self.value(value)?;
-                    if name == "children" && jsx.children.is_empty() {
-                        self.jsx_children_prop(&folded_tag, &v.ty, value.span)?;
-                    }
-                    let php = if name.eq_ignore_ascii_case("style") {
+                    let php = if name == "children" && !self.jsx_children_prop(&folded_tag, &v.ty, value.span) {
+                        // Evaluated, and left out.
+                        format!("[{}, null][1]", v.php)
+                    } else if name.eq_ignore_ascii_case("style") {
                         self.jsx_style_type(&v.ty, value.span)?;
                         style_of(&v.php, &v.ty)
                     } else {
@@ -8718,10 +8718,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         }
                     };
                     for (key, (ty, _)) in &fields {
-                        // `<code {...props} />`: the element's content, unless it has its own.
-                        if key == "children" && jsx.children.is_empty() {
-                            self.jsx_children_prop(&folded_tag, ty, value.span)?;
-                        }
                         let literal = ty.str_literal();
                         self.jsx_attribute_rule(&folded_tag, key, literal, value, value.span)
                             .map_err(|d| d.help(format!("the spread sets `{key}`; write the attributes out")))?;
@@ -8732,7 +8728,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     spread = true;
                     // A spread is narrowed to the keys its type declares, and its `style` to the
                     // properties the style's type declares: extra keys in the data are dropped.
-                    let keys: Vec<String> = fields.keys().map(|k| php_str(k)).collect();
+                    let keys: Vec<String> = fields
+                        .iter()
+                        .filter(|(k, (ty, _))| {
+                            k.as_str() != "children" || self.jsx_children_prop(&folded_tag, ty, value.span)
+                        })
+                        .map(|(k, _)| php_str(k))
+                        .collect();
                     let narrowed = format!(
                         "\\array_intersect_key(({})->p ?? [], \\array_flip([{}]))",
                         v.wrapped(),
@@ -9127,16 +9129,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         php
     }
 
-    /// `children` given as a prop: it meets the rules of content written between the tags.
-    fn jsx_children_prop(&self, tag: &str, ty: &Ty, span: Span) -> Result<()> {
-        if RAW_TEXT_TAGS.contains(&tag) {
-            return err_help(
-                span,
-                format!("`<{tag}>` takes only literal text"),
-                "its content isn't parsed as escaped text, so values can't be placed in it safely",
-            );
-        }
-        self.jsx_child_type(ty, span)
+    /// Whether `children` given as a prop (`<code {...props} />`) is the element's content. An element
+    /// that takes only literal text prints none of it, and neither does a value React can't render.
+    fn jsx_children_prop(&self, tag: &str, ty: &Ty, span: Span) -> bool {
+        !RAW_TEXT_TAGS.contains(&tag) && self.jsx_child_type(ty, span).is_ok()
     }
 
     /// One attribute of an intrinsic element, named in the source or set by a closed spread,

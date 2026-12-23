@@ -62,3 +62,13 @@ export function SpreadChildren({ text, count }: { text: string; count: number })
     </p>
   );
 }
+
+type Field = { name: string; children?: ReactNode };
+
+// Elements that take only literal text accept props that could hold `children`.
+const Area = (props: Field) => <textarea {...props} />;
+const Rest = ({ name, ...rest }: Field) => <textarea name={name} {...rest} />;
+const Frame = (props: { title: string; children?: ReactNode }) => <iframe {...props} />;
+export function RawTextSpread({ name }: { name: string }) {
+  return <p><Area name={name} /><Rest name={name} /><Frame title={name} /></p>;
+}

@@ -434,4 +434,44 @@ eq( 'The dispatch has one scheduled delivery', count( $deliveries ), 1 );
 if ( $deliveries && $queued ) {
 	eq( 'The delivery points to the committed job', ActionScheduler::store()->fetch_action( $deliveries[0] )->get_args()['id'], $queued[0]['id'] );
 }
+
+// A cache hook that throws once the edit is committed must not report the save as failed, or leave
+// the filters that hid the pending edit in place.
+$settled                    = static function ( string $label, string $expected ) use ( $key, $route, $heading, $visitor ): void {
+	eq( "$label: cache refills use the stored options", apply_filters( 'pre_cache_alloptions', array() ), array() );
+	eq( "$label: option reads use the stored value", apply_filters( "option_{$key}", null, $key ), null );
+	eq( "$label: the writer renders the committed heading", EditableTsx::text( $route, $heading, 'Studio hours' ), $expected );
+	$visitor( "$label: so does a visitor", $expected );
+};
+$stamp                      = static function ( string $group ) use ( $site ): void {
+	if ( 'posts' === $group && ! $site->connection()->inTransaction() ) {
+		throw new RuntimeException( 'Cache stamp failed' );
+	}
+};
+$copy                       = parse_blocks( $read()['content']['raw'] )[0];
+$copy['attrs'][ $heading ]  = 'Open on Wednesdays';
+add_action( 'wp_cache_set_last_changed', $stamp );
+$committed = $content_only( $copy );
+remove_action( 'wp_cache_set_last_changed', $stamp );
+eq( 'A cache hook failing after commit does not fail the save', $committed->get_status(), 200 );
+$settled( 'After that commit', 'Open on Wednesdays' );
+
+// The same on the way back: the refusal is what the editor is told, and the next save works.
+$refusal                    = static fn () => throw new \SpacePress\HttpError( 409, 'refused_by_plugin', 'Not today' );
+$clean                      = static function () use ( $site ): void {
+	if ( ! $site->connection()->inTransaction() ) {
+		throw new RuntimeException( 'Cache cleanup failed' );
+	}
+};
+$copy                       = parse_blocks( $read()['content']['raw'] )[0];
+$copy['attrs'][ $heading ]  = 'Open on Thursdays';
+add_filter( 'rest_prepare_sp_tsx_page', $refusal, 20 );
+add_action( 'clean_post_cache', $clean );
+$failed = $content_only( $copy );
+remove_action( 'clean_post_cache', $clean );
+remove_filter( 'rest_prepare_sp_tsx_page', $refusal, 20 );
+eq( 'A cache hook failing during rollback keeps the original refusal', array( $failed->get_status(), $failed->get_data()['code'] ?? null ), array( 409, 'refused_by_plugin' ) );
+$settled( 'After that rollback', 'Open on Wednesdays' );
+eq( 'The refused edit can be saved again', $content_only( $copy )->get_status(), 200 );
+$settled( 'After the retry', 'Open on Thursdays' );
 Env::isolate( array() );

@@ -8486,7 +8486,7 @@ fn component_blocks_edit_in_the_block_editor() {
             ["b", "tiers.0.name"],
             ["li", "tiers.1"],
             ["b", "tiers.1.name"],
-            ["a", "ctaLabel", "ctaLabel|ctaHref"]
+            ["a", "ctaLabel"]
         ]),
         "{seen}"
     );

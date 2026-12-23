@@ -98,6 +98,10 @@ $studio = $describe( '/studio/' );
 eq( 'Discovering static TSX needs no backing post', array( $studio['editableTsx'] ?? false, $studio['current'] ), array( true, null ) );
 eq( 'Guarded TSX never creates editable fields', isset( $describe( '/staff/manual/' )['editableTsx'] ), false );
 eq( 'Opted-out TSX stays in code', isset( $describe( '/internal/' )['editableTsx'] ), false );
+$in_code = static fn ( string $path ) => \SpacePress\Wp\AppRouter::instance()->edited_in_code( $path, \SpacePress\Wp\CoreAccess::viewer() );
+eq( 'A page only its code can change says so', array( $in_code( '/internal/' ), $in_code( '/memos/x/new/' ) ), array( true, true ) );
+eq( 'A page with an editor, a missing item or a missing page does not', array_map( $in_code, array( '/studio/', '/notes/first/', '/notes/missing/', '/about/', '/missing/' ) ), array_fill( 0, 5, false ) );
+eq( 'A guarded page is not named to a viewer who cannot open it', $in_code( '/staff/manual/' ), false );
 eq( 'Dynamic routes never gain a shared TSX editor', isset( $describe( '/memos/x/new/' )['editableTsx'] ), false );
 ( static function () use ( $site ) {
 	require __DIR__ . '/tsx-storage.php';

@@ -11,6 +11,31 @@ type Mode = 'content' | 'design' | 'interact';
 export const CANVAS_PREFERENCES = 'spacepress-admin';
 dispatch( preferencesStore ).setDefaults( CANVAS_PREFERENCES, { markFields: true, pageStyles: true } );
 
+// What can be edited, with or without the page's own styles.
+const FIELDS = '.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas)';
+const FIELD_STYLES = `
+	${ FIELDS } [data-sp-edit] { cursor: text }
+	${ FIELDS } [data-sp-edit]:is(:focus-visible, :hover) {
+		outline: 2px solid AccentColor;
+		outline-offset: 3px;
+		border-radius: 3px;
+	}
+	/* An outline takes no room, so marked text stays where visitors see it. */
+	body[data-sp-mark-fields] ${ FIELDS } :is([data-sp-edit], [data-sp-edit-media], [data-sp-edit-url]:not(:has([data-sp-edit], [data-sp-edit-media]))):not(:focus-visible, :hover, [data-sp-revealed]) {
+		outline: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
+		outline-offset: 3px;
+	}
+	/* The pieces of one sentence sit side by side, where wider marks would cross. */
+	body[data-sp-mark-fields] ${ FIELDS } :is(span, a, b, strong, em, i, code)[data-sp-edit]:not(:focus-visible, :hover, [data-sp-revealed]) {
+		outline-offset: 0;
+	}
+	.is-root-container [data-sp-revealed] {
+		outline: 2px solid AccentColor;
+		outline-offset: 4px;
+		border-radius: 3px;
+	}
+`;
+
 export function useCanvasPreference( name: 'markFields' | 'pageStyles' ) {
 	return useSelect( ( select ) => !! select( preferencesStore ).get( CANVAS_PREFERENCES, name ), [ name ] );
 }
@@ -57,6 +82,14 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 			delete body.dataset.spEditorMode;
 		};
 	}, [ body, preview, mode, fixed ] );
+
+	useLayoutEffect( () => {
+		if ( ! body || preview ) return;
+		const style = body.ownerDocument.createElement( 'style' );
+		style.textContent = FIELD_STYLES;
+		body.ownerDocument.head.append( style );
+		return () => style.remove();
+	}, [ body, preview ] );
 
 	// Only typing shows which text a field holds, so it is marked until the editor turns that off.
 	const marked = useCanvasPreference( 'markFields' );

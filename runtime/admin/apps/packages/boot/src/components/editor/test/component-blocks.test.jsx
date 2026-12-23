@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { InnerBlocks, useBlockProps } from '@wordpress/block-editor';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { InnerBlocks, LinkControl, useBlockProps } from '@wordpress/block-editor';
 import * as blocks from '@wordpress/blocks';
 import * as components from '@wordpress/components';
 import * as element from '@wordpress/element';
@@ -10,6 +10,7 @@ import * as url from '@wordpress/url';
 // Load the editor script with real WordPress controls. Only the surrounding
 // editor slots, network and the app's compiled React adapter are fixtures.
 jest.mock( '@wordpress/fields', () => ( {} ) );
+let home = 'https://example.com';
 const apiFetch = jest.fn();
 const card = {
 	tag: 'PriceCard',
@@ -28,13 +29,20 @@ beforeAll( () => {
 		blocks,
 		blockEditor: {
 			InnerBlocks,
+			LinkControl,
 			useBlockProps: Object.assign( ( props ) => props, { save: useBlockProps.save } ),
 			InspectorControls: ( { children } ) => <aside>{ children }</aside>,
 			BlockControls: element.Fragment,
 			MediaUpload: () => null,
 			MediaUploadCheck: () => null,
 		},
-		data: { select: () => ( {} ), useSelect: ( read ) => read( () => ( {} ) ) },
+		data: {
+			resolveSelect: () => ( {
+				getEntityRecord: async () => ( { home } ),
+				getPostTypes: async () => [ { slug: 'page', labels: { singular_name: 'Page' } } ],
+			} ),
+			select: () => ( {} ), useSelect: ( read ) => read( () => ( {} ) ),
+		},
 	};
 	window.spContentBlocks = {
 		'demo/price-card': card,
@@ -47,6 +55,18 @@ beforeAll( () => {
 				title: { kind: 'text', label: 'Title' },
 				layout: { kind: 'choice', label: 'Layout', options: [ 'center', 'left' ] },
 			} } },
+		},
+		'demo/visit': {
+			tag: 'Visit',
+			editableTsx: true,
+			attributes: { title: { type: 'string' }, label: { type: 'string' }, href: { type: 'string' }, more: { type: 'string' } },
+			fields: {
+				title: { kind: 'text', label: 'Title' },
+				label: { kind: 'text', label: 'Label' },
+				href: { kind: 'url', label: 'Href' },
+				more: { kind: 'url', label: 'More' },
+			},
+			required: [ 'title', 'label', 'href' ],
 		},
 		'demo/badge': { tag: 'Badge', reactIsland: 'demo/Badge', fields: {} },
 	};
@@ -203,4 +223,108 @@ it( 'upgrades Markdown React children to a valid island without dropping their b
 		name: 'demo/panel', isValid: true, attributes: { title: 'Offers' },
 		innerBlocks: [ { name: 'demo/price-card', isValid: true, attributes: { size: 'large' } } ],
 	} ] );
+} );
+
+describe( 'links and fixed text on a React page', () => {
+	// The server's preview marks each value with an invisible pair. See inline.js.
+	const mark = ( ...args ) => window.spInline.mark( ...args );
+	const Visit = ( { initial, isSelected = true, seen } ) => {
+		const [ attributes, setAttributes ] = element.useState( initial );
+		seen.current = attributes;
+		const Edit = blocks.getBlockType( 'demo/visit' ).edit;
+		return (
+			<components.SlotFillProvider>
+				<Edit attributes={ attributes } isSelected={ isSelected } setAttributes={ ( patch ) => setAttributes( ( now ) => ( { ...now, ...patch } ) ) } />
+			</components.SlotFillProvider>
+		);
+	};
+	const page = ( values ) =>
+		`<main><h1>${ mark( 'title', values.title ) }</h1><small>Open daily</small><a class="visit" href="${ mark( 'href', values.href ?? '', true ) }">${ mark( 'label', values.label ?? '' ) }</a><a class="more" href="${ mark( 'more', values.more ?? '', true ) }">More</a></main>`;
+	async function open( values, target = '.visit', how = fireEvent.click ) {
+		window.spReactBlocks = {};
+		apiFetch.mockReset().mockImplementation( async ( { data } ) => ( { rendered: page( data.attributes ) } ) );
+		const seen = { current: null };
+		const initial = { title: 'Studio', label: 'Visit', href: '/visit/', ...values };
+		const view = render( <Visit initial={ initial } seen={ seen } /> );
+		await waitFor( () => expect( view.container.querySelector( target ) ).toBeInTheDocument() );
+		await act( async () => { how( view.container.querySelector( target ) ); } );
+		return { ...view, seen, initial };
+	}
+	const settle = () => act( () => new Promise( ( done ) => setTimeout( done, 700 ) ) );
+	async function address( value ) {
+		fireEvent.click( screen.getByRole( 'button', { name: 'Edit link' } ) );
+		fireEvent.change( screen.getByRole( 'combobox' ), { target: { value } } );
+		await act( async () => { fireEvent.click( screen.getByRole( 'button', { name: 'Apply' } ) ); } );
+	}
+
+	it.each( [ 'docs/intro.md', '?tab=2', '#plans', '' ] )( 'changes a label and leaves the address %p alone', async ( href ) => {
+		const { seen, initial } = await open( { href } );
+		fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value: 'Come by' } } );
+		expect( seen.current ).toEqual( { ...initial, label: 'Come by' } );
+		fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value: '' } } );
+		expect( seen.current ).toEqual( { ...initial, label: '' } );
+	} );
+
+	it( 'stores a page of this site by its path, unless the site is below another', async () => {
+		const { seen } = await open();
+		await address( 'https://example.com/hours/?day=1#late' );
+		expect( seen.current.href ).toBe( '/hours/?day=1#late' );
+		await address( 'https://example.community/hours/' );
+		expect( seen.current.href ).toBe( 'https://example.community/hours/' );
+		home = 'https://example.com/studio';
+		try {
+			await address( 'https://example.com/studio/hours/' );
+			expect( seen.current.href ).toBe( 'https://example.com/studio/hours/' );
+		} finally {
+			home = 'https://example.com';
+		}
+	} );
+
+	it( 'removes only a link the component can do without', async () => {
+		const required = await open();
+		expect( screen.queryByRole( 'button', { name: 'Remove link' } ) ).toBeNull();
+		required.unmount();
+		const { seen } = await open( { more: '/more/' }, '.more' );
+		expect( screen.queryByLabelText( 'Text' ) ).toBeNull();
+		fireEvent.click( screen.getByRole( 'button', { name: 'Remove link' } ) );
+		expect( seen.current.more ).toBeUndefined();
+		expect( screen.queryByRole( 'button', { name: 'Edit link' } ) ).toBeNull();
+	} );
+
+	it( 'opens a link with the keyboard without typing into it, and closes it with the selection', async () => {
+		const { container, rerender, seen, initial } = await open( {}, '.visit', ( node ) => {
+			node.focus();
+			fireEvent.keyDown( node, { key: 'Enter' } );
+		} );
+		expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Visit' );
+		expect( container.querySelector( '.visit' ) ).not.toHaveAttribute( 'contenteditable' );
+		rerender( <Visit initial={ initial } seen={ seen } isSelected={ false } /> );
+		rerender( <Visit initial={ initial } seen={ seen } /> );
+		expect( screen.queryByLabelText( 'Text' ) ).toBeNull();
+	} );
+
+	it( 'keeps saying that text is set in code when a field was left as it was', async () => {
+		const { container } = await open( {}, 'h1' );
+		expect( container.querySelector( 'h1' ) ).toHaveAttribute( 'contenteditable' );
+		const requests = apiFetch.mock.calls.length;
+		fireEvent.blur( container.querySelector( 'h1' ) );
+		fireEvent.click( container.querySelector( 'small' ) );
+		await settle();
+		expect( apiFetch ).toHaveBeenCalledTimes( requests );
+		expect( screen.getByText( 'This text is set in the page’s code.' ) ).toBeInTheDocument();
+	} );
+
+	it( 'keeps the note beside its text when the preview is replaced', async () => {
+		const { container, seen } = await open( {}, 'h1' );
+		const heading = container.querySelector( 'h1' );
+		heading.textContent = 'Workshop';
+		fireEvent.input( heading );
+		fireEvent.blur( heading );
+		const small = container.querySelector( 'small' );
+		fireEvent.click( small );
+		await settle();
+		expect( seen.current.title ).toBe( 'Workshop' );
+		expect( small ).not.toBeInTheDocument();
+		expect( screen.getByText( 'This text is set in the page’s code.' ) ).toBeInTheDocument();
+	} );
 } );

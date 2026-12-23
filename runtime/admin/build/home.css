@@ -1497,11 +1497,6 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   color: var(--sp-muted-fg);
 }
 
-.sp-ui-content-shared {
-  color: var(--sp-muted-fg);
-  font-size: 12px;
-}
-
 .sp-ui-content-locked:empty {
   display: none;
 }

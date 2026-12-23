@@ -67,13 +67,6 @@ it("says when the chosen text isn't a field", () => {
   expect(screen.getByRole("list", { name: "Page sections" })).toBeInTheDocument();
 });
 
-it("names the other pages a text is shown on", () => {
-  const shared = { ...fields, heading_1: { ...text("Heading"), sharedWith: ["/es/"] }, link_text_1: { ...text("Link text"), sharedWith: ["/a/", "/b/", "/c/", "/d/"] } };
-  render(<SectionFields {...props} fields={shared} active={{ path: "heading_1" }} />);
-  expect(screen.getByText("Also shown on /es/")).toBeInTheDocument();
-  expect(screen.getByText("Also shown on /a/, /b/ and 2 more pages")).toBeInTheDocument();
-});
-
 it("skips the outline for one section and keeps fields a build left out of its sections", () => {
   const { rerender } = render(<SectionFields {...props} fields={{ title: text("Title") }} sections={[]} values={{ title: "Card" }} />);
   expect(screen.getByLabelText("Title")).toHaveValue("Card");

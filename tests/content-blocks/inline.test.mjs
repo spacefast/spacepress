@@ -75,7 +75,7 @@ test("text marks the element that shows it, or a span when it shares its text", 
   assert.doesNotMatch(root.innerHTML, /[⁠-⁤​-‍]/);
 });
 
-test("a picture is marked where its src is, and a link with its label", () => {
+test("a picture is marked where its src is, and a link where its href is", () => {
   const root = render(
     `<header><img src="${mark("image", "https://example.com/a.jpg", true)}" alt="${mark("imageAlt", "A")}"><a class="cta" href="${mark("ctaHref", "/start", true)}">${mark("ctaLabel", "Start")}</a></header>`
   );
@@ -88,12 +88,11 @@ test("a picture is marked where its src is, and a link with its label", () => {
   assert.equal(a.getAttribute("href"), "/start");
   assert.equal(a.getAttribute("data-sp-edit-url"), "ctaHref");
   assert.equal(a.getAttribute("data-sp-edit"), "ctaLabel");
-  assert.equal(a.getAttribute("data-sp-edit-link"), "ctaLabel|ctaHref");
 });
 
 test("a link around one labelled element links that label", () => {
   const root = render(`<a href="${mark("ctaHref", "/x", true)}"><span class="icon"></span><b>${mark("ctaLabel", "Go")}</b></a>`);
-  assert.equal(root.querySelector("a").getAttribute("data-sp-edit-link"), "ctaLabel|ctaHref");
+  assert.equal(root.querySelector("a").getAttribute("data-sp-edit-url"), "ctaHref");
   assert.equal(root.querySelector("b").getAttribute("data-sp-edit"), "ctaLabel");
 });
 

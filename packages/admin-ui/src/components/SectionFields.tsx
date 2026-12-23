@@ -14,8 +14,6 @@ export type ContentField = {
   fields?: Record<string, ContentField>;
   required?: string[];
   minItems?: number;
-  /** Paths of the other pages that show this text. A change here changes them too. */
-  sharedWith?: string[];
 };
 
 type Values = Record<string, unknown>;
@@ -168,23 +166,15 @@ function Sentence({ keys, label, values, onChange, activePath }: { keys: string[
   );
 }
 
-/** `/es/ and 2 more pages` */
-function otherPages(paths: string[]) {
-  const more = paths.length - 2;
-  return more > 0 ? `${paths.slice(0, 2).join(", ")} and ${more} more page${more === 1 ? "" : "s"}` : paths.join(", ");
-}
-
 function Line({ keys, fields, values, required, ...shared }: { keys: string[]; fields: Record<string, ContentField>; values: Values; required?: string[] } & Shared) {
   const parts = keys.filter((key) => fields[key]?.kind === "text" && !/ alt$/i.test(fields[key]?.label ?? ""));
   const sentence = parts.length > 1;
-  const elsewhere = [...new Set(keys.flatMap((key) => fields[key]?.sharedWith ?? []))];
   return (
     <div className="sp-ui-content-line">
       {sentence && <Sentence {...shared} keys={parts} values={values} label={fields[parts[0]!]?.label ?? "Text"} />}
       {keys.filter((key) => fields[key] && !(sentence && parts.includes(key))).map((key) => (
         <Control key={key} {...shared} path={key} field={fields[key]!} value={values[key]} required={required?.includes(key)} />
       ))}
-      {elsewhere.length > 0 && <p className="sp-ui-content-shared">Also shown on {otherPages(elsewhere)}</p>}
     </div>
   );
 }

@@ -8,7 +8,7 @@ import { ComponentLibrary } from './component-library';
 import { RevisionVersions } from './revision-versions';
 import { NewFromPage } from './new-from-page';
 import { IconButton } from '@wordpress/ui';
-import { arrowLeft } from '@wordpress/icons';
+import { arrowLeft, styles } from '@wordpress/icons';
 import { EditorHistoryRedo, EditorHistoryUndo, PostLastRevision, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { store as blockStore } from '@wordpress/block-editor';
@@ -16,6 +16,7 @@ import { useDispatch, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { useRefEffect, useViewportMatch } from '@wordpress/compose';
 import { __ } from '@wordpress/i18n';
+import { store as preferencesStore } from '@wordpress/preferences';
 import { store as adminStore } from '../../store';
 import type { PageEditing } from '../../store/types';
 import { isEmbedded } from '../../embed';
@@ -220,6 +221,11 @@ export function PageNavigation( { page, site, pageStyles, body, deck, canvas, ch
 	}
 	// Gutenberg leaves out Undo and Redo below this width.
 	const roomy = useViewportMatch( 'medium' );
+	// This bar stays while a revision is shown. Its Options menu has no Appearance.
+	const revisions = useSelect( ( select ) => ( unlock( select( editorStore ) ) as { isRevisionsMode: () => boolean } ).isRevisionsMode(), [] );
+	const styled = useCanvasPreference( 'pageStyles' );
+	const { toggle } = useDispatch( preferencesStore );
+	const hasStyles = !! site?.layout || pageStyles.length > 0;
 	return (
 		<nav className="spacepress-page-navigation" data-fixed={ canvas.fixed || undefined } data-sp-page-exit={ page ? '' : undefined } aria-label={ __( 'Page editing', 'spacepress-admin' ) }>
 			{ page ? (
@@ -227,11 +233,14 @@ export function PageNavigation( { page, site, pageStyles, body, deck, canvas, ch
 					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leave } />
 			) : children }
 			{ body && ! canvas.fixed && <ModePicker { ...canvas } /> }
-			{ ! roomy && <><EditorHistoryUndo size="compact" /><EditorHistoryRedo size="compact" /></> }
+			{ ! roomy && ! revisions && <><EditorHistoryUndo size="compact" /><EditorHistoryRedo size="compact" /></> }
 			<ViewMoreMenuGroup>
 				{ canvas.mode === 'content' && <MoreMenuPreferenceItem scope={ CANVAS_PREFERENCES } name="markFields" label={ __( 'Mark editable text', 'spacepress-admin' ) } /> }
-				{ ( site?.layout || pageStyles.length > 0 ) && <MoreMenuPreferenceItem scope={ CANVAS_PREFERENCES } name="pageStyles" label={ __( 'Use page styles', 'spacepress-admin' ) } /> }
+				{ hasStyles && <MoreMenuPreferenceItem scope={ CANVAS_PREFERENCES } name="pageStyles" label={ __( 'Use page styles', 'spacepress-admin' ) } /> }
 			</ViewMoreMenuGroup>
+			{ revisions && hasStyles && <IconButton variant="minimal" tone="neutral" icon={ styles }
+				label={ __( 'Use page styles', 'spacepress-admin' ) }
+				aria-pressed={ styled } onClick={ () => void toggle( CANVAS_PREFERENCES, 'pageStyles' ) } /> }
 			{ page && body && ! canvas.fixed && <SectionFocus key={ page.postId } body={ body } deck={ deck }
 				initial={ page.block } design={ canvas.mode === 'design' } /> }
 			{ canvas.mode === 'design' && <>

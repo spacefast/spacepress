@@ -55,6 +55,17 @@ try {
   assert.equal(await marks(canvas.locator("li[data-sp-edit]").last()), "none");
   await toggle("Mark editable text");
   assert.equal(await marks(canvas.locator("li[data-sp-edit]").last()), "dashed");
+  // They don't depend on the page's own styles, and step aside for the section chosen in the sidebar.
+  await toggle("Use page styles");
+  assert.notEqual(await heading.evaluate((el) => getComputedStyle(el).color), "rgb(34, 67, 180)");
+  assert.equal(await marks(canvas.locator("li[data-sp-edit]").last()), "dashed");
+  await toggle("Use page styles");
+  assert.equal(await canvas.locator("li[data-sp-edit]").last().evaluate((el) => {
+    el.setAttribute("data-sp-revealed", "");
+    const style = getComputedStyle(el).outlineStyle;
+    el.removeAttribute("data-sp-revealed");
+    return style;
+  }), "solid");
 
   // Text a component computes says so where it was clicked.
   await canvas.locator("main small").click();
@@ -103,14 +114,25 @@ try {
   await canvas.locator("main a").click();
   const link = editor.locator(".sp-inline-link");
   await link.getByLabel("Text", { exact: true }).fill("Plan a visit");
+  await link.getByRole("button", { name: "Edit link", exact: true }).click();
   await link.getByRole("combobox").fill("hours");
   await link.getByRole("option", { name: /studio\/hours/ }).click();
-  await link.waitFor({ state: "detached" });
   await canvas.locator('a[href^="/studio/hours"]', { hasText: "Plan a visit" }).waitFor();
-  await canvas.locator("main a").click();
+  await link.getByRole("button", { name: "Edit link", exact: true }).click();
   await link.getByRole("combobox").fill("/hours");
   await link.getByRole("button", { name: "Apply", exact: true }).click();
   await canvas.locator('a[href="/hours"]', { hasText: "Plan a visit" }).waitFor();
+  await heading.click();
+  await link.waitFor({ state: "detached" });
+  await heading.press("Enter");
+  // Enter on a link moves into its popover, and Escape comes back.
+  const visit = canvas.locator("main a");
+  await visit.press("Enter");
+  await link.locator("input:focus").waitFor();
+  assert.equal(await link.getByLabel("Text", { exact: true }).evaluate((el) => el === el.ownerDocument.activeElement), true);
+  await page.keyboard.press("Escape");
+  await link.waitFor({ state: "detached" });
+  assert.equal(await visit.evaluate((el) => el === el.ownerDocument.activeElement), true);
   if (process.env.SP_TSX_SHOT) {
     await heading.click();
     await page.screenshot({ path: process.env.SP_TSX_SHOT, animations: "disabled" });
@@ -134,12 +156,25 @@ try {
   await narrow.locator("main h1[data-sp-edit]").waitFor();
   const header = await small.locator(".editor-header").evaluate((element) => [element.offsetHeight, element.scrollWidth - element.clientWidth]);
   assert.deepEqual(header, [56, 0]);
-  for (const name of ["Undo", "Redo", "Save", "Options"]) await small.getByRole("button", { name, exact: true }).click({ trial: true, force: true });
+  // Undo and Redo start disabled, so look at what a tap in their middle would reach.
+  const reachable = (name) => small.locator(".editor-header").getByRole("button", { name, exact: true }).evaluate((el) => {
+    const { left, right, top, bottom } = el.getBoundingClientRect();
+    return left >= 0 && right <= innerWidth && el.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+  });
+  for (const name of ["Undo", "Redo", "Save", "Options"]) assert.equal(await reachable(name), true, name);
   await narrow.locator("main a").click();
   const popover = small.locator(".sp-inline-link");
-  await popover.getByRole("combobox").waitFor();
+  await popover.getByRole("button", { name: "Edit link", exact: true }).waitFor();
   const [left, right] = await popover.evaluate((element) => [element.getBoundingClientRect().left, element.getBoundingClientRect().right]);
   assert.ok(left >= 0 && right <= 390, `${left} to ${right}`);
+  // A revision is read-only: Undo would change the page behind it. Its styles can still be turned off.
+  await phone.keyboard.press("Escape");
+  await small.locator(".editor-header").getByRole("button", { name: "Settings", exact: true }).click();
+  await small.getByRole("tab", { name: "Page", exact: true }).click();
+  await small.getByRole("button", { name: /^Open revisions screen/ }).click();
+  await small.getByRole("button", { name: "Exit", exact: true }).waitFor();
+  assert.equal(await small.getByRole("button", { name: "Undo", exact: true }).count(), 0);
+  assert.equal(await small.getByRole("button", { name: "Use page styles", exact: true }).getAttribute("aria-pressed"), "true");
   await phone.close();
 
   // A page whose text is all in code says so instead of offering nothing.

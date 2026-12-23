@@ -4,7 +4,7 @@
 // and a click on one edits that prop in place:
 // - text: typed straight into the element that shows it, keeping the component's styles;
 // - a picture: picked from the Media Library;
-// - a link: its label typed in place, its label and address in a popover that also finds pages;
+// - a link: its label typed in place, or with its address in a popover that also finds pages;
 // - a list item: moved, duplicated or removed from a popover, with "Add" after the last one.
 // Choices and switches are in the block toolbar, and every prop, nested ones too, is a field in the
 // sidebar: the fallback for props the preview doesn't show. A component that takes `children` holds
@@ -12,10 +12,10 @@
 (function (wp, inline) {
 	const { registerBlockType, getBlockType } = wp.blocks;
 	const { createElement: el, Fragment, useEffect, useLayoutEffect, useRef, useState, createPortal } = wp.element;
-	const { __experimentalLinkControl: LinkControl, BlockControls, InnerBlocks, InspectorControls, MediaUpload, MediaUploadCheck, useBlockProps } = wp.blockEditor;
+	const { BlockControls, InnerBlocks, InspectorControls, LinkControl, MediaUpload, MediaUploadCheck, useBlockProps } = wp.blockEditor;
 	const { BaseControl, Button, Notice, PanelBody, Popover, SelectControl, Spinner, TextControl, ToggleControl, ToolbarButton, ToolbarDropdownMenu, ToolbarGroup, __experimentalVStack: VStack } = wp.components;
 	const { resolveSelect, select, useSelect } = wp.data;
-	const { __, _n, sprintf } = wp.i18n;
+	const { __ } = wp.i18n;
 
 	// Keep the revision from the last successful read or save even when Undo restores earlier blocks.
 	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
@@ -153,12 +153,18 @@
 		const [state, setState] = useState({ html: null, error: false, renders: 0 });
 		const [attempt, setAttempt] = useState(0);
 		const key = JSON.stringify(attributes);
+		// The attributes the canvas shows. Leaving a text as it was needs no new preview.
+		const shown = useRef(null);
 		useEffect(() => {
-			if (paused) {
+			if (paused || shown.current === key) {
 				return undefined;
 			}
 			let live = true;
-			const failed = () => live && setState((s) => ({ ...s, error: true }));
+			const failed = () => {
+				if (!live) return;
+				shown.current = null;
+				setState((s) => ({ ...s, error: true }));
+			};
 			const timer = setTimeout(() => {
 				const postId = select('core/editor') && select('core/editor').getCurrentPostId ? select('core/editor').getCurrentPostId() : undefined;
 				wp.apiFetch({
@@ -170,6 +176,7 @@
 					if (typeof html !== 'string' || !html.trim()) {
 						failed();
 					} else if (live) {
+						shown.current = key;
 						// Undo can bring back the same HTML over text the browser has changed.
 						setState((s) => ({ html, error: false, renders: s.renders + 1 }));
 					}
@@ -182,7 +189,12 @@
 		}, [name, key, paused, attempt]);
 		return {
 			...state,
+			/** The browser changed the canvas itself. */
+			touched() {
+				shown.current = null;
+			},
 			retry() {
+				shown.current = null;
 				setState((s) => ({ ...s, error: false }));
 				setAttempt((n) => n + 1);
 			},
@@ -217,27 +229,26 @@
 			!currentTarget.closest('.is-preview-mode');
 	}
 
-	/**
-	 * Pages found by search. A component links to a page by its path, which holds on every copy of the
-	 * site. Each result names its type, such as Page, where Gutenberg would show a slug.
-	 */
-	async function foundPages(found) {
-		const core = resolveSelect('core');
-		const [base, types] = await Promise.all([core.getEntityRecord('root', '__unstableBase'), core.getPostTypes({ per_page: -1 })].map((read) => read.catch(() => null)));
-		const home = base?.home?.replace(/\/$/, '');
-		return found.map((entry) => ({
-			...entry,
-			path: home && entry.url?.startsWith(home + '/') ? entry.url.slice(home.length) : undefined,
-			typeLabel: types?.find((type) => type.slug === entry.type)?.labels?.singular_name,
-		}));
+	/** Names the type of each page found by search, such as Page, where Gutenberg would show its slug. */
+	async function nameTypes(found) {
+		const types = await resolveSelect('core').getPostTypes({ per_page: -1 }).catch(() => null);
+		return found.map((entry) => ({ ...entry, typeLabel: types?.find((type) => type.slug === entry.type)?.labels?.singular_name }));
 	}
 
-	/** `/es/ and 2 more pages`: where else a text is shown. */
-	function otherPages(paths) {
-		const more = paths.length - 2;
-		return more > 0
-			? sprintf(_n('%1$s and %2$d more page', '%1$s and %2$d more pages', more), paths.slice(0, 2).join(', '), more)
-			: paths.join(', ');
+	/**
+	 * A page of this site by its path, which holds on every copy of the site. A site below another
+	 * site's root keeps the whole address: `<Link>` adds that root to a path and a plain `<a>` doesn't.
+	 */
+	async function siteAddress(url) {
+		const base = await resolveSelect('core').getEntityRecord('root', '__unstableBase').catch(() => null);
+		const origin = base?.home?.replace(/\/$/, '');
+		return origin && new URL(origin).pathname === '/' && url.startsWith(origin + '/') ? url.slice(origin.length) : url;
+	}
+
+	/** The field that holds a link's label, when the link shows just one. */
+	function labelOf(link) {
+		const labels = [link, ...link.querySelectorAll('[data-sp-edit]')].filter((node) => node.hasAttribute('data-sp-edit'));
+		return labels.length === 1 ? labels[0].dataset.spEdit : undefined;
 	}
 
 	function edit(name, spec) {
@@ -251,8 +262,8 @@
 			const [item, setItem] = useState(null);
 			const [slot, setSlot] = useState(null);
 			const [active, setActive] = useState(null);
-			// Said beside the text that was clicked: `{ anchor, locked }` or `{ anchor, pages }`.
-			const [note, setNote] = useState(null);
+			// The element whose text was clicked, when that is set in the page's code.
+			const [locked, setLocked] = useState(null);
 			const media = useRef({ open: null, path: null });
 			// Gutenberg adds editor-only attributes such as __revisionDiffStatus. The REST
 			// renderer accepts only registered properties, even when comparing revisions.
@@ -283,6 +294,14 @@
 			const update = (path, value) =>
 				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? inline.cleared(fields, path, spec.required) : value, spec.required));
 
+			// Selecting the block again starts without the last popover.
+			useEffect(() => {
+				if (isSelected) return;
+				setLink(null);
+				setItem(null);
+				setLocked(null);
+			}, [isSelected]);
+
 			// The preview's HTML is placed by hand, so React never re-renders over a prop being typed.
 			useLayoutEffect(() => {
 				const node = container.current;
@@ -293,14 +312,16 @@
 				const template = node.ownerDocument.createElement('template');
 				template.innerHTML = preview.html;
 				inline.annotate(template.content, fields, latest.current);
+				const alike = () => Array.from(node.querySelectorAll(locked.localName)).filter((other) => other.textContent === locked.textContent);
+				const nth = locked ? alike().indexOf(locked) : -1;
 				node.replaceChildren(template.content);
+				if (locked) setLocked(alike()[nth] ?? null);
 				for (const target of node.querySelectorAll('[data-sp-edit]')) {
 					target.setAttribute('tabindex', '0');
 					target.setAttribute('role', 'textbox');
 					target.setAttribute('aria-label', (inline.field(fields, target.getAttribute('data-sp-edit')) || {}).label || '');
 				}
 				setSlot(node.querySelector('[data-sp-children]'));
-				setNote(null);
 				setItem((current) => (current && node.querySelector('[data-sp-edit-item="' + current.path + '"]') ? { path: current.path, anchor: node.querySelector('[data-sp-edit-item="' + current.path + '"]') } : null));
 				setLink((current) => (current && node.querySelector('[data-sp-edit-url="' + current.path + '"]') ? { ...current, anchor: node.querySelector('[data-sp-edit-url="' + current.path + '"]') } : null));
 			}, [preview.renders]);
@@ -346,6 +367,7 @@
 				const typed = () => {
 					if (typedOnce || target.textContent !== start) {
 						typedOnce = true;
+						preview.touched();
 						update(path, target.textContent);
 					}
 				};
@@ -393,18 +415,19 @@
 				// On a React page, other text is set in the code, or is a field the preview could not mark.
 				const shown = spec.editableTsx ? Array.from(target.childNodes, (node) => (node.nodeType === 3 ? node.nodeValue : '')).join('').trim() : '';
 				const same = shown ? Object.keys(fields).filter((key) => latest.current[key] === shown) : [];
-				const locked = !chosen && !!shown && !same.length;
-				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : locked ? { path: null } : null);
-				const pages = path && fields[path.split('.')[0]]?.sharedWith;
-				setNote(locked ? { anchor: target, locked } : pages?.length ? { anchor: text || picture || url, pages } : null);
+				const fixed = !chosen && !!shown && !same.length;
+				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : fixed ? { path: null } : null);
+				setLocked(fixed ? target : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
-				setLink(url ? { path: url.dataset.spEditUrl, label: url.dataset.spEditLink?.split('|')[0], anchor: url } : null);
+				// From the keyboard, the popover takes the focus and has the label too.
+				const keyboard = event.type === 'keydown';
+				setLink(url ? { path: url.dataset.spEditUrl, label: labelOf(url), anchor: url, keyboard } : null);
 				if (picture && media.current.open) {
 					media.current.path = picture.getAttribute('data-sp-edit-media');
 					media.current.open();
 					return;
 				}
-				if (text) {
+				if (text && !(url && keyboard)) {
 					startText(text, event);
 				}
 			}
@@ -425,13 +448,9 @@
 					(event.key !== 'Tab' && event.target.matches?.('input, textarea, select'))) event.preventDefault();
 			}
 
-			function changeLink(next) {
-				const url = next.path ?? next.url ?? '';
-				let changed = inline.change(latest.current, link.path, url === '' ? inline.cleared(fields, link.path, spec.required) : url, spec.required);
-				if (link.label && next.title && next.title !== inline.get(latest.current, link.label)) {
-					changed = Object.assign(changed, inline.change({ ...latest.current, ...changed }, link.label, next.title, spec.required));
-				}
-				setAttributes(changed);
+			function closeLink() {
+				// A new preview replaced the element that Gutenberg would give the focus back to.
+				if (link.keyboard && document.activeElement?.closest('.sp-inline-link')) link.anchor.focus();
 				setLink(null);
 			}
 
@@ -457,6 +476,7 @@
 			const setList = (next) => {
 				update(listPath, next);
 				setItem(null);
+				setLink(null); // Its path may now be another item's.
 			};
 
 			return el(
@@ -510,26 +530,30 @@
 				isSelected && link && link.anchor && link.anchor.isConnected
 					? el(
 							Popover,
-							{ anchor: link.anchor, placement: 'bottom-start', shift: true, onClose: () => setLink(null), focusOnMount: false, className: 'sp-inline-link' },
+							{ key: link.path, anchor: link.anchor, placement: 'bottom-start', shift: true, onClose: closeLink, focusOnMount: link.keyboard ? 'firstElement' : false, className: 'sp-inline-link' },
+							link.label
+								? el('div', { style: { padding: '16px 16px 0' } },
+										el(TextControl, { label: __('Text'), value: inline.get(attributes, link.label) ?? '', onChange: (value) => update(link.label, value), __next40pxDefaultSize: true }))
+								: null,
 							el(LinkControl, {
-								key: link.path,
-								value: { url: inline.get(attributes, link.path) ?? '', title: link.label ? inline.get(attributes, link.label) ?? '' : undefined },
-								hasTextControl: !!link.label,
-								forceIsEditingLink: true,
+								value: { url: inline.get(attributes, link.path) ?? '' },
 								settings: [],
-								transformSuggestions: foundPages,
-								onChange: changeLink,
-								onCancel: () => setLink(null),
+								transformSuggestions: nameTypes,
+								onChange: async ({ url }) => update(link.path, await siteAddress(url)),
+								onRemove: inline.cleared(fields, link.path, spec.required) === undefined
+									? () => {
+											update(link.path, undefined);
+											setLink(null);
+										}
+									: undefined,
 							})
 						)
 					: null,
-				// The sidebar says where else a text is shown. Say it here while that is closed.
-				isSelected && note && note.anchor?.isConnected && (note.locked || (!panel && !link))
+				isSelected && locked && locked.isConnected
 					? el(
 							Popover,
-							{ anchor: note.anchor, placement: 'top-start', shift: true, onClose: () => setNote(null), focusOnMount: false, className: 'sp-inline-note' },
-							el('p', { role: panel ? undefined : 'status', style: { margin: 0, padding: '8px 12px', width: 'max-content', maxWidth: 280 } },
-								note.locked ? __('This text is set in the page’s code.') : sprintf(__('Also shown on %s'), otherPages(note.pages)))
+							{ anchor: locked, placement: 'top-start', shift: true, onClose: () => setLocked(null), focusOnMount: false, className: 'sp-inline-note' },
+							el('p', { role: panel ? undefined : 'status', style: { margin: 0, padding: '8px 12px', width: 'max-content', maxWidth: 280 } }, __('This text is set in the page’s code.'))
 						)
 					: null,
 				!panel && isSelected && item && item.anchor && item.anchor.isConnected && listField

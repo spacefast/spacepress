@@ -21,6 +21,8 @@ $site = wpSite( 'serve-built', array( 'wpContent' => $argv[1] ) + ( is_string( $
 if ( isset( $argv[2] ) ) {
 	\SpacePress\Sync\Seed::run( \SpacePress\Wp\Runtime::plugin(), $argv[2] );
 }
-$site->startServer();
+// WordPress requests its own site during a page load (Action Scheduler's queue, which prerenders
+// pages over HTTP): with one worker that request waits for itself until it times out.
+$site->startServer( 4 );
 echo json_encode( array( 'url' => $site->url() ) ), "\n";
 wpServeUntilKilled( $site );

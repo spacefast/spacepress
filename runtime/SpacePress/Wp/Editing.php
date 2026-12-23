@@ -334,10 +334,12 @@ final class Editing {
 				unset( $types[ $collection['wp']['postType'] ] );
 			}
 		}
+		// First: every page a signed-in visitor opens gets here, and most of them can't edit posts.
+		$types = array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
 		if ( isset( $types['post'] ) && null !== $plugin->schema->app() && ! self::has_authored_posts() ) {
 			unset( $types['post'] );
 		}
-		return array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
+		return $types;
 	}
 
 	/** A single untouched installer post should not turn a React app into a blog in Admin. */

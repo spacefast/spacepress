@@ -81,6 +81,32 @@ final class AppRouter {
 		// After the frontend-mode gate (-1) and a kind URL's old-slug redirect (0).
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
 		add_filter( 'pre_handle_404', array( self::$instance, 'paged' ), 10, 2 );
+		add_filter( 'request', array( self::$instance, 'home_search' ), 0 );
+	}
+
+	/**
+	 * `request`: a query name the front page declares in `search` is that page's, even when WordPress
+	 * also has one (`?tag=`, `?name=`, `?page=`). Without this, WordPress looks for a post or an
+	 * archive and the page never runs. One WordPress name the page doesn't declare, such as `?p=` or
+	 * `?feed=`, makes the whole request WordPress's, with every name in it.
+	 *
+	 * @param array<string, mixed> $query_vars
+	 * @return array<string, mixed>
+	 */
+	public function home_search( array $query_vars ): array {
+		$url = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		// `rest_route` can also come in a form body, which the address doesn't show.
+		if ( is_admin() || isset( $query_vars['rest_route'] ) || '/' !== $this->path( false ) || ! empty( $_GET['preview'] ) || self::wordPressHomeQuery( $url ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a flag to leave WordPress previews alone.
+			return $query_vars;
+		}
+		// WordPress adds names of its own to some of these: a post type's name also sets `post_type`.
+		return array_intersect( $this->home_names(), array_keys( $_GET ) ) === array() ? $query_vars : array(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Compares names only.
+	}
+
+	/** @return list<string> the query names the app's front page declares, without WordPress's REST address */
+	private function home_names(): array {
+		$route = $this->match_path( '/' )['route'] ?? null;
+		return null === $route || '/' !== $route['pattern'] || null === ( $route['page'] ?? null ) ? array() : array_values( array_diff( $this->declared( $route ), array( 'rest_route' ) ) );
 	}
 
 	/**
@@ -504,12 +530,13 @@ final class AppRouter {
 	/** A query at the home path can ask WordPress for a post, an archive or an endpoint. */
 	public static function wordPressHomeQuery( string $url ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wp;
-		$query = wp_parse_url( $url, PHP_URL_QUERY );
+		// `//?tag=a` is the home page too, and wp_parse_url() can't read it.
+		$query = wp_parse_url( (string) preg_replace( '#^/{2,}#', '/', $url ), PHP_URL_QUERY );
 		if ( ! is_string( $query ) || '' === $query ) {
 			return false;
 		}
 		parse_str( $query, $vars );
-		return array_intersect( array_keys( $vars ), $wp->public_query_vars ?? array() ) !== array();
+		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? array() ), self::$instance?->home_names() ?? array() ) !== array();
 	}
 
 	/** Only a destination the app owns and whose policy always requires a session can skip the guest redirect. */
@@ -2758,6 +2785,7 @@ final class AppRouter {
 		}
 		[$styles, $preloads] = $head['block_assets'] ?? array( array(), array() );
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
+		add_action( 'wp_head', array( ThemeStyles::class, 'global_styles' ), 2 );
 		\SpacePress\Render\Live::enqueue();
 		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );
 		\SpacePress\Islands::registerClient();

@@ -7031,10 +7031,16 @@ export default function Story() {
 
 /// `spacepress doctor --site <url> --links` on a served SpacePress site: every link and `#anchor` the docs
 /// pages make, from Markdown content, TSX and WordPress, is followed; the broken ones are reported
-/// with the page they are on.
+/// with the page they are on. The crawl starts at `/`, which the docs fixture leaves to WordPress: with a
+/// root layout and no front page that is a 404, so this site has a `page.tsx` there.
 #[test]
 fn doctor_finds_broken_links_and_anchors_on_a_site() {
     let project = fixture("docs-kind", "links");
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function Home() { return <a href=\"/docs/introduction\">Read the docs</a>; }\n",
+    )
+    .unwrap();
     // A doc whose links are good, broken, or point at a heading that isn't there.
     std::fs::write(
         project.join("content/docs/links.md"),
@@ -8144,6 +8150,66 @@ fn a_root_catch_all_leaves_reserved_paths_alone() {
     assert_eq!(seen["app path POST"], serde_json::json!([200, "app"]), "{seen}");
     for reserved in ["connector GET", "connector POST", "space client", "first", "rest"] {
         assert_eq!(seen[reserved][1], "not the app", "{reserved}: {seen}");
+    }
+}
+
+/// A query name the front page declares in `search` is the page's, even one WordPress also reads
+/// (`?tag=`, `?page=`). WordPress keeps the names the page doesn't declare.
+#[test]
+fn the_front_page_owns_the_query_names_it_declares() {
+    for public in [false, true] {
+        let project = fixture("home-search", if public { "public" } else { "serve" });
+        if public {
+            let page = project.join("sp/app/page.tsx");
+            let source = std::fs::read_to_string(&page).unwrap();
+            std::fs::write(&page, source.replace("\"authenticated\"", "\"anyone\"")).unwrap();
+        }
+        build(&project);
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/home_search.php"))
+            .arg(project.join("sp/dist/wp-content"))
+            .env("SP_WP_THEMES", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&project);
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let seen: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+        for (query, expected) in [
+            ("plain", "home none none none none"),
+            ("tag", "home a none none none"),
+            ("page", "home none 2 none none"),
+            ("both", "home a 2 none none"),
+            ("type name", "home none none none dune"),
+            ("other name", "home a none none none"),
+            ("feed", "Native"),
+            ("rest", "post"),
+            ("rest and name", "post"),
+            ("rest in body", "rest_no_route"),
+            ("double slash", "Native"),
+            ("deep slashes", "wordpress"),
+        ] {
+            assert_eq!(seen[query], expected, "{query}, public {public}: {seen}");
+        }
+        assert!(
+            seen["post name"].as_str().unwrap().starts_with("home none none "),
+            "{seen}"
+        );
+        assert!(seen["whole feed"].as_str().unwrap().contains("Untagged"), "{seen}");
+        for query in ["author", "tag + author"] {
+            assert!(!seen[query].as_str().unwrap().starts_with("home"), "{query}: {seen}");
+        }
+        assert_eq!(
+            seen["signed out"].as_str().unwrap().starts_with("home"),
+            public,
+            "{seen}"
+        );
     }
 }
 
@@ -11077,14 +11143,26 @@ export default async function Index() { const note = await db.notes.get({ slug: 
         ),
         (
             "sp/app/studio/page.tsx",
-            r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+            r#"const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
+function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+function Offer({ kindLabel }: { kindLabel: string }) { return <i>{kindLabel === "sale" ? "On sale" : "Regular"}</i>; }
+function Visit({ visitHref, statusLabel }: { visitHref: string; statusLabel: string }) {
+  return <a href={visitHref}>{ICONS[statusLabel]!.mark}</a>;
+}
 export default function Studio() {
   const sessions = ["Print", "Bind"];
   return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
+    <Visit visitHref="/visit" statusLabel="Open" /><Offer kindLabel="sale" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;
 }"#,
+        ),
+        (
+            "sp/app/short/page.tsx",
+            r#"import { get_option } from "spacepress/server/wp";
+function Short({ title, noteLabel }: { title: string; noteLabel: string }) { return <p><i>{title.slice(0, 5)}</i><b>{noteLabel}</b></p>; }
+export default function Page() { return <main>{String(get_option("journal_short") || "")}<Short title="A long title" noteLabel="Note" /></main>; }"#,
         ),
         (
             "sp/app/internal/page.tsx",

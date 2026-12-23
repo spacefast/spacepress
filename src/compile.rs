@@ -5176,7 +5176,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 crate::editable_tsx::EditableSyntax::ArrayLiteral => {
                     format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default})")
                 }
-                crate::editable_tsx::EditableSyntax::JsxText => {
+                // Shown as is, so emptied text keeps its mark in the editor.
+                crate::editable_tsx::EditableSyntax::JsxText | crate::editable_tsx::EditableSyntax::JsxString => {
                     let text = php_str(field.default_value.as_str().expect("JSX text"));
                     let leading = php_str(&field.leading_ws);
                     let trailing = php_str(&field.trailing_ws);
@@ -11305,7 +11306,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
             ("Boolean", Some(v)) => Out::new(self.truthy(v), Ty::Bool),
-            ("encodeURI" | "encodeURIComponent", Some(v)) => {
+            ("encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent", Some(v)) => {
                 Out::atom(format!("\\SpacePress\\Js::{g}({})", v.php), Ty::Str).checked_str(v, span)?
             }
             ("parseInt", Some(v)) => {

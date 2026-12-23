@@ -25,6 +25,7 @@ use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\ClosedResour
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\Conditional;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\ConditionalForParameter;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\ConstExpression;
+use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\DecimalIntString;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\EnumString;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\False_;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\FloatValue;
@@ -44,6 +45,7 @@ use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\LowercaseStr
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\NegativeInteger;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\NeverReturn;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\NeverReturns;
+use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\NonDecimalIntString;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\NonEmptyArray;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\NonEmptyList;
 use SpacePress\Identity\Vendor\phpDocumentor\Reflection\PseudoTypes\NonEmptyLowercaseString;
@@ -155,6 +157,8 @@ final class TypeResolver
         'non-empty-lowercase-string' => NonEmptyLowercaseString::class,
         'non-empty-string' => NonEmptyString::class,
         'numeric-string' => NumericString::class,
+        'non-decimal-int-string' => NonDecimalIntString::class,
+        'decimal-int-string' => DecimalIntString::class,
         'numeric' => Numeric_::class,
         'trait-string' => TraitString::class,
         'enum-string' => EnumString::class,

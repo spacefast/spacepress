@@ -4,6 +4,8 @@ namespace SpacePress\Identity\Vendor\PHPStan\PhpDocParser\Ast\PhpDoc;
 
 use SpacePress\Identity\Vendor\PHPStan\PhpDocParser\Ast\NodeAttributes;
 use SpacePress\Identity\Vendor\PHPStan\PhpDocParser\Ast\Type\IdentifierTypeNode;
+use SpacePress\Identity\Vendor\PHPStan\PhpDocParser\Ast\Type\NameNode;
+use SpacePress\Identity\Vendor\PHPStan\PhpDocParser\Ast\Type\TypeNode;
 use function trim;
 
 class TypeAliasImportTagValueNode implements PhpDocTagValueNode
@@ -13,11 +15,15 @@ class TypeAliasImportTagValueNode implements PhpDocTagValueNode
 
 	public string $importedAlias;
 
-	public IdentifierTypeNode $importedFrom;
+	/** @var IdentifierTypeNode|NameNode */
+	public TypeNode $importedFrom;
 
 	public ?string $importedAs = null;
 
-	public function __construct(string $importedAlias, IdentifierTypeNode $importedFrom, ?string $importedAs)
+	/**
+	 * @param IdentifierTypeNode|NameNode $importedFrom
+	 */
+	public function __construct(string $importedAlias, TypeNode $importedFrom, ?string $importedAs)
 	{
 		$this->importedAlias = $importedAlias;
 		$this->importedFrom = $importedFrom;

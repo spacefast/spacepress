@@ -462,7 +462,7 @@ undefined denotes the built-in missing value. Runtime bindings named undefined a
 
 ### uri-encoding
 
-encodeURI and encodeURIComponent accept one string in configuration and handlers. Component punctuation is preserved; whole-URI delimiters are preserved only by encodeURI. Values must be valid Unicode scalar strings.
+encodeURI and encodeURIComponent accept one string in configuration and handlers. Component punctuation is preserved; whole-URI delimiters are preserved only by encodeURI. Values must be valid Unicode scalar strings. decodeURI and decodeURIComponent reverse them; decodeURI keeps the escapes of whole-URI delimiters. A malformed escape throws URIError at runtime and fails the build in configuration.
 
 [Test `uri_vectors_agree_in_node_pure_evaluation_and_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 

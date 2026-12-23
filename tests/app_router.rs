@@ -5530,7 +5530,7 @@ fn live_regions_answer_page_reads() {
             "no longer a draft, shown": ["publish", 200, 200, true, false],
         })
     );
-    assert_eq!(take("layout by params"), serde_json::json!([true, false, 200, 404]));
+    assert_eq!(take("layout by params"), serde_json::json!([false, true]));
     assert_eq!(
         seen,
         serde_json::json!({

@@ -5793,6 +5793,20 @@ fn client_components_hydrate_in_the_browser() {
         serde_json::json!({ "typed": true, "status": 422, "code": "invalid_input" }),
         "{seen}"
     );
+    // A static page in the same site: the client asks WordPress for the login session, a service
+    // worker's cache never answers for another login, and one that replaces it is refused.
+    assert_eq!(
+        seen["staticPage"],
+        serde_json::json!({
+            "printed": 0,
+            "visitor": null,
+            "member": seen["signed"]["me"],
+            "before": { "likes": 101 },
+            "after": { "status": 409, "code": "session_changed" },
+            "again": { "likes": 101 },
+        }),
+        "{seen}"
+    );
     // Signed in, the page runs it at the same run route with the REST nonce the page prints for
     // the client; nothing lists the site's abilities first.
     assert_eq!(
@@ -11017,7 +11031,7 @@ export default async function Index() { const note = await db.notes.get({ slug: 
             r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
 export default function Studio() {
   const sessions = ["Print", "Bind"];
-  return <main><h1>Studio hours</h1><a href="/about">About</a>
+  return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;

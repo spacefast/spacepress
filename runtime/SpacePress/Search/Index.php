@@ -122,8 +122,6 @@ final class Index {
 		);
 	}
 
-	// ================================================================ which fields
-
 	/**
 	 * The kind's searchable fields. A field marked `.searchable(false)` (`'searchable' => false`) is
 	 * never one, even the title or content; one marked `.searchable()` always is. With no field
@@ -165,8 +163,6 @@ final class Index {
 	public static function readable( array $spec, ?Viewer $viewer ): array {
 		return array_values( array_filter( self::fields( $spec ), static fn ( string $f ): bool => null === $viewer || ! FieldAccess::mayHide( $spec['columns'][ $f ], $viewer ) ) );
 	}
-
-	// ================================================================ writing
 
 	/** Extensions::onWritten: the row's entries, replaced inside the write's transaction. */
 	public static function written( string $op, string $collection, array $row, ?array $previous ): void {
@@ -416,8 +412,6 @@ final class Index {
 			}
 		);
 	}
-
-	// ================================================================ reading
 
 	/**
 	 * The condition a `search` adds to a list of $collection for $viewer: the rows whose readable

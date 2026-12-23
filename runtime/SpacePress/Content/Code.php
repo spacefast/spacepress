@@ -177,8 +177,6 @@ final class Code {
 		return $blocks;
 	}
 
-	// ------------------------------------------------------------------ rendering
-
 	/**
 	 * Extracts the normalized language slug from block attributes or rendered `<pre>`/`<code>` classes.
 	 */

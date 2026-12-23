@@ -93,8 +93,6 @@ final class WpPostStore implements Store {
 		return $this->shadow;
 	}
 
-	// ================================================================ reads
-
 	public function source( string $collection ): Source {
 		$use_shadow    = $this->shadow->is_ready( $collection );
 		$use_utc_order = self::uses_utc_post_date_order();
@@ -132,10 +130,6 @@ final class WpPostStore implements Store {
 		} finally {
 			$this->trashVisible = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-	}
-
-	public function showsUnique( string $collection, string $column, \SpacePress\Viewer $viewer ): bool {
-		return false;
 	}
 
 	/**
@@ -233,9 +227,6 @@ final class WpPostStore implements Store {
 
 	/** Whether WordPress stores identical local and GMT timestamps (UTC site timezone). */
 	public static function is_utc_site(): bool {
-		if ( ! function_exists( 'get_option' ) ) {
-			return false;
-		}
 		$tz = (string) get_option( 'timezone_string', '' );
 
 		return 'UTC' === $tz || 'Etc/UTC' === $tz || ( '' === $tz && 0.0 === (float) get_option( 'gmt_offset', 0 ) );
@@ -249,12 +240,7 @@ final class WpPostStore implements Store {
 	 * ordering by `post_date_gmt`.
 	 */
 	private static function uses_utc_post_date_order(): bool {
-		$default = Runtime::managed() && self::is_utc_site();
-		if ( function_exists( 'apply_filters' ) ) {
-			return (bool) apply_filters( 'spacepress_utc_post_date_order', $default );
-		}
-
-		return $default;
+		return (bool) apply_filters( 'spacepress_utc_post_date_order', Runtime::managed() && self::is_utc_site() );
 	}
 
 	/** @return list<array|\SpacePress\SqlPredicate> the password-protection guards of a post kind for $viewer */
@@ -848,8 +834,6 @@ final class WpPostStore implements Store {
 
 		return $this->finish( $collection, $rows, ! $is_revision );
 	}
-
-	// ================================================================ writes
 
 	public function insert( string $collection, array $values ): int|string {
 		$spec = $this->schema->collection( $collection );
@@ -1688,11 +1672,6 @@ final class WpPostStore implements Store {
 		$this->db->touchPost( $rid );
 		$this->db->run( 'UPDATE `' . $this->db->wpdb()->posts . "` SET post_name = ?, post_status = 'inherit' WHERE ID = ? AND post_parent = ?", array( $pk . '-revision-v1', $rid, $pk ) );
 		clean_post_cache( $rid );
-	}
-
-	/** WP cron publishes `future` posts (§6.3); reads see the new status through the CASE mapping. */
-	public function promoteDue( string $collection, string $nowIso ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return array();
 	}
 
 	/** CompositeStore maps every store's errors through WpTableStore::mapError; shadow-table duplicates map in PostMetaShadow. */

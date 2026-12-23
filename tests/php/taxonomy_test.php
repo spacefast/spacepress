@@ -783,4 +783,7 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
 } )();
 
+$wp->startServer();
+eq( '/wp/v2/sp_topics ignores sp_status', wpCoreList( $wp, $wp->appPassword( 'ed' ), 'sp_topics', 'sp_status=draft' ), wpCoreList( $wp, $wp->appPassword( 'ed' ), 'sp_topics' ) );
+
 finish( 'taxonomy' );

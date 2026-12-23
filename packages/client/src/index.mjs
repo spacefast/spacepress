@@ -93,14 +93,13 @@ function createSession(options) {
             425,
             429
         ].includes(status) || status >= 500)) throw unexpected(status);
-        if (data === null && at !== null && status !== 400) data = await whoami();
+        if (data === null && own?.nonce === undefined) data = await whoami();
         session.data = data ?? own;
         session.nonce = session.data?.nonce;
         session.known = true;
         options.onData?.(session.data);
     }
     async function whoami() {
-        if (options.me === undefined) return null;
         const { status, body } = await get(options.me());
         if ([
             400,
@@ -110,7 +109,7 @@ function createSession(options) {
         if (body === null || !("data" in body)) throw unexpected(status);
         return {
             ...own,
-            root: options.root ?? own?.root,
+            root: options.root ?? own?.root ?? "/wp-json/",
             user: body.data?.id ?? 0
         };
     }

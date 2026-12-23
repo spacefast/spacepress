@@ -614,6 +614,10 @@ eq(
 	array( $d['kinds']['events']['route'] ?? null, $d['kinds']['events']['label'] ?? null, array_keys( $d['kinds']['events']['columns'] ?? array() ) ),
 	array( '/wp/v2/sp_events', 'Events', array( 'id', 'title', 'content', 'starts', 'status', 'publishedAt', 'author', 'createdAt', 'updatedAt', 'deletedAt', 'deletedBy' ) )
 );
+foreach ( array( 'spacePressSession', 'spacePressSessionData', 'spacePressSessionOptions' ) as $name ) {
+	// 1.0 let a global have these names, which the client's own types took later.
+	eq( "a stored global named $name stays", array_keys( \SpacePress\RuntimeSchema\Kinds::global( $name, array( 'fields' => array( 'on' => array( 'type' => 'boolean', 'notNull' => true, 'default' => array( 'value' => false ) ) ) ) )['fields'] ), array( 'on' ) );
+}
 eq( 'and a global added at runtime is a global', array_keys( $d['globals']['banner']['fields'] ?? array() ), array( 'text', 'on' ) );
 $tables           = static fn (): array => array_merge( ...array_map( 'array_values', $GLOBALS['wp']->sql( 'SHOW TABLES' ) ) );
 check( 'no SQL table was created for either', array_filter( $tables(), static fn ( string $t ): bool => str_contains( $t, 'sp_events' ) || str_contains( $t, 'banner' ) ) === array(), $tables() );

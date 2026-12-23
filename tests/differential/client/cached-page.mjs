@@ -62,8 +62,6 @@ try {
   // Kept open and unused while someone else signs in, and one that has written already.
   const used = await w.open();
   const label = await w.like(used);
-  // A session's start is stored in whole seconds: the next sign-in must begin in a later one.
-  await page.waitForFunction((second) => Math.floor(Date.now() / 1000) > second, Math.floor(Date.now() / 1000));
   const author = await w.signIn("author");
   const before = w.writes.length;
   await w.like(page);

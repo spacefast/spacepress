@@ -2565,8 +2565,17 @@ test("a static page on a server without the session endpoint keeps calling /wp-j
       await client.actions.approveComment({ id: 1 });
       await client.actions.approveComment({ id: 2 });
       const run = "/wp-json/wp-abilities/v1/abilities/blog/approve-comment/run";
-      assert.deepEqual(sent.map((s) => [s.path, header(s.init, "x-wp-nonce")]), [[SESSION, undefined], [run, undefined], [run, undefined]]);
-    });
+      assert.deepEqual(sent.map((s) => [s.path, header(s.init, "x-wp-nonce")]), [[SESSION, undefined], ["/wp-json/spacepress/v1/me", undefined], [run, undefined], [run, undefined]]);
+    }, (path) => (path.endsWith("/me") ? new Response("", { status: 404 }) : new Response("null")));
+    // Only `/wp-json` is WordPress's here, and its cookie signs in: the client keeps to that account.
+    let account = 7;
+    await onStaticPage(none, async (sent) => {
+      const client = mod.createClient();
+      assert.equal((await client.auth.me()).id, 7);
+      account = 8;
+      await client.files.decks.upload(new Blob(["x"])).catch(() => undefined);
+      assert.equal(header(sent.at(-1)!.init, "x-spacepress-user"), "7");
+    }, () => Response.json({ data: { id: account } }));
   }
 });
 
@@ -2698,7 +2707,7 @@ test("a `url` on the page's own origin keeps the client to the account it starte
 test("where WordPress doesn't answer the question, the API says whose session it is, once and without a nonce", async () => {
   const other = () => Response.json({ ...signedIn, root: "/elsewhere/wp-json/" });
   const plain = () => Response.json({ ...signedIn, root: "/?rest_route=/" });
-  for (const answer of [other, plain, () => new Response("<!doctype html>"), () => new Response("", { status: 403 }), () => new Response("", { status: 404 })]) {
+  for (const answer of [other, plain, () => new Response("<!doctype html>"), () => new Response("", { status: 403 }), () => new Response("", { status: 404 }), () => new Response("0", { status: 400 })]) {
     let account: number | null = 7;
     await onStaticPage(answer, async (sent) => {
       const client = mod.createClient({ url: `${HERE}/wp-json` });
@@ -2771,7 +2780,7 @@ test("another client's `fetch` names the account, renews an expired nonce once a
     return headers.get("x-spacepress-user") === String(account) ? new Response("stored") : new Response("", { status: 409 });
   };
   await onStaticPage(() => Response.json({ ...signedIn, root: "/wp-json/" }), async (sent) => {
-    const session = createSession({ error: (status: number, code: string, detail: string) => Object.assign(new Error(detail), { status, code }) });
+    const session = createSession({ me: () => "/wp-json/spacepress/v1/me", error: (status: number, code: string, detail: string) => Object.assign(new Error(detail), { status, code }) });
     const send = sessionFetch(session);
     const upload = () => send("/wp-json/spacepress/v1/files/decks", { method: "POST", body: new Blob(["x"]) });
     assert.equal(await (await upload()).text(), "stored");
@@ -2814,7 +2823,7 @@ test("while the account is asked for, a request can be cancelled alone and its i
   const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
   const answer = Promise.withResolvers<Response>();
   await onStaticPage(() => answer.promise, async (sent) => {
-    const send = sessionFetch(createSession({ error: (_status: number, _code: string, detail: string) => new Error(detail) }));
+    const send = sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: (_status: number, _code: string, detail: string) => new Error(detail) }));
     const stop = new AbortController();
     const cancelled = send("/wp-json/x", { method: "POST", signal: stop.signal }).catch((e: unknown) => e);
     const url = new URL(`${HERE}/wp-json/first`);
@@ -2842,7 +2851,7 @@ test("what a caller does to its request while the account is asked for changes n
     const answer = Promise.withResolvers<Response>();
     await onStaticPage(() => answer.promise, async (sent) => {
       const bodies: string[] = [];
-      const send = sessionFetch(createSession({ error: (_status: number, _code: string, detail: string) => new Error(detail) }), (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const send = sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: (_status: number, _code: string, detail: string) => new Error(detail) }), (async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
         bodies.push(`${request.headers.get("x-tag")} ${request.headers.get("x-spacepress-user")} ${await request.text()}`);
         return new Response("");
@@ -2862,7 +2871,7 @@ test("what a caller does to its request while the account is asked for changes n
   let reads = 0;
   const shifty = { toString: () => (reads++ === 0 ? "https://other.test/x" : `${HERE}/wp-json/x`) };
   await onStaticPage(() => Response.json({ ...signedIn, root: "/wp-json/" }), async (sent) => {
-    await sessionFetch(createSession({ error: () => new Error("refused") }))(shifty as unknown as URL, { method: "POST" });
+    await sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: () => new Error("refused") }))(shifty as unknown as URL, { method: "POST" });
     assert.deepEqual(sent.map((s) => [s.path, new Headers(s.init.headers).get("x-wp-nonce")]), [["https://other.test/x", null]]);
   });
 });
@@ -2871,7 +2880,7 @@ test("a GET that WordPress runs as another method needs the account first", asyn
   const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
   for (const [path, headers] of [["/wp-json/x", {}], ["/wp-json/x?_method=DELETE", {}], ["/wp-json/x", { "X-HTTP-Method-Override": "DELETE" }]] as const) {
     await onCachedPage(cachedPage, () => Response.json({ ...cachedPage, user: 7 }), async (sent) => {
-      await sessionFetch(createSession({ error: () => new Error("refused") }))(path, { headers });
+      await sessionFetch(createSession({ me: () => "/wp-json/spacepress/v1/me", error: () => new Error("refused") }))(path, { headers });
       const named = new Headers(sent.at(-1)!.init.headers).get("x-spacepress-user");
       assert.deepEqual([asked(sent), named], path.includes("_method") || "X-HTTP-Method-Override" in headers ? [1, "7"] : [0, null]);
     });

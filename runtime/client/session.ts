@@ -29,7 +29,7 @@ export interface SpacePressSessionOptions {
   /** The REST root requests go to, when the caller names it. Default: the page's own WordPress. */
   root?: string;
   /** The app API's `/me`, asked when WordPress's own answer doesn't settle whose session it is. */
-  me?: () => string;
+  me: () => string;
   /** The error a failed request rejects with. */
   error: (status: number, code: string, detail: string, cause?: unknown) => Error;
   fetch?: (input: string, init: RequestInit) => Promise<Response>;
@@ -161,8 +161,8 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
 
   /**
    * Asks WordPress for what a rendered page prints, once (`SpacePress\Islands::client_session`). On a
-   * static page a server that has no such answer (an exported site, an older runtime) leaves the client
-   * a visitor. Anything else (offline, a service worker's fallback page, an access gate) fails the
+   * static page a server that has no such answer (an exported site, an older runtime) and no accounts
+   * either leaves the client a visitor. Anything else (offline, a service worker's fallback page, an access gate) fails the
    * request, which is never sent as a visitor's instead, and the next request asks again.
    */
   async function ask(): Promise<void> {
@@ -172,8 +172,9 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
     if (typeof body?.root === "string") data = applies(body);
     // A cached page that says where to ask gets no other answer: `/me` can't tell when a login began.
     else if (own?.session !== undefined || (at === null ? ![400, 404, 405].includes(status) : [408, 425, 429].includes(status) || status >= 500)) throw unexpected(status);
-    // 400: a runtime without this question, which doesn't check accounts either.
-    if (data === null && at !== null && status !== 400) data = await whoami();
+    // Whoever answered, the browser's cookie may still sign in on the API. A page that printed a nonce but
+    // no account is an older runtime's: its nonce says who it is, and `/me` without one would not.
+    if (data === null && own?.nonce === undefined) data = await whoami();
     session.data = data ?? own;
     session.nonce = session.data?.nonce;
     session.known = true;
@@ -185,11 +186,10 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
    * REST root to WordPress, and WordPress may keep `wp-admin` elsewhere. Null when it has no accounts.
    */
   async function whoami(): Promise<SpacePressSessionData | null> {
-    if (options.me === undefined) return null;
     const { status, body } = await get(options.me());
     if ([400, 404, 405].includes(status)) return null;
     if (body === null || !("data" in body)) throw unexpected(status);
-    return { ...own, root: options.root ?? own?.root, user: (body as { data: { id?: number } | null }).data?.id ?? 0 };
+    return { ...own, root: options.root ?? own?.root ?? "/wp-json/", user: (body as { data: { id?: number } | null }).data?.id ?? 0 };
   }
 
   const session: SpacePressSession = {

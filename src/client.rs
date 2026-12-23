@@ -300,6 +300,13 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "Issued",
     "OidcTokens",
     "BrowserGlobals",
+];
+
+/// Types the client gained after 1.0. A global may have had one of these names already, so none is
+/// refused: a kind with such a name keeps it, and its type gets another ([`names`]).
+const LATER_TYPE_NAMES: &[&str] = &[
+    // An existing `pageOptions` global, since the one-file client inlines its pagination helper.
+    "PageOptions",
     "SpacePressSession",
     "SpacePressSessionData",
     "SpacePressSessionOptions",
@@ -334,8 +341,7 @@ pub(crate) fn names(schema: &Schema) -> ClientNames {
         globals: IndexMap::new(),
         actions: IndexMap::new(),
     };
-    // Keep existing pageOptions globals valid when the browser client inlines its pagination helper.
-    let mut used = HashSet::from([String::from("PageOptions")]);
+    let mut used: HashSet<String> = LATER_TYPE_NAMES.iter().map(|name| (*name).into()).collect();
     if schema.store.is_some() {
         used.extend(
             [
@@ -1181,7 +1187,22 @@ mod tests {
             .collect();
         assert_eq!(declared.len(), 3, "{declared:?}");
         for name in declared {
-            assert!(reserved_type_name(name), "{name}");
+            // A site's stored definitions may have a global of this name.
+            assert!(!reserved_type_name(name), "{name}");
+            let key = format!("{}{}", name[..1].to_lowercase(), &name[1..]);
+            let mut schema = Schema::default();
+            schema.globals.insert(
+                key.clone(),
+                crate::schema::Global {
+                    name: key.clone(),
+                    label: name.into(),
+                    agents: false,
+                    fields: IndexMap::new(),
+                    access: IndexMap::new(),
+                    ui: None,
+                },
+            );
+            assert_eq!(names(&schema).globals[&key], format!("{name}Row"));
         }
     }
 

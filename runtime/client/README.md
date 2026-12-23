@@ -156,7 +156,7 @@ for cached pages above apply instead. An address that isn't a SpacePress site's 
 an account nor a nonce.
 
 Another client of the same REST API can use `session.ts`, beside this file, on its own:
-`createSession({ error })` asks for the session, and `sessionFetch(session)` is a `fetch` that keeps
+`createSession({ error, me })` asks for the session (`me` returns the address of the API's `/me`), and `sessionFetch(session)` is a `fetch` that keeps
 requests to its REST API to that account. Give it addresses below the REST root. A refused request is answered with 409.
 
 ## Other origins, Node, mobile

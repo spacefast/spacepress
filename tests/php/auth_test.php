@@ -718,6 +718,25 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 	eq( 'the login the page was opened with is named', array( ( $answer = $get( $open, $own ) )[0], $answer[1]['user'] ?? null ), array( 200, $editor ) );
 	eq( 'one that began after the page was opened is refused', array( ( $answer = $get( $open, $other ) )[0], $answer[1]['code'] ?? null, isset( $answer[1]['user'] ) ), array( 409, 'session_changed', false ) );
 	eq( 'and named to a page opened since', $get( "$ask&age=5", $other )[1]['user'] ?? null, $wp->userId( 'admin' ) );
+	// Both logins began within the second the page was opened in.
+	$at    = static fn ( array $session ): float => \SpacePress\Identity\Sessions::began( $session );
+	$row   = static fn ( array $as ): array => $identityDb->row( "SELECT * FROM {$identityDb->prefix}sessions WHERE secret_hash=%s", \SpacePress\Identity\Sessions::digest( substr( $as[1], strlen( 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' ) ) ) );
+	$_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] = '1';
+	$first = $cookie( $editor );
+	usleep( 20_000 );
+	$opened = microtime( true );
+	usleep( 20_000 );
+	$second = $cookie( $wp->userId( 'admin' ) );
+	eq( 'a login\'s start is known within its second', array( $at( $row( $first ) ) < $opened, $at( $row( $second ) ) > $opened ), array( true, true ) );
+	foreach ( array( array( $first, $editor ), array( $second, 'sp_session_changed' ) ) as [$as, $expected] ) {
+		$_COOKIE[ \SpacePress\Identity\Sessions::cookieName() ] = substr( $as[1], strlen( 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' ) );
+		$_SERVER['HTTP_HOST']                                    = (string) wp_parse_url( home_url(), PHP_URL_HOST ) . ':' . wp_parse_url( home_url(), PHP_URL_PORT );
+		$named = \SpacePress\Wp\IdentityBridge::cookie_user( $opened );
+		eq( 'and decides whose page it is', is_wp_error( $named ) ? $named->get_error_code() : $named, $expected );
+	}
+	unset( $_COOKIE[ \SpacePress\Identity\Sessions::cookieName() ], $_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'], $_SERVER['HTTP_HOST'] );
+	$early = array( 'id' => str_repeat( 'f', 32 ) ) + $row( $second );
+	eq( 'one an earlier build recorded counts from the end of its second', $at( $early ), $early['created_at'] + 1.0 );
 	eq( 'a signed-out one is nobody\'s', $get( $open, array( $own[0] ) )[1]['user'] ?? null, 0 );
 
 	// Unreadable accounts are no sign-out: the client must ask again, not go on as a visitor.

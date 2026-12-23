@@ -50,7 +50,7 @@ final class IdentityBridge implements Issuer {
 				return null;
 			}
 
-			return null !== $opened && (int) $session['created_at'] > $opened ? \SpacePress\Islands::session_changed() : (int) $session['wp_user_id'];
+			return null !== $opened && \SpacePress\Identity\Sessions::began( $session ) > $opened ? \SpacePress\Islands::session_changed() : (int) $session['wp_user_id'];
 		} catch ( \SpacePress\Identity\Failure $e ) {
 			return $e->wpError();
 		}

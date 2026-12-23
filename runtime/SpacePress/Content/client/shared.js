@@ -10,6 +10,8 @@
 	const { __, _n, sprintf } = wp.i18n;
 	/** Pages opened since this document loaded. Another page can have saved their shared text since. */
 	const opened = new Set();
+	/** The copy each unsaved edit started from. A later read must not make a save of it look current. */
+	const drafts = new Map();
 
 	// The server gives a record's text only as a page shows it, and saves only the copy that was read.
 	wp.apiFetch.use((options, next) => {
@@ -19,24 +21,49 @@
 		const method = (options.method ?? 'GET').toUpperCase();
 		if (method === 'GET') return next({ ...options, path: wp.url.addQueryArgs(options.path, { sp_page: page }) });
 		if (!match[1] || !['POST', 'PUT', 'PATCH'].includes(method)) return next(options);
-		const record = select('core').getEntityRecord('postType', TYPE, Number(match[1]));
-		return next({ ...options, data: { ...options.data, _rev: record?._rev, sp_page: page } });
+		const id = Number(match[1]);
+		return next({ ...options, data: { ...options.data, _rev: started(id), sp_page: page } }).then((saved) => {
+			drafts.delete(id);
+			return saved;
+		});
 	});
+
+	function started(id) {
+		const { _rev } = select('core').getEntityRecord('postType', TYPE, id) ?? {};
+		return select('core').hasEditsForEntityRecord('postType', TYPE, id) ? drafts.get(id) ?? _rev : _rev;
+	}
 
 	function receive(records) {
 		dispatch('core').receiveEntityRecords('postType', TYPE, records);
 		for (const { id } of records) dispatch('core').finishResolution('getEntityRecord', ['postType', TYPE, id]);
 	}
 
-	/** What the editor says about a shared text: its name, and where else a change shows. */
-	function describe({ sharedName: name, sharedWith: pages = [], sharedMore }) {
+	/** Changes a record without saving it. */
+	function edit(record, values, options) {
+		drafts.set(record, started(record));
+		dispatch('core').editEntityRecord('postType', TYPE, record, values, options);
+	}
+
+	/** Where else a change shows. */
+	function reach(pages, sharedMore) {
 		const count = pages.length;
 		const where =
-			!count ? (sharedMore ? __('Also on other pages') : __('Shared content'))
+			!count ? (sharedMore ? __('Also on other pages') : __('Only on this page'))
 			: sharedMore ? sprintf(_n('Also on %d other page and more', 'Also on %d other pages and more', count), count)
 			: count === 1 ? sprintf(__('Also on %s'), pages[0])
 			: sprintf(__('Also on %d other pages'), count);
-		return { name, where, pages };
+		return { where, pages, alone: !count && !sharedMore };
+	}
+
+	/** What the editor says about each shared text: its record, its name and pages, and those of all its record's texts here. */
+	function describe(fields) {
+		const all = new Map();
+		for (const { record, sharedWith = [], sharedMore } of fields) {
+			const { pages = [], more } = all.get(record) ?? {};
+			all.set(record, { pages: [...new Set([...pages, ...sharedWith])].sort(), more: more || sharedMore });
+		}
+		return ({ record: id, sharedName: name, sharedWith = [], sharedMore }) =>
+			({ id, name, ...reach(sharedWith, sharedMore), all: reach(all.get(id).pages, all.get(id).more) });
 	}
 
 	/** A revision on the canvas is not the text that would be saved. */
@@ -60,7 +87,9 @@
 				return;
 			}
 			const include = page.tsxShared.map((record) => record.id);
-			wp.apiFetch({ path: wp.url.addQueryArgs('/wp/v2/sp-tsx-text', { context: 'edit', status: 'private', per_page: 100, include }) }).then(receive, () => {});
+			wp.apiFetch({ path: wp.url.addQueryArgs('/wp/v2/sp-tsx-text', { context: 'edit', status: 'private', per_page: 100, include }) }).then(receive, () =>
+				dispatch('core/notices').createWarningNotice(__('Shared content on this page may have changed. Reload the page before you edit it.'), { id: 'sp-shared-content' })
+			);
 		}, [id]);
 
 		const records = useSelect((read) => (page?.tsxShared ?? []).map((given) =>
@@ -71,7 +100,8 @@
 			const known = Object.entries(page?.tsxFields ?? {}).filter(([key, field]) => Object.hasOwn(field.record ? values : attributes, key));
 			const held = page?.tsxHeld ?? [];
 			if (!known.length) return { spec: { ...spec, held }, values: {} };
-			const fields = { ...spec.fields, ...Object.fromEntries(known.map(([key, field]) => [key, field.record ? { ...field, shared: describe(field) } : field])) };
+			const shared = describe(known.map(([, field]) => field).filter((field) => field.record));
+			const fields = { ...spec.fields, ...Object.fromEntries(known.map(([key, field]) => [key, field.record ? { ...field, shared: shared(field) } : field])) };
 			return {
 				spec: { ...spec, held, fields, required: Object.keys(fields), sections: page.tsxSections ?? spec.sections },
 				values: Object.fromEntries(known.filter(([, field]) => field.record).map(([key]) => [key, values[key]])),
@@ -94,11 +124,11 @@
 			const keys = Object.keys(next).join();
 			const isCached = last.current.keys === keys && now - last.current.at < 1000;
 			last.current = { keys, at: now };
-			for (const [record, values] of edits) dispatch('core').editEntityRecord('postType', TYPE, record, values, { isCached });
+			for (const [record, values] of edits) edit(record, values, { isCached });
 		}
 
 		return { spec: merged.spec, attributes: { ...attributes, ...merged.values }, setAttributes: change };
 	}
 
-	window.spComponentText = { useComponentText };
+	window.spComponentText = { useComponentText, edit };
 })(window.wp);

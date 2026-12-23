@@ -61,6 +61,7 @@ final class EditableTsx {
 		add_filter( 'post_search_columns', array( $self, 'search_columns' ), PHP_INT_MAX, 3 );
 		add_filter( '_wp_post_revision_field_post_content', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( '_wp_post_revision_field_post_excerpt', array( $self, 'hide_revision_text' ), 10, 3 );
+		add_filter( 'get_the_excerpt', array( $self, 'hide_excerpt' ), PHP_INT_MAX, 2 );
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 2 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
@@ -246,21 +247,26 @@ final class EditableTsx {
 
 	/** Whether these values break a page that renders with the ones it has. */
 	private static function breaks_page( string $route, array $values, array $current, array $texts = array() ): bool {
-		$error = self::render_error( $route, $values, $texts );
+		return self::breaks( $route, static fn () => self::render_with( $route, $values, array(), $texts ), static fn () => self::render_with( $route, $current ) );
+	}
+
+	/** Whether a page fails in this render, and not as it is now. */
+	private static function breaks( string $page, callable $render, callable $now ): bool {
+		$error = self::failure( $render );
 		// Try again first: the page can depend on a service that failed once.
-		if ( null === $error || null !== self::render_error( $route, $current ) || null === self::render_error( $route, $values, $texts ) ) {
+		if ( null === $error || null !== self::failure( $now ) || null === self::failure( $render ) ) {
 			return false;
 		}
-		error_log( '[spacepress] ' . $route . ' save refused, the page fails with its values: ' . $error::class );
+		error_log( '[spacepress] ' . $page . ' save refused, the page fails with its values: ' . $error::class );
 
 		return true;
 	}
 
-	private static function render_error( string $route, array $values, array $texts = array() ): ?\Throwable {
+	private static function failure( callable $render ): ?\Throwable {
 		// Nothing a page or plugin prints may reach the save response.
 		ob_start();
 		try {
-			self::render_with( $route, $values, array(), $texts );
+			$render();
 			return null;
 		} catch ( DbError $error ) {
 			// The database may have ended the save's transaction. Let the caller retry all of it.
@@ -391,6 +397,7 @@ final class EditableTsx {
 		$id = self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
 		if ( null !== $id ) {
 			$self->provision( $route, $id );
+			$self->record_texts( $route, $id );
 			$post = get_post( $id );
 			TsxEditorParser::open( $post, self::token( $post, $self->save_id( $route ), array() ) );
 		}
@@ -661,8 +668,11 @@ final class EditableTsx {
 		if ( $stale && ( null !== $attrs || null !== $expected ) ) {
 			return new \WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.' ), array( 'status' => 409 ) );
 		}
+		$known = $this->component_fields( $page, false );
 		// Exactly the component text this copy was read with: more was never shown, less was lost.
-		if ( ! $autosave && ( array_diff( $given, array_keys( $texts ) ) || array_diff( array_keys( $texts ), $given ) ) ) {
+		if ( $autosave ) {
+			$texts = array_intersect_key( $texts ?? array(), $this->visible( $route )['values'] );
+		} elseif ( array_diff( $given, array_keys( $texts ) ) || array_diff( array_keys( $texts ), $given ) ) {
 			$attrs = null;
 		}
 		if ( null === $attrs ) {
@@ -670,6 +680,22 @@ final class EditableTsx {
 		}
 		if ( ! $autosave && self::breaks_page( $route, $attrs, self::complete( $page, self::stored_attributes( $prepared->ID ) ), $texts ) ) {
 			return new \WP_Error( 'invalid_tsx_page', __( 'The page cannot be shown with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
+		}
+		$changed = array_filter(
+			$texts,
+			function ( mixed $value, string $name ) use ( $known ): bool {
+				[ $file, $key, $field ] = $known[ $name ];
+				$live                   = $this->component_overrides( $file )[ $key ] ?? $field['default'];
+
+				return $live !== $value;
+			},
+			ARRAY_FILTER_USE_BOTH
+		);
+		if ( ! $autosave && $this->breaks_others( $page, $changed ) ) {
+			return new \WP_Error( 'invalid_tsx_page', __( 'Visitors would not see the page with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
+		}
+		if ( ! $autosave ) {
+			$this->answering[ $prepared->ID ] = $given;
 		}
 		unset( $attrs[ Rev::FIELD ] );
 		// protect_post() needs every field, to tell one that was reverted from one that was lost.
@@ -703,7 +729,7 @@ final class EditableTsx {
 			}
 			if ( null !== $page ) {
 				$data['post_title']   = wp_slash( self::label( $page['path'] ) );
-				$data['post_excerpt'] = wp_slash( $this->restored_texts( $page, wp_unslash( $data['post_excerpt'] ), get_post( $id )->post_excerpt ) );
+				$data['post_excerpt'] = wp_slash( $this->restored_texts( $page, $id, wp_unslash( $data['post_excerpt'] ) ) );
 			}
 			$this->track_write( $id, $route );
 		}
@@ -764,7 +790,7 @@ final class EditableTsx {
 		foreach ( $this->own_files( $page ) as $file ) {
 			$texts = $this->stored_texts( $file, $post->post_excerpt );
 			if ( null !== $texts ) {
-				$this->store_texts( $file, $this->component_edits( $file, $texts ) );
+				$this->store_texts( $file, $texts );
 			}
 		}
 		// The same text saved again still purges: the last purge may not have reached the host.
@@ -839,9 +865,11 @@ final class EditableTsx {
 			}
 		}
 
+		$next = $after + $limit < $pages + count( $self->files ) ? $after + $limit : null;
+
 		return array(
-			'records' => $records,
-			'next'    => $after + $limit < $pages + count( $self->files ) ? $after + $limit : null,
+			'records' => array_merge( $records, null === $next && $components && ! $history ? $self->left_behind() : array() ),
+			'next'    => $next,
 		);
 	}
 
@@ -907,7 +935,7 @@ final class EditableTsx {
 			'save'       => wp_generate_uuid4(),
 			'sourceHash' => ( $this->pages[ $route ] ?? $this->files[ substr( $route, strlen( self::FILE ) ) ] )['sourceHash'],
 			'overrides'  => $overrides,
-		) + $more;
+		) + $more + ( isset( $this->pages[ $route ] ) ? array() : array( 'file' => substr( $route, strlen( self::FILE ) ) ) );
 		$db->touchOption( $key );
 		$saved = null !== $previous && $db->inTransaction()
 			? $this->update_in_transaction( $route, $key, $previous, $entry )

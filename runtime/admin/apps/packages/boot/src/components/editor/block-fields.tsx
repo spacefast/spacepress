@@ -5,8 +5,9 @@ import { __ } from '@wordpress/i18n';
 import { select } from '@wordpress/data';
 import { store as editorStore } from '@wordpress/editor';
 import { Button } from '@wordpress/ui';
+import { SharedVersions } from './revision-versions';
 
-type BlockFields = Omit< SectionFieldsProps, 'renderMedia' >;
+type BlockFields = Omit< SectionFieldsProps, 'renderMedia' | 'renderShared' >;
 
 const renderMedia: SectionFieldsProps[ 'renderMedia' ] = ( { value, onSelect } ) => (
 	<>
@@ -22,6 +23,8 @@ const renderMedia: SectionFieldsProps[ 'renderMedia' ] = ( { value, onSelect } )
 	</>
 );
 
+const renderShared: SectionFieldsProps[ 'renderShared' ] = ( { id, name } ) => id ? <SharedVersions key={ id } id={ id } name={ name } /> : null;
+
 // A React page is one locked block, so Gutenberg's Block tab holds the page's own content.
 addFilter( 'i18n.gettext_default', 'spacepress/editor', ( translation: string, text: string ) =>
 	text === 'Block' && select( editorStore ).getCurrentPostType() === 'sp_tsx_page' ? __( 'Content', 'spacepress-admin' ) : translation );
@@ -29,5 +32,5 @@ addFilter( 'i18n.gettext_default', 'spacepress/editor', ( translation: string, t
 // The runtime's content-blocks script registers the blocks and owns their attributes.
 // It has its own controls for editors without SpacePress Admin.
 addFilter( 'spacepress.blockFields', 'spacepress/editor', ( _fallback: unknown, props: BlockFields ) => (
-	<SectionFields { ...props } renderMedia={ renderMedia } />
+	<SectionFields { ...props } renderMedia={ renderMedia } renderShared={ renderShared } />
 ) );

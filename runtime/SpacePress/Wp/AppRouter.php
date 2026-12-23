@@ -1972,6 +1972,26 @@ final class AppRouter {
 		return Seam::asViewer( $viewer, static fn (): string => Html::child( Html::component( $fn( ... ), $props ) ) );
 	}
 
+	/** A whole page with a fixed path as this viewer gets it, to see what it shows and that it works. */
+	public function render_fixed_page( string $path, Viewer $viewer ): void {
+		$route = $this->link_page( $path );
+		$page  = $this->file( $route['page'] ?? null );
+		if ( null === $page ) {
+			return;
+		}
+		$this->plugin->app();
+		$props = self::page_props( array(), $viewer );
+		if ( isset( $page['search'] ) ) {
+			$props->p['search'] = $this->search( $page['search'] );
+		}
+		$restore = \SpacePress\Assets::preload_checkpoint();
+		try {
+			Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( null, array(), fn (): array => $this->render( $page, $this->layouts( $route ), $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
+		} finally {
+			$restore();
+		}
+	}
+
 	/** Render the surrounding layout as the editor, without running the page or its metadata. */
 	public function editing_layout( string $path ): ?string {
 		$route  = $this->link_page( $path );

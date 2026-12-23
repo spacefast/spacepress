@@ -26,6 +26,11 @@ final class RevisionVersions {
 		}
 	}
 
+	/** The build that served the site when this revision was saved. */
+	public static function of( int $revision ): ?string {
+		return get_metadata( 'post', $revision, self::KEY, true ) ?: null; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Missing metadata is an empty string.
+	}
+
 	/** The newest revision of $post_id (0 when it has none or revisions aren't loaded). */
 	public static function latestId( int $post_id ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
 		if ( $post_id <= 0 || ! function_exists( 'wp_get_post_revisions' ) ) {

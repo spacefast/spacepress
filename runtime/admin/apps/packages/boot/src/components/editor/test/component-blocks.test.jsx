@@ -13,6 +13,10 @@ jest.mock( '@wordpress/fields', () => ( {} ) );
 let home = 'https://example.com';
 let tsxPage = null;
 const editRecord = jest.fn();
+const createWarningNotice = jest.fn();
+/** The shared record as the store has it, and whether it has unsaved edits. */
+let stored = null;
+let drafted = false;
 const apiFetch = Object.assign( jest.fn(), { use: jest.fn() } );
 const card = {
 	tag: 'PriceCard',
@@ -42,8 +46,8 @@ beforeAll( () => {
 			resolveSelect: () => ( {
 				getPostTypes: async () => [ { slug: 'page', labels: { singular_name: 'Page' } } ],
 			} ),
-			select: () => ( { getSettings: () => ( {} ) } ),
-			dispatch: () => ( { receiveEntityRecords: () => {}, finishResolution: () => {}, editEntityRecord: editRecord } ),
+			select: () => ( { getSettings: () => ( {} ), getEntityRecord: () => stored, hasEditsForEntityRecord: () => drafted, getCurrentPostId: () => tsxPage?.id } ),
+			dispatch: () => ( { receiveEntityRecords: () => {}, finishResolution: () => {}, editEntityRecord: editRecord, createWarningNotice } ),
 			useSelect: ( read ) => read( ( name ) => ( {
 				core: { getEntityRecord: ( kind ) => ( kind === 'root' ? { home } : tsxPage ), hasEntityRecord: () => false },
 				'core/editor': { getCurrentPostType: () => ( tsxPage ? 'sp_tsx_page' : 'post' ), getCurrentPostId: () => tsxPage?.id },
@@ -87,6 +91,12 @@ beforeAll( () => {
 				label: { kind: 'text', label: 'Label' }, href: { kind: 'url', label: 'Href' },
 			} } } },
 			required: [ 'tiers' ],
+		},
+		'demo/named': {
+			tag: 'Named',
+			attributes: { names: { type: 'array' }, href: { type: 'string' } },
+			fields: { names: { kind: 'list', label: 'Names', item: { kind: 'text' } }, href: { kind: 'url', label: 'Href' } },
+			required: [ 'names', 'href' ],
 		},
 		'demo/badge': { tag: 'Badge', reactIsland: 'demo/Badge', fields: {} },
 	};
@@ -457,7 +467,7 @@ describe( 'links and fixed text on a React page', () => {
 			tsxShared: [ { id: 11, c_1_heading: 'Closing', c_1_go: 'Go', c_1_href: '/go/' } ],
 		} );
 		beforeEach( () => editRecord.mockClear() );
-		afterEach( () => { tsxPage = null; } );
+		afterEach( () => { tsxPage = null; stored = null; drafted = false; } );
 
 		it( 'marks it, and names it and its other pages when it is clicked', async () => {
 			tsxPage = given( [ '/es/', '/pricing/', '/story/' ] );
@@ -476,7 +486,7 @@ describe( 'links and fixed text on a React page', () => {
 			[ [ '/es/' ], {}, 'Also on /es/' ],
 			[ [], { sharedMore: true }, 'Also on other pages' ],
 			[ [ '/a/', '/b/' ], { sharedMore: true }, 'Also on 2 other pages and more' ],
-			[ [], {}, 'Shared content' ],
+			[ [], {}, 'Only on this page' ],
 		] )( 'says where else it shows: %j %j', async ( sharedWith, more, where ) => {
 			tsxPage = given( sharedWith, more );
 			await open( {}, 'main h2', fireEvent.click, html );
@@ -491,6 +501,32 @@ describe( 'links and fixed text on a React page', () => {
 			fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value: 'Start' } } );
 			expect( editRecord ).toHaveBeenCalledWith( 'postType', 'sp_tsx_text', 11, { c_1_go: 'Start' }, { isCached: false } );
 			expect( seen.current ).toEqual( initial );
+		} );
+
+		it( 'does not outline it when no other page shows it', async () => {
+			tsxPage = given( [] );
+			const { container } = await open( {}, 'main h2', fireEvent.click, html );
+			expect( container.querySelector( 'main h2' ) ).not.toHaveAttribute( 'data-sp-shared' );
+		} );
+
+		it( 'saves a draft as an edit of the copy it began with, whatever was read since', async () => {
+			const [ [ middleware ] ] = apiFetch.use.mock.calls.filter( ( [ use ] ) => use.length === 2 );
+			const sent = [];
+			const save = () => middleware( { path: '/wp/v2/sp-tsx-text/11', method: 'PUT', data: {} }, async ( { data } ) => { sent.push( data._rev ); return {}; } );
+			tsxPage = given( [ '/es/' ] );
+			stored = { _rev: 'first' };
+			const { edit } = window.spComponentText;
+			edit( 11, { c_1_go: 'Mine' } );
+			drafted = true;
+			// Another page read the record after a colleague saved it.
+			stored = { _rev: 'second' };
+			edit( 11, { c_1_go: 'Mine too' } );
+			await save();
+			drafted = false;
+			edit( 11, { c_1_go: 'Again' } );
+			drafted = true;
+			await save();
+			expect( sent ).toEqual( [ 'first', 'second' ] );
 		} );
 	} );
 
@@ -599,6 +635,31 @@ describe( 'links and fixed text on a React page', () => {
 			set( tiers );
 			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );
 		} );
+	} );
+
+	it( 'closes a link, and opens none, when the list its label comes from has moved', async () => {
+		window.spReactBlocks = {};
+		apiFetch.mockReset().mockImplementation( async ( { data: { attributes: { names, href } } } ) => ( { rendered: `<a href="${ mark( 'href', href, true ) }">${ mark( 'names.0', names[ 0 ] ) }</a>` } ) );
+		const { edit: Edit } = blocks.getBlockType( 'demo/named' );
+		let set;
+		function Named() {
+			const [ attributes, setAttributes ] = element.useState( { names: [ 'Solo', 'Team' ], href: '/go/' } );
+			set = ( names ) => act( () => setAttributes( { names, href: '/go/' } ) );
+			return <components.SlotFillProvider><Edit attributes={ attributes } isSelected setAttributes={ setAttributes } /></components.SlotFillProvider>;
+		}
+		render( <Named /> );
+		await waitFor( () => expect( document.querySelector( '.sp-inline-preview a' ) ).toBeInTheDocument() );
+		const click = () => act( async () => { fireEvent.click( document.querySelector( '.sp-inline-preview a' ) ); } );
+		await click();
+		expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );
+		fireEvent.blur( document.querySelector( '.sp-inline-preview a' ) );
+		await settle();
+		apiFetch.mockRejectedValue( new Error( 'offline' ) );
+		set( [ 'Team', 'Solo' ] );
+		expect( document.querySelector( '.sp-inline-link' ) ).toBeNull();
+		await click();
+		expect( document.querySelector( '.sp-inline-link' ) ).toBeNull();
+		await settle();
 	} );
 
 	it( 'has the label of a link that a React island draws', async () => {

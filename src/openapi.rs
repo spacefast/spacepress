@@ -2058,7 +2058,7 @@ pub fn document(schema: &Schema) -> Value {
                         { "type": "object", "required": ["file", "base", "source"],
                           "properties": { "file": { "type": "string" }, "base": { "type": ["string", "null"] }, "source": { "type": "string" } } },
                         { "type": "object", "required": ["kind", "file", "base", "overrides"],
-                          "properties": { "kind": { "enum": ["tsx", "tsx-file"], "description": "A page.tsx file, or a component file that pages import." }, "file": { "type": "string" }, "base": { "type": "string" }, "overrides": { "type": "object" } } }
+                          "properties": { "kind": { "enum": ["tsx", "tsx-file"], "description": "A page.tsx file, or a component file that pages import." }, "file": { "type": "string" }, "base": { "type": "string" }, "overrides": { "type": "object" }, "gone": { "type": "boolean", "const": true, "description": "The running build has no text of this file any more." } } }
                     ]
                 } }, "next": { "type": ["integer", "null"] } }
             }))));

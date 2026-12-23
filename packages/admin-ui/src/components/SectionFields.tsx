@@ -15,7 +15,7 @@ export type ContentField = {
   required?: string[];
   minItems?: number;
   /** Content that other pages show too. A change here changes them. */
-  shared?: { name: string; where: string; pages: string[] };
+  shared?: { id?: number; name: string; where: string; pages: string[]; all?: { where: string; pages: string[] } };
 };
 
 type Values = Record<string, unknown>;
@@ -38,6 +38,8 @@ export type SectionFieldsProps = {
   createItem: (item: ContentField) => unknown;
   /** The host's media picker around `value`. */
   renderMedia: (props: { value: string; label: string; onSelect: (url: string) => void }) => ReactNode;
+  /** What the host adds beside the name of shared content, such as its history. */
+  renderShared?: (shared: NonNullable<ContentField["shared"]>) => ReactNode;
 };
 
 type Host = Pick<SectionFieldsProps, "createItem" | "renderMedia" | "onChange"> & { activePath?: string };
@@ -193,7 +195,7 @@ function runsOf(lines: string[][], fields: Record<string, ContentField>): Run[] 
     for (const key of line) {
       const shared = fields[key]?.shared;
       const last = runs.at(-1);
-      if (last && last.shared?.name === shared?.name && last.shared?.where === shared?.where) {
+      if (last && last.shared?.name === shared?.name) {
         if (same) last.lines.at(-1)!.push(key);
         else last.lines.push([key]);
       } else {
@@ -205,23 +207,25 @@ function runsOf(lines: string[][], fields: Record<string, ContentField>): Run[] 
   return runs;
 }
 
-function SharedContent({ shared, children }: { shared: NonNullable<ContentField["shared"]>; children: ReactNode }) {
+function SharedContent({ shared, actions, children }: { shared: NonNullable<ContentField["shared"]>; actions?: ReactNode; children: ReactNode }) {
   const id = useId();
+  const { where, pages } = shared.all ?? shared;
   return (
     <section className="sp-ui-content-shared" aria-labelledby={id}>
       <div className="sp-ui-content-shared-head">
         <Icon icon={symbol} size={20} />
         <h3 id={id}>{shared.name}</h3>
-        {shared.pages.length > 1
-          ? <details><summary>{shared.where}</summary><ul>{shared.pages.map((page) => <li key={page}>{page}</li>)}</ul></details>
-          : <p>{shared.where}</p>}
+        {actions}
+        {pages.length > 1
+          ? <details><summary>{where}</summary><ul>{pages.map((page) => <li key={page}>{page}</li>)}</ul></details>
+          : <p>{where}</p>}
       </div>
       {children}
     </section>
   );
 }
 
-export function SectionFields({ fields, sections, required, values, held, active, onChange, onReveal, createItem, renderMedia }: SectionFieldsProps) {
+export function SectionFields({ fields, sections, required, values, held, active, onChange, onReveal, createItem, renderMedia, renderShared }: SectionFieldsProps) {
   const groups = useMemo(() => {
     const listed = (sections ?? []).map((lines) => lines.map((line) => line.filter((key) => fields[key])).filter((line) => line.length))
       .filter((lines) => lines.length);
@@ -308,7 +312,7 @@ export function SectionFields({ fields, sections, required, values, held, active
       <div className="sp-ui-content-fields" key={current}>
         {runsOf(lines, fields).map((run) => {
           const content = run.lines.map((line) => <Line key={line[0]} {...host} keys={line} fields={fields} values={values} required={required} />);
-          return run.shared ? <SharedContent key={run.lines[0]![0]} shared={run.shared}>{content}</SharedContent> : content;
+          return run.shared ? <SharedContent key={run.lines[0]![0]} shared={run.shared} actions={renderShared?.(run.shared)}>{content}</SharedContent> : content;
         })}
       </div>
     </div>

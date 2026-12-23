@@ -35,7 +35,7 @@ $rest = static function ( string $method, string $endpoint, array $params = arra
 
 	return rest_do_request( $request );
 };
-$name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash( 'sha256', $file ), 0, 8 ) . '_' . $key;
+$name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash( 'sha256', $file ), 0, 12 ) . '_' . $key;
 $route  = static fn ( string $path ): ?string => AppRouter::instance()->editable_tsx_route( $path );
 $open   = static fn ( string $path ): ?int => EditableTsx::ensure_post( $route( $path ) );
 $read   = static fn ( int $id ): array => $rest( 'GET', "sp-tsx-pages/$id", array( 'context' => 'edit' ) )->get_data();
@@ -61,7 +61,7 @@ $editor = get_current_user_id();
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that opts out', $route( '/plain/' ), null );
-eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/site-footer.tsx', $story, $words ) );
+eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -113,8 +113,10 @@ eq(
 		'sharedName' => 'Closing banner',
 		'sharedWith' => array( '/story/' ),
 		'record'     => $record( $first, 'Closing banner' )['id'],
+		'sharedMore' => true,
 	)
 );
+eq( 'Text of a branch no other page shows is not said to be on one', array( $first['tsxFields'][ $name( $hero, 'copy_1' ) ]['sharedWith'], isset( $first['tsxFields'][ $name( $hero, 'copy_1' ) ]['sharedMore'] ) ), array( array(), false ) );
 check( 'Neither does any answer', ! str_contains( implode( $given ), 'members' ) );
 $site->actAs( 'admin' );
 eq( 'Someone who can open the guarded page sees it named', $read( $home )['tsxFields'][ $name( $banner, 'heading_1' ) ]['sharedWith'], array( '/members/', '/story/' ) );
@@ -315,6 +317,10 @@ $banner_now = $record( $read( $home ), 'Closing banner' );
 eq( 'The other file still saves', $save( $banner_now, array( $name( $banner, 'heading_1' ) => 'Still live' ), $home )->get_status(), 200 );
 $body = $visit( '/' );
 check( 'The changed file serves its own text, and the other its edit', str_contains( $body, 'Opening one!' ) && str_contains( $body, 'Still live' ) );
+// A build is a new request. This one remembers the text it read before.
+$self = ( new ReflectionProperty( EditableTsx::class, 'instance' ) )->getValue();
+( new ReflectionProperty( EditableTsx::class, 'values' ) )->setValue( $self, array() );
+( new ReflectionProperty( EditableTsx::class, 'seen' ) )->setValue( $self, array() );
 $held = $read( $home );
 eq( 'The editor is told which file waits', $held['tsxHeld'], array( 'Words' ) );
 check( 'Its fields cannot be edited meanwhile', ! isset( $held['tsxFields'][ $name( $words, 'copy_1' ) ] ) );
@@ -329,5 +335,103 @@ eq( 'An incorporated edit is no longer pending', array( isset( $changes()[ $word
 EditableTsx::ensure_post( $route( '/' ) );
 $fresh = $record( $read( $home ), 'Words' );
 eq( 'And the record opens for new edits', $save( $fresh, array( $name( $words, 'copy_1' ) => 'Opening again' ), $home )->get_status(), 200 );
+
+// Text that only an administrator's page shows, in files that editors can open. Nothing tells an editor what it says.
+$rating  = 'components/rating.tsx';
+$plan    = 'components/secret-plan.tsx';
+$margin  = $name( $rating, 'price__staff_label_1' );
+$live    = static fn ( string $file, string $key ): mixed => get_option( $option( $file ) )['overrides'][ $key ] ?? null;
+$margin_key = substr( $margin, 15 );
+$note    = $name( $story, 'text_1' );
+$site->actAs( 'admin' );
+$one = $open( '/one/' );
+eq( 'An administrator edits a prop only they see', $save( $record( $read( $one ), 'Rating' ), array( $margin => 'Zebra margin' ), $one )->get_status(), 200 );
+eq( 'And a file only they see', $save( $record( $read( $one ), 'Secret plan' ), array( $name( $plan, 'text_1' ) => 'Quokka plan' ), $one )->get_status(), 200 );
+eq( 'And text saved with a page', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
+$ids = array( $record( $read( $one ), 'Rating' )['id'], $record( $read( $one ), 'Secret plan' )['id'] );
+wp_set_current_user( $editor );
+$open( '/two/' );
+foreach ( array( "sp-tsx-text/$ids[0]/revisions", "sp-tsx-text/$ids[1]/revisions", "sp-tsx-pages/$tale/revisions" ) as $history ) {
+	foreach ( array( 'Zebra', 'Quokka' ) as $word ) {
+		eq( "A search of $history finds no $word", count( $rest( 'GET', $history, array( 'context' => 'edit', 'search' => $word ) )->get_data() ), 0 );
+	}
+}
+$answers = array( $read( $one ), $rest( 'GET', 'sp-tsx-text', array( 'context' => 'edit', 'status' => 'private' ) )->get_data(), $rest( 'GET', "sp-tsx-text/$ids[1]", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data(), $rest( 'PUT', "sp-tsx-text/$ids[1]", array( 'title' => 'x' ) )->get_data(), EditableTsx::changes( 0, true ) );
+$told    = (string) wp_json_encode( $answers );
+check( 'Not even the name of the file', 1 !== preg_match( '/secret.plan|zebra|quokka|margin/i', $told ), $told );
+check( 'The post list prints none of it', '' === get_the_excerpt( $tale ) );
+$site->actAs( 'admin' );
+eq( 'Other people\'s records keep their names', $record( $read( $one ), 'Secret plan' )['title']['raw'], 'Secret plan' );
+wp_set_current_user( $editor );
+
+// Nor can an editor change it by another way of writing a post.
+$plant = static fn ( string $stored, string $was ): string => str_replace( (string) wp_json_encode( $was ), '"Planted"', $stored );
+wp_update_post( wp_slash( array( 'ID' => $tale, 'post_excerpt' => $plant( get_post( $tale )->post_excerpt, 'Zebra note' ) ) ) );
+wp_update_post( wp_slash( array( 'ID' => $ids[0], 'post_content' => $plant( get_post( $ids[0] )->post_content, 'Zebra margin' ) ) ) );
+eq( 'A save outside REST changes nothing hidden', array( $live( $story, 'text_1' ), $live( $rating, $margin_key ) ), array( 'Zebra note', 'Zebra margin' ) );
+foreach ( array( $tale, $ids[0] ) as $id ) {
+	$old = array_values( wp_get_post_revisions( $id, array( 'order' => 'ASC' ) ) );
+	wp_restore_post_revision( $old[0]->ID );
+}
+eq( 'Or the oldest revision', array( $live( $story, 'text_1' ), $live( $rating, $margin_key ) ), array( 'Zebra note', 'Zebra margin' ) );
+
+// An emptied text says nothing by itself, so it is not one that everybody sees.
+$site->actAs( 'admin' );
+eq( 'An administrator empties both', array( $save( $record( $read( $one ), 'Rating' ), array( $margin => '' ), $one )->get_status(), $page_save( $tale, $read( $tale ), array( $note => '' ) )->get_status() ), array( 200, 200 ) );
+wp_set_current_user( $editor );
+$told = (string) wp_json_encode( array( $read( $one ), $read( $tale ), $rest( 'GET', "sp-tsx-text/$ids[0]/revisions", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data(), $rest( 'GET', "sp-tsx-pages/$tale/revisions", array( 'context' => 'edit' ) )->get_data() ) );
+check( 'An editor still gets neither field, nor what it said', ! str_contains( $told, $margin ) && ! str_contains( $told, $note ) && ! str_contains( $told, 'Zebra' ) && ! str_contains( $told, 'Margin words' ), $told );
+$words_field = $name( $rating, 'heading_1' );
+eq( 'They can empty one they see', $save( $record( $read( $one ), 'Rating' ), array( $words_field => '' ), $one )->get_status(), 200 );
+eq( 'And still get it', $record( $read( $one ), 'Rating' )[ $words_field ] ?? null, '' );
+eq( 'To fill it again', $save( $record( $read( $one ), 'Rating' ), array( $words_field => 'Rating edit' ), $one )->get_status(), 200 );
+
+// One text used in two ways.
+$fields = array_column( $read( $one )['tsxFields'], 'label' );
+check( 'A child used as a key leaves the other text editable', isset( $read( $one )['tsxFields'][ $words_field ], $read( $one )['tsxFields'][ $name( $rating, 'badge_label_1' ) ] ), $fields );
+check( 'A prop that takes only some strings is no field', ! in_array( 'New', array_map( static fn ( array $field ): string => (string) $field['default'], $app['editableTsxFiles'][ $rating ]['fields'] ), true ) || ! isset( $read( $one )['tsxFields'][ $name( $rating, 'tag_title_1' ) ] ) );
+$refused = $save( $record( $read( $one ), 'Rating' ), array( $name( $rating, 'badge_label_1' ) => 'Moon' ), $one );
+eq( 'A text that breaks another page is refused', array( $refused->get_status(), str_contains( $refused->get_data()['message'], 'Another page' ) ), array( 422, true ) );
+$visit( '/two/' );
+
+// What the code said at each publish is a step in the history of both kinds of document.
+$count = count( wp_get_post_revisions( $ids[0] ) );
+update_option( $option( $rating ), array( 'sourceHash' => str_repeat( 'b', 64 ), 'overrides' => array() ) + get_option( $option( $rating ) ), true );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => str_replace( $app['editableTsxFiles'][ $rating ]['sourceHash'], str_repeat( 'b', 64 ), get_post( $ids[0] )->post_content ) ), array( 'ID' => $ids[0] ) );
+clean_post_cache( $ids[0] );
+$open( '/one/' );
+eq( 'Opening a record after a publish adds one', count( wp_get_post_revisions( $ids[0] ) ), $count + 2 );
+
+// A page's history starts from the text it has, also when that was saved while other pages shared the file.
+$heading = $option( $story );
+update_option( $heading, array( 'overrides' => array( 'heading_1' => 'Edited while shared' ) ) + get_option( $heading ), true );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_excerpt' => '' ), array( 'ID' => $tale ) );
+clean_post_cache( $tale );
+( new ReflectionProperty( EditableTsx::class, 'values' ) )->setValue( $self, array() );
+( new ReflectionProperty( EditableTsx::class, 'seen' ) )->setValue( $self, array() );
+$empty = wp_save_post_revision( $tale );
+$open( '/story/' );
+check( 'Opening the page records it', str_contains( get_post( $tale )->post_excerpt, 'Edited while shared' ) );
+wp_restore_post_revision( $empty );
+eq( 'And a copy that says nothing about the file changes none of it', $live( $story, 'heading_1' ), 'Edited while shared' );
+
+// Edits of a file that the build no longer has.
+$gone = array( 'post' => 0, 'save' => 'x', 'sourceHash' => str_repeat( 'c', 64 ), 'overrides' => array( 'text_1' => 'Left behind' ), 'file' => 'components/moved.tsx' );
+update_option( $option( 'components/moved.tsx' ), $gone, true );
+$site->actAs( 'admin' );
+$left = $changes()['components/moved.tsx'] ?? null;
+eq( 'Are exported, marked as such', array( $left['gone'] ?? null, (array) ( $left['overrides'] ?? array() ) ), array( true, array( 'text_1' => 'Left behind' ) ) );
+
+// Last, because core stops keeping revisions for the rest of a request that autosaves.
+$site->actAs( 'admin' );
+eq( 'An administrator writes the note again', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
+wp_set_current_user( $editor );
+$copy                    = $read( $tale );
+$block                   = parse_blocks( $copy['content']['raw'] )[0];
+$block['attrs'][ $note ] = 'Planted';
+$auto                    = $rest( 'POST', "sp-tsx-pages/$tale/autosaves", array( 'content' => serialize_block( $block ) ) )->get_data()['id'];
+check( 'An autosave leaves out what they were not shown', ! str_contains( get_post( $auto )->post_excerpt, 'Planted' ) );
+wp_restore_post_revision( $auto );
+eq( 'Restoring it changes nothing hidden', $live( $story, 'text_1' ), 'Zebra note' );
 
 finish( 'component_text' );

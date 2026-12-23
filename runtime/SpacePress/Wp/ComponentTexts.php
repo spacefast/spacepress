@@ -13,6 +13,7 @@ use SpacePress\JsObject;
 use SpacePress\Render\Cache;
 use SpacePress\Render\Reads;
 use SpacePress\Sync\GitDispatch;
+use SpacePress\Viewer;
 
 /**
  * Text that a page takes from component files. The file owns its text: one autoloaded option per
@@ -36,13 +37,20 @@ trait ComponentTexts {
 	private const SOURCES = '_spFiles';
 	/** Names the page document a shared record is read for. */
 	private const PAGE_PARAM = 'sp_page';
-	/** Renders spent on finding props that a component tests instead of showing. */
-	private const PROP_RENDERS = 12;
+	/** Every record has this title. A file's own name can tell what it holds, so an answer adds it. */
+	private const TEXT_TITLE = 'Shared content';
+	/** Renders spent on finding text that a component tests instead of showing. */
+	private const MARK_RENDERS = 16;
+	/** Seconds to spend on what the other pages of a site show, and on whether a save breaks one. */
+	private const LOOK_SECONDS  = 1;
+	private const CHECK_SECONDS = 5;
 
-	/** @var array<int, list<string>> Record id → the fields its save may answer with. */
+	/** @var array<int, list<string>> Document id → the fields the save in progress may change. */
 	private array $answering = array();
 	/** @var array<string, array> What {@see visible()} found, by blog, user and route. */
 	private array $seen = array();
+	/** Seconds {@see read_on()} has taken in this request. */
+	private float $looked = 0;
 
 	private function register_text_type(): void {
 		register_post_type(
@@ -70,7 +78,7 @@ trait ComponentTexts {
 
 	/** A component field as an attribute of the page's block and a property of its shared record. */
 	private static function attribute_name( string $file, string $key ): string {
-		return 'c_' . substr( hash( 'sha256', $file ), 0, 8 ) . '_' . $key;
+		return 'c_' . substr( hash( 'sha256', $file ), 0, 12 ) . '_' . $key;
 	}
 
 	/** @return array<string, array{string, string, array}> attribute name → file, field key and field */
@@ -152,9 +160,10 @@ trait ComponentTexts {
 	/**
 	 * The component fields whose text the page shows this viewer now, with their values, and the
 	 * page's sections in reading order. A field needs both its mark in the marked page and its text in
-	 * the plain one, which the viewer can already read.
+	 * the plain one, which the viewer can already read. `held` names the files they would see text of,
+	 * if its edits did not wait for a sync.
 	 *
-	 * @return array{values: array<string, mixed>, sections: list<list<list<string>>>}
+	 * @return array{values: array<string, mixed>, sections: list<list<list<string>>>, held: list<string>}
 	 */
 	private function visible( string $route ): array {
 		$id = get_current_blog_id() . ':' . get_current_user_id() . ':' . $route;
@@ -165,17 +174,18 @@ trait ComponentTexts {
 		$none   = array(
 			'values'   => array(),
 			'sections' => $page['sections'] ?? array(),
+			'held'     => array(),
 		);
-		$fields = array_filter( $this->component_fields( $page ), fn ( array $at ): bool => ! $this->held( $at[0] ) );
+		$fields = $this->component_fields( $page );
 		if ( array() === $fields ) {
 			return $none;
 		}
 		$entry  = $this->entry( $route );
 		$own    = ( self::current( $page, $entry ) ? $entry['overrides'] : array() ) + array_map( static fn ( array $field ): mixed => $field['default'], $page['fields'] );
-		$render = function ( array $marks ) use ( $route, $own ): ?string {
+		$render = function ( array $marks, array $texts = array() ) use ( $route, $own ): ?string {
 			ob_start();
 			try {
-				return self::render_with( $route, $own, $marks );
+				return self::render_with( $route, $own, $marks, $texts );
 			} catch ( DbError $error ) {
 				if ( $error->is_transient() ) {
 					throw $error;
@@ -192,50 +202,69 @@ trait ComponentTexts {
 			return $none;
 		}
 		$evaluated = self::$evaluated;
-		$specs     = array_map( static fn ( array $at ): array => $at[2], $fields );
-		$marks     = array_filter( $specs, static fn ( array $field ): bool => empty( $field['prop'] ) )
-			+ array_filter( $page['fields'], static fn ( array $field ): bool => empty( $field['added'] ) && empty( $field['prop'] ) );
-		$html      = $render( $marks );
-		if ( null === $html ) {
-			return $none;
-		}
-		if ( Blocks::unmark( $html ) === $plain ) {
-			// A component can test a prop or use it as a key, which a marked value never matches.
-			$queue = array( array_filter( $specs, static fn ( array $field, string $name ): bool => ! empty( $field['prop'] ) && isset( $evaluated[ $name ] ), ARRAY_FILTER_USE_BOTH ) );
-			for ( $left = self::PROP_RENDERS; $left > 0 && array() !== $queue; --$left ) {
-				$props = array_shift( $queue );
-				if ( array() === $props ) {
-					continue;
-				}
-				$next = $render( $marks + $props );
-				if ( null !== $next && Blocks::unmark( $next ) === $plain ) {
-					$html   = $next;
-					$marks += $props;
-				} elseif ( count( $props ) > 1 ) {
-					array_push( $queue, ...array_chunk( $props, (int) ceil( count( $props ) / 2 ), true ) );
+		$specs     = array_map( static fn ( array $at ): array => $at[2], array_intersect_key( $fields, $evaluated ) );
+		$prop      = static fn ( array $field ): bool => ! empty( $field['prop'] );
+		$text      = static fn ( array $field ): bool => empty( $field['prop'] ) && empty( $field['added'] );
+		$html      = $plain;
+		$marks     = array();
+		$changing  = null;
+		// Code can test a text or use it as a key, which a marked one never matches. Leave those out.
+		$queue = array( array( array_filter( $specs, $text ) + array_filter( $page['fields'], $text ), false ), array( array_filter( $specs, $prop ), true ) );
+		for ( $left = self::MARK_RENDERS; $left > 0 && array() !== $queue; --$left ) {
+			[ $group, $props ] = array_shift( $queue );
+			if ( array() === $group ) {
+				continue;
+			}
+			$next = $render( $marks + $group );
+			$fits = null !== $next && Blocks::unmark( $next ) === $plain;
+			if ( ! $fits && null !== $next && ! $props ) {
+				// A page can differ on every render. Then only its props go without a check.
+				$changing ??= $render( array() ) !== $plain;
+				$fits       = $changing;
+			}
+			if ( $fits ) {
+				$html   = $next;
+				$marks += $group;
+			} elseif ( count( $group ) > 1 ) {
+				foreach ( array_chunk( $group, (int) ceil( count( $group ) / 2 ), true ) as $half ) {
+					$queue[] = array( $half, $props );
 				}
 			}
 		}
-		$values = array();
-		foreach ( $fields as $name => [ $file, $key, $field ] ) {
+		$shown  = array();
+		$filled = array();
+		foreach ( array_intersect_key( $fields, $evaluated, $marks ) as $name => [ $file, $key, $field ] ) {
 			$edited = $this->component_overrides( $file )[ $key ] ?? null;
 			$value  = $edited ?? $field['default'];
 			// A comma between two links is no text to edit. It stays a field, so keys never move.
 			if ( null === $edited && 'text' === $field['kind'] && 1 === preg_match( '/^[\p{P}\p{S}\s]+$/u', $value ) ) {
 				continue;
 			}
-			if ( isset( $evaluated[ $name ], $marks[ $name ] ) && self::shows( $html, $plain, $name, $field, $value ) ) {
-				$values[ $name ] = $value;
+			if ( self::shows( $html, $plain, $name, $field, $value ) ) {
+				$shown[ $name ] = $value;
+			} elseif ( self::fill( $field, $value ) !== $value ) {
+				$filled[ $name ] = self::fill( $field, $value );
 			}
 		}
+		// An emptied text leaves no trace. See whether the page would show this viewer another one there.
+		$next = array() === $filled ? null : $render( $marks, $filled );
+		foreach ( null === $next ? array() : $filled as $name => $value ) {
+			[ $file, $key, $field ] = $fields[ $name ];
+			if ( self::shows( $next, Blocks::unmark( $next ), $name, $field, $value ) ) {
+				$shown[ $name ] = $this->component_overrides( $file )[ $key ] ?? $field['default'];
+			}
+		}
+		$held   = array_filter( $shown, fn ( string $name ): bool => $this->held( $fields[ $name ][0] ), ARRAY_FILTER_USE_KEY );
+		$values = array_diff_key( $shown, $held );
 
 		return $this->seen[ $id ] = array( // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its return together.
 			'values'   => $values,
 			'sections' => self::sections_of( $html, $values + $page['fields'] ),
+			'held'     => array_values( array_unique( array_map( static fn ( string $name ): string => $fields[ $name ][0], array_keys( $held ) ) ) ),
 		);
 	}
 
-	/** Whether every text in this value is on the page. An emptied one has nothing to give away. */
+	/** Whether every text in this value is on the page. An empty one shows only by its mark. */
 	private static function shows( string $html, string $plain, string $path, array $field, mixed $value ): bool {
 		if ( is_array( $value ) ) {
 			foreach ( $value as $key => $member ) {
@@ -245,8 +274,127 @@ trait ComponentTexts {
 			}
 			return true;
 		}
+		$mark = Html::escape( Blocks::mark( $value, $field, $path, true ) );
 
-		return '' === $value || ( str_contains( $html, Html::escape( Blocks::mark( $value, $field, $path ) ) ) && str_contains( $plain, Html::escape( $value ) ) );
+		return '' !== $mark && str_contains( $html, $mark ) && str_contains( $plain, Html::escape( $value ) );
+	}
+
+	/** This value with something in place of each empty text. */
+	private static function fill( array $field, mixed $value ): mixed {
+		if ( is_array( $value ) ) {
+			foreach ( $value as $key => $member ) {
+				$value[ $key ] = self::fill( $field['item'] ?? $field['fields'][ $key ], $member );
+			}
+			return $value;
+		}
+
+		return '' === $value ? ( 'text' === $field['kind'] ? 'text' : '/text' ) : $value;
+	}
+
+	/**
+	 * Those of these fields of a file that no page shows this user. A write of a document can name any
+	 * field, so what they cannot see stays as it is.
+	 *
+	 * @param list<string> $keys
+	 * @return list<string>
+	 */
+	private function unseen( string $file, array $keys ): array {
+		if ( array() === $keys || current_user_can( 'manage_options' ) ) {
+			return array();
+		}
+		$missing = array_combine( array_map( static fn ( string $key ): string => self::attribute_name( $file, $key ), $keys ), $keys );
+		foreach ( $this->pages as $route => $page ) {
+			if ( array() === $missing ) {
+				break;
+			}
+			if ( isset( $page['components'][ $file ] ) && AppRouter::instance()?->can_edit_tsx( (string) $route ) ) {
+				$missing = array_diff_key( $missing, $this->visible( (string) $route )['values'] );
+			}
+		}
+
+		return array_values( $missing );
+	}
+
+	// ================================================================ the other pages
+
+	/** Renders a whole page as this viewer sees it, with these texts. Keeps which ones it read. */
+	private static function render_at( string $path, Viewer $viewer, array $texts = array() ): void {
+		self::$preview = array(
+			'blog'      => get_current_blog_id(),
+			'route'     => '',
+			'values'    => array(),
+			'texts'     => $texts,
+			'marks'     => array(),
+			'evaluated' => array(),
+		);
+		try {
+			AppRouter::instance()->render_fixed_page( $path, $viewer );
+		} finally {
+			self::$evaluated = self::$preview['evaluated'];
+			self::$preview   = null;
+		}
+	}
+
+	/** The paths that can show a field: open pages, and guarded ones this viewer may open. */
+	private function paths( array $spec, array $field ): array {
+		return array_merge( $spec['pages'][ $field['on'] ], array_diff( $spec['guarded'][ $field['on'] ], $this->closed( $spec, $field ) ) );
+	}
+
+	/** The guarded paths this viewer may not open. */
+	private function closed( array $spec, array $field ): array {
+		return array_filter( $spec['guarded'][ $field['on'] ], static fn ( string $path ): bool => ! AppRouter::instance()->may_open( $path ) );
+	}
+
+	/**
+	 * The component fields a page reads for this viewer, by name. The build knows only what the code of
+	 * a page could reach: a component that holds two languages reaches both on every page. Null when
+	 * the page cannot say.
+	 */
+	private function read_on( string $path ): ?array {
+		$id = get_current_blog_id() . ':' . get_current_user_id() . ':at:' . $path;
+		if ( ! array_key_exists( $id, $this->seen ) ) {
+			$viewer = CoreAccess::viewer();
+			if ( null === $viewer || $this->looked > self::LOOK_SECONDS ) {
+				return null;
+			}
+			$start             = microtime( true );
+			$this->seen[ $id ] = null === self::failure( static fn () => self::render_at( $path, $viewer ) ) ? self::$evaluated : null;
+			$this->looked     += microtime( true ) - $start;
+		}
+
+		return $this->seen[ $id ];
+	}
+
+	/**
+	 * Whether another page, or this one for a visitor, fails with these texts.
+	 *
+	 * @param array<string, mixed> $texts The fields whose text changes, by name.
+	 */
+	private function breaks_others( array $page, array $texts ): bool {
+		$fields = array_intersect_key( $this->component_fields( $page ), $texts );
+		$public = array();
+		$all    = array();
+		foreach ( $fields as [ $file, , $field ] ) {
+			$spec   = $this->files[ $file ];
+			$public = array_merge( $public, $spec['pages'][ $field['on'] ] );
+			$all    = array_merge( $all, $this->paths( $spec, $field ) );
+		}
+		$start = microtime( true );
+		foreach ( array_unique( $all ) as $path ) {
+			$viewer = in_array( $path, $public, true ) ? new Viewer( null ) : CoreAccess::viewer();
+			if ( null === $viewer ) {
+				continue;
+			}
+			if ( microtime( true ) - $start > self::CHECK_SECONDS ) {
+				error_log( '[spacepress] A shared text was saved before every page that shows it was checked.' );
+				break;
+			}
+			if ( self::breaks( $path, static fn () => self::render_at( $path, $viewer, $texts ), static fn () => self::render_at( $path, $viewer ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -343,7 +491,12 @@ trait ComponentTexts {
 		$entry = $this->entry( self::FILE . $file );
 
 		return ( $entry['sourceHash'] ?? null ) === $this->files[ $file ]['sourceHash'] && empty( $entry['published'] )
-			&& ( ! $this->files[ $file ]['shared'] || self::TEXT_TYPE === get_post_type( $entry['post'] ) );
+			&& ( ! $this->files[ $file ]['shared'] || self::is_text( $entry['post'] ) );
+	}
+
+	/** WordPress takes the ID 0 for its current post, which can be another record. */
+	private static function is_text( int $id ): bool {
+		return $id > 0 && self::TEXT_TYPE === get_post_type( $id );
 	}
 
 	/** Prepares the files whose text this editor sees on the page. */
@@ -368,13 +521,13 @@ trait ComponentTexts {
 		$record    = $entry['record'] ?? 0;
 		$post      = $page_id;
 		if ( $this->files[ $file ]['shared'] ) {
-			if ( self::TEXT_TYPE !== get_post_type( $record ) ) {
+			if ( ! self::is_text( $record ) ) {
 				$record = wp_insert_post(
 					wp_slash(
 						array(
 							'post_type'    => self::TEXT_TYPE,
 							'post_status'  => 'private',
-							'post_title'   => $this->files[ $file ]['name'],
+							'post_title'   => self::TEXT_TITLE,
 							'post_content' => $this->text_document( self::TEXT_BLOCK, array( $file => $overrides ) ),
 						)
 					)
@@ -387,6 +540,17 @@ trait ComponentTexts {
 			$post = $record;
 		}
 		$this->store( self::FILE . $file, $post, $overrides, null, array_filter( array( 'record' => $record ) ) );
+		// A publish that changed the code is a step in the record's history, as it is in a page's.
+		if ( $post === $record && null === $this->stored_texts( $file, get_post( $record )->post_content ) ) {
+			wp_update_post(
+				wp_slash(
+					array(
+						'ID'           => $record,
+						'post_content' => $this->text_document( self::TEXT_BLOCK, array( $file => $overrides ) ),
+					)
+				)
+			);
+		}
 	}
 
 	/** @param array<string, array<string, mixed>> $files The edits of each file. */
@@ -422,10 +586,24 @@ trait ComponentTexts {
 		return $texts;
 	}
 
-	/** Preserve a deliberate revert even when a sync already pulled the first edit. */
-	private function component_edits( string $file, array $texts ): array {
-		$before = $this->component_overrides( $file );
-		$after  = array();
+	/**
+	 * What a write leaves of a file's text. A field its writer cannot see keeps the text it has, unless
+	 * the save was checked against the fields its copy was read with.
+	 *
+	 * @param list<string> $checked
+	 */
+	private function component_edits( string $file, array $texts, array $checked = array() ): array {
+		$before  = $this->component_overrides( $file );
+		$after   = array();
+		$changed = array();
+		foreach ( $this->files[ $file ]['fields'] as $key => $field ) {
+			if ( ( $texts[ $key ] ?? $field['default'] ) !== ( $before[ $key ] ?? $field['default'] ) && ! in_array( self::attribute_name( $file, $key ), $checked, true ) ) {
+				$changed[] = $key;
+			}
+		}
+		$kept  = array_flip( $this->unseen( $file, $changed ) );
+		$texts = array_intersect_key( $before, $kept ) + array_diff_key( $texts, $kept );
+		// Preserve a deliberate revert even when a sync already pulled the first edit.
 		foreach ( $this->files[ $file ]['fields'] as $key => $field ) {
 			$value = $texts[ $key ] ?? $field['default'];
 			if ( $value !== $field['default'] || isset( $before[ $key ] ) ) {
@@ -455,7 +633,7 @@ trait ComponentTexts {
 			}
 		}
 
-		return array() === array_filter( $files ) ? '' : $this->text_document( $page['block'], $files );
+		return array() === $files ? '' : $this->text_document( $page['block'], $files );
 	}
 
 	/** The page's own component text for this reader: as it is now, or as a revision's excerpt has it. */
@@ -467,28 +645,50 @@ trait ComponentTexts {
 			if ( ! $this->provisioned( $file ) ) {
 				continue;
 			}
-			$texts        = '' === $excerpt ? array() : ( null === $excerpt ? null : $this->stored_texts( $file, $excerpt ) );
+			$texts        = null === $excerpt ? null : $this->stored_texts( $file, $excerpt );
 			$out[ $name ] = null === $texts ? $value : ( $texts[ $key ] ?? $field['default'] );
 		}
 
 		return $out;
 	}
 
-	/** What a write of the page document does to its component text. Only a restored revision differs from both. */
-	private function restored_texts( array $page, string $incoming, string $stored ): string {
+	/**
+	 * What a write of the page document does to its component text. A copy that does not list a file, as
+	 * one from when other pages showed it too, says nothing about its text.
+	 */
+	private function restored_texts( array $page, int $id, string $incoming ): string {
 		$files = array();
 		foreach ( $this->own_files( $page ) as $file ) {
-			$texts          = $incoming === $stored ? null : ( '' === $incoming ? array() : $this->stored_texts( $file, $incoming ) );
-			$files[ $file ] = null === $texts ? $this->component_overrides( $file ) : $this->component_edits( $file, $texts );
+			$texts          = $this->stored_texts( $file, $incoming );
+			$files[ $file ] = null === $texts ? $this->component_overrides( $file ) : $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() );
 		}
 
-		return array() === array_filter( $files ) ? '' : $this->text_document( $page['block'], $files );
+		return array() === $files ? '' : $this->text_document( $page['block'], $files );
+	}
+
+	/** The first save keeps this copy as a revision, so it has to hold the text the page has now. */
+	private function record_texts( string $route, int $id ): void {
+		if ( $this->own_texts( $this->pages[ $route ] ) === get_post( $id )->post_excerpt ) {
+			return;
+		}
+		Migrator::locked(
+			$this->plugin->connection(),
+			$this->option( $route ),
+			function () use ( $route, $id ): void {
+				wp_cache_delete( 'alloptions', 'options' );
+				$wpdb = $this->plugin->connection()->wpdb();
+				// Nobody changed the document, so this is no revision of it.
+				$wpdb->update( $wpdb->posts, array( 'post_excerpt' => $this->own_texts( $this->pages[ $route ] ) ), array( 'ID' => $id ) );
+				clean_post_cache( $id );
+			}
+		);
 	}
 
 	/** Also cover PHP saves and revision restores of a shared record, which skip the REST controller. */
 	private function protect_text( array $data, array $postarr ): array {
 		$data['post_status']  = 'private';
 		$data['post_excerpt'] = '';
+		$data['post_title']   = self::TEXT_TITLE;
 		$id                   = (int) ( $postarr['ID'] ?? 0 );
 		if ( 0 === $id ) {
 			return $data;
@@ -496,10 +696,7 @@ trait ComponentTexts {
 		$file  = get_post_meta( $id, self::FILE_META, true );
 		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, wp_unslash( $data['post_content'] ) ) : null;
 		// Another version's text could land on another literal. Keep the copy that is live.
-		$data['post_content'] = wp_slash( null === $texts ? get_post( $id )->post_content : $this->text_document( self::TEXT_BLOCK, array( $file => $this->component_edits( $file, $texts ) ) ) );
-		if ( isset( $this->files[ $file ] ) ) {
-			$data['post_title'] = wp_slash( $this->files[ $file ]['name'] );
-		}
+		$data['post_content'] = wp_slash( null === $texts ? get_post( $id )->post_content : $this->text_document( self::TEXT_BLOCK, array( $file => $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() ) ) ) );
 		$this->track_write( $id, self::FILE . $file );
 
 		return $data;
@@ -522,7 +719,7 @@ trait ComponentTexts {
 		if ( null === $texts ) {
 			return;
 		}
-		$this->store_texts( $file, $this->component_edits( $file, $texts ) );
+		$this->store_texts( $file, $texts );
 		// The read index names every copy. These pages may have one from before their text was recorded.
 		$paths = array_unique( array_merge( ...$this->files[ $file ]['pages'] ) );
 		Purges::announce( array_map( static fn ( string $path ): string => home_url( AppRouter::address( $path ) ), array_values( $paths ) ) );
@@ -592,7 +789,7 @@ trait ComponentTexts {
 			'tsxFields'   => array(),
 			'tsxSections' => $seen['sections'],
 			'tsxShared'   => array(),
-			'tsxHeld'     => array(),
+			'tsxHeld'     => array_map( fn ( string $file ): string => $this->files[ $file ]['name'], $seen['held'] ),
 		);
 		$shared = array();
 		foreach ( $seen['values'] as $name => $value ) {
@@ -607,9 +804,9 @@ trait ComponentTexts {
 			if ( $spec['shared'] ) {
 				$out['tsxFields'][ $name ] += array(
 					'sharedName' => $spec['name'],
-					'sharedWith' => $this->shared_with( $spec, $field, $this->pages[ $route ]['path'] ),
+					'sharedWith' => $this->shared_with( $spec, $field, $name, $this->pages[ $route ]['path'] ),
 					'record'     => $this->entry( self::FILE . $file )['post'],
-				) + ( empty( $field['more'] ) ? array() : array( 'sharedMore' => true ) );
+				) + ( empty( $field['more'] ) && array() === $this->closed( $spec, $field ) ? array() : array( 'sharedMore' => true ) );
 				$shared[ $file ][ $name ]   = $value;
 			}
 		}
@@ -620,28 +817,22 @@ trait ComponentTexts {
 				'type'     => $post->post_type,
 				'status'   => $post->post_status,
 				'title'    => array(
-					'raw'      => $post->post_title,
-					'rendered' => $post->post_title,
+					'raw'      => $this->files[ $file ]['name'],
+					'rendered' => $this->files[ $file ]['name'],
 				),
 				Rev::FIELD => self::token( $post, $this->entry( self::FILE . $file )['save'], array_keys( $values ) ),
 			);
-		}
-		foreach ( array_keys( $this->pages[ $route ]['components'] ?? array() ) as $file ) {
-			if ( isset( $this->files[ $file ] ) && $this->held( $file ) ) {
-				$out['tsxHeld'][] = $this->files[ $file ]['name'];
-			}
 		}
 
 		return $out;
 	}
 
-	/** The other pages that can show a field. One this viewer cannot open is never named. */
-	private function shared_with( array $spec, array $field, string $path ): array {
-		$router = AppRouter::instance();
-		$others = array_merge( $spec['pages'][ $field['on'] ], array_filter( $spec['guarded'][ $field['on'] ], $router->may_open( ... ) ) );
+	/** The other pages that show a field. One this viewer cannot open is never named. */
+	private function shared_with( array $spec, array $field, string $name, string $path ): array {
+		$others = array_filter( array_diff( $this->paths( $spec, $field ), array( $path ) ), fn ( string $other ): bool => ( $this->read_on( $other ) ?? array( $name => true ) )[ $name ] ?? false );
 		sort( $others );
 
-		return array_map( AppRouter::address( ... ), array_values( array_diff( $others, array( $path ) ) ) );
+		return array_map( AppRouter::address( ... ), $others );
 	}
 
 	/** The fields of a record that the page named in the request shows this viewer. */
@@ -664,7 +855,12 @@ trait ComponentTexts {
 		}
 		$names = $this->answering[ $post->ID ] ?? $this->names_for( $file, $request );
 		if ( array() !== $names ) {
+			$name                         = $this->files[ $file ]['name'];
 			$response->data               = $this->named_texts( $file, $this->component_overrides( $file ), $names ) + $response->data;
+			$response->data['title']      = array(
+				'raw'      => $name,
+				'rendered' => $name,
+			);
 			$response->data[ Rev::FIELD ] = self::token( $post, $this->entry( self::FILE . $file )['save'], $names );
 		}
 
@@ -675,7 +871,8 @@ trait ComponentTexts {
 		$file = get_post_meta( $revision->post_parent, self::FILE_META, true );
 		if ( 'edit' === $request['context'] && $this->is_record( $file, $revision->post_parent ) ) {
 			$texts          = $this->stored_texts( $file, $revision->post_content );
-			$response->data = ( null === $texts ? array() : $this->named_texts( $file, $texts, $this->names_for( $file, $request ) ) ) + $response->data;
+			$response->data = ( null === $texts ? array() : $this->named_texts( $file, $texts, $this->names_for( $file, $request ) ) )
+				+ array( 'versionId' => RevisionVersions::of( $revision->ID ) ) + $response->data;
 		}
 
 		return $response;
@@ -705,8 +902,9 @@ trait ComponentTexts {
 		$expected = $request->get_param( Rev::FIELD );
 		$names    = self::token_names( $expected );
 		if ( self::token( get_post( $id ), $this->entry( self::FILE . $file )['save'], $names ) !== $expected ) {
+			$name = array() === $this->names_for( $file, $request ) ? __( 'Shared content' ) : $this->files[ $file ]['name'];
 			/* translators: %s: Name of shared content, such as Closing banner. */
-			return new \WP_Error( 'sp_stale_revision', sprintf( __( '%s has changed. Copy your edits, reload the page, then reapply them.' ), $this->files[ $file ]['name'] ), array( 'status' => 409 ) );
+			return new \WP_Error( 'sp_stale_revision', sprintf( __( '%s has changed. Copy your edits, reload the page, then reapply them.' ), $name ), array( 'status' => 409 ) );
 		}
 		$changes = array_filter( $request->get_params(), static fn ( string $name ): bool => str_starts_with( $name, 'c_' ), ARRAY_FILTER_USE_KEY );
 		$texts   = $this->component_overrides( $file );
@@ -724,12 +922,15 @@ trait ComponentTexts {
 		$route   = $page_id > 0 ? get_post_meta( $page_id, self::ROUTE_META, true ) : '';
 		if ( is_string( $route ) && self::post_id( $route ) === $page_id ) {
 			$own     = self::document( $this->pages[ $route ], get_post( $page_id )->post_content ) ?? array();
-			$changed = $this->named_texts( $file, $texts, $names );
+			$changed = array_filter( $this->named_texts( $file, $texts, $names ), fn ( mixed $value, string $name ): bool => $value !== $this->named_texts( $file, $this->component_overrides( $file ), array( $name ) )[ $name ], ARRAY_FILTER_USE_BOTH );
 			if ( self::breaks_page( $route, $own, $own, $changed ) ) {
 				return new \WP_Error( 'invalid_tsx_page', __( 'The page cannot be shown with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
 			}
+			if ( $this->breaks_others( $this->pages[ $route ], $changed ) ) {
+				return new \WP_Error( 'invalid_tsx_page', __( 'Another page that shows this text cannot be shown with it. Undo your last change, then save again.' ), array( 'status' => 422 ) );
+			}
 		}
-		$prepared->post_content = $this->text_document( self::TEXT_BLOCK, array( $file => $this->component_edits( $file, $texts ) ) );
+		$prepared->post_content = $this->text_document( self::TEXT_BLOCK, array( $file => $this->component_edits( $file, $texts, $names ) ) );
 		$this->answering[ $id ] = $names;
 
 		return $prepared;
@@ -738,11 +939,20 @@ trait ComponentTexts {
 	/** A stored text must not answer a search: a match would say that text nobody was shown exists. */
 	public function search_columns( array $columns, string $search, \WP_Query $query ): array {
 		$types = (array) $query->get( 'post_type' );
+		if ( in_array( 'revision', $types, true ) ) {
+			$parents = array_filter( array( $query->get( 'post_parent' ), ...(array) $query->get( 'post_parent__in' ) ) );
+			$types   = array() === $parents ? array( self::TEXT_TYPE ) : array_map( get_post_type( ... ), $parents );
+		}
 		if ( in_array( self::TEXT_TYPE, $types, true ) ) {
 			return array( 'post_title' );
 		}
 
 		return in_array( self::POST_TYPE, $types, true ) ? array_values( array_diff( $columns, array( 'post_excerpt' ) ) ) : $columns;
+	}
+
+	/** A list of posts in wp-admin can print it. */
+	public function hide_excerpt( string $excerpt, ?\WP_Post $post = null ): string {
+		return in_array( get_post_type( 'revision' === $post?->post_type ? $post->post_parent : $post ), array( self::POST_TYPE, self::TEXT_TYPE ), true ) ? '' : $excerpt;
 	}
 
 	public function hide_xmlrpc_text( array $data, array $post ): array {
@@ -777,18 +987,19 @@ trait ComponentTexts {
 			'kind' => 'tsx-file',
 			'file' => $file,
 		);
+		$hidden = array() !== $this->unseen( $file, array_keys( $entry['overrides'] ) );
 		if ( $history ) {
 			$post = get_post( $entry['post'] );
 			// The edits are live and exported even if someone deleted their document.
-			return null === $post ? null : $record + array(
+			return null === $post || $hidden ? null : $record + array(
 				'postId'     => $post->ID,
-				'title'      => $post->post_title,
+				'title'      => $this->files[ $file ]['shared'] ? $this->files[ $file ]['name'] : $post->post_title,
 				'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
 				'revisions'  => RevisionVersions::recent( $post ),
 			);
 		}
-		if ( ! $this->may_export( $file, $entry['overrides'] ) ) {
-			throw new HttpError( 403, 'component_text_hidden', 'This site has pending edits to text in ' . $file . ' that this account cannot see. Run spacepress sync as an administrator.' );
+		if ( $hidden ) {
+			throw new HttpError( 403, 'component_text_hidden', 'This site has pending edits to text that no page shows this account. Run spacepress sync as an administrator.' );
 		}
 
 		return $record + array(
@@ -797,22 +1008,27 @@ trait ComponentTexts {
 		);
 	}
 
-	/** An administrator can always pull. Anyone else only text that a page shows them. */
-	private function may_export( string $file, array $overrides ): bool {
-		if ( current_user_can( 'manage_options' ) ) {
-			return true;
-		}
-		$missing = array_flip( array_map( static fn ( string $key ): string => self::attribute_name( $file, $key ), array_keys( $overrides ) ) );
-		foreach ( $this->pages as $route => $page ) {
-			if ( isset( $page['components'][ $file ] ) && AppRouter::instance()?->can_edit_tsx( (string) $route ) ) {
-				$missing = array_diff_key( $missing, $this->visible( (string) $route )['values'] );
-			}
-			if ( array() === $missing ) {
-				return true;
+	/**
+	 * Edits whose file this build no longer has text of: it moved, went away, or opted out. No page
+	 * shows them, so only an administrator can tell what they are.
+	 */
+	private function left_behind(): array {
+		$out = array();
+		foreach ( current_user_can( 'manage_options' ) ? array_keys( wp_load_alloptions() ) : array() as $name ) {
+			$entry = str_starts_with( (string) $name, $this->prefix() ) ? get_option( $name ) : null;
+			$file  = is_array( $entry ) ? ( $entry['file'] ?? null ) : null;
+			if ( null !== $file && ! isset( $this->files[ $file ] ) && ! empty( $entry['overrides'] ) && empty( $entry['published'] ) ) {
+				$out[] = array(
+					'kind'      => 'tsx-file',
+					'file'      => $file,
+					'base'      => $entry['sourceHash'],
+					'overrides' => (object) $entry['overrides'],
+					'gone'      => true,
+				);
 			}
 		}
 
-		return false;
+		return $out;
 	}
 
 	private function install_texts(): void {

@@ -665,6 +665,8 @@ pub struct Compiler<'a, 'p> {
     editable_fields: HashMap<Span, EditableText<'a>>,
     /// Reads of an object's property that can show its text, and whether it goes straight into the markup.
     copy_reads: HashMap<Span, bool>,
+    /// Texts given to a prop that takes only some strings (`"New" | "Sale"`). Another one would not compile.
+    fixed_texts: HashSet<Span>,
     type_aliases: HashMap<(usize, String), TypeAlias>,
     duplicate_type_aliases: HashSet<(usize, String)>,
     annotation_depth: usize,
@@ -925,6 +927,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             block_components: &ext.block_components,
             editable_fields,
             copy_reads,
+            fixed_texts: HashSet::new(),
             type_aliases,
             duplicate_type_aliases,
             annotation_depth: 0,
@@ -5229,7 +5232,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             owner,
             field,
             component,
-        }) = self.editable_fields.get(&span).filter(|_| self.client.is_none())
+        }) = self
+            .editable_fields
+            .get(&span)
+            .filter(|_| self.client.is_none() && !self.fixed_texts.contains(&span))
         {
             if let Some(component) = component {
                 let current = self.current.clone();
@@ -5254,6 +5260,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         } else if let ExprKind::Member { obj, prop, .. } = &e.kind
             && out.ty.is_str()
             && self.client.is_none()
+            && !self.fixed_texts.contains(&span)
             && let Some(&shown) = self.copy_reads.get(&span)
             && let Ok(object) = self.attempt(|this| this.expr(obj))
         {
@@ -6209,6 +6216,30 @@ impl<'a, 'p> Compiler<'a, 'p> {
             "function {name}(): {ret} {{\n\tstatic $value;\n\treturn $value ??= {value};\n}}\n"
         );
         Ok(format!("\\SpacePressApp\\{name}()"))
+    }
+
+    /// Leaves out of the editor the component texts that a prop's type does not let anyone change.
+    fn note_fixed_texts(&mut self, props: &Expr, wants: &IndexMap<String, (Ty, bool)>) {
+        let ExprKind::Object(props) = &props.kind else { return };
+        for prop in props {
+            if let Prop::KV(PropKey::Static(name), value) = prop
+                && let Some((want, _)) = wants.get(name.as_str())
+                && !assignable(&Ty::Str, want)
+            {
+                let mut pending = vec![value];
+                while let Some(e) = pending.pop() {
+                    match &e.kind {
+                        ExprKind::Cond(_, a, b) | ExprKind::Logical(_, a, b) => pending.extend([&**a, &**b]),
+                        // A page's own fields are stored with its document, so those stay.
+                        ExprKind::Str(_) if self.editable_fields.get(&e.span).is_some_and(|t| t.component.is_none()) => {}
+                        ExprKind::Str(_) | ExprKind::Member { .. } => {
+                            self.fixed_texts.insert(e.span);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     /// Editable texts an object holds itself, by property.
@@ -8439,6 +8470,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         "use a function that takes one props object and returns JSX",
                     );
                 };
+                if let Some(Ty::Obj(wants)) = callable_argument(&params, 0).map(|t| t.non_null()) {
+                    self.note_fixed_texts(props_expr, &wants);
+                }
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
                 // `key` evaluates for its effects and is then dropped, as React drops it from props.

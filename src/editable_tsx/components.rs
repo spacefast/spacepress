@@ -28,7 +28,7 @@ pub struct ComponentFile {
     shared: bool,
     /// The fixed paths that can show each field: open pages, then guarded ones.
     shown_on: Vec<(BTreeSet<String>, BTreeSet<String>)>,
-    /// Fields that open pages without one fixed address can show too.
+    /// Fields that pages without one fixed address can show too.
     elsewhere: BTreeSet<usize>,
 }
 
@@ -409,10 +409,9 @@ pub fn settle(
         ) {
             let file = &mut files[file];
             let (open, closed) = &mut file.shown_on[field];
-            if guarded {
-                closed.insert(route.pattern.clone());
-            } else if route.is_literal() && route.page.is_some() {
-                open.insert(route.pattern.clone());
+            // A pattern such as `/team/:id` is no address to name.
+            if route.is_literal() && route.page.is_some() {
+                if guarded { closed } else { open }.insert(route.pattern.clone());
             } else {
                 file.elsewhere.insert(field);
             }

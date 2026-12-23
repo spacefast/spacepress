@@ -103,6 +103,18 @@ test('edit text of a shared component beside the page and sync it into its file'
   assert.equal((await saved).status(), 200);
   await shows('/story/', 'Closing again');
 
+  // Shared content has its own history. An earlier text comes back as an edit, which Undo takes away.
+  await closing.click();
+  await host.getByRole('button', { name: 'History of Closing banner', exact: true }).click();
+  const versions = host.getByRole('menuitem');
+  await expect(versions).toHaveCount(3);
+  if (process.env.SP_COMPONENT_SHOT) await page.screenshot({ path: process.env.SP_COMPONENT_SHOT + '.history.png', animations: 'disabled' });
+  await versions.last().click();
+  await expect(closing).toHaveText('Closing words');
+  await shows('/', 'Closing again');
+  await button('Undo').click();
+  await expect(closing).toHaveText('Closing again');
+
   await late.click();
   await late.fill('Closing late');
   await late.press('Enter');

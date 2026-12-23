@@ -275,11 +275,11 @@
 		const [open, setOpen] = useState(false);
 		const many = shared.pages.length > 1;
 		const mark = { color: 'var(--wp-block-synced-color, #7a00df)', fontWeight: 500 };
-		return el('div', { style: { padding: '8px 12px', width: 'max-content', maxWidth: 280 } },
-			el('p', { role: live ? 'status' : undefined, style: { margin: 0 } }, el('span', { style: mark }, shared.name), ' · ', many ? null : shared.where),
-			many ? el(Button, { variant: 'link', 'aria-expanded': open, onClick: () => setOpen(!open) }, shared.where) : null,
+		return el('div', { style: { padding: '8px 12px', width: 'max-content', maxWidth: 320 } },
+			el('p', { role: live ? 'status' : undefined, style: { margin: 0 } }, el('span', { style: mark }, shared.name), ' · ',
+				many ? el(Button, { variant: 'link', 'aria-expanded': open, onClick: () => setOpen(!open) }, shared.where) : shared.where),
 			many && open
-				? el('ul', { 'aria-label': shared.where, tabIndex: 0, style: { margin: '4px 0 0', maxHeight: 160, overflow: 'auto' } }, shared.pages.map((path) => el('li', { key: path, style: { margin: 0 } }, path)))
+				? el('ul', { 'aria-label': shared.where, tabIndex: 0, style: { margin: '4px 0 0', padding: 0, listStyle: 'none', maxHeight: 160, overflow: 'auto' } }, shared.pages.map((path) => el('li', { key: path, style: { margin: 0 } }, path)))
 				: null
 		);
 	}
@@ -339,7 +339,7 @@
 				const old = changes.current.at(-1);
 				changes.current = adapter ? [props] : [...changes.current, props];
 				// The sidebar and Undo can move the item a popover belongs to.
-				const stay = (current) => (current && movedItem(current.path, fields, old, props) ? null : current);
+				const stay = (current) => (current && [current.path, current.label].some((path) => path && movedItem(path, fields, old, props)) ? null : current);
 				setLink(stay);
 				setItem(stay);
 			}, [attributes]);
@@ -388,7 +388,7 @@
 				node.replaceChildren(template.content);
 				setLocked(nextLocked());
 				for (const target of node.querySelectorAll(FIELD)) {
-					target.toggleAttribute('data-sp-shared', !!sharedBy(pathOf(target)));
+					target.toggleAttribute('data-sp-shared', sharedBy(pathOf(target))?.alone === false);
 				}
 				setShared((current) => {
 					const anchor = current && Array.from(node.querySelectorAll(FIELD)).find((target) => pathOf(target) === current.path);
@@ -508,7 +508,7 @@
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
 				// The canvas still shows the item where it was, so this path is another item's by now.
-				if ((path || itemPath) && movedSinceShown(path || itemPath)) {
+				if ([path, itemPath, url?.dataset.spEditUrl, url && labelOf(url)].some((at) => at && movedSinceShown(at))) {
 					setShared(null);
 					setLink(null);
 					setItem(null);

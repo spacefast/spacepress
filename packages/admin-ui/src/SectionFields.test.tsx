@@ -81,6 +81,15 @@ describe("content that other pages show too", () => {
     expect(screen.getByLabelText("Heading")).toHaveValue("Open studio");
   });
 
+  it("is one group with every page of the texts in it, and the host's controls", () => {
+    const all = { where: "Also on 4 other pages", pages: ["/es/", "/members/", "/pricing/", "/story/"] };
+    const names = { ...mixed, link_url_1: { ...mixed.link_url_1, shared: { ...shared, id: 11, all } }, link_text_1: { ...mixed.link_text_1, shared: { ...shared, id: 11, where: "Also on /members/", pages: ["/members/"], all } } };
+    render(<SectionFields {...props} fields={names} active={{ path: "heading_1" }} renderShared={({ id, name }) => <button type="button">{`History of ${name} ${id}`}</button>} />);
+    const group = screen.getByRole("region", { name: "Closing banner" });
+    expect(within(group).getByText(all.where)).toBeInTheDocument();
+    expect(within(group).getByRole("button", { name: "History of Closing banner 11" })).toBeInTheDocument();
+  });
+
   it("is marked in the outline where it is a whole section", () => {
     render(<SectionFields {...props} fields={{ ...mixed, heading_2: { ...fields.heading_2!, shared }, plans: { ...fields.plans!, shared } }} />);
     const [own, whole] = within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button");

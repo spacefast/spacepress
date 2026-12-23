@@ -938,6 +938,29 @@ fn read_page_file(project: &Path, path: &Path) -> Result<Option<String>, String>
     }
 }
 
+/// Edits as data: never source code or byte spans from the server.
+fn edits_json(record: &Value) -> Result<String, String> {
+    let edits = json!({ "file": record["file"], "base": record["base"], "overrides": record["overrides"] });
+    serde_json::to_string_pretty(&edits).map_err(|e| e.to_string())
+}
+
+fn kept_edits(project: &Path, extension: &str, content: &str) -> PathBuf {
+    project
+        .join(super::CONFLICTS)
+        .join(format!("page-{}.{extension}", bytes_digest(content.as_bytes())))
+}
+
+/// Writes a copy for review. None when it is there already.
+fn keep_edits(project: &Path, extension: &str, content: &str) -> Result<Option<PathBuf>, String> {
+    let copy = kept_edits(project, extension, content);
+    check_sync_path(project, &copy).map_err(|e| e.to_string())?;
+    if copy.exists() {
+        return Ok(None);
+    }
+    write_atomic(&copy, content.as_bytes())?;
+    Ok(Some(copy))
+}
+
 /// Page files belong to the app router. Publish sends file changes to the site, and sync only
 /// brings edits back. Never let a site name anything outside the configured app's existing pages and
 /// the component files they import.
@@ -974,6 +997,17 @@ fn sync_page(
     }
     let path = root.join(file);
     let name = report.rel(&path);
+    if component && record["gone"] == true {
+        // The running build has no such text, so there is no literal to change and nothing to publish.
+        // Keep what the editors wrote, once.
+        if !check && let Some(copy) = keep_edits(project, "json", &edits_json(record)?)? {
+            report.note(format!(
+                "{name} no longer has text an editor saved. Their edits are kept at {}.",
+                report.rel(&copy)
+            ));
+        }
+        return Ok(());
+    }
     let local = read_page_file(project, &path)?;
     // The site knows the last published file. Between publishes a second editor save must
     // also recognize the last pull, shared with sf sync --pages for this site and route.
@@ -993,8 +1027,7 @@ fn sync_page(
     let mut conflict = |reason: &str| -> Result<(), String> {
         if !check {
             let (extension, content) = if tsx {
-                let edits = json!({ "file": file, "base": base, "overrides": record["overrides"] });
-                ("json", serde_json::to_string_pretty(&edits).map_err(|e| e.to_string())?)
+                ("json", edits_json(record)?)
             } else {
                 (
                     "md",
@@ -1004,13 +1037,8 @@ fn sync_page(
                         .to_owned(),
                 )
             };
-            let copy = project
-                .join(super::CONFLICTS)
-                .join(format!("page-{}.{extension}", bytes_digest(content.as_bytes())));
-            check_sync_path(project, &copy).map_err(|e| e.to_string())?;
-            if !copy.exists() {
-                write_atomic(&copy, content.as_bytes())?;
-            }
+            keep_edits(project, extension, &content)?;
+            let copy = kept_edits(project, extension, &content);
             report.note(format!(
                 "Review the site's edits at {} before publishing.",
                 report.rel(&copy)
@@ -2271,6 +2299,31 @@ mod tests {
         assert_eq!(read("components/a.tsx"), text.replace("Text", "Changed"));
         assert_eq!(read("components/unused.tsx"), text);
         assert_eq!(std::fs::read_to_string(project.join("outside.tsx")).unwrap(), text);
+    }
+
+    #[test]
+    fn edits_of_text_the_build_no_longer_has_are_kept_and_stop_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let record = json!({ "kind": "tsx-file", "file": "components/moved.tsx", "base": "c".repeat(64),
+            "overrides": { "text_1": "Left behind" }, "gone": true });
+        let pull = |check: bool| {
+            let mut report = Report::new(project);
+            sync_page(project, &project.join("sp"), "site", &record, check, &mut report).unwrap();
+            assert!(report.conflicts.is_empty() && report.pending.is_empty());
+            report.notes.len()
+        };
+        let conflicts = project.join(crate::sync::CONFLICTS);
+        // The check before a push writes nothing.
+        assert_eq!(pull(true), 0);
+        assert!(!conflicts.exists());
+        assert_eq!(pull(false), 1);
+        let copies: Vec<_> = std::fs::read_dir(&conflicts).unwrap().map(|f| f.unwrap().path()).collect();
+        assert_eq!(copies.len(), 1);
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&copies[0]).unwrap()).unwrap();
+        assert_eq!(kept["overrides"]["text_1"], "Left behind");
+        // It is said once, not on every sync.
+        assert_eq!(pull(false), 0);
     }
 
     #[test]

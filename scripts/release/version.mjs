@@ -37,6 +37,12 @@ export async function releaseVersion(requested, readManifest = (file) => readFil
       if (wanted !== version) throw new Error(`${file} pins ${name}@${wanted}; platform compiler packages must be exactly ${version}.`);
     }
   }
+  // The series (major.minor) an app is built for; `spacepress doctor` and the runtime compare it.
+  const series = version.split('.', 2).join('.');
+  for (const [file, declared] of [['src/platform.rs', /\bSERIES: &str = "([^"]+)"/], ['runtime/SpacePress/Schema.php', /\bSERIES\s*=\s*'([^']+)'/]]) {
+    const found = (await readManifest(file)).match(declared)?.[1];
+    if (found !== series) throw new Error(`${file} declares series ${found}, but Cargo.toml is ${version}. Set it to ${series} and keep the previous series compatible.`);
+  }
   if (requested && requested.replace(/^v/, '') !== version) throw new Error(`Requested release ${requested} differs from package version ${version}.`);
   return version;
 }

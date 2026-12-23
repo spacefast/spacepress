@@ -46,10 +46,15 @@ impl Compiler<'_, '_> {
             );
         }
         if matches!(name, "BigInt64Array" | "BigUint64Array") {
+            let kind = name.trim_end_matches("Array");
             return err_help(
                 span,
                 format!("`{name}` isn't supported"),
-                "use a DataView with getBigUint64/setBigUint64, or a Uint8Array",
+                if self.in_javascript() {
+                    format!("use a DataView with get{kind}/set{kind}, or a Uint8Array")
+                } else {
+                    format!("use a Buffer with read{kind}BE/write{kind}BE, or a Uint8Array")
+                },
             );
         }
         if !self.in_javascript() && !crate::eval::TYPED_BINARY_GLOBALS.contains(&name) {

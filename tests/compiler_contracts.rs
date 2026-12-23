@@ -1747,7 +1747,13 @@ fn binary_globals_refuse_shared_memory_and_typed_code_with_fixes() {
             "helper.mjs",
             "export function make(){ return new BigUint64Array(1); }",
             "`BigUint64Array` isn't supported",
-            "DataView",
+            "a DataView with getBigUint64/setBigUint64",
+        ),
+        (
+            "helper.ts",
+            "export function make(): string { return String(new BigInt64Array(1)); }",
+            "`BigInt64Array` isn't supported",
+            "a Buffer with readBigInt64BE/writeBigInt64BE",
         ),
         (
             "helper.mjs",

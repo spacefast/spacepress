@@ -202,8 +202,31 @@ export function bufferVariableInts() {
   return out;
 }
 
-export function bufferWriteBigInt64() {
+export function bufferVariableIntsNeedAnOffset() {
   const out = [];
+  for (const sign of ["Int", "UInt", "Uint"]) for (const order of ["LE", "BE"]) for (const n of [1, 2, 3, 4, 5, 6]) {
+    const backing = Buffer.alloc(12, 0x77);
+    const b = backing.subarray(2, 10);
+    out.push([caught(() => b[`write${sign}${order}`](1, undefined, n)), caught(() => b[`read${sign}${order}`](undefined, n)), backing.toString("hex")]);
+  }
+  return out;
+}
+
+export function bufferVariableIntFractions() {
+  const out = [];
+  for (const order of ["LE", "BE"]) for (const n of [5, 6]) {
+    for (const value of [-0.125, -0.5, -1, -1.5, -(2 ** 32), -(2 ** 32) - 0.5, -(2 ** 33) - 0.75, 2 ** 32 + 0.5]) {
+      const backing = Buffer.alloc(12, 0x77);
+      const b = backing.subarray(2, 10);
+      out.push([b[`writeInt${order}`](value, 1, n), backing.toString("hex"), b[`readInt${order}`](1, n)]);
+    }
+  }
+  return out;
+}
+
+export function bufferWriteBigInt64() {
+  const wrapped = Buffer.alloc(10, 0x66);
+  const out = [wrapped.writeBigUInt64BE({ valueOf: () => 258n }, 1), wrapped.toString("hex")];
   const values = [0n, -1n, 2n ** 63n - 1n, 2n ** 63n, -(2n ** 63n), -(2n ** 63n) - 1n, 2n ** 64n - 1n, 2n ** 64n, 10n ** 30n, 0x0102030405060708n, 1];
   for (const method of ["writeBigInt64LE", "writeBigInt64BE", "writeBigUInt64LE", "writeBigUInt64BE", "writeBigUint64LE", "writeBigUint64BE"]) {
     for (const value of values) {

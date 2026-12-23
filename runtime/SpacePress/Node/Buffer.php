@@ -436,8 +436,13 @@ final class Buffer {
 		$int = self::int( $name );
 		if ( null !== $int ) {
 			[$size, $signed, $big, $write] = $int;
-
-			$size ??= self::offset( $arg( $write ? 2 : 1 ), 'byteLength', 1, 6 );
+			if ( null === $size ) {
+				$size = self::offset( $arg( $write ? 2 : 1 ), 'byteLength', 1, 6 );
+				// Only the fixed-width methods default to offset 0.
+				if ( JsUndefined::Value === $arg( $write ? 1 : 0 ) ) {
+					throw self::type( 'offset', 'number', JsUndefined::Value );
+				}
+			}
 			return $write ? self::write_int( $buffer, $size, $signed, $big, $arg( 0 ), $arg( 1 ) ) : self::read_int( $buffer, $size, $signed, $big, $arg( 0 ) );
 		}
 		return match ( $name ) {
@@ -800,8 +805,10 @@ final class Buffer {
 		if ( $value > $max || $value < $min ) {
 			throw self::range( 'value', ">= $min and <= $max", $value );
 		}
-		$at    = self::at( $buffer, $offset, $size );
-		$bytes = substr( pack( 'P', is_nan( (float) $value ) ? 0 : (int) $value ), 0, $size );
+		$at = self::at( $buffer, $offset, $size );
+		// Node truncates a fraction in the low 32 bits and floors it in the bits above them.
+		$bits  = is_nan( (float) $value ) ? 0 : (int) floor( $value / 2 ** 32 ) << 32 | (int) $value & 0xFFFFFFFF;
+		$bytes = substr( pack( 'P', $bits ), 0, $size );
 		self::put( $buffer, $at, $big ? strrev( $bytes ) : $bytes );
 		return $at + $size;
 	}
@@ -814,6 +821,7 @@ final class Buffer {
 	}
 
 	private static function write_big( JsTypedArray $buffer, mixed $value, mixed $offset, string $format, bool $signed = false ): int {
+		$value = Js::primitive( $value, 'number' );
 		if ( ! $value instanceof JsBigInt ) {
 			throw new JsError( 'Cannot mix BigInt and other types, use explicit conversions', 'TypeError' );
 		}

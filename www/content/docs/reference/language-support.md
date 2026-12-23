@@ -1126,7 +1126,7 @@ In typed TypeScript a recursive `const` arrow needs its type before its body com
 
 Diagnostic `F4001`
 
-PHP requests share no memory between threads, so SharedArrayBuffer and Atomics have no meaning. Use ArrayBuffer. BigInt64Array and BigUint64Array are refused the same way; use DataView getBigUint64/setBigUint64.
+PHP requests share no memory between threads, so SharedArrayBuffer and Atomics have no meaning. Use ArrayBuffer. BigInt64Array and BigUint64Array are refused the same way; use Buffer readBigInt64BE/writeBigInt64BE and their BigUint64 and LE forms, or DataView getBigInt64/setBigInt64 and their BigUint64 forms in imported JavaScript.
 
 [Test `tests/fixtures/reject-shared-array-buffer`](https://github.com/spacefast/spacepress/tree/main/tests/fixtures/reject-shared-array-buffer)
 

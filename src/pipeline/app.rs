@@ -1211,8 +1211,18 @@ pub(super) fn register(
                     },
                     _ => None,
                 };
-                if let (Some(until), Some(load)) = (part("until"), part("load")) {
-                    file.kept = Some((String::new(), String::new()));
+                let built = match kept {
+                    Value::Object(o) => match o.borrow().get("built") {
+                        Some(Value::Num(n)) => Some(*n as u64),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let (Some(built), Some(until), Some(load)) = (built, part("until"), part("load")) {
+                    file.kept = Some(crate::schema::Kept {
+                        built,
+                        ..Default::default()
+                    });
                     for (closure, part) in [(until, KeptPart::Until), (load, KeptPart::Load)] {
                         ext.roots.push(Root {
                             closure,
@@ -1228,7 +1238,7 @@ pub(super) fn register(
                     diagnostics.push(
                         Diag::new(
                             export_at(program, *module, "kept"),
-                            "`kept` needs two functions, `until` and `load`",
+                            "`kept` needs `built`, a number, and two functions, `until` and `load`",
                         )
                         .help("data/build.mjs writes it for an imported getStaticProps; run the build again")
                         .phase(crate::diag::Code::Schema),
@@ -2009,10 +2019,10 @@ pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
         }
         Slot::AppKept { file, part } => {
             let kept = &mut app.files.get_mut(file).expect("app file").kept;
-            let (until, load) = kept.as_mut().expect("kept page");
+            let kept = kept.as_mut().expect("kept page");
             *match part {
-                KeptPart::Until => until,
-                KeptPart::Load => load,
+                KeptPart::Until => &mut kept.until,
+                KeptPart::Load => &mut kept.load,
             } = name.to_string();
         }
         Slot::AppHandler { file, method } => {

@@ -271,17 +271,6 @@ eq(
 	)
 );
 
-// An address as Node sends it. Any that is written out already stays byte for byte.
-$normalized = static fn ( string $url ): string => ( new ReflectionMethod( Fetch::class, 'normalized' ) )->invoke( null, $url );
-foreach ( array(
-	'https://api.example/a b?q=c d#e f' => 'https://api.example/a%20b?q=c%20d#e%20f',
-	' https://api.example/é "x" '      => 'https://api.example/%C3%A9%20%22x%22',
-	'https://API.example/%zz/%20?a[]=1' => 'https://API.example/%zz/%20?a[]=1',
-	'not an address'                    => 'not an address',
-) as $written => $sent ) {
-	eq( "fetch() sends $written", $normalized( $written ), $sent );
-}
-
 // Location resolution, RFC 3986 §5.2: query-only and fragment-only references keep the base path.
 foreach ( array(
 	array( 'https://api.example/items/42', '?page=2', 'https://api.example/items/42?page=2' ),
@@ -500,7 +489,7 @@ while (true) {
 				} elseif ($route === '/no-content') {
 					$resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
 					$c['queue'][] = [$now, $resp];
-				} elseif ($route === '/echo') {
+				} elseif ($route === '/echo' || str_starts_with($route, '/echo/')) {
 					$payload = json_encode([
 						'method' => $c['method'],
 						'path' => $c['path'],
@@ -583,6 +572,35 @@ Fetch::$configure_curl = static function ( \CurlHandle $curl, string $url ): voi
 };
 
 try {
+	// What reaches the server for each address. No text in a path may choose another one.
+	$sent = static fn ( string $url ): string => (string) JsJobs::run( static fn () => JsJobs::async( static fn () => JsJobs::await( JsJobs::await( Fetch::call( $url ) )->json() )->p['path'] ), array() );
+	// An address that needs nothing goes out as cURL sends it by itself, which resolves the dots.
+	$plain = static function ( string $url ): string {
+		$curl = curl_init( str_replace( 'https://async-origin.example', 'http://127.0.0.1', $url ) );
+		curl_setopt( $curl, CURLOPT_RETURNTRANSFER, true );
+		curl_setopt( $curl, CURLOPT_PROXY, '' );
+		return json_decode( (string) curl_exec( $curl ), true )['path'];
+	};
+	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '/é', '/a/../b', '/a/%2e%2e/b' ) as $written ) {
+		eq( "fetch() of $written is cURL's own", $sent( "$test_origin/echo$written" ), $plain( "$test_origin/echo$written" ) );
+	}
+	// Beside something to encode, every other byte stays, the dots included.
+	foreach ( array(
+		'/a b?q=c d'           => '/a%20b?q=c%20d',
+		'/é "x"'               => '/%C3%A9%20"x"',
+		"/a\tb\n"              => '/a%09b%0A',
+		'/a/..\\b\\c'          => '/a/..%5Cb%5Cc',
+		'/a/../b c'            => '/a/../b%20c',
+		'/a/%2E%2E/b c'        => '/a/%2E%2E/b%20c',
+		'/a/%2E./é\\'           => '/a/%2E./%C3%A9%5C',
+		'/a/%252e%252e/%20b c' => '/a/%252e%252e/%20b%20c',
+	) as $written => $received ) {
+		eq( 'fetch() of ' . json_encode( $written, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ), $sent( "$test_origin/echo$written" ), "/echo$received" );
+	}
+	$encoded = ( new ReflectionMethod( Fetch::class, 'encoded' ) )->invoke( ... );
+	eq( 'a host with other letters is written as DNS has it', $encoded( null, 'https://bücher.example:8443/a/../ü' ), 'https://xn--bcher-kva.example:8443/a/../ü' );
+	eq( 'a \\ in the host stays, and is refused', $code( $encoded( null, 'https://public.example\\@é.example/ x' ) ), 'sp_fetch_credentials_denied' );
+
 	// The download proxy uses the same pinned transport, but verifies the full file before responding.
 	$binary = "\xEF\xBB\xBF\xFF\xFE\x00\x80\x81";
 	$digest = hash( 'sha256', $binary );

@@ -8,7 +8,7 @@ declare(strict_types=1);
  * stand-in CMS whose answers this script writes, and a must-use plugin recording purges. WP-Cron runs
  * only when this script starts it, and time passes by moving the stored deadline.
  *
- *   SP_WP_THEMES=1 php tests/php/revalidate.php <wp-content dir> [wp-content dir of a build with another loader]
+ *   SP_WP_THEMES=1 php tests/php/revalidate.php <wp-content dir> [wp-content dir of a build with another loader, and of the first one built again]
  */
 
 if ( ( $argv[1] ?? '' ) === '--cms' ) {
@@ -221,7 +221,15 @@ eq( 'it is refreshed like the others', $get( '/posts/a/' )['text'], 'post a' );
 $cron();
 eq( 'in the background', $get( '/posts/a/' )['text'], 'post a, again' );
 $say( array( '/posts/broken' => array( 500, array() ) ) );
-eq( 'a path that never loaded is an error, not an empty page', $get( '/posts/broken/' )['status'], 500 );
+$count = count( $asked() );
+eq( 'a path that never loaded is an error, not an empty page', array( $get( '/posts/broken/' )['status'], $get( '/posts/broken/' )['status'] ), array( 500, 500 ) );
+eq( 'and the CMS isn\'t asked again for each visit', count( $asked() ) - $count, 1 );
+$broken = 'sp_static_n' . ( crc32( '/posts/broken' ) % \SpacePress\Render\Revalidate::SLOTS );
+$left   = $option( $broken )['until'] - time();
+check( 'for a few seconds', $left > 0 && $left <= 10, $left );
+$say( array( '/posts/broken' => $props( 'mended' ) ) );
+$expire( $broken );
+eq( 'after which it can load', $get( '/posts/broken/' )['text'], 'mended' );
 
 $say( array( '/posts/caf%C3%A9' => $props( 'coffee' ) ) );
 eq( 'an address with other letters loads', $get( '/posts/caf%C3%A9/' )['text'], 'coffee' );
@@ -345,7 +353,10 @@ eq( 'simultaneous first visits all get the answer', array_map( static fn ( $c ) 
 eq( 'from one request', count( $asked() ) - $count, 1 );
 
 $say( array( '/posts/a%20b' => $props( 'spaced' ) ) );
-eq( 'an address with a space reaches the CMS as Node sends it', $get( '/posts/a%20b/' )['text'], 'spaced' );
+eq( 'an address with a space reaches the CMS', $get( '/posts/a%20b/' )['text'], 'spaced' );
+$get( '/posts/..%5Cadmin%5Cusers/' );
+$last = $asked();
+eq( 'a visitor can\'t point the loader at another path', end( $last ), '/posts/..%5Cadmin%5Cusers Bearer secret-token' );
 
 // One lock that can't be taken doesn't stop the run's other events.
 $expire( $home );
@@ -380,11 +391,20 @@ if ( isset( $argv[2] ) ) {
 	$say( array( '/posts/a' => $props( 'old shape', 0 ) ) );
 	delete_option( $slot( '/posts/a' ) );
 	eq( 'an answer kept for ever', $get( '/posts/a/' )['text'], 'old shape' );
-	$from = glob( "$argv[2]/plugins/spacepress-app-*/sp/app" )[0];
-	$to   = glob( WP_PLUGIN_DIR . '/spacepress-app-*/sp/app' )[0];
-	foreach ( array( 'functions.php', 'functions.map.php', 'schema.php' ) as $part ) {
-		copy( "$from/$part", "$to/$part" );
-	}
+	$install = static function ( string $content ): void {
+		$from = glob( "$content/plugins/spacepress-app-*/sp/app" )[0];
+		$to   = glob( WP_PLUGIN_DIR . '/spacepress-app-*/sp/app' )[0];
+		foreach ( array( 'functions.php', 'functions.map.php', 'schema.php' ) as $part ) {
+			copy( "$from/$part", "$to/$part" );
+		}
+	};
+	$code    = static fn (): string => (string) file_get_contents( glob( WP_PLUGIN_DIR . '/spacepress-app-*/sp/app/functions.php' )[0] );
+	$before  = $code();
+	$install( $argv[3] );
+	eq( 'the same app built again has the same code', $code(), $before );
+	$say( array( '/posts/a' => $props( 'changed since', 0 ) ) );
+	eq( 'and drops it too', $get( '/posts/a/' )['text'], 'changed since' );
+	$install( $argv[2] );
 	$say( array( '/posts/a' => $props( 'new shape', 0 ) ) );
 	eq( 'is gone once a new build changes the loader', $get( '/posts/a/' )['text'], 'second build: new shape' );
 }

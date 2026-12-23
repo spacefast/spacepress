@@ -1363,7 +1363,7 @@ pub struct App {
     pub files: IndexMap<String, AppFile>,
     /// Compiled component and helper changes must invalidate cached images even if the schema is unchanged.
     pub image_revision: Option<String>,
-    /// Changes with any compiled function, so an answer a page kept for another build is dropped.
+    /// Changes with any compiled function and with each `Kept::built`, so an answer kept for another build is dropped.
     pub kept_revision: Option<String>,
     /// Content-owned pages (`page.md`), by URL path: what the site stores as a WordPress Page.
     pub content: IndexMap<String, crate::content_page::Page>,
@@ -1521,6 +1521,16 @@ pub struct RoutePlan {
     pub fixed_purge: bool,
 }
 
+/// `export const kept`, which data/build.mjs writes for an imported `getStaticProps`.
+#[derive(Debug, Clone, Default)]
+pub struct Kept {
+    /// When data/build.mjs wrote the page.
+    pub built: u64,
+    /// The compiled functions.
+    pub until: String,
+    pub load: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AppFile {
     /// A card runs independently of the page and keeps its own read set.
@@ -1546,8 +1556,8 @@ pub struct AppFile {
     /// `export const prerender = true | false` (pages): `None` when the page says nothing, so it
     /// follows the config's `output`.
     pub prerender: Option<bool>,
-    /// `export const kept` (pages): the compiled `until` and `load`.
-    pub kept: Option<(String, String)>,
+    /// `export const kept` (pages).
+    pub kept: Option<Kept>,
     /// `export const revalidate = 60` (pages): how long shared caches may keep the page, in seconds.
     pub revalidate: Option<u32>,
     /// `export async function staticParams()`: the compiled function listing a dynamic page's params.

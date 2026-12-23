@@ -1,4 +1,5 @@
 export const kept = {
+  built: 1,
   until: () => 0,
   load: async () => JSON.stringify({ text: "slow", revalidate: 60 }),
 };

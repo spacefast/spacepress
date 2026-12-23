@@ -230,14 +230,15 @@ final class Fetch {
 					if ( null !== $signal && $signal->aborted ) {
 						throw Js::throwable( $signal->reason );
 					}
-					$url                     = self::normalized( $url );
+					$written                 = $url;
+					$url                     = self::encoded( $url );
 					[$host, $port, $address] = self::target( $url, $hosts );
 					$remaining               = $deadline - microtime( true );
 					if ( $remaining <= 0.0 ) {
 						throw self::refuse( 'sp_fetch_timeout', 'The fetch target did not answer in time.' );
 					}
 					$result = JsJobs::await(
-						self::start_hop( $url, $host, $port, $address, $method, $headers, $body, $redirect, $hop, $deadline, $remaining, $max, $signal )
+						self::start_hop( $url, $host, $port, $address, $method, $headers, $body, $redirect, $hop, $deadline, $remaining, $max, $signal, $url !== $written )
 					);
 					if ( $result instanceof FetchResponse ) {
 						return $result;
@@ -269,9 +270,26 @@ final class Fetch {
 		);
 	}
 
-	/** An address as Node sends it: a space, a quote or a letter outside ASCII is encoded. Any other stays as written. */
-	private static function normalized( string $url ): string {
-		return 1 === preg_match( '/[^\x21-\x7E]|["\'<>`{}\\\\]/', $url ) ? (string) ( JsUrl::parse( $url ) ?? $url ) : $url;
+	/**
+	 * An address with a space, a control character or a `\` after its host, percent-encoded so that it can be
+	 * sent. Any other stays as written.
+	 *
+	 * Node parses the address instead, which makes `\` a `/`, resolves `..` and `%2e%2e`, and trims spaces. Apps
+	 * put a visitor's text in addresses, and `/posts/..\admin` must not ask for `/admin` with the site's token.
+	 */
+	private static function encoded( string $url ): string {
+		if ( 1 !== preg_match( '~\A(https://)([^/?#]*)(.*)\z~is', $url, $parts ) ) {
+			return $url;
+		}
+		[, $scheme, $host, $rest] = $parts;
+		if ( 1 === preg_match( '/[\x80-\xFF]/', $host ) && false === strpbrk( $host, '@\\' ) ) {
+			$host = JsUrl::parse( $scheme . $host )?->get( 'host' ) ?? $host;
+		}
+		if ( 1 === preg_match( '/[\x00-\x20\x7F\\\\]/', $rest ) ) {
+			$rest = preg_replace_callback( '/[^\x21-\x5B\x5D-\x7E]/', static fn ( array $m ): string => rawurlencode( $m[0] ), $rest );
+		}
+
+		return $scheme . $host . $rest;
 	}
 
 	/**
@@ -633,12 +651,17 @@ final class Fetch {
 		float $remaining,
 		int $max_body,
 		?JsAbortSignal $signal,
+		bool $as_is,
 	): JsPromise {
 		if ( ! function_exists( 'curl_multi_init' ) || ! function_exists( 'curl_init' ) ) {
 			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL extension to pin the checked address.' );
 		}
 		$curl    = self::pinned_curl( $url, $host, $port, $address, $remaining );
-		$options = array( CURLOPT_ENCODING => '' );
+		$options = array(
+			CURLOPT_ENCODING   => '',
+			// cURL resolves dot segments, `%2e%2e` too. Not beside what encoded() let through.
+			CURLOPT_PATH_AS_IS => $as_is,
+		);
 		if ( 'HEAD' === $method ) {
 			$options[ CURLOPT_NOBODY ]        = true;
 			$options[ CURLOPT_CUSTOMREQUEST ] = 'HEAD';

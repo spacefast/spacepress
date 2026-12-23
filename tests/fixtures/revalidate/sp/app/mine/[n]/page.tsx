@@ -2,6 +2,7 @@ import { get_current_user_id } from "spacepress/server/wp";
 import { load, note } from "../../../components/load.js";
 
 export const kept = {
+  built: 1,
   until: () => 0,
   load: async ({ params }: { params: { n: string } }) => String(await load(`/mine/${params.n}`)),
 };

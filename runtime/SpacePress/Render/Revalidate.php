@@ -28,7 +28,7 @@ use SpacePress\Wp\Runtime;
  * An answer another build kept counts as missing.
  *
  * Addresses the build didn't list share SLOTS options, so visitors can't make the site store more than
- * that: two addresses with the same slot take turns. Ones that don't exist have slots of their own.
+ * that: two addresses with the same slot take turns. Ones that don't exist or fail have slots of their own.
  */
 final class Revalidate {
 
@@ -41,13 +41,15 @@ final class Revalidate {
 	public const MAX_PATH = 1000;
 	/** Seconds an address that doesn't exist is remembered, at most. */
 	public const MISSING = 60;
+	/** Seconds an address whose loader failed is remembered. Its visitors get the error without asking again. */
+	public const FAILED = 10;
 	/** Refreshes waiting at once. */
 	public const WAITING = 100;
 	/** Seconds before a failed refresh is tried again: the answer's own window within these, as in Next.js. */
 	private const RETRY = array( 3, 30 );
 	/** Seconds a first visit waits for another one that is loading the same address. */
 	private const WAIT = 5;
-	/** Option names are this and the path's hash, or `u<slot>` for an unlisted path and `n<slot>` for one not found. */
+	/** Option names are this and the path's hash, or `u<slot>` for an unlisted path and `n<slot>` for one not found or failed. */
 	private const PREFIX = 'sp_static_';
 
 	public static function register(): void {
@@ -76,6 +78,9 @@ final class Revalidate {
 		} elseif ( $visit && self::old( $kept ) && self::waiting() < self::WAITING ) {
 			// WordPress drops an event that is already waiting.
 			wp_schedule_single_event( time(), self::ACTION, array( self::build(), $path ) );
+		}
+		if ( isset( $kept['failed'] ) ) {
+			throw new \RuntimeException( "$path could not be loaded a moment ago, and is not asked for again yet" );
 		}
 		if ( $visit && null !== $kept['until'] ) {
 			Cache::limit( $kept['until'] );
@@ -126,12 +131,27 @@ final class Revalidate {
 		}
 	}
 
-	/** An unlisted path's first answer. Simultaneous visits wait for the first of them. */
+	/**
+	 * An unlisted path's first answer. Simultaneous visits wait for the first of them.
+	 *
+	 * @throws \Throwable What the loader throws.
+	 */
 	private static function first( array $code, JsObject $input, string $path ): array {
 		$ran  = false;
 		$load = static function () use ( $code, $input, $path, &$ran ): array {
 			$ran = true;
-			return self::keep( null, $path, false, self::load( $code, $input ) );
+			try {
+				return self::keep( null, $path, false, self::load( $code, $input ) );
+			} catch ( \Throwable $error ) {
+				$failed = array(
+					'build'  => self::build(),
+					'path'   => md5( $path ),
+					'failed' => true,
+					'until'  => time() + self::FAILED,
+				);
+				update_option( self::missing( $path ), $failed, false );
+				throw $error;
+			}
 		};
 		try {
 			return Runtime::plugin()->connection()->locked( self::lock( $path ), self::WAIT, static fn (): array => self::stored( $path, 0, true ) ?? $load() );
@@ -229,7 +249,7 @@ final class Revalidate {
 		return Seam::asViewer( new Viewer( null ), static fn (): mixed => JsJobs::run( $function( ... ), array( $input ) ) );
 	}
 
-	/** Changes with the build's compiled code, the loader and the page included. */
+	/** Changes with the build's compiled code and with each run of data/build.mjs. */
 	private static function build(): string {
 		return (string) ( Runtime::plugin()?->schema->app()['keptRevision'] ?? '' );
 	}

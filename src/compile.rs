@@ -14189,6 +14189,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Err(d);
         }
+        self.kept_refuses(span, "private files")?;
         if self.fx().db_mode.is_restricted() {
             return Err(Diag::new(
                 span,

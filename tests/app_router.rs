@@ -6707,15 +6707,22 @@ fn a_page_keeps_its_answer_and_refreshes_it_in_the_background() {
     )
     .unwrap();
     build(&next);
+    // What data/build.mjs changes when nothing else did.
+    let again = fixture("revalidate", "cron-again");
+    let page = again.join("sp/app/page.tsx");
+    let source = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, source.replace("built: 1", "built: 2")).unwrap();
+    build(&again);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/revalidate.php"))
         .arg(project.join("sp/dist/wp-content"))
         .arg(next.join("sp/dist/wp-content"))
+        .arg(again.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .output()
         .unwrap();
-    for built in [&project, &next] {
+    for built in [&project, &next, &again] {
         let _ = std::fs::remove_dir_all(built);
     }
     assert!(
@@ -6762,7 +6769,7 @@ fn a_page_with_a_shared_window_is_not_prebuilt() {
 fn revalidate_refuses_what_it_cannot_keep() {
     let kept = |imports: &str, load: &str| {
         format!(
-            "{imports}export const kept = {{ until: () => 0, load: {load} }};\nexport default function P({{ kept }}: {{ kept: string | null }}) {{ return <p>{{kept}}</p>; }}\n"
+            "{imports}export const kept = {{ built: 1, until: () => 0, load: {load} }};\nexport default function P({{ kept }}: {{ kept: string | null }}) {{ return <p>{{kept}}</p>; }}\n"
         )
     };
     let shown_to_all = "every visitor gets the same answer";
@@ -6783,6 +6790,11 @@ fn revalidate_refuses_what_it_cannot_keep() {
             "`db`",
         ),
         (
+            "import { inbox } from \"../server\";\n",
+            "async () => await inbox.readText(1)",
+            "private files",
+        ),
+        (
             "import { useFormState } from \"spacepress/app\";\nimport { say } from \"../server\";\n",
             "async () => JSON.stringify(useFormState(say))",
             "`useFormState()`",
@@ -6799,7 +6811,7 @@ fn revalidate_refuses_what_it_cannot_keep() {
         // The page's props are nowhere near it, and TypeScript says so of any it asks for.
         (kept("", "async ({ user }: { user: { name: string } }) => user.name"), vec!["user"]),
         (kept("", "async () => 1"), vec!["`kept.load` in app/page.tsx returns number, not text"]),
-        ("export const kept = 1;\nexport default function P() { return <p>x</p>; }\n".into(), vec!["`kept` needs two functions"]),
+        ("export const kept = 1;\nexport default function P() { return <p>x</p>; }\n".into(), vec!["`kept` needs `built`, a number, and two functions"]),
         (
             format!("export const prerender = true;\n{}", kept("", "async () => \"{}\"")),
             vec!["and it exports `kept`"],
@@ -6821,7 +6833,7 @@ fn revalidate_refuses_what_it_cannot_keep() {
                 ("spacepress.config.ts", config),
                 (
                     "sp/server.ts",
-                    "import { collection, f, mutation } from \"spacepress\";\nexport const notes = collection({ title: f.text() }, { access: { read: \"anyone\" } });\nexport const say = mutation({ access: \"anyone\", input: { text: f.text() } }, async (_ctx, { text }) => text);\n",
+                    "import { collection, f, files, mutation } from \"spacepress\";\nexport const notes = collection({ title: f.text() }, { access: { read: \"anyone\" } });\nexport const inbox = files({ accept: [\"text/plain\"], maxBytes: 1000, access: { read: \"authenticated\" } });\nexport const say = mutation({ access: \"anyone\", input: { text: f.text() } }, async (_ctx, { text }) => text);\n",
                 ),
                 (
                     "sp/components/who.js",

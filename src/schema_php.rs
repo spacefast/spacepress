@@ -1118,11 +1118,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     .as_ref()
                     .map(|n| format!(", 'staticParams' => {}", php_str(n)))
                     .into_iter()
-                    .chain(f.kept.as_ref().map(|(until, load)| {
+                    .chain(f.kept.as_ref().map(|kept| {
                         format!(
                             ", 'kept' => ['until' => {}, 'load' => {}]",
-                            php_str(until),
-                            php_str(load)
+                            php_str(&kept.until),
+                            php_str(&kept.load)
                         )
                     }))
                     .collect::<String>(),

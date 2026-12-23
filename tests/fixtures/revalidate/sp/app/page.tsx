@@ -2,6 +2,7 @@ import { notFound, redirect } from "spacepress/app";
 import { load } from "../components/load.js";
 
 export const kept = {
+  built: 1,
   until: () => 1000,
   load: async () => String(await load("/home")),
 };

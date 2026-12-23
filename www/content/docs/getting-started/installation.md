@@ -100,12 +100,12 @@ React components reach the first HTML in two ways:
 - A visit starts each refresh, and nothing runs on a timer. The first visit to reach WordPress after `revalidate` seconds gets the saved page at once and schedules one refresh of that page only, as a [WP-Cron](https://developer.wordpress.org/plugins/cron/) event. Later visits get the new answer. A page nobody visits is never refreshed. `notFound` and `redirect` work in a refresh too.
 - When loading fails, the last good answer stays, and a visit at most 30 seconds later tries again. The same goes for a page whose `access` rule keeps signed-out visitors away, because a refresh runs as one.
 - With `fallback: true` or `"blocking"`, an address the build didn't list loads on its first visit. Both wait for the data, so `router.isFallback` is always `false`. With `fallback: false` it answers 404.
-- WordPress keeps each answer in an option that isn't autoloaded. Unlisted addresses share 1,000 of them, and an answer over 128 KB for such an address is loaded on every visit instead. An address the loader says is not found is remembered for up to a minute.
-- A new build drops the answers kept for the one before it.
+- WordPress keeps each answer in an option that isn't autoloaded. Unlisted addresses share 1,000 of them, and an answer over 128 KB for such an address is loaded on every visit instead. An address the loader says is not found is remembered for up to a minute, and one whose loader failed for ten seconds.
+- A new build drops the answers kept for the one before it, also when only the data changed. A build is new when `npm run build` has run the loaders.
 
-The page exports the loader as `kept`, which SpacePress runs before the page. Everyone gets the same answer, so it receives the address's `params` and nothing else. The compiler refuses `db`, WordPress functions and abilities in it, and in any function it calls.
+The page exports the loader as `kept`, which SpacePress runs before the page. Everyone gets the same answer, so it receives the address's `params` and nothing else. The compiler refuses `db`, private files, WordPress functions and abilities in it, and in any function it calls. A layout you edit to turn visitors away in its own code doesn't stop the loader. Use [`access`](/docs/core/pages-and-islands) for that.
 
-Set the environment variables the loader reads on the site as well as for the build. On the site, `fetch()` reaches public HTTPS addresses only. On a host that sets `DISABLE_WP_CRON`, a scheduled refresh waits for the host's own cron run.
+Set the environment variables the loader reads on the site as well as for the build. On the site, `fetch()` reaches public HTTPS addresses only, and dates and numbers use the server's language and time zone unless the loader names them. On a host that sets `DISABLE_WP_CRON`, a scheduled refresh waits for the host's own cron run.
 
 Data that has changed since the build appears once the page's JavaScript runs, because PHP can't render React. The next build puts it back in the HTML.
 

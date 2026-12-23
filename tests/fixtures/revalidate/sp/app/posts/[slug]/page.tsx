@@ -2,6 +2,7 @@ import { notFound } from "spacepress/app";
 import { load } from "../../../components/load.js";
 
 export const kept = {
+  built: 1,
   until: () => 0,
   load: async ({ params }: { params: { slug: string } }) => String(await load(`/posts/${params.slug}`)),
 };

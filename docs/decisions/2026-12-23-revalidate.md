@@ -32,7 +32,7 @@ function, `revalidated(page, load)`, that a page called while it rendered. Its c
 running in the middle of the page.
 
 As an export of the module, `load` has nothing to capture. It gets the address's `params`. The compiler refuses `db`,
-WordPress functions, abilities, jobs, markup and form state in it and in every function it calls. Its helpers and module
+WordPress functions, abilities, private files, jobs, markup and form state in it and in every function it calls. Its helpers and module
 values are compiled apart from the rest of the app's, so a page can't leave something in a shared `let` for it. It runs
 signed out, without a post's password cookie, and to its end before the page starts. So nothing of the page runs signed
 out meanwhile.
@@ -43,8 +43,7 @@ reads an outside service can use `export const revalidate`.
 ## What is kept
 
 One option per address, not autoloaded. Transients can vanish at any time, and "the last good answer stays" can't
-rest on one. Each answer names a hash of the build's compiled code, the loader and the page included, and another
-build's counts as missing. Options are named by address, so a new build replaces them and nothing has to be deleted.
+rest on one. Each answer names a hash of the build, and another build's counts as missing. Options are named by address, so a new build replaces them and nothing has to be deleted.
 
 Anyone can ask for an address the build didn't list, so those share 1,000 slots chosen by a hash of the address.
 Two addresses in one slot take turns. Answers over 128 KB are not kept for them. An address the loader says is not found
@@ -53,6 +52,30 @@ their own and can't push an answer out.
 
 A refresh that fails, or that a signed-out visitor's `access` stops, moves the answer's deadline by its own window,
 between 3 and 30 seconds.
+
+A loader that fails at an address the build didn't list leaves a mark in those slots too, for ten seconds. Visitors get
+the error meanwhile, and the outside service isn't asked for each of them. An answer that is already kept is not touched.
+
+## What a new build is
+
+A build may exist only because the data changed, so one with the same source has to drop the answers too. The compiled
+code alone doesn't tell the two apart: an answer without `revalidate` stayed when only an unlisted address had changed.
+
+The compiler gives the same output for the same files, and `spacepress push` relies on that to say that there is nothing
+to deploy. So the compiler adds no time or random number of its own. `data/build.mjs`, which `npm run build` starts, writes
+when it ran into `kept.built` of each page that keeps answers, and the hash covers those and the compiled code. The rest of
+the page, its compiled code and pages that keep nothing come out the same. The cost: an app with such pages is a new
+deployment after each `npm run build`. `spacepress build` by itself doesn't run the loaders, so it isn't a new build here.
+
+## Addresses the loader asks for
+
+A loader puts `params` in the address it fetches, and a visitor chose them. `fetch()` sends an address as it is written. Only
+when it holds a space, a control character or a `\` are those encoded, with letters outside ASCII, and the rest
+goes out byte for byte. A host with such letters is converted by itself.
+
+This differs from Node on purpose. Node parses the address, which turns `\` into `/` and then resolves `..` and `%2e%2e`. We
+first did that too, and `/posts/..%5Cadmin` asked the service for `/admin`, with the site's token. In hand-written pages it
+would have been new. cURL resolves `..` and `%2e%2e` in addresses that need no encoding, as it did before.
 
 ## Shared caches
 
@@ -66,7 +89,12 @@ pages already load their data on every render, so there is nothing to keep.
 
 - PHP can't render React. Until the next build, changed data and unlisted addresses appear when JavaScript runs.
 - The loader needs its environment variables on the site, and `fetch()` there reaches public HTTPS addresses only.
-- Visits to many different made-up addresses still each ask the outside service once a minute.
+- Visits to many different made-up addresses still each ask the outside service once a minute. Spellings of one address
+  that the service treats alike, such as `b%23x`, each take a slot too.
+- A layout that turns visitors away in its own code, and not with `access`, doesn't stop the loader. They don't see the
+  answer. The importer refuses such layouts.
+- Two builds that answer at the same time share one kept answer per address, so each switch between them loads it again.
+- A loader that formats dates or numbers without naming a locale or time zone uses the server's.
 - `output: "static"` refuses `kept` and `revalidate`, because nothing changes a written file.
 - `fallback: true` waits for the data, as `"blocking"` does.
 - When the compiler or the importer refuses a loader, the import goes on without it: that page stays as at the last

@@ -723,6 +723,8 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   const state = plan(directory);
   assert.deepEqual(state.blocks, []);
   assert.deepEqual([...state.live].sort(), ['pages/index.js', 'pages/json/[id].js', 'pages/open/[id].js', 'pages/shut/[id].js']);
+  // The compiler checks the pages before their data is loaded.
+  for (const [file, text] of state.files) if (file.startsWith('sp/app/')) assert.doesNotMatch(text, /\b(BUILT|UNTIL)\b/, file);
   // The loader and its variable stay in server code.
   for (const [file, text] of state.files) if (file.startsWith('src/')) assert.doesNotMatch(text, /CMS_KEY|getStaticProps|lib\/cms/, file);
   for (const [file, text] of state.files) { await mkdir(dirname(join(directory, file)), { recursive: true }); await writeFile(join(directory, file), text); }
@@ -731,7 +733,7 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   const read = (route) => readFile(join(directory, 'sp/app', route, 'page.tsx'), 'utf8');
   const [home, open, shut] = await Promise.all(['', 'open/[id]', 'shut/[id]'].map(read));
   // The loader is an export of the module, which gets the params and nothing else.
-  const until = Number(/^export const kept = \{\n {2}until: \(\) => (\d+),\n {2}load: async \(\) => /m.exec(home)[1]) - 60;
+  const until = Number(/^export const kept = \{\n {2}built: \d+,\n {2}until: \(\) => (\d+),\n {2}load: async \(\) => /m.exec(home)[1]) - 60;
   assert.ok(until >= Math.floor(before / 1000) && until <= Date.now() / 1000);
   assert.match(home, /^export default function Page\(\{ kept \}: \{ kept: string \| null \}\) \{$/m);
   // The build's answer is there in fixed props, which the build can render.
@@ -748,6 +750,14 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   assert.match(await read('json/[id]'), /\n {2}\["__proto__"\]: -1,/);
   for (const text of [home, open, shut]) assert.doesNotMatch(text, /a-secret|CMS_KEY/);
   for (const route of ['fixed', 'off', 'plain/[id]']) assert.doesNotMatch(await read(route), /kept|async/, route);
+  // Another build with the same data still tells the site to drop its answers. A page that keeps none stays the same.
+  const texts = () => Promise.all(['json/[id]', 'plain/[id]'].map(read));
+  const [json, plain] = await texts();
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory, env: { ...process.env, CMS_KEY: 'a-secret' } });
+  const [again, same] = await texts();
+  assert.notEqual(again, json);
+  assert.equal(again.replace(/built: \d+/, ''), json.replace(/built: \d+/, ''));
+  assert.equal(same, plain);
   assert.ok(state.notes.some(({ at, reason }) => at === 'pages/index.js' && /also runs in PHP on the site/.test(reason)));
 });
 

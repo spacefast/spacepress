@@ -7,7 +7,8 @@ import { dirname } from "node:path";
 // As in "next build". Set before any page loads, so a check for production runs here too.
 process.env.NODE_ENV = "production";
 const { default: pages } = await import("./pages.mjs");
-const started = Math.floor(Date.now() / 1000);
+const built = Date.now();
+const started = Math.floor(built / 1000);
 
 const names = (route) => [...route.matchAll(/\[+(\.\.\.)?([^\]]+)\]+/g)].map(([, rest, name]) => ({ rest: Boolean(rest), name }));
 
@@ -93,7 +94,7 @@ async function write(page) {
     ...(live ? [live.imports] : []),
     page.metadata,
     ...(table ? [table] : []),
-    ...(live ? [page.live.kept.replace("UNTIL", () => until), ""] : []),
+    ...(live ? [page.live.kept.replace("BUILT", () => built).replace("UNTIL", () => until), ""] : []),
     `export default function Page(${given}) {`, body, "}", "",
   ].join("\n");
   await mkdir(dirname(page.out), { recursive: true });

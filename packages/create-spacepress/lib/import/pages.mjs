@@ -652,7 +652,7 @@ function page(plan, file, route, app, out) {
     const live = refreshed(plan, file, out, route, id);
     (plan.staticPages ??= []).push({ file, script, out, route: path, component: id, from: relativeImport(out, at), island: at, metadata, live });
     // Until the first build has run the loader, there is nothing to show.
-    plan.files.set(out, `import { notFound${live ? ', redirect' : ''} } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n${live ? `${live.imports}\n` : ''}${metadata}${live ? `\n${live.kept.replace('UNTIL', '-1')}\n` : ''}\nexport default function Page(${live ? '{ kept }: { kept: string | null }' : ''}) {\n  if (1 + 1 === 2) notFound();\n${live ? live.code : ''}  return <${id} json="{}" />;\n}\n`);
+    plan.files.set(out, `import { notFound${live ? ', redirect' : ''} } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n${live ? `${live.imports}\n` : ''}${metadata}${live ? `\n${live.kept.replace('BUILT', '0').replace('UNTIL', '-1')}\n` : ''}\nexport default function Page(${live ? '{ kept }: { kept: string | null }' : ''}) {\n  if (1 + 1 === 2) notFound();\n${live ? live.code : ''}  return <${id} json="{}" />;\n}\n`);
     if (live) plan.runs.at(-1).live = live;
     return;
   }
@@ -725,7 +725,7 @@ function refreshed(plan, file, out, route, id) {
   const live = {
     imports: `/*import run*/\nimport { pageData } from ${beside(out, DATA)};`,
     // SpacePress runs these before the page, with the address's params and nothing else.
-    kept: `export const kept = {\n  until: (${given}) => UNTIL,\n  load: async (${given}) => String(JSON.stringify(await pageData(run, { params: ${params ? 'params' : '{}'}, preview: false, draftMode: false }, ${JSON.stringify(`/${route}`)}/*load*/))),\n};`,
+    kept: `export const kept = {\n  built: BUILT,\n  until: (${given}) => UNTIL,\n  load: async (${given}) => String(JSON.stringify(await pageData(run, { params: ${params ? 'params' : '{}'}, preview: false, draftMode: false }, ${JSON.stringify(`/${route}`)}/*load*/))),\n};`,
     code: `  if (kept) {\n    const data = JSON.parse(kept) as { kind: string; json: string; to: string; status: number };\n${leave('    ')}    return <${id} json={data.json} />;\n  }\n`,
   };
   (plan.runs ??= []).push({ out, script: file, name: 'getStaticProps' });

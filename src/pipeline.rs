@@ -630,8 +630,13 @@ pub(crate) fn build_with_options(
         if app.files.keys().any(|file| crate::app::is_image_template(file)) {
             app.image_revision = Some(revision());
         }
-        if app.files.values().any(|file| file.kept.is_some()) {
-            app.kept_revision = Some(revision());
+        let built: Vec<_> = app
+            .files
+            .values()
+            .filter_map(|file| Some(file.kept.as_ref()?.built))
+            .collect();
+        if !built.is_empty() {
+            app.kept_revision = Some(crate::sha256_hex(format!("{built:?}{functions_php}").as_bytes()));
         }
     }
     let previous = previous_value;

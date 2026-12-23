@@ -445,8 +445,9 @@ final class Register {
 	/**
 	 * One of the app's abilities core's run route is serving in this request, as {@see begin_run()}
 	 * recorded it: an operation of the app's own schema, which its typed client calls even when it is
-	 * `agents: false`. One a feature or plugin adds (`sp_ability_operations`: WooCommerce's stock and
-	 * order steps) is not: hidden from agents, it has no HTTP route either.
+	 * `agents: false`. One a feature or plugin adds (`sp_ability_operations`: WooCommerce's stock step)
+	 * is not: hidden from agents, it has no HTTP route either, unless it sets `client: true` as
+	 * `complete-order` does for the admin's Mark as shipped.
 	 */
 	public static function running(): ?string {
 		return self::$run_route;
@@ -521,6 +522,14 @@ final class Register {
 		self::$client = array_fill_keys( array_column( $ops, 'name' ), true );
 		// Features add their own operations here (runtime schema changes: SpacePress\RuntimeSchema\Surfaces).
 		$ops = apply_filters( 'sp_ability_operations', $ops, $app );
+		// Core and operation() keep the first operation of a name, so only that one decides.
+		$named = array();
+		foreach ( $ops as $op ) {
+			if ( ! isset( $named[ $op['name'] ] ) && true === ( $op['client'] ?? false ) ) {
+				self::$client[ $op['name'] ] = true;
+			}
+			$named[ $op['name'] ] = true;
+		}
 		if ( ( $enqueue = Module::enqueuer() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			foreach ( $schema->jobs() as $name => $job ) {
 				if ( $job['agents'] ?? false ) {

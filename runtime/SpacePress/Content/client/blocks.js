@@ -320,7 +320,7 @@
 				const old = changes.current.at(-1);
 				changes.current = adapter ? [props] : [...changes.current, props];
 				// The sidebar and Undo can move the item a popover belongs to.
-				const stay = (current) => (current && movedItem(current.path, fields, old, props) ? null : current);
+				const stay = (current) => (current && [current.path, current.label].some((path) => path && movedItem(path, fields, old, props)) ? null : current);
 				setLink(stay);
 				setItem(stay);
 			}, [attributes]);
@@ -479,7 +479,7 @@
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
 				// The canvas still shows the item where it was, so this path is another item's by now.
-				if ((path || itemPath) && movedSinceShown(path || itemPath)) {
+				if ([path, itemPath, url?.dataset.spEditUrl, url && labelOf(url)].some((at) => at && movedSinceShown(at))) {
 					setLink(null);
 					setItem(null);
 					return;

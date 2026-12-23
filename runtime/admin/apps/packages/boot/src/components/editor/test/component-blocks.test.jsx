@@ -81,6 +81,12 @@ beforeAll( () => {
 			} } } },
 			required: [ 'tiers' ],
 		},
+		'demo/named': {
+			tag: 'Named',
+			attributes: { names: { type: 'array' }, href: { type: 'string' } },
+			fields: { names: { kind: 'list', label: 'Names', item: { kind: 'text' } }, href: { kind: 'url', label: 'Href' } },
+			required: [ 'names', 'href' ],
+		},
 		'demo/badge': { tag: 'Badge', reactIsland: 'demo/Badge', fields: {} },
 	};
 	window.spInline = require( '../../../../../../../../SpacePress/Content/client/inline' );
@@ -545,6 +551,31 @@ describe( 'links and fixed text on a React page', () => {
 			set( tiers );
 			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );
 		} );
+	} );
+
+	it( 'closes a link, and opens none, when the list its label comes from has moved', async () => {
+		window.spReactBlocks = {};
+		apiFetch.mockReset().mockImplementation( async ( { data: { attributes: { names, href } } } ) => ( { rendered: `<a href="${ mark( 'href', href, true ) }">${ mark( 'names.0', names[ 0 ] ) }</a>` } ) );
+		const { edit: Edit } = blocks.getBlockType( 'demo/named' );
+		let set;
+		function Named() {
+			const [ attributes, setAttributes ] = element.useState( { names: [ 'Solo', 'Team' ], href: '/go/' } );
+			set = ( names ) => act( () => setAttributes( { names, href: '/go/' } ) );
+			return <components.SlotFillProvider><Edit attributes={ attributes } isSelected setAttributes={ setAttributes } /></components.SlotFillProvider>;
+		}
+		render( <Named /> );
+		await waitFor( () => expect( document.querySelector( '.sp-inline-preview a' ) ).toBeInTheDocument() );
+		const click = () => act( async () => { fireEvent.click( document.querySelector( '.sp-inline-preview a' ) ); } );
+		await click();
+		expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );
+		fireEvent.blur( document.querySelector( '.sp-inline-preview a' ) );
+		await settle();
+		apiFetch.mockRejectedValue( new Error( 'offline' ) );
+		set( [ 'Team', 'Solo' ] );
+		expect( document.querySelector( '.sp-inline-link' ) ).toBeNull();
+		await click();
+		expect( document.querySelector( '.sp-inline-link' ) ).toBeNull();
+		await settle();
 	} );
 
 	it( 'has the label of a link that a React island draws', async () => {

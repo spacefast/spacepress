@@ -1254,7 +1254,7 @@ async function main() {
       const previous = await readStatus();
       leaveRunning = previous.isOnline;
       // A site an earlier SpacePress created runs PHP 8.4.
-      if (previous.phpVersion && previous.phpVersion.localeCompare(PHP_VERSION, 'en', { numeric: true }) < 0) await runStudio(['set', '--php', PHP_VERSION]);
+      if (previous.phpVersion && previous.phpVersion.localeCompare(PHP_VERSION, 'en', { numeric: true }) < 0) await runStudio(['config', 'set', '--php', PHP_VERSION]);
       await runStudio(['start', '--skip-browser', '--skip-log-details']);
       siteStarted = true;
     }

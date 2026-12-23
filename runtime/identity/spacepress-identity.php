@@ -10,6 +10,11 @@
  */
 declare(strict_types=1);
 defined( 'ABSPATH' ) || exit();
+// WordPress checks `Requires PHP` when a plugin is activated, not when its files are replaced.
+if ( version_compare( PHP_VERSION, '8.5', '<' ) ) {
+	add_action( 'admin_notices', static fn () => printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( 'SpacePress Identity needs PHP 8.5 or later and is not running. This site has PHP ' . PHP_VERSION . '.' ) ) );
+	return;
+}
 require __DIR__ . '/src/autoload.php';
 register_activation_hook(
 	__FILE__,

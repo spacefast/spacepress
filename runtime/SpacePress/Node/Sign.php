@@ -256,8 +256,9 @@ final class Sign implements Dispatch {
 		}
 		$is_private = 'private' === $key->type;
 		$automatic  = null === $salt_length || self::PSS_SALTLEN_AUTO === $salt_length;
-		if ( $automatic && ! $is_private ) {
-			// Verification finds the salt's length in the signature.
+		if ( $automatic && ( ! $is_private || ! Asn1::names_pss_digest( $digest ) ) ) {
+			// Verification finds the salt's length in the signature. A digest such as SHA-3 can't be
+			// named with a salt length, so it signs with OpenSSL's default: a salt as long as the digest.
 			return array( $key->nativeKey(), $padding );
 		}
 		if ( $automatic || self::PSS_SALTLEN_DIGEST === $salt_length ) {

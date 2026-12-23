@@ -58,6 +58,9 @@ export function check(name, input, expected, actual) {
       }
       assert.equal(actual.oracleSignatureValid, true);
       assert.equal(actual.wrongSalt, false);
+      for (const [index, digest] of ["sha3-256", "ripemd160"].entries()) {
+        assert.equal(verify(digest, data, { ...pss, key: rsaPublic }, from64(actual.otherDigests[index])), true);
+      }
       break;
     case "oaepCross":
       assert.equal(actual[0], note);

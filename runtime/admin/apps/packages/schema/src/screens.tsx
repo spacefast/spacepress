@@ -32,7 +32,6 @@ import {
 import {
 	claimInitialInlineSchema,
 	getAdminClient,
-	native,
 	peekUseInitialInlineSchema,
 	recordPath,
 	screenCollectionSpec,
@@ -201,7 +200,7 @@ function CollectionTable({ c }: { c: Collection }) {
 	const searchText = text(search.search) ?? '';
 
 	const defaultView = useMemo<View>(() => {
-		const { titleField, defaults } = collectionListColumns(c, client.role, Boolean(native(c.name)));
+		const { titleField, defaults } = collectionListColumns(c, client.role, client.listsNatively(c));
 		return {
 			type: 'table',
 			titleField,

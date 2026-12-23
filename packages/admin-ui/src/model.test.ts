@@ -1,4 +1,5 @@
 import {
+  abilityNamespace,
   EditingObjects,
   allowed,
   collectionListColumns,
@@ -244,5 +245,11 @@ describe("@spacepress/admin-ui model", () => {
     expect(safeHref("   ")).toBeUndefined();
     expect(safeHref(null)).toBeUndefined();
     expect(safeHref(123)).toBeUndefined();
+  });
+
+  test("abilityNamespace matches the compiler's kebab-case for app names", () => {
+    expect(["shop", "myShop", "my_shop", "shop2Go", "HTMLShop", "my--shop"].map(abilityNamespace)).toEqual(
+      ["shop", "my-shop", "my-shop", "shop2-go", "html-shop", "my-shop"],
+    );
   });
 });

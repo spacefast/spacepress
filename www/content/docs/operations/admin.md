@@ -138,7 +138,7 @@ The canvas shows the compiled site layout and page styles where available. Navig
 
 ### Edit a React page
 
-Choose **Edit homepage** or the page path under **Content** on Home. In `spacepress dev`, you can also visit a fixed path such as `/studio/`, sign in as an editor and choose **Edit**. Click a heading or list item in the page to change it. Select the block to change a URL, image or component prop in the sidebar. Choose **Save** to show the changes to visitors immediately. [Sync them back into the original TSX](/docs/integrations/markdown-sync#pull-page-edits) before changing that file in code.
+Choose **Edit homepage** or the page path under **Content** on Home. In `spacepress dev`, you can also visit a fixed path such as `/studio/`, sign in as an editor and choose **Edit**. Click a heading or list item in the page to change it. The sidebar lists the page's sections. Open one to change its text, links, images and lists. Choose **Save** to show the changes to visitors immediately. [Sync them back into the original TSX](/docs/integrations/markdown-sync#pull-page-edits) before changing that file in code.
 
 ```tsx
 // sp/app/studio/page.tsx
@@ -153,7 +153,9 @@ export default function Studio() {
 }
 ```
 
-SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading` and `description`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode.
+SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading`, `description`, `ctaHref` and `ctaLabel`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode. If you click text that is set in code, the sidebar says so.
+
+If someone else saves the page while you have it open, your save is refused and your changes stay in the tab. Copy them, reload the page and apply them again.
 
 Add `export const editable = false` to the page to opt out. Editing requires a server-rendered page with a fixed, unguarded path. Dynamic routes, browser-only pages, explicit `prerender = true` and static exports stay outside this flow. Eligible pages render on request so a save can take effect without rebuilding.
 

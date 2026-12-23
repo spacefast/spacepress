@@ -53,7 +53,7 @@ final class Listings {
 	private static bool $themed = false;
 	/** WP_Embed asks for an embed next, which it stores for every visitor ({@see embed()}). */
 	private static bool $storing = false;
-	/** @var array<string, string> compiled conditions by kind, table alias and filter */
+	/** @var array<string, array{0: string, 1: array<string, array{ids: list<int|string>, listed: bool}>, 2: list<string>}> conditions by kind, table alias and filter, with what they read */
 	private static array $compiled = array();
 
 	public static function register( Plugin $plugin ): void {
@@ -201,7 +201,6 @@ final class Listings {
 			if ( ! is_array( $allowed ) ) {
 				return $allowed ? '' : null;
 			}
-			self::depends( $kind, $allowed );
 
 			return self::compiled( $kind, $type, $allowed, $alias );
 		} catch ( HttpError ) {
@@ -225,32 +224,24 @@ final class Listings {
 		}
 	}
 
-	/** The page depends on every row the filter looks at: the kind's own, and those of the kinds it relates to. */
-	private static function depends( string $kind, array $filter ): void {
-		Reads::listed( $kind );
-		$relations = Plugin::instance()->schema->collection( $kind )['relations'] ?? array();
-		foreach ( $filter as $key => $value ) {
-			if ( isset( $relations[ $key ] ) ) {
-				self::depends( (string) $relations[ $key ]['collection'], is_array( $value ) ? $value : array() );
-			} elseif ( is_array( $value ) && ( is_int( $key ) || in_array( $key, array( 'AND', 'OR', 'NOT' ), true ) ) ) {
-				self::depends( $kind, $value );
-			}
-		}
-	}
-
+	/** The condition for a filter. The page depends on every row it looks at: the kind's own, and those of related kinds. */
 	private static function compiled( string $kind, string $type, array $filter, string $alias ): string {
 		$plugin = Plugin::instance();
 		$key    = serialize( array( $kind, $alias, $filter ) );
 		if ( ! isset( self::$compiled[ $key ] ) ) {
 			$db  = $plugin->db();
-			$sql = $db->current( static fn (): array => Sql::clauses( $plugin->schema, $db->store(), $kind, $alias, array(), '', array( $filter ), null, false ) );
+			$sql = Reads::during( static fn (): array => $db->current( static fn (): array => Sql::clauses( $plugin->schema, $db->store(), $kind, $alias, array(), '', array( $filter ), null, false ) ), $reads, $also );
 			// Its aliases are numbered through the request. WordPress caches a list by its SQL, which
 			// has to be the same on every page; each alias stays inside its own subquery.
 			$sql                    = array_map( static fn ( mixed $part ): mixed => is_string( $part ) ? preg_replace( '/\bsp_q\d+_/', 'sp_l_', $part ) : $part, $sql );
-			self::$compiled[ $key ] = KindUrls::scoped( $type, $sql, $plugin->connection(), $alias );
+			self::$compiled[ $key ] = array( KindUrls::scoped( $type, $sql, $plugin->connection(), $alias ), $reads, $also );
 		}
 
-		return self::$compiled[ $key ];
+		[$condition, $reads, $also] = self::$compiled[ $key ];
+		Reads::listed( $kind );
+		Reads::replay( $reads, $also );
+
+		return $condition;
 	}
 
 	/** The condition for one WP_Query. */

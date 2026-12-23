@@ -9041,10 +9041,11 @@ fn static_routes_have_code_owned_pages() {
         (&seen["body class"], &seen["home body class"]),
         (&serde_json::json!(true), &serde_json::json!(true))
     );
-    // The sitemap lists the route once, from the app's pages; core's page sitemap leaves code Pages out.
+    // The sitemap lists the route once, from the app's pages; core's page sitemap leaves out code Pages
+    // and the installer's untouched sample page.
     assert_eq!(
         (&seen["sitemap pages"], &seen["sitemap app"]),
-        (&serde_json::json!(4), &serde_json::json!(4))
+        (&serde_json::json!(3), &serde_json::json!(4))
     );
 }
 
@@ -9856,6 +9857,17 @@ fn native_wordpress_pages_render_inside_react_layouts() {
                 );
             }
         }
+        assert_eq!(
+            app["sample_untouched"],
+            serde_json::json!({ "page": 404, "id": 404, "twin": 404, "sitemap": false, "listed": true }),
+            "the installer's sample page is not public until someone edits it ({kind}): {app}"
+        );
+        assert_eq!(app["sample_chosen"], true, "{kind}: {app}");
+        assert_eq!(
+            app["sample_edited"],
+            serde_json::json!({ "page": 200, "id": 200, "twin": 200, "sitemap": true, "listed": true }),
+            "an edited sample page is a page like any other ({kind}): {app}"
+        );
         for route in ["protected", "wrong_password", "unlocked"] {
             let body = app[route]["body"].as_str().unwrap();
             let cache = app[route]["cache"].as_str().unwrap();

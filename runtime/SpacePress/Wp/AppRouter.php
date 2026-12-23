@@ -41,7 +41,8 @@ use SpacePress\Viewer;
  * WordPress resolves a query.
  *
  * When `sp/app/` exists, SpacePress owns the front end: a URL no route matches renders
- * `not-found.tsx` or the built-in 404. Singular posts WordPress resolves use the app layout.
+ * `not-found.tsx` or the built-in 404. Singular posts WordPress resolves use the app layout, except
+ * the installer's sample page, which is a 404 until someone edits it.
  * WordPress still handles archives and feeds.
  *
  * An anonymous visitor's render of a page without a guard is cacheable (Batcache and
@@ -678,6 +679,9 @@ final class AppRouter {
 		if ( $unrouted_singular ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
+				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
+					$this->notFound();
+				}
 				if ( null !== $this->plugin->unavailable() ) {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}

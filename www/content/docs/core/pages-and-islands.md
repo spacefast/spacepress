@@ -61,6 +61,12 @@ If the header and footer live in `sp/app/(site)/layout.tsx`, add
 `export const pageLayout = true` there. Gutenberg and visitors see the same
 root and group layouts. Only one layout can declare this default.
 
+WordPress installs a sample page at `/sample-page/`. An app with `sp/app/` answers
+it with a 404 and leaves it out of the sitemap until someone edits it or sets it
+as the front page or posts page. A site installed in another language keeps its
+translated sample page: move that one to the trash at
+`/wp-admin/edit.php?post_type=page`.
+
 Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
 `export const template = "blank"` still works and can be removed. For named
 templates, move the header and footer into `layout.tsx`, replace `<TemplatePart>`

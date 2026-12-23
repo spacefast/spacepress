@@ -252,6 +252,7 @@ pub(crate) fn build_with_options(
     let islands;
     let react_islands;
     let wordpress_uses;
+    let compile_hints;
     let queried;
     let route_effects;
     let route_calls;
@@ -332,6 +333,7 @@ pub(crate) fn build_with_options(
         react_islands = std::mem::take(&mut c.react_islands);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
+        compile_hints = std::mem::take(&mut c.hints);
         for ((slot, name), root) in slots.iter().zip(&roots) {
             if let Slot::Hook { table, kind } = slot {
                 hooks
@@ -428,6 +430,10 @@ pub(crate) fn build_with_options(
     };
     drop(roots);
     drop(ev);
+    for (span, hint) in compile_hints {
+        let (file, line, column) = diag::position(span, root).unwrap_or_default();
+        ext.hints.push(format!("{file}:{line}:{column}: {hint}"));
+    }
     let mut schema = std::mem::take(&mut ext.schema);
     for ((table, kind), list) in hooks {
         let (_, name) = list.into_iter().next().expect("one hook per kind");

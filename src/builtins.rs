@@ -3,6 +3,7 @@
 
 use crate::diag::Diag;
 use crate::diag::Span;
+use crate::types::IntlKind;
 
 /// A Node built-in module the compiler supplies itself. Nothing is loaded for it: an import is the
 /// runtime module object `SpacePress\Node\Module::get(<name>)`, reached through checked JavaScript
@@ -514,6 +515,81 @@ pub fn sort_key(f: &crate::ir::Func) -> Option<(Vec<String>, bool)> {
     } else {
         None
     }
+}
+
+/// The string values an `Intl` option accepts, for the options with a fixed set.
+fn intl_option_values(kind: IntlKind, name: &str) -> Option<&'static [&'static str]> {
+    use IntlKind::{Collator, DateTimeFormat as Date, NumberFormat as Number};
+    Some(match (kind, name) {
+        (Date, "dateStyle" | "timeStyle") => &["full", "long", "medium", "short"],
+        (Date, "weekday" | "era" | "dayPeriod") => &["long", "short", "narrow"],
+        (Date, "year" | "day" | "hour" | "minute" | "second") => &["numeric", "2-digit"],
+        (Date, "month") => &["numeric", "2-digit", "long", "short", "narrow"],
+        (Date, "hourCycle") => &["h11", "h12", "h23", "h24"],
+        (Date, "formatMatcher") => &["basic", "best fit"],
+        (Number, "style") => &["decimal", "percent", "currency", "unit"],
+        (Number, "currencyDisplay") => &["symbol", "narrowSymbol", "code", "name"],
+        (Number, "currencySign") => &["standard", "accounting"],
+        (Number, "unitDisplay") => &["short", "long", "narrow"],
+        (Number, "notation") => &["standard", "scientific", "engineering", "compact"],
+        (Number, "compactDisplay") => &["short", "long"],
+        (Number, "signDisplay") => &["auto", "always", "never", "exceptZero", "negative"],
+        (Number, "roundingIncrement") => &[
+            "1", "2", "5", "10", "20", "25", "50", "100", "200", "250", "500", "1000", "2000", "2500", "5000",
+        ],
+        (Number, "roundingMode") => &[
+            "ceil",
+            "floor",
+            "expand",
+            "trunc",
+            "halfCeil",
+            "halfFloor",
+            "halfExpand",
+            "halfTrunc",
+            "halfEven",
+        ],
+        (Number, "trailingZeroDisplay") => &["auto", "stripIfInteger"],
+        (Collator, "usage") => &["sort", "search"],
+        (Collator, "sensitivity") => &["base", "accent", "case", "variant"],
+        (Collator, "caseFirst") => &["upper", "lower", "false"],
+        _ => return None,
+    })
+}
+
+/// A misspelled value in a literal `Intl` options object. JavaScript throws there, but a caller may
+/// catch that, so it is a hint. A later spread or computed key can replace the options before it.
+pub fn intl_option_hint(kind: IntlKind, options: Option<&crate::ir::ArrEl>) -> Option<(Span, String)> {
+    use crate::ir::{ArrEl, ExprKind, Prop, PropKey};
+    let Some(ArrEl::Item(options)) = options else {
+        return None;
+    };
+    let ExprKind::Object(props) = &options.kind else {
+        return None;
+    };
+    props
+        .iter()
+        .rev()
+        .map_while(|prop| match prop {
+            Prop::KV(PropKey::Static(name), value) => Some((name, value)),
+            _ => None,
+        })
+        .find_map(|(name, value)| {
+            let (text, near) = match &value.kind {
+                ExprKind::Str(text) => (text.clone(), true),
+                ExprKind::Num(n) => (n.floor().to_string(), false),
+                _ => return None,
+            };
+            let accepted = intl_option_values(kind, name).filter(|accepted| !accepted.contains(&text.as_str()))?;
+            // The closest number by spelling isn't advice.
+            let help = match crate::diag::suggest(&text, accepted.iter().copied()).filter(|_| near) {
+                Some(value) => format!("did you mean `{value}`?"),
+                None => format!("use one of: {}", accepted.join(", ")),
+            };
+            Some((
+                value.span,
+                format!("`{text}` isn't a value of the Intl option `{name}`; {help}"),
+            ))
+        })
 }
 
 pub fn check_date_literal(_args: &[crate::ir::ArrEl], _span: Span) -> Result<(), Diag> {

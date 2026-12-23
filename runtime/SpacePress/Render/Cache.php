@@ -202,20 +202,19 @@ final class Cache {
 
 	/** Tells WordPress's own no-cache headers from the ones code asks for ({@see asked()}). */
 	public static function watch(): void {
-		add_filter( 'do_parse_request', array( self::class, 'began' ), PHP_INT_MIN );
+		add_action( 'shutdown', array( self::class, 'ended' ), PHP_INT_MAX, 0 );
 		add_filter( 'nocache_headers', array( self::class, 'from_core' ), PHP_INT_MAX );
 		add_filter( 'wp_headers', array( self::class, 'sending' ), PHP_INT_MAX );
 		// After each hook that code can send a header on: the next one can replace it.
-		foreach ( array( 'wp', 'wp_head', 'wp_body_open' ) as $hook ) {
+		foreach ( array( 'init', 'wp_loaded', 'wp', 'wp_head', 'wp_body_open' ) as $hook ) {
 			add_action( $hook, array( self::class, 'asked' ), PHP_INT_MAX, 0 );
 		}
 	}
 
-	/** `do_parse_request`, first: a PHP worker that outlives a request starts the next one clean. */
-	public static function began( mixed $parse ): mixed {
+	/** `shutdown`, last: a PHP worker that outlives a request starts the next one clean. */
+	public static function ended(): void {
 		self::$core  = null;
 		self::$asked = false;
-		return $parse;
 	}
 
 	/** `wp_headers`, last: WordPress's headers go out next, and can replace the ones code has sent. */

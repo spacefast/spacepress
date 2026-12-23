@@ -137,7 +137,7 @@ function test_once( callable $call ): void {
 }
 add_filter( 'wp_using_themes', static fn ( bool $use ): bool => $use && ! isset( $_SERVER['HTTP_X_TEST_NO_THEME'] ) );
 // Plugins that act on one hook each: `X-Test-Plugin: <hook> <what>, <hook> <what>`.
-foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
 		$plugins = array();
 		foreach ( explode( ', ', $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) as $plugin ) {
@@ -174,6 +174,7 @@ foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redire
 				if ( ! \SpacePress\Render\Cache::asked() ) {
 					throw new LogicException( 'the request before did not ask' );
 				}
+				do_action( 'shutdown' );
 				header_remove();
 			} )(),
 		};
@@ -275,7 +276,7 @@ eq( '/llms.txt too', $answer( '/llms.txt', 'init asks' ), $kept );
 eq( 'and a route handler\'s public answer', $answer( '/data.json', 'init asks' ), $kept );
 
 // What another plugin sends later does not take the request back.
-foreach ( array( 'wp_head asks, wp_footer public', 'wp_head session, wp_body_open public', 'wp_head session, wp_footer public', 'wp_body_open session, wp_footer public', 'template_redirect asks, wp_footer public', 'wp session, template_redirect public', 'template_redirect session, sp_app_rendered public', 'sp_app_rendered session, wp_head public' ) as $plugins ) {
+foreach ( array( 'init asks, wp_loaded public', 'init session, wp_loaded public', 'wp_head asks, wp_footer public', 'wp_head session, wp_body_open public', 'wp_head session, wp_footer public', 'wp_body_open session, wp_footer public', 'template_redirect asks, wp_footer public', 'wp session, template_redirect public', 'template_redirect session, sp_app_rendered public', 'sp_app_rendered session, wp_head public' ) as $plugins ) {
 	eq( "a page stays private after $plugins", $answer( '/plain/', $plugins ), $kept );
 	eq( "and one WordPress has no post for, $plugins", $answer( '/items/one/', $plugins ), $kept );
 }
@@ -321,7 +322,7 @@ foreach ( array( 'init', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head'
 		eq( 'and the page is again after it stops', $stored(), array( 'plain' ) );
 	}
 }
-foreach ( array( 'wp_head asks, wp_footer public', 'wp_head session, wp_footer public' ) as $plugins ) {
+foreach ( array( 'init asks, wp_loaded public', 'wp_head asks, wp_footer public', 'wp_head session, wp_footer public' ) as $plugins ) {
 	update_option( 'test_plugin', $plugins );
 	\SpacePress\Render\Prebuilt::build();
 	eq( "nothing is stored after $plugins", $stored(), array() );

@@ -5793,6 +5793,20 @@ fn client_components_hydrate_in_the_browser() {
         serde_json::json!({ "typed": true, "status": 422, "code": "invalid_input" }),
         "{seen}"
     );
+    // A static page in the same site: the client asks WordPress for the login session, a service
+    // worker's cache never answers for another login, and one that replaces it is refused.
+    assert_eq!(
+        seen["staticPage"],
+        serde_json::json!({
+            "printed": 0,
+            "visitor": null,
+            "member": seen["signed"]["me"],
+            "before": { "likes": 101 },
+            "after": { "status": 409, "code": "session_changed" },
+            "again": { "likes": 101 },
+        }),
+        "{seen}"
+    );
     // Signed in, the page runs it at the same run route with the REST nonce the page prints for
     // the client; nothing lists the site's abilities first.
     assert_eq!(

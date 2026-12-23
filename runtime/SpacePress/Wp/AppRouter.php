@@ -63,6 +63,9 @@ final class AppRouter {
 	public static function register( Plugin $plugin ): void {
 		add_action( 'wp_ajax_spacepress_rest_nonce', array( \SpacePress\Islands::class, 'renewClientNonce' ) );
 		add_action( 'wp_ajax_nopriv_spacepress_rest_nonce', array( \SpacePress\Islands::class, 'renewClientNonce' ) );
+		add_action( 'wp_ajax_spacepress_client', array( \SpacePress\Islands::class, 'client_session' ) );
+		add_action( 'wp_ajax_nopriv_spacepress_client', array( \SpacePress\Islands::class, 'client_session' ) );
+		add_filter( 'rest_authentication_errors', array( \SpacePress\Islands::class, 'refuse_other_user' ), 120 );
 		$app = $plugin->schema->app();
 		if ( ! is_array( $app ) || null !== self::$instance ) {
 			return;

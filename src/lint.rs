@@ -17,6 +17,8 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 pub const CAPITAL_P_DANGIT: &str = "capital_P_dangit";
@@ -766,19 +768,23 @@ pub struct FixError {
     pub changed: Vec<String>,
 }
 
-/// Writes `new` over `old` in the file at `path`, and `old` again when that fails. The file is never
-/// emptied first, so a full disk doesn't cut it off; a killed process can leave part of both.
-fn overwrite(path: &Path, old: &str, new: &str) -> Result<(), String> {
-    let write = |text: &str| {
-        let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-        std::io::Write::write_all(&mut file, text.as_bytes())?;
+/// Writes `new` over `old` in `file`, and `old` again when that fails. The file is never emptied first,
+/// so a full disk doesn't cut it off; a killed process can leave part of both. Everything goes through
+/// the one handle: a file an editor has saved at the same path since is not touched.
+fn overwrite(file: &mut File, old: &str, new: &str) -> Result<(), String> {
+    let write = |file: &mut File, text: &str| {
+        file.rewind()?;
+        file.write_all(text.as_bytes())?;
         file.set_len(text.len() as u64)
     };
-    write(new).map_err(|error| {
-        let _ = write(old);
-        match std::fs::read(path) {
-            Ok(now) if now == old.as_bytes() => error.to_string(),
-            _ => format!("{error}; its old text couldn't be restored, so this file may be incomplete"),
+    write(file, new).map_err(|error| {
+        let _ = write(file, old);
+        let mut now = Vec::new();
+        let read = file.rewind().and_then(|()| file.read_to_end(&mut now));
+        if read.is_ok() && now == old.as_bytes() {
+            error.to_string()
+        } else {
+            format!("{error}; its old text couldn't be restored, so this file may be incomplete")
         }
     })
 }
@@ -817,7 +823,11 @@ pub fn apply_fixes(warnings: &[Warning]) -> Result<(usize, usize), FixError> {
             file_fixes += 1;
         }
         if file_fixes > 0 {
-            if let Err(error) = overwrite(path, &original, &source) {
+            let opened = File::options().read(true).write(true).open(path);
+            let written = opened
+                .map_err(|e| e.to_string())
+                .and_then(|mut file| overwrite(&mut file, &original, &source));
+            if let Err(error) = written {
                 return Err(FixError { file, error, changed });
             }
             total_fixes += file_fixes;
@@ -917,6 +927,44 @@ export default defineConfig({ name: "demo" });
         let mut after = Vec::new();
         check_source(&file, "page.tsx", &updated, &mut after);
         assert!(after.is_empty());
+    }
+
+    /// The path leads to an editor's new file when the write fails: the old text goes back into the file
+    /// that was opened. The test runs itself again under a file size limit, which stands for a full disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_is_undone_in_the_file_it_opened() {
+        const DIR: &str = "SP_TEST_FAILED_WRITE";
+        let old = format!("Wordpress {}", "x".repeat(4000));
+        let page = |dir: &Path| dir.join("page.tsx");
+        if let Some(dir) = std::env::var_os(DIR) {
+            let dir = Path::new(&dir);
+            let mut file = File::options().read(true).write(true).open(page(dir)).unwrap();
+            std::fs::rename(dir.join("saved.tsx"), page(dir)).unwrap();
+            let error = overwrite(&mut file, &old, &old.replace("Wordpress", "WordPress")).unwrap_err();
+            assert!(!error.contains("incomplete"), "{error}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let opened = dir.path().join("opened.tsx");
+        std::fs::write(&opened, &old).unwrap();
+        std::fs::hard_link(&opened, page(dir.path())).unwrap();
+        std::fs::write(dir.path().join("saved.tsx"), "saved in an editor").unwrap();
+        let name = "lint::tests::a_failed_write_is_undone_in_the_file_it_opened";
+        let out = std::process::Command::new("bash")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 1; exec \"$0\" --exact \"$1\" --nocapture",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env(DIR, dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        assert_eq!(std::fs::read_to_string(page(dir.path())).unwrap(), "saved in an editor");
+        assert_eq!(std::fs::read_to_string(&opened).unwrap(), old);
     }
 
     #[test]

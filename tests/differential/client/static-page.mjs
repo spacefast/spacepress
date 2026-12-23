@@ -13,6 +13,13 @@ export async function checkStaticPage(browser, url) {
       await navigator.serviceWorker.register("/offline-worker.js");
       if (!navigator.serviceWorker.controller) await new Promise((done) => navigator.serviceWorker.addEventListener("controllerchange", done, { once: true }));
     });
+    // A client given the site's own address, as a separately built frontend creates it, keeps to its account too.
+    const upload = () => page.evaluate(async () => {
+      const { createClient } = await import("/wp-content/plugins/spacepress-app-clients/sp/app/client/spacepress-client.js");
+      window.named ??= createClient({ url: `${location.origin}/wp-json` });
+      return window.named.files.photos.upload(new Blob(["photo"], { type: "text/plain" }), { filename: "photo.txt" })
+        .then((file) => file.filename, (e) => ({ status: e.status, code: e.code }));
+    });
     const start = () => page.evaluate(async () => {
       const { createClient } = await import("/wp-content/plugins/spacepress-app-clients/sp/app/client/spacepress-client.js");
       window.client = createClient();
@@ -30,12 +37,14 @@ export async function checkStaticPage(browser, url) {
     await signInElsewhere();
     const member = await start();
     const before = await like();
+    const uploaded = await upload();
     // Another login in the same browser, while this page stays open.
     await signInElsewhere();
     const after = await like();
+    const refused = await upload();
     await start();
     const again = await like();
-    return { printed, visitor, member, before, after, again };
+    return { printed, visitor, member, before, uploaded, after, refused, again };
   } finally {
     await context.close();
   }

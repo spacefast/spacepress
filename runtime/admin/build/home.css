@@ -1613,8 +1613,10 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   column-gap: 6px;
 }
 
-.sp-ui-content .sp-ui-content-shared-head h3 {
+/* wp-admin gives headings in this panel its own color and capitals. */
+.sp-ui-content .sp-ui-content-shared .sp-ui-content-shared-head h3 {
   margin: 0;
+  text-transform: none;
   font: 500 13px/20px var(--sp-font-sans);
   color: var(--shared);
 }
@@ -1636,8 +1638,8 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   list-style: none;
 }
 
-.sp-ui-content-shared-head svg,
-.sp-ui-content-outline svg {
+.sp-ui-content .sp-ui-content-shared-head svg,
+.sp-ui-content .sp-ui-content-outline svg {
   fill: light-dark(var(--wp-block-synced-color, #7a00df), #c79bff);
 }
 

@@ -337,8 +337,7 @@
 			const changes = useRef([props]);
 			useLayoutEffect(() => {
 				const old = changes.current.at(-1);
-				const undone = JSON.stringify(changes.current[0]) === JSON.stringify(props);
-				changes.current = adapter || undone ? [props] : [...changes.current, props];
+				changes.current = adapter ? [props] : [...changes.current, props];
 				// The sidebar and Undo can move the item a popover belongs to.
 				const stay = (current) => (current && movedItem(current.path, fields, old, props) ? null : current);
 				setLink(stay);
@@ -346,6 +345,14 @@
 			}, [attributes]);
 
 			const sharedBy = (path) => fields[path?.split('.')[0]]?.shared;
+
+			function movedSinceShown(path) {
+				const [name] = path.split('.');
+				const value = (entry) => JSON.stringify(entry[name]);
+				// Undo can bring the list back to what the canvas shows.
+				const since = changes.current.slice(changes.current.findLastIndex((entry) => value(entry) === value(changes.current[0])));
+				return since.some((now, i) => i && movedItem(path, fields, since[i - 1], now));
+			}
 
 			// Selecting the block again starts without the last popover.
 			useEffect(() => {
@@ -501,7 +508,7 @@
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
 				// The canvas still shows the item where it was, so this path is another item's by now.
-				if ((path || itemPath) && changes.current.some((now, i) => i && movedItem(path || itemPath, fields, changes.current[i - 1], now))) {
+				if ((path || itemPath) && movedSinceShown(path || itemPath)) {
 					setShared(null);
 					setLink(null);
 					setItem(null);

@@ -248,6 +248,42 @@ pub(crate) fn resolve_runtime_dir() -> io::Result<PathBuf> {
 }
 
 fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) -> io::Result<PathBuf> {
+    let dir = find_runtime_dir(key, pinned_sha256)?;
+    require_series(&dir)?;
+    Ok(dir)
+}
+
+/// Refuses a runtime of another series (major.minor) than this compiler's: it would not load the
+/// `schema.php` written beside it, or lack what the app's PHP calls.
+fn require_series(dir: &Path) -> io::Result<()> {
+    let schema = read_file_from(dir, "SpacePress/Schema.php")?.unwrap_or_default();
+    let schema = String::from_utf8_lossy(&schema);
+    // A declaration on a line of its own, and only one: never a comment.
+    let declared = regex::Regex::new(r#"(?m)^\s*(?:public\s+)?const\s+SERIES\s*=\s*['"]([^'"]*)['"]\s*;"#)
+        .expect("series pattern");
+    let found: Vec<&str> = declared
+        .captures_iter(&schema)
+        .map(|c| c.get(1).unwrap().as_str())
+        .collect();
+    let wanted = crate::platform::SERIES;
+    if found == [wanted] {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "the PHP runtime in {} is SpacePress {}, and this compiler is SpacePress {wanted} ({VERSION}). Use the runtime released with this compiler, or unset SP_RUNTIME_DIR",
+            dir.display(),
+            if let [one] = found[..] {
+                one
+            } else {
+                "of an unknown version"
+            }
+        ),
+    ))
+}
+
+fn find_runtime_dir(key: ResolutionKey, pinned_sha256: Option<&str>) -> io::Result<PathBuf> {
     let cached = resolved_cache().lock().unwrap().get(&key).cloned();
     if let Some(entry) = cached {
         if entry.is_still_valid() {
@@ -1573,6 +1609,9 @@ mod tests {
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(&full, "<?php\n").unwrap();
         }
+        let schema = root.join("SpacePress/Schema.php");
+        let series = crate::platform::SERIES;
+        std::fs::write(&schema, format!("<?php\nconst SERIES = '{series}';\n")).unwrap();
 
         let key = ResolutionKey {
             runtime_dir: Some(root.as_os_str().to_os_string()),
@@ -1596,7 +1635,18 @@ mod tests {
 
         // Restoring the marker allows the subsequent lookup to succeed again.
         std::fs::write(&marker, "<?php\n").unwrap();
-        assert_eq!(resolve_runtime_dir_for_key(key, None).unwrap(), root);
+        assert_eq!(resolve_runtime_dir_for_key(key.clone(), None).unwrap(), root);
+
+        // The same key again after the runtime there changed: its one declaration decides, not a comment.
+        let declare = |line: &str| {
+            std::fs::write(&schema, format!("<?php\n// const SERIES = '{series}';\n{line}\n")).unwrap();
+            resolve_runtime_dir_for_key(key.clone(), None).map_err(|e| e.to_string())
+        };
+        assert!(declare(&format!("\tpublic const  SERIES=\"{series}\";")).is_ok());
+        for (line, found) in [("public const SERIES = '1.0';", "1.0"), ("", "of an unknown version")] {
+            let both = format!("is SpacePress {found}, and this compiler is SpacePress {series} ");
+            assert!(declare(line).unwrap_err().contains(&both), "{line}");
+        }
     }
 
     #[cfg(unix)]
@@ -1794,8 +1844,10 @@ mod tests {
             let cache = work.path().join("cache");
             std::fs::create_dir_all(&mirror).unwrap();
 
+            let schema = format!("<?php\nconst SERIES = '{}';\n", crate::platform::SERIES);
             let archive_bytes = make_tar_gz(&[
                 ("SpacePress/bootstrap.php", b'0', b"<?php\n"),
+                ("SpacePress/Schema.php", b'0', schema.as_bytes()),
                 ("wp-plugin/spacepress-runtime.php", b'0', b"<?php\n"),
                 ("identity/spacepress-identity.php", b'0', b"<?php\n"),
                 ("admin/spacepress-admin.php", b'0', b"<?php\n"),

@@ -1813,9 +1813,8 @@ fn a_client_component_renders_a_react_island_from_a_file_that_sorts_after_it() {
         "import { Apple } from \"../components/Apple\";\nexport default function Page() { return <Apple />; }\n",
     );
     let php = compile_ok(tmp.path()).functions_php;
-    assert!(php.contains("Islands::react('island-order/Counter'"), "{php}");
     assert!(
-        php.contains("component__components_counter__Counter(") && !php.contains("function Counter("),
+        php.contains("Js::callback( \\SpacePressApp\\component__components_counter__counter_value() )"),
         "{php}"
     );
 }

@@ -708,7 +708,9 @@ impl Compiler<'_, '_> {
         self.host_use(HostUse::Fetch(host.as_deref()), url_expr.span)?;
         let url = self.expr(url_expr)?;
         let url = self.finish_value(url, url_expr.span)?;
-        if !(text(&url.ty) || url.ty == Ty::Url) {
+        // JavaScript passes `process.env.API_URL` as it is. Without a value, Fetch::call rejects with a TypeError.
+        let unset = self.in_javascript() && url.ty.all(|t| text(t) || absent(t));
+        if !(text(&url.ty) || unset || url.ty == Ty::Url) {
             return err_help(
                 url_expr.span,
                 format!("fetch() needs a URL string or URL, not {}", url.ty.describe()),

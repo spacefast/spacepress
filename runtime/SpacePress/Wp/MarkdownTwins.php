@@ -390,7 +390,7 @@ final class MarkdownTwins {
 		}
 		if ( null !== self::$twin ) {
 			// A `sp/app/` page renders its own twin, from its compiled output (rendering.md §5).
-			$app             = AppRouter::instance()?->twin( self::html_url(), $reads, $also, $search );
+			$app             = AppRouter::instance()?->twin( self::html_url(), $reads, $also, $search, true );
 			[$status, $body] = $app ?? self::document();
 			$headers         = self::headers();
 			if ( 200 === $status ) {
@@ -414,6 +414,9 @@ final class MarkdownTwins {
 				$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
 				// Nor a prebuilt twin file, which no write would know to rebuild.
 				\SpacePress\Render\Prebuilt::unrecorded();
+			} elseif ( null !== $app && 200 === $status && \SpacePress\Render\Cache::limited() ) {
+				// Without a header, a host would keep it for a time of its own.
+				$headers['Cache-Control'] = \SpacePress\Render\Cache::policy( 200, \SpacePress\Render\RoutePlan::requestAllowsSharing( Plugin::required() ), false )[0];
 			}
 			self::emit( $status, $headers, $body );
 		}
@@ -889,7 +892,7 @@ final class MarkdownTwins {
 		status_header( $status );
 		$policy = $headers['Cache-Control'] ?? null;
 		unset( $headers['Cache-Control'] );
-		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : false );
+		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : str_starts_with( $policy, 'public' ) );
 		if ( 200 === $status && null === $policy && ! headers_sent() ) {
 			header_remove( 'Expires' );
 		}

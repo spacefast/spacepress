@@ -1153,7 +1153,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             seen
         };
-        let pages = out.iter().filter(|(slot, _)| matches!(slot, Slot::AppPage { .. }));
+        // `error.tsx` is left out: only a failure shows it.
+        let app = self.schema.app.as_ref();
+        let routes = app
+            .into_iter()
+            .flat_map(|app| app.routes.iter().chain(&app.not_found).chain(&app.login));
+        let shown: HashSet<&String> = routes.flat_map(|r| r.page.iter().chain(&r.layouts)).collect();
+        let pages = out
+            .iter()
+            .filter(|(slot, _)| matches!(slot, Slot::AppPage { file } if shown.contains(file)));
         let rendered = reach(&self.renders, pages.map(|(_, name)| name.clone()).collect());
         // Every component file's exports are compiled. Only a block's is used without a caller.
         let blocks: HashSet<&str> = (roots.iter())

@@ -1875,6 +1875,31 @@ fn a_react_component_is_refused_only_where_a_page_renders_it() {
         let refused = build(STAGE_DIRECT, &page(body)).expect_err(body);
         assert_eq!(refused.matches(zebra).count(), 1, "{body}: {refused}");
     }
+    let beside_page = |file: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_config(root, "layouts");
+        write(root, "sp/components/Zebra.tsx", ZEBRA);
+        write(
+            root,
+            "sp/app/page.tsx",
+            "export default function Page() { return <p>Home</p>; }\n",
+        );
+        write(
+            root,
+            file,
+            "import Zebra from \"../components/Zebra\";\nexport default function File() { return <div><Zebra /></div>; }\n",
+        );
+        let program = loader::load(&root.join("spacepress.config.ts")).unwrap();
+        pipeline::build(root, &program, || Ok(pipeline::Previous::none()))
+            .map(|built| built.hints.len())
+            .map_err(|diags| render_diags(&diags, root))
+    };
+    let refused = beside_page("sp/app/layout.tsx").expect_err("the page's layout");
+    assert!(refused.contains(zebra), "{refused}");
+    // Only a failure shows this one.
+    assert_eq!(beside_page("sp/app/error.tsx"), Ok(1));
+
     // It may show nothing, but the page may also work: say so without refusing the build.
     for body in [
         "return <main>{params.slug ? <Zebra /> : null}</main>;",

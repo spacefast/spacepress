@@ -57,4 +57,14 @@ export const typedWebCrypto = mutation({}, async () => {
   return [Buffer.from(digest).toString("hex") as string, same, typeof crypto];
 });
 
+export const typedConditionalChecks = mutation({}, () => {
+  const on = randomBytes(1).length > 0;
+  const list = [1];
+  const pending = Promise.resolve(1);
+  return [
+    Array.isArray(on ? list : null), Array.isArray(on ? null : list),
+    (on ? pending : null) instanceof Promise, (on ? null : pending) instanceof Promise,
+  ];
+});
+
 export default defineConfig({ name: "node-typed" });

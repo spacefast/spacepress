@@ -1341,10 +1341,8 @@ final class Connection {
 				} catch ( \Throwable ) {
 					$this->mark_tx_aborted();
 				}
-				$this->clean_caches( $frame );
-				foreach ( $frame['onRollback'] as $cb ) {
-					$cb();
-				}
+				self::settle( fn () => $this->clean_caches( $frame ) );
+				$this->undo( $frame['onRollback'] );
 				throw $e;
 			}
 			$frame = array_pop( $this->frames ) ?? self::empty_frame();
@@ -1357,8 +1355,7 @@ final class Connection {
 		try {
 			$result = $fn();
 		} catch ( \Throwable $e ) {
-			$this->rollback();
-			throw $e;
+			$this->abandon( $e );
 		}
 		$this->commit();
 
@@ -1385,8 +1382,7 @@ final class Connection {
 		try {
 			$result = $fn();
 		} catch ( \Throwable $e ) {
-			$this->rollback();
-			throw $e;
+			$this->abandon( $e );
 		}
 		$this->commit();
 
@@ -1453,10 +1449,8 @@ final class Connection {
 					$this->mark_tx_aborted();
 				}
 			}
-			$this->clean_caches( $frame );
-			foreach ( $frame['onRollback'] as $cb ) {
-				$cb();
-			}
+			self::settle( fn () => $this->clean_caches( $frame ) );
+			$this->undo( $frame['onRollback'] );
 			throw $e;
 		}
 		$frame = array_pop( $this->frames ) ?? self::empty_frame();
@@ -1620,8 +1614,7 @@ final class Connection {
 	/** Commit the outermost transaction, then run its afterCommit callbacks. A failed COMMIT rolls back. */
 	public function commit(): void {
 		if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->rollback();
-			throw new \RuntimeException( 'Cannot commit: a joined transaction failed' );
+			$this->abandon( new \RuntimeException( 'Cannot commit: a joined transaction failed' ) );
 		}
 		try {
 			// The transaction's own last statements (beforeCommit): they commit or roll back with it.
@@ -1641,8 +1634,7 @@ final class Connection {
 				$this->assert_transaction_handle();
 			}
 		} catch ( \Throwable $e ) {
-			$this->rollback();
-			throw $e;
+			$this->abandon( $e );
 		}
 		$top           = $this->frames[0] ?? self::empty_frame();
 		$this->depth   = 0;
@@ -1653,16 +1645,26 @@ final class Connection {
 		$this->reset();
 		// First, and not as an afterCommit callback: one of those throwing must not skip it.
 		if ( $wrote_post ) {
-			wp_cache_set_posts_last_changed();
+			self::settle( wp_cache_set_posts_last_changed( ... ) );
 		}
 		if ( $wrote_term ) {
-			wp_cache_set_terms_last_changed();
+			self::settle( wp_cache_set_terms_last_changed( ... ) );
 		}
 		if ( $wrote_comment ) {
-			wp_cache_set_comments_last_changed();
+			self::settle( wp_cache_set_comments_last_changed( ... ) );
 		}
+		// Every callback runs. The first error is the caller's to see unless it isolated them: a command
+		// whose work is a callback (`wp spacepress jobs run`) reports its result this way.
+		$failed = null;
 		foreach ( $after as $cb ) {
-			$this->run_after_commit( $cb );
+			try {
+				$this->run_after_commit( $cb );
+			} catch ( \Throwable $e ) {
+				null === $failed ? $failed = $e : self::log_settled( $e );
+			}
+		}
+		if ( null !== $failed ) {
+			throw $failed;
 		}
 	}
 
@@ -1674,18 +1676,44 @@ final class Connection {
 		foreach ( $this->frames as $frame ) {
 			$combined = self::merge_frames( $combined, $frame );
 		}
-		$undo = $combined['onRollback'];
 		try {
 			if ( ! $this->deferred ) {
 				$this->tx_query( 'ROLLBACK' );
 			}
 		} finally {
-			$this->clean_caches( $combined );
+			self::settle( fn () => $this->clean_caches( $combined ) );
 			$this->reset();
+			$this->undo( $combined['onRollback'] );
 		}
-		foreach ( $undo as $cb ) {
-			$cb();
+	}
+
+	/** Rolls back because of $cause, which is what the caller sees even when the ROLLBACK fails too. */
+	private function abandon( \Throwable $cause ): never {
+		self::settle( $this->rollback( ... ) );
+		throw $cause;
+	}
+
+	/** @param list<callable> $callbacks a rolled-back frame's onRollback callbacks; all of them run */
+	private function undo( array $callbacks ): void {
+		foreach ( $callbacks as $cb ) {
+			self::settle( $cb );
 		}
+	}
+
+	/**
+	 * Runs a step that follows a transaction's outcome. A plugin's hook or the object cache failing there
+	 * can't change what the database did, so it is logged and the steps after it still run.
+	 */
+	private static function settle( callable $step ): void {
+		try {
+			$step();
+		} catch ( \Throwable $e ) {
+			self::log_settled( $e );
+		}
+	}
+
+	private static function log_settled( \Throwable $e ): void {
+		error_log( '[spacepress] a step after the transaction ended failed: ' . $e::class . ': ' . $e->getMessage() );
 	}
 
 	public function inTransaction(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -1982,31 +2010,29 @@ final class Connection {
 		$this->cleaningCaches = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		try {
 			foreach ( array_keys( $frame['touchedPosts'] ) as $id ) {
-				clean_post_cache( $id );
-			}
-			foreach ( array_keys( $frame['touchedOptions'] ) as $name ) {
-				wp_cache_delete( $name, 'options' );
+				self::settle( static fn () => clean_post_cache( $id ) );
 			}
 			if ( array() !== $frame['touchedOptions'] ) {
-				wp_cache_delete( 'alloptions', 'options' );
-				wp_cache_delete( 'notoptions', 'options' );
+				foreach ( array( ...array_map( 'strval', array_keys( $frame['touchedOptions'] ) ), 'alloptions', 'notoptions' ) as $name ) {
+					self::settle( static fn () => wp_cache_delete( $name, 'options' ) );
+				}
 			}
 			$terms_by_tax = array();
 			foreach ( $frame['touchedTerms'] as $term_id => $taxonomies ) {
-				wp_cache_delete( $term_id, 'terms' );
-				wp_cache_delete( $term_id, 'term_meta' );
+				self::settle( static fn () => wp_cache_delete( $term_id, 'terms' ) );
+				self::settle( static fn () => wp_cache_delete( $term_id, 'term_meta' ) );
 				foreach ( array_keys( $taxonomies ) as $tax ) {
 					$terms_by_tax[ $tax ][] = $term_id;
 				}
 			}
 			foreach ( $terms_by_tax as $tax => $ids ) {
-				clean_term_cache( $ids, (string) $tax, true );
-				wp_cache_delete( $tax . '_children', 'options' );
+				self::settle( static fn () => clean_term_cache( $ids, (string) $tax, true ) );
+				self::settle( static fn () => wp_cache_delete( $tax . '_children', 'options' ) );
 			}
 			foreach ( $frame['touchedObjects'] as $object_id => $entry ) {
-				wp_cache_delete( $object_id, 'object_terms' );
+				self::settle( static fn () => wp_cache_delete( $object_id, 'object_terms' ) );
 				foreach ( array_keys( $entry['taxonomies'] ) as $tax ) {
-					wp_cache_delete( $object_id, $tax . '_relationships' );
+					self::settle( static fn () => wp_cache_delete( $object_id, $tax . '_relationships' ) );
 				}
 				$types = array_keys( $entry['types'] );
 				if ( array() === $types ) {
@@ -2016,20 +2042,20 @@ final class Connection {
 					}
 				}
 				foreach ( $types as $type ) {
-					clean_object_term_cache( $object_id, (string) $type );
+					self::settle( static fn () => clean_object_term_cache( $object_id, (string) $type ) );
 				}
 			}
 			if ( array() !== $frame['touchedTerms'] || array() !== $frame['touchedObjects'] ) {
-				wp_cache_set_terms_last_changed();
+				self::settle( wp_cache_set_terms_last_changed( ... ) );
 			}
 			foreach ( array_keys( $frame['touchedComments'] ) as $comment_id ) {
-				clean_comment_cache( $comment_id );
-				wp_cache_delete( $comment_id, 'comment' );
-				wp_cache_delete( $comment_id, 'comments' );
-				wp_cache_delete( $comment_id, 'comment_meta' );
+				self::settle( static fn () => clean_comment_cache( $comment_id ) );
+				foreach ( array( 'comment', 'comments', 'comment_meta' ) as $group ) {
+					self::settle( static fn () => wp_cache_delete( $comment_id, $group ) );
+				}
 			}
 			if ( array() !== $frame['touchedComments'] ) {
-				wp_cache_set_comments_last_changed();
+				self::settle( wp_cache_set_comments_last_changed( ... ) );
 			}
 			if ( function_exists( 'acf_get_store' ) ) {
 				acf_get_store( 'values' )->reset();

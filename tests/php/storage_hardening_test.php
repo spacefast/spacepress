@@ -15,6 +15,7 @@ declare(strict_types=1);
  * 9. User jobs run outside an open DB tx, attempt_token fencing on slow jobs, and bounded receipt sweep.
  */
 
+use SpacePress\HttpError;
 use SpacePress\Jobs\Jobs;
 use SpacePress\Jobs\Runner;
 use SpacePress\Js;
@@ -978,6 +979,97 @@ $reading_after = $db->reading(
 	}
 );
 eq( 'caught failing inner transaction inside deferred reading() rolls back cleanly without poisoning outer reading()', $reading_after, array() );
+
+// A cache hook that throws while a transaction ends: the outcome the database has is the one reported,
+// and every callback still runs.
+$ended = array();
+$ends  = static function ( string $title, ?\Throwable $refusal = null ) use ( $db, $conn, &$ended ): void {
+	$ended = array();
+	$db->transaction(
+		static function () use ( $db, $conn, $title, $refusal, &$ended ): void {
+			$db->insert( 'posts', array( 'title' => $title ) );
+			foreach ( array( 'first', 'second' ) as $name ) {
+				$note = static function ( string $how ) use ( $name, &$ended ): void {
+					$ended[] = "$name $how";
+					if ( 'first' === $name && 'rollback' === $how ) {
+						throw new \RuntimeException( 'rollback callback failed' );
+					}
+				};
+				\SpacePress\Extensions::afterCommit( static fn () => $note( 'commit' ) );
+				$conn->onRollback( static fn () => $note( 'rollback' ) );
+			}
+			if ( null !== $refusal ) {
+				throw $refusal;
+			}
+		}
+	);
+};
+$titled = static fn ( string $title ): int => count( $db->findMany( 'posts', array( 'where' => array( 'title' => $title ) ) ) );
+$throws = static function () use ( $conn ): void {
+	if ( ! $conn->inTransaction() ) {
+		throw new \RuntimeException( 'cache hook failed' );
+	}
+};
+add_action( 'wp_cache_set_last_changed', $throws );
+eq( 'a cache hook that throws after COMMIT leaves the write successful', outcome( static fn () => $ends( 'Stamped' ) ), array( 'status' => 200 ) );
+remove_action( 'wp_cache_set_last_changed', $throws );
+eq( '… stored, with every afterCommit callback run', array( $titled( 'Stamped' ), $ended, $conn->inTransaction() ), array( 1, array( 'first commit', 'second commit' ), false ) );
+
+add_action( 'clean_post_cache', $throws );
+problem( 'a cache hook that throws during ROLLBACK does not replace the refusal', static fn () => $ends( 'Refused', new HttpError( 409, 'refused', 'No' ) ), 409, 'refused' );
+remove_action( 'clean_post_cache', $throws );
+eq( '… rolled back, with every rollback callback run', array( $titled( 'Refused' ), $ended, $conn->inTransaction() ), array( 0, array( 'first rollback', 'second rollback' ), false ) );
+
+// The same inside a savepoint, where the enclosing transaction goes on.
+$throws_nested = static fn () => throw new \RuntimeException( 'cache hook failed' );
+$inner         = null;
+$db->transaction(
+	static function () use ( $db, $ends, $throws_nested, &$inner ): void {
+		$db->insert( 'posts', array( 'title' => 'Outer stays' ) );
+		$refusal = new HttpError( 409, 'refused', 'No' );
+		$arm     = static function () use ( $throws_nested ): void {
+			add_action( 'clean_post_cache', $throws_nested );
+		};
+		try {
+			$db->transaction(
+				static function () use ( $db, $arm, $refusal ): void {
+					$db->insert( 'posts', array( 'title' => 'Inner refused' ) );
+					$arm();
+					throw $refusal;
+				}
+			);
+		} catch ( \Throwable $e ) {
+			$inner = $e === $refusal;
+		} finally {
+			remove_action( 'clean_post_cache', $throws_nested );
+		}
+	}
+);
+eq( 'a savepoint reports the refusal too, and the outer write commits', array( $inner, $titled( 'Outer stays' ), $titled( 'Inner refused' ) ), array( true, 1, 0 ) );
+
+// A commit callback that throws is still reported to a caller that did not isolate it, after the rest ran.
+$ran = array();
+problem(
+	'a commit callback\'s own error still reaches the caller',
+	static function () use ( $db, &$ran ): void {
+		$db->transaction(
+			static function () use ( &$ran ): void {
+				\SpacePress\Extensions::afterCommit( static fn () => throw new HttpError( 404, 'not_found', 'No such job' ) );
+				\SpacePress\Extensions::afterCommit(
+					static function () use ( &$ran ): void {
+						$ran[] = 'later';
+					}
+				);
+			}
+		);
+	},
+	404,
+	'not_found'
+);
+eq( '… once the callbacks after it have run', $ran, array( 'later' ) );
+foreach ( array( 'Stamped', 'Outer stays' ) as $title ) {
+	$db->delete( 'posts', array( 'title' => $title ) );
+}
 
 // ================================================================ 8. Object-cache rollback cleanup (terms, term_meta, object_terms, comments)
 

@@ -7,6 +7,7 @@ import {
   type AdminRequest,
   type AdminResponse,
 } from "./client.js";
+import { collectionListOptions } from "./components/CollectionList.js";
 import { columns, type Collection } from "./model.js";
 
 function mockTransport(handler: (req: AdminRequest) => Promise<AdminResponse> | AdminResponse) {
@@ -592,5 +593,7 @@ describe("@spacepress/admin-ui client & transports", () => {
     // Recent activity sorts by the date a product changed, which only core's posts API has.
     await new SpacepressAdminClient({ transport, native }).list(products, { page: 1, perPage: 5, orderBy: "_modified" }).catch(() => undefined);
     expect(paths[1]).toBe("/wp/v2/product");
+    // The product list has no Updated column, so an old saved sort by it falls back to newest first and keeps the prices.
+    expect(collectionListOptions(new SpacepressAdminClient({ transport, native }), products, { orderBy: "_modified" }).orderBy).toBe("id");
   });
 });

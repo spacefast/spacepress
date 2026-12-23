@@ -86,6 +86,8 @@ export interface Metadata {
   /** A page title, or (in a layout) a default plus a `%s` template child pages fill. */
   title?: string | { default: string; template: string };
   description?: string;
+  /** The page's language as `<html lang>` names it (`"es-ES"`). Default: the site's. */
+  lang?: string;
   /** A sharing image URL, site path or imported asset. Null inherits the parent image. A sibling openGraph.image wins. */
   ogImage?: string | null;
   /** An absolute URL or a path on this site. */

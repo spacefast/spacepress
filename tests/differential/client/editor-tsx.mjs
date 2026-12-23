@@ -44,6 +44,34 @@ try {
     await field.fill(value);
     await field.press("Enter");
   }
+  async function save(tab, frame, status = 200) {
+    const response = tab.waitForResponse((res) => res.request().method() === "POST" && /\/sp-tsx-pages\/\d+$/.test(new URL(res.url()).pathname));
+    await frame.getByRole("button", { name: "Save", exact: true }).first().click();
+    const result = await response;
+    assert.equal(result.status(), status);
+  }
+  await edit(heading, "Saturday print club");
+  await save(page, editor);
+  const stale = await browser.newPage({ storageState, viewport });
+  await stale.goto(url + "/");
+  await stale.locator("sp-dev-bar [data-edit]").click();
+  const oldEditor = stale.frameLocator('iframe[title="Edit page"]');
+  const oldCanvas = oldEditor.frameLocator('iframe[name="editor-canvas"]');
+  assert.equal(await oldCanvas.locator("main h1[data-sp-edit]").innerText(), "Saturday print club");
+
+  await editor.getByRole("button", { name: "Undo", exact: true }).click();
+  await heading.filter({ hasText: "Open studio" }).waitFor();
+  await save(page, editor);
+  await edit(oldCanvas.locator("main p[data-sp-edit]"), "Visit on Sunday");
+  await save(stale, oldEditor, 409);
+  await oldEditor.getByText(/reload the page/i).first().waitFor();
+  assert.equal(await oldCanvas.locator("main p[data-sp-edit]").innerText(), "Visit on Sunday");
+  const visitor = await browser.newPage();
+  await visitor.goto(url + "/");
+  assert.equal(await visitor.locator("main h1").innerText(), "Open studio");
+  assert.equal(await visitor.locator("main p").innerText(), "Drop in on Saturdays to print a poster or bind a book.");
+  await stale.close();
+
   await edit(heading, "Saturday print club");
   await edit(canvas.locator("li[data-sp-edit]").last(), "Bookbinding");
   await editor.getByLabel("Link URL", { exact: true }).fill("/hours");
@@ -53,11 +81,7 @@ try {
     await page.screenshot({ path: process.env.SP_TSX_SHOT, animations: "disabled" });
     await heading.press("Enter");
   }
-  const response = page.waitForResponse((res) => res.request().method() === "POST" && /\/sp-tsx-pages\/\d+$/.test(new URL(res.url()).pathname));
-  await editor.getByRole("button", { name: "Save", exact: true }).first().click();
-  assert.equal((await response).status(), 200);
-
-  const visitor = await browser.newPage();
+  await save(page, editor);
   await visitor.goto(url + "/");
   assert.equal(await visitor.locator("main h1").innerText(), "Saturday print club");
   assert.deepEqual(await visitor.locator("main li").allTextContents(), ["Screen printing", "Bookbinding"]);

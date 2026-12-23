@@ -1636,7 +1636,7 @@ fn prebuilt(
 /// `openGraph: { title, description, image, type }` and `twitter: { card }` strings; `links`, a
 /// list of `{ rel, href, type?, hreflang?, title?, sizes?, as?, crossorigin? }` for the head;
 /// `jsonLd`, JSON-LD documents; and `scripts`, script modules or classic scripts the page loads.
-const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow, maxImagePreview }, ogImage, openGraph, twitter, viewport, themeColor, links, jsonLd, scripts and modified";
+const HELP: &str = "metadata takes title, description, lang, canonical, robots: { index, follow, maxImagePreview }, ogImage, openGraph, twitter, viewport, themeColor, links, jsonLd, scripts and modified";
 const MODIFIED_SHAPE: &str = "a date such as \"2026-12-04\" or \"2026-12-04T09:30:00Z\"";
 const OPEN_GRAPH: &[&str] = &[
     "title",
@@ -1785,7 +1785,7 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 return Err(bad(MODIFIED_SHAPE));
             }
             (
-                "title" | "description" | "canonical" | "viewport" | "themeColor" | "ogImage" | "modified",
+                "title" | "description" | "lang" | "canonical" | "viewport" | "themeColor" | "ogImage" | "modified",
                 Value::Str(s),
             ) => serde_json::Value::String(s.to_string()),
             ("title", Value::Object(t)) => {
@@ -1868,7 +1868,9 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             ("openGraph", _) => return Err(bad(OPEN_GRAPH_SHAPE)),
             ("twitter", _) => return Err(bad(TWITTER_SHAPE)),
             ("links", _) => return Err(bad(LINK_SHAPE)),
-            ("title" | "description" | "canonical" | "viewport" | "themeColor", _) => return Err(bad("a string")),
+            ("title" | "description" | "lang" | "canonical" | "viewport" | "themeColor", _) => {
+                return Err(bad("a string"));
+            }
             ("robots", _) => return Err(bad(ROBOTS_SHAPE)),
             ("modified", _) => return Err(bad(MODIFIED_SHAPE)),
             _ => {

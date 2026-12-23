@@ -1727,3 +1727,66 @@ const withSyncEvent = (fn) => fn;
     );
     serde_json::from_slice(&js_out.stdout).unwrap()
 }
+
+/// The loader keeps only a React component's signature, so one the build doesn't bundle compiled to
+/// a function that returns null: the page rendered without it and nothing said why.
+#[test]
+fn a_react_component_the_build_does_not_bundle_is_refused() {
+    let counter = |export: &str| {
+        format!(
+            "\"use client\";\nimport React, {{ useState }} from \"react\";\n{export} function Counter() {{ const [n, setN] = useState(0); return <button onClick={{() => setN(n + 1)}}>{{n}}</button>; }}\n"
+        )
+    };
+    let page =
+        |import: &str| format!("{import}\nexport default function Page() {{ return <main><Counter /></main>; }}\n");
+    let project = |files: &[(&str, String)]| {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(tmp.path(), "unbundled");
+        for (path, text) in files {
+            write(tmp.path(), path, text);
+        }
+        tmp
+    };
+    let named = page("import { Counter } from \"../components/Counter\";");
+    compile_ok(
+        project(&[
+            ("sp/components/Counter.tsx", counter("export")),
+            ("sp/app/page.tsx", named),
+        ])
+        .path(),
+    );
+
+    for files in [
+        vec![
+            ("sp/app/api/Counter.tsx", counter("export")),
+            ("sp/app/page.tsx", page("import { Counter } from \"./api/Counter\";")),
+        ],
+        vec![
+            ("sp/components/Counter.tsx", counter("export default")),
+            (
+                "sp/app/page.tsx",
+                page("import Counter from \"../components/Counter\";"),
+            ),
+        ],
+        vec![("sp/app/page.tsx", counter("export default"))],
+    ] {
+        let err = compile_err(project(&files).path());
+        assert!(
+            err.contains("`Counter` is a React component the build doesn't bundle")
+                && err.contains("under sp/components/, export it by name"),
+            "{}: {err}",
+            files[0].0
+        );
+    }
+
+    // The same mistake without React: the hook is refused, and the help names the folder.
+    let hook = counter("export").replace("React, ", "");
+    let err = compile_err(
+        project(&[
+            ("sp/app/api/Counter.tsx", hook),
+            ("sp/app/page.tsx", page("import { Counter } from \"./api/Counter\";")),
+        ])
+        .path(),
+    );
+    assert!(err.contains("under sp/components/"), "{err}");
+}

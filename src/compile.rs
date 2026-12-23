@@ -1882,6 +1882,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
+    /// Where a client component has to be for the build to compile it for the browser.
+    fn client_component_place(&self, name: &str) -> String {
+        format!(
+            "put it in its own \"use client\" file under {}/, export it by name (`export function {name}() {{ … }}`) and import it from there",
+            self.ev_program().layout.components()
+        )
+    }
+
     fn compile_function(
         &mut self,
         closure: &Rc<Closure>,
@@ -1895,6 +1903,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
             .entry(closure_key(closure))
             .or_insert_with(|| closure.clone());
         let f = closure.func.clone();
+        // The loader keeps only a React island's signature: compiled as a server function, it
+        // would return null and the page would show nothing.
+        if self.ev_program().modules[f.module].react_island {
+            let name = f.name.as_deref().unwrap_or("Component");
+            return err_help(
+                f.span,
+                format!("`{name}` is a React component the build doesn't bundle, so it would render nothing"),
+                self.client_component_place(name),
+            );
+        }
         if f.is_generator && !self.javascript_module(f.module) {
             return err_help(
                 f.span,
@@ -5816,6 +5834,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 Ok(Out::atom(php_str(name), Ty::FileBucket(name.clone())))
             }
+            Value::Builtin(crate::value::Builtin::Client(_)) => err_help(
+                span,
+                format!("`{n}` is {}, which only exists while the config is built", v.describe()),
+                self.client_component_place("Counter"),
+            ),
             Value::Builtin(_)
             | Value::Column(_)
             | Value::ColRef(_)

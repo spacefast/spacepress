@@ -29,7 +29,7 @@ use SpacePress\Viewer;
  *   its own. WordPress keys its query caches by that SQL, so one visitor's list is never another's.
  * - A page whose list depends on the rows themselves is recorded as listing the kind, so a write to
  *   any of them purges it ({@see Reads}). Nothing records what a theme's page read, so there a rule
- *   that is a function keeps the answer out of shared caches ({@see unrecorded()}).
+ *   that is a function keeps the answer out of shared caches ({@see unshared()}).
  * - SQL a plugin writes itself is the plugin's own, like the totals WordPress stores with a term.
  *
  * A build in which anyone may read every kind registers nothing.
@@ -47,10 +47,6 @@ final class Listings {
 	private static bool $answering = false;
 	/** A query of this class's own, or of a rule being asked: it sees every row. */
 	private static bool $trusted = false;
-	/** This answer asked a function rule, and no render recorded what that read. */
-	private static bool $unrecorded = false;
-	/** The theme renders this request: AppRouter::claim() left it alone. */
-	private static bool $themed = false;
 	/** WP_Embed asks for an embed next, which it stores for every visitor ({@see embed()}). */
 	private static bool $storing = false;
 	/** @var array<string, array{0: string, 1: array<string, array{ids: list<int|string>, listed: bool}>, 2: list<string>}> conditions by kind, table alias and filter, with what they read */
@@ -81,9 +77,7 @@ final class Listings {
 		add_action(
 			'shutdown',
 			static function (): void {
-				self::$answering  = false;
-				self::$unrecorded = false;
-				self::$themed     = false;
+				self::$answering = false;
 			},
 			PHP_INT_MIN,
 			0
@@ -113,6 +107,10 @@ final class Listings {
 		add_filter( 'block_core_breadcrumbs_items', array( self::class, 'breadcrumbs' ), PHP_INT_MAX );
 		// After AppRouter::claim() (1): what is left is a post the theme renders at its own address.
 		add_action( 'template_redirect', array( self::class, 'own_page' ), 2 );
+		if ( array_any( self::$kinds, self::computed( ... ) ) ) {
+			// After what answers a request itself, a download or a redirect: what is left is the theme's page.
+			add_action( 'template_redirect', array( self::class, 'unshared' ), PHP_INT_MAX, 0 );
+		}
 		// Nor does a redirect from an address without a post name one the visitor may not read.
 		add_filter( 'old_slug_redirect_post_id', static fn ( mixed $id ): mixed => self::hides( (int) $id ) ? 0 : $id, PHP_INT_MAX );
 		add_filter( 'redirect_canonical', static fn ( mixed $url ): mixed => is_string( $url ) && is_404() && self::hides( self::named( $url ) ) ? false : $url, PHP_INT_MAX );
@@ -190,11 +188,8 @@ final class Listings {
 		$plugin = Plugin::instance();
 		$spec   = $plugin->schema->collection( $kind );
 		$rule   = Access::collectionRules( $spec )['read'];
-		if ( self::computed( $kind ) ) {
-			if ( null !== $plugin->unavailable() ) {
-				return null; // While storage is behind this build, a function rule can't be asked.
-			}
-			self::unrecorded();
+		if ( null !== $plugin->unavailable() && self::computed( $kind ) ) {
+			return null; // While storage is behind this build, a function rule can't be asked.
 		}
 		try {
 			// Asked for each list, not remembered here: what the rule reads is also this page's to record.
@@ -214,13 +209,12 @@ final class Listings {
 		return ! Access::isShorthand( Access::collectionRules( Plugin::instance()->schema->collection( $kind ) )['read'] );
 	}
 
-	/** This answer depends on a function rule. A page render records what that read; nothing does for a theme's page. */
-	private static function unrecorded(): void {
-		if ( Reads::recording() ) {
-			return;
-		}
-		self::$unrecorded = true;
-		if ( self::$themed ) {
+	/**
+	 * A theme's page on a site with a function rule: any block, menu or shortcode in it can list a kind,
+	 * also after its headers are sent, and nothing records what the rule read.
+	 */
+	public static function unshared(): void {
+		if ( ! is_feed() && ! is_robots() && ! is_favicon() && ! is_trackback() ) {
 			Cache::guard( Cache::PRIVATE, false );
 		}
 	}
@@ -311,12 +305,14 @@ final class Listings {
 	/**
 	 * `the_posts`, last: an import can leave several posts with one name, and an address finds them all.
 	 * It is that of the first one the visitor may read. When there is none, the page's 404 says so.
+	 * WordPress has checked who may see a draft for the first post alone, so the others have to be public.
 	 */
 	public static function namesakes( mixed $posts, mixed $query = null ): mixed {
 		if ( ! is_array( $posts ) || count( $posts ) < 2 || ! $query instanceof \WP_Query || ! $query->is_main_query() || ! $query->is_singular() || ! self::rendering() ) {
 			return $posts;
 		}
-		$kept = array_values( array_filter( $posts, static fn ( mixed $post ): bool => ! $post instanceof \WP_Post || self::admits( $post ) ) );
+		$first = $posts[0] ?? null;
+		$kept  = array_values( array_filter( $posts, static fn ( mixed $post ): bool => ! $post instanceof \WP_Post || ( ( $post === $first || is_post_publicly_viewable( $post ) ) && self::admits( $post ) ) ) );
 
 		return array() === $kept ? array_slice( $posts, 0, 1 ) : $kept;
 	}
@@ -413,9 +409,6 @@ final class Listings {
 			return false;
 		}
 		Reads::listed( $kind );
-		if ( self::computed( $kind ) ) {
-			self::unrecorded();
-		}
 
 		return self::hides( $id );
 	}
@@ -440,22 +433,7 @@ final class Listings {
 
 	/** `template_redirect`: a post the visitor may not read is the theme's 404, and no redirect names it. */
 	public static function own_page(): void {
-		if ( is_robots() || is_favicon() || is_trackback() ) {
-			return;
-		}
 		$shown = is_singular() && ! is_feed() ? get_queried_object() : null;
-		$kind  = $shown instanceof \WP_Post ? self::$kinds[ $shown->post_type ] ?? null : null;
-		// A feed's own query is Feeds' to decide about, and so are its caches.
-		if ( ! is_feed() && array_any( self::$kinds, self::computed( ... ) ) ) {
-			self::$themed = true;
-			if ( self::$unrecorded || ( null !== $kind && self::computed( $kind ) ) ) {
-				Cache::guard( Cache::PRIVATE, false );
-			} else {
-				// Held until the theme is done: a list anywhere in the page can still make it private,
-				// and opening this later would put it inside a buffer of the theme's.
-				Cache::guard( null, null, true );
-			}
-		}
 		if ( ! $shown instanceof \WP_Post || self::admits( $shown ) ) {
 			return;
 		}

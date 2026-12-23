@@ -797,6 +797,13 @@ $wpdb->update( $wpdb->posts, array( 'post_title' => 'Hidden by app', 'post_type'
 wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Lister', 'post_name' => 'lister', 'post_content' => 'Before [buffered] after' ) );
 clean_post_cache( $concealed );
 wp_insert_post( $both + array( 'post_type' => 'sp_notes', 'post_title' => 'Note of that name' ) );
+// A hidden post in front of a draft: neither is a visitor's.
+$behind = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_name' => 'in-front', 'post_title' => 'Hidden by app' ) );
+$wpdb->update( $wpdb->posts, array( 'post_date' => '2030-01-01 00:00:00' ), array( 'ID' => $behind ) );
+clean_post_cache( $behind );
+$draft = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'draft', 'post_name' => 'draft-behind', 'post_title' => 'Unfinished' ) );
+$wpdb->update( $wpdb->posts, array( 'post_name' => 'in-front' ), array( 'ID' => $draft ) );
+clean_post_cache( $draft );
 putenv( 'SP_WP_THEMES=1' );
 file_put_contents( WPMU_PLUGIN_DIR . '/print-loop.php', <<<'PHP'
 <?php
@@ -812,7 +819,11 @@ add_shortcode( 'buffered', static function (): string {
 } );
 add_filter( 'template_include', static function (): string {
 	if ( is_page( 'lister' ) ) {
-		echo "Printed first\n"; // The list comes after the page has begun.
+		echo "Printed first\n"; // The list comes after the page has begun, and its headers have left.
+		while ( ob_get_level() > 0 ) {
+			ob_end_flush();
+		}
+		flush();
 		echo 'SEEN' . wp_json_encode( trim( wp_strip_all_tags( apply_filters( 'the_content', get_post()->post_content ) ) ) );
 		exit;
 	}
@@ -834,6 +845,9 @@ $see = static function ( string $path ) use ( $wp ): array {
 eq( 'the theme shows a post the rule allows, and shares no page the rule decided', $see( (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ), array( 200, array( array( 'Open entry' ), 'Open entry' ), true ) );
 eq( 'the theme\'s 404 for a hidden post doesn\'t name it', $see( "/?p=$concealed" ), array( 404, array( array(), null ), true ) );
 eq( 'a list inside a shortcode\'s own buffer stays in its place, and the page is not shared', $see( '/lister/' ), array( 200, 'Before [1] after', true ) );
+eq( 'a draft behind a hidden post of the same name stays hidden', $see( str_replace( 'same-name', 'in-front', (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ) ), array( 404, array( array(), null ), true ) );
+$trackback = wpHttp( $wp->url() . "/?p=$concealed&tb=1" );
+eq( 'a trackback address doesn\'t name a hidden post', array( $trackback['status'], $trackback['headers']['location'] ?? null ), array( 404, null ) );
 eq( 'robots.txt depends on no rule', $see( '/?robots=1' ), array( 200, null, false ) );
 $titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
 sort( $titles );

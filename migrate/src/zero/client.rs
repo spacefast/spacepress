@@ -428,7 +428,7 @@ fn relative_url(from: &str, to: &str) -> String {
 }
 
 /// Resolves `a/../b` without touching the filesystem; `None` when it climbs out of the capsule.
-pub(super) fn normalize(path: &Path) -> Option<PathBuf> {
+pub(crate) fn normalize(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

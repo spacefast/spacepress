@@ -110,6 +110,29 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(storyHost.locator('.entities-saved-states__panel')).toHaveCount(0);
   await shows('/story/', 'Story typed');
 
+  // The page can be saved without the shared change made beside it.
+  const mixed = await context.newPage();
+  await mixed.goto(url + '/mixed/');
+  await mixed.locator('sp-dev-bar [data-edit]').click();
+  const mixedHost = mixed.frameLocator('iframe[title="Edit page"]');
+  const mixedCanvas = mixedHost.frameLocator('iframe[name="editor-canvas"]');
+  for (const [field, was, now] of [[mixedCanvas.locator('main h1[data-sp-edit]'), 'Page words', 'Page typed'],
+    [mixedCanvas.locator('main p[data-sp-edit]'), 'Footer words', 'Footer typed']]) {
+    await expect(field).toHaveText(was, { timeout: 40000 });
+    await field.click();
+    await field.fill(now);
+    await field.press('Enter');
+  }
+  await mixedHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+  const choices = mixedHost.locator('.entities-saved-states__panel');
+  await expect(choices.getByRole('checkbox')).toHaveCount(2);
+  await choices.getByRole('checkbox', { name: 'Site footer', exact: true }).uncheck();
+  const alone = mixed.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-pages\/\d+(\?|$)/.test(res.url()));
+  await choices.locator('.entities-saved-states__save-button').click();
+  assert.equal((await alone).status(), 200);
+  await shows('/mixed/', 'Page typed');
+  await expect(visitor.locator('main')).toContainText('Footer words');
+
   const file = (name) => readFile(join(app, 'sp/components', name), 'utf8');
   const before = await file('closing-banner.tsx');
   execFileSync(compiler, ['sync', app, '--site', url, '--no-commit', '--json'], {

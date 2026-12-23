@@ -116,6 +116,9 @@ eq(
 	)
 );
 check( 'Neither does any answer', ! str_contains( implode( $given ), 'members' ) );
+$site->actAs( 'admin' );
+eq( 'Someone who can open the guarded page sees it named', $read( $home )['tsxFields'][ $name( $banner, 'heading_1' ) ]['sharedWith'], array( '/members/', '/story/' ) );
+wp_set_current_user( $editor );
 eq( 'Text of a file only one page renders is that page\'s own', array_diff_key( $third['tsxFields'][ $name( $story, 'heading_1' ) ], array( 'kind' => 1, 'label' => 1 ) ), array( 'file' => $story ) );
 eq( 'And has no record', array_column( array_column( $third['tsxShared'], 'title' ), 'raw' ), array( 'Closing banner' ) );
 check( 'Its text is in the page document', in_array( 'Story words', parse_blocks( $third['content']['raw'] )[0]['attrs'], true ) );

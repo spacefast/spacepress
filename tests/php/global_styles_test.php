@@ -100,6 +100,11 @@ if ( 'late block' === $plugin ) {
 	add_action( 'wp_body_open', static function (): void {
 		echo test_quote();
 	} );
+} elseif ( 'adds as the footer prints' === $plugin ) {
+	// Registered in the footer, for just before WordPress prints its scripts and styles (10).
+	add_action( 'wp_footer', static function (): void {
+		add_action( 'wp_print_footer_scripts', static fn () => wp_add_inline_style( 'global-styles', '.added{color: #123456}' ), 9 );
+	} );
 } elseif ( str_starts_with( $plugin, 'adds on ' ) ) {
 	add_action( substr( $plugin, 8 ), static fn () => wp_add_inline_style( 'global-styles', '.added{color: #123456}' ), 5 );
 } elseif ( 'deregisters' === $plugin ) {
@@ -183,5 +188,6 @@ eq( 'nor when a plugin deregisters them once printed', $printed( '/plain/', 'der
 foreach ( array( 'wp_body_open', 'wp_footer' ) as $hook ) {
 	eq( "what a plugin adds on $hook is printed", $printed( '/plain/', "adds on $hook" ), array( array( 1, 0 ), array( 0, 1 ) ) );
 }
+eq( 'and what it adds as the footer prints', $printed( '/plain/', 'adds as the footer prints' ), array( array( 1, 0 ), array( 0, 1 ) ) );
 
 finish( 'global_styles' );

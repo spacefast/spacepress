@@ -208,10 +208,10 @@ final class ThemeStyles {
 			'wp_print_footer_scripts',
 			static function () use ( $head ): void {
 				wp_register_style( 'global-styles-late', false, array(), null );
-				wp_enqueue_style( 'global-styles-late' );
 				wp_add_inline_style( 'global-styles-late', implode( "\n", array_diff( (array) wp_styles()->get_data( 'global-styles', 'after' ), $head ) ) );
+				wp_print_styles( 'global-styles-late' );
 			},
-			9
+			PHP_INT_MAX // After every callback that adds to them, WordPress's own printing (10) included.
 		);
 	}
 

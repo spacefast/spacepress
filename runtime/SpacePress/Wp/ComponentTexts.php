@@ -27,7 +27,7 @@ use SpacePress\Sync\GitDispatch;
  */
 trait ComponentTexts {
 
-	public const TEXT_TYPE = 'sp_tsx_text';
+	public const TEXT_TYPE   = 'sp_tsx_text';
 	private const TEXT_BASE  = 'sp-tsx-text';
 	private const TEXT_BLOCK = 'sp-tsx/text';
 	private const FILE_META  = '_sp_tsx_file';
@@ -128,16 +128,16 @@ trait ComponentTexts {
 		if ( null === self::$preview || self::$preview['blog'] !== $blog ) {
 			return $value;
 		}
-		$name                              = self::attribute_name( $file, $key );
+		$name                                = self::attribute_name( $file, $key );
 		self::$preview['evaluated'][ $name ] = true;
-		$value                             = self::$preview['texts'][ $name ] ?? $value ?? $field['default'];
+		$value                               = self::$preview['texts'][ $name ] ?? $value ?? $field['default'];
 
 		return isset( self::$preview['marks'][ $name ] ) ? Blocks::mark( $value, $field, $name, $displayed ) : $value;
 	}
 
 	/** One property of an object of texts. The object says which literal it holds. */
-	public static function copy( mixed $object, string $property, mixed $value, bool $shown ): mixed {
-		[ $owner, $keys ] = $object instanceof JsObject && null !== $object->copy ? $object->copy : array( '', array() );
+	public static function copy( mixed $texts, string $property, mixed $value, bool $shown ): mixed {
+		[ $owner, $keys ] = $texts instanceof JsObject && null !== $texts->copy ? $texts->copy : array( '', array() );
 		$key              = $keys[ $property ] ?? null;
 		// Code can have assigned another value.
 		if ( null === $key || ( self::$instance?->files[ substr( $owner, strlen( self::FILE ) ) ]['fields'][ $key ]['default'] ?? null ) !== $value ) {
@@ -277,7 +277,11 @@ trait ComponentTexts {
 				if ( ! isset( $fields[ $key ] ) || isset( $found[ $key ] ) ) {
 					continue;
 				}
-				$place = array( 'sections' => array(), 'line' => null, 'heading' => false );
+				$place = array(
+					'sections' => array(),
+					'line'     => null,
+					'heading'  => false,
+				);
 				foreach ( $stack as [ $name, $id ] ) {
 					if ( in_array( $name, array( 'section', 'article', 'header', 'footer', 'aside', 'nav' ), true ) ) {
 						$place['sections'][] = $id;
@@ -596,7 +600,7 @@ trait ComponentTexts {
 			if ( ! $this->provisioned( $file ) ) {
 				continue;
 			}
-			$spec                     = $this->files[ $file ];
+			$spec                      = $this->files[ $file ];
 			$out['tsxFields'][ $name ] = array_diff_key( $field, array_flip( array( 'default', 'prop', 'on', 'more' ) ) )
 				+ ( 'list' === $field['kind'] ? array( 'minItems' => 1 ) : array() )
 				+ array( 'file' => $file );
@@ -610,7 +614,7 @@ trait ComponentTexts {
 			}
 		}
 		foreach ( $shared as $file => $values ) {
-			$post                = get_post( $this->entry( self::FILE . $file )['post'] );
+			$post               = get_post( $this->entry( self::FILE . $file )['post'] );
 			$out['tsxShared'][] = $values + array(
 				'id'       => $post->ID,
 				'type'     => $post->post_type,
@@ -660,7 +664,7 @@ trait ComponentTexts {
 		}
 		$names = $this->answering[ $post->ID ] ?? $this->names_for( $file, $request );
 		if ( array() !== $names ) {
-			$response->data              = $this->named_texts( $file, $this->component_overrides( $file ), $names ) + $response->data;
+			$response->data               = $this->named_texts( $file, $this->component_overrides( $file ), $names ) + $response->data;
 			$response->data[ Rev::FIELD ] = self::token( $post, $this->entry( self::FILE . $file )['save'], $names );
 		}
 

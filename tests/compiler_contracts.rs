@@ -4744,13 +4744,7 @@ fn wordpress_own_abilities_match_the_registered_ones() {
     common::copy_tree(&root().join("tests/fixtures/abilities-own"), &project, &[]);
     let content = build_wp(&project);
     let program = spacepress::loader::load(&project.join("spacepress.config.ts")).unwrap();
-    let built = spacepress::pipeline::build(
-        &project,
-        &program,
-        || Ok(spacepress::pipeline::Previous::none()),
-        |_| None,
-    )
-    .unwrap();
+    let built = spacepress::pipeline::build(&project, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
     let compiled: Value = serde_json::to_value(spacepress::wordpress::abilities::own_inputs(&built.schema)).unwrap();
     let registered = wp_eval(
         &content,
@@ -8430,12 +8424,9 @@ fn was_renames_only_what_a_table_stores() {
     let build = |config: &str, entries: Vec<(String, Value)>| -> Result<spacepress::pipeline::Built, String> {
         std::fs::write(tmp.path().join("spacepress.config.ts"), config).unwrap();
         let program = spacepress::loader::load(&tmp.path().join("spacepress.config.ts")).map_err(|d| d.message)?;
-        spacepress::pipeline::build(
-            tmp.path(),
-            &program,
-            || spacepress::pipeline::Previous::from_entries(entries.clone()),
-            |_| None,
-        )
+        spacepress::pipeline::build(tmp.path(), &program, || {
+            spacepress::pipeline::Previous::from_entries(entries.clone())
+        })
         .map_err(|ds| ds.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))
     };
     let refused = |config: &str| build(config, vec![]).err().unwrap_or_default();
@@ -8496,13 +8487,8 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
         let _ = std::fs::remove_dir_all(project.join(".sp"));
         let content = build_wp(&project);
         let program = spacepress::loader::load(&project.join("spacepress.config.ts")).unwrap();
-        let built = spacepress::pipeline::build(
-            &project,
-            &program,
-            || Ok(spacepress::pipeline::Previous::none()),
-            |_| None,
-        )
-        .unwrap();
+        let built =
+            spacepress::pipeline::build(&project, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
         let registered = wp_eval(
             &content,
             r#"

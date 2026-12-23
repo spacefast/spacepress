@@ -329,4 +329,4 @@ export function createCartClient(options: CartTransportOptions & { session?: "co
   };
   return tokenCart;
 }
-export const cart: WooCartClient = createCartClient();
+export const cart: WooCartClient = /* @__PURE__ */ createCartClient();

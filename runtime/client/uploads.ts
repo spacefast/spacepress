@@ -1,6 +1,5 @@
-// Uploads that continue after a dropped connection. `spacepress build` copies this file next to
-// `index.ts`; it has no dependencies, so another client of the same REST API can use it too
-// (`sendFile` with `uploadRequests`). Do not edit the copy.
+// Uploads that continue after a dropped connection. Part of the client; another client of the same REST
+// API can use `sendFile` with `uploadRequests` from it.
 //
 // A small file is one multipart request. A larger one goes in parts to the site's tus 1.0 route
 // (`SpacePress\Media\ResumableUpload`), and after a failure the site says which byte is next. Both name
@@ -12,8 +11,6 @@ export interface SpacePressUploadProgress {
   total: number;
 }
 
-// `globalThis.` because the one-file client has the app's types beside these, and an app may have an
-// `AbortSignal` or `ArrayBuffer` of its own.
 export interface SpacePressUploadOptions {
   /** Default: the `File`'s own name. */
   filename?: string;
@@ -24,7 +21,7 @@ export interface SpacePressUploadOptions {
    */
   uploadId?: string;
   /** Stops sending and rejects. The site keeps the parts for a day, for the same `uploadId`. */
-  signal?: globalThis.AbortSignal;
+  signal?: AbortSignal;
   onProgress?: (progress: SpacePressUploadProgress) => void;
 }
 
@@ -33,8 +30,8 @@ export interface SpacePressUploadRequest {
   path: string;
   method: string;
   headers?: Record<string, string>;
-  body?: FormData | globalThis.ArrayBuffer;
-  signal?: globalThis.AbortSignal;
+  body?: FormData | ArrayBuffer;
+  signal?: AbortSignal;
 }
 
 /**

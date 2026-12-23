@@ -15,7 +15,7 @@ fn build_php(entries: &[(&str, &str)]) -> String {
     let fs: Rc<dyn loader::Fs> = Rc::new(spacepress::wasm::Memory::new(files));
     let program =
         loader::load_from(fs, &root.join("spacepress.config.ts")).unwrap_or_else(|e| panic!("load failed: {e:?}"));
-    let built = pipeline::build(&root, &program, || Ok(pipeline::Previous::none()), |_| None)
+    let built = pipeline::build(&root, &program, || Ok(pipeline::Previous::none()))
         .unwrap_or_else(|es| panic!("build failed: {es:?}"));
     built.functions_php
 }

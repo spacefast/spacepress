@@ -1,6 +1,10 @@
-import type { ReactLike } from "./react.ts";
 import type { WooCartClient, WooTokenCartClient } from "./commerce.ts";
 import { createCartStore, type WooCartActions, type WooCartState, type WooTokenCartActions } from "./cart-store.ts";
+
+/** The part of React the cart's hooks use. */
+interface CartReact {
+  useSyncExternalStore<S>(subscribe: (onChange: () => void) => () => void, getSnapshot: () => S, getServerSnapshot?: () => S): S;
+}
 
 export interface CartHooks<Actions extends WooCartActions = WooCartActions> {
   /** The current cart, its request state, and the actions for this cart client. */
@@ -10,9 +14,9 @@ export interface CartHooks<Actions extends WooCartActions = WooCartActions> {
 }
 
 /** Give the hooks your app's React 18+ and, optionally, its Woo cart client. A token client's hooks also place the order. */
-export function createCartHooks(React: Pick<ReactLike, "useSyncExternalStore">, client: WooTokenCartClient): CartHooks<WooTokenCartActions>;
-export function createCartHooks(React: Pick<ReactLike, "useSyncExternalStore">, client?: WooCartClient): CartHooks;
-export function createCartHooks(React: Pick<ReactLike, "useSyncExternalStore">, client?: WooCartClient): CartHooks {
+export function createCartHooks(React: CartReact, client: WooTokenCartClient): CartHooks<WooTokenCartActions>;
+export function createCartHooks(React: CartReact, client?: WooCartClient): CartHooks;
+export function createCartHooks(React: CartReact, client?: WooCartClient): CartHooks {
   const store = createCartStore(client);
   const count = () => store.snapshot().cart?.itemsCount;
   return {

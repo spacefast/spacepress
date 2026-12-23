@@ -653,13 +653,8 @@ mod tests {
         ]));
         let (program, generated) = load(fs, Path::new("/p")).unwrap_or_else(|d| panic!("{d:?}"));
         assert!(generated.contains(Path::new("/p/sp/app/layout.tsx")));
-        let built = crate::pipeline::build(
-            Path::new("/p"),
-            &program,
-            || Ok(crate::pipeline::Previous::none()),
-            |_| None,
-        )
-        .unwrap_or_else(|d| panic!("{d:?}"));
+        let built = crate::pipeline::build(Path::new("/p"), &program, || Ok(crate::pipeline::Previous::none()))
+            .unwrap_or_else(|d| panic!("{d:?}"));
         let content = &built.schema.app.as_ref().unwrap().content;
         let mut pages: Vec<_> = content
             .values()

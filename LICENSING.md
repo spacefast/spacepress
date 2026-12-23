@@ -72,11 +72,10 @@ resolves `CARGO_MANIFEST_DIR/runtime` (or `SP_RUNTIME_DIR`) offline.
   `defineConfig({ license: "..." })` if you want a specific `License:` header
   declared on the generated app plugin (setting a GPL-2.0 license also includes
   the GPL-2.0-or-later `LICENSE` file).
-- The client's `index.ts`, `react.ts` and `README.md` are copied from
-  `runtime/client/` and stay MIT; the copy ships with its LICENSE. An app that
-  declares a `store()` also gets `commerce.ts`, `cart-store.ts` and
-  `cart-react.ts`, copied from the same directory under the same terms; that
-  LICENSE then names the Woo Store SDK they are adapted from (see below).
+- The rest of the client (`client.js`, `client.d.ts`, `index.ts`, `react.ts` and
+  `README.md`) is made from `runtime/client/` and stays MIT; it ships with its
+  LICENSE. In an app that declares a `store()` it includes the cart, from the
+  same directory under the same terms; that LICENSE then names the Woo Store SDK they are adapted from (see below).
 
 ## npm packages
 

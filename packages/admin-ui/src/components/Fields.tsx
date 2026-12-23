@@ -767,10 +767,10 @@ function FieldInput({
       />
     );
   }
-  // An optional value with a format or a limit is cleared as null: "" would break the rule.
+  // An optional value with a format or a minimum is cleared as null: "" would break the rule.
   const changeText = (next: string) => {
     const clears =
-      next === "" && !c.required && (["email", "url", "date"].includes(c.type) || c.min !== undefined);
+      next === "" && !c.required && (["email", "url", "date"].includes(c.type) || (c.min ?? 0) > 0);
     onChange(clears ? null : next);
   };
   if (c.multiline || c.type === "richText") {

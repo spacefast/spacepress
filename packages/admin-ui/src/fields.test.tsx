@@ -251,6 +251,16 @@ test("limits are checked beside the field, for what is being saved", async () =>
   await waitFor(() => expect(saved).toEqual([{ rating: 5, code: null }]));
 });
 
+test("text that may be empty is saved as empty, not as missing", async () => {
+  const { save, saved } = edit(
+    { note: { type: "text", notNull: true, default: { value: "Hi" }, rules: { min: 0, max: 9 } } },
+    { note: "Hello" },
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Note" }), { target: { value: "" } });
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ note: "" }]));
+});
+
 test("limits reach fields inside a list", async () => {
   const { save, saved } = edit(
     { items: { type: "repeater", fields: { amount: { type: "integer", rules: { min: 1 } } } } },

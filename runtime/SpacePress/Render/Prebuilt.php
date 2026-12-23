@@ -751,8 +751,6 @@ final class Prebuilt {
 			header( 'ETag: ' . $etag );
 			exit;
 		}
-		[$control] = Cache::policy( 200, true, false );
-		Cache::send( $control );
 		header( 'X-SpacePress-Prebuilt: 1' );
 		if ( $markdown ) {
 			header( 'Content-Type: ' . MarkdownTwins::CONTENT_TYPE );
@@ -766,6 +764,9 @@ final class Prebuilt {
 		if ( '' !== $signal ) {
 			header( 'Content-Signal: ' . $signal );
 		}
+		// After the filters above, which can ask for no caching.
+		[$control] = Cache::policy( 200, true, false );
+		Cache::send( $control );
 		header( 'ETag: ' . $etag );
 		header( 'Content-Length: ' . (string) $stat['size'] );
 		if ( ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) !== 'HEAD' ) {

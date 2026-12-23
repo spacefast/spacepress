@@ -110,7 +110,8 @@ function raw_page(): Html { \header( 'Cache-Control: private' ); return Html::ra
 function shortcode_page(): Html { return Html::raw( \do_shortcode( '[asks]' ) ); }
 function cookie_page(): Html { \setcookie( 'seen', '1' ); return Html::raw( '<p>Cookie</p>' ); }
 function data_get(): array {
-	return array( 'body' => '{}', 'headers' => array( 'Cache-Control' => \wp_unslash( $_SERVER['HTTP_X_TEST_POLICY'] ?? 'public, max-age=0, s-maxage=60' ) ) );
+	$headers = array( 'Cache-Control' => \wp_unslash( $_SERVER['HTTP_X_TEST_POLICY'] ?? 'public, max-age=0, s-maxage=60' ) );
+	return array( 'body' => '{}', 'headers' => $headers + ( isset( $_SERVER['HTTP_X_TEST_TAG'] ) ? array( 'ETag' => '"handler"' ) : array() ) );
 }
 PHP,
 		'muPlugins' => array(
@@ -145,7 +146,7 @@ function test_once( callable $call ): void {
 }
 add_filter( 'wp_using_themes', static fn ( bool $use ): bool => $use && ! isset( $_SERVER['HTTP_X_TEST_NO_THEME'] ) );
 // Plugins that act on one hook each: `X-Test-Plugin: <hook> <what>, <hook> <what>`.
-foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'rss2_head', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'sp_content_signal', 'rss2_head', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
 		$plugins = array();
 		foreach ( explode( ', ', $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) as $plugin ) {
@@ -173,6 +174,8 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_hea
 			'opens'   => \SpacePress\Render\Cache::guard( 'public, max-age=0, s-maxage=300', true ),
 			'closes'  => \SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false ),
 			'filter'  => $value['Cache-Control'] = 'private',
+			'shares'  => $value['cache-control'] = 'public, max-age=86400',
+			'tags'    => $value['ETag'] = '"wordpress"',
 			// The same policy, written another way.
 			'adds'    => $value['Cache-Control'] .= ', no-transform',
 			'shuffles' => $value['Cache-Control'] = implode( ',', array_reverse( explode( ', ', strtoupper( $value['Cache-Control'] ) . ', no-cache' ) ) ),
@@ -312,6 +315,13 @@ foreach ( array( 'rss2_head asks', 'rss2_head session', 'wp session, rss2_head p
 	eq( "a feed is private after $plugin", $answer( '/feed/', $plugin ), $kept );
 	eq( "and without a theme, $plugin", $answer( '/feed/', $plugin, 'X-Test-No-Theme: 1' ), $kept );
 }
+// A reader that has the feed gets WordPress's 304, sent with its headers before anything else runs.
+$feed = wpHttp( "$url/feed/" )['headers']['etag'][0] ?? '';
+check( 'a feed has an ETag', '' !== $feed );
+eq( 'its 304 leaves with what a filter returns', $answer( '/feed/', 'wp_headers shares', "If-None-Match: $feed" ), array( 304, 'public, max-age=86400', null, 'keep' ) );
+foreach ( array( 'asks', 'session' ) as $what ) {
+	eq( "and is private when code $what first", $answer( '/feed/', "init $what, wp_headers shares", "If-None-Match: $feed" ), array( 304, $private, 'no-cache', 'cancel' ) );
+}
 // A validator belongs to the shared page alone.
 $conditional = static function ( string $plugin = '', ?string $tag = null ) use ( $url ): array {
 	$response = wpHttp( "$url/plain/", headers: array( "X-Test-Plugin: $plugin", ...( null === $tag ? array() : array( "If-None-Match: $tag" ) ) ) );
@@ -321,6 +331,10 @@ $tag = $conditional()[1];
 check( 'a shared page has an ETag', is_string( $tag ), $tag );
 eq( 'and answers it with an empty 304 no cache keeps', $conditional( '', $tag ), array( 304, $tag, $private, true ) );
 eq( 'a page that turns private has none and is sent whole', $conditional( 'wp_footer asks', $tag ), array( 200, null, $private, false ) );
+eq( 'a tag from wp_headers gives way to the page\'s own', $conditional( 'wp_headers tags' ), array( 200, $tag, $shared, false ) );
+eq( 'which answers with a 304 as before', $conditional( 'wp_headers tags', $tag ), array( 304, $tag, $private, true ) );
+eq( 'and the other names nothing', $conditional( 'wp_headers tags', '"wordpress"' )[0], 200 );
+eq( 'a route handler keeps its own', wpHttp( "$url/data.json", headers: array( 'X-Test-Tag: 1', 'X-Test-Plugin: wp_headers tags' ) )['headers']['etag'], array( '"handler"' ) );
 // What Batcache finds when its own buffer ends, after the page's.
 $kept_by_batcache = static function ( string $path, string $plugin = '' ) use ( $answer, $site ): mixed {
 	$answer( $path, $plugin, 'X-Test-Store: 1' );
@@ -363,6 +377,11 @@ $stored   = static function (): array {
 eq( 'only a page nobody asked about is stored', $stored(), array( 'plain' ) );
 eq( 'and served from its file', $prebuilt( '/plain/' ), array( true, $public ) );
 eq( 'the others render per request', $prebuilt( '/asks/' ), array( false, $kept ) );
+// Serving the file runs filters too.
+foreach ( array( 'asks', 'session', 'cookie' ) as $what ) {
+	check( "the file is served when a filter $what", isset( wpHttp( "$url/plain/", headers: array( "X-Test-Plugin: sp_content_signal $what" ) )['headers']['x-spacepress-prebuilt'] ) );
+	eq( "and is private, $what", $answer( '/plain/', "sp_content_signal $what" ), $kept );
+}
 $c = \SpacePress\Wp\NginxStatic::mirrorRoot() . '/c';
 check( 'the web server\'s copy holds the page', is_file( "$c/plain/index.html" ) );
 check( 'and none of the others', ! is_dir( "$c/asks" ) && ! is_dir( "$c/raw" ) && ! is_dir( "$c/shortcode" ) && ! is_dir( "$c/cookie" ) );

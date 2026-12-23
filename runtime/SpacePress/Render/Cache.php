@@ -174,7 +174,7 @@ final class Cache {
 		header( self::EDGE_HEADER . ': cache' );
 	}
 
-	/** @var ?array{0: ?string, 1: ?bool, 2: int|bool, 3: bool} the open answer: its policy, whether it is shared, its status, whether it is whole */
+	/** @var ?array{0: ?string, 1: ?bool, 2: int|bool, 3: bool, 4: bool} the open answer: its policy, whether it is shared, its status, whether it is whole, whether it was held */
 	private static ?array $answer = null;
 
 	/**
@@ -203,7 +203,7 @@ final class Cache {
 			header( 'Cache-Control: ' . self::$core );
 		}
 		$open         = null !== self::$answer;
-		self::$answer = array( $policy, $shared, http_response_code(), ! $hold );
+		self::$answer = array( $policy, $shared, http_response_code(), ! $hold, $hold );
 		$open || ob_start( self::decide( ... ), $hold ? 0 : 1 );
 	}
 
@@ -236,7 +236,7 @@ final class Cache {
 		if ( headers_sent() || null === $answer || ( $cleaned && ! $last ) ) {
 			return $body;
 		}
-		[$policy, $shared, $status, $whole] = $answer;
+		[$policy, $shared, $status, $whole, $held] = $answer;
 
 		$whole = $whole && ! $cleaned; // Thrown away: what comes in its place is not this answer.
 		$now   = http_response_code();
@@ -249,7 +249,8 @@ final class Cache {
 			if ( $whole && $now === $status && ! self::personal() && stripos( $policy, 'public' ) === 0 ) {
 				header( 'Cache-Control: ' . $policy );
 				null === self::sent( self::EDGE_HEADER ) && header( self::EDGE_HEADER . ': cache' );
-				return 200 === $now && '' !== $body && null === self::sent( 'ETag' ) ? self::validated( $body ) : $body;
+				// A page's validator is of its own body, whatever tag WordPress's headers had; a route handler sends its own.
+				return $held && 200 === $now && '' !== $body ? self::validated( $body ) : $body;
 			}
 			header_remove( 'ETag' );
 			$policy = self::PRIVATE;
@@ -260,7 +261,7 @@ final class Cache {
 		}
 		self::withhold( $policy );
 		if ( ! $last ) {
-			self::$answer = array( $policy, false, $status, $whole ); // Part of it has left as private: so does the rest.
+			self::$answer = array( $policy, false, $status, $whole, $held ); // Part of it has left as private: so does the rest.
 		}
 		return $body;
 	}
@@ -316,9 +317,21 @@ final class Cache {
 		self::$asked = false;
 	}
 
-	/** `wp_headers`, last: what code has sent, which WordPress's headers can replace next, and what a filter returned. */
+	/**
+	 * `wp_headers`, last: what code has sent, which WordPress's headers can replace next, and what a filter
+	 * returned. WordPress can send these and stop (a feed's 304), before any answer is open, so a request
+	 * for no caching is kept here too.
+	 */
 	public static function sending( mixed $headers ): mixed {
-		self::asked() || self::noted( is_array( $headers ) ? array_change_key_case( $headers )['cache-control'] ?? null : null );
+		$policy = is_array( $headers ) ? array_change_key_case( $headers )['cache-control'] ?? null : null;
+		if ( headers_sent() || ! ( self::asked() || self::noted( $policy ) ) ) {
+			return $headers;
+		}
+		self::withhold( null );
+		if ( ! is_string( $policy ) || ! self::refuses( $policy ) ) {
+			$headers                  = array_filter( (array) $headers, static fn ( $name ): bool => strcasecmp( (string) $name, 'Cache-Control' ) !== 0, ARRAY_FILTER_USE_KEY );
+			$headers['Cache-Control'] = self::PRIVATE;
+		}
 		return $headers;
 	}
 

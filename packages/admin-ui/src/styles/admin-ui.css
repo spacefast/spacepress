@@ -439,7 +439,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  text-align: left;
+  text-align: start;
 }
 
 .sp-ui-table th {
@@ -456,12 +456,12 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 
 .sp-ui-table th:first-child,
 .sp-ui-table td:first-child {
-  padding-left: var(--sp-page-gutter);
+  padding-inline-start: var(--sp-page-gutter);
 }
 
 .sp-ui-table .sp-ui-selection {
   width: var(--sp-selection-width);
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .sp-ui-table .sp-ui-secondary {
@@ -478,7 +478,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 
 .sp-ui-table th:last-child,
 .sp-ui-table td:last-child {
-  padding-right: var(--sp-page-gutter);
+  padding-inline-end: var(--sp-page-gutter);
 }
 
 .sp-ui-sort-btn {
@@ -1105,7 +1105,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   .sp-ui-document-header .sp-ui-saved {
     position: absolute;
     top: 100%;
-    right: var(--sp-admin-page-gutter, 16px);
+    inset-inline-end: var(--sp-admin-page-gutter, 16px);
     padding-top: 4px;
   }
 
@@ -1135,7 +1135,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   }
 
   .sp-ui-table :is(th, td):first-child {
-    padding-left: var(--sp-admin-page-gutter, 16px);
+    padding-inline-start: var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-table :is(th, td):not(:first-child, :last-child) {

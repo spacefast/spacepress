@@ -3491,6 +3491,25 @@ fn init_configures_an_mcp_server_that_starts_from_the_project() {
     assert_eq!(answer["result"]["structuredContent"]["name"], "agentkit", "{answer}");
 }
 
+/// Each skill's compatibility line names the series (major.minor) this compiler targets, prereleases
+/// included: 0.3.3-rc.1 is SpacePress 0.3.
+#[test]
+fn every_skill_targets_the_series_of_this_compiler() {
+    let version: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').collect();
+    let expected = format!("compatibility: \"Targets SpacePress {} ", version[..2].join("."));
+    for skills in ["skills", "migrate/skills"] {
+        for entry in std::fs::read_dir(root().join(skills)).unwrap() {
+            let file = entry.unwrap().path().join("SKILL.md");
+            let skill = std::fs::read_to_string(&file).unwrap();
+            assert!(
+                skill.lines().any(|line| line.starts_with(&expected)),
+                "{}",
+                file.display()
+            );
+        }
+    }
+}
+
 /// The skills under skills/, in the layout of github.com/WordPress/agent-skills: one directory per
 /// skill with a SKILL.md whose front matter has `name` (the directory's name), `description` and
 /// `compatibility`, and whose body has that repository's sections.
@@ -3534,17 +3553,6 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
             "{name}"
         );
         assert!(value("compatibility").len() <= 500, "{name}");
-        // The compatibility line names the series (major.minor) this compiler targets, prereleases
-        // included: 0.3.3-rc.1 is SpacePress 0.3.
-        let series = {
-            let mut parts = env!("CARGO_PKG_VERSION").split('.');
-            format!("{}.{}", parts.next().unwrap(), parts.next().unwrap())
-        };
-        assert!(
-            value("compatibility").contains(&format!("SpacePress {series} ")),
-            "{name}: {}",
-            value("compatibility")
-        );
         for section in [
             "## When to use",
             "## Inputs required",

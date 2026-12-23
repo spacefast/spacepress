@@ -112,9 +112,21 @@ export declare function useMutation<Input, Output, Kind extends "query" | "mutat
   action: ActionRef<Input, Output, Kind>,
 ): Mutation<MutationArgs<Input>, Output>;
 
+/** How an upload is sent. It continues after a dropped connection and stores the file once. */
+export interface UploadOptions {
+  /** Default: the `File`'s own name. */
+  filename?: string;
+  /** Names this upload: 22 to 64 random letters, digits, `-` or `_`. The same call with the same id continues it later, also after a page reload. */
+  uploadId?: string;
+  /** Stops the upload; the promise rejects with the signal's reason. */
+  signal?: AbortSignal;
+  /** Bytes the site has so far. Moves once per part. */
+  onProgress?: (progress: { loaded: number; total: number }) => void;
+}
+
 /** Uploads a `File` or `Blob` to a registered `files()` bucket. */
 export declare function uploadFile(
   bucket: BucketRef | string,
   file: { readonly size: number; readonly type: string },
-  options?: { filename?: string },
+  options?: UploadOptions,
 ): Promise<UploadedFile>;

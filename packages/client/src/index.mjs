@@ -1,6 +1,281 @@
 // Generated from runtime/client/index.ts by packages/client/scripts/sync.mjs.
 // @spacepress/client: zero-dependency fetch client supporting WordPress Abilities and SpacePress REST.
 
+const MIB = 1_048_576;
+const WHOLE = MIB;
+const SMALLEST_PART = MIB / 4;
+const ATTEMPTS = 8;
+const TIMEOUT_MS = 180_000;
+export function uploadRequests(url, send = (input, init)=>globalThis.fetch(input, init)) {
+    return async ({ path, method, headers, body, signal })=>{
+        const address = url.replace(/^(?:[^?#]*\?(?:[^#]*&)?rest_route=[^&#]*|[^?#]*)/, (route)=>route + path);
+        const res = await send(address, {
+            method,
+            headers: {
+                accept: "application/json",
+                ...headers
+            },
+            body,
+            signal
+        });
+        const text = await res.text();
+        let answer;
+        try {
+            answer = text === "" ? undefined : JSON.parse(text);
+        } catch  {}
+        if (res.ok && (text === "" || answer !== undefined)) return answer?.data;
+        throw Object.assign(new Error(String(answer?.detail ?? answer?.message ?? `HTTP ${res.status}`)), {
+            status: res.ok ? 0 : res.status,
+            code: typeof answer?.code === "string" ? answer.code : "http_error"
+        });
+    };
+}
+const statusOf = (e)=>{
+    const { status, cause } = e ?? {};
+    if (typeof status === "number" && status !== 0) return status;
+    return typeof cause === "object" && cause !== null && "status" in cause && typeof cause.status === "number" ? cause.status : 0;
+};
+const codeOf = (e)=>e?.code;
+const unusable = (message)=>Object.assign(new Error(message), {
+        status: 0,
+        code: "network"
+    });
+function passing(e) {
+    const status = statusOf(e);
+    return [
+        0,
+        408,
+        425,
+        429,
+        460
+    ].includes(status) || status >= 500 || codeOf(e) === "upload_offset_mismatch" || status === 413 && codeOf(e) !== "payload_too_large" && codeOf(e) !== "quota_exceeded";
+}
+export async function sendFile(send, file, options = {}, fields = {}) {
+    const { signal, onProgress } = options;
+    const id = options.uploadId ?? randomId();
+    if (!/^[\w-]{22,64}$/.test(id)) throw new TypeError("uploadId takes 22 to 64 random letters, digits, - or _: crypto.randomUUID()");
+    signal?.throwIfAborted();
+    const filename = options.filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload");
+    const total = file.size;
+    const progress = (loaded)=>onProgress?.({
+            loaded,
+            total
+        });
+    const stored = (result)=>{
+        if (result?.id === undefined) throw unusable("The answer to the upload names no stored file");
+        progress(total);
+        return result;
+    };
+    let failures = 0;
+    const failed = async (e)=>{
+        if (signal?.aborted) throw signal.reason;
+        if (!passing(e) || ++failures > ATTEMPTS) throw e;
+        await pause(Math.min(500 * 2 ** (failures - 1), 30_000) * (0.75 + Math.random() / 2), signal);
+    };
+    const whole = (limited = signal)=>{
+        const form = new FormData();
+        form.append("file", file, filename);
+        for (const [name, value] of Object.entries(fields))form.append(name, value);
+        return send({
+            path: "",
+            method: "POST",
+            headers: {
+                "idempotency-key": id
+            },
+            body: form,
+            signal: limited
+        });
+    };
+    let lost;
+    if (total <= WHOLE) {
+        progress(0);
+        try {
+            return stored(await timed(signal, whole));
+        } catch (e) {
+            if (signal?.aborted || !passing(e)) throw e;
+            lost = e;
+        }
+    }
+    let limit;
+    while(limit === undefined){
+        try {
+            const answer = await timed(signal, (limited)=>send({
+                    path: "/tus",
+                    method: "GET",
+                    signal: limited
+                }));
+            limit = Number.isSafeInteger(answer?.chunkBytes) ? answer?.chunkBytes : 0;
+        } catch (e) {
+            if (codeOf(e) === "session_changed") throw e;
+            if (passing(e)) await failed(e);
+            else limit = 0;
+        }
+    }
+    if (limit <= 0) {
+        if (lost !== undefined) throw lost;
+        progress(0);
+        return stored(await whole());
+    }
+    const digest = await digestOf(file, signal);
+    const metadata = (more)=>Object.entries({
+            filename,
+            uploadId: id,
+            ...digest === undefined ? {} : {
+                digest
+            },
+            ...fields,
+            ...more
+        }).map(([name, value])=>`${name} ${base64(new TextEncoder().encode(value))}`).join(",");
+    const tus = {
+        "tus-resumable": "1.0.0"
+    };
+    let part = Math.min(WHOLE, limit);
+    let address;
+    let misses = 0;
+    let refusedSize = 0;
+    let reached = 0;
+    let restarts = 0;
+    let offset;
+    let patch = true;
+    let through = false;
+    let sentWhole = false;
+    for(;;){
+        signal?.throwIfAborted();
+        const bytes = offset === undefined ? undefined : await file.slice(offset, offset + part).arrayBuffer();
+        const checksum = bytes && globalThis.crypto?.subtle ? base64(await sha256(bytes)) : undefined;
+        const started = Date.now();
+        try {
+            let state;
+            if (offset === undefined || bytes === undefined) {
+                const headers = {
+                    ...tus,
+                    "upload-length": String(total),
+                    "upload-metadata": metadata(address !== undefined ? {
+                        same: "1"
+                    } : {})
+                };
+                state = await timed(signal, (limited)=>send({
+                        path: "/tus",
+                        method: "POST",
+                        headers,
+                        signal: limited
+                    }));
+                if (typeof state?.id !== "string") throw unusable("The site did not say where the upload is");
+                address = state.id;
+                if (typeof state.offset === "number" && state.offset > reached) {
+                    reached = state.offset;
+                    failures = 0;
+                }
+            } else {
+                const headers = {
+                    ...tus,
+                    "content-type": "application/offset+octet-stream",
+                    "upload-offset": String(offset),
+                    "idempotency-key": id
+                };
+                if (checksum !== undefined) headers["upload-checksum"] = `sha256 ${checksum}`;
+                if (!patch) headers["x-http-method-override"] = "PATCH";
+                state = await timed(signal, (limited)=>send({
+                        path: `/tus/${address}`,
+                        method: patch ? "PATCH" : "POST",
+                        headers,
+                        body: bytes,
+                        signal: limited
+                    }));
+                through = true;
+                misses = 0;
+                if (bytes.byteLength >= refusedSize) refusedSize = 0;
+                state ??= {
+                    offset: offset + bytes.byteLength
+                };
+                const took = Date.now() - started;
+                if (took < 4_000) part = Math.min(part * 2, limit);
+                else if (took > 15_000) part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
+            }
+            if (state?.file) return stored(state.file);
+            if (typeof state?.offset !== "number" || state.offset >= total) throw unusable("The site did not say where the upload stands");
+            offset = state.offset;
+            progress(offset);
+        } catch (e) {
+            if (signal?.aborted) throw signal.reason;
+            offset = undefined;
+            if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
+                if (sentWhole) throw e;
+                sentWhole = true;
+                progress(0);
+                try {
+                    return stored(await whole());
+                } catch (refusal) {
+                    if (signal?.aborted) throw signal.reason;
+                    if (statusOf(refusal) === 413 && codeOf(refusal) !== "quota_exceeded") throw e;
+                    await failed(refusal);
+                    continue;
+                }
+            }
+            if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
+            if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {
+                const size = part;
+                const refused = statusOf(e) === 413;
+                if (refused || ++misses > 1) part = Math.max(size / 2, Math.min(SMALLEST_PART, limit));
+                if (refused || misses === 2 && refusedSize === size) limit = part;
+                if (misses === 2) refusedSize = size;
+                if (!through) {
+                    patch = !patch;
+                    if ([
+                        403,
+                        405,
+                        501
+                    ].includes(statusOf(e)) && (codeOf(e) === "http_error" || codeOf(e) === "network") && !patch) continue;
+                }
+            }
+            await failed(e);
+        }
+    }
+}
+async function timed(signal, run) {
+    signal?.throwIfAborted();
+    const limited = new AbortController();
+    const stop = ()=>limited.abort(signal?.reason);
+    const timer = setTimeout(()=>limited.abort(new DOMException("The site did not answer in time", "TimeoutError")), TIMEOUT_MS);
+    signal?.addEventListener("abort", stop, {
+        once: true
+    });
+    try {
+        return await run(limited.signal);
+    } finally{
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+    }
+}
+function pause(ms, signal) {
+    const target = globalThis;
+    return new Promise((resolve, reject)=>{
+        const done = ()=>{
+            clearTimeout(timer);
+            target.removeEventListener?.("online", done);
+            signal?.removeEventListener("abort", done);
+            if (signal?.aborted) reject(signal.reason);
+            else resolve();
+        };
+        const timer = setTimeout(done, ms);
+        target.addEventListener?.("online", done);
+        signal?.addEventListener("abort", done);
+    });
+}
+const sha256 = async (bytes)=>new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+async function digestOf(file, signal) {
+    if (!globalThis.crypto?.subtle) return undefined;
+    const digests = new Uint8Array(Math.ceil(file.size / MIB) * 32);
+    for(let block = 0; block * MIB < file.size; block++){
+        signal?.throwIfAborted();
+        digests.set(await sha256(await file.slice(block * MIB, (block + 1) * MIB).arrayBuffer()), block * 32);
+    }
+    return Array.from(await sha256(digests), (byte)=>byte.toString(16).padStart(2, "0")).join("");
+}
+function base64(bytes) {
+    return btoa(Array.from(bytes, (byte)=>String.fromCharCode(byte)).join(""));
+}
+const randomId = ()=>Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte)=>byte.toString(16).padStart(2, "0")).join("");
 function pageData() {
     const doc = globalThis.document;
     return sessionData(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent);
@@ -589,7 +864,12 @@ export function createClient(SCHEMA, options = {}) {
                 parsed: text === "" ? undefined : JSON.parse(text)
             };
         } catch  {
-            throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+            const error = networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+            throw res.ok ? error : Object.assign(error, {
+                cause: {
+                    status: res.status
+                }
+            });
         }
     }
     const sendsNonce = (tokens)=>currentNonce() !== undefined && (options.nonce !== undefined || !tokens);
@@ -610,7 +890,10 @@ export function createClient(SCHEMA, options = {}) {
         const nonce = sendNonce ? currentNonce() : undefined;
         if (nonce !== undefined) headers["x-wp-nonce"] = nonce;
         if (typeof body === "string") headers["content-type"] = "application/json";
-        for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
+        for (const [k, v] of Object.entries({
+            ...send.headers,
+            ...options.headers
+        }))headers[k.toLowerCase()] = v;
         if (session?.data?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(session.data.user);
         const init = {
             method,
@@ -2169,12 +2452,41 @@ export function createClient(SCHEMA, options = {}) {
                 })
         };
     }
-    const upload = (route, file, fields, filename)=>{
-        const form = new FormData();
-        form.append("file", file, filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload"));
-        for (const [k, v] of Object.entries(fields))form.append(k, v);
-        return request("POST", route, {
-            form
+    const upload = async (route, file, given, fields)=>{
+        const opts = {
+            ...given
+        };
+        const from = currentSid();
+        let visitor = !held();
+        const anonymous = visitor;
+        if (session && !held() && !hasAuthHeader) await session.ready(true, opts.signal);
+        const guest = ()=>anonymous && currentSid() === guestSid && guestFromSid === from;
+        const send = async ({ path, method, headers, body, signal })=>{
+            if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+            const answer = ()=>request(method, route + path, {
+                    headers,
+                    form: body,
+                    signal,
+                    raw: true,
+                    anonymous: visitor
+                }).then((a)=>a?.data);
+            try {
+                return await answer();
+            } catch (e) {
+                if (hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+                if (!visitor && currentSid() === from && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+                    visitor = true;
+                    return answer();
+                }
+                if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
+                if (!held()) await startGuest(from).catch(()=>undefined);
+                if (!guest()) throw e;
+                visitor = false;
+                return answer();
+            }
+        };
+        return sendFile(send, file, opts, fields).catch((e)=>{
+            throw e instanceof Error && !(e instanceof SpacePressError) && e.code === "network" ? networkError(e.message) : e;
         });
     };
     const client = {
@@ -2183,9 +2495,9 @@ export function createClient(SCHEMA, options = {}) {
                     query: listParams(q)
                 }),
             get: (id)=>request("GET", `${API}/media/${seg(id)}`),
-            upload: (file, opts = {})=>upload(`${API}/media`, file, opts.alt !== undefined ? {
+            upload: (file, opts = {})=>upload(`${API}/media`, file, opts, opts.alt !== undefined ? {
                     alt: opts.alt
-                } : {}, opts.filename),
+                } : {}),
             update: (id, patch)=>request("PATCH", `${API}/media/${seg(id)}`, {
                     json: patch
                 }),
@@ -2194,7 +2506,7 @@ export function createClient(SCHEMA, options = {}) {
         files: Object.fromEntries(SCHEMA.buckets.map((bucket)=>[
                 bucket,
                 {
-                    upload: (file, opts = {})=>upload(`${API}/files/${seg(bucket)}`, file, {}, opts.filename),
+                    upload: (file, opts = {})=>upload(`${API}/files/${seg(bucket)}`, file, opts),
                     get: (id)=>request("GET", `${API}/files/${seg(bucket)}/${seg(id)}`),
                     delete: (id)=>request("DELETE", `${API}/files/${seg(bucket)}/${seg(id)}`)
                 }

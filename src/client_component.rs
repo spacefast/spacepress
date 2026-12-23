@@ -1199,7 +1199,7 @@ pub fn analyse(
                         None => {
                             upload_err = Some(refuse(
                                 e.span,
-                                "`uploadFile` takes `api.<bucket>` (or a bucket name literal), a File/Blob, and optional `{ filename }`",
+                                "`uploadFile` takes `api.<bucket>` (or a bucket name literal), a File/Blob, and optional `{ filename, onProgress, signal, uploadId }`",
                                 "write `await uploadFile(api.inbox, file)`",
                             ));
                         }
@@ -1594,7 +1594,7 @@ impl Analysis {
             }
             if !self.file_uploads.is_empty() {
                 out.push_str(if self.lazy_client() {
-                    "const __spUpload = async (bucket, file, { filename } = {}) => (await __spClient()).files[bucket].upload(file, { filename });\n"
+                    "const __spUpload = async (bucket, file, given) => {\n  const opts = { ...given };\n  return (await __spClient()).files[bucket].upload(file, opts);\n};\n"
                 } else {
                     "const __spUpload = (bucket, file, opts) => __spClient().files[bucket].upload(file, opts);\n"
                 });
@@ -2270,7 +2270,7 @@ impl Analysis {
                             None => {
                                 return Err(refuse(
                                     e.span,
-                                    "`uploadFile` takes `api.<bucket>` (or a bucket name literal), a File/Blob, and optional `{ filename }`",
+                                    "`uploadFile` takes `api.<bucket>` (or a bucket name literal), a File/Blob, and optional `{ filename, onProgress, signal, uploadId }`",
                                     "write `await uploadFile(api.inbox, file)`",
                                 ));
                             }

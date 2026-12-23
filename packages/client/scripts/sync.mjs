@@ -35,6 +35,9 @@ export function createClient(SCHEMA: any, options: ClientOptions = {}): Client {
   }`,
 );
 
+// One module: what index.ts imports from uploads.ts is its own there.
+source = readFileSync(join(repo, "runtime/client/uploads.ts"), "utf8") + "\n" + source.replace(/^import .* from "\.\/uploads\.ts";\n/gm, "");
+
 // Thread SCHEMA into dependencies(...) calls inside createClient.
 source = source
   .replaceAll("dependencies(", "dependencies(SCHEMA, ")

@@ -265,6 +265,29 @@ or file contents, verify the caller can read that file. Anyone holding
 the download URL can use it until it expires or the file is retired.
 </Warning>
 
+### Continue an interrupted upload
+
+`client.files.attachments.upload(file)` and `client.media.upload(file)` continue after a dropped connection from the bytes the site already has, and store the file once. Options report progress, stop the upload, and name it so that it can continue later:
+
+```ts
+const uploadId = crypto.randomUUID(); // keep it with the file
+const stop = new AbortController();
+
+const saved = await client.files.attachments.upload(file, {
+  uploadId,
+  signal: stop.signal,
+  onProgress: ({ loaded, total }) => showProgress(loaded / total),
+});
+```
+
+Call it again with the same `uploadId` and file to continue, also after a page reload. Over plain HTTP a new call sends the file from the start, because the browser can check that it is the same file only over HTTPS. If the file was already stored, you get that file back. Unfinished parts are kept for 24 hours after the last one arrived. Progress moves once per part.
+
+The bucket's `create` rule, `maxBytes` and quota apply when the upload starts, to every part, and when the file is stored. `maxBytes` is the real limit: it also applies where PHP's `upload_max_filesize` is lower. Set it with that in mind for a bucket that anyone may upload to. Media files keep the limit WordPress shows on its upload screen.
+
+An upload belongs to the account that began it: after another sign-in it fails with `409` and the code `session_changed`. A signed-out visitor is known only by the `uploadId`, so keep it secret and use a new one for each file.
+
+Unfinished uploads may take 10 GB of a site's disk together, and a quarter of that for one visitor. Visitors without an account of their own share half of it. A site plugin can change the total with the `sp_uploads_partial_bytes` filter.
+
 ### Delegate one upload
 
 For an ordinary upload, use `client.files.attachments.upload(file)`, also from

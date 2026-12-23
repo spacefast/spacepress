@@ -129,6 +129,11 @@ final class WpFiles implements IndexedFileStorage {
 		return self::hosted() ?? ( '1' === get_option( self::OK ) ? WP_CONTENT_DIR . '/uploads/' . self::dir() : null );
 	}
 
+	/** Where unfinished uploads wait. With S3 uploads nothing repeats the probe, so only a host's own directory will do. */
+	public static function parts_root(): ?string {
+		return Uploads::active() ? self::hosted() : self::private_root();
+	}
+
 	/** The directory a host keeps private files in, outside anything its web server serves. */
 	private static function hosted(): ?string {
 		$dir = apply_filters( 'sp_private_dir', null );

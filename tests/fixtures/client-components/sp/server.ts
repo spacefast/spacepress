@@ -8,3 +8,5 @@ export const guestbook = table({ name: f.text() }, { access: { read: "anyone", c
 
 // Files of the account that uploads them, for the browser test that changes the account meanwhile.
 export const photos = files({ accept: ["text/plain"], maxBytes: 1000, access: { create: "authenticated", read: "owner", delete: "owner" } });
+// Large enough to be sent in parts.
+export const clips = files({ accept: ["text/plain"], maxBytes: 10_000_000, access: { create: "authenticated", read: "owner", delete: "owner" } });

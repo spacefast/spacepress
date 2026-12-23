@@ -5,6 +5,7 @@
 // With an earlier client in place of the page's own, it reports what that one does. Prints JSON.
 import { readFileSync } from "node:fs";
 import { launch } from "./chromium.mjs";
+import { uploadHalfway } from "./upload-halfway.mjs";
 
 const [url, earlier] = process.argv.slice(2);
 const browser = await launch();
@@ -69,8 +70,14 @@ try {
   const after = w.writes.slice(before);
   const again = await w.open();
   await w.like(again);
+  // An upload in parts keeps to its account too: whole, and with another account after the first part.
+  const x = await visitor();
+  await x.signIn("editor");
+  const uploading = await x.open();
+  const parts = await uploadHalfway(uploading, {}, "parts.txt");
+  const halfway = await uploadHalfway(uploading, {}, "halfway.txt", () => x.signIn("author"));
   process.stdout.write(JSON.stringify({
-    printed, signedOut, accounts: editor !== author,
+    parts, halfway, printed, signedOut, accounts: editor !== author,
     first: { label, writes: w.writes.slice(0, before).map((x) => ({ ...x, user: x.user === editor ? "editor" : x.user })) },
     after: { writes: after.map((x) => ({ ...x, user: x.user === editor ? "editor" : x.user })) },
     again: w.writes.slice(before + after.length).map((x) => ({ ...x, user: x.user === author ? "author" : x.user })),

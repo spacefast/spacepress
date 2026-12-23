@@ -27,6 +27,8 @@ export function stripDocument(plan, api, file) {
         if (/^[A-Z]/.test(tagName(child)) && !child.children.length) { (api.fromHead ??= []).push(child); continue; }
         const values = Object.fromEntries(child.openingElement.attributes.map((item) => [item.name?.name ?? '...', !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, plan.project.scopeAt(file, item))]));
         if (Object.values(values).includes(undefined) || values['...']) { api.block(child, 'move this <head> tag into the layout\'s metadata'); continue; }
+        // Next.js prints this beside the tags from its metadata, and SpacePress prints one.
+        if (tagName(child) === 'meta' && /robots|bot\b/i.test(values.name)) { api.block(child, 'move these robots rules into the metadata of the layout and its pages, so each page has one set'); continue; }
         if (tagName(child) === 'link') (api.headValues ??= { meta: [], links: [] }).links.push({ ...values, crossOrigin: values.crossOrigin });
         else if (tagName(child) === 'meta') (api.headValues ??= { meta: [], links: [] }).meta.push(values);
         else api.block(child, 'move this <head> tag into the layout\'s metadata');

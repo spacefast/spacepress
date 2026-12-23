@@ -16,8 +16,12 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	/** @var ?list<int|string> Sorted names, invalidated when names are added or removed. */
 	private ?array $ordered_names = null;
 
-	/** Whether these came with a body fetch() decoded, so content-encoding and content-length describe other bytes. */
-	public bool $decoded = false;
+	/**
+	 * The headers here that still describe the bytes as fetch() received them, before it decoded the body.
+	 *
+	 * @var array<string, true>
+	 */
+	private array $wire = array();
 
 	/** Generated PHP can use null for omitted headers. Explicit JavaScript null is invalid. */
 	public static function construct( mixed $init = JsUndefined::Value ): self {
@@ -32,8 +36,8 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			return;
 		}
 		if ( $init instanceof self ) {
-			$this->values  = $init->values;
-			$this->decoded = $init->decoded;
+			$this->values = $init->values;
+			$this->wire   = $init->wire;
 			return;
 		}
 		if ( $init instanceof JsMap ) {
@@ -68,9 +72,12 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 
 	/** @param array<string, string> $values lowercase names, already validated */
 	public static function received( array $values ): self {
-		$headers          = new self( immutable: true );
-		$headers->values  = $values;
-		$headers->decoded = true;
+		$headers         = new self( immutable: true );
+		$headers->values = $values;
+		$headers->wire   = array(
+			'content-encoding' => true,
+			'content-length'   => true,
+		);
 
 		return $headers;
 	}
@@ -91,9 +98,7 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			$this->ordered_names = null;
 		}
 		$this->values[ $name ] = $value;
-		if ( 'content-encoding' === $name ) {
-			$this->decoded = false;
-		}
+		unset( $this->wire[ $name ] );
 	}
 
 	public function append( mixed $name, mixed $value ): void {
@@ -110,7 +115,7 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		$this->guard();
 		$name = self::name( $name );
 		if ( isset( $this->values[ $name ] ) ) {
-			unset( $this->values[ $name ] );
+			unset( $this->values[ $name ], $this->wire[ $name ] );
 			$this->ordered_names = null;
 		}
 	}
@@ -136,6 +141,11 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		ksort( $values, SORT_STRING );
 
 		return $values;
+	}
+
+	/** The headers a route sends with the decoded body. */
+	public function for_route(): array {
+		return array_diff_key( $this->sorted(), $this->wire );
 	}
 
 	/** Each step reads the current sorted list. Only a write separates the shared arrays. */

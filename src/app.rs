@@ -519,9 +519,10 @@ fn walk(
             ));
             continue;
         }
-        // The first segment of the address, whatever route groups come before it.
+        // Behind a route group a lowercase name is allowed: sites already use some, such as `(site)/category`.
         if segments.is_empty()
             && let Some(Segment::Literal(l)) = &segment
+            && (root || l.contains(|c: char| c.is_ascii_uppercase()))
             && crate::kind_url::is_app_reserved(l, false)
         {
             diags.push(located(

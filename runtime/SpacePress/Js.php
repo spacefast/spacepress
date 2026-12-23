@@ -1556,6 +1556,8 @@ final class Js {
 		if ( $object instanceof JsObject ) {
 			if ( $object->hasSymbol( $key ) ) {
 				return $object->getSymbol( $key ); }
+			if ( null !== $object->tag && JsSymbol::wellKnown( 'toStringTag' ) === $key ) {
+				return $object->tag; }
 			return $object->class?->symbolGet( $key, false ) ?? JsClass::absent();
 		}
 		if ( $object instanceof JsClass ) {

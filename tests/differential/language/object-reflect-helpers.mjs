@@ -147,7 +147,10 @@ export function builtInTags() {
     args: (function (value) { return arguments; })(1),
   });
   const text = ["readable", "writable", "transform", "promise", "generator", "asyncGenerator", "reader", "response", "headers", "blob", "abort"];
-  return { tags: Object.keys(seen).map((name) => [name, toStringOf.call(seen[name])]), text: text.map((name) => String(seen[name])) };
+  // A stream's parts inherit the tag from their class.
+  const parts = [seen.reader, seen.writer, seen.readableController, seen.writableController, seen.transformController];
+  const inherited = parts.map((part) => [Object.hasOwn(part, Symbol.toStringTag), Symbol.toStringTag in part, part[Symbol.toStringTag], Object.keys({ ...part }).includes("Symbol(Symbol.toStringTag)")]);
+  return { inherited, tags: Object.keys(seen).map((name) => [name, toStringOf.call(seen[name])]), text: text.map((name) => String(seen[name])) };
 }
 
 class PrototypeBase {}

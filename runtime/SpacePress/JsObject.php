@@ -17,6 +17,8 @@ final class JsObject {
 	 * spl_object_id(symbol) => [symbol, value, enumerable, writable, configurable]
 	 */
 	public array $symbols = array();
+	/** The Symbol.toStringTag of a built-in class, which its objects inherit. */
+	public ?string $tag = null;
 
 	public function __construct( public array $p = array(), public readonly ?JsClass $class = null, bool $nullPrototype = false ) { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name. Preserve the existing PHP variable name.
 		$this->nullPrototype = $nullPrototype; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
@@ -50,11 +52,10 @@ final class JsObject {
 		return null === $slot ? JsUndefined::Value : $slot[1];
 	}
 
-	/** An object of a built-in class that code can tell only by Object.prototype.toString. */
+	/** An object of a built-in class that code can tell only by the Symbol.toStringTag it inherits. */
 	public static function tagged( string $tag, array $properties = array() ): self {
-		$object                                   = new self( $properties );
-		$key                                      = JsSymbol::wellKnown( 'toStringTag' );
-		$object->symbols[ spl_object_id( $key ) ] = array( $key, $tag, false, false, true );
+		$object      = new self( $properties );
+		$object->tag = $tag;
 		return $object;
 	}
 
@@ -71,6 +72,8 @@ final class JsObject {
 			if ( ! $this->symbols[ $id ][3] ) {
 				throw new JsError( 'Cannot assign to read only property ' . $key->descriptiveString(), 'TypeError' ); }
 			$this->symbols[ $id ][1] = $value;
+		} elseif ( null !== $this->tag && JsSymbol::wellKnown( 'toStringTag' ) === $key ) {
+			throw new JsError( 'Cannot assign to read only property ' . $key->descriptiveString(), 'TypeError' );
 		} else {
 			$this->define_symbol( $key, $value );
 		}

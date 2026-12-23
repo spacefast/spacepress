@@ -79,6 +79,8 @@ $stored = static function ( string $route ): ?array {
 			'numberposts' => -1,
 		)
 	);
+	// The database may ignore capitals.
+	$found = array_values( array_filter( $found, static fn ( \WP_Post $p ): bool => get_post_meta( $p->ID, '_sp_route', true ) === $route ) );
 	if ( count( $found ) !== 1 ) {
 		return array( 'count' => count( $found ) );
 	}
@@ -430,32 +432,39 @@ wp_cache_flush();
 $export = fetch( "$url/wp-json/spacepress/v1/sync/pages/export", array( $session( 'chief' ), 'X-WP-Nonce: ' . $session( 'chief', 'wp_rest' ) ) );
 $out['published draft'] = json_decode( $export['body'], true )['data']['records'] ?? $export['status'];
 $out['third record'] = get_option( 'sp_approuter_content' )['pages']['/guide']['status'] ?? null;
-// The news page is edited, then its folder changes only in capitals and moves under a guard, twice.
-$edit(
-	'chief',
-	array(
-		'ID'           => (int) $stored( '/news' )['id'],
-		'post_content' => "<!-- wp:paragraph -->\n<p>Edited news.</p>\n<!-- /wp:paragraph -->",
-	)
-);
-$out['news before'] = array( $stored( '/news' )['id'], page( fetch( "$url/news/" ) )['status'] );
+// Two pages are edited, then their folders change in capitals and move under a guard.
+$renamed = array();
+foreach ( array( 'news' => '/news', 'bulletin' => 'id:site.bulletin' ) as $name => $key ) {
+	$renamed[ $name ] = array( 'before' => $stored( $key ) );
+	$edit(
+		'chief',
+		array(
+			'ID'           => (int) $renamed[ $name ]['before']['id'],
+			'post_content' => "<!-- wp:paragraph -->\n<p>Edited $name.</p>\n<!-- /wp:paragraph -->",
+		)
+	);
+}
 $install( $argv[4] );
 $site->startServer();
 $url                        = $site->url();
 $out['fourth guide']        = page( fetch( "$url/guide/" ) )['status'];
 $out['fourth guide stored'] = $stored( '/guide' );
-$news = array();
-foreach ( array( '/news/', '/News/', '/News.md', '/wp-json/wp/v2/pages?search=Edited', '/wp-json/wp/v2/search?search=news', '/llms.txt', '/?page_id=' . $out['news before'][0] ) as $path ) {
-	$seen          = fetch( $url . $path );
-	$news[ $path ] = array( $seen['status'], str_contains( $seen['body'], 'Edited news.' ) );
+foreach ( array( 'news' => '/News', 'bulletin' => 'id:site.bulletin' ) as $name => $key ) {
+	$shows     = static fn ( string $path, array $headers = array() ): bool => str_contains( fetch( $url . $path, $headers )['body'], "Edited $name." );
+	$path      = '/' . ucfirst( $name );
+	$own       = fetch( "$url$path/", array( $session( 'reader' ) ) );
+	$anonymous = array();
+	foreach ( array( "/$name/", "$path/", "$path.md", '/wp-json/wp/v2/pages?search=Edited', "/wp-json/wp/v2/search?search=$name", '/llms.txt', '/?page_id=' . $renamed[ $name ]['before']['id'] ) as $at ) {
+		$anonymous[ $at ] = $shows( $at );
+	}
+	$renamed[ $name ] += array(
+		'after'      => $stored( $key ),
+		'old'        => $stored( "/$name" ),
+		'subscriber' => array( page( $own )['status'], str_contains( $own['body'], "Edited $name." ) ),
+		'anonymous'  => $anonymous,
+	);
 }
-$out['moved news'] = array(
-	'anonymous'  => $news,
-	'subscriber' => str_contains( (string) page( fetch( "$url/News/", array( $session( 'reader' ) ) ) )['body'], 'Edited news.' ),
-	'stored'     => $stored( '/News' ),
-	'record'     => array_values( preg_grep( '#^/news$#i', array_keys( get_option( 'sp_approuter_content' )['pages'] ) ) ),
-	'posts'      => count( get_posts( array( 'post_type' => 'page', 'post_status' => 'any', 'numberposts' => -1, 'meta_key' => '_sp_route', 'meta_value' => '/news' ) ) ),
-);
+$out['renamed'] = $renamed;
 // WordPress's own address for a page.md Page never takes over a route the app serves: the
 // colophon's old Page has the slug `colophon`, and /colophon is now a page.tsx route.
 $out['fourth colophon route'] = page( fetch( "$url/colophon/" ) );
@@ -463,7 +472,7 @@ $out['fourth colophon route'] = page( fetch( "$url/colophon/" ) );
 $out['fourth by id'] = fetch( "$url/?page_id=$guideId&q=it%27s" )['headers']['location'][0] ?? null;
 wp_cache_flush();
 // page.md Pages only: static page.tsx routes have code-owned Pages of their own (RoutePages).
-$out['pages'] = array_map( 'intval', $GLOBALS['wpdb']->get_col( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->postmeta} m WHERE m.meta_key = '_sp_route' AND NOT EXISTS (SELECT 1 FROM {$GLOBALS['wpdb']->postmeta} c WHERE c.post_id = m.post_id AND c.meta_key = '_sp_code_page') GROUP BY m.meta_value" ) );
+$out['pages'] = array_values( array_count_values( $GLOBALS['wpdb']->get_col( "SELECT m.meta_value FROM {$GLOBALS['wpdb']->postmeta} m WHERE m.meta_key = '_sp_route' AND NOT EXISTS (SELECT 1 FROM {$GLOBALS['wpdb']->postmeta} c WHERE c.post_id = m.post_id AND c.meta_key = '_sp_code_page')" ) ) );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

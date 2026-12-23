@@ -29,6 +29,9 @@ function mdxPage(plan, file) {
 }
 
 const LOADERS = ['getStaticProps', 'getServerSideProps'];
+const serverParts = (program) => [...LOADERS, 'getStaticPaths', 'config'].map((name) => exported(program, name)?.statement).filter(Boolean);
+/** The statements of a page that its browser code starts from. */
+const browserParts = (program) => { const server = serverParts(program); return program.body.filter((item) => !server.includes(item) && (/^Export/.test(item.type) || effects(program).includes(item))); };
 const DRAFTS = /\b(setDraftMode|setPreviewData|clearPreviewData)\b/;
 const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _sep, char) => char.toUpperCase());
 
@@ -38,6 +41,27 @@ export function planPages(plan, files, markdown) {
   plan.withoutLoaders = (file, ...rest) => { if (routes.has(file)) withoutLoaders(plan, file, ...rest); };
   /** Every project file a page and _app load, by import. `later` adds what they load once running. */
   plan.browserOf = (file, later) => { const seen = new Set(); const queue = [file, app].filter(Boolean); while (queue.length) { const name = queue.pop(); if (seen.has(name)) continue; seen.add(name); for (const item of project.module(name).imports) if (item.target && isScript(item.target) && !item.typeOnly && (later || !item.dynamic)) queue.push(item.target); } return seen; };
+  /** Every project file whose components a page can show, now or once it runs. What only its loader uses stays on the server. */
+  plan.shownBy = (page) => {
+    const files = new Set();
+    let any = false;
+    const queue = [page, app].filter(Boolean);
+    while (queue.length) {
+      const name = queue.pop();
+      if (files.has(name)) continue;
+      files.add(name);
+      const { program, imports, unknown } = project.module(name);
+      const live = routes.has(name) ? reachable(program, browserParts(program)) : undefined;
+      const runs = (node) => !live || [...live.kept].some((unit) => unit.start <= node.start && unit.end >= node.end);
+      if (unknown.some(runs)) any = true;
+      for (const item of imports) {
+        if (!item.target || !isScript(item.target) || item.typeOnly) continue;
+        const names = item.node?.type === 'ImportDeclaration' ? item.node.specifiers : [];
+        if (item.dynamic ? runs(item.dynamic) : !live || !names.length || names.some((part) => live.used.has(part.local.name))) queue.push(item.target);
+      }
+    }
+    return { files, any };
+  };
   const dir = files[0].startsWith('src/') ? 'src/pages' : 'pages';
   const name = (file) => file.slice(dir.length + 1).replace(/\.\w+$/, '');
   const special = (wanted) => files.find((file) => name(file) === wanted);
@@ -50,6 +74,8 @@ export function planPages(plan, files, markdown) {
     Object.assign(layout, headValues(plan, app, program, layout));
     plan.appHead = layout;
   }
+  plan.headTags = layout.tags;
+  oneRobots(plan, app ?? special('_document'), layout.tags);
   for (const file of files) {
     const route = name(file).replace(/(^|\/)index$/, '');
     if (/^_(app|document|error)$/.test(name(file)) || name(file) === '500') { if (/^(_error|500)$/.test(name(file))) { plan.moved.add(file); plan.note(file, 'left out: SpacePress shows sp/app/error.tsx when a page fails'); } continue; }
@@ -330,16 +356,19 @@ function adds(project, spec) {
 }
 
 /** Whether every page that can show this <Head> or tag has it in the HTML. Another page can show this one's component. */
-const inHtml = (plan, file, node) => plan.tagsRead?.has(node) && (file === plan.app || plan.origins.values().every((page) => { if (page === file) return true; const loads = plan.browserOf(page, true); return !loads.has(file) && ![...loads].some((name) => plan.project.module(name).loadsAny); }));
+const inHtml = (plan, file, node) => plan.tagsRead?.has(node) && (file === plan.app || plan.origins.values().every((page) => { if (page === file) return true; const { files, any } = plan.shownBy(page); return !files.has(file) && !any; }));
 
 const CANONICAL = 'this page replaces _app\'s canonical link once its JavaScript runs, so search engines would first see _app\'s. Remove the one in _app';
-/** An element's attributes with fixed values. `rest` says that a spread may add others. */
+/** An element's attributes with fixed values. The last one of a name counts. `rest` says that a spread may add others. */
 function attributesOf(plan, file, element) {
   const scope = plan.project.scopeAt(file, element);
   const out = { values: {}, unknown: new Set(), rest: false };
   for (const item of element.openingElement.attributes) {
     const value = !item.name ? evaluate(item.argument, scope) : !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, scope);
-    if (!item.name) { if (value && typeof value === 'object') Object.assign(out.values, value); else out.rest = true; } else if (value === undefined) out.unknown.add(item.name.name); else out.values[item.name.name] = value;
+    const set = (name, one) => { if (one === undefined) { delete out.values[name]; out.unknown.add(name); } else { out.unknown.delete(name); out.values[name] = one; } };
+    if (item.name) set(item.name.name, value);
+    else if (value && typeof value === 'object') for (const [name, one] of Object.entries(value)) set(name, one);
+    else { out.rest = true; for (const name of Object.keys(out.values)) set(name, undefined); }
   }
   return out;
 }
@@ -347,6 +376,9 @@ function attributesOf(plan, file, element) {
 const maybe = ({ values, unknown, rest }, name, pattern) => unknown.has(name) || (values[name] === undefined ? rest : pattern.test(String(values[name])));
 /** A <meta> that tells one crawler or all of them something. */
 const forCrawlers = (plan, file, element) => maybe(attributesOf(plan, file, element), 'name', /robots|bot\b/i);
+const TAGS = new Set(['title', 'meta', 'link', 'script', 'style']);
+/** A tag in a <Head> takes the place of an earlier one with its key. */
+const keyOfTag = (read) => ({ key: read?.values.key, anyKey: !read || read.unknown.has('key') || (read.rest && read.values.key === undefined) });
 
 /** Search engine rules in a component's <Head> would only be added by JavaScript, too late for a crawler. */
 function hiddenHeads(plan) {
@@ -360,6 +392,7 @@ function hiddenHeads(plan) {
       // Whichever way it reaches a <Head>: as a child of a component, or under another name for Head. Only tags already in the HTML are known.
       if (!inHtml(plan, file, node)) {
         if (tagName(node) === 'meta' && forCrawlers(plan, file, node)) late(node);
+        else if (plan.robotsKeys && TAGS.has(tagName(node))) { const { key, anyKey } = keyOfTag(attributesOf(plan, file, node)); if (anyKey || plan.robotsKeys.has(String(key))) plan.block(`${file}:${line(module.text, node.start)}`, 'this tag can take the place of a robots tag with the same key. Remove the key from the robots tag'); }
         if ((tagName(node) === 'link' && maybe(attributesOf(plan, file, node), 'rel', /canonical/i)) || (/^[A-Z]/.test(tagName(node)) && attribute(node, 'canonical'))) replaces(node);
       }
       const seo = node.openingElement.attributes.some((item) => /^(noindex|nofollow|robotsProps)$/i.test(item.name?.name ?? ''));
@@ -386,7 +419,7 @@ function markdownApp(plan, app, pages) {
 
 /** _document's language, body classes and head tags. It never ran in the browser. */
 function document(plan, file) {
-  const out = { meta: [], links: [], scripts: [] };
+  const out = { meta: [], links: [], scripts: [], tags: [] };
   if (!file) return out;
   plan.moved.add(file);
   const module = plan.project.module(file);
@@ -453,7 +486,6 @@ function onlyStyles(project, file, seen = new Set()) {
   return plain && imports.every((item) => item.typeOnly || !item.source || (item.target ? !isScript(item.target) || onlyStyles(project, item.target, seen) : STYLES.test(item.source)));
 }
 
-const TAGS = new Set(['title', 'meta', 'link', 'script', 'style']);
 /** The tags of one <Head> that have fixed values. Returns whether every tag did. */
 function collect(plan, file, element, out, refuse) {
   let whole = true;
@@ -463,6 +495,7 @@ function collect(plan, file, element, out, refuse) {
     const scope = plan.project.scopeAt(file, child);
     const read = TAGS.has(tag) ? attributesOf(plan, file, child) : undefined;
     const attributes = read?.values ?? {};
+    out.tags.push({ ...attributes, ...keyOfTag(read), tag, document: Boolean(refuse) });
     let known = Boolean(read) && !read.rest && !read.unknown.size;
     const parts = known ? child.children.map((part) => part.type === 'JSXText' ? part.value.trim() : part.type === 'JSXExpressionContainer' ? evaluate(part.expression, scope) : undefined) : [];
     if (parts.some((part) => !['string', 'number'].includes(typeof part))) known = false;
@@ -480,8 +513,26 @@ function collect(plan, file, element, out, refuse) {
   return whole;
 }
 
+/**
+ * SpacePress prints one robots tag. Next.js prints each that has a key of its own, and only the last without one.
+ * _document's come on top. `tags` are in the order they are shown.
+ */
+function oneRobots(plan, file, tags) {
+  const rules = tags.filter((item) => item.tag === 'meta' && (item.name ?? item.property) === 'robots');
+  if (!rules.length) return;
+  for (const { key } of rules) if (key !== undefined) (plan.robotsKeys ??= new Set()).add(String(key));
+  const says = ({ content }) => typeof content === 'string' ? [/noindex|none/i, /nofollow|none/i].map((rule) => rule.test(content)).join() : '';
+  const after = (item) => item.document ? [] : tags.slice(tags.indexOf(item) + 1).filter((one) => !one.document);
+  const same = (item, one) => one.key !== undefined && String(one.key) === String(item.key);
+  const gone = (item) => item.key === undefined ? !item.anyKey && after(item).some((one) => rules.includes(one)) : after(item).some((one) => same(item, one));
+  // Whether another tag takes this one's place can't always be told.
+  const unsure = (item) => item.anyKey || (item.key !== undefined && after(item).some((one) => one.anyKey));
+  const last = rules.at(-1);
+  if (rules.some((item) => (unsure(item) || !gone(item)) && says(item) !== says(last)) || unsure(last) || gone(last) || !says(last)) plan.block(file, 'Next.js can print more than one of these robots tags, or leave one out because of its key, and SpacePress prints one. Write a single robots tag, without a key');
+}
+
 /** Fixed <Head> tags in a page or in _app, so they are in the HTML and not only added by JavaScript. */
-function headValues(plan, file, program, out = { meta: [], links: [], scripts: [] }) {
+function headValues(plan, file, program, out = { meta: [], links: [], scripts: [], tags: [] }) {
   const local = plan.project.module(file).imports.find((item) => item.source.replace(/\.js$/, '') === 'next/head')?.node?.specifiers[0]?.local.name;
   if (!local) return out;
   // Only what the page's own component always shows. Another component in the file may not be used.
@@ -489,11 +540,17 @@ function headValues(plan, file, program, out = { meta: [], links: [], scripts: [
   const sole = view && (view.body.type !== 'BlockStatement' || returns(view) === 1);
   walk(program, (node, ancestors) => {
     if (node.type !== 'JSXElement' || tagName(node) !== local || !ancestors.includes(view) || ancestors.slice(0, ancestors.indexOf(view)).some(isFunction)) return;
-    if (!sole) { (plan.lateHead ??= new Set()).add(file); return false; }
+    const late = () => { (plan.lateHead ??= new Set()).add(file); out.tags.push({ tag: '', anyKey: true }); return false; };
+    if (!sole) return late();
     if (file === plan.app && !comesFirst(program, node, ancestors.slice(0, ancestors.indexOf(view)))) plan.block(`${file}:${line(plan.project.module(file).text, node.start)}`, 'this <Head> may come after the page, and its tags would then replace the page\'s own. Write it straight into the markup, above <Component {...pageProps} />');
-    // Inside a condition the tag may not apply.
-    const sure = !ancestors.some((item) => ['ConditionalExpression', 'LogicalExpression', 'IfStatement', 'JSXAttribute'].includes(item.type));
-    if (!sure) { if (/robots|noindex/i.test(plan.project.module(file).text.slice(node.start, node.end))) plan.block(file, 'these robots rules only apply sometimes, so search engines could miss them. Write them outside the condition'); if (file !== plan.app && /canonical/.test(plan.project.module(file).text.slice(node.start, node.end)) && plan.appHead?.links.some((item) => item.rel === 'canonical')) plan.block(file, CANONICAL); return false; }
+    // Anywhere but straight in the markup, the page may not show it: in a condition, or kept in a variable or a prop.
+    const around = ancestors.slice(0, ancestors.indexOf(view));
+    const sure = around.every((item) => /^(JSX(Element|Fragment|ExpressionContainer)|TS(As|Satisfies|NonNull)Expression|ReturnStatement|BlockStatement)$/.test(item.type));
+    // A component may leave out its children too. Only for robots rules is that worth refusing.
+    let crawlers = false;
+    if (sure && around.some((item) => item.type === 'JSXElement' && !/^([a-z]|(React\.)?Fragment$)/.test(tagName(item)))) walk(node, (item) => { if (item.type === 'JSXElement' && tagName(item) === 'meta' && forCrawlers(plan, file, item)) crawlers = true; });
+    if (crawlers) plan.block(file, 'the component around this <Head> may leave it out, and its robots rules with it. Write the <Head> outside that component');
+    if (!sure) { if (/robots|noindex/i.test(plan.project.module(file).text.slice(node.start, node.end))) plan.block(file, 'these robots rules only apply sometimes, so search engines could miss them. Write them straight into the page\'s markup, outside any condition'); if (file !== plan.app && /canonical/.test(plan.project.module(file).text.slice(node.start, node.end)) && plan.appHead?.links.some((item) => item.rel === 'canonical')) plan.block(file, CANONICAL); return late(); }
     (plan.tagsRead ??= new Set()).add(node);
     if (!collect(plan, file, node, out)) (plan.lateHead ??= new Set()).add(file);
     return false;
@@ -541,11 +598,10 @@ const exported = (program, wanted) => {
 /** The browser's copy of a page: its component, without the loader or anything only the loader used. */
 function withoutLoaders(plan, file, edits, module, dropped) {
   const { program } = module;
-  const server = [...LOADERS, 'getStaticPaths', 'config'].map((name) => exported(program, name)?.statement).filter(Boolean);
+  const server = serverParts(program);
   if (!server.length) return;
   for (const statement of server) if ((statement.declaration?.declarations?.length ?? 1) > 1 || (!statement.declaration && statement.specifiers.length > 1)) plan.block(file, 'export one loader per statement, so it can stay out of the browser');
-  const roots = program.body.filter((item) => !server.includes(item) && (/^Export/.test(item.type) || effects(program).includes(item)));
-  shake(module, roots, edits, dropped);
+  shake(module, browserParts(program), edits, dropped);
 }
 function island(plan, file, route, app, id) {
   const out = claim(plan, `sp/components/islands/${slug(id)}.tsx`, `page ${file}`);
@@ -572,6 +628,7 @@ function page(plan, file, route, app, out) {
   const type = paramsType(route);
   const path = `/${route}`;
   const head = headValues(plan, file, program);
+  if (head.tags.length) oneRobots(plan, file, [...plan.headTags, ...head.tags]);
   const values = tanstackMetadata(plan, head, file, () => false);
   const metadata = Object.keys(values).length ? `\nexport const metadata = ${JSON.stringify(values)};\n` : '';
   const found = LOADERS.map((name) => [name, origin(project, file, name)]).find(([, at]) => at);

@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
-import { uses } from './scope.mjs';
+import { hosts, uses } from './scope.mjs';
 import { stripFlow } from './types.mjs';
 import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
 
@@ -131,26 +131,30 @@ export class Project {
 
   inspect(file, text = stripFlow(this.read(file), file)) {
     let program = parseModule(text, file);
+    const scoped = () => {
+      try { uses(program); } catch (error) {
+        if (!/^Duplicate declaration/.test(error.message)) throw new ImportError(`${file}: ${error instanceof RangeError ? 'this file nests code too deeply to read. Split its longest expression' : error.message}`);
+        throw new ImportError(`${file}: ${/"(.*)"/.exec(error.message)?.[1] ?? 'a name'} is both imported and declared in this file. Rename one, or mark the import with \`type\``);
+      }
+    };
+    scoped();
     if (this.renames.size) {
       const edits = new Edits(text);
+      const own = hosts(program, /^require$/);
       walk(program, (node) => {
-        const from = /^(Import|Export)\w*Declaration$|^ImportExpression$/.test(node.type) ? node.source : node.type === 'CallExpression' && (node.callee.type === 'Import' || node.callee.name === 'require') ? node.arguments[0] : undefined;
+        const from = /^(Import|Export)\w*Declaration$|^ImportExpression$/.test(node.type) ? node.source : node.type === 'CallExpression' && (node.callee.type === 'Import' || own.has(node.callee)) ? node.arguments[0] : undefined;
         if (from?.type === 'StringLiteral' && this.renames.has(from.value)) edits.replace(from.start, from.end, JSON.stringify(this.renames.get(from.value)));
       });
-      if (edits.list.length) { text = edits.render(); program = parseModule(text, file); }
+      if (edits.list.length) { text = edits.render(); program = parseModule(text, file); scoped(); }
     }
     this.getters ??= this.files.some((name) => isScript(name) && /\bget\s+[\w$[#"']+[^\n]*\(\s*\)|__defineGetter__|defineProperty|new Proxy/.test(this.read(name)));
     program.getters = this.getters;
     this.converters ??= this.files.some((name) => isScript(name) && /\b(toString|valueOf|toJSON)\s*(\(\s*\)\s*(:\s*\w+\s*)?\{|[:=][^=])|\[\s*Symbol\.\w+\s*\]/.test(this.read(name)));
     program.converters = this.converters;
-    try { uses(program); } catch (error) {
-      if (!/^Duplicate declaration/.test(error.message)) throw new ImportError(`${file}: ${error instanceof RangeError ? 'this file nests code too deeply to read. Split its longest expression' : error.message}`);
-      throw new ImportError(`${file}: ${/"(.*)"/.exec(error.message)?.[1] ?? 'a name'} is both imported and declared in this file. Rename one, or mark the import with \`type\``);
-    }
     const imports = [];
     let hooks = false;
     let handlers = false;
-    let loadsAny = false;
+    const unknown = [];
     let jsx = false;
     let context = false;
     for (const node of program.body) {
@@ -175,11 +179,11 @@ export class Project {
       } else if (node.type === 'ImportExpression' || (node.type === 'CallExpression' && node.callee.type === 'Import')) {
         const source = node.source ?? node.arguments?.[0];
         const text = source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.type === 'StringLiteral' ? source.value : undefined;
-        if (text !== undefined) imports.push({ dynamic: source, source: text, target: this.resolve(file, text), typeOnly: false, names: ['*'] }); else loadsAny = true;
+        if (text !== undefined) imports.push({ dynamic: source, source: text, target: this.resolve(file, text), typeOnly: false, names: ['*'] }); else unknown.push(node);
       } else if (node.type === 'ClassDeclaration' && /Component$/.test(node.superClass?.name ?? node.superClass?.property?.name ?? '')) hooks = true;
     });
     const directives = program.directives.map((item) => item.value.value);
-    return { file, text, program, imports, jsx, context, loadsAny, interactive: hooks || handlers, client: directives.includes('use client'), action: directives.includes('use server') };
+    return { file, text, program, imports, jsx, context, loadsAny: unknown.length > 0, unknown, interactive: hooks || handlers, client: directives.includes('use client'), action: directives.includes('use server') };
   }
 }
 

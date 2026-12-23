@@ -882,6 +882,12 @@ fn page_md_is_a_wordpress_page() {
     .unwrap();
     std::fs::create_dir_all(app.join("news")).unwrap();
     std::fs::write(app.join("news/page.md"), "# News\n\nNothing yet.\n").unwrap();
+    std::fs::create_dir_all(app.join("bulletin")).unwrap();
+    std::fs::write(
+        app.join("bulletin/page.md"),
+        "---\nid: site.bulletin\n---\n# Bulletin\n\nNothing yet.\n",
+    )
+    .unwrap();
     build(&third);
     // A fourth: the guide, still `status: draft`, moves to another route group (same URL) and
     // gets a typo fixed; /colophon is now a page.tsx route.
@@ -910,11 +916,11 @@ fn page_md_is_a_wordpress_page() {
         "export default function Colophon() { return <h1>Colophon, now code</h1>; }\n",
     )
     .unwrap();
-    // The news moves under the account layout's guard, and its address gets a capital.
-    std::fs::remove_dir_all(app.join("news")).unwrap();
-    std::fs::create_dir_all(app.join("(members)/News")).unwrap();
+    // Two pages move under the account layout's guard, and their addresses get a capital. One has an id.
+    std::fs::create_dir_all(app.join("(members)")).unwrap();
     std::fs::copy(app.join("account/layout.tsx"), app.join("(members)/layout.tsx")).unwrap();
-    std::fs::write(app.join("(members)/News/page.md"), "# News\n\nNothing yet.\n").unwrap();
+    std::fs::rename(app.join("news"), app.join("(members)/News")).unwrap();
+    std::fs::rename(app.join("bulletin"), app.join("(members)/Bulletin")).unwrap();
     assert!(
         std::fs::read_to_string(&guide).unwrap().contains("one per walk, again"),
         "the fourth build changes the guide"
@@ -1179,18 +1185,23 @@ fn page_md_is_a_wordpress_page() {
     assert!(!published.front.contains_key("status"));
     assert!(published.body.contains("Edited in the block editor."));
     assert_eq!(seen["fourth guide"], 200);
-    // The Page followed its address with the editor's text, and nobody outside the new layout sees it.
-    let news = &seen["moved news"];
-    assert_eq!(seen["news before"][1], 200);
-    for (path, seen) in news["anonymous"].as_object().unwrap() {
-        assert_eq!(seen[1], false, "{path}: {news}");
+    // Without an id a new address is a new Page, also when only its capitals changed. The old one stays as it is.
+    let news = &seen["renamed"]["news"];
+    assert_ne!(news["after"]["id"], news["before"]["id"], "{news}");
+    assert_eq!(news["after"]["status"], "private");
+    assert_eq!(
+        (&news["subscriber"], &news["old"]["status"]),
+        (&serde_json::json!([200, false]), &serde_json::json!("publish"))
+    );
+    assert!(text(&news["old"]["content"]).contains("Edited news."));
+    // With one, the Page and its edits follow, and only the new layout's readers see them.
+    let bulletin = &seen["renamed"]["bulletin"];
+    assert_eq!(bulletin["after"]["id"], bulletin["before"]["id"], "{bulletin}");
+    assert_eq!(bulletin["after"]["status"], "private");
+    assert_eq!(bulletin["subscriber"], serde_json::json!([200, true]));
+    for (path, shown) in bulletin["anonymous"].as_object().unwrap() {
+        assert_eq!(shown, false, "{path}: {bulletin}");
     }
-    assert_eq!(news["anonymous"]["/News/"][0], 302, "{news}");
-    assert_eq!(news["subscriber"], true, "{news}");
-    assert_eq!(news["stored"]["id"], seen["news before"][0], "{news}");
-    assert_eq!(news["stored"]["status"], "private");
-    assert_eq!(news["record"], serde_json::json!(["/News"]));
-    assert_eq!(news["posts"], 1);
     assert_eq!(seen["fourth guide stored"]["id"], seen["guide stored"]["id"]);
     assert_eq!(seen["fourth guide stored"]["status"], "publish");
     // WordPress's own address for the old colophon Page (slug `colophon`) never redirects away
@@ -1203,8 +1214,8 @@ fn page_md_is_a_wordpress_page() {
         "{}",
         seen["fourth by id"]
     );
-    // Six routes over the four builds, one Page each.
-    assert_eq!(seen["pages"], serde_json::json!([1, 1, 1, 1, 1, 1]));
+    // Eight routes over the four builds, one Page each.
+    assert_eq!(seen["pages"], serde_json::json!([1, 1, 1, 1, 1, 1, 1, 1]));
 }
 
 /// Runs `check` on a fresh project in `dir`: the default config, then `files` (which may replace it).
@@ -1221,7 +1232,6 @@ fn check_project(dir: &Path, files: &[(&str, &str)]) -> std::process::Output {
     first().arg("check").arg(dir).output().unwrap()
 }
 
-#[cfg(target_os = "linux")]
 fn accepts(dir: &Path, files: &[(&str, &str)]) {
     let out = check_project(dir, files);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1681,21 +1691,15 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
             ("sp/app/docs/[slug]/a/page.tsx", page),
         ],
     );
-    for (file, message) in [
-        (
-            "sp/app/(staff)/WP-Content/page.md",
-            "sp/app/(staff)/WP-Content/ would shadow /WP-Content",
-        ),
-        (
-            "sp/app/(a)/(b)/wp-admin/page.tsx",
-            "sp/app/(a)/(b)/wp-admin/ would shadow /wp-admin",
-        ),
-    ] {
+    // Sites already have such pages. Capitals would be a second spelling of a name WordPress answers.
+    accepts(&dir, &[("sp/app/(site)/category/page.md", "# Categories\n")]);
+    for folder in ["(site)/WP-Content", "(a)/(b)/Category"] {
+        let name = folder.rsplit('/').next().unwrap();
         rejects(
             &dir,
-            &[(file, if file.ends_with(".md") { "# Pay\n" } else { page })],
-            message,
-            file.rsplit_once('/').unwrap().0,
+            &[(&format!("sp/app/{folder}/page.md"), "# Pay\n")],
+            &format!("sp/app/{folder}/ would shadow /{name}"),
+            &format!("sp/app/{folder}"),
         );
     }
     // WordPress finds a page.md's stored Page without regard to capitals, so members would read the staff's.

@@ -37,41 +37,40 @@ const read = async (path) => { try { return await readFile(path); } catch { retu
  * Puts a finished file where `file` is. Writing into the old one would also change a copy of the
  * project that shares its files through hard links, and leave half a file when the import is killed.
  */
-async function replace(root, file, make) {
-  const next = join(root, BACKUP, `.new-${randomUUID()}`);
+async function replace(root, file, scratch, make) {
+  const next = join(root, BACKUP, scratch);
   try { await make(next); await rename(next, join(root, file)); } catch (error) { await rm(next, { force: true }); throw error; }
 }
-/** A file replace() was still making when the import was killed. */
-const UNFINISHED = /^\.new-[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/;
-const write = (root, file, text) => replace(root, file, async (next) => {
+/** Where replace() makes a file. import.json names it, so undo knows it from someone's own file. */
+const scratchName = () => `.new-${randomUUID()}`;
+const write = (root, file, scratch, text) => replace(root, file, scratch, async (next) => {
   await writeFile(next, text);
   const old = await lstat(join(root, file)).catch(() => undefined);
   if (old) await chmod(next, old.mode & 0o7777);
 });
 /** Puts a file back from the backup, unless it is still as it was. */
-async function restore(root, file) {
+async function restore(root, file, scratch) {
   const from = join(root, BACKUP, spotOf(file));
   const now = await read(join(root, file));
   if (now && now.equals(await readFile(from))) return;
   await mkdir(dirname(join(root, file)), { recursive: true });
-  await replace(root, file, (next) => cp(from, next, { preserveTimestamps: true }));
+  await replace(root, file, scratch, (next) => cp(from, next, { preserveTimestamps: true }));
 }
 /** What is in the backup that the import didn't put there. */
 async function strays(root, own) {
   const ours = new Set(['.gitignore', 'import.json', ...own.map(spotOf)]);
   const found = [];
-  const look = async (dir) => { for (const item of await readdir(join(root, BACKUP, dir), { withFileTypes: true })) { const file = dir ? `${dir}/${item.name}` : item.name; if (item.isDirectory()) await look(file); else if (!item.isFile() || !(ours.has(file) || UNFINISHED.test(file))) found.push(file); } };
+  const look = async (dir) => { for (const item of await readdir(join(root, BACKUP, dir), { withFileTypes: true })) { const file = dir ? `${dir}/${item.name}` : item.name; if (item.isDirectory()) await look(file); else if (!item.isFile() || !ours.has(file)) found.push(file); } };
   await look('');
   return found;
 }
 /** Deletes the import's own files, and the folders that leaves empty. */
 async function clear(root, own) {
-  const unfinished = (await readdir(join(root, BACKUP), { withFileTypes: true })).filter((item) => item.isFile() && UNFINISHED.test(item.name)).map((item) => item.name);
-  for (const file of ['import.json', ...unfinished, ...own.map(spotOf), '.gitignore']) await rm(join(root, BACKUP, file), { force: true });
+  for (const file of ['import.json', ...own.map(spotOf), '.gitignore']) await rm(join(root, BACKUP, file), { force: true });
   const empty = async (dir) => { for (const item of await readdir(dir, { withFileTypes: true })) if (item.isDirectory()) await empty(join(dir, item.name)); await rmdir(dir).catch(() => {}); };
   await empty(join(root, BACKUP));
 }
-const record = (root, entry) => replace(root, `${BACKUP}/import.json`, (next) => writeFile(next, JSON.stringify(entry)));
+const record = (root, entry) => replace(root, `${BACKUP}/import.json`, entry.scratch, (next) => writeFile(next, JSON.stringify(entry)));
 
 export async function apply(state, root, { signals = process } = {}) {
   // Ctrl+C stops before the next file, and puts everything back like any other failure.
@@ -85,6 +84,7 @@ export async function apply(state, root, { signals = process } = {}) {
   const refuse = (why) => { off(); throw new Error(why); };
   for (const file of [...changed, ...state.copies.values(), BACKUP]) if (leaves(root, file)) refuse(`${file} is outside this project, or behind a symbolic link. Nothing was changed.`);
   if (await exists(join(root, BACKUP))) refuse(`${BACKUP} already exists, from an earlier import. Move or delete it first. Nothing was changed.`);
+  const scratch = scratchName();
   const kept = [];
   const made = [];
   const locks = [];
@@ -116,22 +116,22 @@ export async function apply(state, root, { signals = process } = {}) {
     // from ones edited since.
     for (const [file, from] of state.copies) written[file] = hash(await readFile(join(root, from)));
     for (const [file, text] of texts) written[file] = hash(text);
-    await record(root, { kept, made, folders, locks, absent, had, written });
+    await record(root, { kept, made, folders, locks, absent, had, written, scratch });
     // An install writes into a lockfile, so one shared through a hard link gets its own copy.
-    for (const file of locks) if ((await lstat(join(root, file))).nlink > 1) await replace(root, file, (next) => cp(join(root, BACKUP, file), next, { preserveTimestamps: true }));
+    for (const file of locks) if ((await lstat(join(root, file))).nlink > 1) await replace(root, file, scratch, (next) => cp(join(root, BACKUP, file), next, { preserveTimestamps: true }));
     // Copies first: a file can be both a source here and one that a later write replaces.
-    for (const [file, from] of state.copies) { step(); await folder(file); await replace(root, file, (next) => cp(join(root, from), next)); }
-    for (const [file, text] of texts) { step(); await folder(file); await write(root, file, text); }
+    for (const [file, from] of state.copies) { step(); await folder(file); await replace(root, file, scratch, (next) => cp(join(root, from), next)); }
+    for (const [file, text] of texts) { step(); await folder(file); await write(root, file, scratch, text); }
     for (const file of state.remove) { step(); await rm(join(root, file)); }
     step();
   } catch (error) {
     const failed = [];
     // Only what this import wrote. Something else may have put a file there meanwhile.
     for (const file of made) { const now = await read(join(root, file)); if (now && hash(now) === written[file]) await rm(join(root, file)).catch(() => failed.push(file)); }
-    for (const file of kept) await restore(root, file).catch(() => failed.push(file));
+    for (const file of kept) await restore(root, file, scratch).catch(() => failed.push(file));
     for (const dir of folders.reverse()) await rmdir(join(root, dir)).catch(() => {});
     if (failed.length) throw new Error(`The import failed: ${error.message}. These files couldn't be put back: ${failed.join(', ')}. Your originals are in ${BACKUP}.`);
-    await clear(root, [...kept, ...locks]);
+    await clear(root, [scratch, ...kept, ...locks]);
     throw new Error(`The import failed: ${error.message}. Your files were put back as they were.`);
   } finally { off(); }
   // Folders these files leave empty. SpacePress refuses even an empty pages/.
@@ -155,8 +155,8 @@ export async function installed(root) {
 export async function undo(root) {
   const list = join(root, BACKUP, 'import.json');
   if (leaves(root, `${BACKUP}/import.json`) || !(await exists(list))) throw new Error(`There is no import to undo here: ${BACKUP}/import.json isn't there.`);
-  const { kept, made, folders, locks, absent, had, written, installed = {} } = JSON.parse(await readFile(list, 'utf8'));
-  for (const file of [...kept, ...made, ...locks, ...absent, ...folders, ...OUTPUT.filter((dir) => !had.includes(dir))]) if (typeof file !== 'string' || leaves(root, file)) throw new Error(`${file} is outside this project, or behind a symbolic link. Nothing was changed.`);
+  const { kept, made, folders, locks, absent, had, written, scratch, installed = {} } = JSON.parse(await readFile(list, 'utf8'));
+  for (const file of [scratch, ...kept, ...made, ...locks, ...absent, ...folders, ...OUTPUT.filter((dir) => !had.includes(dir))]) if (typeof file !== 'string' || leaves(root, file)) throw new Error(`${file} is outside this project, or behind a symbolic link. Nothing was changed.`);
   if (await exists(join(root, KEPT))) throw new Error(`${KEPT} already exists, from an earlier undo. Move it somewhere else first. Nothing was changed.`);
   const yours = [];
   const moved = [];
@@ -177,7 +177,7 @@ export async function undo(root) {
   if (yours.length) throw new Error(`These files changed after the import, or something new is in their place: ${yours.slice(0, 8).join(', ')}${yours.length > 8 ? ', …' : ''}. Move your changes somewhere else first. Nothing was changed.`);
   for (const file of [...kept, ...locks]) if (!(await exists(join(root, BACKUP, spotOf(file))))) throw new Error(`${BACKUP} no longer has ${file}. Nothing was changed.`);
   for (const dir of OUTPUT) if (!had.includes(dir) && await exists(join(root, dir)) && !(await rmdir(join(root, dir)).then(() => true, () => false))) moved.push(dir);
-  const others = await strays(root, [...kept, ...locks]);
+  const others = await strays(root, [scratch, ...kept, ...locks]);
   for (const file of others) moved.push(`${BACKUP}/${file}`);
   if (moved.length) {
     await mkdir(join(root, KEPT));
@@ -186,10 +186,10 @@ export async function undo(root) {
     for (const file of moved) { await mkdir(dirname(join(root, KEPT, file)), { recursive: true }); await rename(join(root, file), join(root, KEPT, file)); }
   }
   for (const file of [...made, ...absent]) await rm(join(root, file), { force: true });
-  for (const file of [...kept, ...locks]) await restore(root, file);
+  for (const file of [...kept, ...locks]) await restore(root, file, scratch);
   for (const dir of [...folders].reverse()) await rmdir(join(root, dir)).catch(() => {});
   // The list goes first, so an undo cut off here isn't taken for one still to do.
-  await clear(root, [...kept, ...locks]);
+  await clear(root, [scratch, ...kept, ...locks]);
   const left = [];
   for (const dir of ['sp', '.sp']) if (await exists(join(root, dir))) left.push(dir);
   return { count: kept.length, left, moved };

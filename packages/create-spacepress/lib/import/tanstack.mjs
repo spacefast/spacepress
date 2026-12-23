@@ -169,6 +169,9 @@ function convert(plan, file, { dir, root = false, layout = false }) {
       if (!call) args.push(name);
     }
     if (layout) stripDocument(plan, api, file);
+    // WordPress prints the character set and the viewport itself.
+    const written = [...(api.headValues?.meta ?? []).filter((item) => !item.charSet && item.name !== 'viewport'), ...(api.headValues?.links ?? [])];
+    if (written.length) plan.block(file, 'move the tags written in <head> into head(), so they can become metadata');
 
     // Route.useLoaderData() and Route.useParams() read values the page now has in hand.
     const inside = fn && !hooks ? fn : undefined;

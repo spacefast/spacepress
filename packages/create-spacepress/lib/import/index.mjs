@@ -298,17 +298,17 @@ function fromDefault(text, file, from, lost) {
   const edits = new Edits(text);
   const { body } = parseModule(text, file);
   const taken = new Set(text.match(/[\w$]+/g));
-  let own = 'commonjs';
-  while (taken.has(own)) own += '_';
   for (const node of body) {
     if (node.type !== 'ImportDeclaration' || node.source.value !== from) continue;
     const nameOf = (part) => part.imported.name ?? part.imported.value;
     const moved = node.specifiers.filter((part) => part.type === 'ImportSpecifier' && lost.includes(nameOf(part)));
     if (!moved.length) continue;
     const whole = node.specifiers.find((part) => part.type === 'ImportDefaultSpecifier')?.local.name;
+    let own = whole ?? 'commonjs';
+    while (!whole && taken.has(own)) own += '_';
+    taken.add(own);
     const rest = node.specifiers.filter((part) => part.type === 'ImportSpecifier' && !moved.includes(part)).map((part) => text.slice(part.start, part.end));
-    edits.replace(node.start, node.end, `import ${whole ?? own}${rest.length ? `, { ${rest.join(', ')} }` : ''} from ${JSON.stringify(from)};\nconst { ${moved.map((part) => `${JSON.stringify(nameOf(part))}: ${part.local.name}`).join(', ')} } = ${whole ?? own};`);
-    own += '_';
+    edits.replace(node.start, node.end, `import ${own}${rest.length ? `, { ${rest.join(', ')} }` : ''} from ${JSON.stringify(from)};\nconst { ${moved.map((part) => `${JSON.stringify(nameOf(part))}: ${part.local.name}`).join(', ')} } = ${own};`);
   }
   return edits.render();
 }

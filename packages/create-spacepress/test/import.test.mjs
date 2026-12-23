@@ -205,6 +205,17 @@ test('a build plugin that writes code the app needs is refused, and one that cha
   assert.match(state.browser.get('app/box.tsx'), /import \{ View \} from "react-native-web"/);
 });
 
+test('a package alias leaves an app\'s own function called require alone', async (t) => {
+  const state = await pagesApp(t, {
+    'node_modules/next/package.json': '{"version":"16.0.0"}', 'node_modules/open/package.json': '{}', 'next.config.js': 'module.exports = { turbopack: { resolveAlias: { gate: "open" } } };',
+    'pages/index.js': 'import gate from "gate"; export default function P({ name }) { return <p>{name}</p>; } export async function getStaticProps() { const require = (value) => value; return { props: { name: require("gate") + gate } }; }',
+  });
+  assert.equal(reasons(state), '');
+  const loader = state.files.get('data/pages/index.mjs');
+  assert.match(loader, /import gate from "open"/);
+  assert.match(loader, /require\("gate"\)/);
+});
+
 test('CSS a document writes for itself is named in the report when it is left out', async (t) => {
   const helper = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const sheet = (css) => <style dangerouslySetInnerHTML={{ __html: css }} />; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [sheet("p { color: red }")] }; } }' });
   assert.match(helper.notes.map(({ reason }) => reason).join('\n'), /the CSS in this <style> was left out/);
@@ -221,10 +232,10 @@ test('a loader reads names a CommonJS package only sets when it runs', async (t)
   const before = process.env.SP_BIN;
   process.env.SP_BIN = pass;
   t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
-  const run = async (names) => {
+  const run = async (names, more = '') => {
     const directory = await app(t, {
       'node_modules/legacy/package.json': '{"main":"index.js"}', 'node_modules/legacy/index.js': 'exports.seen = 1; Object.assign(exports, { read: () => "read", other: 2 });',
-      'pages/index.js': `import { ${names} } from "legacy"; const commonjs = "mine"; export default function P({ v }) { return <p>{v}</p>; }\nexport async function getStaticProps() { return { props: { v: [${names.replace(/\w+ as /g, '')}, commonjs].map((one) => typeof one === "function" ? one() : one).join() } }; }`,
+      'pages/index.js': `import { ${names} } from "legacy"; ${more} const commonjs = "mine"; export default function P({ v }) { return <p>{v}</p>; }\nexport async function getStaticProps() { return { props: { v: [${names.replace(/\w+ as /g, '')}, commonjs].map((one) => typeof one === "function" ? one() : one).join() } }; }`,
     }, { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0', legacy: '1.0.0' });
     await rm(join(directory, 'app'), { recursive: true, force: true });
     const code = await importApp([directory, '--allow-dirty', '--no-install', '--json'], '1.0.1');
@@ -236,6 +247,8 @@ test('a loader reads names a CommonJS package only sets when it runs', async (t)
   try {
     assert.equal(await run('seen, read as get, other'), '1,read,2,mine');
     assert.equal(await run('seen, missing'), 2);
+    // Each import gets a name of its own, also when the app already uses the next one.
+    assert.equal(await run('read as get', 'import { other as more } from "legacy"; const commonjs_ = more; export const held = commonjs_;'), 'read,mine');
   } finally { process.stdout.write = write; }
 });
 
@@ -453,6 +466,61 @@ test('robots rules and canonical links that another component adds are refused',
   assert.match(state.files.get('sp/app/page.tsx'), /"robots":\{"index":false,"follow":true\}/);
   // Ordinary uses of Component, and tags no crawler is told by.
   assert.equal(reasons(await pagesApp(t, { 'components/seo.js': 'import Head from "next/head"; export default function Seo({ text }) { return <Head><meta name="description" content={text} /><meta property="og:title" content={text} /><link rel="icon" href={text} /></Head>; }', 'pages/index.js': 'import Seo from "../components/seo"; export default function P() { return <Seo text="a" />; }', 'pages/_app.js': 'import Head from "next/head"; export default function App({ Component, pageProps }) { const getLayout = Component.getLayout ?? ((page) => page); return <div><Head><title>A</title></Head>{getLayout(<Component {...pageProps} />)}</div>; }' })), '');
+});
+
+test('two robots tags are refused unless Next.js prints only the last', async (t) => {
+  const N = '<meta name="robots" content="noindex" />', F = '<meta name="robots" content="nofollow" />';
+  const keyed = (tag, key) => tag.replace('<meta', `<meta key="${key}"`);
+  const head = (tags, before = '') => `import Head from "next/head"; ${before} export default function P() { return <div><Head>${tags}</Head>x</div>; }`;
+  const app = (tags) => `import Head from "next/head"; export default function App({ Component, pageProps }) { return <div><Head>${tags}</Head><Component {...pageProps} /></div>; }`;
+  const doc = `import { Html, Head, Main, NextScript } from "next/document"; export default function D() { return <Html><Head>${N}</Head><body><Main /><NextScript /></body></Html>; }`;
+  const loose = 'export default function Label({ id }) { return <title key={id}>T</title>; }';
+  for (const files of [
+    { 'pages/index.js': head(`<meta key="privacy" name="robots" {...privacy} />${keyed(F, 'links')}`, 'const privacy = { content: "noindex" };') },
+    { 'pages/index.js': head(keyed(N, 'a') + keyed(F, 'b')) }, { 'pages/index.js': head(keyed(N, 'a') + F) },
+    { 'pages/_app.js': app(keyed(N, 'a')), 'pages/index.js': head(F) }, { 'pages/_document.js': doc, 'pages/index.js': head(F) },
+    // Another tag with its key takes the rule's place.
+    { 'pages/index.js': head(`${keyed(N, 'a')}<title key="a">T</title>`) }, { 'pages/_app.js': app(keyed(N, 'a')), 'pages/index.js': head('<title key="a">T</title>') },
+    { 'pages/index.js': head(`${keyed(N, 'a')}<title key={id}>T</title>`, 'let id = "a";') },
+    { 'pages/_app.js': app(keyed(N, 'a')), 'components/label.js': `import Head from "next/head"; ${loose}`, 'pages/index.js': 'import Label from "../components/label"; export default function P() { return <Label id="a" />; }' },
+  ]) assert.match(reasons(await pagesApp(t, files)), /can print more than one of these robots tags|can take the place of a robots tag/, JSON.stringify(files));
+  for (const [files, rule] of [
+    [{ 'pages/index.js': head(N + F) }, '"robots":{"index":true,"follow":false}'], [{ 'pages/index.js': head(keyed(N, 'a') + keyed(F, 'a')) }, '"robots":{"index":true,"follow":false}'],
+    [{ 'pages/_app.js': app(keyed(N, 'a')), 'pages/index.js': head(keyed(F, 'a')) }, '"robots":{"index":true,"follow":false}'],
+    [{ 'pages/index.js': head(keyed(N, 'a') + keyed(N, 'b')) }, '"robots":{"index":false,"follow":true}'],
+  ]) {
+    const state = await pagesApp(t, files);
+    assert.equal(reasons(state), '', JSON.stringify(files));
+    assert.ok(state.files.get('sp/app/page.tsx').includes(rule), JSON.stringify(files));
+  }
+  // app/ prints the tags in <head> beside those from metadata.
+  await refuses(t, { 'app/layout.tsx': layout.replace('<body>', `<head>${N}</head><body>`), 'app/page.tsx': page }, /robots rules into the metadata/);
+  await refuses(t, { 'src/routes/__root.tsx': root.replace('<HeadContent />', '<HeadContent /><link rel="canonical" href="/a" />'), 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, /into head\(\)/, start);
+});
+
+test('robots rules count only where the page surely shows them', async (t) => {
+  const page = (body, before = '') => `import Head from "next/head"; ${before} export default function P({ draft, attrs }) { ${body} }`;
+  const rules = 'const rules = { name: "robots", content: "noindex" };', tag = '<Head><meta {...rules} /></Head>';
+  for (const text of [
+    page(`const head = ${tag}; return <>{draft && head}<h1>Post</h1></>;`, rules), page(`const head = ${tag}; return <>{head}</>;`, rules), page(`const head = () => ${tag}; return <>{head()}</>;`, rules),
+    page(`return <Show when={draft}>${tag}<h1>Post</h1></Show>;`, `${rules} function Show({ when, children }) { return when ? children : null; }`),
+    // A spread can replace what stands before it.
+    page('const own = { name: "robots", content: "noindex" }; return <div><Head><meta name="description" {...own} /></Head>x</div>;'),
+    page('return <div><Head><meta name="description" {...attrs} /></Head>x</div>;'),
+  ]) assert.notEqual(reasons(await pagesApp(t, { 'pages/index.js': text })), '', text);
+  for (const text of [
+    page('return <div><Head><meta {...attrs} name="description" content="a" /></Head>x</div>;'),
+    page('const head = <Head><title>T</title></Head>; return <>{draft && head}<h1>Post</h1></>;'),
+  ]) {
+    const state = await pagesApp(t, { 'pages/index.js': text });
+    assert.equal(reasons(state), '', text);
+    assert.doesNotMatch(state.files.get('sp/app/page.tsx'), /metadata/);
+  }
+  // A page whose loader borrows from another never shows that one's tags.
+  const own = 'import Head from "next/head"; export const posts = [1]; export default function P() { return <div><Head><meta name="robots" content="noindex" /></Head>x</div>; }';
+  const loader = (more = '') => `import Page, { posts } from "./index"; export default function Q({ n }) { return <p>{n}</p>; } export async function getStaticProps() { ${more} return { props: { n: posts.length } }; }`;
+  assert.equal(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader() })), '');
+  assert.match(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader().replace('<p>{n}</p>', '<Page />') })), /only be added by JavaScript/);
 });
 
 test('a redirect hides a page however its address is written', async (t) => {
@@ -866,9 +934,12 @@ test('undo keeps files someone put into the backup folder', async (t) => {
   await apply(plan(root), root);
   for (const dir of ['app/notes', '.new']) await mkdir(join(root, BACKUP, dir), { recursive: true });
   for (const file of ['todo.txt', 'app/notes/a.md', '.next', '.new/a.md']) await writeFile(join(root, BACKUP, file), file);
-  // What an import that was killed leaves is not theirs.
-  await writeFile(join(root, BACKUP, `.new-${randomUUID()}`), 'half');
-  assert.deepEqual((await undo(root)).moved.sort(), ['.new/a.md', '.next', 'app/notes/a.md', 'todo.txt'].map((file) => `${BACKUP}/${file}`));
+  // An import that was killed leaves the file it names in import.json. Another one like it is theirs.
+  const { scratch } = JSON.parse(await readFile(join(root, BACKUP, 'import.json'), 'utf8'));
+  await writeFile(join(root, BACKUP, scratch), 'half');
+  const like = `.new-${randomUUID()}`;
+  await writeFile(join(root, BACKUP, like), 'mine');
+  assert.deepEqual((await undo(root)).moved.sort(), [like, '.new/a.md', '.next', 'app/notes/a.md', 'todo.txt'].map((file) => `${BACKUP}/${file}`).sort());
   for (const file of ['todo.txt', 'app/notes/a.md', '.next', '.new/a.md']) assert.equal(await readFile(join(root, KEPT, BACKUP, file), 'utf8'), file);
   await rm(join(root, KEPT), { recursive: true });
   assert.deepEqual(await snapshot(root), before);

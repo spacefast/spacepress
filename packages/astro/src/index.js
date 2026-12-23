@@ -237,10 +237,6 @@ function rowTags(info, row) {
   return tags;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Build-time collections
-// ---------------------------------------------------------------------------------------------
-
 /**
  * A build-time content collection of one SpacePress kind.
  * @param {string} kind
@@ -414,10 +410,6 @@ async function syncPages(connection, info, query, saved, store, options) {
   return { rows: pages.filter((p) => rows.has(p)).flatMap((p) => rows.get(p)), kept: unchanged.flatMap((p) => p.ids), pages, unchanged: unchanged.length };
 }
 
-// ---------------------------------------------------------------------------------------------
-// Schemas from the site's description
-// ---------------------------------------------------------------------------------------------
-
 const media = () => z.looseObject({ id: z.number(), url: z.string() });
 
 function zodColumn(col) {
@@ -559,10 +551,6 @@ export function tsTypes(info, options = {}, kinds = {}) {
   return entryType(rowFields(info, kinds, withOf(info, options)));
 }
 
-// ---------------------------------------------------------------------------------------------
-// Live collections
-// ---------------------------------------------------------------------------------------------
-
 /**
  * A live collection: read at request time, never stored. With a kind, the collection is that kind:
  * `getLiveEntry("posts", "hello")` finds by slug (or the `id` option). Without one, each filter
@@ -646,10 +634,6 @@ export function spLiveLoader(kindOrOptions, maybeOptions) {
     },
   };
 }
-
-// ---------------------------------------------------------------------------------------------
-// Webhooks
-// ---------------------------------------------------------------------------------------------
 
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 

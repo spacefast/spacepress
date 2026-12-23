@@ -1852,7 +1852,8 @@ test("while live, steady notices for one kind don't stop the safety poll from as
   for (const s of stops) s();
 });
 
-test("an error handler that throws neither fails the batch nor stops the batches after it", async (t) => {
+/** What the client passes to `reportError` while the test runs. */
+function captureReports(t: { after(fn: () => void): void }): unknown[] {
   const reported: unknown[] = [];
   const saved = Object.getOwnPropertyDescriptor(globalThis, "reportError");
   Object.defineProperty(globalThis, "reportError", { configurable: true, value: (e: unknown) => reported.push(e) });
@@ -1860,6 +1861,11 @@ test("an error handler that throws neither fails the batch nor stops the batches
     if (saved) Object.defineProperty(globalThis, "reportError", saved);
     else delete (globalThis as Record<string, unknown>).reportError;
   });
+  return reported;
+}
+
+test("an error handler that throws neither fails the batch nor stops the batches after it", async (t) => {
+  const reported = captureReports(t);
   let call = 0;
   const first = mod.createClient({
     url,
@@ -1968,13 +1974,7 @@ test("batches are sized in UTF-8 bytes, as the server counts its body", async ()
 test("a subscriber that throws doesn't fail the request for the others", async (t) => {
   let rows = ["p1"];
   liveServer((q) => (q.kind === "posts" ? rows : ["a"]));
-  const reported: unknown[] = [];
-  const saved = Object.getOwnPropertyDescriptor(globalThis, "reportError");
-  Object.defineProperty(globalThis, "reportError", { configurable: true, value: (e: unknown) => reported.push(e) });
-  t.after(() => {
-    if (saved) Object.defineProperty(globalThis, "reportError", saved);
-    else delete (globalThis as Record<string, unknown>).reportError;
-  });
+  const reported = captureReports(t);
   const first = mod.createClient({ url, realtime: { transport: false, pollMs: false } });
   const got: unknown[] = [];
   const errors: string[] = [];

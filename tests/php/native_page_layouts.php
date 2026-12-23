@@ -44,6 +44,7 @@ $site = wpSite(
 	$argv[1],
 	array(
 		'wpContent' => $argv[2],
+		'users'     => array( 'reader' => 'subscriber', 'writer' => 'author' ),
 		'muPlugins' => array(
 			'uncached' => <<<'PHP'
 <?php
@@ -216,19 +217,40 @@ if ( 'layout-only' === $argv[1] ) {
 	$purged['front page'] = in_array( '/*', $GLOBALS['test_purged'], true );
 	update_option( 'show_on_front', 'posts' );
 }
+$login = static fn ( string $user ): string => substr( wpCookieHeader( wpLoginCookie( $site->userId( $user ) ) ), strlen( 'Cookie: ' ) );
+// An author previews their own draft, whatever the kind's read rule says about drafts.
+$previews = array();
+foreach ( array( 'notes', 'memos' ) as $kind ) {
+	$type = $plugin->schema->hasCollection( $kind ) ? $plugin->schema->collection( $kind )['wp']['postType'] : null;
+	if ( null !== $type ) {
+		$draft             = $publish( "Draft of $kind", array( 'post_type' => $type, 'post_status' => 'draft', 'post_author' => $site->userId( 'writer' ) ) );
+		$see               = static fn ( string $as ): array => array( ( $r = fetch_page( "$url/?post_type=$type&p=$draft&preview=true", $as ) )['status'], str_contains( $r['body'], "Draft of $kind body" ) );
+		$previews[ $kind ] = array( 'writer' => $see( $login( 'writer' ) ), 'reader' => $see( $login( 'reader' ) ), 'visitor' => $see( '' ) );
+	}
+}
 // The kind's read rule holds on WordPress's own address too.
 $rules = array();
 foreach ( array( 'Members note', 'Locked note' ) as $title ) {
 	$publish( $title, array( 'post_type' => 'post', 'post_password' => 'Locked note' === $title ? 'locked' : '' ) );
 	$path            = (string) wp_parse_url( get_permalink( get_page_by_path( sanitize_title( $title ), OBJECT, 'post' ) ), PHP_URL_PATH );
-	$answer          = fetch_page( $url . $path );
-	$rules[ $title ] = array( $answer['status'], $answer['cache'], str_contains( $answer['body'], "$title body" ), str_contains( $answer['body'], 'post_password' ) );
+	$rules[ $title ] = array_map(
+		static function ( string $with ) use ( $url, $path, $title ): array {
+			$answer = fetch_page( $url . $path, $with );
+			return array( $answer['status'], $answer['cache'], str_contains( $answer['body'], "$title body" ), str_contains( $answer['body'], 'post_password' ) );
+		},
+		array(
+			'visitor'  => '',
+			'unlocked' => $cookie( 'locked' ),
+			'reader'   => $login( 'reader' ),
+		)
+	);
 }
 
 echo json_encode(
 	array(
 		'purged'                => $purged,
 		'rules'                 => $rules,
+		'previews'              => $previews,
 		'native_cart_cookie'    => fetch_page( "$url/legal-notice/", \SpacePress\Commerce\Module::sessionCookie() . '=1' )['cache'],
 		'stylesheet'            => get_stylesheet(),
 		'draft_layout'          => $draft_layout,

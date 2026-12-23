@@ -10227,9 +10227,16 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     };
     let layout_only = dir.path().join("layout-only");
     std::fs::create_dir_all(layout_only.join("sp/app")).unwrap();
-    for file in ["spacepress.config.ts", "sp/app/layout.tsx"] {
-        std::fs::copy(root_app.join(file), layout_only.join(file)).unwrap();
-    }
+    std::fs::write(
+        layout_only.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativelayout\", admin: false, permalinks: { notes: \"/notes/:slug\", memos: \"/memos/:slug\" } });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        layout_only.join("sp/schema.ts"),
+        "import { collection, extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() } });\nexport const notes = collection({ title: f.text(), slug: f.slug({ source: \"title\" }).optional(), body: f.richText().optional() }, { title: \"title\", content: \"body\", drafts: true, access: { create: \"author\", update: \"author\" } });\nexport const memos = collection({ title: f.text(), slug: f.slug({ source: \"title\" }).optional(), body: f.richText().optional() }, { title: \"title\", content: \"body\", drafts: true, access: { read: \"authenticated\", create: \"author\", update: \"author\" } });\n",
+    )
+    .unwrap();
     // This layout's metadata asks WordPress who is signed in, so no page inside it is shared.
     std::fs::write(
         layout_only.join("sp/app/layout.tsx"),
@@ -10247,6 +10254,7 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     assert!(native["native_slug"]["body"].as_str().unwrap().contains("ROOT-CHROME"));
 
     let seen = serde_json::json!({
+        "layout-only": native,
         "root": run_app("native-root", &root_app),
         "group": run_app("native-group", &group_app),
     });
@@ -10355,15 +10363,35 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     // The group app's posts are for signed-in readers.
     let shared = "public, max-age=0, s-maxage=300, must-revalidate";
     let private = "private, no-store, max-age=0";
+    // Without a rule, and in an extended collection anyone may read, a locked post asks for its password.
+    for kind in ["root", "layout-only"] {
+        assert_eq!(
+            seen[kind]["rules"],
+            serde_json::json!({
+                "Members note": { "visitor": [200, if kind == "root" { shared } else { private }, true, false], "unlocked": [200, private, true, false], "reader": [200, private, true, false] },
+                "Locked note": { "visitor": [200, private, false, true], "unlocked": [200, private, true, false], "reader": [200, private, false, true] },
+            }),
+            "{kind}"
+        );
+    }
+    let hidden = serde_json::json!([404, private, false, false]);
     assert_eq!(
-        seen["root"]["rules"],
-        serde_json::json!({ "Members note": [200, shared, true, false], "Locked note": [200, private, false, true] })
+        seen["group"]["rules"],
+        serde_json::json!({
+            "Members note": { "visitor": hidden, "unlocked": hidden, "reader": [200, private, true, false] },
+            "Locked note": { "visitor": hidden, "unlocked": hidden, "reader": [200, private, false, true] },
+        })
     );
-    assert_eq!(
-        seen["group"]["rules"]["Members note"],
-        serde_json::json!([404, private, false, false])
-    );
-    assert_eq!(seen["group"]["rules"]["Locked note"][0], 404);
+    for kind in ["notes", "memos"] {
+        assert_eq!(
+            seen["layout-only"]["previews"][kind]["writer"],
+            serde_json::json!([200, true]),
+            "{kind}"
+        );
+        for other in ["reader", "visitor"] {
+            assert_eq!(seen["layout-only"]["previews"][kind][other][1], false, "{kind} {other}");
+        }
+    }
     // Multi-group app nests outer root layout around the `(site)` pageLayout.
     let group_native = seen["group"]["native_slug"]["body"].as_str().unwrap();
     assert!(group_native.contains("outer-root"), "{group_native}");

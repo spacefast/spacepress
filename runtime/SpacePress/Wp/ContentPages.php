@@ -173,8 +173,7 @@ final class ContentPages {
 		$db = $this->plugin->connection();
 		$db->transaction(
 			function () use ( $db, $page, $entry, $hold, $was_private ): void {
-				$db->run( "SELECT `ID` FROM `{$db->wpdb()->posts}` WHERE `ID` = ?" . ( $db->sqlite() ? '' : ' FOR UPDATE' ), array( $entry['post'] ) );
-				clean_post_cache( $entry['post'] );
+				$this->lock( $entry['post'] );
 				if ( $this->turned( $page, $entry, $was_private ) !== $hold ) {
 					return;
 				}
@@ -190,10 +189,18 @@ final class ContentPages {
 				if ( ! $hold ) {
 					delete_post_meta( $entry['post'], self::HELD );
 				}
-				// A request that read the Page before the commit may have cached what it was.
-				$db->afterCommit( static fn () => clean_post_cache( $entry['post'] ) );
 			}
 		);
+	}
+
+	/** The Page as it is now, which nobody else can change until the transaction under way ends. */
+	private function lock( int $id ): ?\WP_Post {
+		$db = $this->plugin->connection();
+		$db->run( "SELECT `ID` FROM `{$db->wpdb()->posts}` WHERE `ID` = ?" . ( $db->sqlite() ? '' : ' FOR UPDATE' ), array( $id ) );
+		clean_post_cache( $id );
+		// A request that read the Page before the commit may have cached what it was.
+		$db->afterCommit( static fn () => clean_post_cache( $id ) );
+		return get_post( $id );
 	}
 
 	/** wp_after_insert_post: a Page an editor or the schedule publishes is held at once if its layouts hide it. */
@@ -232,7 +239,11 @@ final class ContentPages {
 	/** A managed build seeds its content after {@see install()}: a layout can answer by what it holds. */
 	public static function seeded(): void {
 		AppRouter::instance()?->layouts_changed();
-		self::install();
+		$problem = self::$instance?->store();
+		if ( null !== $problem ) {
+			// The seed's receipt would say everything is done: its pending entry has to stay.
+			throw new \RuntimeException( 'The seed is stored, but not the status of its pages: ' . $problem ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Logged, not printed.
+		}
 	}
 
 	/**
@@ -283,18 +294,19 @@ final class ContentPages {
 		return in_array( $this->build(), $state['builds'], true ) && array() === $this->moved( $state );
 	}
 
-	/** init: stores this build's file versions, once, whichever request comes first. */
-	public function store(): void {
+	/** init: stores this build's file versions, once, whichever request comes first. Returns what failed. */
+	public function store(): ?string {
 		if ( $this->plugin->unavailable() !== null || $this->current( $this->state() ) ) {
-			return;
+			return null;
 		}
-		Migrator::upgrade(
+		$problem = Migrator::upgrade(
 			$this->plugin->connection(),
 			$this->option(),
 			fn (): bool => $this->current( $this->state( true ) ),
 			fn () => $this->apply(),
 		);
 		unset( $this->byPost[ get_current_blog_id() ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		return $problem;
 	}
 
 	private function apply(): void {
@@ -362,56 +374,70 @@ final class ContentPages {
 				continue;
 			}
 			// A Page nobody has edited, so not public until now for its file, a guard or its layouts.
-			$held     = 'publish' === $page['status'] && '' === (string) $post?->post_password
+			$hold   = 'publish' === $page['status'] && '' === (string) $post?->post_password
 				&& $this->holds( $page, 'publish' !== $post?->post_status );
-			$fields   = array(
+			$fields = array(
 				'post_title'   => $page['title'],
 				'post_excerpt' => (string) ( $page['description'] ?? '' ),
 				'post_content' => $content,
-				'post_status'  => $held ? 'private' : $page['status'],
+				'post_status'  => $hold ? 'private' : $page['status'],
 			);
-			$prev_rev = $post instanceof \WP_Post ? RevisionVersions::latestId( $post->ID ) : 0;
-			// Before the route: a Page found by its route always says whether it is held.
-			$meta_in = ( $held ? array( self::HELD => '1' ) : array() ) + array( self::META => $route );
-			if ( $held && $post instanceof \WP_Post ) {
-				update_post_meta( $post->ID, self::HELD, '1' );
-			}
-			if ( '' !== $footnotes ) {
-				$meta_in['footnotes'] = $footnotes;
-			}
-			$id = self::save(
-				$post instanceof \WP_Post ? array( 'ID' => $post->ID ) + $fields : $fields + array(
-					'post_type'      => 'page',
-					'post_name'      => $page['slug'],
-					'comment_status' => 'closed',
-					'ping_status'    => 'closed',
-					'meta_input'     => $meta_in,
-				)
-			);
-			if ( $post instanceof \WP_Post ) {
-				if ( ! $held ) {
-					delete_post_meta( $id, self::HELD );
-				}
-				if ( '' !== $footnotes ) {
-					update_post_meta( $id, 'footnotes', wp_slash( $footnotes ) );
-				} else {
-					delete_post_meta( $id, 'footnotes' );
-				}
-				// Keep any new post-update revision in sync with the updated footnotes meta without
-				// touching the pre-update revision saved before the change.
-				$latest_rev = RevisionVersions::latestId( $id );
-				if ( $latest_rev > 0 && $latest_rev !== $prev_rev ) {
-					if ( '' !== $footnotes ) {
-						update_metadata( 'post', $latest_rev, 'footnotes', wp_slash( $footnotes ) );
-					} else {
-						delete_metadata( 'post', $latest_rev, 'footnotes' );
+			$stored = $this->plugin->connection()->transaction(
+				function () use ( $route, $page, $post, $held, $hold, $fields, $footnotes ): ?array {
+					$now = $post instanceof \WP_Post ? $this->lock( $post->ID ) : null;
+					if ( self::fingerprint( $now, self::held( $now ) ) !== self::fingerprint( $post, $held ) || $now?->post_password !== $post?->post_password ) {
+						return null;
 					}
+					$prev_rev = $post instanceof \WP_Post ? RevisionVersions::latestId( $post->ID ) : 0;
+					// Before the route: a Page found by its route always says whether it is held.
+					$meta_in = ( $hold ? array( self::HELD => '1' ) : array() ) + array( self::META => $route );
+					if ( $hold && $post instanceof \WP_Post ) {
+						update_post_meta( $post->ID, self::HELD, '1' );
+					}
+					if ( '' !== $footnotes ) {
+						$meta_in['footnotes'] = $footnotes;
+					}
+					$id = self::save(
+						$post instanceof \WP_Post ? array( 'ID' => $post->ID ) + $fields : $fields + array(
+							'post_type'      => 'page',
+							'post_name'      => $page['slug'],
+							'comment_status' => 'closed',
+							'ping_status'    => 'closed',
+							'meta_input'     => $meta_in,
+						)
+					);
+					if ( $post instanceof \WP_Post ) {
+						if ( ! $hold ) {
+							delete_post_meta( $id, self::HELD );
+						}
+						if ( '' !== $footnotes ) {
+							update_post_meta( $id, 'footnotes', wp_slash( $footnotes ) );
+						} else {
+							delete_post_meta( $id, 'footnotes' );
+						}
+						// Keep any new post-update revision in sync with the updated footnotes meta without
+						// touching the pre-update revision saved before the change.
+						$latest_rev = RevisionVersions::latestId( $id );
+						if ( $latest_rev > 0 && $latest_rev !== $prev_rev ) {
+							if ( '' !== $footnotes ) {
+								update_metadata( 'post', $latest_rev, 'footnotes', wp_slash( $footnotes ) );
+							} else {
+								delete_metadata( 'post', $latest_rev, 'footnotes' );
+							}
+						}
+					}
+					return array( $id, self::fingerprint( get_post( $id ), $hold ) );
 				}
+			);
+			if ( null === $stored ) {
+				// Someone edited the Page since it was read: decide again. What is stored so far is kept.
+				$this->apply();
+				return;
 			}
 			$state['pages'][ $route ] = array(
-				'post'       => $id,
+				'post'       => $stored[0],
 				'applied'    => $history,
-				'stored'     => self::fingerprint( get_post( $id ), $held ),
+				'stored'     => $stored[1],
 				'sourceHash' => $page['sourceHash'] ?? null,
 				'status'     => $page['status'],
 			);

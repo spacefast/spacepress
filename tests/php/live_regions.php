@@ -34,6 +34,19 @@ if (isset($_SERVER['HTTP_X_SP_TEST_SEED_FAILURE'])) {
 add_action('sp_app_live_rendered', static function (): void {
     update_option('test_live_renders', (int) get_option('test_live_renders', 0) + 1, false);
 });
+// An editor sets a password on a Page while this request's install check asks its layout, which reads the signatures.
+add_action('init', static function (): void {
+    if (!get_option('test_password_meanwhile')) {
+        return;
+    }
+    \SpacePress\Extensions::onRead(static function (array $rows, string $collection): array {
+        $title = 'signatures' === $collection ? get_option('test_password_meanwhile') : false;
+        if ($title && delete_option('test_password_meanwhile')) {
+            $GLOBALS['wpdb']->update($GLOBALS['wpdb']->posts, array('post_password' => 'hunter'), array('post_title' => $title, 'post_type' => 'page'));
+        }
+        return $rows;
+    });
+}, 21);
 // Another request drafts a Page while this one's install check publishes the ones before it.
 add_action('transition_post_status', static function (): void {
     $title = get_option('test_draft_meanwhile');
@@ -472,6 +485,23 @@ $out['layout edits']['guarded']              = $status( 'Turn doc' );
 $router                  = \SpacePress\Wp\AppRouter::instance();
 $out['layout by params'] = array( $router->withheld( '/notes/one', null ), $router->withheld( '/notes/hidden', null ) );
 
+// A Markdown copy rendered while a page is printed leaves the page's own scripts alone.
+\SpacePress\Islands::reset();
+$twin                      = $router->twin( home_url( '/gate/notice/doc/' ) );
+$out['layout in a copy'] = array( $twin[0] ?? null, \SpacePress\Islands::used() );
+
+// The layouts hide the pages after a seed, and WordPress refuses the write: the seed is not done.
+$say();
+$refuse = static fn (): bool => true;
+add_filter( 'wp_insert_post_empty_content', $refuse );
+try {
+	\SpacePress\Wp\ContentPages::seeded();
+	$out['layout after a seed'] = 'done';
+} catch ( \RuntimeException $error ) {
+	$out['layout after a seed'] = strtok( $error->getMessage(), ':' );
+}
+remove_filter( 'wp_insert_post_empty_content', $refuse );
+
 // The second build changes the kept page's text, and trades the guard for a layout that fails.
 $say( 'open', 'crash' );
 $app = (string) glob( $site->dir . '/content/plugins/spacepress-app-*' )[0];
@@ -480,8 +510,10 @@ exec( 'rm -rf ' . escapeshellarg( $app ) );
 wpCopy( $argv[2] . '/plugins/' . basename( $app ), $app );
 $site->startServer();
 $url                                                 = $site->url();
+update_option( 'test_password_meanwhile', 'Late doc', false );
 $out['layout edits']['guard gone, layout fails']     = $status( 'Turn doc' );
 $out['layout edits']['editor private, new version'] = $status( 'Notice kept' );
+$out['layout edits']['password set meanwhile']      = array( $status( 'Late doc' ), $wpdb->get_var( "SELECT post_password FROM {$wpdb->posts} WHERE post_title = 'Late doc' AND post_type = 'page'" ) );
 $out['layout edits']['no longer a draft, fails']   = $status( 'Notice soon' );
 $say( 'open' );
 $out['layout edits']['guard gone, layout shows'] = $status( 'Turn doc' );

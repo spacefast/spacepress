@@ -5435,6 +5435,20 @@ fn live_regions_answer_page_reads() {
     std::fs::write(gate.join("notice/kept/page.md"), "# Notice kept\n\nNOTICE REVISED\n").unwrap();
     std::fs::write(gate.join("notice/soon/page.md"), "# Notice soon\n\nNOTICE SOON\n").unwrap();
     std::fs::copy(gate.join("notice/layout.tsx"), gate.join("turn/layout.tsx")).unwrap();
+    std::fs::write(gate.join("late/doc/page.md"), "# Late doc\n\nNOTICE LATER\n").unwrap();
+    std::fs::write(
+        gate.join("late/layout.tsx"),
+        r#"import { notFound, type LayoutProps } from "spacepress/app";
+import { db } from "spacepress/server";
+
+export default async function Late({ children, user }: LayoutProps) {
+  await db.signatures.list({});
+  if (!user) notFound();
+  return <section>{children}</section>;
+}
+"#,
+    )
+    .unwrap();
     build(&second);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -5527,11 +5541,18 @@ fn live_regions_answer_page_reads() {
             "guarded": ["private", 302, 404, false, false],
             "guard gone, layout fails": ["private", 500, 500, false, false],
             "guard gone, layout shows": ["publish", 200, 200, true, false],
+            // Its new layout hides it, and it keeps the password it got while that layout ran.
+            "password set meanwhile": [["publish", 404, 404, false, false], "hunter"],
             "no longer a draft, fails": ["private", 500, 500, false, false],
             "no longer a draft, shown": ["publish", 200, 200, true, false],
         })
     );
     assert_eq!(take("layout by params"), serde_json::json!([false, true]));
+    assert_eq!(take("layout in a copy"), serde_json::json!([200, []]));
+    assert_eq!(
+        take("layout after a seed"),
+        "The seed is stored, but not the status of its pages"
+    );
     assert_eq!(
         seen,
         serde_json::json!({

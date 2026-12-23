@@ -210,7 +210,7 @@ file_put_contents(
 		array(
 			'lock'    => hash_file( 'sha256', $root . '/composer.lock' ),
 			'strauss' => '0.31.1',
-			'php'     => '8.2',
+			'php'     => '8.5',
 		),
 		JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
 	) . "\n"

@@ -12,8 +12,6 @@ return array(
     'a31189bd131bebfe0e02ca7d17e48721' => $vendorDir . '/symfony/polyfill-intl-normalizer/bootstrap.php',
     '59ef690d10a11b111eed1634e973e8f2' => $vendorDir . '/symfony/polyfill-mbstring/bootstrap.php',
     '52c355c262d0d3a03041f8af6bc386ec' => $vendorDir . '/symfony/string/Resources/functions.php',
-    'fb7635bd1f3967c5996f03e8f41f2099' => $vendorDir . '/symfony/polyfill-php83/bootstrap.php',
-    'bba257d8811d14e6c0f7cef49cbaa80e' => $vendorDir . '/symfony/polyfill-php84/bootstrap.php',
     '7ab5376a8aba202a2d209d898187898d' => $vendorDir . '/symfony/polyfill-uuid/bootstrap.php',
     '35d735c4d8ba2d6bd7561489ea8d8e89' => $vendorDir . '/symfony/clock/Resources/now.php',
 );

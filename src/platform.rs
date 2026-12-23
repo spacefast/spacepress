@@ -1,6 +1,6 @@
 /// Minimum stable WordPress release required by the runtime and admin plugins.
 pub const WORDPRESS: &str = "7.2";
-pub const PHP: &str = "8.2";
+pub const PHP: &str = "8.5";
 pub const MYSQL: &str = "8.0";
 pub const MARIADB: &str = "10.11";
 /// The SQLite Database Integration plugin: WordPress on SQLite (Playground, sites without a MySQL server).

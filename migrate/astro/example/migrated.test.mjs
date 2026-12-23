@@ -1,7 +1,7 @@
 // The migrated journal (after/) on WordPress-on-SQLite, read in Chromium: the pages the Astro site
 // had (home, blog, a post, about), the collection seeded from its Markdown files, and the island,
 // which hydrates and counts clicks. Needs the `spacepress` binary (SP_BIN, default target/debug/spacepress),
-// PHP 8.2+ with pdo_sqlite, and `npm ci` plus Chromium's headless shell in tests/differential/client.
+// PHP 8.5+ with pdo_sqlite, and `npm ci` plus Chromium's headless shell in tests/differential/client.
 //
 //   node --test migrate/astro/example/migrated.test.mjs
 import assert from "node:assert/strict";

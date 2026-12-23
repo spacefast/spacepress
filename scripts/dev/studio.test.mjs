@@ -456,7 +456,7 @@ test('dev stop leaves the site as it is when it cannot tell whether it was start
   const first = await readFile(stateFile, 'utf8');
   const asked = site.run('-e', 'setInterval(() => {}, 1000)').pid;
   // The record of the last start is lost, or damaged, while the command waits.
-  for (const lose of [() => rm(stateFile), () => writeFile(stateFile, '{')]) {
+  for (const lose of [() => rm(stateFile), () => writeFile(stateFile, '{'), () => writeFile(stateFile, 'null')]) {
     await writeFile(stateFile, first);
     await writeFile(sessionFile, JSON.stringify({ pid: asked }));
     const stop = site.stop();
@@ -469,9 +469,14 @@ test('dev stop leaves the site as it is when it cannot tell whether it was start
     assert.equal(await site.count('stop'), 0);
     assert.equal(await site.locked(), false);
   }
-  // With no record before or after, there is no other start to protect.
-  await rm(stateFile);
-  assert.equal((await site.stop().ended).code, 0);
+  // With the same unusable record before and after, or none, there is no other start to protect.
+  for (const [stops, prepare] of [[1, () => writeFile(stateFile, 'null')], [2, () => rm(stateFile)]]) {
+    await prepare();
+    const ended = await site.stop().ended;
+    assert.equal(ended.code, 0, ended.stderr);
+    assert.equal(await site.count('stop'), stops);
+    assert.equal(await site.locked(), false);
+  }
   assert.equal(await site.has('online'), false);
 });
 

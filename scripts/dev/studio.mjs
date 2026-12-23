@@ -317,7 +317,7 @@ export async function lock(state, purpose = {}) {
 async function lockToStop(state) {
   const current = () => json(join(state, 'session.json')).catch(() => null);
   // The last completed start. A missing record and one that can't be read each equal only themselves.
-  const completed = () => json(join(state, 'state.json')).catch((error) => ({ startedAt: error.code === 'ENOENT' ? null : false }));
+  const completed = () => json(join(state, 'state.json')).then((record) => record ?? { startedAt: false }, (error) => ({ startedAt: error.code === 'ENOENT' ? null : false }));
   const startedAgain = () => new Error('The site was started again, so it was left running. Run spacepress dev stop again to stop it.');
   const asked = await current();
   const before = await completed();

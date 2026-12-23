@@ -889,19 +889,15 @@ final class MarkdownTwins {
 		status_header( $status );
 		$policy = $headers['Cache-Control'] ?? null;
 		unset( $headers['Cache-Control'] );
-		// A prebuild's is held until it is whole: decided once, after everything that can still ask for no caching.
-		$held = \SpacePress\Render\Prebuilt::prerendering();
-		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : false, $held );
+		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : false );
 		if ( 200 === $status && null === $policy && ! headers_sent() ) {
 			header_remove( 'Expires' );
 		}
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}
-		$body = self::method() === 'HEAD' ? '' : $body;
-		echo $body;
-		if ( $held ) {
-			\SpacePress\Render\Cache::complete( $body );
+		if ( self::method() !== 'HEAD' ) {
+			echo $body;
 		}
 		exit;
 	}

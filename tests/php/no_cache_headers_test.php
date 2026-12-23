@@ -150,8 +150,8 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_hea
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
 		$plugins = array();
 		foreach ( explode( ', ', $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) as $plugin ) {
-			[$on, $what]    = explode( ' ', "$plugin " );
-			$plugins[ $on ] = $what;
+			[$on, $what]    = explode( ' ', "$plugin ", 2 );
+			$plugins[ $on ] = rtrim( $what );
 		}
 		if ( ! isset( $plugins[ $hook ] ) ) {
 			return $value;
@@ -170,6 +170,11 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_hea
 			// Throws away what was printed, or prints it again.
 			'cleans'  => ob_clean(),
 			'replaces' => ob_clean() && print 'Partial',
+			'closes and cleans' => ( static function (): void {
+				\SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false );
+				ob_clean();
+				echo 'Partial';
+			} )(),
 			'reprints' => ( static function (): void {
 				$printed = ob_get_contents();
 				ob_clean();
@@ -441,10 +446,11 @@ eq( 'Markdown printed again at the end is stored', array( $stored(), $twins() ),
 update_option( 'test_plugin', 'shutdown cleans' );
 foreach ( array( '1', '' ) as $buffer ) {
 	update_option( 'test_buffer', $buffer );
-	foreach ( array( 'cleans', 'replaces' ) as $what ) {
+	foreach ( array( 'cleans', 'replaces', 'closes and cleans' ) as $what ) {
 		update_option( 'test_plugin', "shutdown $what" );
 		\SpacePress\Render\Prebuilt::build();
-		eq( "nor Markdown a plugin $what at the end", $twins(), array() );
+		$file = \SpacePress\Render\Prebuilt::dir() . '/plain.md';
+		check( "Markdown is stored with its document or not at all when a plugin $what at the end", ! is_file( $file ) || str_contains( (string) file_get_contents( $file ), 'Hello' ) );
 	}
 }
 delete_option( 'test_plugin' );

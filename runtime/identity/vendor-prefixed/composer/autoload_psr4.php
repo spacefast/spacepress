@@ -36,4 +36,5 @@ return array(
     'SpacePress\\Identity\\Vendor\\Cose\\' => array($vendorDir . '/web-auth/cose-lib/src'),
     'SpacePress\\Identity\\Vendor\\CBOR\\' => array($vendorDir . '/spomky-labs/cbor-php/src'),
     'SpacePress\\Identity\\Vendor\\Brick\\Math\\' => array($vendorDir . '/brick/math/src'),
+    'SpacePress\\Identity\\Vendor\\AESKW\\' => array($vendorDir . '/spomky-labs/aes-key-wrap/src'),
 );

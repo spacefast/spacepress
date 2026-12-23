@@ -3916,6 +3916,68 @@ fn locales_are_turned_off() {
     assert!(stderr.contains("locales are turned off for now"), "{stderr}");
 }
 
+/// An app may have a kind named like a type of the client's upload code, or like a browser type that code
+/// names. Its generated type keeps the name, in the one-file client too, and the uploads still type-check.
+#[test]
+fn kinds_named_like_the_clients_upload_types_keep_their_types() {
+    let fields = "{ title: f.text().default(\"\"), note: f.text().optional() }";
+    let short = ["ArrayBuffer", "AbortSignal"];
+    let all = [
+        "ArrayBuffer",
+        "AbortSignal",
+        "SpacePressUploadOptions",
+        "SpacePressUploadProgress",
+        "SpacePressUploadRequest",
+        "SpacePressUploadSend",
+    ];
+    // A collection's name has at most 17 characters, and a table's type is the singular of its name.
+    for (kind, suffix, names) in [
+        ("collection", "s", &short[..]),
+        ("table", "s", &all[..]),
+        ("global", "", &all[..]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"names\" });\n",
+        )
+        .unwrap();
+        let names: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| suffix.is_empty() || !name.ends_with('s'))
+            .collect();
+        let mut server = format!(
+            "import {{ {kind}, files, f }} from \"spacepress\";\nexport const clips = files({{ accept: [\"text/plain\"], maxBytes: 1000 }});\n"
+        );
+        for name in &names {
+            let key = format!("{}{}{suffix}", name[..1].to_lowercase(), &name[1..]);
+            server += &format!("export const {key} = {kind}({fields});\n");
+        }
+        std::fs::write(tmp.path().join("sp/server.ts"), server).unwrap();
+        let out = first().arg("build").arg(tmp.path()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        for (client, uploads) in [("client.js", "client.js"), ("index.ts", "uploads.ts")] {
+            let mut using = format!(
+                "import {{ createClient }} from \"./sp/_generated/client/{client}\";\nimport {{ sendFile }} from \"./sp/_generated/client/{uploads}\";\nimport type {{ {} }} from \"./sp/_generated/client/{client}\";\n",
+                names.join(", ")
+            );
+            for (i, name) in names.iter().enumerate() {
+                using += &format!("export const note{i} = (row: {name}): string | null => row.note;\n");
+            }
+            using += "const file = new Blob([\"x\"]);\nconst stop = new AbortController();\nexport const upload = createClient().files.clips.upload(file, { signal: stop.signal, onProgress: ({ loaded, total }) => void (loaded / total) });\nexport const own = sendFile(async ({ path, method, headers, body, signal }) => (await fetch(path, { method, headers, body, signal })).json(), file, { signal: stop.signal });\n";
+            let using_path = tmp.path().join(format!("use-{}.ts", client.split('.').next().unwrap()));
+            std::fs::write(&using_path, using).unwrap();
+            tsc_client(
+                &using_path,
+                true,
+                &format!("a {kind} named like a client type, in {client}"),
+            );
+        }
+    }
+}
+
 /// §7.3: the generated client types localized collections; translation ids follow the primary key.
 #[test]
 fn localized_generated_client_types() {

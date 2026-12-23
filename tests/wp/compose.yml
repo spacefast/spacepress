@@ -3,7 +3,7 @@
 name: ${SP_WP_PROJECT:-spacepress-wp-test}
 services:
   db:
-    # 11.8 refuses a write to a row that changed after the transaction read it, as hosted sites do.
+    # Since 11.6 MariaDB refuses a write to a row that changed after the transaction read it.
     image: mariadb:11.8
     environment:
       MARIADB_ROOT_PASSWORD: spacepress-test-root

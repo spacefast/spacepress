@@ -20,10 +20,10 @@ namespace SpacePress\Wp;
  * Older listing pages (`/page/7/`) fall back to the edge's `s-maxage` window. URLs are collected over
  * the request, with the `sp/app/` pages the page cache's read index names (Render\Cache), and
  * announced once, after the outermost transaction commits (or at the end of the request when there
- * is none): one `sp_purge_urls` call and one `Prebuilt::stale` with the same list. On a network, each
- * site written to gets its own, with that site current. More than PURGE_LIMIT paths become `/*`, a
- * whole-host purge, before which Batcache, which has none, clears the first PURGE_LIMIT of them. A
- * rolled-back transaction announces nothing.
+ * is none): one `sp_purge_urls` call and one `Prebuilt::stale` with the same list. On a network, what
+ * a write needs looked up is found and announced on the site it was made on. More than PURGE_LIMIT
+ * paths become `/*`, a whole-host purge, before which Batcache, which has none, clears the first
+ * PURGE_LIMIT of them. A rolled-back transaction announces nothing.
  */
 final class Purges {
 
@@ -32,17 +32,15 @@ final class Purges {
 	/** Above this many paths, one announcement purges the whole host. */
 	public const PURGE_LIMIT = 200;
 
-	/** @var array<int, array<string, true>> blog id → paths this request's writes changed there */
+	/** @var array<string, true> paths this request's writes changed; `/*` when one changed every page */
 	private static array $paths = array();
-	/** @var array<int, list<\Closure(): list<string>>> blog id → read-index lookups of its writes, waiting for commit */
+	/** @var array<int, array<int, \Closure(): list<string>>> blog id → read-index lookups of its writes, waiting for commit */
 	private static array $lookups = array();
 	/** @var array<int, list<string>> post id → its URLs before this write */
 	private static array $before = array();
 	/** @var array<int, true> saves EditorSave::end collected; their wp_after_insert_post callback skips */
 	private static array $collected = array();
 	private static bool $scheduled  = false;
-	/** @var array<int, true> blogs where a write changed every page: the announcement is `/*` */
-	private static array $everything = array();
 
 	/** Post types whose writes change how every page looks: the Site Editor's. */
 	public const DESIGN_TYPES = array( 'wp_template', 'wp_template_part', 'wp_global_styles', 'wp_navigation', 'nav_menu_item' );
@@ -330,8 +328,7 @@ final class Purges {
 		if ( null === $plugin || ! self::listening() ) {
 			return;
 		}
-		self::$everything[ get_current_blog_id() ] = true;
-		self::add( $plugin, array( home_url( '/' ) ), false );
+		self::queue( $plugin, array_fill_keys( array( ...self::paths( array( home_url( '/' ) ) ), '/*' ), true ) );
 	}
 
 	/**
@@ -343,38 +340,57 @@ final class Purges {
 	public static function recorded( array|\Closure $urls ): void {
 		$plugin = Plugin::instance();
 		if ( null !== $plugin && self::listening() ) {
-			if ( $urls instanceof \Closure ) {
-				self::$lookups[ get_current_blog_id() ][] = $urls;
-
-				$urls = array();
-			}
-			self::add( $plugin, $urls, false );
+			$urls instanceof \Closure ? self::queue( $plugin, array(), $urls ) : self::add( $plugin, $urls, false );
 		}
 	}
 
 	/** @param list<string> $urls */
 	private static function add( Plugin $plugin, array $urls, bool $content = true ): void {
-		$blog = get_current_blog_id();
-		if ( array() === $urls && ! isset( self::$lookups[ $blog ] ) ) {
+		if ( array() === $urls ) {
 			return;
 		}
 		if ( $content ) {
 			$urls[] = home_url( '/llms.txt' );
 		}
-		self::$paths[ $blog ] = ( self::$paths[ $blog ] ?? array() ) + array_fill_keys( self::paths( $urls ), true );
+		self::queue( $plugin, array_fill_keys( self::paths( $urls ), true ) );
+	}
+
+	/**
+	 * Rolling back the transaction, or the savepoint, that queued something drops it and nothing else.
+	 *
+	 * @param array<string, true>       $paths
+	 * @param ?\Closure(): list<string> $lookup
+	 */
+	private static function queue( Plugin $plugin, array $paths, ?\Closure $lookup = null ): void {
+		$connection   = $plugin->connection();
+		$paths        = array_diff_key( $paths, self::$paths );
+		self::$paths += $paths;
+		if ( array() !== $paths ) {
+			$connection->onRollback(
+				static function () use ( $paths ): void {
+					self::$paths = array_diff_key( self::$paths, $paths );
+				}
+			);
+		}
+		if ( null !== $lookup ) {
+			$blog                     = get_current_blog_id();
+			self::$lookups[ $blog ][] = $lookup;
+			$key                      = array_key_last( self::$lookups[ $blog ] );
+			$connection->onRollback(
+				static function () use ( $blog, $key ): void {
+					unset( self::$lookups[ $blog ][ $key ] );
+				}
+			);
+		}
 		if ( self::$scheduled ) {
 			return;
 		}
 		self::$scheduled = true;
-		$connection      = $plugin->connection();
 		if ( $connection->inTransaction() ) {
 			$connection->afterCommit( self::flush( ... ) );
 			$connection->onRollback(
 				static function (): void {
-					self::$paths      = array();
-					self::$lookups    = array();
-					self::$everything = array();
-					self::$scheduled  = false;
+					self::$scheduled = false;
 				}
 			);
 		} else {
@@ -385,21 +401,30 @@ final class Purges {
 	}
 
 	/**
-	 * Announce what this request's committed writes changed, once for each blog they were made on, with
-	 * that blog current: the request may have switched back since.
+	 * Announce what this request's committed writes changed, once: with what was looked up on another
+	 * blog of the network announced there. No blog's failure stops another's announcement.
 	 */
 	public static function flush(): void {
-		$paths            = self::$paths;
-		$lookups          = self::$lookups;
-		$everything       = self::$everything;
-		self::$paths      = array();
-		self::$lookups    = array();
-		self::$scheduled  = false;
-		self::$everything = array();
-		$failed           = null;
-		foreach ( $paths as $blog => $named ) {
+		$here          = get_current_blog_id();
+		$lookups       = array_filter( self::$lookups );
+		self::$lookups = array();
+		$sites         = array();
+		foreach ( $lookups as $blog => $queued ) {
+			$sites[ $blog ] = self::look_up( $blog, $queued );
+		}
+		// A filter that ran during a lookup can have queued more: its paths join these, and what it
+		// wants looked up is unknown here.
+		foreach ( array_filter( self::$lookups ) as $blog => $queued ) {
+			$sites[ $blog ]['/*'] = true;
+		}
+		$sites[ $here ]  = self::$paths + ( $sites[ $here ] ?? array() );
+		self::$paths     = array();
+		self::$lookups   = array();
+		self::$scheduled = false;
+		$failed          = null;
+		foreach ( $sites as $blog => $paths ) {
 			try {
-				Runtime::on_blog( $blog, static fn () => self::send( $named, $lookups[ $blog ] ?? array(), isset( $everything[ $blog ] ) ) );
+				Runtime::on_blog( $blog, static fn () => self::send( $paths ) );
 			} catch ( \Throwable $error ) {
 				null === $failed ? $failed = $error : error_log( 'SpacePress purge failed: ' . $error::class );
 			}
@@ -410,38 +435,56 @@ final class Purges {
 	}
 
 	/**
+	 * @param array<int, \Closure(): list<string>> $lookups
+	 * @return array<string, true> the paths they find on $blog, and `/*` when one fails
+	 */
+	private static function look_up( int $blog, array $lookups ): array {
+		$paths = array();
+		try {
+			Runtime::on_blog(
+				$blog,
+				static function () use ( $lookups, &$paths ): void {
+					Plugin::required()->app(); // the read index is read through the app's store
+					// Stop renders that started before the commit before reading the index.
+					// Renders that published earlier are now visible to the primary lookup.
+					if ( false !== has_action( 'sp_purge_urls', array( \SpacePress\Render\ImageCache::class, 'purge' ) ) ) {
+						\SpacePress\Render\ImageCache::purge( array() );
+					}
+					foreach ( $lookups as $lookup ) {
+						$paths += array_fill_keys( self::paths( $lookup() ), true );
+					}
+				}
+			);
+		} catch ( \Throwable $error ) {
+			// The edit has committed. An unknown read set requires a whole-host purge.
+			error_log( 'SpacePress purge lookup failed: ' . $error::class );
+			$paths['/*'] = true;
+		}
+
+		return $paths;
+	}
+
+	/**
 	 * One announcement, for the current blog.
 	 *
-	 * @param array<string, true>            $paths
-	 * @param list<\Closure(): list<string>> $lookups
+	 * @param array<string, true> $paths
 	 */
-	private static function send( array $paths, array $lookups, bool $everything ): void {
-		if ( array() !== $lookups ) {
-			try {
-				Plugin::required()->app(); // the read index is read through the app's store
-				// Stop renders that started before the commit before reading the index.
-				// Renders that published earlier are now visible to the primary lookup.
-				if ( false !== has_action( 'sp_purge_urls', array( \SpacePress\Render\ImageCache::class, 'purge' ) ) ) {
-					\SpacePress\Render\ImageCache::purge( array() );
-				}
-				foreach ( $lookups as $lookup ) {
-					$paths += array_fill_keys( self::paths( $lookup() ), true );
-				}
-			} catch ( \Throwable $error ) {
-				// The edit has committed. An unknown read set requires a whole-host purge.
-				error_log( 'SpacePress purge lookup failed: ' . $error::class );
-				$everything = true;
-			}
-		}
-		if ( ( ! $everything && array() === $paths ) || ! self::listening() ) {
+	private static function send( array $paths ): void {
+		if ( array() === $paths || ! self::listening() ) {
 			return;
 		}
+		$everything = isset( $paths['/*'] );
+		unset( $paths['/*'] );
 		$named = array_keys( $paths );
 		\SpacePress\Render\Prebuilt::stale(
 			$everything || count( $named ) > self::PURGE_LIMIT ? array( '/*' ) : $named,
 			static function ( array $urls ) use ( $named ): void {
 				if ( array( '/*' ) === $urls ) {
-					PageCaches::purge_named( $named );
+					try {
+						PageCaches::purge_named( $named );
+					} catch ( \Throwable $error ) {
+						error_log( 'SpacePress Batcache purge failed: ' . $error::class );
+					}
 				}
 				if ( has_action( 'sp_purge_urls' ) !== false ) {
 					do_action( 'sp_purge_urls', $urls );

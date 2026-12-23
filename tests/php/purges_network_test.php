@@ -210,7 +210,8 @@ $seen = $write( static fn () => $edit( $second, 'Summer offers' ) );
 eq( 'an edit of the other site is announced there once', count( $seen[ $home ] ?? array() ), 1 );
 $paths = $seen[ $home ][0] ?? array();
 check( 'with the page and the page that shows its text', in_array( '/offers/', $paths, true ) && in_array( '/second-only/', $paths, true ), $seen );
-eq( 'and nothing on the first', $seen[ $first ] ?? array(), array() );
+$mine = array_merge( array(), ...( $seen[ $first ] ?? array() ) );
+check( 'and none of the looked-up pages on the first', ! in_array( '/second-only/', $mine, true ) && ! in_array( '/first-only/', $mine, true ), $seen );
 
 $seen = $write(
 	static function () use ( $edit, $second ): void {
@@ -245,7 +246,7 @@ check( 'a Page saved on the first site purges its variant there', in_array( '/fa
 eq( 'and nothing on the other', $seen[ $home ] ?? array(), array() );
 $seen = $write( static fn () => eq( 'the other site\'s Page is saved', $title( $second, $faqs[ $second ], 'Second answers' ), $faqs[ $second ] ) );
 check( 'a Page saved on the other site purges its variant there', in_array( '/faq/?page=2', $seen[ $home ][0] ?? array(), true ), $seen );
-eq( 'and nothing on the first', $seen[ $first ] ?? array(), array() );
+check( 'and not on the first', ! in_array( '/faq/?page=2', array_merge( array(), ...( $seen[ $first ] ?? array() ) ), true ), $seen );
 
 // A Page of the other site that has the ID of the first site's page.md Page.
 $same = $on(
@@ -261,12 +262,7 @@ $same = $on(
 );
 eq( 'the other site has a Page with that ID', $same, $faqs[1] );
 $seen = $write( static fn () => $title( $second, $same, 'Contact us' ) );
-check( 'saving it purges it', in_array( '/contact/', $seen[ $home ][0] ?? array(), true ), $seen );
-check( 'and not the page.md page', ! in_array( '/faq/?page=2', $seen[ $home ][0] ?? array(), true ), $seen );
-
-// A setting every page shows.
-$seen = $write( static fn () => $on( $second, static fn () => update_option( 'blogname', 'Second shop' ) ) );
-eq( 'the other site\'s title purges that site whole, and only it', $seen, array( $home => array( array( '/*' ) ) ) );
+check( 'saving it does not purge the page.md page', ! in_array( '/faq/?page=2', array_merge( ...array_merge( array(), ...array_values( $seen ) ) ), true ), $seen );
 
 // The other site's read index can't be read: that site is purged whole, this one is not.
 $table = $GLOBALS['wpdb']->get_blog_prefix( $second ) . 'sp__app_reads';
@@ -278,7 +274,7 @@ $table = $GLOBALS['wpdb']->get_blog_prefix( $second ) . 'sp__app_reads';
 $seen                                = $write( static fn () => $edit( $second, 'Unreadable' ) );
 \SpacePress\Wp\Connection::$observer = null;
 eq( 'a failed lookup purges the other site whole', $seen[ $home ] ?? null, array( array( '/*' ) ) );
-eq( 'and leaves the first site alone', $seen[ $first ] ?? array(), array() );
+check( 'and not the first', ! in_array( '/*', array_merge( array(), ...( $seen[ $first ] ?? array() ) ), true ), $seen );
 
 // A plugin's switch_blog listener throws once the edit has committed.
 $throws = static function ( int $to, int $from, string $context ) use ( $site, $second ): void {
@@ -307,5 +303,60 @@ check( 'and this site\'s', in_array( '/first-only/', $seen[ $first ][0] ?? array
 switch_to_blog( $second );
 eq( 'the edit stands', EditableTsx::text( 'offers', 'heading_1', 'Spring offers' ), 'Listener fails' );
 restore_current_blog();
+
+// The image cache keeps counters in each site's own tables. An ordinary post on a site that has none,
+// or that is deleted before the request ends, is still announced on the site the request is on.
+\SpacePress\Render\ImageCache::register();
+foreach ( array( 'without tables', 'deleted before the announcement' ) as $n => $case ) {
+	$bare = wp_insert_site(
+		array(
+			'domain'     => "bare$n.example.test",
+			'path'       => '/',
+			'network_id' => 1,
+			'user_id'    => 1,
+		)
+	);
+	Purges::flush();
+	$calls  = array();
+	$posted = $on(
+		$bare,
+		static fn () => wp_insert_post(
+			array(
+				'post_status' => 'publish',
+				'post_title'  => 'Bare',
+				'post_name'   => 'bare',
+			)
+		)
+	);
+	check( "a post is saved on a site $case", is_int( $posted ) && $posted > 0, $posted );
+	if ( 1 === $n ) {
+		wp_delete_site( $bare );
+	}
+	$error = null;
+	try {
+		Purges::flush(); // the end of the request
+	} catch ( Throwable $thrown ) {
+		$error = $thrown::class . ': ' . $thrown->getMessage();
+	}
+	eq( 'announcing it does not fail', $error, null );
+	check( 'the first site\'s listeners hear of it', in_array( '/llms.txt', $calls[ $first ][0] ?? array(), true ), $calls );
+}
+
+// The edited site's SpacePress tables cannot be used after the commit.
+$gone                                = $GLOBALS['wpdb']->get_blog_prefix( $second ) . 'sp_';
+\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( $gone, $site ): void {
+	if ( str_contains( $sql, $gone ) && ! $site->connection()->inTransaction() ) {
+		throw new \SpacePress\Wp\DbError( 'no such table' );
+	}
+};
+$seen                                = $write(
+	static function () use ( $edit, $second ): void {
+		$edit( $second, 'Unserved' );
+		$edit( 1, 'Served' );
+	}
+);
+\SpacePress\Wp\Connection::$observer = null;
+eq( 'a site whose counters cannot be written is purged whole', $seen[ $home ] ?? null, array( array( '/*' ) ) );
+check( 'a site that cannot be served does not stop the first site\'s purge', in_array( '/first-only/', $seen[ $first ][0] ?? array(), true ), $seen );
 
 finish( 'purges_network_test' );

@@ -93,6 +93,7 @@ $site  = wpSite(
 					'dynamicWildcard' => array(),
 				),
 				'purgeRoutes' => array(),
+				'hasPrebuilt' => true,
 				'reserved'    => array( 'wp-admin', 'wp-json' ),
 				'content'     => array(
 					'/faq' => array(
@@ -294,9 +295,82 @@ eq( 'a refused option update fails the save', $edit( 'offers', 'Lost offers' ), 
 remove_filter( 'pre_update_option', $refuse );
 eq( 'and purges nothing', $GLOBALS['test_purges'], array() );
 
+// Rolling a transaction back drops what it queued, and only that.
+$connection = $site->connection();
+$aborted    = static function ( callable $fn ) use ( $connection ): void {
+	try {
+		$connection->transaction(
+			static function () use ( $fn ): void {
+				$fn();
+				throw new RuntimeException( 'Rolled back' );
+			}
+		);
+	} catch ( RuntimeException $error ) {
+		eq( 'the transaction rolls back', $error->getMessage(), 'Rolled back' );
+	}
+};
+$kept       = static fn ( string $path ) => \SpacePress\Wp\Purges::announce( array( $path ) );
+$get( '/offers/?page=2' );
+$paths = $purged(
+	static function () use ( $aborted, $kept, $edit ): void {
+		$kept( '/kept/' );
+		$aborted( static fn () => $edit( 'offers', 'Undone offers' ) );
+	}
+);
+check( 'a purge queued before the transaction goes out', in_array( '/kept/', $paths, true ), $paths );
+check( 'and the undone edit is not announced', array() === array_intersect( array( '/offers/', '/offers/?page=2' ), $paths ), $paths );
+$paths = $purged(
+	static fn () => $connection->transaction(
+		static function () use ( $aborted, $kept ): void {
+			$kept( '/outer/' );
+			$aborted( static fn () => $kept( '/inner/' ) );
+			$kept( '/after/' );
+		}
+	)
+);
+check( 'a savepoint drops its own', array( '/outer/', '/after/' ) === array_values( array_intersect( array( '/outer/', '/inner/', '/after/' ), $paths ) ), $paths );
+
+// A plugin's home_url filter that queues a purge while another is being queued, or looked up.
+$nest = static function ( string $path ) use ( $kept ): callable {
+	$busy = false;
+	return static function ( string $home ) use ( &$busy, $path, $kept ): string {
+		if ( ! $busy ) {
+			$busy = true;
+			$kept( $path );
+		}
+		return $home;
+	};
+};
+$paths = $purged(
+	static function () use ( $nest, $kept ): void {
+		$filter = $nest( '/nested/' );
+		add_filter( 'home_url', $filter );
+		// No home_url() call before paths() has one: '/llms.txt' would be the first.
+		\SpacePress\Wp\Purges::recorded( array( '/queued/' ) );
+		remove_filter( 'home_url', $filter );
+	}
+);
+check( 'neither is lost', array() === array_diff( array( '/queued/', '/nested/' ), $paths ), $paths );
+$filter = $nest( '/found/' );
+$paths  = $purged(
+	static function () use ( $filter ): void {
+		\SpacePress\Wp\Purges::recorded(
+			static function () use ( $filter ): array {
+				add_filter( 'home_url', $filter );
+				return array( '/looked-up/' );
+			}
+		);
+	}
+);
+remove_filter( 'home_url', $filter );
+check( 'nor what a lookup queues', array() === array_diff( array( '/looked-up/', '/found/' ), $paths ), $paths );
+
 // Batcache has no whole-site clear: an edit shown on too many pages to name still clears the page itself.
 $cleared = array();
 function batcache_clear_url( string $url ): void {
+	if ( $GLOBALS['batcache_fails'] ?? false ) {
+		throw new RuntimeException( 'Batcache failed' );
+	}
 	$GLOBALS['cleared'][] = $url;
 }
 $GLOBALS['batcache'] = new stdClass();
@@ -327,6 +401,19 @@ $cleared = array();
 $purged( static fn () => $edit( 'offers', 'Index unreadable' ) );
 \SpacePress\Wp\Connection::$observer = null;
 check( 'Batcache clears the edited page when its readers are unknown', in_array( "$url/offers/", $cleared, true ), $cleared );
+// The host hears of a whole-host purge even when Batcache fails before it.
+$GLOBALS['batcache_fails'] = true;
+$paths                     = $purged( static fn () => $edit( 'offers', 'Batcache is down' ) );
+eq( 'a failing Batcache does not stop the host purge', $paths, array( '/*' ) );
+$GLOBALS['batcache_fails'] = false;
+// Nor does a failure to drop the prebuilt copies.
+$fails = static function (): never {
+	throw new RuntimeException( 'No prebuilt directory' );
+};
+add_filter( 'sp_prebuilt_dir', $fails );
+$paths = $purged( static fn () => $edit( 'offers', 'Prebuilt is down' ) );
+remove_filter( 'sp_prebuilt_dir', $fails );
+eq( 'nor does a failing prebuilt directory', $paths, array( '/*' ) );
 remove_action( 'sp_purge_urls', $listener );
 unset( $GLOBALS['batcache'] );
 

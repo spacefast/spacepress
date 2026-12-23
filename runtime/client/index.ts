@@ -960,6 +960,7 @@ export function createClient(options: ClientOptions = {}): Client {
     const init: RequestInit = { method, headers, body, ...(send.signal ? { signal: send.signal } : {}) };
     if (sendNonce) init.credentials = "same-origin";
     else if (tokens) init.credentials = "omit";
+    else if (session && !headers.authorization) init.credentials = session.credentials;
     const sentPageNonce = nonce !== undefined && pageNonce() === nonce && headers["x-wp-nonce"] === nonce;
     const address = restUrl(root, path, send.query?.toString());
     const label = `${method} ${path}`;

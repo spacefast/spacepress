@@ -42,6 +42,8 @@ export interface SpacePressSession {
   data: SpacePressSessionData | null;
   /** The REST root the session belongs to, once it is known. Its nonce and account go nowhere else. */
   readonly root: string | undefined;
+  /** For a request sent now: without cookies while nobody has said whose they are, so no account's data is shown before one is kept to. */
+  readonly credentials: "same-origin" | "omit";
   /** False until the page or WordPress has said whose session this is: a static or a publicly cached page doesn't. */
   known: boolean;
   /** The current REST nonce of a signed-in visitor. */
@@ -102,7 +104,9 @@ function siteOf(root: URL): string {
 function within(url: URL, root: URL | null): boolean {
   if (root === null) return false;
   if (url.searchParams.has("rest_route")) return siteOf(url) === siteOf(root);
-  return !root.searchParams.has("rest_route") && `${url.pathname}/`.startsWith(`${root.pathname.replace(/\/+$/, "")}/`);
+  // `/index.php/wp-json` is `/wp-json` on a server that rewrites nothing.
+  const path = (u: URL) => `${u.pathname.replace(/\/index\.php(?=\/)/, "").replace(/\/+$/, "")}/`;
+  return !root.searchParams.has("rest_route") && path(url).startsWith(path(root));
 }
 
 /** `url` as no cache or service worker has stored it: an earlier answer may be another account's. */
@@ -119,7 +123,8 @@ function sessionAge(): () => string {
   const clock = globalThis.performance;
   // `now()` may stop while the device sleeps; the wall clock does not.
   const elapsed = () => Math.max(clock.now(), Date.now() - clock.timeOrigin);
-  const page = clock.getEntriesByType("navigation")[0] as { fetchStart?: number } | undefined;
+  // Node's types know no "navigation" entries.
+  const page = (clock as unknown as { getEntriesByType(type: string): { fetchStart?: number }[] }).getEntriesByType("navigation")[0];
   const since = pageHasSession ? elapsed() : page?.fetchStart ?? elapsed();
   pageHasSession = true;
   return () => (Math.max(0, elapsed() - since) / 1000).toFixed(3);
@@ -165,7 +170,8 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
     if (status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
     let data: SpacePressSessionData | null = null;
     if (typeof body?.root === "string") data = applies(body);
-    else if (at === null || own?.session !== undefined ? ![400, 404, 405].includes(status) : [408, 425, 429].includes(status) || status >= 500) throw unexpected(status);
+    // A cached page that says where to ask gets no other answer: `/me` can't tell when a login began.
+    else if (own?.session !== undefined || (at === null ? ![400, 404, 405].includes(status) : [408, 425, 429].includes(status) || status >= 500)) throw unexpected(status);
     // 400: a runtime without this question, which doesn't check accounts either.
     if (data === null && at !== null && status !== 400) data = await whoami();
     session.data = data ?? own;
@@ -188,6 +194,9 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
 
   const session: SpacePressSession = {
     data: own,
+    get credentials() {
+      return session.known || session.data !== null ? "same-origin" : "omit";
+    },
     get root() {
       return options.root ?? session.data?.root;
     },
@@ -198,7 +207,7 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
       asking ??= ask().finally(() => {
         asking = null;
       });
-      // A read from a known address goes out as before when the question fails.
+      // A read from a known address goes on when the question fails, as a visitor's (`credentials`).
       const answered = write || at === null ? asking : asking.catch(() => undefined);
       if (!signal) return answered;
       return new Promise((resolve, reject) => {
@@ -275,7 +284,7 @@ export function sessionFetch(session: SpacePressSession, send: typeof fetch = (i
     const attempt = () => {
       if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
       if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
-      return send(kept?.clone() ?? address, { ...init, headers, credentials: "same-origin" });
+      return send(kept?.clone() ?? address, { ...init, headers, credentials: session.credentials });
     };
     let res = await attempt();
     const sent = headers.get("x-wp-nonce");

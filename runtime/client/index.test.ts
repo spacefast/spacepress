@@ -2726,6 +2726,7 @@ test("a same-site client writes nothing while the account is unknown, and its re
       const error = await client.actions.approveComment({ id: 1 }).catch((e: unknown) => e);
       assert.deepEqual([error.status, sent.length], [0, 1]);
       assert.equal(await client.posts.count(), 3, "a public read doesn't need admin-ajax.php");
+      assert.equal(sent.at(-1)!.init.credentials, "omit", "and shows no account's data before the client keeps to one");
       up = true;
       await client.actions.approveComment({ id: 1 });
       assert.equal(header(sent.at(-1)!.init, "x-spacepress-user"), "7");
@@ -2778,12 +2779,23 @@ test("another client's `fetch` names the account, renews an expired nonce once a
     account = 8;
     assert.equal((await upload()).status, 409);
     const api = `${HERE}/wp-json/spacepress/v1/me`;
+    await send(`${HERE}/index.php/wp-json/spacepress/v1/me`);
+    assert.equal(new Headers(sent.at(-1)!.init.headers).get("x-spacepress-user"), "7", "the same API, on a server that rewrites nothing");
     for (const [input, init] of [["https://other.test/wp-json/x", {}], ["/other-app/api", {}], ["/wp-json-other", {}], ["/blog/?rest_route=/x", {}], [api, { credentials: "omit" }], [new Request(api, { credentials: "omit" }), {}], [api, { headers: { authorization: "Bearer t" } }]] as const) {
       await send(input, init);
       const headers = new Headers(sent[sent.length - 1].init.headers);
       assert.deepEqual([headers.get("x-spacepress-user"), headers.get("x-wp-nonce")], [null, null]);
     }
   }, (path, init) => (path === "/renew" ? new Response("abcdef1234") : answer(path, init)));
+});
+
+test("a cached page that says where to ask takes no other answer", async () => {
+  for (const status of [400, 403, 404]) {
+    await onCachedPage(cachedPage, () => new Response("", { status }), async (sent) => {
+      const error = await mod.createClient().files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+      assert.deepEqual([error.status, sent.length], [0, 1], "only the question was sent");
+    });
+  }
 });
 
 test("on a cached page the account `auth.me()` names is the one later writes are held to", async () => {

@@ -34,7 +34,8 @@ function siteOf(root) {
 function within(url, root) {
     if (root === null) return false;
     if (url.searchParams.has("rest_route")) return siteOf(url) === siteOf(root);
-    return !root.searchParams.has("rest_route") && `${url.pathname}/`.startsWith(`${root.pathname.replace(/\/+$/, "")}/`);
+    const path = (u)=>`${u.pathname.replace(/\/index\.php(?=\/)/, "").replace(/\/+$/, "")}/`;
+    return !root.searchParams.has("rest_route") && path(url).startsWith(path(root));
 }
 const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${crypto.randomUUID?.() ?? String(Math.random()).slice(2)}`;
 let pageHasSession = false;
@@ -83,7 +84,7 @@ function createSession(options) {
         if (status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
         let data = null;
         if (typeof body?.root === "string") data = applies(body);
-        else if (at === null || own?.session !== undefined ? ![
+        else if (own?.session !== undefined || (at === null ? ![
             400,
             404,
             405
@@ -91,7 +92,7 @@ function createSession(options) {
             408,
             425,
             429
-        ].includes(status) || status >= 500) throw unexpected(status);
+        ].includes(status) || status >= 500)) throw unexpected(status);
         if (data === null && at !== null && status !== 400) data = await whoami();
         session.data = data ?? own;
         session.nonce = session.data?.nonce;
@@ -115,6 +116,9 @@ function createSession(options) {
     }
     const session = {
         data: own,
+        get credentials () {
+            return session.known || session.data !== null ? "same-origin" : "omit";
+        },
         get root () {
             return options.root ?? session.data?.root;
         },
@@ -203,7 +207,7 @@ function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, ini
             return send(kept?.clone() ?? address, {
                 ...init,
                 headers,
-                credentials: "same-origin"
+                credentials: session.credentials
             });
         };
         let res = await attempt();
@@ -619,6 +623,7 @@ export function createClient(SCHEMA, options = {}) {
         };
         if (sendNonce) init.credentials = "same-origin";
         else if (tokens) init.credentials = "omit";
+        else if (session && !headers.authorization) init.credentials = session.credentials;
         const sentPageNonce = nonce !== undefined && pageNonce() === nonce && headers["x-wp-nonce"] === nonce;
         const address = restUrl(root, path, send.query?.toString());
         const label = `${method} ${path}`;

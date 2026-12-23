@@ -122,7 +122,8 @@ the page was open, the client gets a new one from WordPress once and sends the r
 
 A cached page names no visitor. The client asks WordPress who that is once, before its first write
 or `auth.me()`; other reads don't ask. If a login began after the page was opened, the write fails with 409
-`session_changed` and isn't sent: reload the page. WordPress can tell when a SpacePress Identity login
+`session_changed` and isn't sent: reload the page. Reload it too after a sign-in that didn't leave it.
+A visitor who signs out before that first write makes it signed out. WordPress can tell when a SpacePress Identity login
 began, but not one a host makes itself (`determine_current_user`): there, the first write runs as
 whoever is signed in by then, and the page keeps to that account.
 
@@ -132,7 +133,7 @@ whoever is signed in by then, and the page keeps to that account.
 `public/` or a PWA's cached shell. Its first request asks WordPress who is signed in; you don't fetch
 a nonce or any other page data yourself.
 
-A client keeps the login it started with. If that login ends or another account signs in, its next
+A client keeps the login of its first request. If that login ends or another account signs in, its next
 request, an upload included, fails with 409 `session_changed`. Create a new client then, and after a
 visitor signs in. To hold work for later, store the `id` from `client.auth.me()` with it, and send it
 only through a client whose `auth.me()` returns the same `id`. A service worker must pass requests to
@@ -146,12 +147,13 @@ makes public calls doesn't need the second: use `wordpress: false`.
 
 A client given the page's own site as `url` (`createClient({ url: location.origin + "/wp-json" })`) keeps
 to one account in the same way. If `/wp-admin/admin-ajax.php` isn't WordPress's there, the client asks the
-API's own `/me`, and its requests carry no nonce. An address that isn't a SpacePress site's gets neither
+API's own `/me`, and its requests carry no nonce. While neither says who is signed in, writes fail and
+reads are a visitor's. An address that isn't a SpacePress site's gets neither
 an account nor a nonce.
 
 Another client of the same REST API can use `session.ts`, beside this file, on its own:
 `createSession({ error })` asks for the session, and `sessionFetch(session)` is a `fetch` that keeps
-requests to its REST API to that account. A refused request is answered with 409.
+requests to its REST API to that account. Give it addresses below the REST root. A refused request is answered with 409.
 
 ## Other origins, Node, mobile
 

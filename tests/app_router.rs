@@ -5425,21 +5425,150 @@ fn refuses_forms_it_cannot_post() {
 fn live_regions_answer_page_reads() {
     let project = fixture("live-regions", "serve");
     build(&project);
+    let second = fixture("live-regions", "serve-second");
+    common::copy_tree(
+        &project.join("sp/_generated/migrations"),
+        &second.join("sp/_generated/migrations"),
+        &[],
+    );
+    let gate = second.join("sp/app/gate");
+    std::fs::write(gate.join("notice/kept/page.md"), "# Notice kept\n\nNOTICE REVISED\n").unwrap();
+    std::fs::write(gate.join("notice/soon/page.md"), "# Notice soon\n\nNOTICE SOON\n").unwrap();
+    std::fs::copy(gate.join("notice/layout.tsx"), gate.join("turn/layout.tsx")).unwrap();
+    std::fs::write(gate.join("late/doc/page.md"), "# Late doc\n\nNOTICE LATER\n").unwrap();
+    std::fs::write(
+        gate.join("late/layout.tsx"),
+        r#"import { notFound, type LayoutProps } from "spacepress/app";
+import { db } from "spacepress/server";
+
+export default async function Late({ children, user }: LayoutProps) {
+  await db.signatures.list({});
+  if (!user) notFound();
+  return <section>{children}</section>;
+}
+"#,
+    )
+    .unwrap();
+    // One layout reads a Page this build stores after the Page it decides about.
+    std::fs::write(gate.join("ask/doc/page.md"), "# Ask doc\n\nNOTICE ASK\n").unwrap();
+    std::fs::write(gate.join("ask/sign/page.md"), "# Ask closed\n\nNOTICE SIGN\n").unwrap();
+    std::fs::write(
+        gate.join("ask/layout.tsx"),
+        r#"import { notFound, type LayoutProps } from "spacepress/app";
+import { get_option, get_post } from "spacepress/server/wp";
+
+export default function Ask({ children }: LayoutProps) {
+  if (get_post(Number(get_option("test_sign")))?.post_title === "Ask closed") notFound();
+  return <section>{children}</section>;
+}
+"#,
+    )
+    .unwrap();
+    build(&second);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/live_regions.php"))
         .arg(project.join("sp/dist/wp-content"))
+        .arg(second.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .output()
         .unwrap();
-    let _ = std::fs::remove_dir_all(&project);
+    for dir in [&project, &second] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     assert!(
         out.status.success(),
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // What a layout keeps back shows at no other address: a Markdown copy, a listing, the REST API,
+    // search or a region's own answer.
+    let mut take = |key: &str| seen.as_object_mut().unwrap().remove(key).unwrap();
+    assert_eq!(
+        take("layout keeps back"),
+        serde_json::json!({
+            "/gate/redirect/": [302, []],
+            "/gate/redirect.md": [404, []],
+            "/gate/redirect/doc/": [302, []],
+            "/gate/redirect/doc.md": [404, []],
+            "/gate/swap/": [200, []],
+            "/gate/swap.md": [404, []],
+            "/gate/swap/doc/": [200, []],
+            "/gate/swap/doc.md": [404, []],
+            "/hello-world/": [200, []],
+            "/hello-world.md": [404, []],
+            // The app has a page at `/`, which answers here.
+            "/index.md?p=1": [200, []],
+            "/hello-world/embed/": [404, []],
+            "/gate/meta/doc/": [404, []],
+            "/gate/meta/doc.md": [404, []],
+            "/llms.txt": [200, []],
+            "/markdown-export.json": [200, []],
+            "/wp-json/wp/v2/pages?per_page=100": [200, []],
+            "/?s=MEMBERS": [200, []],
+            "region redirect": "error 404 not_found",
+            "region swap": "error 404 not_found",
+        })
+    );
+    assert_eq!(
+        take("layout lets in"),
+        serde_json::json!({
+            "redirect": [[200, ["MEMBERS PAGE", "MEMBERS REGION"]], [200, ["MEMBERS DOC"]], "changed"],
+            "swap": [[200, ["MEMBERS PAGE", "MEMBERS REGION"]], [200, ["MEMBERS DOC"]], "changed"],
+        })
+    );
+    assert_eq!(take("layout llms"), false);
+    // Status in WordPress, the page, its Markdown copy, shown by the REST API, the layout's script elsewhere.
+    assert_eq!(
+        take("layout changes"),
+        serde_json::json!({
+            "hidden": ["private", 404, 404, false, false],
+            "shown": ["publish", 200, 200, true, false],
+            "hidden again": ["private", 404, 404, false, false],
+            "shown again": ["publish", 200, 200, true, false],
+            "failing": ["publish", 500, 500, true, false],
+            "recovered": ["publish", 200, 200, true, false],
+            "editor private, hidden": ["private", 404, 404, false, false],
+            "editor private, shown": ["private", 404, 404, false, false],
+        })
+    );
+    assert_eq!(
+        take("layout edits"),
+        serde_json::json!({
+            // WordPress drops the password of a private Page, so this one stays as it is.
+            "password, hidden": ["publish", 404, 404, false, false],
+            "password, shown": ["publish", 200, 200, false, false],
+            "password, locked": [[200, []], [200, []]],
+            // Held as soon as it is published, not at the next install check.
+            "published while hidden": ["private", 404, 404, false, false],
+            "cached while hiding": "private",
+            "published, shown": ["publish", 200, 200, true, false],
+            "draft file published while hidden": ["private", 404, 404, false, false],
+            "draft file, shown": ["publish", 200, 200, true, false],
+            "draft file, hidden": ["private", 404, 404, false, false],
+            "editor private, shown": ["private", 404, 404, false, false],
+            "editor private, new version": ["private", 500, 500, false, false],
+            "hidden by a page stored after it": ["private", 404, 404, false, false],
+            "checked by an editor": ["private", 404, 404, false, false],
+            // The install check had decided to publish it.
+            "drafted meanwhile": ["draft", 404, 404, false, false],
+            "guarded": ["private", 302, 404, false, false],
+            "guard gone, layout fails": ["private", 500, 500, false, false],
+            "guard gone, layout shows": ["publish", 200, 200, true, false],
+            // Its new layout hides it, and it keeps the password it got while that layout ran.
+            "password set meanwhile": [["publish", 404, 404, false, false], "hunter"],
+            "no longer a draft, fails": ["private", 500, 500, false, false],
+            "no longer a draft, shown": ["publish", 200, 200, true, false],
+        })
+    );
+    assert_eq!(take("layout by params"), serde_json::json!([false, true]));
+    assert_eq!(take("layout in a copy"), serde_json::json!([200, []]));
+    assert_eq!(
+        take("layout after a seed"),
+        "The seed is stored, but not the status of its pages"
+    );
     assert_eq!(
         seen,
         serde_json::json!({

@@ -67,7 +67,7 @@ final class RoutePages {
 			return;
 		}
 		$self = self::$instance = new self( $plugin, $routes ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		// After the app's post types (0) and its migrations (1), beside ContentPages (2). A managed
+		// After the app's post types (0) and its migrations (1). A managed
 		// build reconciles from initialize ({@see install()}); its edit protection below is registered
 		// on every request either way.
 		if ( Runtime::installs() ) {

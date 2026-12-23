@@ -299,7 +299,7 @@ final class MarkdownTwins {
 		$pages   = array();
 		foreach ( $slice as $post ) {
 			$url = (string) get_permalink( $post );
-			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post->post_type ) ) {
+			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post ) ) {
 				continue;
 			}
 			$markdown = '' === $post->post_password ? self::post( $post ) : '# ' . self::plain( $post->post_title ) . "\n\nThis content is password protected.\n";
@@ -407,7 +407,7 @@ final class MarkdownTwins {
 			}
 			// A `.md` URL's twin is shared like an anonymous page (it is rendered as one): what it
 			// read decides which writes purge it, as for the page (rendering.md §6.2). Recorded under
-			// the twin's own URL: the page's layouts read more than the twin, and keep their record.
+			// the twin's own URL, apart from the page's record.
 			// A twin URL that can't be recorded (a query parameter its page doesn't declare) can't be
 			// purged, so no shared cache may keep it. Nor is one whose page asked for no caching recorded.
 			if ( null !== $app && 200 === $status && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
@@ -533,11 +533,12 @@ final class MarkdownTwins {
 	/** @return array{int, string} the status and twin of the main query */
 	private static function document(): array {
 		$kind = self::kind();
-		if ( null === $kind ) {
+		$post = get_queried_object();
+		// A post also answers at the home page's address (`/index.md?p=1`): its own decides.
+		if ( null === $kind || ( 'singular' === $kind ? self::guarded( (string) get_permalink( $post ), $post ) : self::guarded( self::html_url() ) ) ) {
 			return array( 404, "# Not found\n\nNothing is published at this address.\n" );
 		}
 		if ( 'singular' === $kind ) {
-			$post = get_queried_object();
 			assert( $post instanceof \WP_Post );
 
 			return array( 200, self::post( $post ) );
@@ -622,7 +623,7 @@ final class MarkdownTwins {
 			return null;
 		}
 		$url = (string) get_permalink( $post );
-		if ( self::guarded( $url, $post->post_type ) ) {
+		if ( self::guarded( $url, $post ) ) {
 			return null;
 		}
 		$line = '- ' . self::link( self::plain( $post->post_title ) ?: '(untitled)', self::twin( $url ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -709,11 +710,16 @@ final class MarkdownTwins {
 		return $headers;
 	}
 
-	/** Whether an app guard covers this WordPress URL, including kind items listed by /llms.txt. */
-	private static function guarded( string $url, string $postType = '' ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	/** Whether an app guard or layout keeps a signed-out visitor from this URL, or from `$post` at it. */
+	public static function guarded( string $url, ?\WP_Post $post = null ): bool {
 		$router = AppRouter::instance();
 		$path   = self::relative( (string) wp_parse_url( $url, PHP_URL_PATH ) );
-		return null !== $router && ( '/' !== $path || ! AppRouter::wordPressHomeQuery( $url ) ) && $router->guarded( $path, $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( null === $router ) {
+			return false;
+		}
+		// `/?p=1` is WordPress's, whatever page the app has at `/`.
+		$own = '/' !== $path || ! AppRouter::wordPressHomeQuery( $url );
+		return ( $own && $router->guarded( $path, $post?->post_type ?? '' ) ) || false !== $router->withheld( $own ? $path : null, $post );
 	}
 
 	/**

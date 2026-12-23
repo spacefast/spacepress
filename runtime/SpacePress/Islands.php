@@ -32,6 +32,19 @@ final class Islands {
 		self::$client_used = false;
 	}
 
+	/**
+	 * Runs a render nobody sees, such as one that only asks whether a layout shows its page. What
+	 * it used is forgotten, so the page this request prints loads no script for it.
+	 */
+	public static function apart( \Closure $render ): mixed {
+		$was = array( self::$used, self::$used_react, self::$react_links, self::$client_used );
+		try {
+			return Render\Live::apart( static fn (): mixed => Render\Ui::apart( $render ) );
+		} finally {
+			[self::$used, self::$used_react, self::$react_links, self::$client_used] = $was;
+		}
+	}
+
 	/** Records that this request needs a Tier 3 React 19 island's frontend hydration bundle. */
 	public static function useReactIsland( string $namespace ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches existing camelCase public API and context() parameter name.
 		self::$used_react[ $namespace ] = true;

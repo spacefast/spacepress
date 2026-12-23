@@ -23,6 +23,10 @@ use SpacePress\Sync\Markdown;
  * - A file version is applied once. A later version of the file replaces the Page only while
  *   nobody has edited the Page since the last one was stored; an edited (or trashed) Page keeps
  *   the site's version, except that a file which newly makes the page non-public unpublishes it.
+ * - A layout can keep signed-out visitors from a page in code, by redirecting them or leaving the
+ *   page out. Its Page is then held private, since WordPress's REST API and search run no layout,
+ *   and published again once the layouts show it. Only a Page held here is ever published again. A
+ *   Page with a password is never held: WordPress drops the password of a private one.
  * - Nothing is ever deleted here: removing `page.md` leaves its Page as an ordinary WordPress Page.
  * - The route owns the URL. The Page's permalink is the route's path, whatever its slug or parent,
  *   and WordPress's own address for it redirects there.
@@ -30,7 +34,7 @@ use SpacePress\Sync\Markdown;
  * The app router serves the route like any other page. Its component is html() and its
  * `metadata` is metadata(), so layouts, guards, the cache policy and the Markdown twin apply
  * unchanged. Who sees what: a published Page, anyone; a Page under a layout `guard` (stored
- * private), whoever the guard admits; anything else (a draft, a Page an editor made private or
+ * private) or held private for its layouts, whoever those let in; anything else (a draft, a Page an editor made private or
  * scheduled), only a viewer WordPress lets read it. A password set in wp-admin locks the body
  * for everyone but its editors: an app page is cached for all visitors, so it never shows an
  * unlocked body to one of them.
@@ -39,10 +43,14 @@ final class ContentPages {
 
 	/** The Page's route id, so the Page can be found again if the option below is lost. */
 	public const META = '_sp_route';
+	/** On a Page held private for its layouts: written with the status, so neither is ever without the other. */
+	private const HELD = '_sp_held';
 	/** File versions and build tables remembered, so two live builds never undo each other. */
 	private const HISTORY = 8;
 
 	private static ?self $instance = null;
+	/** Whether the write under way is this class's own, so {@see released()} leaves it alone. */
+	private static bool $saving = false;
 	/** @var array<int, array<int, string>> blog id => post id => route id, for this build's routes */
 	private array $byPost = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** {@see build()}: the pages are fixed for the instance. */
@@ -58,11 +66,13 @@ final class ContentPages {
 			return;
 		}
 		$self = self::$instance = new self( $plugin, $pages ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		// After the app's post types (0) and its migrations (1). A managed build stores them from
-		// initialize ({@see install()}): booting it writes nothing.
+		// After the seed content (21), which a layout can read: storing a page runs its layouts. A
+		// managed build stores them from initialize ({@see install()}): booting it writes nothing.
 		if ( Runtime::installs() ) {
-			add_action( 'init', array( $self, 'store' ), 2 );
+			add_action( 'init', array( $self, 'store' ), 22 );
 		}
+		add_action( 'transition_post_status', array( $self, 'released' ), 10, 3 );
+		add_action( 'wp_after_insert_post', array( $self, 'published' ), 10, 4 );
 		// Preserve the original before the first edit. Core ignores autosaves when
 		// comparing with the latest revision and skips an unchanged document.
 		add_action(
@@ -99,6 +109,124 @@ final class ContentPages {
 		);
 	}
 
+	/**
+	 * Whether the layouts keep signed-out visitors from a page. One that fails says nothing about who
+	 * may read, so the page stays as it was: `$was_private`.
+	 */
+	private function holds( array $page, bool $was_private ): bool {
+		return AppRouter::instance()?->withheld( $page['path'], null ) ?? $was_private;
+	}
+
+	/**
+	 * Whether a stored Page's layouts now answer otherwise: true to hold it private, false to publish
+	 * it again, null to leave it. `$was_private`: whether it was private before the write under way.
+	 */
+	private function turned( array $page, ?array $entry, ?bool $was_private = null ): ?bool {
+		$post = null === $entry ? null : get_post( $entry['post'] );
+		if ( ! $post instanceof \WP_Post ) {
+			return null;
+		}
+		// The file's guard made it private, and an editor may publish it all the same. Unless the last
+		// version stored had no guard: this build is an earlier one, back again.
+		if ( 'private' === $page['status'] && 'publish' !== ( $entry['status'] ?? null ) ) {
+			return null;
+		}
+		$held = self::held( $post );
+		if ( ! $held && ( 'publish' !== $post->post_status || '' !== $post->post_password ) ) {
+			return null;
+		}
+		$hold = $this->holds( $page, $was_private ?? $held );
+		return $hold === $held ? null : $hold;
+	}
+
+	/**
+	 * The stored Pages whose layouts now answer otherwise: route => whether to hold it private.
+	 *
+	 * @return array<string, bool>
+	 */
+	private function moved( array $state ): array {
+		// Inspecting a build runs none of the app's own code.
+		if ( Runtime::inspecting() ) {
+			return array();
+		}
+		_prime_post_caches( array_column( array_intersect_key( $state['pages'], $this->pages ), 'post' ), false );
+		$moved = array();
+		foreach ( $this->pages as $route => $page ) {
+			$hold = $this->turned( $page, $state['pages'][ $route ] ?? null );
+			if ( null !== $hold ) {
+				$moved[ $route ] = $hold;
+			}
+		}
+		return $moved;
+	}
+
+	/** Whether SpacePress keeps this Page private for its layouts, rather than an editor or the file. */
+	private static function held( ?\WP_Post $post ): bool {
+		return 'private' === $post?->post_status && '1' === get_post_meta( $post->ID, self::HELD, true );
+	}
+
+	/**
+	 * Holds a stored Page private for its layouts, or publishes it again, unless someone changed it
+	 * since that was decided: an editor's own status stands. Its content stays as it is.
+	 */
+	private function hold( array $page, array $entry, bool $hold, ?bool $was_private = null ): void {
+		$db = $this->plugin->connection();
+		$db->transaction(
+			function () use ( $db, $page, $entry, $hold, $was_private ): void {
+				$this->lock( $entry['post'] );
+				if ( $this->turned( $page, $entry, $was_private ) !== $hold ) {
+					return;
+				}
+				if ( $hold ) {
+					update_post_meta( $entry['post'], self::HELD, '1' );
+				}
+				self::save(
+					array(
+						'ID'          => $entry['post'],
+						'post_status' => $hold ? 'private' : 'publish',
+					)
+				);
+				if ( ! $hold ) {
+					delete_post_meta( $entry['post'], self::HELD );
+				}
+			}
+		);
+	}
+
+	/** The Page as it is now, which nobody else can change until the transaction under way ends. */
+	private function lock( int $id ): ?\WP_Post {
+		$db = $this->plugin->connection();
+		$db->run( "SELECT `ID` FROM `{$db->wpdb()->posts}` WHERE `ID` = ?" . ( $db->sqlite() ? '' : ' FOR UPDATE' ), array( $id ) );
+		clean_post_cache( $id );
+		// A request that read the Page before the commit may have cached what it was.
+		$db->afterCommit( static fn () => clean_post_cache( $id ) );
+		return get_post( $id );
+	}
+
+	/** wp_after_insert_post: a Page an editor or the schedule publishes is held at once if its layouts hide it. */
+	public function published( int $id, \WP_Post $post, bool $update, ?\WP_Post $before ): void {
+		if ( self::$saving || 'publish' !== $post->post_status || Runtime::inspecting() ) {
+			return;
+		}
+		$route = $this->routeOf( $id );
+		if ( null === $route ) {
+			return;
+		}
+		AppRouter::instance()?->layouts_changed();
+		$entry = $this->state( true )['pages'][ $route ] ?? null;
+		$was   = 'publish' !== $before?->post_status;
+		if ( true === $this->turned( $this->pages[ $route ], $entry, $was ) ) {
+			$this->hold( $this->pages[ $route ], $entry, true, $was );
+		}
+	}
+
+	/** transition_post_status: a status someone else sets is theirs, so the Page is no longer held. */
+	public function released( string $to, string $from, \WP_Post $post ): void {
+		if ( ! self::$saving && $to !== $from && 'page' === $post->post_type ) {
+			delete_post_meta( $post->ID, self::HELD );
+		}
+	}
+
 	private function build(): string {
 		return $this->build ??= substr( hash( 'sha256', (string) wp_json_encode( $this->pages ) ), 0, 16 );
 	}
@@ -106,6 +234,16 @@ final class ContentPages {
 	/** Stores this build's file versions now, for a managed build's initialize; nothing without content pages. */
 	public static function install(): void {
 		self::$instance?->store();
+	}
+
+	/** A managed build seeds its content after {@see install()}: a layout can answer by what it holds. */
+	public static function seeded(): void {
+		AppRouter::instance()?->layouts_changed();
+		$problem = self::$instance?->store();
+		if ( null !== $problem ) {
+			// The seed's receipt would say everything is done: its pending entry has to stay.
+			throw new \RuntimeException( 'The seed is stored, but not the status of its pages: ' . $problem ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Logged, not printed.
+		}
 	}
 
 	/**
@@ -122,10 +260,13 @@ final class ContentPages {
 			return array();
 		}
 		$state = $self->state( true );
-		if ( in_array( $self->build(), $state['builds'], true ) ) {
-			return array();
-		}
 		$steps = array();
+		foreach ( $self->moved( $state ) as $route => $hold ) {
+			$steps[] = Runtime::step( $hold ? 'page.hide' : 'page.show', 'layouts:' . $route, array( 'post' => $state['pages'][ $route ]['post'] ) );
+		}
+		if ( in_array( $self->build(), $state['builds'], true ) ) {
+			return $steps;
+		}
 		foreach ( $self->pages as $route => $page ) {
 			$entry = $state['pages'][ $route ] ?? null;
 			if ( in_array( $page['digest'], $entry['applied'] ?? array(), true ) ) {
@@ -133,10 +274,11 @@ final class ContentPages {
 			}
 			$was   = $entry['status'] ?? 'publish';
 			$post  = null !== $entry ? get_post( $entry['post'] ) : $self->lost( $route );
-			$hides = $post instanceof \WP_Post && 'publish' === $was && 'publish' !== $page['status'] && 'publish' === $post->post_status;
+			$held  = self::held( $post );
+			$hides = $post instanceof \WP_Post && self::hides( $post, $was, $page['status'], $held );
 			if ( null === $entry && $post instanceof \WP_Post ) {
 				$steps[] = Runtime::step( $hides ? 'page.adopt-hide' : 'page.adopt', 'content:' . $route, array( 'post' => $post->ID ) );
-			} elseif ( null !== $entry && ( ! $post instanceof \WP_Post || self::fingerprint( $post ) !== $entry['stored'] ) ) {
+			} elseif ( null !== $entry && ( ! $post instanceof \WP_Post || self::fingerprint( $post, $held ) !== $entry['stored'] ) ) {
 				if ( $hides ) {
 					$steps[] = Runtime::step( 'page.hide', 'content:' . $route, array( 'post' => $post->ID ) );
 				}
@@ -148,18 +290,23 @@ final class ContentPages {
 		return $steps;
 	}
 
-	/** init: stores this build's file versions, once, whichever request comes first. */
-	public function store(): void {
-		if ( $this->plugin->unavailable() !== null || in_array( $this->build(), $this->state()['builds'], true ) ) {
-			return;
+	private function current( array $state ): bool {
+		return in_array( $this->build(), $state['builds'], true ) && array() === $this->moved( $state );
+	}
+
+	/** init: stores this build's file versions, once, whichever request comes first. Returns what failed. */
+	public function store(): ?string {
+		if ( $this->plugin->unavailable() !== null || $this->current( $this->state() ) ) {
+			return null;
 		}
-		Migrator::upgrade(
+		$problem = Migrator::upgrade(
 			$this->plugin->connection(),
 			$this->option(),
-			fn (): bool => in_array( $this->build(), $this->state( true )['builds'], true ),
+			fn (): bool => $this->current( $this->state( true ) ),
 			fn () => $this->apply(),
 		);
 		unset( $this->byPost[ get_current_blog_id() ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		return $problem;
 	}
 
 	private function apply(): void {
@@ -174,8 +321,9 @@ final class ContentPages {
 				if ( isset( $page['sourceHash'] ) && end( $applied ) === $page['digest'] ) {
 					$state['pages'][ $route ]['sourceHash'] = $page['sourceHash'];
 					$post                                   = get_post( $entry['post'] );
-					if ( $post instanceof \WP_Post && self::fingerprint( $post ) !== $entry['stored'] && self::matches_source( $route, $page, $post ) ) {
-						$state['pages'][ $route ]['stored'] = self::fingerprint( $post );
+					$held                                   = self::held( $post );
+					if ( $post instanceof \WP_Post && self::fingerprint( $post, $held ) !== $entry['stored'] && self::matches_source( $route, $page, $post, $held ) ) {
+						$state['pages'][ $route ]['stored'] = self::fingerprint( $post, $held );
 					}
 				}
 				continue;
@@ -186,6 +334,7 @@ final class ContentPages {
 			// A record from before statuses were kept, or an adopted Page, counts as public.
 			$was  = $entry['status'] ?? 'publish';
 			$post = null !== $entry ? get_post( $entry['post'] ) : $this->lost( $route );
+			$held = self::held( $post );
 			if ( null === $entry && $post instanceof \WP_Post ) {
 				// A Page this route stored before the site lost its record of it: adopted as it is.
 				$state['pages'][ $route ] = array(
@@ -194,15 +343,15 @@ final class ContentPages {
 					'stored'  => '',
 					'status'  => $page['status'],
 				);
-				$this->hide( $post, $was, $page['status'] );
+				$this->hide( $post, $was, $page['status'], $held );
 				$this->keep( $state );
 				continue;
 			}
-			if ( null !== $entry && ( ! $post instanceof \WP_Post || self::fingerprint( $post ) !== $entry['stored'] ) ) {
+			if ( null !== $entry && ( ! $post instanceof \WP_Post || self::fingerprint( $post, $held ) !== $entry['stored'] ) ) {
 				// A publish of the exact source exported by sync establishes a fresh base without
 				// rewriting the post. An editor saving again meanwhile keeps the newer revision.
-				if ( $post instanceof \WP_Post && self::matches_source( $route, $page, $post ) ) {
-					$state['pages'][ $route ]['stored']     = self::fingerprint( $post );
+				if ( $post instanceof \WP_Post && self::matches_source( $route, $page, $post, $held ) ) {
+					$state['pages'][ $route ]['stored']     = self::fingerprint( $post, $held );
 					$state['pages'][ $route ]['sourceHash'] = $page['sourceHash'];
 				} else {
 					error_log( "[spacepress] $file changed, but its Page was edited on the site; the site keeps its version" );
@@ -210,7 +359,7 @@ final class ContentPages {
 				$state['pages'][ $route ]['applied'] = $history;
 				$state['pages'][ $route ]['status']  = $page['status'];
 				if ( $post instanceof \WP_Post ) {
-					$this->hide( $post, $was, $page['status'] );
+					$this->hide( $post, $was, $page['status'], $held );
 				}
 				$this->keep( $state );
 				continue;
@@ -224,55 +373,86 @@ final class ContentPages {
 				error_log( "[spacepress] $file was not stored: " . $error->getMessage() );
 				continue;
 			}
-			$fields   = array(
+			// A Page nobody has edited, so not public until now for its file, a guard or its layouts.
+			$hold   = 'publish' === $page['status'] && '' === (string) $post?->post_password
+				&& $this->holds( $page, 'publish' !== $post?->post_status );
+			$fields = array(
 				'post_title'   => $page['title'],
 				'post_excerpt' => (string) ( $page['description'] ?? '' ),
 				'post_content' => $content,
-				'post_status'  => $page['status'],
+				'post_status'  => $hold ? 'private' : $page['status'],
 			);
-			$prev_rev = $post instanceof \WP_Post ? RevisionVersions::latestId( $post->ID ) : 0;
-			$meta_in  = array( self::META => $route );
-			if ( '' !== $footnotes ) {
-				$meta_in['footnotes'] = $footnotes;
-			}
-			$id = self::save(
-				$post instanceof \WP_Post ? array( 'ID' => $post->ID ) + $fields : $fields + array(
-					'post_type'      => 'page',
-					'post_name'      => $page['slug'],
-					'comment_status' => 'closed',
-					'ping_status'    => 'closed',
-					'meta_input'     => $meta_in,
-				)
-			);
-			if ( $post instanceof \WP_Post ) {
-				if ( '' !== $footnotes ) {
-					update_post_meta( $id, 'footnotes', wp_slash( $footnotes ) );
-				} else {
-					delete_post_meta( $id, 'footnotes' );
-				}
-				// Keep any new post-update revision in sync with the updated footnotes meta without
-				// touching the pre-update revision saved before the change.
-				$latest_rev = RevisionVersions::latestId( $id );
-				if ( $latest_rev > 0 && $latest_rev !== $prev_rev ) {
-					if ( '' !== $footnotes ) {
-						update_metadata( 'post', $latest_rev, 'footnotes', wp_slash( $footnotes ) );
-					} else {
-						delete_metadata( 'post', $latest_rev, 'footnotes' );
+			$stored = $this->plugin->connection()->transaction(
+				function () use ( $route, $page, $post, $held, $hold, $fields, $footnotes ): ?array {
+					$now = $post instanceof \WP_Post ? $this->lock( $post->ID ) : null;
+					if ( self::fingerprint( $now, self::held( $now ) ) !== self::fingerprint( $post, $held ) || $now?->post_password !== $post?->post_password ) {
+						return null;
 					}
+					$prev_rev = $post instanceof \WP_Post ? RevisionVersions::latestId( $post->ID ) : 0;
+					// Before the route: a Page found by its route always says whether it is held.
+					$meta_in = ( $hold ? array( self::HELD => '1' ) : array() ) + array( self::META => $route );
+					if ( $hold && $post instanceof \WP_Post ) {
+						update_post_meta( $post->ID, self::HELD, '1' );
+					}
+					if ( '' !== $footnotes ) {
+						$meta_in['footnotes'] = $footnotes;
+					}
+					$id = self::save(
+						$post instanceof \WP_Post ? array( 'ID' => $post->ID ) + $fields : $fields + array(
+							'post_type'      => 'page',
+							'post_name'      => $page['slug'],
+							'comment_status' => 'closed',
+							'ping_status'    => 'closed',
+							'meta_input'     => $meta_in,
+						)
+					);
+					if ( $post instanceof \WP_Post ) {
+						if ( ! $hold ) {
+							delete_post_meta( $id, self::HELD );
+						}
+						if ( '' !== $footnotes ) {
+							update_post_meta( $id, 'footnotes', wp_slash( $footnotes ) );
+						} else {
+							delete_post_meta( $id, 'footnotes' );
+						}
+						// Keep any new post-update revision in sync with the updated footnotes meta without
+						// touching the pre-update revision saved before the change.
+						$latest_rev = RevisionVersions::latestId( $id );
+						if ( $latest_rev > 0 && $latest_rev !== $prev_rev ) {
+							if ( '' !== $footnotes ) {
+								update_metadata( 'post', $latest_rev, 'footnotes', wp_slash( $footnotes ) );
+							} else {
+								delete_metadata( 'post', $latest_rev, 'footnotes' );
+							}
+						}
+					}
+					return array( $id, self::fingerprint( get_post( $id ), $hold ) );
 				}
+			);
+			if ( null === $stored ) {
+				// Someone edited the Page since it was read: decide again. What is stored so far is kept.
+				$this->apply();
+				return;
 			}
 			$state['pages'][ $route ] = array(
-				'post'       => $id,
+				'post'       => $stored[0],
 				'applied'    => $history,
-				'stored'     => self::fingerprint( get_post( $id ) ),
+				'stored'     => $stored[1],
 				'sourceHash' => $page['sourceHash'] ?? null,
 				'status'     => $page['status'],
 			);
 			// Each Page as it lands: a failure later in the loop leaves no Page the record doesn't know.
 			$this->keep( $state );
 		}
-		$state['builds'] = array_slice( array( ...$state['builds'], $this->build() ), -self::HISTORY );
-		$this->keep( $state );
+		// A layout can read a Page stored after the one it decided about.
+		AppRouter::instance()?->layouts_changed();
+		foreach ( $this->moved( $state ) as $route => $hold ) {
+			$this->hold( $this->pages[ $route ], $state['pages'][ $route ], $hold );
+		}
+		if ( ! in_array( $this->build(), $state['builds'], true ) ) {
+			$state['builds'] = array_slice( array( ...$state['builds'], $this->build() ), -self::HISTORY );
+			$this->keep( $state );
+		}
 	}
 
 	private function keep( array $state ): void {
@@ -283,17 +463,26 @@ final class ContentPages {
 	 * The one change a new file version makes to a Page the site edited: when the file newly says
 	 * the page is not public (`status: draft`, or a layout `guard` above it), a published Page
 	 * takes that status. Its content stays the site's, and an editor can publish it again; without
-	 * this, WordPress's REST API and sitemap would keep showing a page the code took away.
+	 * this, WordPress's REST API and sitemap would keep showing a page the code took away. So does
+	 * a Page `$held` private for its layouts, which was published before. A new guard also takes a
+	 * Page whose file was a draft an editor published.
 	 */
-	private function hide( \WP_Post $post, string $was, string $status ): void {
-		if ( 'publish' === $was && 'publish' !== $status && 'publish' === $post->post_status ) {
-			self::save(
-				array(
-					'ID'          => $post->ID,
-					'post_status' => $status,
-				)
-			);
+	private function hide( \WP_Post $post, string $was, string $status, bool $held ): void {
+		if ( ! self::hides( $post, $was, $status, $held ) ) {
+			return;
 		}
+		self::save(
+			array(
+				'ID'          => $post->ID,
+				'post_status' => $status,
+			)
+		);
+		delete_post_meta( $post->ID, self::HELD );
+	}
+
+	private static function hides( \WP_Post $post, string $was, string $status, bool $held ): bool {
+		$closes = 'publish' !== $status && ( 'publish' === $was || ( 'draft' === $was && 'private' === $status ) );
+		return $closes && ( 'publish' === $post->post_status || ( $held && 'private' === $post->post_status ) );
 	}
 
 	/**
@@ -331,6 +520,8 @@ final class ContentPages {
 	 * @param array<string, mixed> $post
 	 */
 	private static function save( array $post ): int {
+		$saving       = self::$saving;
+		self::$saving = true;
 		kses_remove_filters();
 		try {
 			$id = EditorSave::asSystem(
@@ -340,6 +531,7 @@ final class ContentPages {
 			);
 		} finally {
 			kses_init();
+			self::$saving = $saving;
 		}
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'cannot store a content page: ' . $id->get_error_message() );
@@ -348,12 +540,15 @@ final class ContentPages {
 		return (int) $id;
 	}
 
-	/** What an editor can change: any difference from the stored value means the site edited it. */
-	private static function fingerprint( ?\WP_Post $post ): string {
+	/**
+	 * What an editor can change: any difference from the stored value means the site edited it. A Page
+	 * `$held` private counts as published, so holding it is no edit and an editor's own private is.
+	 */
+	private static function fingerprint( ?\WP_Post $post, bool $held ): string {
 		if ( null === $post ) {
 			return '';
 		}
-		$parts     = array( $post->post_title, $post->post_excerpt, $post->post_content, $post->post_status );
+		$parts     = array( $post->post_title, $post->post_excerpt, $post->post_content, $held && 'private' === $post->post_status ? 'publish' : $post->post_status );
 		$footnotes = (string) get_post_meta( $post->ID, 'footnotes', true );
 		if ( '' !== $footnotes ) {
 			$parts[] = $footnotes;
@@ -369,14 +564,14 @@ final class ContentPages {
 			&& current_user_can( 'edit_pages' ) && AgentScope::may( 'personal' ) && null === CoreAccess::collection( 'page' );
 	}
 
-	private static function exportable( array $page, \WP_Post $post ): bool {
+	private static function exportable( array $page, \WP_Post $post, bool $held ): bool {
 		return isset( $page['file'], $page['sourceHash'] ) && ( 'publish' === $page['status']
 			|| ( 'draft' === $page['status'] && false === ( $page['guarded'] ?? true ) ) )
-			&& 'page' === $post->post_type && 'publish' === $post->post_status && '' === $post->post_password;
+			&& 'page' === $post->post_type && ( $held ? 'private' : 'publish' ) === $post->post_status && '' === $post->post_password;
 	}
 
-	private static function matches_source( string $route, array $page, \WP_Post $post ): bool {
-		if ( ! self::exportable( $page, $post ) ) {
+	private static function matches_source( string $route, array $page, \WP_Post $post, bool $held ): bool {
+		if ( ! self::exportable( $page, $post, $held ) ) {
 			return false;
 		}
 		try {
@@ -456,7 +651,7 @@ final class ContentPages {
 		foreach ( array_slice( $self->pages, $after, 50, true ) as $route => $page ) {
 			$entry = $state['pages'][ $route ] ?? null;
 			$post  = null === $entry ? null : get_post( $entry['post'] );
-			if ( ! $post instanceof \WP_Post || ! self::exportable( $page, $post ) || self::fingerprint( $post ) === $entry['stored']
+			if ( ! $post instanceof \WP_Post || ! self::exportable( $page, $post, self::held( $post ) ) || self::fingerprint( $post, self::held( $post ) ) === $entry['stored']
 				|| ! current_user_can( 'read_post', $post->ID ) || ! current_user_can( 'edit_post', $post->ID ) ) {
 				continue;
 			}
@@ -506,8 +701,9 @@ final class ContentPages {
 			return null;
 		}
 		$editor = self::editor( $post );
-		// A guarded route stores its Page private; the router's guard already admitted this viewer.
-		$public = 'publish' === $post->post_status || ( 'private' === $post->post_status && ( $this->pages[ $route ]['status'] ?? null ) === 'private' );
+		// Private for its guard or its layouts: the router runs both around it, for this viewer.
+		$public = 'publish' === $post->post_status || ( 'private' === $post->post_status
+			&& ( 'private' === ( $this->pages[ $route ]['status'] ?? null ) || self::held( $post ) ) );
 		if ( ! $public && ! $editor ) {
 			return null;
 		}

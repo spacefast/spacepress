@@ -390,14 +390,14 @@ final class Editing {
 	}
 
 	/**
-	 * Whether page #2 still is what `wp_install_defaults()` wrote: its content, fields and meta. Its
-	 * dashboard link names this site's address now, or the one it was installed at, which the guid keeps.
-	 * Anything else, another WordPress version's markup too, makes the page the owner's: showing the
-	 * sample page does less harm than hiding someone's own.
+	 * Whether page #2 still is what `wp_install_defaults()` wrote: its content, fields and meta, with
+	 * a dashboard link to this site's admin and no comments. Anything else makes the page the owner's,
+	 * another WordPress version's markup and a former address too: showing the sample page does less harm
+	 * than hiding someone's own.
 	 */
 	private static function is_installer_sample( \WP_Post $post ): bool {
 		if ( 'publish' !== $post->post_status || '' !== $post->post_excerpt || '' !== $post->post_password
-			|| 0 !== (int) $post->post_parent || 0 !== (int) $post->menu_order || 'closed' !== $post->comment_status ) {
+			|| 0 !== (int) $post->post_parent || 0 !== (int) $post->menu_order || 'closed' !== $post->comment_status || 0 !== (int) $post->comment_count ) {
 			return false;
 		}
 		// The stored rows, not get_post_meta(), whose filters may answer anything. The editor's lock says
@@ -420,15 +420,13 @@ final class Editing {
 				$paragraph( __( 'As a new WordPress user, you should go to <a href="%s">your dashboard</a> to delete this page and create new pages for your content. Have fun!' ) ),
 			)
 		);
-		foreach ( array( admin_url(), str_replace( '/?page_id=2', '/wp-admin/', $post->guid ) ) as $dashboard ) {
-			foreach ( array( 'http', 'https' ) as $scheme ) {
-				if ( str_replace( '%s', set_url_scheme( $dashboard, $scheme ), $installed ) === $post->post_content ) {
-					return true;
-				}
-			}
+		$dashboard = admin_url();
+		if ( ! is_string( $dashboard ) ) { // A plugin's filter may answer anything.
+			return false;
 		}
+		$address = preg_replace( '#^https?:#', '', $dashboard );
 
-		return false;
+		return in_array( $post->post_content, array( str_replace( '%s', "http:$address", $installed ), str_replace( '%s', "https:$address", $installed ) ), true );
 	}
 
 	public static function pages_relevant( Plugin $plugin ): bool {

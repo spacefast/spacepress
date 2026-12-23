@@ -590,7 +590,7 @@ foreach ( array(
 	eq( "a sample page with $how text is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
 	eq( "a sample page with $how text shows Pages in the admin menu", Editing::pages_relevant( $plugin ), true );
 }
-// A site that moved keeps the address it was installed at in the page's link and guid.
+// The guid an import brings along does not vouch for the link.
 $installed_guid = get_post( 2 )->guid;
 $wpdb->update(
 	$wpdb->posts,
@@ -601,7 +601,7 @@ $wpdb->update(
 	array( 'ID' => 2 )
 );
 clean_post_cache( 2 );
-eq( 'the installer\'s page of a site that moved is still untouched', Editing::untouched_starter_page( get_post( 2 ) ), true );
+eq( 'a sample page linking to another site is the owner\'s, whatever its guid', Editing::untouched_starter_page( get_post( 2 ) ), false );
 $wpdb->update(
 	$wpdb->posts,
 	array(
@@ -623,6 +623,7 @@ foreach ( array(
 	'post_parent'    => 3,
 	'menu_order'     => 4,
 	'comment_status' => 'open',
+	'comment_count'  => 1,
 ) as $field => $value ) {
 	$before = get_post( 2 )->$field;
 	$wpdb->update( $wpdb->posts, array( $field => $value ), array( 'ID' => 2 ) );
@@ -631,6 +632,16 @@ foreach ( array(
 	$wpdb->update( $wpdb->posts, array( $field => $before ), array( 'ID' => 2 ) );
 	clean_post_cache( 2 );
 }
+// The same page over the other scheme, and an address filter that answers nonsense.
+$other_scheme = str_starts_with( admin_url(), 'https:' ) ? 'http' : 'https';
+$wpdb->update( $wpdb->posts, array( 'post_content' => str_replace( admin_url(), set_url_scheme( admin_url(), $other_scheme ), $sample_text ) ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+eq( "a sample page installed over $other_scheme is untouched", Editing::untouched_starter_page( get_post( 2 ) ), true );
+$wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+add_filter( 'admin_url', '__return_empty_array' );
+eq( 'an admin_url filter without an address leaves the page public', Editing::untouched_starter_page( get_post( 2 ) ), false );
+remove_filter( 'admin_url', '__return_empty_array' );
 // A plugin's metadata filter neither hides an owner's field nor breaks the request.
 update_post_meta( 2, 'opening_hours', '9-17' );
 foreach ( array( array(), false ) as $answer ) {

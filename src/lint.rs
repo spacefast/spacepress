@@ -758,7 +758,8 @@ fn has_clean_boundaries(slice: &str, start: usize, end: usize) -> bool {
     true
 }
 
-/// A file whose fixes couldn't be written. It is as it was; `changed` names the files fixed before it.
+/// A file whose fixes couldn't be written. It is as it was, unless [`crate::sync::rewrite`] had to write
+/// it in place: then it can be cut off. `changed` names the files fixed before it.
 #[cfg(feature = "cli")]
 #[derive(Debug)]
 pub struct FixError {
@@ -767,8 +768,8 @@ pub struct FixError {
     pub changed: Vec<String>,
 }
 
-/// Applies auto-fixes for `warnings` on disk, each file whole or not at all. Returns
-/// `(fixes_applied, files_modified)`.
+/// Applies auto-fixes for `warnings` on disk with [`crate::sync::rewrite`], and stops at the first file
+/// it can't write. Returns `(fixes_applied, files_modified)`.
 #[cfg(feature = "cli")]
 pub fn apply_fixes(warnings: &[Warning]) -> Result<(usize, usize), FixError> {
     let mut by_file: std::collections::BTreeMap<&Path, Vec<&Warning>> = std::collections::BTreeMap::new();

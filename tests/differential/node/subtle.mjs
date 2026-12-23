@@ -108,3 +108,14 @@ export async function webCryptoGenerated() {
   const rawKey = await subtle.importKey("raw", raw, pair.publicKey.algorithm, true, ["verify"]);
   return [pair.privateKey.extractable, pair.publicKey.extractable, signature.byteLength, await subtle.verify(params, imported, signature, data), raw.byteLength, await subtle.verify(params, rawKey, signature, data)];
 }
+
+export async function webCryptoUndefinedOptions() {
+  const data = new Uint8Array([1, 2, 3]);
+  const key = await subtle.importKey("raw", new Uint8Array(32), "AES-GCM", false, ["encrypt"]);
+  const encrypted = await subtle.encrypt({ name: "AES-GCM", iv: new Uint8Array(12), additionalData: undefined, tagLength: undefined }, key, data);
+  const hmac = await subtle.importKey("raw", data, { name: "HMAC", hash: "SHA-256", length: undefined }, false, ["sign"]);
+  const pair = await subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { kty, crv, x, y } = await subtle.exportKey("jwk", pair.privateKey);
+  const publicKey = await subtle.importKey("jwk", { kty, crv, x, y, d: undefined }, pair.publicKey.algorithm, true, ["verify"]);
+  return [hex(encrypted), hmac.algorithm.length, publicKey.type];
+}

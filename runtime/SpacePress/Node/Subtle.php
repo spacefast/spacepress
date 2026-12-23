@@ -380,7 +380,8 @@ final class Subtle implements Dispatch {
 	}
 
 	private static function algorithm( mixed $algorithm ): array {
-		$options = $algorithm instanceof JsObject ? $algorithm->p : array();
+		// An optional parameter set to undefined is absent.
+		$options = $algorithm instanceof JsObject ? array_filter( $algorithm->p, static fn ( mixed $value ): bool => JsUndefined::Value !== $value ) : array();
 		$name    = $algorithm instanceof JsObject ? ( $options['name'] ?? null ) : $algorithm;
 		if ( ! is_string( $name ) ) {
 			throw new JsError( 'Algorithm name must be a string', 'TypeError' );
@@ -456,7 +457,7 @@ final class Subtle implements Dispatch {
 			'jwk' => ! $data instanceof JsObject ? throw new JsError( 'JWK must be an object', 'TypeError' ) : (
 				in_array( $name, array( 'HKDF', 'PBKDF2' ), true )
 					? throw new JsError( 'Unsupported key format', 'NotSupportedError' )
-					: ( $secret ? 'secret' : ( isset( $data->p['d'] ) ? 'private' : 'public' ) )
+					: ( $secret ? 'secret' : ( JsUndefined::Value !== ( $data->p['d'] ?? JsUndefined::Value ) ? 'private' : 'public' ) )
 			),
 			default => throw new JsError( 'Invalid key format', 'TypeError' ),
 		};

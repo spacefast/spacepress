@@ -4899,14 +4899,6 @@ fn rejects_phase2_static_contracts() {
         ("return 'ab'.bold() === 'ab';", "render the text with JSX"),
         ("return 'ab'.link('/') === 'ab';", "render the text with JSX"),
         (
-            "return new Set([1]).union(new Set([2])).size > 1;",
-            "write `new Set([...a, ...b])`",
-        ),
-        (
-            "return new Set([1]).isSubsetOf(new Set([1]));",
-            "write `[...a].every((v) => b.has(v))`",
-        ),
-        (
             "return 'ab'.lastIndexOf('b', Number(undefined)) === 1;",
             "position must be a literal number, null or undefined",
         ),

@@ -4121,7 +4121,7 @@ fn missing_reads_cannot_satisfy_nullable_required_arguments() {
 #[test]
 fn unsupported_native_properties_are_not_fabricated_as_undefined() {
     let tmp = tempfile::tempdir().unwrap();
-    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
+    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function call(run){try{return run();}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),call(()=>get({s:new Set()},'s').union(new Set())),call(()=>get({t:'x'},'t').bold()),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress';import {probe} from './sp/helper.js';const __probe = mutation({}, ()=>probe()); export { __probe as probe }; export default defineConfig({ name:'nativeproperties' });").unwrap();
     let content = build_wp(tmp.path());
     let result = run_probe(&content, "nativeproperties", ANONYMOUS);
@@ -4130,6 +4130,8 @@ fn unsupported_native_properties_are_not_fabricated_as_undefined() {
         json!([
             ["TypeError", "Unsupported built-in set.union"],
             ["TypeError", "Unsupported built-in array.copyWithin"],
+            ["TypeError", "Unsupported built-in set.union"],
+            ["TypeError", "Unsupported built-in string.bold"],
             "undefined",
             2,
             "undefined"
@@ -4989,6 +4991,65 @@ fn commonjs_whole_receiver_refusal_uses_the_source_name() {
         "{diagnostic}"
     );
     assert!(!report.to_string().contains("%commonjs-this"), "{report}");
+}
+
+/// Compiles the expression each refusal of an ES2025 Set method suggests, and compares it with the
+/// method itself in Node, order included.
+#[test]
+fn suggested_set_expressions_match_the_native_methods() {
+    let operands = [
+        "new Set([3, 1])",
+        "new Set([7, 3, 1])",
+        "new Set([7, 3, 2, 1])",
+        "new Set([8, 9])",
+        "new Map([[3, 30], [1, 10]])",
+        "new Map([[7, 70], [3, 30], [2, 20], [1, 10]])",
+    ];
+    let mut app = String::from("import { defineConfig, mutation } from 'spacepress';\n");
+    let mut native = Vec::new();
+    for method in [
+        "union",
+        "intersection",
+        "difference",
+        "symmetricDifference",
+        "isSubsetOf",
+        "isSupersetOf",
+        "isDisjointFrom",
+    ] {
+        let report = refused(format!(
+            "import {{ defineConfig, mutation }} from 'spacepress'; export const probe = mutation({{}}, () => {{ const a = new Set([1]); const b = new Set([2]); a.{method}(b); return 1; }}); export default defineConfig({{ name: 'refused' }});"
+        ))
+        .to_string();
+        let (_, hint) = report.split_once("`b` must be a Set or Map: write `").expect(&report);
+        let suggested = hint.split('`').next().unwrap();
+        let result = if method.starts_with("is") {
+            suggested.to_string()
+        } else {
+            format!("[...{suggested}]")
+        };
+        for (i, b) in operands.iter().enumerate() {
+            app += &format!(
+                "export const {method}{i} = mutation({{}}, () => {{ const a = new Set([1, 2, 3]); const b = {b}; return {result}; }});\n"
+            );
+            native.push(format!(
+                "{method}{i}: {{ data: plain(new Set([1, 2, 3]).{method}({b})) }}"
+            ));
+        }
+    }
+    app += "export default defineConfig({ name: 'set-hints' });\n";
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("spacepress.config.ts"), app).unwrap();
+    let node = Command::new("node")
+        .arg("-e")
+        .arg(format!(
+            "const plain = value => value instanceof Set ? [...value] : value; console.log(JSON.stringify({{ {} }}))",
+            native.join(", ")
+        ))
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    assert_eq!(run_all_actions(&build_wp(tmp.path()), "set-hints", ANONYMOUS), expected);
 }
 
 #[test]

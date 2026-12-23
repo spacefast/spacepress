@@ -10,7 +10,7 @@ const unsupported = { name: "Error", code: "ERR_OSSL_UNSUPPORTED" };
 
 function encrypted(pem) {
   const write = (format, passphrase) => createPrivateKey(pem).export({ type: "pkcs8", cipher: "aes-256-cbc", format, passphrase });
-  return { pem: write("pem", "secret"), der: write("der", "secret").toString("base64"), long: write("pem", "p".repeat(1024)) };
+  return { pem: write("pem", "secret"), der: write("der", "secret").toString("base64"), long: write("pem", "p".repeat(1024)), empty: write("pem", "") };
 }
 
 export function inputFor(name) {
@@ -33,6 +33,8 @@ export function inputFor(name) {
       };
     case "encryptedKeys":
       return { rsa: encrypted(rsaPrivate), ec: encrypted(ecPrivate), ed: encrypted(edPrivate) };
+    case "legacyEncryptedKey":
+      return { pem: createPrivateKey(rsaPrivate).export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "secret" }) };
     default:
       return {};
   }
@@ -74,6 +76,10 @@ export function check(name, input, expected, actual) {
       assert.equal(privateDecrypt(rsaPrivate, from64(actual[1])).toString(), note);
       assert.equal(actual[2][0], note);
       assert.equal(privateDecrypt({ key: rsaPrivate, oaepHash: "sha256" }, from64(actual[2][1])).toString(), note);
+      break;
+    case "legacyEncryptedKey":
+      // SpacePress doesn't read the PEM format with Proc-Type and DEK-Info headers.
+      assert.deepEqual([expected, actual], ["private", "refused"]);
       break;
     default:
       assert.deepEqual(actual, expected);

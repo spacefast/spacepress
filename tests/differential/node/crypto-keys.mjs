@@ -213,7 +213,9 @@ export function encryptedKeys(input) {
       ...[undefined, "", "wrong", "secret\0x", 1, null].map((passphrase) => opens({ key: encrypted.pem, passphrase })),
       opens({ key: encrypted.long, passphrase: "p".repeat(1024) }),
       opens({ key: encrypted.long, passphrase: "p".repeat(1024) + "x" }),
-      opens({ key: plain, passphrase: "unused" }),
+      opens({ key: encrypted.empty, passphrase: "p".repeat(1025) }),
+      opens({ key: plain, passphrase: "unused" }), opens({ key: plain, passphrase: "p".repeat(1025) }),
+      createPublicKey({ key: createPublicKey(plain).export(pem("spki")), passphrase: "p".repeat(1025) }).equals(createPublicKey(plain)),
     ];
   });
 }
@@ -228,4 +230,8 @@ export function exportPassphrase() {
     refused(privateKey, { ...pem("pkcs8"), cipher: undefined, passphrase: undefined }),
     refused(createPublicKey(rsaPublic), { ...pem("spki"), passphrase: "secret" }),
   ];
+}
+
+export function legacyEncryptedKey(input) {
+  try { return createPrivateKey({ key: input.pem, passphrase: "secret" }).type; } catch { return "refused"; }
 }

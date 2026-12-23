@@ -390,10 +390,8 @@ final class KeyObject implements Dispatch, \Stringable {
 		}
 		// An empty passphrase keeps OpenSSL from prompting on encrypted PEMs.
 		$passphrase = JsUndefined::Value === $passphrase ? '' : self::input_bytes( $passphrase, $encoding );
-		// PHP ignores what follows the first 1,024 bytes. Node refuses a longer passphrase.
-		if ( strlen( $passphrase ) > 1024 ) {
-			throw self::unsupported( 'Private key passphrases are limited to 1,024 bytes' );
-		}
+		// PHP reads only the first 1,024 bytes, so a longer passphrase must never open a key. One that needs none ignores it.
+		$passphrase   = strlen( $passphrase ) > 1024 ? random_bytes( 32 ) : $passphrase;
 		$bytes        = self::bounded( self::input_bytes( $input, $encoding ) );
 		$implicit_der = JsUndefined::Value === $format && ! is_string( $input ) && str_starts_with( $bytes, "\x30" );
 		if ( 'der' === $format || $implicit_der ) {

@@ -392,7 +392,7 @@ final class WpFiles implements IndexedFileStorage {
 			// directly in one statement (avoiding the S-to-X upgrade deadlock of INSERT IGNORE +
 			// FOR UPDATE). On SQLite, running this write statement materializes any deferred
 			// db()->reading() transaction into BEGIN IMMEDIATE before the quota SUM executes.
-			$this->db->run(
+			$this->db->run_shared(
 				'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`, `retired`) VALUES (0, NULL, 1) ON DUPLICATE KEY UPDATE `retired` = VALUES(`retired`)'
 			);
 			return $fn();

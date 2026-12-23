@@ -121,3 +121,22 @@ test("compiled arithmetic on stored and input integers past 2^53 matches JS; loo
   assert.equal(res.status, 200, JSON.stringify(json));
   assert.deepEqual(json.data, [n - 1, n + 1, n - 1, n * 1, -n, n + 1, m + 1, m - n, n + m, String(n + 0), Number(row.id)]);
 });
+
+// MariaDB refuses a write to a row that changed after the transaction read it (innodb_snapshot_isolation).
+for (const swallow of [false, true]) {
+  test(`concurrent calls that read and then write one row: one is saved, the others get a 409${swallow ? ", also when the action catches the error" : ""}`, async () => {
+    const { id } = await ok("POST", "/big_counts", { as: "editor", body: { n: 1 } });
+    const { id: other } = await ok("POST", "/big_counts", { as: "editor", body: { n: 1 } });
+    const calls = await Promise.all(Array.from({ length: 5 }, () => http("POST", `${api}/actions/slowCount`, { as: "editor", body: { id, other, swallow } })));
+    assert.deepEqual(calls.map((r) => `${r.status} ${r.json.code ?? ""}`.trim()).sort(), ["200", ...Array(4).fill("409 conflict")]);
+    const n = async (row: number) => (await ok("GET", `/big_counts/${row}`, { as: "editor" })).n;
+    assert.deepEqual([await n(id), await n(other)], [2, 1]);
+  });
+}
+
+test("concurrent writes to different rows never conflict", async () => {
+  const rows = await Promise.all(Array.from({ length: 12 }, (_, i) => http("POST", `${api}/guest_notes`, { as: "editor", body: { body: `Parallel ${run} ${i}` } })));
+  assert.deepEqual(rows.map((r) => r.status), Array(12).fill(201));
+  const edits = await Promise.all(rows.map((r) => http("PATCH", `${api}/guest_notes/${r.json.data.id}`, { as: "editor", body: { body: `Edited ${run}` } })));
+  assert.deepEqual(edits.map((r) => r.status), Array(12).fill(200));
+});

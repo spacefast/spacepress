@@ -341,7 +341,19 @@ final class Purges {
 		$plugin = Plugin::instance();
 		if ( null !== $plugin && self::listening() ) {
 			if ( $urls instanceof \Closure ) {
-				self::$lookups[] = $urls;
+				$blog            = get_current_blog_id();
+				self::$lookups[] = static function () use ( $plugin, $urls, $blog ): array {
+					// The write may have been made on another blog than the one the request ends on.
+					$switched = get_current_blog_id() !== $blog && switch_to_blog( $blog );
+					try {
+						$plugin->app(); // the read index is read through the app's store
+						return self::paths( $urls() );
+					} finally {
+						if ( $switched ) {
+							restore_current_blog();
+						}
+					}
+				};
 				$urls            = array();
 			}
 			self::add( $plugin, $urls, false );
@@ -387,9 +399,11 @@ final class Purges {
 			try {
 				// Stop renders that started before the commit before reading the index.
 				// Renders that published earlier are now visible to the primary lookup.
-				\SpacePress\Render\ImageCache::purge( array() );
+				if ( false !== has_action( 'sp_purge_urls', array( \SpacePress\Render\ImageCache::class, 'purge' ) ) ) {
+					\SpacePress\Render\ImageCache::purge( array() );
+				}
 				foreach ( self::$lookups as $lookup ) {
-					foreach ( self::paths( $lookup() ) as $path ) {
+					foreach ( $lookup() as $path ) {
 						self::$paths[ $path ] = true;
 					}
 				}
@@ -464,6 +478,7 @@ final class Purges {
 
 	private static function planned_post( Plugin $plugin, ?\WP_Post $post ): void {
 		if ( $post instanceof \WP_Post && 'revision' !== $post->post_type && ! wp_is_post_autosave( $post ) ) {
+			ContentPages::written( $post );
 			self::add( $plugin, self::planned_kind_urls( $plugin, 'postType', $post->post_type ), false );
 		}
 	}

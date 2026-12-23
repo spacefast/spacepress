@@ -461,14 +461,14 @@ final class Cache {
 	 */
 	public static function globalWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::listening() ) {
-			self::changed( 'global:' . $name, '*' );
+			self::changed( 'global:' . $name, '*', true );
 		}
 	}
 
 	/** A compiled WordPress option was added, changed or deleted. */
 	public static function optionWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::listening() ) {
-			self::changed( 'option:' . $name, '*' );
+			self::changed( 'option:' . $name, '*', true );
 		}
 	}
 
@@ -486,14 +486,15 @@ final class Cache {
 		self::changed( $collection, (string) ( $row[ $pk ] ?? $previous[ $pk ] ?? '' ) );
 	}
 
-	private static function changed( string $key, string $item ): void {
-		$images = false !== has_action( 'sp_purge_urls', array( ImageCache::class, 'purge' ) );
+	/** @param bool $stored the write may stand already (an option saved outside a transaction): finding what it changed must not fail it */
+	private static function changed( string $key, string $item, bool $stored = false ): void {
+		$later  = $stored || false !== has_action( 'sp_purge_urls', array( ImageCache::class, 'purge' ) );
 		$limit  = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
-		$lookup = static function () use ( $key, $item, $images, $limit ): array {
+		$lookup = static function () use ( $key, $item, $later, $limit ): array {
 			$found = self::run(
 				'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?) LIMIT ' . $limit,
 				array( $key, '*', $item ),
-				$images
+				$later
 			);
 			return array(
 				...RoutePlan::urls( Plugin::instance(), $key ),
@@ -502,7 +503,7 @@ final class Cache {
 		};
 		// With private image files, do the lookup after commit on the primary. A first
 		// render might publish between the write transaction's snapshot and its commit.
-		\SpacePress\Wp\Purges::recorded( $images ? $lookup : $lookup() );
+		\SpacePress\Wp\Purges::recorded( $later ? $lookup : $lookup() );
 	}
 
 	/**
@@ -523,22 +524,25 @@ final class Cache {
 	}
 
 	/**
-	 * The query variants of an app page on record (`/faq/?page=2`), its twin's included: for a write
-	 * that changes the page at $path itself, whatever its render read.
-	 *
-	 * @return list<string> absolute URLs
+	 * The page at $path itself changed, whatever its render read: its query variants on record
+	 * (`/faq/?page=2`), its twin's included, join the write's announcement. The write names the page's
+	 * own address.
 	 */
-	public static function variants( string $path ): array {
+	public static function pageWritten( string $path ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches optionWritten().
 		if ( ! self::listening() ) {
-			return array();
+			return;
 		}
-		$urls = array();
-		foreach ( array( self::canonical( $path ), ( '/' === $path ? '/index' : $path ) . '.md' ) as $address ) {
-			$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "url" >= ? AND "url" < ?', array( $address . '?', $address . '@' ) );
-			array_push( $urls, ...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ) );
-		}
+		\SpacePress\Wp\Purges::recorded(
+			static function () use ( $path ): array {
+				$urls = array();
+				foreach ( array( self::canonical( $path ), ( '/' === $path ? '/index' : $path ) . '.md' ) as $address ) {
+					$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "url" >= ? AND "url" < ?', array( $address . '?', $address . '@' ), true );
+					array_push( $urls, ...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ) );
+				}
 
-		return $urls;
+				return $urls;
+			}
+		);
 	}
 
 	private static function canonical( string $path ): string {

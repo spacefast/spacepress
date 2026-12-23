@@ -207,8 +207,8 @@ final class EditableTsx {
 	}
 
 	/**
-	 * What a render read besides rows, without the edited text. Whether a redirect may be shared goes by
-	 * this: the text a page shows at its own address is no part of the redirect there.
+	 * What a render read besides rows, without the edited text. Whether the redirect to a page's one
+	 * address may be shared goes by this: the text shown there is no part of that redirect.
 	 *
 	 * @param list<string> $also
 	 * @return list<string>
@@ -535,17 +535,17 @@ final class EditableTsx {
 				$overrides[ $key ] = $attrs[ $key ];
 			}
 		}
-		if ( $overrides === $entry['overrides'] ) {
-			return;
+		// The same text saved again still purges: the last purge may not have reached the host.
+		if ( $overrides !== $entry['overrides'] ) {
+			$this->store( $route, $id, $overrides, $entry );
+			// The dispatch job and its Action Scheduler delivery must commit with the document.
+			GitDispatch::notify();
 		}
-		$this->store( $route, $id, $overrides, $entry );
-		// The dispatch job and its Action Scheduler delivery must commit with the document.
-		GitDispatch::notify();
 		// Purges collects URLs now and flushes them only after the transaction commits.
 		// The page's own address needs no record, and copies cached before text was recorded have none.
 		$url = home_url( $page['path'] );
 		Purges::announce( array( $url, trailingslashit( $url ) ) );
-		$this->plugin->app(); // the read index is read through the app's store
+		Cache::pageWritten( $page['path'] );
 		Cache::optionWritten( $this->option( $route ) );
 	}
 

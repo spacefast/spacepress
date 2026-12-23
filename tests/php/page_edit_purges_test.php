@@ -75,6 +75,8 @@ $site  = wpSite(
 					),
 					$route( 'copy', 'app/copy/page.tsx', 'code', array( 'search' => array() ) ),
 					$route( 'faq', 'app/faq/page.md', 'page', array(), array( 'contentKey' => '/faq' ) ),
+					$route( 'links', 'app/links/page.tsx', 'tsx', array( 'search' => array() ) ),
+					$route( 'go', 'app/go/page.tsx', 'code', array( 'search' => array() ) ),
 				),
 				'routeIndex'  => array(
 					'literal'         => array(
@@ -82,6 +84,8 @@ $site  = wpSite(
 						'/plain'  => 1,
 						'/copy'   => 2,
 						'/faq'    => 3,
+						'/links'  => 4,
+						'/go'     => 5,
 					),
 					'dynamic'         => array(),
 					'dynamicSpecs'    => array(),
@@ -103,6 +107,7 @@ $site  = wpSite(
 				'editableTsx' => array(
 					'offers' => $text( 'offers', 'Spring offers' ),
 					'plain'  => $text( 'plain', 'Plain text' ),
+					'links'  => $text( 'links', '/spring' ),
 				),
 				'files'       => array(
 					'app/offers/page.tsx' => $file(
@@ -119,6 +124,8 @@ $site  = wpSite(
 					),
 					'app/plain/page.tsx'  => $file( 'plain_page' ),
 					'app/copy/page.tsx'   => $file( 'copy_page' ),
+					'app/links/page.tsx'  => $file( 'links_page' ),
+					'app/go/page.tsx'     => $file( 'go_page' ),
 					'app/faq/page.md'     => $file( 'faq_page', array( 'metadata' => array( 'fn' => 'faq_metadata' ) ) ),
 				),
 			),
@@ -136,6 +143,8 @@ function heading( string $route, string $literal ): Html {
 function offers_page(): Html { return heading( 'offers', 'Spring offers' ); }
 function plain_page(): Html { return heading( 'plain', 'Plain text' ); }
 function copy_page(): Html { return heading( 'plain', 'Plain text' ); }
+function links_page(): Html { return heading( 'links', '/spring' ); }
+function go_page(): never { \SpacePress\Render\Halt::redirect( EditableTsx::text( 'links', 'heading_1', '/spring' ), 301 ); }
 function faq_page(): Html { return ContentPages::html( '/faq' ); }
 function faq_metadata(): \SpacePress\JsObject { return ContentPages::metadata( '/faq', array() ); }
 PHP,
@@ -151,6 +160,9 @@ PHP,
 			'host'    => <<<'PHP'
 <?php
 add_action( 'sp_purge_urls', static function ( array $paths ): void {
+	if ( $GLOBALS['test_purge_fails'] ?? false ) {
+		throw new RuntimeException( 'Host purge failed' );
+	}
 	$GLOBALS['test_purges'][] = $paths;
 } );
 PHP,
@@ -221,11 +233,11 @@ foreach ( array( '/faq/', '/faq/?page=2', '/faq.md?page=2', '/offers/?page=2' ) 
 	$get( $path );
 }
 eq( 'a query variant of a page.md page is shared', $get( '/faq/?page=2' ), array( 200, 'Questions', true ) );
-$page  = \SpacePress\Wp\ContentPages::pageId( '/faq' );
+$faq  = \SpacePress\Wp\ContentPages::pageId( '/faq' );
 $paths = $purged(
 	static fn () => wp_update_post(
 		array(
-			'ID'         => $page,
+			'ID'         => $faq,
 			'post_title' => 'Answers',
 		)
 	)
@@ -235,5 +247,51 @@ foreach ( array( '/faq/', '/faq/?page=2', '/faq.md?page=2' ) as $path ) {
 }
 check( 'and no other page\'s variants', ! in_array( '/offers/?page=2', $paths, true ), $paths );
 eq( 'the variant shows the new title', $get( '/faq/?page=2' ), array( 200, 'Answers', true ) );
+
+// A copy an earlier runtime cached: its variant is on record, without the text it shows.
+$get( '/offers/?page=2' );
+$site->exec( "DELETE FROM {prefix}sp__app_reads WHERE `kind` LIKE 'option:%'" );
+$paths = $purged( static fn () => $edit( 'offers', 'Early offers' ) );
+check( 'an edit purges a variant recorded before text was', in_array( '/offers/?page=2', $paths, true ), $paths );
+
+// A page that redirects to an address taken from another page's text.
+$go = static function () use ( $url ): array {
+	$response = wpHttp( "$url/go/" );
+	return array( $response['status'], $response['headers']['location'][0] ?? null, str_starts_with( $response['headers']['cache-control'][0] ?? '', 'public' ) );
+};
+eq( 'the redirect to the edited address is shared', $go(), array( 301, "$url/spring", true ) );
+$paths = $purged( static fn () => $edit( 'links', '/summer' ) );
+check( 'changing the address purges the redirect', in_array( '/go/', $paths, true ), $paths );
+eq( 'and it goes to the new one', $go(), array( 301, "$url/summer", true ) );
+
+// A host purge that failed: saving the same text again purges.
+$get( '/offers/?page=2' );
+$GLOBALS['test_purge_fails'] = true;
+eq( 'a failed host purge does not fail the save', $edit( 'offers', 'Late offers' ), 200 );
+$GLOBALS['test_purge_fails'] = false;
+$paths                       = $purged( static fn () => eq( 'the same text saves again', $edit( 'offers', 'Late offers' ), 200 ) );
+check( 'and purges the variant', in_array( '/offers/?page=2', $paths, true ), $paths );
+
+// The read index cannot be read: the edit stands, and the whole host is purged instead.
+\SpacePress\Wp\Connection::$observer = static function ( string $sql ): void {
+	if ( str_contains( $sql, 'sp__app_reads' ) ) {
+		throw new \SpacePress\Wp\DbError( 'read index unavailable' );
+	}
+};
+$paths = $purged( static fn () => eq( 'an unreadable read index does not fail the save', $edit( 'offers', 'Final offers' ), 200 ) );
+eq( 'the edit purges the whole host', $paths, array( '/*' ) );
+$paths = $purged( static fn () => eq( 'nor a save of the Page behind a page.md', wp_update_post( array( 'ID' => $faq, 'post_title' => 'Replies' ) ), $faq ) );
+eq( 'which purges the whole host too', $paths, array( '/*' ) );
+\SpacePress\Wp\Connection::$observer = null;
+eq( 'the edit is live', $get( '/offers/' )[1], 'Final offers' );
+
+// A save whose text could not be stored announces nothing.
+$refuse = static fn ( mixed $value, string $option, mixed $old ): mixed => str_contains( $option, '_tsx_' ) ? $old : $value;
+add_filter( 'pre_update_option', $refuse, 10, 3 );
+$GLOBALS['test_purges'] = array();
+eq( 'a refused option update fails the save', $edit( 'offers', 'Lost offers' ), 500 );
+\SpacePress\Wp\Purges::flush();
+remove_filter( 'pre_update_option', $refuse );
+eq( 'and purges nothing', $GLOBALS['test_purges'], array() );
 
 finish( 'page_edit_purges_test' );

@@ -1192,7 +1192,7 @@ final class AppRouter {
 				$location  = str_starts_with( $error->location, '/' ) && ! str_starts_with( $error->location, '//' )
 					? home_url( self::href( $error->location ) )
 					: $error->location;
-				$has_reads = array() !== ( $reads ?? array() ) || array() !== EditableTsx::without_text( $also ?? array() );
+				$has_reads = array() !== ( $reads ?? array() ) || array() !== ( $also ?? array() );
 				$shareable = 200 === $status
 					&& in_array( $error->status, array( 301, 308 ), true )
 					&& ! str_contains( $error->location, '?' )

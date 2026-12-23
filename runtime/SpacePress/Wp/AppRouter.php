@@ -739,7 +739,7 @@ final class AppRouter {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
 				$viewer = CoreAccess::viewer();
-				$kind = CoreAccess::collection( $post->post_type );
+				$kind   = CoreAccess::collection( $post->post_type );
 				if ( null === $viewer || ( null !== $kind && ! CoreAccess::covers( $kind, 'read', $post->ID, $viewer ) ) ) {
 					$this->notFound();
 				}

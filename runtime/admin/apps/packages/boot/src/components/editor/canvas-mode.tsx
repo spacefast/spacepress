@@ -13,20 +13,24 @@ dispatch( preferencesStore ).setDefaults( CANVAS_PREFERENCES, { markFields: true
 
 // What can be edited, with or without the page's own styles.
 const FIELDS = '.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas)';
+// A link is marked by its text or picture, or itself when neither can be edited.
+const BARE_LINK = '[data-sp-edit-url]:not(:has([data-sp-edit], [data-sp-edit-media]))';
+const RESTING = ':not(:focus-visible, :hover, [data-sp-revealed])';
 const FIELD_STYLES = `
 	${ FIELDS } [data-sp-edit] { cursor: text }
-	${ FIELDS } [data-sp-edit]:is(:focus-visible, :hover) {
+	${ FIELDS } :is([data-sp-edit], [data-sp-edit-media], ${ BARE_LINK }):is(:focus-visible, :hover) {
 		outline: 2px solid AccentColor;
 		outline-offset: 3px;
 		border-radius: 3px;
 	}
 	/* An outline takes no room, so marked text stays where visitors see it. */
-	body[data-sp-mark-fields] ${ FIELDS } :is([data-sp-edit], [data-sp-edit-media], [data-sp-edit-url]:not(:has([data-sp-edit], [data-sp-edit-media]))):not(:focus-visible, :hover, [data-sp-revealed]) {
+	body[data-sp-mark-fields] ${ FIELDS } :is([data-sp-edit], [data-sp-edit-media])${ RESTING },
+	body[data-sp-mark-fields] ${ FIELDS } ${ BARE_LINK }${ RESTING } {
 		outline: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
 		outline-offset: 3px;
 	}
 	/* The pieces of one sentence sit side by side, where wider marks would cross. */
-	body[data-sp-mark-fields] ${ FIELDS } :is(span, a, b, strong, em, i, code)[data-sp-edit]:not(:focus-visible, :hover, [data-sp-revealed]) {
+	body[data-sp-mark-fields] ${ FIELDS } :is(span, a, b, strong, em, i, code)[data-sp-edit]${ RESTING } {
 		outline-offset: 0;
 	}
 	.is-root-container [data-sp-revealed] {

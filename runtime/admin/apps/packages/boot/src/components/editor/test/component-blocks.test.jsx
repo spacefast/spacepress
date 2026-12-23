@@ -38,10 +38,9 @@ beforeAll( () => {
 		},
 		data: {
 			resolveSelect: () => ( {
-				getEntityRecord: async () => ( { home } ),
 				getPostTypes: async () => [ { slug: 'page', labels: { singular_name: 'Page' } } ],
 			} ),
-			select: () => ( {} ), useSelect: ( read ) => read( () => ( {} ) ),
+			select: () => ( {} ), useSelect: ( read ) => read( ( name ) => ( name === 'core' ? { getEntityRecord: () => ( { home } ) } : {} ) ),
 		},
 	};
 	window.spContentBlocks = {
@@ -67,6 +66,20 @@ beforeAll( () => {
 				more: { kind: 'url', label: 'More' },
 			},
 			required: [ 'title', 'label', 'href' ],
+		},
+		'demo/visit-island': {
+			tag: 'VisitIsland',
+			reactIsland: 'demo/VisitIsland',
+			attributes: { label: { type: 'string' }, href: { type: 'string' } },
+			fields: { label: { kind: 'text', label: 'Label' }, href: { kind: 'url', label: 'Href' } },
+		},
+		'demo/tiers': {
+			tag: 'Tiers',
+			attributes: { tiers: { type: 'array' } },
+			fields: { tiers: { kind: 'list', label: 'Tiers', item: { kind: 'object', label: '', required: [ 'label', 'href' ], fields: {
+				label: { kind: 'text', label: 'Label' }, href: { kind: 'url', label: 'Href' },
+			} } } },
+			required: [ 'tiers' ],
 		},
 		'demo/badge': { tag: 'Badge', reactIsland: 'demo/Badge', fields: {} },
 	};
@@ -228,10 +241,11 @@ it( 'upgrades Markdown React children to a valid island without dropping their b
 describe( 'links and fixed text on a React page', () => {
 	// The server's preview marks each value with an invisible pair. See inline.js.
 	const mark = ( ...args ) => window.spInline.mark( ...args );
-	const Visit = ( { initial, isSelected = true, seen } ) => {
+	const Visit = ( { name = 'demo/visit', initial, isSelected = true, seen } ) => {
 		const [ attributes, setAttributes ] = element.useState( initial );
 		seen.current = attributes;
-		const Edit = blocks.getBlockType( 'demo/visit' ).edit;
+		seen.set = setAttributes;
+		const Edit = blocks.getBlockType( name ).edit;
 		return (
 			<components.SlotFillProvider>
 				<Edit attributes={ attributes } isSelected={ isSelected } setAttributes={ ( patch ) => setAttributes( ( now ) => ( { ...now, ...patch } ) ) } />
@@ -240,9 +254,9 @@ describe( 'links and fixed text on a React page', () => {
 	};
 	const page = ( values ) =>
 		`<main><h1>${ mark( 'title', values.title ) }</h1><small>Open daily</small><a class="visit" href="${ mark( 'href', values.href ?? '', true ) }">${ mark( 'label', values.label ?? '' ) }</a><a class="more" href="${ mark( 'more', values.more ?? '', true ) }">More</a></main>`;
-	async function open( values, target = '.visit', how = fireEvent.click ) {
+	async function open( values, target = '.visit', how = fireEvent.click, html = page ) {
 		window.spReactBlocks = {};
-		apiFetch.mockReset().mockImplementation( async ( { data } ) => ( { rendered: page( data.attributes ) } ) );
+		apiFetch.mockReset().mockImplementation( async ( { data } ) => ( { rendered: html( data.attributes ) } ) );
 		const seen = { current: null };
 		const initial = { title: 'Studio', label: 'Visit', href: '/visit/', ...values };
 		const view = render( <Visit initial={ initial } seen={ seen } /> );
@@ -250,6 +264,10 @@ describe( 'links and fixed text on a React page', () => {
 		await act( async () => { how( view.container.querySelector( target ) ); } );
 		return { ...view, seen, initial };
 	}
+	const enter = ( node ) => {
+		node.focus();
+		fireEvent.keyDown( node, { key: 'Enter' } );
+	};
 	const settle = () => act( () => new Promise( ( done ) => setTimeout( done, 700 ) ) );
 	async function address( value ) {
 		fireEvent.click( screen.getByRole( 'button', { name: 'Edit link' } ) );
@@ -266,18 +284,130 @@ describe( 'links and fixed text on a React page', () => {
 	} );
 
 	it( 'stores a page of this site by its path, unless the site is below another', async () => {
-		const { seen } = await open();
+		const { seen, unmount } = await open();
 		await address( 'https://example.com/hours/?day=1#late' );
 		expect( seen.current.href ).toBe( '/hours/?day=1#late' );
 		await address( 'https://example.community/hours/' );
 		expect( seen.current.href ).toBe( 'https://example.community/hours/' );
+		unmount();
 		home = 'https://example.com/studio';
 		try {
+			const below = await open();
 			await address( 'https://example.com/studio/hours/' );
-			expect( seen.current.href ).toBe( 'https://example.com/studio/hours/' );
+			expect( below.seen.current.href ).toBe( 'https://example.com/studio/hours/' );
 		} finally {
 			home = 'https://example.com';
 		}
+	} );
+
+	it( 'gives back an untouched address as it was', async () => {
+		const { seen, initial } = await open( { href: 'docs/intro.md' } );
+		fireEvent.click( screen.getByRole( 'button', { name: 'Edit link' } ) );
+		fireEvent.keyDown( screen.getByRole( 'combobox' ), { key: 'Enter', keyCode: 13 } );
+		await settle();
+		expect( seen.current ).toEqual( initial );
+	} );
+
+	it( 'stores an address at once and keeps the focus in the popover', async () => {
+		const { seen } = await open();
+		fireEvent.click( screen.getByRole( 'button', { name: 'Edit link' } ) );
+		fireEvent.change( screen.getByRole( 'combobox' ), { target: { value: '/hours/' } } );
+		fireEvent.click( screen.getByRole( 'button', { name: 'Apply' } ) );
+		expect( seen.current.href ).toBe( '/hours/' );
+		await settle();
+		expect( document.activeElement.closest( '.sp-inline-link' ) ).not.toBeNull();
+	} );
+
+	it( 'keeps the popover while a label is replaced, and returns the focus to the new link', async () => {
+		const hides = ( values ) => ( values.label ? page( values ) : `<main><h1>${ mark( 'title', values.title ) }</h1></main>` );
+		const { container, seen } = await open( {}, '.visit', enter, hides );
+		const text = screen.getByLabelText( 'Text' );
+		text.focus();
+		fireEvent.change( text, { target: { value: '' } } );
+		await settle();
+		expect( container.querySelector( '.visit' ) ).toBeNull();
+		expect( text ).toHaveFocus();
+		fireEvent.change( text, { target: { value: 'Come by' } } );
+		fireEvent.keyDown( text, { key: 'Escape', keyCode: 27 } );
+		await settle();
+		expect( seen.current.label ).toBe( 'Come by' );
+		expect( screen.queryByLabelText( 'Text' ) ).toBeNull();
+	} );
+
+	it( 'keeps the focus on a link when a new preview replaces it', async () => {
+		const { container } = await open( {}, '.visit', enter );
+		const old = container.querySelector( '.visit' );
+		const text = screen.getByLabelText( 'Text' );
+		text.focus();
+		fireEvent.change( text, { target: { value: 'Come by' } } );
+		fireEvent.keyDown( text, { key: 'Escape', keyCode: 27 } );
+		await settle();
+		expect( old ).not.toBeInTheDocument();
+		expect( container.querySelector( '.visit' ) ).toHaveFocus();
+	} );
+
+	it( 'types into one of the texts of a link from the keyboard', async () => {
+		const two = ( values ) => `<main><a href="${ mark( 'href', values.href, true ) }"><h3>${ mark( 'title', values.title ) }</h3><p>${ mark( 'label', values.label ) }</p></a></main>`;
+		const { container } = await open( {}, 'h3', enter, two );
+		expect( container.querySelector( 'h3' ) ).toHaveAttribute( 'contenteditable' );
+		expect( container.querySelector( 'h3' ) ).toHaveFocus();
+		expect( screen.queryByLabelText( 'Text' ) ).toBeNull();
+	} );
+
+	it( 'shows and keeps the undone text when typing has not ended', async () => {
+		const { container, seen } = await open( {}, 'h1' );
+		const heading = container.querySelector( 'h1' );
+		heading.textContent = 'Workshop';
+		fireEvent.input( heading );
+		act( () => seen.set( ( now ) => ( { ...now, title: 'Studio' } ) ) );
+		fireEvent.blur( heading );
+		await settle();
+		expect( seen.current.title ).toBe( 'Studio' );
+		expect( container.querySelector( 'h1' ) ).toHaveTextContent( 'Studio' );
+	} );
+
+	it( 'drops pasted formatting that leaves the text as it was', async () => {
+		const { container, seen, initial } = await open( {}, 'h1' );
+		const heading = container.querySelector( 'h1' );
+		heading.innerHTML = '<b>Studio</b>';
+		fireEvent.input( heading );
+		fireEvent.blur( heading );
+		await settle();
+		expect( container.querySelector( 'h1 b' ) ).toBeNull();
+		expect( seen.current ).toEqual( initial );
+	} );
+
+	it( 'closes the link of a list item that moves', async () => {
+		window.spReactBlocks = {};
+		apiFetch.mockReset().mockImplementation( async ( { data } ) => ( { rendered: '<ul>' + data.attributes.tiers.map( ( tier, i ) =>
+			`<li><a href="${ mark( `tiers.${ i }.href`, tier.href, true ) }">${ mark( `tiers.${ i }.label`, tier.label ) }</a></li>` ).join( '' ) + '</ul>' } ) );
+		const { edit: Edit } = blocks.getBlockType( 'demo/tiers' );
+		function Tiers() {
+			const [ attributes, setAttributes ] = element.useState( { tiers: [ { label: 'Solo', href: '/solo/' }, { label: 'Team', href: '/team/' } ] } );
+			return <components.SlotFillProvider><Edit attributes={ attributes } isSelected setAttributes={ setAttributes } /></components.SlotFillProvider>;
+		}
+		render( <Tiers /> );
+		await waitFor( () => expect( document.querySelector( 'li a' ) ).toBeInTheDocument() );
+		await act( async () => { fireEvent.click( document.querySelector( 'li a' ) ); } );
+		expect( screen.getByRole( 'button', { name: 'Edit link' } ) ).toBeInTheDocument();
+		await act( async () => { fireEvent.click( within( document.querySelector( '.sp-inline-item' ) ).getByRole( 'button', { name: 'Move down' } ) ); } );
+		expect( screen.queryByRole( 'button', { name: 'Edit link' } ) ).toBeNull();
+	} );
+
+	it( 'has the label of a link that a React island draws', async () => {
+		window.spReactBlocks = { 'demo/visit-island': { mount( node, props, children, slot, field ) {
+			const link = node.ownerDocument.createElement( 'a' );
+			link.className = 'visit';
+			link.dataset.spEditUrl = field( [ 'href' ], 'url' );
+			link.dataset.spEdit = field( [ 'label' ], 'text' );
+			node.append( link );
+			const update = ( values ) => { link.textContent = values.label; };
+			update( props );
+			return { update, unmount: () => {} };
+		} } };
+		const { container } = render( <Visit name="demo/visit-island" initial={ { label: 'Visit', href: '/visit/' } } seen={ {} } /> );
+		await act( async () => { fireEvent.click( container.querySelector( '.visit' ) ); } );
+		expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Visit' );
 	} );
 
 	it( 'removes only a link the component can do without', async () => {
@@ -292,10 +422,7 @@ describe( 'links and fixed text on a React page', () => {
 	} );
 
 	it( 'opens a link with the keyboard without typing into it, and closes it with the selection', async () => {
-		const { container, rerender, seen, initial } = await open( {}, '.visit', ( node ) => {
-			node.focus();
-			fireEvent.keyDown( node, { key: 'Enter' } );
-		} );
+		const { container, rerender, seen, initial } = await open( {}, '.visit', enter );
 		expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Visit' );
 		expect( container.querySelector( '.visit' ) ).not.toHaveAttribute( 'contenteditable' );
 		rerender( <Visit initial={ initial } seen={ seen } isSelected={ false } /> );

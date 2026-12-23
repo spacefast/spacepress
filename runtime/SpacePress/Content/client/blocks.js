@@ -239,10 +239,15 @@
 	 * A page of this site by its path, which holds on every copy of the site. A site below another
 	 * site's root keeps the whole address: `<Link>` adds that root to a path and a plain `<a>` doesn't.
 	 */
-	async function siteAddress(url) {
-		const base = await resolveSelect('core').getEntityRecord('root', '__unstableBase').catch(() => null);
-		const origin = base?.home?.replace(/\/$/, '');
+	function siteAddress(url, home) {
+		const origin = home?.replace(/\/$/, '');
 		return origin && new URL(origin).pathname === '/' && url.startsWith(origin + '/') ? url.slice(origin.length) : url;
+	}
+
+	/** Whether an element of a new preview takes the place of an element of the last one. */
+	function sameElement(a, b) {
+		const shows = (element) => element.dataset.spEdit ?? element.dataset.spEditMedia ?? element.dataset.spEditUrl ?? element.textContent;
+		return a.localName === b.localName && shows(a) === shows(b);
 	}
 
 	/** The field that holds a link's label, when the link shows just one. */
@@ -312,18 +317,32 @@
 				const template = node.ownerDocument.createElement('template');
 				template.innerHTML = preview.html;
 				inline.annotate(template.content, fields, latest.current);
-				const alike = () => Array.from(node.querySelectorAll(locked.localName)).filter((other) => other.textContent === locked.textContent);
-				const nth = locked ? alike().indexOf(locked) : -1;
+				// The elements in use, to find again among the new ones.
+				const alike = (old) => Array.from(node.querySelectorAll(old.localName)).filter((other) => sameElement(old, other));
+				const again = (old) => {
+					const nth = old ? alike(old).indexOf(old) : -1;
+					return () => (nth < 0 ? null : alike(old)[nth] ?? null);
+				};
+				const doc = node.ownerDocument;
+				const nextLocked = again(locked);
+				const nextFocus = again(doc.hasFocus() ? doc.activeElement : null);
+				const box = link?.anchor.getBoundingClientRect();
 				node.replaceChildren(template.content);
-				if (locked) setLocked(alike()[nth] ?? null);
+				setLocked(nextLocked());
 				for (const target of node.querySelectorAll('[data-sp-edit]')) {
 					target.setAttribute('tabindex', '0');
 					target.setAttribute('role', 'textbox');
 					target.setAttribute('aria-label', (inline.field(fields, target.getAttribute('data-sp-edit')) || {}).label || '');
 				}
+				nextFocus()?.focus({ preventScroll: true });
 				setSlot(node.querySelector('[data-sp-children]'));
 				setItem((current) => (current && node.querySelector('[data-sp-edit-item="' + current.path + '"]') ? { path: current.path, anchor: node.querySelector('[data-sp-edit-item="' + current.path + '"]') } : null));
-				setLink((current) => (current && node.querySelector('[data-sp-edit-url="' + current.path + '"]') ? { ...current, anchor: node.querySelector('[data-sp-edit-url="' + current.path + '"]') } : null));
+				setLink((current) => {
+					const anchor = current && node.querySelector('[data-sp-edit-url="' + current.path + '"]');
+					if (anchor) return { ...current, anchor };
+					// A component can leave out a link without a label. Keep the place while a new one is typed.
+					return current && document.activeElement?.closest('.sp-inline-link') ? { ...current, anchor: { getBoundingClientRect: () => box, contextElement: node } } : null;
+				});
 			}, [preview.renders]);
 
 			function startText(target, pointer) {
@@ -352,24 +371,23 @@
 				// Only typing changes the prop: focusing and leaving it stores nothing, so a preview
 				// that shows the text differently from the stored value can never overwrite it.
 				// Once typed, every change is stored, typing back to the start included.
-				const start = target.textContent;
-				let typedOnce = false;
+				let last = target.textContent;
+				const store = () => {
+					if (target.textContent === last) return;
+					last = target.textContent;
+					update(path, last);
+				};
 				const end = () => {
 					target.removeEventListener('blur', end);
 					target.removeEventListener('input', typed);
 					target.removeEventListener('keydown', key);
 					target.removeAttribute('contenteditable');
-					if (typedOnce || target.textContent !== start) {
-						update(path, target.textContent);
-					}
+					store();
 					setEditing(null);
 				};
 				const typed = () => {
-					if (typedOnce || target.textContent !== start) {
-						typedOnce = true;
-						preview.touched();
-						update(path, target.textContent);
-					}
+					preview.touched();
+					store();
 				};
 				const key = (event) => {
 					// One prop is one line of text: Enter and Escape finish the edit.
@@ -377,6 +395,10 @@
 						event.stopPropagation();
 						event.preventDefault();
 						target.blur();
+					} else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+						// Undo changes the stored text, which the canvas shows once typing has ended.
+						target.blur();
+						target.focus();
 					}
 				};
 				target.addEventListener('blur', end);
@@ -419,15 +441,16 @@
 				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : fixed ? { path: null } : null);
 				setLocked(fixed ? target : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
-				// From the keyboard, the popover takes the focus and has the label too.
-				const keyboard = event.type === 'keydown';
-				setLink(url ? { path: url.dataset.spEditUrl, label: labelOf(url), anchor: url, keyboard } : null);
+				// From the keyboard, the popover takes the focus when it has all of the link's text.
+				const label = url && labelOf(url);
+				const keyboard = event.type === 'keydown' && !!url && (!!label || !text);
+				setLink(url ? { path: url.dataset.spEditUrl, label, anchor: url, keyboard } : null);
 				if (picture && media.current.open) {
 					media.current.path = picture.getAttribute('data-sp-edit-media');
 					media.current.open();
 					return;
 				}
-				if (text && !(url && keyboard)) {
+				if (text && !keyboard) {
 					startText(text, event);
 				}
 			}
@@ -448,9 +471,15 @@
 					(event.key !== 'Tab' && event.target.matches?.('input, textarea, select'))) event.preventDefault();
 			}
 
+			const home = useSelect((read) => (isSelected ? read('core')?.getEntityRecord?.('root', '__unstableBase')?.home : undefined), [isSelected]);
+			function changeAddress({ url }) {
+				// Pressing Enter on an untouched `docs/intro.md` gives it back as a web address.
+				if (url !== 'https://' + inline.get(latest.current, link.path)) update(link.path, siteAddress(url, home));
+			}
+
 			function closeLink() {
 				// A new preview replaced the element that Gutenberg would give the focus back to.
-				if (link.keyboard && document.activeElement?.closest('.sp-inline-link')) link.anchor.focus();
+				if (link.keyboard && document.activeElement?.closest('.sp-inline-link')) link.anchor.focus?.();
 				setLink(null);
 			}
 
@@ -527,7 +556,7 @@
 						: preview.html === null ? el(Spinner) : null,
 					spec.children ? (slot ? createPortal(el(InnerBlocks), slot) : adapter || (preview.html === null && !preview.error) ? null : el(InnerBlocks)) : null
 				),
-				isSelected && link && link.anchor && link.anchor.isConnected
+				isSelected && link && link.anchor.isConnected !== false
 					? el(
 							Popover,
 							{ key: link.path, anchor: link.anchor, placement: 'bottom-start', shift: true, onClose: closeLink, focusOnMount: link.keyboard ? 'firstElement' : false, className: 'sp-inline-link' },
@@ -539,7 +568,7 @@
 								value: { url: inline.get(attributes, link.path) ?? '' },
 								settings: [],
 								transformSuggestions: nameTypes,
-								onChange: async ({ url }) => update(link.path, await siteAddress(url)),
+								onChange: changeAddress,
 								onRemove: inline.cleared(fields, link.path, spec.required) === undefined
 									? () => {
 											update(link.path, undefined);

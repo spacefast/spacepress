@@ -86,6 +86,16 @@ try {
     const result = await response;
     assert.equal(result.status(), status);
   }
+  // Undo works while the caret is still in the text.
+  await heading.click();
+  if (!(await heading.evaluate((n) => n.isContentEditable))) await heading.click();
+  await heading.press("End");
+  await heading.pressSequentially("s");
+  assert.equal(await heading.innerText(), "Open studios");
+  await heading.press("Control+z");
+  await canvas.locator("main h1", { hasText: /^Open studio$/ }).waitFor();
+  assert.equal(await heading.evaluate((el) => el === el.ownerDocument.activeElement), true);
+
   await edit(heading, "Saturday print club");
   await save(page, editor);
   const stale = await browser.newPage({ storageState, viewport });
@@ -167,6 +177,12 @@ try {
   await popover.getByRole("button", { name: "Edit link", exact: true }).waitFor();
   const [left, right] = await popover.evaluate((element) => [element.getBoundingClientRect().left, element.getBoundingClientRect().right]);
   assert.ok(left >= 0 && right <= 390, `${left} to ${right}`);
+  // Search results fill the space that is left, and the buttons after them can still be reached.
+  await popover.getByRole("button", { name: "Edit link", exact: true }).click();
+  await popover.getByRole("combobox").fill("hours");
+  await popover.getByRole("option", { name: /studio\/hours/ }).waitFor();
+  await popover.getByRole("button", { name: "Apply", exact: true }).click({ trial: true });
+  await popover.getByRole("button", { name: "Cancel", exact: true }).click();
   // A revision is read-only: Undo would change the page behind it. Its styles can still be turned off.
   await phone.keyboard.press("Escape");
   await small.locator(".editor-header").getByRole("button", { name: "Settings", exact: true }).click();

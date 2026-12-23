@@ -1923,10 +1923,13 @@ final class AppRouter {
 		return 'tsx' === ( $route['editing'] ?? null ) && $this->can_edit_tsx( $route['id'] ) ? $route['id'] : null;
 	}
 
-	/** Whether this viewer may open the page at this path, and only its code can change it. */
+	/**
+	 * Whether this viewer may open the page at this path, and only its code can change it. A page
+	 * with a parameter in its path shows data, and may have nothing at this path.
+	 */
 	public function edited_in_code( string $path, Viewer $viewer ): bool {
 		$route = $this->link_page( $path );
-		return 'code' === ( $route['editing'] ?? null ) && $this->page_allowed( $route['guards'], $viewer );
+		return 'code' === ( $route['editing'] ?? null ) && false === strpbrk( $route['pattern'], ':*' ) && $this->page_allowed( $route['guards'], $viewer );
 	}
 
 	public function can_edit_tsx( string $route_id ): bool {

@@ -1,5 +1,6 @@
-// SpacePress typed client runtime. `spacepress build` copies this file next to the generated `types.ts`
-// (interfaces) and `schema.ts` (the SCHEMA descriptor) in `sp/_generated/client/`. Do not edit the copy.
+// SpacePress typed client runtime. `build.rs` joins this file, `session.ts` and `uploads.ts` into the
+// `client.js` and `client.d.ts` that `spacepress build` writes beside the app's `types.ts` (interfaces) and
+// `schema.ts` (the SCHEMA descriptor) in `sp/_generated/client/`.
 //
 // No dependencies; `fetch`-based; erasable TypeScript only, so Node (type stripping), Bun, Deno and
 // bundlers run it as-is. A kind's list, get, create, update, delete, offset pagination and staged steps, an

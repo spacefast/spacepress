@@ -2292,24 +2292,13 @@ fn a_nested_build_keeps_its_own_recursive_types() {
     let inner = write("inner", "type N = null | { inner: N };");
     let build = |dir: &Path, nested: Option<&Path>| {
         let program = spacepress::loader::load(&dir.join("spacepress.config.ts")).unwrap();
-        let built = spacepress::pipeline::build(
-            dir,
-            &program,
-            || {
-                if let Some(other) = nested {
-                    let program = spacepress::loader::load(&other.join("spacepress.config.ts")).unwrap();
-                    spacepress::pipeline::build(
-                        other,
-                        &program,
-                        || Ok(spacepress::pipeline::Previous::none()),
-                        |_| None,
-                    )
-                    .unwrap();
-                }
-                Ok(spacepress::pipeline::Previous::none())
-            },
-            |_| None,
-        )
+        let built = spacepress::pipeline::build(dir, &program, || {
+            if let Some(other) = nested {
+                let program = spacepress::loader::load(&other.join("spacepress.config.ts")).unwrap();
+                spacepress::pipeline::build(other, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
+            }
+            Ok(spacepress::pipeline::Previous::none())
+        })
         .unwrap();
         let (_, types) = built.client_files.iter().find(|(k, _)| k == "types.ts").unwrap();
         (String::from_utf8(types.clone()).unwrap(), built.gen_ts)
@@ -3693,8 +3682,7 @@ export function LeakedCasts({ raw, maybe }: { raw: string; maybe: string | null 
     .unwrap();
     let out_dir = tmp.join("out");
     let program = spacepress::loader::load(&src.join("spacepress.config.ts")).unwrap();
-    let built =
-        spacepress::pipeline::build(&src, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None).unwrap();
+    let built = spacepress::pipeline::build(&src, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
     std::fs::create_dir_all(&out_dir).unwrap();
     let fn_php = out_dir.join("functions.php");
     std::fs::write(&fn_php, &built.functions_php).unwrap();
@@ -3916,66 +3904,136 @@ fn locales_are_turned_off() {
     assert!(stderr.contains("locales are turned off for now"), "{stderr}");
 }
 
-/// An app may have a kind named like a type of the client's upload code, or like a browser type that code
-/// names. Its generated type keeps the name, in the one-file client too, and the uploads still type-check.
+/// An app may name a kind after any type the client declares or uses, such as `hubs` for the client's
+/// internal `Hub`. The app's type keeps its name, and the client keeps its meaning. The names come from
+/// the client itself, so a type added to it is covered here without a change. The
+/// project has no TypeScript settings for the client's sake, and strict ones of its own.
 #[test]
-fn kinds_named_like_the_clients_upload_types_keep_their_types() {
-    let fields = "{ title: f.text().default(\"\"), note: f.text().optional() }";
-    let short = ["ArrayBuffer", "AbortSignal"];
-    let all = [
-        "ArrayBuffer",
-        "AbortSignal",
-        "SpacePressUploadOptions",
-        "SpacePressUploadProgress",
-        "SpacePressUploadRequest",
-        "SpacePressUploadSend",
-    ];
-    // A collection's name has at most 17 characters, and a table's type is the singular of its name.
-    for (kind, suffix, names) in [
-        ("collection", "s", &short[..]),
-        ("table", "s", &all[..]),
-        ("global", "", &all[..]),
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
+fn an_apps_types_never_clash_with_the_clients() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path();
+    std::fs::create_dir_all(project.join("sp")).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nimport { store } from \"spacepress/commerce\";\nexport const shop = store({ currency: \"EUR\", country: \"PL\" });\nexport default defineConfig({ name: \"names\" });\n",
+    )
+    .unwrap();
+    let generate = |kinds: &str| {
         std::fs::write(
-            tmp.path().join("spacepress.config.ts"),
-            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"names\" });\n",
+            project.join("sp/server.ts"),
+            format!("import {{ files, f, global, table }} from \"spacepress\";\nexport const clips = files({{ accept: [\"text/plain\"], maxBytes: 1000 }});\n{kinds}"),
         )
         .unwrap();
-        let names: Vec<&str> = names
-            .iter()
-            .copied()
-            .filter(|name| suffix.is_empty() || !name.ends_with('s'))
-            .collect();
-        let mut server = format!(
-            "import {{ {kind}, files, f }} from \"spacepress\";\nexport const clips = files({{ accept: [\"text/plain\"], maxBytes: 1000 }});\n"
-        );
-        for name in &names {
-            let key = format!("{}{}{suffix}", name[..1].to_lowercase(), &name[1..]);
-            server += &format!("export const {key} = {kind}({fields});\n");
-        }
-        std::fs::write(tmp.path().join("sp/server.ts"), server).unwrap();
-        let out = first().arg("build").arg(tmp.path()).output().unwrap();
+        let out = first().arg("generate").arg(project).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        for (client, uploads) in [("client.js", "client.js"), ("index.ts", "uploads.ts")] {
-            let mut using = format!(
-                "import {{ createClient }} from \"./sp/_generated/client/{client}\";\nimport {{ sendFile }} from \"./sp/_generated/client/{uploads}\";\nimport type {{ {} }} from \"./sp/_generated/client/{client}\";\n",
-                names.join(", ")
-            );
-            for (i, name) in names.iter().enumerate() {
-                using += &format!("export const note{i} = (row: {name}): string | null => row.note;\n");
-            }
-            using += "const file = new Blob([\"x\"]);\nconst stop = new AbortController();\nexport const upload = createClient().files.clips.upload(file, { signal: stop.signal, onProgress: ({ loaded, total }) => void (loaded / total) });\nexport const own = sendFile(async ({ path, method, headers, body, signal }) => (await fetch(path, { method, headers, body, signal })).json(), file, { signal: stop.signal });\n";
-            let using_path = tmp.path().join(format!("use-{}.ts", client.split('.').next().unwrap()));
-            std::fs::write(&using_path, using).unwrap();
-            tsc_client(
-                &using_path,
-                true,
-                &format!("a {kind} named like a client type, in {client}"),
-            );
-        }
+    };
+    generate("");
+    let client = project.join("sp/_generated/client");
+    let declarations = std::fs::read_to_string(client.join("client.d.ts")).unwrap();
+    // The types the client keeps to itself appear in no declaration, so its own modules name them.
+    let modules: String = ["uploads", "session", "index", "commerce", "cart-store", "cart-react"]
+        .iter()
+        .map(|name| std::fs::read_to_string(root().join(format!("runtime/client/{name}.ts"))).unwrap())
+        .collect();
+    let private = modules.lines().filter_map(|line| {
+        line.strip_prefix("type ")
+            .or_else(|| line.strip_prefix("interface "))?
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+    });
+    let mut names: Vec<&str> = declarations
+        .lines()
+        .filter(|line| {
+            !["*", "/*", "//"]
+                .iter()
+                .any(|comment| line.trim_start().starts_with(comment))
+        })
+        .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric() && c != '$'))
+        .filter(|word| {
+            word.starts_with(|c: char| c.is_ascii_uppercase()) && word.contains(|c: char| c.is_ascii_lowercase())
+        })
+        .chain(private)
+        .filter(|word| !word.contains('$') && !spacepress::client::RESERVED_TYPE_NAMES.contains(word))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    for known in ["Hub", "SignedIn", "AbortSignal", "WooCartState"] {
+        assert!(names.contains(&known), "{known} is not in {names:?}");
     }
+    let mut kinds = String::new();
+    for name in &names {
+        let key = format!("{}{}", name[..1].to_lowercase(), &name[1..]);
+        // A table's type is the singular of its name, which these endings don't survive. A global's is its name.
+        kinds += &if name.ends_with('s') || name.ends_with("che") {
+            format!("export const {key} = global({{ note: f.text().optional() }});\n")
+        } else {
+            format!("export const {key}s = table({{ note: f.text().optional() }});\n")
+        };
+    }
+    generate(&kinds);
+    let types = std::fs::read_to_string(client.join("types.ts")).unwrap();
+    // Older compilers already gave an app's type another name for these.
+    let (own, renamed): (Vec<&str>, Vec<&str>) = names
+        .iter()
+        .partition(|name| types.contains(&format!("export interface {name} {{")));
+    assert!(
+        renamed
+            .iter()
+            .all(|name| *name == "PageOptions" || name.starts_with("Woo")),
+        "the compiler renamed {renamed:?}"
+    );
+    let mut using = String::from(
+        "import { createClient, createCartClient, sendFile, uploadRequests, SpacePressError } from \"./sp/_generated/client\";\nimport { createClient as fromJs } from \"./sp/_generated/client/client.js\";\nimport { createHooks, type ReactLike } from \"./sp/_generated/client/react\";\nimport { createCartHooks } from \"./sp/_generated/client/cart-react\";\nimport type * as FromTypes from \"./sp/_generated/client/types\";\n",
+    );
+    for (module, prefix) in [("client", "A"), ("client/client.js", "B")] {
+        let list: Vec<String> = own.iter().map(|name| format!("{name} as {prefix}{name}")).collect();
+        using += &format!(
+            "import type {{ {} }} from \"./sp/_generated/{module}\";\n",
+            list.join(", ")
+        );
+    }
+    for name in &own {
+        using += &format!(
+            "export const note{name} = (a: A{name}, b: B{name}, c: FromTypes.{name}): (string | null)[] => [a.note, b.note, c.note];\n"
+        );
+    }
+    using += r#"
+const file = new Blob(["x"]);
+const stop = new AbortController();
+const client = createClient();
+export const same: typeof client = fromJs();
+export const upload: Promise<number> = client.files.clips.upload(file, { signal: stop.signal, onProgress: ({ loaded, total }) => void (loaded / total) }).then((saved) => saved.id);
+export const own = sendFile(uploadRequests("https://example.test/files"), file, { signal: stop.signal });
+export const stopListening: () => void = client.auth.onChange((session) => { const guest: boolean | undefined = session?.guest; void guest; });
+export const hub: Promise<string | null | undefined> = client.hubs.list({ limit: 1 }).then((rows) => rows[0]?.note);
+declare const react: ReactLike;
+export const useNote = () => createHooks(react).useQuery(client.hubs.list()).data?.[0]?.note satisfies string | null | undefined;
+export const useCount = (): number | undefined => createCartHooks(react, createCartClient()).useCartCount();
+export const status = (error: unknown): number => (error instanceof SpacePressError ? error.status : 0);
+// @ts-expect-error a row's note is not a number
+export const wrong: Promise<number> = client.hubs.list().then((rows) => rows[0]!.note);
+"#;
+    std::fs::write(project.join("use.ts"), using).unwrap();
+    std::fs::write(
+        project.join("tsconfig.json"),
+        serde_json::json!({
+            "compilerOptions": {
+                "strict": true, "noEmit": true, "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler",
+                "lib": ["ES2022", "DOM"], "types": [], "skipLibCheck": false,
+                "verbatimModuleSyntax": true, "noUnusedLocals": true, "noUnusedParameters": true, "noImplicitReturns": true,
+                "exactOptionalPropertyTypes": true, "noUncheckedIndexedAccess": true, "noPropertyAccessFromIndexSignature": true
+            },
+            "include": ["use.ts", "sp/_generated/client"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = tsc()
+        .arg("--project")
+        .arg(project)
+        .output()
+        .expect("tsc (or TSC) must be installed to check generated clients");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
 /// §7.3: the generated client types localized collections; translation ids follow the primary key.

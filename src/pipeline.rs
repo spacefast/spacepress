@@ -127,29 +127,26 @@ impl Previous {
 
 #[derive(Clone, Copy)]
 pub(crate) struct BuildOptions {
-    /// Whether to emit formatted PHP, client bundles, OpenAPI, declarations, theme CSS, OG PNGs, and lint warnings.
+    /// Whether to emit formatted PHP, OpenAPI, declarations, theme CSS, OG PNGs, and lint warnings.
     /// Set to `false` for capture/check paths that only need diagnostics, schema, plugins, and snapshot/migration checks.
     pub emit: bool,
 }
 
 /// Compiles a loaded program. `project` names the app (its directory name becomes the plugin's);
 /// `previous` is asked for the last build once the config has compiled, so a config error is reported
-/// before a snapshot problem; `runtime` looks up embedded `runtime/` files for the client (none: the
-/// generated `types.ts` and `schema.ts` only).
+/// before a snapshot problem.
 pub fn build(
     project: &Path,
     program: &loader::Program,
     previous: impl FnOnce() -> Result<Previous, Diag>,
-    runtime: impl Fn(&str) -> Option<&'static [u8]>,
 ) -> Result<Built, Vec<Diag>> {
-    build_with_options(project, program, previous, runtime, BuildOptions { emit: true })
+    build_with_options(project, program, previous, BuildOptions { emit: true })
 }
 
 pub(crate) fn build_with_options(
     project: &Path,
     program: &loader::Program,
     previous: impl FnOnce() -> Result<Previous, Diag>,
-    runtime: impl Fn(&str) -> Option<&'static [u8]>,
     options: BuildOptions,
 ) -> Result<Built, Vec<Diag>> {
     let _types = crate::types::BuildTypes::enter();
@@ -695,8 +692,9 @@ pub(crate) fn build_with_options(
     }
     drop(previous);
     let unsupported_plugins = ext.plugins.as_ref().map(wp_plugins::unsupported).unwrap_or_default();
+    // Always made: a check of a clean checkout returns the client its browser code imports.
+    let client_files = client::files(&schema, &action_results);
     let Emitted {
-        client_files,
         api_js,
         api_d_ts,
         openapi,
@@ -713,7 +711,6 @@ pub(crate) fn build_with_options(
                 action.output = crate::wordpress::abilities::ty_schema(ty);
             }
         }
-        let client_files = client::files(&schema, &action_results, runtime);
         let api_js = client::api_js(&schema);
         let api_d_ts = client::api_d_ts(&schema);
         let openapi = crate::openapi::document(&schema);
@@ -736,7 +733,6 @@ pub(crate) fn build_with_options(
         let theme_css = crate::theme::tokens(schema.style.as_ref());
         let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
         Emitted {
-            client_files,
             api_js,
             api_d_ts,
             openapi,
@@ -804,7 +800,6 @@ pub(crate) fn build_with_options(
 /// What a build writes beside the plugin, made only with [`BuildOptions::emit`] (see [`Built`]).
 #[derive(Default)]
 struct Emitted {
-    client_files: Vec<(String, Vec<u8>)>,
     api_js: String,
     api_d_ts: String,
     openapi: serde_json::Value,
@@ -1431,6 +1426,14 @@ fn over_font_budget() -> Diag {
 }
 
 impl Built {
+    /// The client's files as text, by name, for a host that writes them itself.
+    pub(crate) fn client_text(&self) -> std::collections::BTreeMap<String, String> {
+        self.client_files
+            .iter()
+            .map(|(name, bytes)| (name.clone(), String::from_utf8_lossy(bytes).into_owned()))
+            .collect()
+    }
+
     /// The site's active palette from `defineConfig({ style })`.
     pub fn light_palette(&self) -> crate::style::Colors {
         self.schema
@@ -1535,12 +1538,7 @@ mod tests {
         }
         let fs = std::rc::Rc::new(crate::wasm::Memory::new(map));
         let program = crate::loader::load_from(fs, std::path::Path::new("/app/spacepress.config.ts"))?;
-        super::build(
-            std::path::Path::new("/app"),
-            &program,
-            || Ok(Previous::none()),
-            |_| None,
-        )
+        super::build(std::path::Path::new("/app"), &program, || Ok(Previous::none()))
     }
 
     #[test]

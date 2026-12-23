@@ -1,20 +1,23 @@
 // SpacePress typed client: React hooks for a React frontend that runs outside SpacePress (Next.js, TanStack
-// Start, an Astro island, Vite). `spacepress build` copies this file next to `index.ts` in
-// `sp/_generated/client/`. Do not edit the copy.
+// Start, an Astro island, Vite). `spacepress build` copies this file to `sp/_generated/client/`. Do not
+// edit the copy.
 //
 // It imports nothing from "react": you pass your React to `createHooks`, so a project that never
 // imports this file needs no React, and the hooks use whichever React the app already bundles.
 //
 //   import * as React from "react";
-//   import { createClient } from "./sp/_generated/client/index.ts";
-//   import { createHooks } from "./sp/_generated/client/react.ts";
+//   import { createClient } from "./sp/_generated/client";
+//   import { createHooks } from "./sp/_generated/client/react";
 //
 //   export const first = createClient();
 //   export const { useQuery, useMutation } = createHooks(React);
 //
 // SpacePress's own pages (`sp/app/`) never run React; they keep data live with `<Live>` and `useLive`.
 
-import type { Client, ClientCache, Query, SpacePressError } from "./index.ts";
+import type { Client, Query, SpacePressError } from "./index.ts";
+
+// Not by name: an app may have a type `ClientCache` of its own, which `index.ts` then exports.
+type ClientCache = Client["cache"];
 
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");

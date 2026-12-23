@@ -163,6 +163,9 @@ pub struct Capture {
     /// Project sources a host with a browser bundler must build before publication.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub browser_imports: BTreeMap<String, String>,
+    /// The app's typed client (`sp/_generated/client/`), for a check that comes before the browser build.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub client: BTreeMap<String, String>,
 }
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
@@ -196,7 +199,6 @@ pub(crate) fn capture_for_host(
         &project,
         &program,
         || Ok(pipeline::Previous::none()),
-        |_| None,
         pipeline::BuildOptions { emit: false },
     )?;
     capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
@@ -293,8 +295,14 @@ fn capture_after_build(
         crate::assets::require_react_islands(&built.schema, present)?;
         crate::assets::require_browser_imports(program, &built.schema, &scoped, &project.join("public"))?;
     }
+    let client = if discover_browser {
+        built.client_text()
+    } else {
+        BTreeMap::new()
+    };
     Ok(Capture {
         browser_imports: program.browser_imports.entries.clone(),
+        client,
         app,
         vendor,
         manifest,
@@ -2316,12 +2324,9 @@ pub(crate) fn compile_tree(
             }
         }
     }
-    let built = pipeline::build(
-        Path::new(&name),
-        &program,
-        || pipeline::Previous::from_entries(prev_entries),
-        crate::client::embedded_file,
-    )
+    let built = pipeline::build(Path::new(&name), &program, || {
+        pipeline::Previous::from_entries(prev_entries)
+    })
     .map_err(|mut d| d.remove(0))?;
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {
         return Err(failure("hosted apps cannot install WordPress plugins"));
@@ -2842,12 +2847,9 @@ mod seed_check_tests {
         let entry = dir.path().join("spacepress.config.ts");
         std::fs::write(&entry, config).unwrap();
         let program = crate::loader::load(&entry).expect("load config");
-        let built = crate::pipeline::build(
-            std::path::Path::new("test"),
-            &program,
-            || crate::pipeline::Previous::from_entries(Vec::new()),
-            crate::client::embedded_file,
-        )
+        let built = crate::pipeline::build(std::path::Path::new("test"), &program, || {
+            crate::pipeline::Previous::from_entries(Vec::new())
+        })
         .expect("build schema");
         built.schema
     }

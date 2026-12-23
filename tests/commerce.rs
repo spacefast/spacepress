@@ -30,7 +30,7 @@ fn success(out: Output) -> Output {
 }
 
 #[test]
-fn generate_drops_store_modules_when_switching_to_a_project_without_a_store() {
+fn an_app_without_a_store_has_no_cart_code() {
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("spacepress.config.ts");
     let client = project.path().join("sp/_generated/client");
@@ -40,9 +40,22 @@ fn generate_drops_store_modules_when_switching_to_a_project_without_a_store() {
         std::fs::write(&config, source).unwrap();
         success(cli("generate", project.path()));
         assert!(client.join("index.ts").is_file());
-        for file in ["commerce.ts", "cart-store.ts", "cart-react.ts"] {
-            assert_eq!(client.join(file).exists(), has_store, "{file}");
-        }
+        assert_eq!(client.join("cart-react.ts").exists(), has_store);
+        let out = Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg("const [client, react] = await Promise.all(process.argv.slice(1).map((file) => import(file))); console.log(typeof client.createClient, typeof client.createCartClient, typeof client.createCartHooks, typeof react.createHooks, typeof react.createCartHooks);")
+            .args(["index.ts", "react.ts"].map(|file| client.join(file)))
+            .output()
+            .unwrap();
+        let cart = if has_store { "function" } else { "undefined" };
+        assert_eq!(
+            String::from_utf8_lossy(&success(out).stdout).trim(),
+            format!("function {cart} {cart} function {cart}")
+        );
+        // What an earlier version wrote for a store.
+        std::fs::write(client.join("commerce.ts"), "").unwrap();
+        success(cli("generate", project.path()));
+        assert!(!client.join("commerce.ts").exists());
     }
 }
 
@@ -270,13 +283,8 @@ export default defineConfig({ name: "commerce" });
     )
     .unwrap();
     let program = spacepress::loader::load(&project.join("spacepress.config.ts")).unwrap();
-    let built = spacepress::pipeline::build(
-        project,
-        &program,
-        || Ok(spacepress::pipeline::Previous::none()),
-        |_| None,
-    )
-    .unwrap_or_else(|d| panic!("{d:?}"));
+    let built = spacepress::pipeline::build(project, &program, || Ok(spacepress::pipeline::Previous::none()))
+        .unwrap_or_else(|d| panic!("{d:?}"));
     let personal: std::collections::BTreeMap<&str, bool> = built
         .schema
         .actions

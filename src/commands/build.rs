@@ -91,16 +91,11 @@ fn build_program(
     generated: &std::collections::BTreeSet<PathBuf>,
     frozen: bool,
 ) -> Result<Built, Vec<Diag>> {
-    let mut built = pipeline::build(
-        project,
-        program,
-        || {
-            let mut previous = read_previous(project, &program.layout)?;
-            previous.frozen = frozen;
-            Ok(previous)
-        },
-        crate::client::embedded_file,
-    )?;
+    let mut built = pipeline::build(project, program, || {
+        let mut previous = read_previous(project, &program.layout)?;
+        previous.frozen = frozen;
+        Ok(previous)
+    })?;
     built.lint_warnings.retain(|w| !generated.contains(&w.path));
     Ok(built)
 }
@@ -351,14 +346,14 @@ fn emit_browser_modules(project: &Path, built: &Built) -> std::io::Result<()> {
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
     }
-    // Git no longer removes these optional modules when switching to a branch without a store.
-    if built.schema.store.is_none() {
-        for (name, _) in crate::client::COMMERCE_FILES {
-            if let Err(e) = std::fs::remove_file(client_dir.join(name))
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(e);
-            }
+    // Modules earlier versions wrote for a store, now part of client.js, and the cart's hooks of a removed store.
+    let retired = ["commerce.ts", "cart-store.ts"];
+    let cart = built.schema.store.is_none().then_some(crate::client::CART_REACT);
+    for name in retired.into_iter().chain(cart) {
+        if let Err(e) = std::fs::remove_file(client_dir.join(name))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e);
         }
     }
     Ok(())

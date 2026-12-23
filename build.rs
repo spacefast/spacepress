@@ -1,8 +1,8 @@
 //! Embeds the MIT-licensed documentation `spacepress mcp` searches and reads (`docs_files.rs`:
 //! the pages under `www/content/docs/`, so an answer matches the binary that gave it) and the
 //! agent skills under `skills/` (`skills_files.rs`), which `spacepress init` writes into a project.
-//! Also pre-strips the static TypeScript client runtime (`runtime/client/`) into JS once at build
-//! time so builds never re-run `oxc_transformer` on static runtime code.
+//! Also turns the typed client's TypeScript (`runtime/client/`) into the module and the declarations
+//! `src/client.rs` returns, so a build, in WebAssembly too, needs no TypeScript compiler for it.
 //!
 //! GPL-2.0-or-later PHP runtime plugins under `runtime/` are intentionally NOT embedded in the
 //! compiled binary. They are packaged as a separate versioned, SHA-256-pinned archive
@@ -177,53 +177,75 @@ fn strip_ts_to_js(source: &str, filename: &str) -> String {
     Codegen::new().build(&program).code
 }
 
-/// Pre-strips the static TypeScript client runtime into JS once at build time so `client::files`
-/// never re-parses or re-transforms 130+ KB of static TypeScript, and WASM needs neither
-/// `oxc_transformer` nor `oxc_semantic`.
-fn embed_client_js(manifest: &Path, out_dir: &Path) {
-    let index_path = manifest.join("runtime/client/index.ts");
-    let session_path = manifest.join("runtime/client/session.ts");
-    let commerce_path = manifest.join("runtime/client/commerce.ts");
-    let cart_store_path = manifest.join("runtime/client/cart-store.ts");
-    let uploads_path = manifest.join("runtime/client/uploads.ts");
-    println!("cargo:rerun-if-changed={}", index_path.display());
-    println!("cargo:rerun-if-changed={}", session_path.display());
-    println!("cargo:rerun-if-changed={}", commerce_path.display());
-    println!("cargo:rerun-if-changed={}", cart_store_path.display());
-    println!("cargo:rerun-if-changed={}", uploads_path.display());
+/// The declarations of `source`, as `tsc --declaration` writes them, without what is marked `@internal`.
+fn declarations(source: &str, filename: &str) -> String {
+    use oxc_allocator::Allocator;
+    use oxc_codegen::Codegen;
+    use oxc_isolated_declarations::{IsolatedDeclarations, IsolatedDeclarationsOptions};
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
 
-    let client_ts = std::fs::read_to_string(&index_path).expect("read runtime/client/index.ts");
-    let session_ts = std::fs::read_to_string(&session_path).expect("read runtime/client/session.ts");
-    let index_body = client_ts
-        .lines()
-        .filter(|line| {
-            !line.starts_with("import ") && !line.starts_with("export type *") && *line != "export { SCHEMA };"
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    // One module: what `index.ts` imports from `session.ts` is its own there. The app's types share it, and
-    // none of their names has a `$`, so these types never take one from them.
-    // `uploads.ts` joins them in the same way, and keeps its exports.
-    let uploads_ts = std::fs::read_to_string(&uploads_path).expect("read runtime/client/uploads.ts");
-    let client_body = format!("{uploads_ts}\n{}\n{index_body}", session_ts.replace("\nexport ", "\n"))
-        .replace("SpacePressSession", "SpacePress$Session")
-        .replace("SpacePressUpload", "SpacePress$Upload");
-    // The TypeScript bodies too, which `client::browser_source` puts after the app's types.
-    std::fs::write(out_dir.join("client_runtime_body.ts"), &client_body).expect("write client_runtime_body.ts");
-    let client_js = strip_ts_to_js(&client_body, "client.ts");
-    std::fs::write(out_dir.join("client_runtime.js"), client_js).expect("write client_runtime.js");
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "invalid {filename}: {:?}",
+        parsed.diagnostics
+    );
+    let declared = IsolatedDeclarations::new(&allocator, IsolatedDeclarationsOptions { strip_internal: true })
+        .build(&parsed.program);
+    assert!(
+        declared.diagnostics.is_empty(),
+        "invalid {filename} declarations: {:?}",
+        declared.diagnostics
+    );
+    Codegen::new().build(&declared.program).code
+}
 
-    let commerce_ts = std::fs::read_to_string(&commerce_path).expect("read runtime/client/commerce.ts");
-    let cart_store_ts = std::fs::read_to_string(&cart_store_path).expect("read runtime/client/cart-store.ts");
-    let mut commerce_source = String::with_capacity(commerce_ts.len() + cart_store_ts.len() + 16);
-    commerce_source.push_str(&commerce_ts);
-    for line in cart_store_ts.lines().filter(|line| !line.starts_with("import ")) {
-        commerce_source.push_str(line);
-        commerce_source.push('\n');
+/// Joins the modules of `runtime/client/` into the one the compiler writes, as `<name>_runtime.js` and
+/// `<name>_runtime.d.ts`. `<name>_types.txt` lists the types it exports, one to a line: the declarations
+/// don't export them themselves, because an app's own type of the same name goes first
+/// (`client::client_d_ts`). Nothing here depends on the app, so a build only copies the result.
+fn embed_client_module(manifest: &Path, out_dir: &Path, name: &str, modules: &[&str]) {
+    let mut source = String::new();
+    for module in modules {
+        let path = manifest.join("runtime/client").join(module);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        for line in text.lines() {
+            // What one module imports from another is its own once they are joined.
+            let joined = line.starts_with("import ")
+                && !["./schema.ts", "./types.ts", "./react.ts"]
+                    .iter()
+                    .any(|own| line.contains(own));
+            if !joined {
+                source.push_str(line);
+                source.push('\n');
+            }
+        }
     }
-    std::fs::write(out_dir.join("commerce_runtime_body.ts"), &commerce_source).expect("write commerce_runtime_body.ts");
-    let commerce_js = strip_ts_to_js(&commerce_source, "commerce.ts");
-    std::fs::write(out_dir.join("commerce_runtime.js"), commerce_js).expect("write commerce_runtime.js");
+    let mut types = String::new();
+    let mut declared = String::new();
+    for line in declarations(&source, name).lines() {
+        let exported = line.strip_prefix("export ").filter(|rest| {
+            rest.strip_prefix("interface ")
+                .or_else(|| rest.strip_prefix("type "))
+                .and_then(|rest| rest.split(|c: char| !c.is_ascii_alphanumeric()).next())
+                .filter(|name| !name.is_empty())
+                .inspect(|name| types.extend([*name, "\n"]))
+                .is_some()
+        });
+        declared.extend([exported.unwrap_or(line), "\n"]);
+    }
+    std::fs::write(out_dir.join(format!("{name}_types.txt")), types).expect("write client type names");
+    std::fs::write(out_dir.join(format!("{name}_runtime.d.ts")), declared).expect("write client declarations");
+    // The compiler puts the app's `SCHEMA` before the module.
+    let js: String = strip_ts_to_js(&source, name)
+        .lines()
+        .filter(|line| !line.starts_with("import ") && *line != "export { SCHEMA };")
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    std::fs::write(out_dir.join(format!("{name}_runtime.js")), js).expect("write client module");
 }
 
 fn main() {
@@ -240,5 +262,11 @@ fn main() {
     let manifest = Path::new(&manifest);
     embed_docs(manifest, out_dir);
     embed_editor_types(manifest, out_dir);
-    embed_client_js(manifest, out_dir);
+    embed_client_module(manifest, out_dir, "client", &["uploads.ts", "session.ts", "index.ts"]);
+    embed_client_module(
+        manifest,
+        out_dir,
+        "commerce",
+        &["commerce.ts", "cart-store.ts", "cart-react.ts"],
+    );
 }

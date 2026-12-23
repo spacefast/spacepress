@@ -326,7 +326,7 @@ fn compile_request(request: Request) -> String {
         // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
             .map_err(|d| vec![d])
-            .and_then(|()| pipeline::build(&project, &program, previous, |_| None))
+            .and_then(|()| pipeline::build(&project, &program, previous))
             .and_then(|built| {
                 if !program.browser_imports.routes.is_empty() {
                     let packaged: BTreeMap<_, _> = public.iter().map(|(name, bytes)| (name.as_str(), bytes)).collect();
@@ -396,11 +396,7 @@ fn compile_request(request: Request) -> String {
                 version: p.version,
             })
             .collect();
-            let client = built
-                .client_files
-                .into_iter()
-                .map(|(name, bytes)| (name, String::from_utf8_lossy(&bytes).into_owned()))
-                .collect();
+            let client = built.client_text();
             let output = Output {
                 route_paths: built
                     .schema
@@ -539,7 +535,6 @@ pub fn operation(operation: &str, request: &str) -> String {
                                     previous.frozen = request["frozen"].as_bool().unwrap_or(false);
                                     Ok(previous)
                                 },
-                                |_| None,
                                 pipeline::BuildOptions { emit: false },
                             )
                         });
@@ -1168,8 +1163,27 @@ export const badGlobals = query({ access: "anyone" }, async () => {
             };
             let checked = capture(true);
             if !checked["check"].is_null() {
-                refused.push(format!("{imports:?}, block {block}: {}", checked["check"]["diagnostics"][0]["message"]));
+                refused.push(format!(
+                    "{imports:?}, block {block}: {}",
+                    checked["check"]["diagnostics"][0]["message"]
+                ));
+                continue;
             }
+            // What the entry and the block import comes with the check, whole.
+            let client: Vec<&String> = checked["client"].as_object().expect("client").keys().collect();
+            assert_eq!(
+                client,
+                [
+                    "LICENSE",
+                    "README.md",
+                    "client.d.ts",
+                    "client.js",
+                    "index.ts",
+                    "react.ts",
+                    "schema.ts",
+                    "types.ts"
+                ]
+            );
             assert_eq!(capture(false)["check"]["ok"], false, "{imports:?}, block {block}");
         }
         assert!(refused.is_empty(), "{refused:#?}");

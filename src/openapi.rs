@@ -1231,10 +1231,10 @@ impl Builder<'_> {
             .params([
                 version.clone(),
                 header("Upload-Length", true, "The file's size in bytes."),
-                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue."),
+                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters, required for someone signed out; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue."),
             ])
             .ok(201, state())
-            .errors(&[404, 409, 410, 412, 413, 422, 429, 503]));
+            .errors(&[400, 404, 409, 410, 412, 413, 422, 429, 503]));
         self.paths.add(
             &one,
             "get",

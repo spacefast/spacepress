@@ -424,4 +424,19 @@ eq( 'a page opened signed out does not become the next person\'s', $me( array_me
 eq( 'an application password is its own account, whatever the page\'s', $me( array_merge( $session, array( 'Authorization: Basic ' . base64_encode( $wp->appPassword( 'admin' ) ) ) ) ), array( 200, $wp->userId( 'admin' ) ) );
 eq( 'a request that names no account is unaffected', $me( $host( 'admin' ) ), array( 200, $wp->userId( 'admin' ) ) );
 
+// A cached page asks with its age before its first write. SpacePress can't tell when a host's own sign-in
+// began, so one that replaced another before that write is taken for the page's; from then on it is held to it.
+$http = curl_init( admin_url( 'admin-ajax.php?action=spacepress_client&age=60' ) );
+curl_setopt_array(
+	$http,
+	array(
+		CURLOPT_HTTPHEADER     => $host( 'admin' ),
+		CURLOPT_RETURNTRANSFER => true,
+		CURLOPT_TIMEOUT        => 10,
+	)
+);
+$named = json_decode( (string) curl_exec( $http ), true )['user'] ?? null;
+eq( 'a cached page is told the account the host signs in now, whenever that began', array( curl_getinfo( $http, CURLINFO_RESPONSE_CODE ), $named ), array( 200, $wp->userId( 'admin' ) ) );
+eq( 'and its later writes are held to that account', $me( array_merge( $host( 'editor' ), array( 'X-SpacePress-User: ' . $named ) ) ), array( 409, 'session_changed' ) );
+
 finish( 'abilities' );

@@ -15,9 +15,12 @@ let source = readFileSync(join(repo, "runtime/client/index.ts"), "utf8");
 // Remove generated-client-only relative imports/exports.
 source = source
   .replace(/^import \{ SCHEMA \} from "\.\/schema\.ts";\n/m, "")
+  .replace(/^import .* from "\.\/session\.ts";\n/gm, "")
   .replace(/^import type .* from "\.\/types\.ts";\n/m, "")
   .replace(/^export type \* from "\.\/types\.ts";\n/m, "")
   .replace(/^export \{ SCHEMA \};\n/m, "");
+
+source = readFileSync(join(repo, "runtime/client/session.ts"), "utf8").replaceAll("\nexport ", "\n") + "\n" + source;
 
 // Parameterize createClient(schema, options) and bind(schema), passing schema into dependencies().
 source = source.replace(

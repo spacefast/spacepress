@@ -12,6 +12,8 @@ export interface SpacePressUploadProgress {
   total: number;
 }
 
+// `globalThis.` because the one-file client has the app's types beside these, and an app may have an
+// `AbortSignal` or `ArrayBuffer` of its own.
 export interface SpacePressUploadOptions {
   /** Default: the `File`'s own name. */
   filename?: string;
@@ -22,7 +24,7 @@ export interface SpacePressUploadOptions {
    */
   uploadId?: string;
   /** Stops sending and rejects. The site keeps the parts for a day, for the same `uploadId`. */
-  signal?: AbortSignal;
+  signal?: globalThis.AbortSignal;
   onProgress?: (progress: SpacePressUploadProgress) => void;
 }
 
@@ -31,8 +33,8 @@ export interface SpacePressUploadRequest {
   path: string;
   method: string;
   headers?: Record<string, string>;
-  body?: FormData | ArrayBuffer;
-  signal?: AbortSignal;
+  body?: FormData | globalThis.ArrayBuffer;
+  signal?: globalThis.AbortSignal;
 }
 
 /**

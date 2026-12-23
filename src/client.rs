@@ -257,8 +257,6 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "URLSearchParams",
     "FormData",
     "Uint8Array",
-    "ArrayBuffer",
-    "AbortSignal",
     "Headers",
     "Request",
     "RequestInit",
@@ -287,10 +285,6 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "MediaClient",
     "FileBucketClient",
     "FilesClient",
-    "SpacePressUploadOptions",
-    "SpacePressUploadProgress",
-    "SpacePressUploadRequest",
-    "SpacePressUploadSend",
     "ActionsClient",
     "GlobalsClient",
     "Session",
@@ -1013,7 +1007,14 @@ pub fn files(
     }
     // The copied runtime half of the client is MIT; its notice travels with it. `react.ts` is the
     // optional hooks entry point: it imports no React, so it type-checks in a project without one.
-    for f in ["index.ts", "uploads.ts", "react.ts", "README.md", "LICENSE"] {
+    for f in [
+        "index.ts",
+        "session.ts",
+        "uploads.ts",
+        "react.ts",
+        "README.md",
+        "LICENSE",
+    ] {
         if let Some(bytes) = runtime(&format!("client/{f}")) {
             let mut text = String::from_utf8_lossy(bytes).replace("{{name}}", &schema.name);
             if f == "index.ts" && schema.store.is_some() {
@@ -1044,6 +1045,7 @@ pub(crate) fn registry_value(c: &Column, insert: bool) -> String {
 /// The runtime half of the typed client (pure MIT under `runtime/client/`), compiled in so the
 /// browser compiler and offline CLI checks write the exact same client without needing the PHP runtime.
 const CLIENT_RUNTIME: &str = include_str!("../runtime/client/index.ts");
+const CLIENT_SESSION: &[u8] = include_bytes!("../runtime/client/session.ts");
 const CLIENT_REACT: &[u8] = include_bytes!("../runtime/client/react.ts");
 const CLIENT_README: &[u8] = include_bytes!("../runtime/client/README.md");
 const CLIENT_LICENSE: &[u8] = include_bytes!("../runtime/client/LICENSE");
@@ -1062,6 +1064,7 @@ const COMMERCE_NOTICE: &str = "\nPortions are adapted from Spacefast's Woo Store
 pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
     match rel {
         "client/index.ts" => Some(CLIENT_RUNTIME.as_bytes()),
+        "client/session.ts" => Some(CLIENT_SESSION),
         "client/react.ts" => Some(CLIENT_REACT),
         "client/README.md" => Some(CLIENT_README),
         "client/LICENSE" => Some(CLIENT_LICENSE),
@@ -1175,6 +1178,36 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "host")]
+    fn an_apps_types_keep_the_names_the_clients_modules_use() {
+        for (module, count) in [(CLIENT_SESSION, 3), (CLIENT_UPLOADS, 4)] {
+            let declared: Vec<&str> = std::str::from_utf8(module)
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("export interface ")
+                        .or_else(|| line.strip_prefix("export type "))?
+                        .split(' ')
+                        .next()
+                })
+                .collect();
+            assert_eq!(declared.len(), count, "{declared:?}");
+            for name in declared {
+                // A published app or a site's stored definitions may have a kind of this name.
+                assert!(!reserved_type_name(name), "{name}");
+                let alone = |line: &str| {
+                    let line = line.strip_prefix("export ").unwrap_or(line);
+                    line.starts_with(&format!("interface {name} ")) || line.starts_with(&format!("type {name} "))
+                };
+                assert!(
+                    !CLIENT_RUNTIME_BODY.lines().any(alone),
+                    "{name} shares the one-file client"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn attestation_with_metadata_emits_schema_and_types_row_with() {
         let project = tempfile::tempdir().unwrap();
         let entry = project.path().join("spacepress.config.ts");
@@ -1272,29 +1305,6 @@ void check;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => panic!("failed to invoke tsc: {err}"),
-        }
-    }
-
-    #[test]
-    fn a_kind_named_like_an_upload_type_gets_a_name_of_its_own() {
-        // The one-file client holds the app's types and the runtime's together.
-        let uploads = String::from_utf8_lossy(CLIENT_UPLOADS);
-        let declared: Vec<&str> = uploads
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix("export interface ")
-                    .or_else(|| line.strip_prefix("export type "))?
-                    .split(' ')
-                    .next()
-            })
-            .collect();
-        assert_eq!(declared.len(), 4, "{declared:?}");
-        // The browser's own types their declarations name.
-        for name in declared
-            .into_iter()
-            .chain(["ArrayBuffer", "AbortSignal", "FormData", "Blob"])
-        {
-            assert!(reserved_type_name(name), "{name}");
         }
     }
 }

@@ -140,3 +140,27 @@ test("concurrent writes to different rows never conflict", async () => {
   const edits = await Promise.all(rows.map((r) => http("PATCH", `${api}/guest_notes/${r.json.data.id}`, { as: "editor", body: { body: `Edited ${run}` } })));
   assert.deepEqual(edits.map((r) => r.status), Array(12).fill(200));
 });
+
+test("a conflict inside a nested transaction asks nothing more of the transaction the server ended", () => {
+  const result = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $table = $GLOBALS['wpdb']->prefix . 'sp_guest_notes';
+    $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
+    $id = $db->insert('guest_notes', ['body' => 'Nested ${run}'], true)[0]['id'];
+    $before = count((array) ($GLOBALS['EZSQL_ERROR'] ?? []));
+    try {
+      $db->transaction(function () use ($db, $other, $table, $id) {
+        $db->findFirst('guest_notes', ['where' => ['id' => $id]]);
+        $db->transaction(function () use ($db, $other, $table, $id) {
+          $other->query("UPDATE $table SET body = 'theirs' WHERE id = $id");
+          $db->update('guest_notes', ['body' => 'mine'], ['id' => $id]);
+        });
+      });
+      $code = 'saved';
+    } catch (\\SpacePress\\HttpError $e) {
+      $code = $e->errorCode;
+    }
+    echo wp_json_encode([$code, array_slice((array) ($GLOBALS['EZSQL_ERROR'] ?? []), $before), $db->findFirst('guest_notes', ['where' => ['id' => $id]])['body']]);
+  `);
+  assert.deepEqual(result, ["conflict", [], "theirs"]);
+});

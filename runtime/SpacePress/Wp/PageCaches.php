@@ -21,7 +21,8 @@ namespace SpacePress\Wp;
  * A whole-host purge (`/*`), or more paths than VIP queues in one request (VIP_URLS), bans the VIP
  * site; `/*` also clears Boost's whole cache and purges the WP Cloud edge domain. Batcache itself has
  * no whole-site clear (its object-cache group is shared by every site of a network), so outside WP
- * Cloud its entries run out with the cache window. Boost clears a URL recursively, so the home page
+ * Cloud only the paths a `/*` stands for are cleared ({@see purge_named()}), and its other entries run
+ * out with the cache window. Boost clears a URL recursively, so the home page
  * goes to its own home action. Batcache counts only while its drop-in runs (`$batcache` is set): its
  * manager plugin defines `batcache_clear_url()` even when WP_CACHE is off.
  *
@@ -151,6 +152,24 @@ final class PageCaches {
 		}
 		// Keep Atomic/Nginx static HTML mirror synchronized with cache invalidation.
 		NginxStatic::purgePaths( $paths );
+	}
+
+	/**
+	 * A whole-host purge is about to go out in place of these paths, the written page's own first:
+	 * Batcache can't clear a whole site, so it clears the first PURGE_LIMIT pages of them, each once:
+	 * it keeps one copy of a page, whatever its query.
+	 *
+	 * @param list<string> $paths root-relative
+	 */
+	public static function purge_named( array $paths ): void {
+		if ( ! self::batcache() || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
+			return;
+		}
+		$origin = self::origin();
+		$urls   = array_unique( array_map( static fn ( string $path ): string => self::batcache_url( $origin . $path ), $paths ) );
+		foreach ( array_slice( $urls, 0, Purges::PURGE_LIMIT ) as $url ) {
+			batcache_clear_url( $url );
+		}
 	}
 
 	private static function batcache(): bool {

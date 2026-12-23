@@ -1225,7 +1225,7 @@ final class AppRouter {
 		if ( null !== $moved ) {
 			// Purges only emit canonical URLs: share non-canonical trailing-slash redirects only when
 			// the render read no dynamic DB/global state (so unpublishing an item never leaves a cached 301).
-			$static    = ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === ( $also ?? array() );
+			$static    = ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === EditableTsx::without_text( $also ?? array() );
 			$shareable = $static && $this->shareable_redirect( $route, $viewer, $raw_uri, $moved );
 			self::send_filtered_redirect( $moved, 301, true, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
@@ -1253,6 +1253,7 @@ final class AppRouter {
 				$guarded,
 				(int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ),
 			);
+			$also                          = EditableTsx::recorded( $also, (string) $route['id'], $uri );
 			if ( $shared && ! RoutePlan::covers( $plan, (string) $route['pattern'], $uri, $reads, $also ) ) {
 				$shared = \SpacePress\Render\Cache::record( $uri, $reads, $also, $declared );
 			}

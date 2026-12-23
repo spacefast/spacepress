@@ -2,6 +2,24 @@
 import { isBuiltin } from 'node:module';
 import { effects, evaluate, isFunction, keyOf, line, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
+import { sameRobots } from './robots.mjs';
+
+const PLAIN_VALUE = /^(CallExpression|NewExpression|MemberExpression|Identifier|TemplateLiteral|TemplateElement|ObjectExpression|ObjectProperty|ArrayExpression|LogicalExpression|\w+Literal)$/;
+/** Whether statements only call and build things from `imports`, so that nothing else is lost with them. */
+export function onlyCalls(statements, imports) {
+  const known = new Set(imports.flatMap((item) => item.node?.specifiers?.map((part) => part.local.name) ?? []));
+  const from = (node) => { let at = unwrap(node); while (at?.type === 'MemberExpression' && !at.computed) at = unwrap(at.object); return at?.type === 'Identifier' && known.has(at.name); };
+  const plain = (node) => {
+    let ok = true;
+    walk(node, (item) => { if (!PLAIN_VALUE.test(item.type) || (/^(Call|New)Expression$/.test(item.type) && !from(item.callee))) ok = false; });
+    return ok;
+  };
+  return statements.every((item) => {
+    if (item.type === 'ExpressionStatement') return /^(Call|New)Expression$/.test(item.expression.type) && plain(item.expression);
+    if (item.type !== 'VariableDeclaration') return false;
+    return item.declarations.every(({ id, init }) => { const ok = id.type === 'Identifier' && init && plain(init); if (ok) known.add(id.name); return ok; });
+  });
+}
 
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
@@ -16,6 +34,9 @@ export function hostRules(plan) {
   // An nginx file that only serves static files and compresses them sets no rule a visitor could notice.
   const PLAIN = new Set(['worker_processes', 'worker_connections', 'pid', 'events', 'http', 'server', 'include', 'default_type', 'access_log', 'error_log', 'sendfile', 'tcp_nopush', 'tcp_nodelay', 'keepalive_timeout', 'types', 'gzip', 'gzip_types', 'gzip_min_length', 'gzip_vary', 'gzip_proxied', 'gzip_comp_level', 'listen', 'server_name', 'root', 'index', 'location', 'try_files', 'error_page', 'internal', 'expires', 'client_body_temp_path', 'proxy_temp_path', 'fastcgi_temp_path', 'uwsgi_temp_path', 'scgi_temp_path']);
   const plainNginx = (file) => /(^|\/)nginx\.conf$/.test(file) && project.read(file).replace(/#[^\n]*/g, '').replace(/rewrite \^\/\(\.\+\)\/\$ \/\$1\.html break;|add_header Cache-Control [^;]*;/g, '').split(/[;{}]/).every((part) => !part.trim() || PLAIN.has(part.trim().split(/\s+/)[0]));
+  // public/ is served, except for addresses WordPress answers itself.
+  if (project.has('public/robots.txt')) sameRobots(plan, 'public/robots.txt');
+  for (const file of ['public/sitemap.xml', 'public/llms.txt']) if (project.has(file)) plan.note(file, `no longer served: WordPress answers /${file.slice('public/'.length)} itself. Check its version before you launch`);
   for (const file of project.files) {
     if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. It only served the exported files'); continue; }
     if (/^(functions|netlify|api|edge-functions)\/.+\.[cm]?[jt]sx?$|^(public\/)?(_worker\.js(\/.*)?|_routes\.json|\.htaccess|web\.config)$|^(staticwebapp\.config\.json|firebase\.json|nginx\.conf|Caddyfile|amplify\.yml|customHttp\.yml)$/.test(file)) plan.block(file, 'this runs or sets rules at your current host, and won\'t apply to a WordPress site. Move what it does into the app, then remove it');
@@ -44,22 +65,40 @@ export function buildConfig(plan, file) {
 const OPTIONS = new Set(['routeTree', 'scrollRestoration', 'scrollRestorationBehavior', 'defaultPreload', 'defaultPreloadDelay', 'defaultPreloadStaleTime', 'defaultStaleTime', 'defaultGcTime', 'defaultPendingMs', 'defaultPendingMinMs', 'defaultPendingComponent', 'defaultErrorComponent', 'defaultNotFoundComponent', 'defaultStructuralSharing', 'defaultViewTransition']);
 /** Start's own entry files. Only the template's versions can go. */
 export function startEntry(plan, file) {
-  const { program, imports } = plan.project.module(file);
+  const { program, imports, text } = plan.project.module(file);
   const [, name] = /([\w-]+)\.\w+$/.exec(file);
   if (name === 'router') {
     let options;
     walk(program, (node) => { if (node.type === 'CallExpression' && /^create(Tanstack|TanStack)?Router$/.test(node.callee.name ?? '')) options = node.arguments[0]; });
     const other = options?.type === 'ObjectExpression' ? options.properties.map((item) => keyOf(item) ?? 'spread').filter((key) => !OPTIONS.has(key)) : ['options'];
     if (other.length) plan.block(file, `the router's ${other.join(', ')} ${other.length === 1 ? 'has' : 'have'} no automatic equivalent. Move what it does into the routes, then remove it`);
+    // Everything else in the file goes with it.
+    const makes = (node) => node?.type === 'CallExpression' && /^create(Tanstack|TanStack)?Router$/.test(node.callee.name ?? '');
+    const only = (statements) => statements.every((item) => (item.type === 'ReturnStatement' && (makes(unwrap(item.argument)) || item.argument?.type === 'Identifier'))
+      || (item.type === 'VariableDeclaration' && item.declarations.every(({ init }) => makes(unwrap(init)))));
+    const extra = program.body.some((item) => {
+      const node = item.declaration ?? item;
+      if (/^(Import|TS|ExportNamed|ExportAll)/.test(node.type) || node.type === 'Identifier') return false;
+      // A component the options name. Only the function that makes the router runs.
+      if (isFunction(node) && !/create(Tanstack|TanStack)?Router\(/.test(text.slice(node.start, node.end))) return false;
+      const values = node.type === 'VariableDeclaration' ? node.declarations.map((one) => unwrap(one.init)) : [unwrap(node)];
+      return !values.every((value) => makes(value) || (isFunction(value) && (value.body.type === 'BlockStatement' ? only(value.body.body) : makes(unwrap(value.body)))));
+    });
+    if (extra) plan.block(file, 'this file does more than create the router, and SpacePress has no router. Move the rest into the routes or a component, then remove it');
     for (const item of options?.properties ?? []) if (['defaultErrorComponent', 'defaultNotFoundComponent'].includes(keyOf(item))) plan.note(file, `${keyOf(item)} was left out. ${keyOf(item) === 'defaultNotFoundComponent' ? 'Write sp/app/not-found.tsx for your own 404 page' : 'Write sp/app/error.tsx for your own error page'}`);
     plan.moved.add(file);
     return;
   }
   const known = imports.every((item) => item.typeOnly || (item.target ? /\/(router|routeTree\.gen)\.\w+$/.test(item.target) : /^(@tanstack\/|react$|react-dom(\/|$))/.test(item.source)));
   let functions = false;
+  let started = false;
   walk(program, (node) => { if (isFunction(node) || node.type === 'ObjectMethod' || node.type === 'IfStatement') functions = true; });
+  // Its calls start the app. Anything else would be lost with the file.
+  const names = new Set(imports.flatMap((item) => item.node?.specifiers?.map((part) => part.local.name) ?? []));
+  const callee = (node) => { let at = node; while (/^(Call|Member)Expression$/.test(at?.type)) at = unwrap(at.type === 'CallExpression' ? at.callee : at.object); return at?.name; };
+  walk(program, (node) => { if (/^(Throw|If|Try|Switch)Statement$|^(Assignment|Update|Await)Expression$/.test(node.type) || (/^(Call|New)Expression$/.test(node.type) && !names.has(callee(node.callee)) && text.slice(node.callee.start, node.callee.end) !== 'document.getElementById')) started = true; });
   // start and global-middleware exist only to run code around every request.
-  if (known && (name === 'client' || (!functions && !['start', 'global-middleware'].includes(name)))) { plan.moved.add(file); return; }
+  if (known && ((name === 'client' && !started) || (!functions && !['start', 'global-middleware'].includes(name)))) { plan.moved.add(file); return; }
   plan.block(file, name === 'client' ? 'this file runs extra code when the site opens. Move it into a component or a .client.ts file, then delete it' : 'this file handles every request and may protect pages. Move what it does into access rules or route.ts files, then delete it');
 }
 
@@ -139,7 +178,7 @@ const COMPILERS = { styledComponents: '', emotion: '', relay: null, removeConsol
 
 /** Reads next.config. Returns the fixed redirects and rewrites the routes should add. */
 export function nextConfig(plan) {
-  const rules = { redirects: [], rewrites: [] };
+  const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
   babelConfig(plan);
   const file = plan.project.files.find((name) => /^next\.config\.\w+$/.test(name));
   if (!file) return rules;
@@ -159,6 +198,7 @@ export function nextConfig(plan) {
     const key = keyOf(item);
     const value = key === 'pageExtensions' ? evaluate(item.value, scope) : undefined;
     if (key === 'pageExtensions' && !(Array.isArray(value) && value.every((name) => /^([jt]sx?|mdx?|mdoc)$/.test(name)))) plan.block(file, 'pageExtensions renames route files. Use the plain names, such as page.tsx, then remove it');
+    else if (key === 'pageExtensions') rules.extensions = value;
     if (key === 'basePath' && typeof evaluate(item.value, scope) === 'string') { plan.note(file, `basePath was removed. Pages move from ${evaluate(item.value, scope)}/… to /…. Set the site's folder in WordPress if you need it`); continue; }
     if (key === 'turbopack') { turbopack(plan, file, item.value, scope); continue; }
     if (key === 'experimental') for (const part of unwrap(item.value)?.properties ?? [undefined]) {

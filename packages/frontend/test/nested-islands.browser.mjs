@@ -22,10 +22,11 @@ test('an island inside another one\'s children reads its context and keeps its s
     'sp/components/Moody.tsx': '"use client"; export function Moody({ ok }: any) { if (!ok && typeof document !== "undefined") throw new Error("moody"); return <i id="moody">fine</i>; }',
     'sp/components/Bad.tsx': '"use client"; import { useEffect } from "react"; export function Bad() { useEffect(() => { throw new Error("bad island"); }, []); return <i id="bad">bad</i>; }',
     'sp/components/Field.tsx': '"use client"; import { useState } from "react"; export function Field() { const [v, set] = useState(""); return <label><input id="field" value={v} onChange={(e) => set(e.target.value)} /><b id="echo">{v}</b></label>; }',
+    'sp/components/Pick.tsx': '"use client"; import { useState } from "react"; export function Pick() { const [v, set] = useState(["c"]); const [one, setOne] = useState("x"); return <><select id="many" multiple value={v} onChange={(e) => set([...e.target.selectedOptions].map((o) => o.value))}><option>a</option><option>b</option><option>c</option></select><select id="one" value={one} onChange={(e) => setOne(e.target.value)}><option>x</option><option>y</option></select><b id="picked">{v.join()} {one}</b></>; }',
     'sp/components/Inner.tsx': '"use client"; import { useContext, useState } from "react"; import { Store } from "./store"; export function Inner({ name }: any) { const { n, add } = useContext(Store); const [own, set] = useState(0); return <button id={name} onClick={() => { add(); set(own + 1); }}>{name} {n} {own}</button>; }',
   });
   const island = (name, loading) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, loading, ssrCases: [{ key: 'k', props: name === 'Inner' ? { name: 'a' } : name === 'Outer' ? { label: 'x' } : {}, hasChildren: name === 'Outer' }] });
-  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['Outer', 'Inner', 'Bad', 'Field', 'Slow', 'Twice', 'Moody'].map((name) => island(name)) });
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['Outer', 'Inner', 'Bad', 'Field', 'Pick', 'Slow', 'Twice', 'Moody'].map((name) => island(name)) });
   const html = Object.fromEntries(Object.entries(manifest).map(([name, entry]) => [name, entry.ssr.k]));
   const inner = (name) => `<div data-sp-react-island="demo/Inner" data-sp-props='{"name":"${name}"}' ${name === 'a' ? `data-sp-ssr="1">${html['demo/Inner']}` : '>'}</div>`;
   const slot = `<p>server text</p>${inner('a')}${inner('c')}`;
@@ -37,6 +38,7 @@ test('an island inside another one\'s children reads its context and keeps its s
   const script = (name) => `<script type="module" src="${manifest[`demo/${name}`].scripts[0]}"></script>`;
   const pages = {
     bad: wrap(plain('Bad') + inner('a')) + ['Outer', 'Inner', 'Bad'].map(script).join(''),
+    picked: wrap(plain('Pick')) + '<script src="/wait.js"></script>' + ['Outer', 'Pick'].map(script).join(''),
     typed: wrap(plain('Field')) + '<script src="/wait.js"></script>' + ['Outer', 'Field'].map(script).join(''),
     later: `<div style="height:3000px"></div>${wrap(inner('a'), ' data-sp-loading="visible"')}${['Outer', 'Inner'].map(script).join('')}`,
     missing: wrap(inner('a')) + '<img src="/slow.png"><script type="module" src="/gone.js"></script>' + script('Inner'),
@@ -102,6 +104,16 @@ test('an island inside another one\'s children reads its context and keeps its s
     held.splice(0).forEach((response) => response.end(''));
     await shows(page, 'echo', 'hello');
     assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.querySelector('#field').value]), ['field', 'hello']);
+    await page.close();
+  });
+  await t.test('every option chosen before the script ran is kept', async () => {
+    const page = await open('picked');
+    await page.waitForSelector('#many');
+    await page.selectOption('#many', ['a', 'b']);
+    await page.selectOption('#one', 'y');
+    held.splice(0).forEach((response) => response.end(''));
+    await shows(page, 'picked', 'a,b y');
+    assert.deepEqual(await page.evaluate(() => [...document.querySelector('#many').selectedOptions].map((option) => option.value)), ['a', 'b']);
     await page.close();
   });
   await t.test('an outer island that loads on view isn\'t started early', async () => {

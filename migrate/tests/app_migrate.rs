@@ -1952,6 +1952,24 @@ fn a_file_behind_a_symlink_is_refused_before_it_is_read() {
         }
     }
 
+    // A helper imported by a path that climbs out of the project, though a link outside leads back.
+    for (import, inside) in [("../shared/plans", true), ("../../alias/shared/plans", false)] {
+        let site = copy(&format!("climbs-{}", !inside), "site");
+        let server = std::fs::read_to_string(site.join("server/index.ts")).unwrap();
+        let server = format!("import {{ plans }} from \"{import}\";\n{server}");
+        std::fs::write(site.join("server/index.ts"), server).unwrap();
+        if !inside {
+            symlink(&site, temp.path().join("alias")).unwrap();
+        }
+        let (ok, report, _) = run(&site);
+        assert_eq!(ok, inside, "{report:#}");
+        assert_eq!(
+            report.to_string().contains("escapes the capsule"),
+            !inside,
+            "{report:#}"
+        );
+    }
+
     // A helper a page imports: the page can't be converted either.
     for link in ["shared", "shared/plans.ts"] {
         let site = copy(&format!("page-{}", link.replace(['/', '.'], "-")), "site");

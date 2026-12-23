@@ -208,6 +208,13 @@ final class JsDate {
 		$candidate = preg_replace( '/\s(?:UTC?|GMT|Z)\s*(?=[+-]|$)/i', ' GMT', $candidate ) ?? $candidate;
 		// For legacy dates the final timezone wins. PHP uses the first.
 		$candidate = preg_replace( '/\s(?:UTC?|GMT|Z|[ECMP][SD]T|(?:GMT)?[+-]\d{2}:?\d{2})\s+(?=(?:GMT|[ECMP][SD]T|[+-]\d{2}:?\d{2})$)/i', ' ', $candidate ) ?? $candidate;
+		// Before a zone, four digits are a year. PHP would read them as a clock.
+		$candidate = preg_replace( '/^(?!00)\d{4}(?=\s(?:GMT|[ECMP][SD]T)\b)/i', '$0-01-01', $candidate ) ?? $candidate;
+		// PHP reads text without any date as today, so the result would change every day.
+		$parsed = date_parse( $candidate );
+		if ( false === $parsed['year'] && false === $parsed['month'] && false === $parsed['day'] ) {
+			return NAN;
+		}
 		try {
 			$dt = new \DateTimeImmutable( $candidate, self::local_tz() );
 		} catch ( \Throwable ) {

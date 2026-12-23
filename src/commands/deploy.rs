@@ -43,7 +43,7 @@ pub(crate) fn adapter(args: &[String]) -> ExitCode {
             serde_json::json!({"error": {
                 "code": "deployment_adapter_unavailable",
                 "message": format!(
-                    "Could not start the local adapter ({e}); verify PHP 8.2+, SQLite3, ZipArchive, a writable temporary directory, and that the SpacePress PHP runtime is available."
+                    "Could not start the local adapter ({e}); verify PHP 8.5+, SQLite3, ZipArchive, a writable temporary directory, and that the SpacePress PHP runtime is available."
                 )
             }})
         );

@@ -1,5 +1,5 @@
 // Imports the two fixture apps, serves the results on WordPress-on-SQLite and reads them in Chromium.
-// Needs a built compiler (SP_BIN, default target/debug/spacepress), PHP 8.2+ with pdo_sqlite, npm,
+// Needs a built compiler (SP_BIN, default target/debug/spacepress), PHP 8.5+ with pdo_sqlite, npm,
 // and `npm ci` plus Chromium's headless shell in tests/differential/client.
 //
 //   node --test packages/create-spacepress/test/import/import.browser.mjs

@@ -474,6 +474,70 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
 }
 
 #[test]
+fn push_names_the_php_a_server_lacks_before_it_changes_anything() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config");
+    let project = work.path().join("project");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("spacepress.config.ts"), CONFIG).unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    std::fs::write(
+        config.join("sites.json"),
+        serde_json::json!({ "sites": { &site: {
+            "rest": format!("{site}/wp-json"), "user": "alice", "password": "abcd efgh ijkl mnop"
+        } } })
+        .to_string(),
+    )
+    .unwrap();
+    // An older plugin on PHP 8.4, whose own minimum the server still meets, with a build live.
+    let answer = serde_json::json!({
+        "protocol": 1, "plugin": "1.0.1", "pluginHash": "older", "php": "8.4.27", "wordpress": "7.2.1",
+        "server": [], "live": { "build": "b".repeat(64) }
+    })
+    .to_string();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            seen.lock().unwrap().push(lines.next().unwrap().unwrap());
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        }
+    });
+    for args in [&["push", "--site", &site][..], &["push", "--site", &site, "--dry-run"]] {
+        let out = first()
+            .args(args)
+            .current_dir(&project)
+            .env("SP_CONFIG_DIR", &config)
+            .env_remove("SP_APP_PASSWORD")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            text(&out.stderr),
+            format!(
+                "{site} can't run SpacePress: it needs PHP 8.5 (found 8.4.27). That is changed on the server, not by a deployment.\n"
+            )
+        );
+    }
+    assert_eq!(
+        *requests.lock().unwrap(),
+        ["GET /wp-json/spacepress-deploy/v1/site HTTP/1.1"; 2]
+    );
+}
+
+#[test]
 fn logout_revokes_remote_application_password_before_forgetting_local_credential() {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
@@ -736,7 +800,7 @@ export default defineConfig({ name: "quietwarn", seed: true });
 }
 
 /// `spacepress <site cmd> --site @lane` and `wp @lane spacepress <site cmd>` on one real WordPress: the same
-/// stdout, the same exit status. Needs PHP 8.2+ with pdo_sqlite and network for the pinned
+/// stdout, the same exit status. Needs PHP 8.5+ with pdo_sqlite and network for the pinned
 /// downloads (cached in tests/wp/cache), as tests/sync.rs does.
 #[test]
 fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
@@ -2978,7 +3042,7 @@ fn add_names_its_modules_when_the_module_is_missing_or_unknown() {
 
 /// The example's access rules on a real WordPress, over HTTP: reading and writing tasks needs an
 /// account, anyone with one changes a task only while it is open, and an editor changes any.
-/// Needs PHP 8.2+ with pdo_sqlite, curl, and network for the pinned downloads (cached in
+/// Needs PHP 8.5+ with pdo_sqlite, curl, and network for the pinned downloads (cached in
 /// tests/wp/cache), as the site test above does.
 #[test]
 fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {

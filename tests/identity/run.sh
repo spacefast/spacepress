@@ -5,7 +5,7 @@
 #
 #   IDENTITY_PORT (default 8814)        WordPress on the host; Mailpit's API is IDENTITY_PORT+1
 #   IDENTITY_PROJECT                    compose project (default spacepress-identity-<uid>)
-#   IDENTITY_WORDPRESS_IMAGE / _CLI_IMAGE  PHP version under test (CI runs 8.2 and 8.5)
+#   IDENTITY_WORDPRESS_IMAGE / _CLI_IMAGE  PHP version under test (default: 8.5, the minimum)
 #   IDENTITY_KEEP=1                     leave the stack up afterwards
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

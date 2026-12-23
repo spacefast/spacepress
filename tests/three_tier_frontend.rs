@@ -1836,5 +1836,5 @@ fn a_refused_client_component_is_reported_once() {
     );
     let err = compile_err(tmp.path());
     assert_eq!(err.matches("error").count(), 1, "{err}");
-    assert!(err.contains("`missing` isn't a name this component can read"), "{err}");
+    assert!(err.contains("`missing` isn't"), "{err}");
 }

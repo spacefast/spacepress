@@ -676,7 +676,15 @@ final class AppRouter {
 		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) ) {
 			return;
 		}
-		if ( is_robots() || is_trackback() || is_favicon() || is_embed() ) {
+		if ( is_embed() ) {
+			// WordPress prints a post's title and excerpt here, outside the layouts.
+			$post = get_queried_object();
+			if ( $post instanceof \WP_Post && MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) {
+				$this->notFound();
+			}
+			return;
+		}
+		if ( is_robots() || is_trackback() || is_favicon() ) {
 			return;
 		}
 		$path = $this->path();
@@ -1546,19 +1554,25 @@ final class AppRouter {
 		return null === $postType || ! $this->root_kind( $route ) || $this->kind_type( $route ) === $postType; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** @var array<string, bool> {@see withheld()}, once per request */
+	/** @var array<string, ?bool> {@see withheld()}, once per request */
 	private array $withheld = array();
+
+	/** The content a layout reads has changed: {@see withheld()} asks again. */
+	public function layouts_changed(): void {
+		$this->withheld = array();
+	}
 
 	/**
 	 * Whether the layouts around an address keep a signed-out visitor from its content: a guard
 	 * refuses them, or a layout redirects or leaves its children out. The layouts are the app page's
-	 * or, for a post no app page serves, the ones WordPress's own pages get ({@see claim()}).
+	 * or, for a post no app page serves or without a `$path` of its own, the ones WordPress's own
+	 * pages get ({@see claim()}). Null when a layout fails, which says nothing either way.
 	 */
-	public function withheld( string $path, ?\WP_Post $post ): bool {
-		if ( $this->reserved( $path ) ) {
+	public function withheld( ?string $path, ?\WP_Post $post ): ?bool {
+		if ( null !== $path && $this->reserved( $path ) ) {
 			return false;
 		}
-		$match = $this->match_path( $path );
+		$match = null === $path ? null : $this->match_path( $path );
 		if ( null === ( $match['route']['page'] ?? null )
 			|| ( $this->root_kind( $match['route'] ) && $this->kind_type( $match['route'] ) !== $post?->post_type ) ) {
 			if ( null === $post ) {
@@ -1577,19 +1591,23 @@ final class AppRouter {
 		$layouts = implode( '|', $route['layouts'] );
 		// Only a layout below a dynamic folder has params to answer by.
 		$key = $layouts . ( str_contains( $layouts, '[' ) ? wp_json_encode( $match['params'] ) : '' );
-		if ( ! isset( $this->withheld[ $key ] ) ) {
+		if ( ! array_key_exists( $key, $this->withheld ) ) {
 			$mark = '<!--' . bin2hex( random_bytes( 16 ) ) . '-->';
 			try {
 				$this->plugin->app();
 				$props = self::page_props( $match['params'], $viewer );
-				$html  = Seam::asViewer( $viewer, fn (): string => Html::child( $this->wrap_layouts( Html::raw( $mark ), $this->layouts( $route ), $props ) ) );
-			} catch ( Halt | \SpacePress\HttpError ) {
-				$html = '';
+				$html  = \SpacePress\Islands::apart( fn (): string => Seam::asViewer( $viewer, fn (): array => $this->render( array( 'slot' => Html::raw( $mark ) ), $this->layouts( $route ), $props ) )[1] );
+
+				$this->withheld[ $key ] = ! str_contains( $html, $mark );
+			} catch ( Halt ) {
+				$this->withheld[ $key ] = true;
 			} catch ( \Throwable $error ) {
-				error_log( 'SpacePress layouts at ' . $path . ' failed: ' . $error::class . ': ' . $error->getMessage() );
-				$html = '';
+				$refused = $error instanceof \SpacePress\HttpError && $error->status < 500;
+				if ( ! $refused ) {
+					error_log( 'SpacePress layouts at ' . ( $path ?? get_permalink( $post ) ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
+				}
+				$this->withheld[ $key ] = $refused ? true : null;
 			}
-			$this->withheld[ $key ] = ! str_contains( $html, $mark );
 		}
 		return $this->withheld[ $key ];
 	}
@@ -1887,7 +1905,9 @@ final class AppRouter {
 					$metadata[] = $entry;
 				}
 			}
-			if ( isset( $page['native'] ) ) {
+			if ( isset( $page['slot'] ) ) {
+				$html = $page['slot'];
+			} elseif ( isset( $page['native'] ) ) {
 				$html = ContentPages::native_html( $page['native'] );
 			} else {
 				\SpacePress\App::ensureFunction( (string) $page['component'] );

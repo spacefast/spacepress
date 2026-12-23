@@ -330,7 +330,7 @@ $answer = static function ( string $path, array $headers = array() ) use ( $url 
 	);
 	$body = (string) curl_exec( $ch );
 
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), preg_match_all( '/MEMBERS (?:PAGE|REGION|DOC)|your first post/', $body, $m ) ? array_values( array_unique( $m[0] ) ) : array() );
+	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), preg_match_all( '/MEMBERS (?:PAGE|REGION|DOC)|NOTICE (?:DOC|MEMO)|your first post/', $body, $m ) ? array_values( array_unique( $m[0] ) ) : array() );
 };
 $out['layout keeps back'] = array();
 foreach ( array(
@@ -344,6 +344,10 @@ foreach ( array(
 	'/gate/swap/doc.md',
 	'/hello-world/',
 	'/hello-world.md',
+	'/index.md?p=1',
+	'/hello-world/embed/',
+	'/gate/meta/doc/',
+	'/gate/meta/doc.md',
 	'/llms.txt',
 	'/markdown-export.json',
 	'/wp-json/wp/v2/pages?per_page=100',
@@ -356,6 +360,58 @@ foreach ( array( 'redirect', 'swap' ) as $gate ) {
 	$out['layout lets in'][ $gate ]             = array( $answer( "/gate/$gate/", $editor ), $answer( "/gate/$gate/doc/", $editor ), $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ), $editor )[0] ) );
 }
 $out['layout llms'] = str_contains( (string) file_get_contents( "$url/llms.txt" ), '/gate/' );
+
+// A layout whose answer changes with the site's data. Its pages' status in WordPress follows at each
+// install check, a layout that fails changes nothing, and a Page an editor made private stays so.
+$say    = static function ( string ...$names ): void {
+	wp_set_current_user( 1 );
+	foreach ( \SpacePress\db()->findMany( 'signatures', array(), null ) as $row ) {
+		\SpacePress\db()->delete( 'signatures', array( 'id' => $row['id'] ) );
+	}
+	foreach ( $names as $name ) {
+		\SpacePress\db()->insert( 'signatures', array( 'name' => $name ) );
+	}
+	wp_set_current_user( 0 );
+	\SpacePress\Wp\InstallMarker::forget();
+};
+$status = static function ( string $title ) use ( $answer ): array {
+	global $wpdb;
+	$path = '/gate/notice/' . strtolower( substr( $title, 7 ) );
+	// This request makes the install check; the page itself is asked after it.
+	$about = file_get_contents( $GLOBALS['url'] . '/about/' );
+	return array(
+		$wpdb->get_var( $wpdb->prepare( "SELECT post_status FROM {$wpdb->posts} WHERE post_title = %s AND post_type = 'page'", $title ) ),
+		$answer( "$path/" )[0],
+		$answer( "$path.md" )[0],
+		str_contains( $answer( '/wp-json/wp/v2/pages?per_page=100&search=' . rawurlencode( $title ) )[1][0] ?? '', 'NOTICE' ),
+		str_contains( $about, 'counter' ) || str_contains( $about, 'Counter' ),
+	);
+};
+$out['layout changes'] = array( 'hidden' => $status( 'Notice doc' ) );
+$say( 'open' );
+$out['layout changes']['shown'] = $status( 'Notice doc' );
+$say();
+$out['layout changes']['hidden again'] = $status( 'Notice doc' );
+$say( 'open' );
+$out['layout changes']['shown again'] = $status( 'Notice doc' );
+$say( 'open', 'crash' );
+$out['layout changes']['failing'] = $status( 'Notice doc' );
+$say( 'open' );
+$out['layout changes']['recovered'] = $status( 'Notice doc' );
+$memo = (int) $wpdb->get_var( "SELECT ID FROM {$wpdb->posts} WHERE post_title = 'Notice memo' AND post_type = 'page'" );
+clean_post_cache( $memo );
+$site->actAs( 'chief' );
+wp_update_post(
+	array(
+		'ID'          => $memo,
+		'post_status' => 'private',
+	)
+);
+$site->actAs( null );
+$say();
+$out['layout changes']['editor private, hidden'] = $status( 'Notice memo' );
+$say( 'open' );
+$out['layout changes']['editor private, shown'] = $status( 'Notice memo' );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

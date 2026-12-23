@@ -5456,6 +5456,11 @@ fn live_regions_answer_page_reads() {
             "/gate/swap/doc.md": [404, []],
             "/hello-world/": [200, []],
             "/hello-world.md": [404, []],
+            // The app has a page at `/`, which answers here.
+            "/index.md?p=1": [200, []],
+            "/hello-world/embed/": [404, []],
+            "/gate/meta/doc/": [404, []],
+            "/gate/meta/doc.md": [404, []],
             "/llms.txt": [200, []],
             "/markdown-export.json": [200, []],
             "/wp-json/wp/v2/pages?per_page=100": [200, []],
@@ -5472,6 +5477,20 @@ fn live_regions_answer_page_reads() {
         })
     );
     assert_eq!(take("layout llms"), false);
+    // Status in WordPress, the page, its Markdown copy, shown by the REST API, the layout's script elsewhere.
+    assert_eq!(
+        take("layout changes"),
+        serde_json::json!({
+            "hidden": ["private", 404, 404, false, false],
+            "shown": ["publish", 200, 200, true, false],
+            "hidden again": ["private", 404, 404, false, false],
+            "shown again": ["publish", 200, 200, true, false],
+            "failing": ["publish", 500, 500, true, false],
+            "recovered": ["publish", 200, 200, true, false],
+            "editor private, hidden": ["private", 404, 404, false, false],
+            "editor private, shown": ["private", 404, 404, false, false],
+        })
+    );
     assert_eq!(
         seen,
         serde_json::json!({

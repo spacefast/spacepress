@@ -116,6 +116,18 @@ final class Live {
 		}
 	}
 
+	/** {@see \SpacePress\Islands::apart()} */
+	public static function apart( \Closure $render ): mixed {
+		$was            = array( self::$rendered, self::$page, self::$capture );
+		self::$page     = null;
+		self::$capture  = null;
+		try {
+			return $render();
+		} finally {
+			[self::$rendered, self::$page, self::$capture] = $was;
+		}
+	}
+
 	/** Whether this render placed any `<Live>` region: the page loads the browser module. */
 	public static function used(): bool {
 		return array() !== self::$rendered;

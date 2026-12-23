@@ -534,7 +534,8 @@ final class MarkdownTwins {
 	private static function document(): array {
 		$kind = self::kind();
 		$post = get_queried_object();
-		if ( null === $kind || self::guarded( self::html_url(), 'singular' === $kind ? $post : null ) ) {
+		// A post also answers at the home page's address (`/index.md?p=1`): its own decides.
+		if ( null === $kind || ( 'singular' === $kind ? self::guarded( (string) get_permalink( $post ), $post ) : self::guarded( self::html_url() ) ) ) {
 			return array( 404, "# Not found\n\nNothing is published at this address.\n" );
 		}
 		if ( 'singular' === $kind ) {
@@ -710,11 +711,15 @@ final class MarkdownTwins {
 	}
 
 	/** Whether an app guard or layout keeps a signed-out visitor from this URL, or from `$post` at it. */
-	private static function guarded( string $url, ?\WP_Post $post = null ): bool {
+	public static function guarded( string $url, ?\WP_Post $post = null ): bool {
 		$router = AppRouter::instance();
 		$path   = self::relative( (string) wp_parse_url( $url, PHP_URL_PATH ) );
-		return null !== $router && ( '/' !== $path || ! AppRouter::wordPressHomeQuery( $url ) )
-			&& ( $router->guarded( $path, $post?->post_type ?? '' ) || $router->withheld( $path, $post ) );
+		if ( null === $router ) {
+			return false;
+		}
+		// `/?p=1` is WordPress's, whatever page the app has at `/`.
+		$own = '/' !== $path || ! AppRouter::wordPressHomeQuery( $url );
+		return ( $own && $router->guarded( $path, $post?->post_type ?? '' ) ) || false !== $router->withheld( $own ? $path : null, $post );
 	}
 
 	/**

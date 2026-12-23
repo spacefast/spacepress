@@ -109,7 +109,7 @@ export function tags() {
   const values = [/x/, [], {}, null, undefined, "s", 1, true, new Map(), new Set(), new Date(0), () => 1, new Error("e"), Symbol("t")];
   // safe-regex2's check, exactly: Object.prototype.toString.call(x) === '[object RegExp]'
   const isRegExp = (x) => Object.prototype.toString.call(x) === "[object RegExp]";
-  return { tags: values.map((v) => Object.prototype.toString.call(v)), isRegExp: [isRegExp(/a/), isRegExp("a"), isRegExp({})], kept: values.map((v) => toStringOf.call(v)), local: local({ call: (v) => v }), encoded: ["é &", 1.5, true, null, undefined, [1, "/"], { toString: () => "a b" }].map((v) => encodeURIComponent(v)), decoded: ["%20", 5].map((v) => decodeURIComponent(v)) };
+  return { tags: values.map((v) => Object.prototype.toString.call(v)), isRegExp: [isRegExp(/a/), isRegExp("a"), isRegExp({})], kept: values.map((v) => toStringOf.call(v)), tagged: [{ [Symbol.toStringTag]: "Zed" }, { [Symbol.toStringTag]: 1 }].map((v) => [toStringOf.call(v), String(v)]), local: local({ call: (v) => v }), encoded: ["é &", 1.5, true, null, undefined, [1, "/"], { toString: () => "a b" }].map((v) => encodeURIComponent(v)), decoded: ["%20", 5].map((v) => decodeURIComponent(v)) };
 }
 
 class PrototypeBase {}

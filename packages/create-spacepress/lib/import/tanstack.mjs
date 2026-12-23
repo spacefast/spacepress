@@ -73,6 +73,7 @@ export function planTanStack(plan) {
   const url = (path) => `/${path.split('/').filter((part) => part && !/^\(.*\)$/.test(part)).join('/')}`;
   for (const route of routes) route.dir = place(route.parts);
   for (const route of routes) if (!/\bserver\s*:/.test(project.read(route.file)) || /\bcomponent\s*:/.test(project.read(route.file))) plan.routes.push({ path: url(route.dir), file: route.file });
+  for (const route of routes) if (/[A-Z]/.test(route.dir.replace(/\[[^\]]*\]|\([^)]*\)/g, ''))) plan.note(route.file, `${url(route.dir)} only answers in these capital letters. TanStack Router accepts any`);
   if (!root) { plan.block(dir, 'found no __root.tsx'); return; }
   plan.current = root;
   convert(plan, root, { dir: '', root: true, layout: true });

@@ -678,6 +678,12 @@ trait JsDynamic {
 	}
 
 	public static function dynamicObjectTag( mixed $value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $value instanceof JsObject ) {
+			$own = self::symbolGet( $value, JsSymbol::wellKnown( 'toStringTag' ) );
+			if ( is_string( $own ) ) {
+				return '[object ' . $own . ']';
+			}
+		}
 		$tag = match ( true ) {
 			JsUndefined::Value === $value => 'Undefined', null === $value => 'Null',
 			is_bool( $value ) => 'Boolean', is_int( $value ), is_float( $value ) => 'Number', is_string( $value ) => 'String',

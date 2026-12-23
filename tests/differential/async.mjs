@@ -362,6 +362,11 @@ export async function failures() {
   } catch (error) {
     log.push(error.name + ":" + JSON.stringify(error.errors) + ":" + error.message);
   }
+  // A Response body is bytes. Text has to be encoded first.
+  for (const chunk of [new TextEncoder().encode("ok"), "text", new Uint16Array([104])]) {
+    const body = new ReadableStream({ start(controller) { controller.enqueue(chunk); controller.close(); } });
+    try { log.push(await new Response(body).text()); } catch (error) { log.push(error.name + ":" + error.message); }
+  }
   const it = delegating(log);
   it.next();
   it.throw(new Error("x"));

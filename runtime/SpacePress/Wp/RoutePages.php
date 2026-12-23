@@ -318,13 +318,13 @@ final class RoutePages {
 		}
 	}
 
-	/** A Page this app wrote for the route before the site lost its record of it. */
+	/** A Page this app wrote for the route before the site lost its record of it. The database may ignore capitals. */
 	private function adopt( string $id ): ?\WP_Post {
 		$found = get_posts(
 			array(
 				'post_type'              => 'page',
 				'post_status'            => array( 'publish', 'private', 'draft', 'pending', 'trash' ),
-				'numberposts'            => 1,
+				'numberposts'            => -1,
 				'orderby'                => 'ID',
 				'order'                  => 'ASC',
 				'suppress_filters'       => true,
@@ -343,7 +343,13 @@ final class RoutePages {
 			)
 		);
 
-		return $found[0] ?? null;
+		foreach ( $found as $post ) {
+			if ( get_post_meta( $post->ID, self::META, true ) === $id ) {
+				return $post;
+			}
+		}
+
+		return null;
 	}
 
 	/** Another published Page at this path, or a front page the site chose that isn't this app's. */

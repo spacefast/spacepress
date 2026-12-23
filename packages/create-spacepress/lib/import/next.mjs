@@ -71,11 +71,15 @@ export function planNext(plan) {
 /** Fixed redirects and rewrites, each as a page of its own. */
 function forward(plan, { redirects, rewrites }) {
   const at = (path) => `sp/app${path === '/' ? '' : path.replace(/\/$/, '')}/page.tsx`;
+  // Next.js reads a redirect's address in any mix of capitals. SpacePress would still show the page at the others.
+  const parts = (file) => file.split('/').slice(2, -1).filter((part) => !/^\(.*\)$/.test(part));
+  const answers = (file, path) => new RegExp(`^/${parts(file).map((part) => /^\[\[?\.\.\./.test(part) ? '.*' : /^\[/.test(part) ? '[^/]+' : part.replace(/[.~]/g, '\\$&')).join('/')}/?$`, 'i').test(path);
   for (const { source: from, destination, permanent, statusCode } of redirects) {
     // Redirects run before pages, so this one hid whatever page is there.
     const file = at(from);
+    const hidden = [...plan.files.keys()].find((name) => name !== file && /^sp\/app\/(.*\/)?(page\.(tsx|md)|route\.ts)$/.test(name) && (/[a-z]/i.test(from) || !/\[/.test(name)) && answers(name, from));
+    if (hidden) { plan.block('next.config', `the redirect from ${from} hides ${hidden.slice('sp/app/'.length)}, which SpacePress would still show when only the address's capital letters differ. Remove one of them`); continue; }
     if (plan.files.has(file)) plan.note(file, `the redirect in next.config hid this page, and still replaces it`);
-    if (plan.files.has(file.replace(/page\.tsx$/, 'route.ts'))) { plan.block('next.config', `the redirect from ${from} hides an API route at the same address. Remove one of them`); continue; }
     // data/build.mjs would write the hidden page back.
     if (plan.staticPages) plan.staticPages = plan.staticPages.filter((item) => item.out !== file);
     plan.files.set(file, `import { redirect } from "spacepress/app";\n\nexport default function Page() {\n  redirect(${JSON.stringify(destination)}, ${statusCode ?? (permanent ? 308 : 307)});\n}\n`);

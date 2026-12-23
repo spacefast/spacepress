@@ -181,6 +181,14 @@ test('a build plugin that writes code the app needs is refused, and one that cha
     [{ 'next.config.js': 'module.exports = { turbopack: { ...other } };' }, /turbopack\.settings/],
     [{ 'next.config.js': 'module.exports = { turbopack: {}, webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"15.5.0"}' }, /`webpack` changes/],
     [{ 'next.config.js': 'module.exports = { webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"16.0.0"}' }, /`webpack` changes/],
+    ...['module.exports = { presets: ["next/babel"] }; module.exports.plugins = ["relay"];', 'module.exports = { presets: ["next/babel"] }; module.exports = { plugins: ["relay"] };', 'const plugins = []; plugins.push("relay"); module.exports = { plugins };'].map((code) => [{ 'babel.config.js': code }, /settings would stop/]),
+    [{ '.babelrc': '{"presets":["next/babel"],"plugins":["styled-components"]}', 'app/box.tsx': '"use client"; export function Box() { return <div css="color: red" />; }' }, /box\.tsx:1 the styled-components step in \.babelrc turns this css prop/],
+    [{ 'next.config.js': 'module.exports = { compiler: { styledComponents: true } };', 'app/box.tsx': '"use client"; export function Box() { return <div css="color: red" />; }' }, /turns this css prop/],
+    ...['server-only', 'crypto', 'node:fs'].map((name) => [{ 'next.config.js': `module.exports = { turbopack: { resolveAlias: { "${name}": "open" } } };`, 'node_modules/open/package.json': '{}' }, /resolveAlias for/]),
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveExtensions: [".js", ".tsx"] } };', 'app/x.js': 'export {};', 'app/x.tsx': 'export {};' }, /resolveExtensions/],
+    [{ 'next.config.js': 'module.exports = { experimental: { turbo: { rules: { "*.svg": {} } } } };', 'app/a.svg': '<svg/>' }, /turbopack\.rules for \*\.svg/],
+    [{ 'next.config.js': 'module.exports = { experimental: { swcPlugins: [["@swc/plugin-relay", {}]] } };' }, /experimental\.swcPlugins/],
+    ...[{ 'next.config.js': 'const withRspack = require("next-rspack"); module.exports = withRspack({ turbopack: {}, webpack: (c) => c });' }, { 'vercel.json': '{"buildCommand":"next build --webpack"}' }, { Dockerfile: 'RUN npx next build --webpack' }].map((more) => [{ 'next.config.js': 'module.exports = { turbopack: {}, webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"16.0.0"}', ...more }, /`webpack` changes/]),
   ]) await refuses(t, { ...files, ...more }, expected);
   const state = plan(await app(t, {
     'app/page.tsx': 'import { Box } from "./box"; export default function Page() { return <Box />; }', 'app/box.tsx': '"use client"; import { View } from "react-native"; export function Box() { return <View />; }',
@@ -193,6 +201,8 @@ test('a build plugin that writes code the app needs is refused, and one that cha
 });
 
 test('CSS a document writes for itself is named in the report when it is left out', async (t) => {
+  const helper = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const sheet = (css) => <style dangerouslySetInnerHTML={{ __html: css }} />; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [sheet("p { color: red }")] }; } }' });
+  assert.match(helper.notes.map(({ reason }) => reason).join('\n'), /the CSS in this <style> was left out/);
   const state = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const css = "#__next { display: flex }"; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [<style dangerouslySetInnerHTML={{ __html: css }} />] }; } }' });
   assert.equal(reasons(state), '');
   assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /_document\.js:1 the CSS in this <style> was left out/);
@@ -403,23 +413,35 @@ test('Pages Router loaders stay out of the browser, and pages with checks are re
   ]) assert.match(reasons(await pagesApp(t, { 'pages/index.js': view + text })), expected, text);
 });
 
-test('a layout component\'s fixed <Head> is in the HTML of the pages it wraps', async (t) => {
-  const layout = 'import Head from "next/head"; const site = "Photos"; export default function Layout({ children }) { return <div><Head><title>{site}</title><meta name="description" content={site} /><meta name="robots" content="noindex" /></Head>{children}</div>; }';
-  const page = (body, extra = '') => `import Layout from "../components/layout"; import Head from "next/head"; ${extra} export default function P({ on }) { return ${body}; }`;
-  const wrapped = page('<Layout><Head><title>Home</title></Head><p>x</p></Layout>');
-  const files = { 'components/layout.js': layout, 'pages/index.js': wrapped };
-  const state = await pagesApp(t, files);
+test('robots rules and canonical links that another component adds are refused', async (t) => {
+  const layout = 'import Head from "next/head"; export default function Layout({ children }) { return <div><Head><title>Photos</title><meta name="robots" content="noindex" /></Head>{children}</div>; }';
+  const wrapped = 'import Layout from "../components/layout"; export default function P() { return <Layout><p>x</p></Layout>; }';
+  const lazy = 'import dynamic from "next/dynamic"; const Page = dynamic(() => import("./index")); export default function P() { return <Page />; }';
+  const app = (body) => `import Head from "next/head"; export default function App({ Component, pageProps }) { return <div>${body}</div>; }`;
+  const rule = '<Head><meta name="robots" content="noindex" /></Head>';
+  const own = `import Head from "next/head"; export default function P() { return <div>${rule}x</div>; }`;
+  for (const [files, expected] of [
+    [{ 'components/layout.js': layout, 'pages/index.js': wrapped }, /only be added by JavaScript/],
+    [{ 'components/layout.js': layout, 'pages/index.js': wrapped, 'pages/_app.js': 'import Layout from "../components/layout"; export default function App({ Component, pageProps }) { return <Layout><Component {...pageProps} /></Layout>; }' }, /only be added by JavaScript/],
+    // A page that shows another page's component, now or once it has loaded.
+    [{ 'pages/index.js': own, 'pages/other.js': lazy }, /only be added by JavaScript/],
+    [{ 'pages/index.js': own, 'pages/other.js': 'import Page from "./index"; export default function P() { return <Page />; }' }, /only be added by JavaScript/],
+    [{ 'pages/index.js': own.replace(rule, `<Box head={${rule}} />`).replace('export default', 'function Box() { return null; } export default') }, /only apply sometimes/],
+    // The last tag wins in Next.js.
+    [{ 'pages/index.js': page, 'pages/_app.js': app(`<Component {...pageProps} />${rule}`) }, /comes after <Component>/],
+    [{ 'pages/index.js': 'import Head from "next/head"; export default function P({ url }) { return <div><Head><link rel="canonical" href={url} key="c" /></Head></div>; } export async function getServerSideProps() { return { props: { url: "/a" } }; }', 'pages/_app.js': app('<Head><link rel="canonical" href="https://a.b/" key="c" /></Head><Component {...pageProps} />') }, /first see _app's/],
+  ]) assert.match(reasons(await pagesApp(t, files)), expected, JSON.stringify(files));
+  const state = await pagesApp(t, { 'pages/index.js': own, 'pages/_app.js': app('<Head><title>Photos</title></Head><Component {...pageProps} />') });
   assert.equal(reasons(state), '');
-  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{"title":"Home","description":"Photos","robots":\{"index":false,"follow":true\}\}/);
-  const all = await pagesApp(t, { 'components/layout.js': layout, 'pages/_app.js': 'import Layout from "../components/layout"; export default function App({ Component, pageProps }) { return <Layout><Component {...pageProps} /></Layout>; }', 'pages/index.js': 'export default function P() { return <p>x</p>; }' });
-  assert.equal(reasons(all), '');
-  assert.match(all.files.get('sp/app/layout.tsx'), /"robots":\{"index":false,"follow":true\}/);
-  // Another page that may not show the layout, or shows it below its own markup, still needs its rules written out.
-  for (const body of ['on ? <Layout /> : <p>x</p>', '<main><Layout /></main>', '<p>{Layout.name}</p>']) assert.match(reasons(await pagesApp(t, { ...files, 'pages/other.js': page(body) })), /only be added by JavaScript/, body);
-  const shadow = page('x').replace('{ on }) { return x; }', '{ Layout }) { return <Layout />; }');
-  assert.match(reasons(await pagesApp(t, { ...files, 'pages/other.js': shadow })), /only be added by JavaScript/);
-  assert.match(reasons(await pagesApp(t, { ...files, 'pages/index.js': page('<Layout><Head><meta name="robots" content="index" /></Head></Layout>') })), /different robots rules/);
-  assert.match(reasons(await pagesApp(t, { ...files, 'components/layout.js': layout.replace('"noindex"', '{children.rule}') })), /depend on the page's data/);
+  assert.match(state.files.get('sp/app/page.tsx'), /"robots":\{"index":false,"follow":true\}/);
+});
+
+test('a redirect hides a page however its address is written', async (t) => {
+  const config = (source) => ({ 'next.config.js': `module.exports = { async redirects() { return [{ source: "${source}", destination: "/", permanent: false }]; } };` });
+  for (const file of ['app/(team)/Secret/page.tsx', 'app/Secret/page.tsx', 'app/(team)/secret/page.tsx', 'app/[slug]/page.tsx', 'app/[...rest]/page.tsx']) assert.match(reasons(plan(await app(t, { 'app/page.tsx': page, [file]: page, ...config('/secret') }))), /the redirect from \/secret hides/, file);
+  assert.equal(reasons(plan(await app(t, { 'app/page.tsx': page, 'app/secret/page.tsx': page, 'app/secretive/page.tsx': page, ...config('/secret') }))), '');
+  const about = plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/About.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/About")({ component: () => <p>x</p> });' }, start));
+  assert.match(about.notes.map(({ reason }) => reason).join('\n'), /\/About only answers in these capital letters/);
 });
 
 test('a check a loader file runs when it loads still runs before its functions', async (t) => {

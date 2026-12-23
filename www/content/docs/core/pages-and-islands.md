@@ -41,8 +41,8 @@ add an interactive island.
 | `login.tsx` | Customize the WordPress sign-in screen. |
 
 Folder names keep their capital letters: `api/uploadToken/route.ts` answers
-`/api/uploadToken` and not `/api/uploadtoken`. Two folders side by side can't
-differ only in capital letters.
+`/api/uploadToken` and not `/api/uploadtoken`. Two addresses can't differ only
+in capital letters, even in different route groups.
 
 Export `const search = { page: f.integer().default(1) }` to parse a typed
 query parameter. Use `PageProps<typeof search>` to infer the parsed values.

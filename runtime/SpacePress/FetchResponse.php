@@ -103,12 +103,10 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 							break;
 						}
 						$chunk = Js::dynamicGet( $result, 'value' );
-						$out  .= match ( true ) {
-							is_string( $chunk ) => $chunk,
-							$chunk instanceof JsArrayBuffer => $chunk->bytes,
-							$chunk instanceof JsTypedArray, $chunk instanceof JsDataView => $chunk->bytes(),
-							default => Js::str( $chunk ),
-						};
+						if ( ! $chunk instanceof JsTypedArray || 'Uint8Array' !== $chunk->kind ) {
+							throw new JsError( 'Received non-Uint8Array chunk', 'TypeError' );
+						}
+						$out .= $chunk->bytes();
 					}
 				} finally {
 					Js::dynamicCallMethod( $reader, 'releaseLock', new JsArray() );

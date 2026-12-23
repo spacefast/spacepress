@@ -391,11 +391,22 @@ $edit(
 		'post_content' => "<!-- wp:paragraph -->\n<p>Kept by the site.</p>\n<!-- /wp:paragraph -->",
 	)
 );
+// A Page of an address that differs only in capitals belongs to another route, with other readers.
+$other = wp_insert_post(
+	array(
+		'post_type'    => 'page',
+		'post_status'  => 'private',
+		'post_title'   => 'Staff colophon',
+		'post_content' => 'For staff.',
+		'meta_input'   => array( '_sp_route' => '/account/Colophon' ),
+	)
+);
 delete_option( 'sp_approuter_content' );
 $install( $argv[3] );
 $site->startServer();
 $url                = $site->url();
 $out['third guide'] = array( page( fetch( "$url/guide/" ) )['status'], fetch( "$url/guide.md" )['status'] );
+wp_delete_post( $other, true );
 // The editor's text is still the Page's; only its status followed the file.
 $out['third guide stored']        = $stored( '/guide' );
 $out['third colophon anonymous']  = fetch( "$url/account/colophon/" )['status'];

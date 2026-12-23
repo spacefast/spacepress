@@ -1632,6 +1632,16 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         "Team/ and team/ differ only in capital letters",
         "sp/app/team",
     );
+    // WordPress finds a page.md's stored Page without regard to capitals, so members would read the staff's.
+    rejects(
+        &dir,
+        &[
+            ("sp/app/(staff)/Reports/page.md", "# Pay\n"),
+            ("sp/app/(members)/reports/page.md", "# News\n"),
+        ],
+        "app/(members)/reports/page.md differ only in capital letters",
+        "sp/app/(staff)/Reports/page.md",
+    );
     rejects(
         &dir,
         &[("sp/app/post-[slug]/page.tsx", page)],

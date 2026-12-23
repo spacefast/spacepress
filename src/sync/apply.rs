@@ -400,8 +400,12 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     for (uid, parent) in parents {
         let value = match parent {
             None => Value::Null,
-            Some(p) => match by_path.get(&p) {
-                Some(parent_uid) => Value::String(parent_uid.clone()),
+            Some(p) => match by_path
+                .get(&p)
+                .map(String::as_str)
+                .or_else(|| layout::folder_uid(&p).filter(|draft| read.contains_key(*draft)))
+            {
+                Some(parent_uid) => Value::String(parent_uid.to_string()),
                 None => {
                     let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
                     report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
@@ -430,10 +434,13 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     (out, clean)
 }
 
-/// Whether every folder named by a uid, with pages in it, still stands for that draft. Checked before
-/// anything is read or written: the pages below a refused folder have no parent to be compared with.
+/// Whether every folder named by a uid, with pages in it, still stands for that draft: its index file is
+/// the draft, or it has none because the draft's file is elsewhere (it got a slug, or its first page).
+/// Checked before anything is read or written: the pages below a refused folder have no parent to be
+/// compared with.
 fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
     let mut folders = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
     let mut pending = vec![c.dir.clone()];
     while let Some(dir) = pending.pop() {
         // A directory that can't be read is reported by `read_files`.
@@ -444,17 +451,29 @@ fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
             } else if path.extension().and_then(|e| e.to_str()) == Some(c.format.as_str()) {
                 let above = path.ancestors().skip(1).take_while(|folder| *folder != c.dir);
                 folders.extend(above.map(Path::to_path_buf));
+                files.push(path);
             }
         }
     }
+    // A file that can't be read is reported by `read_files`, unless its folder is a draft's.
+    let front = |file: &Path| {
+        let text = std::fs::read_to_string(file).ok()?;
+        c.parse(&text).ok().map(|(front, _)| front)
+    };
     let mut hold = true;
     for folder in folders {
         let index = folder.join(format!("index.{}", c.format));
-        let front = match std::fs::read_to_string(&index).ok().map(|text| c.parse(&text)) {
-            Some(Ok((front, _))) => front,
-            // Reported by `read_files`, unless the folder is a draft's.
-            Some(Err(_)) | None => Map::new(),
+        let uid = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| valid_uid(name));
+        let moved = |file: &PathBuf| {
+            !file.starts_with(&folder) && front(file).is_some_and(|f| f.get("uid").and_then(Value::as_str) == uid)
         };
+        if uid.is_some() && !index.exists() && files.iter().any(moved) {
+            continue;
+        }
+        let front = front(&index).unwrap_or_default();
         if let Err(message) = check_draft_folder(&index, &front, c.slug_col()) {
             report.fail(format!("{}: {message}", report.rel(&index)));
             hold = false;
@@ -1892,6 +1911,7 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
             return false;
         }
         report.written(old);
+        remove_empty_parents(old, &c.dir);
     }
     true
 }

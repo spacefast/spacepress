@@ -260,6 +260,13 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
     Ok((if is_uid(slug) { String::new() } else { slug.to_string() }, parent))
 }
 
+/// The record a page below `index` (a path below the sync folder) belongs to when there is no such
+/// file: a folder named by a uid stands for that draft, wherever its file is now.
+pub fn folder_uid(index: &str) -> Option<&str> {
+    let folder = index.rsplit('/').nth(1)?;
+    crate::sync::uid::valid(folder).then_some(folder)
+}
+
 /// Refuses a folder named by a uid unless its index file is that record, still a draft. Read as any
 /// other page, it would replace the record, or take a published page's slug away.
 pub fn check_draft_folder(

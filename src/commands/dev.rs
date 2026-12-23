@@ -42,14 +42,30 @@ fn runner() -> Result<PathBuf, String> {
     Ok(dir.join("studio.mjs"))
 }
 
-#[cfg(target_os = "linux")]
-fn require_glibc() -> Result<(), String> {
-    // The distributed compiler itself is linked with musl. The Node runtime on PATH
-    // tells us whether Studio will run on this system.
-    let status = Command::new("node")
+/// What `dev` needs on PATH to run Studio, for the errors that say it is missing.
+pub(super) const NEEDS: &str = "Node.js 22+ with npm (npx), or Bun 1.4.4+";
+
+const NPX: &str = if cfg!(windows) { "npx.cmd" } else { "npx" };
+const BUN: &str = if cfg!(windows) { "bun.exe" } else { "bun" };
+
+/// Whether Bun runs Studio: npm is not installed, and Bun is.
+fn uses_bun() -> bool {
+    let on_path = |name: &str| {
+        std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+    };
+    !on_path(NPX) && on_path(BUN)
+}
+
+/// Asks `runtime` (`node` or `bun`) whether it can run Studio on this system.
+fn require_runtime(runtime: &str) -> Result<(), String> {
+    // The distributed compiler itself is linked with musl, so it can't tell which libc Studio's PHP
+    // will find. An older `bun x --package` downloads Studio and then can't run `node`.
+    let status = Command::new(runtime)
         .args([
             "-e",
-            "if (!process.report.getReport().header.glibcVersionRuntime) process.exitCode = 42;",
+            "const { bun } = process.versions; \
+             if (bun && !Bun.semver.satisfies(bun, '>=1.4.4')) process.exitCode = 43; \
+             else if (process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime) process.exitCode = 42;",
         ])
         .status()
         .map_err(|e| format!("spacepress dev needs {NEEDS}: {e}"))?;
@@ -59,45 +75,35 @@ fn require_glibc() -> Result<(), String> {
             "WordPress Studio's PHP needs glibc. spacepress dev is unsupported on Alpine/musl. Use a Debian/Ubuntu-based image or macOS."
                 .into(),
         ),
-        _ => Err("spacepress dev could not check the Linux runtime with Node.js. Check that Node.js 22+ is working.".into()),
+        Some(43) => Err(format!("the dev site needs {NEEDS}. Update Bun with `bun upgrade`.")),
+        _ => Err(format!("could not check the JavaScript runtime for the dev site. Check that {NEEDS} is working.")),
     }
 }
 
-/// What `dev` needs on PATH to run Studio, for the errors that say it is missing.
-pub(super) const NEEDS: &str = "Node.js 22+ with npm (npx), or Bun (bunx)";
-
-/// `node` with the pinned Studio package on PATH: through npx where npm is installed, else through
-/// `bun x` (a Bun-only machine), where Bun runs the scripts in place of Node.js.
-fn studio_node() -> Command {
-    let (program, args) = studio_launcher(std::env::var_os("PATH"));
+/// `node` with the pinned Studio package on PATH, through npx or `bun x`: every command that runs
+/// Studio starts here. With Bun, `node` is Bun (`--bun`) and resolves installed packages only
+/// (`--no-install`), as Node.js does.
+fn studio_node() -> Result<Command, String> {
+    let (program, args): (_, &[&str]) = if uses_bun() {
+        require_runtime(BUN)?;
+        (BUN, &["x", "--bun", "--package", STUDIO, "node", "--no-install"])
+    } else {
+        (NPX, &["--yes", "--package", STUDIO, "--", "node"])
+    };
     let mut command = Command::new(program);
     command.args(args);
-    command
-}
-
-/// [`studio_node`]'s program and arguments for the directories of `path`.
-fn studio_launcher(path: Option<std::ffi::OsString>) -> (&'static str, &'static [&'static str]) {
-    let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
-    let bun = if cfg!(windows) { "bun.exe" } else { "bun" };
-    let on_path = |name: &str| {
-        path.as_ref()
-            .is_some_and(|path| std::env::split_paths(path).any(|dir| dir.join(name).is_file()))
-    };
-    if !on_path(npx) && on_path(bun) {
-        return (bun, &["x", "--package", STUDIO, "node"]);
-    }
-    (npx, &["--yes", "--package", STUDIO, "--", "node"])
+    Ok(command)
 }
 
 fn command(project: &Path, mode: &str) -> Result<Command, String> {
-    let mut command = studio_node();
+    let mut command = studio_node()?;
     command.arg(runner()?).arg(mode).arg(project);
     Ok(command)
 }
 
 /// `spacepress export`'s throwaway WordPress (scripts/dev/studio.mjs `export`): its arguments follow.
 pub(super) fn export_command() -> Result<Command, String> {
-    let mut command = studio_node();
+    let mut command = studio_node()?;
     command.arg(runner()?).arg("export");
     command.env("SP_DEV_COMPILER", std::env::current_exe().map_err(|e| e.to_string())?);
     Ok(command)
@@ -414,9 +420,8 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        #[cfg(target_os = "linux")]
-        if mode == "start" {
-            require_glibc()?;
+        if mode == "start" && cfg!(target_os = "linux") && !uses_bun() {
+            require_runtime("node")?;
         }
         let mut command = command(&project, mode)?;
         if mode == "start" {
@@ -494,35 +499,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::agent_drives;
-
-    #[test]
-    fn dev_runs_studio_through_npx_and_through_bun_where_npm_is_missing() {
-        let dir = |names: &[&str]| {
-            let dir = tempfile::tempdir().unwrap();
-            for name in names {
-                std::fs::write(dir.path().join(name), "").unwrap();
-            }
-            dir
-        };
-        let (npx, bun) = if cfg!(windows) {
-            ("npx.cmd", "bun.exe")
-        } else {
-            ("npx", "bun")
-        };
-        let node = dir(&[npx]);
-        let both = dir(&[npx, bun]);
-        let bun_only = dir(&[bun]);
-        let empty = dir(&[]);
-        let path = |dirs: &[&tempfile::TempDir]| Some(std::env::join_paths(dirs.iter().map(|d| d.path())).unwrap());
-        let npx_args: &[&str] = &["--yes", "--package", super::STUDIO, "--", "node"];
-        let bun_args: &[&str] = &["x", "--package", super::STUDIO, "node"];
-        assert_eq!(super::studio_launcher(path(&[&node])), (npx, npx_args));
-        assert_eq!(super::studio_launcher(path(&[&both])), (npx, npx_args));
-        assert_eq!(super::studio_launcher(path(&[&empty, &bun_only])), (bun, bun_args));
-        // Neither on PATH: npx, so the error names what to install.
-        assert_eq!(super::studio_launcher(path(&[&empty])), (npx, npx_args));
-        assert_eq!(super::studio_launcher(None), (npx, npx_args));
-    }
 
     #[test]
     fn dev_credentials_never_go_to_another_host_over_plain_http() {

@@ -1475,7 +1475,7 @@ async function detached(managed) {
   const out = await open(log, 'w', 0o600);
   try {
     const args = process.argv.slice(2).filter((arg) => arg !== '--detach');
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { detached: true, stdio: ['ignore', out.fd, out.fd, 'ipc'] });
+    const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), ...args], { detached: true, stdio: ['ignore', out.fd, out.fd, 'ipc'] });
     const outcome = await new Promise((done) => {
       child.once('message', done);
       child.once('error', (error) => done({ failed: error.message }));

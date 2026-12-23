@@ -10,15 +10,16 @@ import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
+import { startsFramework } from './hosting.mjs';
 import { isNext, planNext } from './next.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
-import { Project, isScript, isStyle, relativeImport } from './project.mjs';
+import { Project, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
 
 const exec = promisify(execFile);
-const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
+const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
 
 export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set()) {
   const project = new Project(root);
@@ -26,7 +27,7 @@ export function plan(root, forced = new Set(), version = undefined, unchecked = 
   const notes = new Map();
   const state = {
     project, forced, version, unchecked, react, native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
-    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
+    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), servers: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
@@ -104,10 +105,14 @@ function output(state) {
   customServers(state);
   const manifest = structuredClone(project.manifest);
   const used = packagesInUse(state);
+  // Tailwind's plugins load it from beside them.
+  const needsTailwind = (dep) => { try { return Boolean(manifestAt(join(project.root, 'node_modules', dep)).peerDependencies?.tailwindcss); } catch { return false; } };
+  if (state.tailwind && Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).some((dep) => !FRAMEWORK_PACKAGES.test(dep) && needsTailwind(dep))) used.add('tailwindcss');
   for (const key of ['dependencies', 'devDependencies']) for (const dep of Object.keys(manifest[key] ?? {})) if (FRAMEWORK_PACKAGES.test(dep) && !used.has(dep)) delete manifest[key][dep];
   // The build brings Tailwind 4. A config that imports Tailwind's types keeps a matching copy.
   if (state.tailwind3) for (const key of ['dependencies', 'devDependencies']) if (manifest[key]?.tailwindcss) manifest[key].tailwindcss = '^4';
   manifest.scripts = scripts(state, manifest.scripts ?? {});
+  if (state.servers.has(manifest.main?.replace(/^\.\//, ''))) delete manifest.main;
   manifest.imports = { ...manifest.imports, '#sp/*': './sp/_generated/*' };
   if (react) manifest.dependencies = { ...manifest.dependencies, react: project.dependency('react'), 'react-dom': project.dependency('react-dom') ?? project.dependency('react') };
   const major = /\d+/.exec(project.dependency('react') ?? '')?.[0] ?? '19';
@@ -184,7 +189,7 @@ function removable(state) {
   const keep = (from, target) => { if (target !== 'next-env.d.ts' && remove.delete(target)) { state.note(target, `kept, because ${from} still uses it. The site uses the copy in sp/`); queue.push(target); } };
   // A moved browser file still runs from its new place, and reads what it always read.
   const queue = project.files.filter((file) => !remove.has(file) || state.browser.has(file));
-  for (const [name, command] of Object.entries(project.manifest.scripts ?? {})) for (const word of command.split(/[\s"'=]+/)) if (remove.has(word.replace(/^\.\//, '')) && !/^(next|vite|app|nitro|postcss|tsr)\.config\./.test(word)) keep(`the "${name}" script`, word.replace(/^\.\//, ''));
+  for (const [name, command] of Object.entries(project.manifest.scripts ?? {})) for (const word of command.split(/[\s"'=]+/)) if (remove.has(word.replace(/^\.\//, '')) && !state.servers.has(word.replace(/^\.\//, '')) && !/^(next|vite|app|nitro|postcss|tsr)\.config\./.test(word)) keep(`the "${name}" script`, word.replace(/^\.\//, ''));
   while (queue.length) {
     const file = queue.pop();
     for (const target of mentions(state, file)) keep(file, target);
@@ -213,14 +218,9 @@ function named({ project }, file, candidates) {
 function customServers(state) {
   const { project } = state;
   const removed = new Set(state.remove);
-  for (const file of project.files) {
-    if (removed.has(file) || state.browser.has(file) || !isScript(file) || /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec|config)\./.test(file)) continue;
-    let imports;
-    try { ({ imports } = project.module(file)); } catch { continue; }
-    if (imports.some((item) => !item.typeOnly && !item.target && /^(next$|next\/dist\/|vinxi|nitro|@tanstack\/react-start\/server)/.test(item.source)) || (/\brequire\(\s*["']next["']/.test(project.read(file)))) state.block(file, 'this file starts the app\'s own server, and may check requests. Move what it does into the app, then delete it');
-  }
+  for (const file of project.files) if (!removed.has(file) && !state.browser.has(file) && startsFramework(project, file)) state.block(file, 'this file starts the app\'s own server, and may check requests. Move what it does into the app, then delete it');
   const start = project.manifest.scripts?.start ?? '';
-  const own = start.split(/\s+/).map((word) => word.replace(/^\.\//, '')).find((word) => project.has(word) && isScript(word));
+  const own = start.split(/\s+/).map((word) => word.replace(/^\.\//, '')).find((word) => project.has(word) && isScript(word) && !state.servers.has(word));
   if (own) state.block(own, `the "start" script runs this file. Move what it does into the app, then delete it`);
 }
 
@@ -239,6 +239,8 @@ function packagesInUse(state) {
 function scripts(state, before) {
   const after = {};
   const changed = [];
+  /** Whether a command runs a server the import leaves out, or compiles it. */
+  const runsServer = (part) => part.split(/\s+/).some((word) => state.servers.has(word.replace(/^\.\//, ''))) || (/^\s*nodemon\s*$/.test(part) && state.servers.has('nodemon.json'));
   for (const [name, command] of Object.entries(before)) {
     const kept = [];
     let last = '';
@@ -246,13 +248,14 @@ function scripts(state, before) {
       if (/^\s*(&&|\|\||;|\||&)\s*$/.test(part)) { last = part; continue; }
       const found = /^((?:[A-Z_]\w*=\S+\s+|cross-env\s+|(?:npx|pnpm|bunx|yarn)\s+(?:exec\s+)?)*)(next|vite|vinxi|tsr|tsc|node)(?=\s|$)\s*(.*)$/.exec(part.trim());
       let now = part;
-      if (found) {
+      if (runsServer(part)) now = /(^|\s)tsc\s/.test(part) || !/^dev/.test(name) ? null : 'spacepress dev';
+      else if (found) {
         const [, , tool, rest] = found;
         const [verb] = rest.split(/\s+/);
         if (tool === 'tsc') now = /--noEmit\b/.test(rest) ? 'spacepress check' : part;
         else if (tool === 'node') now = /^(--\S+\s+)*(\.\/)?(\.output|\.next|dist)\/server/.test(rest) || /^(--\S+\s+)*(\.\/)?server\.js/.test(rest) && !state.project.has('server.js') ? null : part;
         else if (tool === 'tsr') now = null;
-        else now = !verb || verb.startsWith('-') || verb === 'dev' ? 'spacepress dev' : verb === 'build' ? 'spacepress build' : null;
+        else now = !verb || verb.startsWith('-') || verb === 'dev' || /^(\.\/)?src\/?$/.test(verb) ? 'spacepress dev' : verb === 'build' ? 'spacepress build' : null;
       }
       if (now === null) continue;
       if (kept.length) kept.push(last);
@@ -286,11 +289,14 @@ async function compiler(scratch, version) {
   return join(home, 'node_modules/.bin/spacepress');
 }
 
-/** The packages the converted app will see. Tailwind 3 is left out, as the import replaces it. */
+/** The packages the converted app will see. Tailwind 3 and its build steps are left out, as the import replaces them. Its plugins stay. */
 async function modules(from, to, tailwind3) {
   if (!tailwind3) { await symlink(from, to); return; }
   await mkdir(to);
   for (const name of await readdir(from)) if (!['tailwindcss', '@tailwindcss', '.bin'].includes(name)) await symlink(join(from, name), join(to, name));
+  if (!existsSync(join(from, '@tailwindcss'))) return;
+  await mkdir(join(to, '@tailwindcss'));
+  for (const name of await readdir(join(from, '@tailwindcss'))) if (!/^(postcss|vite|node|cli|oxide.*)$/.test(name)) await symlink(join(from, '@tailwindcss', name), join(to, '@tailwindcss', name));
 }
 
 /** Reads names from a CommonJS package's own object. Node can't always tell its names before it runs, as Next.js's bundler did. */

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -91,6 +91,14 @@ function frontendResolve(root, { react = true } = {}) {
     dedupe: ['react', 'react-dom', 'preact', 'vue'],
   };
 }
+
+// Vite hashes a CSS module's compiled text, which Tailwind writes differently for the build and for the
+// HTML drawn ahead of it. The class names come from the file's place instead, so both agree.
+const cssModules = (root) => ({
+  modules: {
+    generateScopedName: (name, file) => `_${name}_${createHash('sha256').update(normalizePath(path.relative(root, file.split('?')[0]))).digest('hex').slice(0, 8)}`,
+  },
+});
 
 async function statIfPresent(file, inspect = lstat) {
   try {
@@ -453,8 +461,14 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
       publicDir: false,
       appType: 'custom',
       envPrefix: 'PUBLIC_',
+      css: cssModules(root),
       resolve: frontendResolve(root),
-      optimizeDeps: { entries: [...modules.values()].map((entry) => entry.source) },
+      optimizeDeps: {
+        entries: [...modules.values()].map((entry) => entry.source),
+        // Vite bundles each package whole here, so a broken file that no page uses must not stop it. The
+        // build still refuses a page that uses one.
+        rolldownOptions: { shimMissingExports: true },
+      },
       plugins: [tailwind(), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }),
         ...await frameworkPlugins(root, frameworks), {
           name: 'spacepress:dev-launchers',
@@ -954,6 +968,7 @@ async function renderStaticSsr(root, islands) {
     envPrefix: 'PUBLIC_',
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' } },
+    css: cssModules(root),
     // The SSR plugin below resolves React to Node's instance in the project.
     resolve: frontendResolve(root, { react: false }),
     ssr: {
@@ -1142,12 +1157,18 @@ async function viteBuild({ root, output, inputs, plugins, logLevel }) {
     envPrefix: 'PUBLIC_',
     plugins: [tailwind(), ...plugins, browserOnly()],
     oxc: { jsx: { runtime: 'automatic' } },
+    css: cssModules(root),
     resolve: frontendResolve(root),
     build: {
       outDir: output,
       manifest: true,
       reportCompressedSize: false,
-      rolldownOptions: { input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])) },
+      rolldownOptions: {
+        input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])),
+        // Reads only the files behind the names a page imports from a package without side effects, as
+        // webpack and Turbopack do. A broken file the page never uses then doesn't fail the build.
+        experimental: { lazyBarrel: true },
+      },
     },
   });
   const manifestFile = path.join(output, '.vite', 'manifest.json');

@@ -6,6 +6,7 @@ import { browserModule } from './client.mjs';
 import { layoutGuard } from './guard.mjs';
 import { hostRules, nextConfig } from './hosting.mjs';
 import { fileRobots, sameRobots } from './robots.mjs';
+import { mdxRuns, replacesElements } from './mdx.mjs';
 import { importedNames, simpleStatements } from './simple.mjs';
 import { planPages, writeStatic } from './pages.mjs';
 import { claimRoute } from './claim.mjs';
@@ -140,7 +141,7 @@ function forward(plan, { redirects, rewrites }) {
     plan.routes.push({ path: from, file });
   }
 }
-function finish(plan) { writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
+function finish(plan) { writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^((src\/)?next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
 
 /** The default export as a named function, whatever form it was written in. */
 function component(api) {
@@ -463,8 +464,9 @@ function markdown(plan, file, out) {
     Object.assign(front, value);
     body = body.replace(found[0], '');
   }
-  const prose = body.replace(/^(`{3,}|~{3,})[\s\S]*?^\1/gm, '').replace(/`[^`\n]*`/g, '');
-  if (/^(import|export)\s/m.test(prose) || /<[A-Z]/.test(prose) || /\{/.test(prose)) { plan.block(file, 'this MDX page imports code or renders components. Turn it into page.tsx, or plain Markdown'); return; }
+  const custom = /\.mdx$/.test(file) ? replacesElements(plan) : undefined;
+  if (custom) { plan.block(file, custom); return; }
+  if (mdxRuns(body)) { plan.block(file, 'this MDX page imports code or renders components. Turn it into page.tsx, or plain Markdown'); return; }
   claimRoute(plan, `${out}/page.tsx`, file);
   plan.files.set(`${out}/page.md`, `---\n${Object.entries(front).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join('')}---\n\n${body.trim()}\n`);
 }

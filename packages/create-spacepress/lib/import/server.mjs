@@ -7,15 +7,18 @@ import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, pa
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
-import { declared, liveNames } from './scope.mjs';
+import { declared, liveNames, uses } from './scope.mjs';
 import { atLoad, environment, mayMatter } from './serverjs.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
+import { mdxComponent } from './mdx.mjs';
 import { native } from './native.mjs';
 import { convertStyle } from './styles.mjs';
 import { fontClasses, isScript, isStyle, manifestAt, relativeImport, slug } from './project.mjs';
 
 /** Typed as any text, so comparing it with "development" still type-checks. */
 const PRODUCTION = '("production" as string)';
+/** Panels for developers, which TanStack's own build takes out of the site. */
+const DEVTOOLS = /^@tanstack\/(react-devtools|react-router-devtools)$/;
 const TYPES = new Set(['ReactNode', 'ReactElement', 'PropsWithChildren']);
 const WITH_CHILDREN = '\ntype PropsWithChildren<P = {}> = P & { children?: ReactNode };';
 const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: number; height?: number; sizes?: string; priority?: boolean; loading?: "lazy" | "eager"; className?: string };';
@@ -302,13 +305,18 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       else edits.replace(src.start, src.end, path);
       continue;
     }
+    if (target && /\.mdx$/.test(target) && !item.typeOnly) {
+      if (specifiers.some((part) => part.type !== 'ImportDefaultSpecifier')) block(node, 'only the content of an MDX file can be imported. Move its other exports to a .ts file');
+      edits.replace(src.start, src.end, JSON.stringify(relativeImport(out, mdxComponent(plan, target))));
+      continue;
+    }
     if (target && !isScript(target)) {
       const spot = asset(plan, target);
       edits.replace(src.start, src.end, JSON.stringify(withDot(posix.relative(posix.dirname(out), spot)) + (/\?raw$/.test(spec) ? '?raw' : '')));
       continue;
     }
     // A file without markup calls packages. It never draws their components.
-    const interactive = target ? project.module(target).client || (plan.isomorphic && browserOnly(project, target)) || plan.forced.has(target) : !item.typeOnly && !FRAMEWORK.test(spec) && spec !== 'react' && specifiers.length > 0 && module.jsx && reactPackage(project, spec);
+    const interactive = !target && DEVTOOLS.test(spec) ? false : target ? project.module(target).client || (plan.isomorphic && browserOnly(project, target)) || plan.forced.has(target) : !item.typeOnly && !FRAMEWORK.test(spec) && spec !== 'react' && specifiers.length > 0 && module.jsx && reactPackage(project, spec);
     if (interactive && !item.typeOnly) {
       if (node.type !== 'ImportDeclaration') { block(node, 'a server module can\'t re-export browser components. Import them where they are used'); continue; }
       const kept = [];
@@ -324,6 +332,12 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       continue;
     }
     if (target) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
+    if (DEVTOOLS.test(spec)) {
+      for (const part of specifiers) (names.empty ??= new Set()).add(part.local.name);
+      plan.note(where(node), `${specifiers.map((part) => part.local.name).join(', ')} left out: this panel is for developing with TanStack's own tools, which no longer run`);
+      edits.remove(node);
+      continue;
+    }
     if (spec === 'react') { reactImport(node, specifiers); continue; }
     if (spec === 'next/script' || GOOGLE[spec]) {
       for (const specifier of specifiers) {
@@ -389,6 +403,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       else if (['next/navigation:notFound', 'next/navigation:redirect', 'next/navigation:permanentRedirect', '@tanstack/react-router:notFound', '@tanstack/react-router:redirect'].includes(`${spec}:${name}`)) names[name] = local;
       else if (/^next\/font\/(google|local)$/.test(spec) || /^geist\/font/.test(spec)) (names.fonts ??= new Map()).set(local, spec.startsWith('geist') ? { geist: local } : { family: name === 'default' ? null : name.replaceAll('_', ' ') });
       else if (['HeadContent', 'Scripts', 'ScrollRestoration', 'TanStackRouterDevtools', 'TanStackRouterDevtoolsPanel'].includes(name)) (names.empty ??= new Set()).add(local);
+      else if (local === api.once?.name && api.once.scripts.length === uses(program).found.filter((use) => use.name === local && use.parent.type === 'JSXOpeningElement').length) continue;
       else if (['createFileRoute', 'createRootRoute', 'createRootRouteWithContext', 'createServerFn'].includes(name)) names[name] = local;
       else block(node, `${name ?? spec} from ${spec} has no automatic SpacePress equivalent${spec === 'next/headers' ? '. A page reads the visitor from its `user` prop, and a route handler reads request.headers' : ''}`);
     }

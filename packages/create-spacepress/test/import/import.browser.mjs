@@ -103,6 +103,7 @@ test('an imported TanStack Start app serves its layouts, loaders, islands and se
   assert.equal(await page.title(), 'Start notes');
   assert.equal(await page.$eval('meta[name="description"]', (tag) => tag.content), 'Notes');
   assert.equal(await page.textContent('nav a.font-bold'), 'Home');
+  assert.equal(await page.textContent('nav a.underline'), 'Posts', 'a class the link always has stays when it is not active');
   await page.click('#count');
   assert.equal(await page.textContent('#count'), 'Count 3');
   await open('/posts');

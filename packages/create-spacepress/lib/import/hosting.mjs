@@ -4,15 +4,44 @@ import { posix } from 'node:path';
 import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
 import { sameRobots } from './robots.mjs';
+import { onlyForwards, onlyStarts } from './own-server.mjs';
 import { isType } from './scope.mjs';
 import { atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
 
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
+/** Whether a file starts the framework itself, as a custom server or a host's function does. */
+export function startsFramework(project, file) {
+  if (!isScript(file) || /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec|config)\./.test(file)) return false;
+  let imports;
+  try { ({ imports } = project.module(file)); } catch { return false; }
+  return imports.some((item) => !item.typeOnly && !item.target && /^(next$|next\/dist\/|vinxi|nitro|@tanstack\/react-start\/server)/.test(item.source)) || /\brequire\(\s*["']next["']/.test(project.read(file));
+}
+/** Leaves out a server that only starts Next.js, with the settings of the tools that ran it. */
+function plainServers(plan) {
+  const { project } = plan;
+  plan.servers = new Set(plan.framework === 'Next.js' ? project.files.filter((file) => startsFramework(project, file) && onlyStarts(project.module(file).program)) : []);
+  for (const file of plan.servers) { plan.moved.add(file); plan.note(file, 'left out: it only started Next.js and passed every request on. WordPress serves the site now'); }
+  if (!plan.servers.size) return;
+  // `node -r ./guard.js server.js` loads more than the server.
+  const compiled = new Set([...plan.servers].map((name) => `dist/${posix.basename(name).replace(/\.\w+$/, '')}.js`));
+  const known = (word) => /^((npx|cross-env|node|nodemon|ts-node|tsx|tsc|next|build)|(NODE_ENV|PORT)=\w+|--?(project|P|p|watch)|(\.\/)?(nodemon|tsconfig[\w.-]*)\.json|&&)$/.test(word) || plan.servers.has(word.replace(/^\.\//, '')) || compiled.has(word.replace(/^\.\//, ''));
+  const command = (at, text) => { const words = text.trim().split(/\s+/); if (words.some((word) => plan.servers.has(word.replace(/^\.\//, '')) || /^(\.\/)?dist\//.test(word)) && !words.every(known)) plan.block(at, `"${text}" may load more than the server. Move what else it loads into the app, then start the server alone`); };
+  for (const text of Object.values(project.manifest.scripts ?? {})) command('package.json', text);
+  const names = (value) => [value ?? []].flat().map((item) => String(item).replace(/^\.\//, ''));
+  for (const file of project.files.filter((name) => /^(nodemon|tsconfig\.[\w-]+)\.json$/.test(name))) {
+    const { exec, include, files } = project.json(file);
+    if (/^nodemon/.test(file) && exec) command(file, String(exec));
+    const own = /^nodemon/.test(file) ? names(exec).flatMap((item) => item.split(/\s+/)).some((item) => plan.servers.has(item.replace(/^\.\//, ''))) : [...names(include), ...names(files)].length > 0 && [...names(include), ...names(files)].every((item) => plan.servers.has(item));
+    if (own) { plan.servers.add(file); plan.moved.add(file); }
+  }
+}
+
 /** Host config stays in the project, but its rules stop applying. */
 export function hostRules(plan) {
   const { project } = plan;
+  plainServers(plan);
   if (project.has('vercel.json')) {
     let keys;
     try { keys = Object.keys(JSON.parse(project.read('vercel.json'))).filter((key) => !VERCEL.has(key)); } catch { keys = ['contents']; }
@@ -25,6 +54,7 @@ export function hostRules(plan) {
   if (project.has('public/robots.txt')) sameRobots(plan, 'public/robots.txt');
   for (const file of ['public/sitemap.xml', 'public/llms.txt']) if (project.has(file)) plan.note(file, `no longer served: WordPress answers /${file.slice('public/'.length)} itself. Check its version before you launch`);
   for (const file of project.files) {
+    if (file === 'firebase.json' && onlyForwards(project.json(file)) && [...plan.servers].some((name) => new RegExp(`\\bexports\\.${project.json(file).hosting.rewrites[0].function.replace(/\W/g, '\\$&')}\\s*=`).test(project.read(name)))) { plan.moved.add(file); plan.note(file, 'left out: it only sent every address to the function that ran Next.js. Scripts that call the firebase command no longer have a site to deploy'); continue; }
     if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. It only served the exported files'); continue; }
     if (/^(functions|netlify|api|edge-functions)\/.+\.[cm]?[jt]sx?$|^(public\/)?(_worker\.js(\/.*)?|_routes\.json|\.htaccess|web\.config)$|^(staticwebapp\.config\.json|firebase\.json|nginx\.conf|Caddyfile|amplify\.yml|customHttp\.yml)$/.test(file)) plan.block(file, 'this runs or sets rules at your current host, and won\'t apply to a WordPress site. Move what it does into the app, then remove it');
     if (/^wrangler\.(toml|jsonc?)$/.test(file)) { const main = /["']?main["']?\s*[=:]\s*["']([^"']+)["']/.exec(project.read(file))?.[1]; if (main && !main.startsWith('@tanstack/')) plan.block(file, `it starts ${main}, which handles every request. Move what that does into the app, then remove it`); }
@@ -209,7 +239,11 @@ const COMPILERS = { styledComponents: '', emotion: '', relay: null, removeConsol
 export function nextConfig(plan) {
   const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
   babelConfig(plan);
-  const file = plan.project.files.find((name) => /^next\.config\.\w+$/.test(name));
+  // `next build src/` runs in src/, and reads its settings there.
+  const under = Object.values(plan.project.manifest.scripts ?? {}).some((command) => /\bnext(\s+(dev|build|start))?\s+(\.\/)?src\/?(\s|$)/.test(command));
+  if (under) for (const name of plan.project.files) if (/^(app|pages)\//.test(name)) plan.block(name, 'Next.js runs in src/ here, so it never served this folder. Move it, or run Next.js from the project\'s own folder');
+  if (under) for (const name of plan.project.files) if (/^src\/(public\/|\.babelrc|babel\.config\.|\.env|vercel\.json|[jt]sconfig\.json)/.test(name)) plan.block(name, 'Next.js runs in src/ here, and reads this file there. Move it to the project\'s own folder, and run Next.js from there');
+  const file = plan.project.files.find((name) => (under ? /^src\/next\.config\.\w+$/ : /^next\.config\.\w+$/).test(name));
   if (!file) return rules;
   const { program } = plan.project.module(file);
   const scope = plan.project.scope(file);
@@ -220,9 +254,13 @@ export function nextConfig(plan) {
   node = unwrap(node);
   // `withMDX(config)`, `wrap()(config)`, or `const withMDX = require("@next/mdx")()` before it.
   const maker = (callee) => callee.type === 'CallExpression' ? maker(callee.callee) : callee.name ?? '';
+  // Whether MDX is compiled with no plugins, and by which compiler.
+  const makers = [];
+  walk(program, (item) => { if (item.type === 'CallExpression' && ((item.callee.type === 'CallExpression' && item.callee.callee.name === 'require' && item.callee.arguments[0]?.value === '@next/mdx') || (item.callee.type === 'Identifier' && imports.some((one) => one.source === '@next/mdx' && one.node?.specifiers?.some((part) => part.local.name === item.callee.name))))) makers.push(item); });
   while (node?.type === 'CallExpression' && node.arguments.length === 1 && WRAPPERS.test(from(maker(node.callee)))) node = unwrap(node.arguments[0]);
   if (node?.type === 'Identifier') { const { name } = node; node = unwrap(scope(name)?.node ?? program.body.flatMap((item) => item.declarations ?? []).find((item) => item.id.name === name)?.init); }
   if (node?.type !== 'ObjectExpression') { plan.block(file, 'this config is built by a function or a plugin. Remove the wrapper, or check that the site works without it'); return rules; }
+  let rust;
   for (const item of node.properties) {
     const key = keyOf(item);
     const value = key === 'pageExtensions' ? evaluate(item.value, scope) : undefined;
@@ -230,6 +268,7 @@ export function nextConfig(plan) {
     else if (key === 'pageExtensions') rules.extensions = value;
     if (key === 'basePath' && typeof evaluate(item.value, scope) === 'string') { plan.note(file, `basePath was removed. Pages move from ${evaluate(item.value, scope)}/… to /…. Set the site's folder in WordPress if you need it`); continue; }
     if (key === 'turbopack') { turbopack(plan, file, item.value, scope); continue; }
+    if (key === 'experimental') { const own = evaluate(item.value, scope); rust = own && typeof own === 'object' ? own.mdxRs : 'unknown'; }
     if (key === 'experimental') for (const part of unwrap(item.value)?.properties ?? [undefined]) {
       const name = part && keyOf(part);
       if (name === 'turbo') turbopack(plan, file, part.value, scope);
@@ -253,6 +292,7 @@ export function nextConfig(plan) {
     if (key === 'output' && evaluate(item.value, scope) !== 'standalone') plan.exported = true;
     if (!HARMLESS.has(key)) plan.block(file, `next.config \`${key ?? 'spread'}\` changes how requests are answered and has no automatic equivalent. Move it into a page, a route.ts or your host's rules, then remove it`);
   }
+  if (makers.length === 1 && !makers[0].arguments.length && [undefined, false, true].includes(rust)) plan.mdx = { rust: rust === true };
   return rules;
 }
 

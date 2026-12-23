@@ -74,10 +74,13 @@ Add `--dry-run` to see the report without changing anything. WordPress serves it
 | `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
 | `next/font` | Bundled fonts in `spacepress.config.ts` |
 | Fixed `redirects` and `rewrites` between your own pages | Pages under `sp/app/` |
+| TanStack's `ScriptOnce` in `<head>` | An inline script in `metadata`. TanStack's developer panels are left out |
 | Tailwind, CSS, CSS modules and Sass | Stylesheets. Tailwind 3 becomes Tailwind 4 and keeps your config. Sass that server code imports becomes the CSS it compiles to |
 
 These need your changes before the import can run:
 
+- **A server of your own that does more than start Next.js.** A `server.js` that only passes each request on is left out, and so is a `firebase.json` that only forwards to it. One that checks requests, sets headers or loads other code needs your changes.
+- **MDX that uses components or plugins.** A plain `.mdx` file imported by a server component becomes a component. `mdx-components` files that replace elements, and remark or rehype plugins, need your changes.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
@@ -85,7 +88,6 @@ These need your changes before the import can run:
 - **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
 - **Build plugins.** Babel plugins that write code, such as Relay's or Linaria's, and Turbopack loaders. SpacePress runs neither. Babel steps that only remove types are fine, and so is a Turbopack alias that gives one package another's name.
 - **Parallel routes, `getInitialProps` and React 17 or older.** Change these in your app first.
-- **`ScriptOnce` and the devtools in TanStack's default template.** Its blank template (`--blank`) imports as it is. In the default one, move the theme script into a `.client.ts` file and remove the devtools from `__root.tsx`.
 
 React components reach the first HTML in two ways:
 

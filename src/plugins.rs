@@ -426,7 +426,7 @@ fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut S
 
     fn parse_runtime_specifiers(path: &Path, source: &str) -> Vec<String> {
         use oxc_allocator::Allocator;
-        use oxc_ast::ast::{ImportDeclarationSpecifier, ImportOrExportKind, Statement};
+        use oxc_ast::ast::{ImportOrExportKind, Statement};
         use oxc_parser::Parser;
         use oxc_span::SourceType;
 
@@ -442,17 +442,9 @@ fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut S
                     if imp.import_kind == ImportOrExportKind::Type {
                         continue;
                     }
-                    let all_type = imp.specifiers.as_ref().is_some_and(|specs| {
-                        !specs.is_empty()
-                            && specs.iter().all(|s| {
-                                matches!(
-                                    s,
-                                    ImportDeclarationSpecifier::ImportSpecifier(named)
-                                        if named.import_kind == ImportOrExportKind::Type
-                                )
-                            })
-                    });
-                    if !all_type && let Some(s) = imp.source.value.as_str() {
+                    if !crate::loader::imports_only_types(imp)
+                        && let Some(s) = imp.source.value.as_str()
+                    {
                         out.push(s.to_string());
                     }
                 }

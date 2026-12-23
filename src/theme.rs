@@ -5,12 +5,9 @@
 use crate::style::{Appearance, COLOR_TOKENS, Colors, Resolved};
 use serde_json::Value;
 
-/// The generated Tailwind v4 token sheet.
-pub const TOKENS: &str = "sp/_generated/theme.css";
 /// The app plugin's runtime sheet: CSS variables and dark overrides inlined on the site and in the editor canvas.
 pub const RUNTIME_SHIPPED: &str = "sp/app/theme.css";
-/// The host token sheet in the project and in the app plugin.
-pub const HOST_TOKENS: &str = "sp/_generated/theme-tokens.css";
+/// The host token sheet in the app plugin.
 pub const HOST_SHIPPED: &str = "sp/app/theme-tokens.css";
 
 /// The radius sizes (`--radius-<slug>`, Tailwind `rounded-<slug>`), from the base.

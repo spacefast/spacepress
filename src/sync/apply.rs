@@ -911,10 +911,6 @@ fn entry(mut item: Value) -> Result<(String, Remote), String> {
     ))
 }
 
-pub fn watch_dirs(project: &Path, client: &Client, only: &Option<Vec<String>>) -> Result<Vec<PathBuf>, String> {
-    watch_dirs_for_schema(&client.get("").map_err(|p| p.message())?, project, only)
-}
-
 /// The local directories the site's `schema` syncs (for `spacepress sync --watch`).
 pub(crate) fn watch_dirs_for_schema(
     schema: &Value,

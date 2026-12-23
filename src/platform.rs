@@ -5,8 +5,8 @@ pub const MYSQL: &str = "8.0";
 pub const MARIADB: &str = "10.11";
 /// The SQLite Database Integration plugin: WordPress on SQLite (Playground, sites without a MySQL server).
 pub const SQLITE: &str = "3.2.1";
-pub const SERIES: &str = "1.0";
-pub const COMPATIBLE_SERIES: &[&str] = &[SERIES, "0.3"];
+pub const SERIES: &str = "1.1";
+pub const COMPATIBLE_SERIES: &[&str] = &[SERIES, "1.0", "0.3"];
 
 /// Exact platform floors; user pins may override them only without lowering a floor.
 pub fn plugins(localized: bool) -> Vec<crate::wp_plugins::Plugin> {

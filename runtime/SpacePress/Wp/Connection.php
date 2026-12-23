@@ -1317,6 +1317,7 @@ final class Connection {
 			return false;
 		}
 		$this->heldLeases[ $name ]['expires'] = $expires; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+
 		$restore = function () use ( $name, $lease ): void {
 			if ( ( $this->heldLeases[ $name ]['owner'] ?? null ) === $lease['owner'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 				$this->heldLeases[ $name ]['expires'] = $lease['expires']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.

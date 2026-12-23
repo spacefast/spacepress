@@ -191,7 +191,11 @@ test("after a deadlock the action caught, no later write is saved on its own", (
         $other->query("UPDATE $t SET v = v + 100 WHERE id = 2");
         $other->query("INSERT INTO $t SELECT id + 100, 0, 'x' FROM $t WHERE id = 2");
         $other->query("UPDATE $t SET v = v + 100 WHERE id = 1", MYSQLI_ASYNC);
-        while (0 === (int) $GLOBALS['wpdb']->get_var("SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'")) { usleep(10000); }
+        // InnoDB refreshes this table only when nobody has read it for 100 ms.
+        for ($i = 0; 0 === (int) $GLOBALS['wpdb']->get_var("SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT' AND trx_mysql_thread_id = $other->thread_id"); $i++) {
+          if ($i > 50) { throw new RuntimeException('the other session never waited'); }
+          usleep(150000);
+        }
         try { $c->run("UPDATE $t SET v = 1 WHERE id = 2"); } catch (\\SpacePress\\Wp\\DbError $e) { $caught = $e->getCode(); }
         $c->run("UPDATE $t SET v = 777 WHERE id = 3");
       });

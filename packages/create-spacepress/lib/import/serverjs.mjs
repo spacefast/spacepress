@@ -282,7 +282,8 @@ function common(plan, entry) {
   return { module, edits, block, program: module.program };
 }
 /** Variables that a host or Next.js sets by itself. */
-export const HOSTS = /^(NEXT_PUBLIC_)?(VERCEL|NETLIFY|CF_PAGES|RAILWAY|RENDER|FLY|HEROKU|AWS_(LAMBDA|EXECUTION|AMPLIFY|BRANCH)|AMPLIFY|K_(SERVICE|REVISION|CONFIGURATION)|GAE|DENO_DEPLOYMENT|DYNO|COOLIFY|ZEABUR|KOYEB)(_\w+)?$|^(NEXT_RUNTIME|NEXT_PHASE|CONTEXT|DEPLOY_(URL|PRIME_URL|ID|CONTEXT)|BRANCH|COMMIT_REF|HEAD|PULL_REQUEST|IS_PULL_REQUEST|CI)$/;
+export const HOSTS = /^(NEXT_PUBLIC_)?(VERCEL|NETLIFY|CF_PAGES|RAILWAY|RENDER|FLY|HEROKU|AWS_(LAMBDA|EXECUTION|AMPLIFY|BRANCH)|AMPLIFY|K_(SERVICE|REVISION|CONFIGURATION)|GAE|DENO_DEPLOYMENT|DYNO|COOLIFY|ZEABUR|KOYEB)(_\w+)?$|^(NEXT_RUNTIME|NEXT_PHASE|CONTEXT|DEPLOY_(URL|PRIME_URL|ID|CONTEXT)|BRANCH|COMMIT_REF|HEAD|PULL_REQUEST|IS_PULL_REQUEST|CI|NOW_(REGION|URL|GITHUB_\w+))$/;
+export const hosted = (name) => `only your current host or Next.js sets ${name}. A check that needs it would stop running. Use a variable of your own, and set it where the site runs`;
 /** Next.js and Vite set NODE_ENV. Nothing sets it for PHP, so a check meant for production would stop running. */
 export function environment(node, source, edits, block, production) {
   if (!/^(Optional)?MemberExpression$/.test(node.type) || !/^process\??\.env\b|^import\.meta\.env\b/.test(source.slice(node.start, node.end))) return;
@@ -291,7 +292,7 @@ export function environment(node, source, edits, block, production) {
   if (said && /^(NODE_ENV|MODE|PROD|DEV|SSR)$/.test(name ?? '') && !production) return;
   if (name === 'NODE_ENV' || (said && name === 'MODE')) edits.replace(node.start, node.end, production);
   else if (/^import/.test(source.slice(node.start, node.end)) && /^(PROD|DEV|SSR)$/.test(name ?? '')) edits.replace(node.start, node.end, `(${production} ${name === 'DEV' ? '!==' : '==='} "production")`);
-  else if (HOSTS.test(name ?? '')) block(node, `only your current host or Next.js sets ${name}. A check that needs it would stop running. Use a variable of your own, and set it where the site runs`);
+  else if (HOSTS.test(name ?? '')) block(node, hosted(name));
 }
 function packageImport(plan, entry, item, block, spec = item.source) {
   if (FRAMEWORK.test(item.source)) { block(item.node, `${item.live.map((part) => part.local.name).join(', ') || 'this import'} from ${item.source} has no equivalent in a data loader`); return ''; }

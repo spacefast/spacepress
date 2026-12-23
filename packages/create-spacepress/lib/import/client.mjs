@@ -8,6 +8,7 @@ import { isScript, isStyle, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
 import { liveNames, uses } from './scope.mjs';
+import { HOSTS, hosted } from './serverjs.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
 /** A file the import adds to the project, kept as real source beside this one. */
@@ -168,6 +169,7 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (text === 'process.env' && !(parent?.object === node && !parent.computed)) { plan.block(at(node), 'read each environment variable by its own name in browser code'); return; }
     if (parent?.object === node && text === 'process.env') return;
     const name = /^(?:process\.env\.NEXT_PUBLIC_|import\.meta\.env\.VITE_)(\w+)$/.exec(text)?.[1];
+    if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(text.split('.').at(-1)));
     if (name) { edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`); plan.env.add(`${text.split('.').at(-1)} → PUBLIC_${name}`); return false; }
     if (/^process\.env\.(?!NODE_ENV$)\w+$/.test(text)) {
       // Next.js leaves a private variable empty in the browser. Its value must not start to travel.

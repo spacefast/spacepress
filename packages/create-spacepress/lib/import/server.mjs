@@ -1,6 +1,6 @@
 // Server code moves under sp/components/ and compiles to PHP. Browser components it renders
 // become React islands that receive their props as JSON.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
 import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, source, tagName, unwrap, walk } from './ast.mjs';
@@ -89,12 +89,51 @@ export function island(plan, target, name, { provider = false, error = false } =
 const GATE = /(^|[@/-])(auth|authkit|auth0|clerk|kinde|stytch|logto|descope|supertokens|better-auth|permit|casl|launchdarkly)([/-]|\d|$)|^(@vercel\/)?flags(\/|$)|^next-auth|^@supabase\/auth/i;
 /** Whether the file that a package's component comes from is marked for the browser, whichever file passes it on. */
 function saysClient(require, name, part) { return marked(require, name, part) === true; }
-/** The same, or undefined when the file has no such name. */
+/** Whether a file starts with "use client", after comments and other directives. */
+function directed(text) {
+  for (let at = 0; ;) {
+    const next = /\S/g;
+    next.lastIndex = at;
+    const start = next.exec(text)?.index;
+    if (start === undefined) return false;
+    if (text.startsWith('//', start) || (start === 0 && text.startsWith('#!'))) { at = text.indexOf('\n', start); if (at < 0) return false; continue; }
+    if (text.startsWith('/*', start)) { at = text.indexOf('*/', start + 2) + 2; if (at < 2) return false; continue; }
+    if (text[start] === ';') { at = start + 1; continue; }
+    const quote = text[start];
+    if (quote !== '"' && quote !== "'") return false;
+    const end = text.indexOf(quote, start + 1);
+    const says = end < 0 ? '' : text.slice(start + 1, end);
+    if (says === 'use client') return true;
+    if (!/^use [\w ]{1,40}$/.test(says)) return false;
+    at = end + 1;
+  }
+}
+/** Every file a package's name can mean: what `require` finds, and what Next.js picks for `import`. */
+function builds(require, name) {
+  const files = new Set();
+  try { files.add(require.resolve(name)); } catch { /* Only for import. */ }
+  const base = name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/');
+  const home = /^[./#]/.test(name) ? undefined : (require.resolve.paths(name) ?? []).map((dir) => join(dir, base)).find((dir) => existsSync(join(dir, 'package.json')));
+  if (!home) return [...files];
+  const { exports: map, module } = JSON.parse(readFileSync(join(home, 'package.json'), 'utf8'));
+  const under = `.${name.slice(base.length)}`;
+  const add = (path) => { if (path && existsSync(join(home, path))) files.add(realpathSync(join(home, path))); };
+  if (!map) { if (under === '.') add(module); return [...files]; }
+  const paths = typeof map === 'string' || Array.isArray(map) || !Object.keys(map).some((key) => key.startsWith('.')) ? { '.': map } : map;
+  const fits = (key) => { const [head, tail] = key.split('*'); return key === under ? '' : tail !== undefined && under.startsWith(head) && under.endsWith(tail) && under.length >= key.length ? under.slice(head.length, under.length - tail.length) : undefined; };
+  const key = paths[under] !== undefined ? under : Object.keys(paths).filter((one) => fits(one) !== undefined).sort((a, b) => b.length - a.length)[0];
+  const pick = (value, wanted) => typeof value === 'string' ? value : Array.isArray(value) ? value.map((one) => pick(one, wanted)).find(Boolean) : value ? Object.keys(value).filter((one) => one === 'default' || wanted.includes(one)).map((one) => pick(value[one], wanted)).find(Boolean) : undefined;
+  if (key) for (const wanted of [['react-server', 'node', 'import', 'module'], ['node', 'import', 'module'], ['browser', 'import', 'module']]) add(pick(paths[key], wanted)?.replaceAll('*', fits(key)));
+  return [...files];
+}
+/** The same, or undefined when no build has such a name. Every build has to agree. */
 function marked(require, name, part, sure = true, depth = 0) {
-  let file;
-  try { file = require.resolve(name); } catch { return false; }
+  const answers = builds(require, name).map((file) => markedIn(file, name, part, sure, depth));
+  return answers.length && answers.every((answer) => answer === answers[0]) ? answers[0] : false;
+}
+function markedIn(file, name, part, sure, depth) {
   const text = readFileSync(file, 'utf8');
-  const client = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/|["']use strict["'];?)*["']use client["']/.test(text);
+  const client = directed(text);
   if (client && sure) return true;
   if (depth > 6 || !/\.[cm]?js$/.test(file) || text.length > 3e6) return false;
   const own = createRequire(file);

@@ -128,7 +128,10 @@ export class Project {
     program.getters = this.getters;
     this.converters ??= this.files.some((name) => isScript(name) && /\b(toString|valueOf|toJSON)\s*(\(\s*\)\s*(:\s*\w+\s*)?\{|[:=][^=])|\[\s*Symbol\.\w+\s*\]/.test(this.read(name)));
     program.converters = this.converters;
-    try { uses(program); } catch (error) { throw new ImportError(`${file}: ${/"(.*)"/.exec(error.message)?.[1] ?? 'a name'} is both imported and declared in this file. Rename one, or mark the import with \`type\``); }
+    try { uses(program); } catch (error) {
+      if (!/^Duplicate declaration/.test(error.message)) throw new ImportError(`${file}: ${error instanceof RangeError ? 'this file nests code too deeply to read. Split its longest expression' : error.message}`);
+      throw new ImportError(`${file}: ${/"(.*)"/.exec(error.message)?.[1] ?? 'a name'} is both imported and declared in this file. Rename one, or mark the import with \`type\``);
+    }
     const imports = [];
     let hooks = false;
     let handlers = false;

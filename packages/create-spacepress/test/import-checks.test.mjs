@@ -19,6 +19,8 @@ const props = (code) => `${P}${D}export async function getStaticProps() { ${code
 const hidden = { ...pkg('guard', { 'index.js': 'export const withAuth = (C) => { C.getInitialProps = async () => ({}); return C; }; export const attach = (C) => { C.getInitialProps = async () => ({}); };' }), 'lib/c.js': 'export const compose = (...f) => (x) => f.reduce((a, g) => g(a), x); export const each = (l, f) => l.forEach(f);' };
 const G = 'import { withAuth, attach } from "guard"; import { compose, each } from "../lib/c";\n';
 const hide = (body) => ({ ...hidden, 'pages/index.js': `${G}${P}${body}` });
+const KEY = 'const KEY = ["getInitial", "Props"].join(""); const loader = async () => ({}); ';
+const hideClass = (body, after = '') => ({ ...hidden, 'pages/index.js': `${G}import React from "react"; ${KEY}class X extends React.Component { ${body} render() { return null; } } ${after} export default X;` });
 const bad2 = {
  hDirect: hide('export default withAuth(P);'), hCompose: hide('export default compose(withAuth)(P);'), hComposeLater: hide('const w = compose((c) => c, withAuth); export default w(P);'), hComposeList: hide('const all = [withAuth]; export default compose(...all)(P);'),
  hAlias: hide('const Q = P; withAuth(Q); export default P;'), hAliasOut: hide('const Q = P; attach(P); export default Q;'), hList: hide('[P].forEach((x) => withAuth(x)); export default P;'), hListName: hide('const all = [P]; all.forEach(attach); export default P;'), hObject: hide('const o = { page: P }; attach(o.page); export default P;'),
@@ -27,6 +29,13 @@ const bad2 = {
  hOtherNs: { ...hidden, 'components/P.js': `${P}${D}`, 'lib/setup.js': 'import * as all from "../components/P"; import { attach } from "guard"; attach(all.default); export const x = 1;', 'pages/index.js': 'import P from "../components/P"; import { x } from "../lib/setup"; export default P;' },
  hOwnWrap: { ...hidden, 'lib/w.js': 'import { withAuth } from "guard"; export const guarded = (C) => withAuth(C);', 'pages/index.js': `import { guarded } from "../lib/w"; ${P}export default guarded(P);` },
  hTagged: hide('attach`${P}`; export default P;'),
+ hDefault: hide('function go(C = P) { attach(C); } go(); export default P;'), hKeyList: hide(KEY + '[P[KEY]] = [loader]; export default P;'), hKeyLoop: hide(KEY + 'for (P[KEY] of [loader]); export default P;'),
+ hProto: hide('P.__proto__ = { x: attach }; export default P;'), hEvery: hide(KEY + 'Function.prototype[KEY] = attach; export default P;'), hWrapKept: hide('const hoc = {}; hoc.wrap = withAuth; export default hoc.wrap(P);'), hWrapLater: hide('let w = (C) => C; w = withAuth; export default w(P);'),
+ hStatic: hideClass('static [KEY] = attach;'), hStaticMethod: hideClass('static async [KEY]() { return {}; }'), hBlock: hideClass('static { attach(this); }'), hStaticThis: hideClass('static x = attach(this);'), hMade: hideClass('', 'attach(X.prototype.constructor);'),
+ hImport: { ...hidden, 'components/P.js': `${P}${D}`, 'lib/setup.js': 'import { attach } from "guard"; import("../components/P").then((m) => attach(m.default)); export const x = 1;', 'pages/index.js': 'import P from "../components/P"; import { x } from "../lib/setup"; export default P;' },
+ hBarrel: { ...hidden, 'components/P.js': `${P}${D}`, 'components/index.js': 'export { default as P } from "./P";', 'lib/setup.js': 'import * as all from "../components"; import { attach } from "guard"; attach(all.P); export const x = 1;', 'pages/index.js': 'import P from "../components/P"; import { x } from "../lib/setup"; export default P;' },
+ hInner: { ...pkg('pass', { 'package.json': '{"name":"pass","main":"index.js","imports":{"#x":"guard"}}', 'index.js': 'export { withAuth } from "#x";' }), ...hidden, 'pages/index.js': `import { withAuth } from "pass"; ${P}export default withAuth(P);` },
+ hEscaped: { ...pkg('odd', { 'index.js': 'export const withAuth = (C) => { C.getInit\\u0069alProps = async () => ({}); return C; };' }), 'pages/index.js': `import { withAuth } from "odd"; ${P}export default withAuth(P);` },
 };
 const bad = { ...bad2,
  siblingKeys: { ...ui('var b = require("./button.js"); var c = require("./card.js"); Object.keys(c).forEach(function (k) { exports[k] = c[k]; }); Object.keys(b).forEach(function (k) { exports[k] = b[k]; });', { 'button.js': '"use client"; exports.Button = function Button() { return null; };', 'card.js': 'exports.UserCard = function (p) { return p.user.name; };' }), 'app/page.jsx': card },
@@ -54,9 +63,15 @@ const bad = { ...bad2,
  siblingStar: { ...ui('export * from "./button.js";\nexport * from "./card.js";'), 'app/page.jsx': card },
  siblingImport: { ...ui('import { Button } from "./button.js";\nimport { UserCard } from "./card.js";\nexport { Button, UserCard };'), 'app/page.jsx': card },
  siblingCjs: { ...ui('var _b = require("./button.js"); var _c = require("./card.js"); exports.Button = _b.Button; exports.UserCard = _c.UserCard;'), 'app/page.jsx': card },
+ siblingBuilds: { ...ui('', { 'package.json': '{"name":"ui","version":"1.0.0","main":"button.js","module":"index.mjs","peerDependencies":{"react":"*"}}', 'button.js': '"use client"; exports.UserCard = function UserCard() { return null; };', 'index.mjs': 'export function UserCard({ user }) { return user.name; }' }), 'app/page.jsx': card },
+ publicHost: { 'pages/index.js': 'export default function P() { return process.env.NEXT_PUBLIC_VERCEL_ENV === "production" ? null : <p>x</p>; }' },
+ oldHost: { 'pages/index.js': props('if (!process.env.NOW_REGION) return { notFound: true }; return { props: {} };') },
+ loopGate: { ...ui(''), 'app/page.jsx': 'const gate = { *[Symbol.iterator]() { if (process.env.OPEN !== "1") throw new Error("x"); } }; for (const x of gate); export default function Page() { return <p>x</p>; }' },
  pickView: { ...ui(''), 'app/v.jsx': '"use client";\nimport { useState } from "react";\nexport function V() { const [n] = useState(0); return <p>{({ object() { return n; }, undefined: () => "sk_secret" })[typeof window]()}</p>; }', 'app/page.jsx': 'import { V } from "./v"; export default function Page() { return <V />; }' },
 };
 const good = {
+ minus: { ...ui(''), 'lib/id.js': 'export class Id { toString() { return "a"; } }', 'app/page.jsx': 'const NONE = -1; const X = "a"; const Y = X + "b"; const u = new URL("https://a.test"); export default function Page() { return <p>{NONE}{Y}{u.href}</p>; }' },
+ classField: { 'pages/index.js': 'import React from "react"; export default class X extends React.Component { static title = "a"; state = { n: 0 }; render() { return <p>{this.state.n}</p>; } }' },
  clientStar: { ...ui('export * from "./button.js";\nexport * from "./card.js";'), 'app/page.jsx': button },
  clientKeys: { ...ui('var b = require("./button.js"); var c = require("./card.js"); Object.keys(c).forEach(function (k) { exports[k] = c[k]; }); Object.keys(b).forEach(function (k) { exports[k] = b[k]; });', { 'button.js': '"use client"; exports.Button = function Button() { return null; };', 'card.js': 'exports.UserCard = function (p) { return p.user.name; };' }), 'app/page.jsx': button },
  clientEsbuild: { ...ui('var all = {}; __export(all, { Button: () => import_button.Button, UserCard: () => import_card.UserCard }); module.exports = __toCommonJS(all); var import_button = require("./button.js"); var import_card = require("./card.js");'), 'app/page.jsx': button },
@@ -74,7 +89,7 @@ const good = {
  worker: { 'lib/w.js': 'self.onmessage = () => self.postMessage(1);', 'pages/index.js': 'import { useEffect } from "react"; export default function P() { useEffect(() => { const w = new Worker(new URL("../lib/w.js", import.meta.url)); return () => w.terminate(); }, []); return <p>x</p>; }' },
 };
 
-const refusal = (name) => /^h[A-Z]|Arg$|Call$|^inside|File$|^inlineWrap|^spreadList|^splitName/.test(name) && name !== 'replaceCall' ? /getInitialProps|by its own name|import \*/ : /^sibling/.test(name) ? /ran on the server/ : /^(vercel|railway|public|fly)/.test(name) ? /only your current host/ : /^(replaceCall|toText|iterator)$/.test(name) ? /when the file loads/ : name === 'exportConst' ? /only the addresses it lists/ : /whether it runs in a browser/;
+const refusal = (name) => /^h[A-Z]|Arg$|Call$|^inside|File$|^inlineWrap|^spreadList|^splitName/.test(name) && name !== 'replaceCall' ? /getInitialProps|A wrapper can check who sees the page|every function or object/ : /^sibling/.test(name) ? /ran on the server/ : /^(vercel|railway|public|fly|oldHost)/.test(name) ? /only your current host/ : /^(replaceCall|toText|iterator|loopGate)$/.test(name) ? /when the file loads/ : name === 'exportConst' ? /only the addresses it lists/ : /whether it runs in a browser/;
 
 test('a check in a place the importer can\'t carry over is refused, and no other', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-import-checks-'));
@@ -100,4 +115,21 @@ test('a placeholder only a server draws stays in the HTML', async (t) => {
   const state = plan(dir);
   assert.deepEqual(state.blocks, []);
   assert.match(state.browser.get('pages/index.js'), /\? \(server\) : false\)\) return <S \/>/);
+});
+
+test('finding what a package marks for the browser takes no longer for odd comments', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'spacepress-import-slashes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = { 'package.json': '{"dependencies":{"next":"16.0.0","react":"19.0.0","ui":"1.0.0"}}', ...ui(`${'/'.repeat(200)}\n${'/* a */ '.repeat(200)}\n"use strict";\n"use client";\nexport function Button() { return null; }`), 'app/page.jsx': button };
+  for (const [file, text] of Object.entries(files)) { await mkdir(dirname(join(dir, file)), { recursive: true }); await writeFile(join(dir, file), text); }
+  assert.deepEqual(plan(dir).blocks, []);
+});
+
+test('code nested too deeply to read says so', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'spacepress-import-deep-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'pages'));
+  await writeFile(join(dir, 'package.json'), '{"dependencies":{"next":"16.0.0","react":"19.0.0"}}');
+  await writeFile(join(dir, 'pages/index.js'), `const t = ${Array.from({ length: 20000 }, () => '"a"').join(' + ')}; export default function P() { return <p>{t}</p>; }`);
+  assert.throws(() => plan(dir), /nests code too deeply/);
 });

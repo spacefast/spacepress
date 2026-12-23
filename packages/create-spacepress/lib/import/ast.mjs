@@ -1,6 +1,6 @@
 // Parsing, walking and position-based edits. Untouched source keeps its formatting.
 import { parse } from '@babel/parser';
-import { bound, isType, reachable, units, uses } from './scope.mjs';
+import { bound, declared, isType, reachable, units, uses } from './scope.mjs';
 
 export class ImportError extends Error {}
 
@@ -289,7 +289,7 @@ export function runsCode(program, statement) {
     if (/^(Identifier|MemberExpression|CallExpression)$/.test(node.type) && callsBack(parent, node) && !/^(String|Number|Boolean|parseInt|parseFloat)$/.test(node.name ?? '')) found = true;
     // Reading a property runs its getter, if some file here has one. The same goes for its own toString or iterator.
     if (program.getters && /^(MemberExpression|ObjectPattern)$/.test(node.type)) found = true;
-    if (program.converters && (/^(BinaryExpression|UnaryExpression|SpreadElement|ArrayPattern|CallExpression|NewExpression)$/.test(node.type) || (node.type === 'TemplateLiteral' && node.expressions.length))) found = true;
+    if (program.converters && converted(node).some((item) => !fixed(item, program))) found = true;
     if (found || /^TS/.test(node.type)) return /^TS(As|Satisfies|NonNull)Expression$/.test(node.type) ? undefined : false;
     if (isFunction(node) || /^(Object|Class)(Private)?Method$/.test(node.type)) {
       // A callback given to an array method runs now. Other functions run later.
@@ -300,6 +300,29 @@ export function runsCode(program, statement) {
   });
   return found;
 }
+
+/** What a node turns into text or a number, or loops over. */
+function converted(node) {
+  switch (node.type) {
+    case 'BinaryExpression': return [node.left, node.right];
+    case 'UnaryExpression': return /^[-+~]$/.test(node.operator) ? [node.argument] : [];
+    case 'SpreadElement': return [node.argument];
+    case 'TemplateLiteral': return node.expressions;
+    case 'ForOfStatement': return [node.right];
+    case 'VariableDeclarator': return node.id.type === 'ArrayPattern' && node.init ? [node.init] : [];
+    case 'CallExpression': case 'NewExpression': return node.arguments;
+    default: return [];
+  }
+}
+/** A value written out in full, which has no code of its own to run. */
+const fixed = (raw, program, depth = 0) => {
+  const node = unwrap(raw);
+  const all = (list) => list.every((item) => item && fixed(item, program, depth + 1));
+  if (node.type === 'TemplateLiteral') return all(node.expressions);
+  if (/Literal$/.test(node.type)) return true;
+  if (node.type === 'Identifier' && depth < 20) { const unit = declared(program).get(node.name)?.unit; return unit?.type === 'VariableDeclarator' && Boolean(unit.init) && unit.id.type === 'Identifier' && !uses(program).found.some((use) => use.name === node.name && use.write) && fixed(unit.init, program, depth + 1); }
+  return node.type === 'UnaryExpression' ? all([node.argument]) : node.type === 'BinaryExpression' ? all([node.left, node.right]) : node.type === 'ArrayExpression' && all(node.elements);
+};
 
 const DECLARES = /^(Import|Export|Variable|Function|Class|TS\w*|Empty)(Named|Default|All)?(Declaration|Statement)$/;
 /** Module-level code that runs for its effect: bare statements, and results nobody reads. */

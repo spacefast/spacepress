@@ -85,6 +85,10 @@ function hiddenLoaders(plan, entries) {
       if (named && parent?.type !== 'JSXAttribute') plan.block(`${file}:${line(module.text, node.start)}`, 'getInitialProps runs before the page, in the browser and on the server, and may check who sees it. Turn it into getServerSideProps in each page');
     });
   }
+  for (const file of plan.browser.keys()) {
+    const { program, text } = project.module(file);
+    walk(program, (node, [parent]) => { if (node.type === 'MemberExpression' && /^(Function|Object)$/.test(node.object.name ?? '') && node.property.name === 'prototype' && !(parent?.type === 'MemberExpression' && parent.object === node && !parent.computed)) plan.block(`${file}:${line(text, node.start)}`, 'this adds to every function or object, pages included. Add it to the ones that need it'); });
+  }
   for (const file of entries) if (plan.browser.has(file)) {
     const from = origin(project, file, 'default');
     const why = from?.file ? wrapped(plan, from.file, from.local) : from?.spec ? adds(project, from.spec) : 'can\'t tell which component this file exports';
@@ -114,7 +118,10 @@ function wrapped(plan, file, local, seen = new Set()) {
     if (isFunction(node)) return undefined;
     if (node.type === 'VariableDeclarator') return component(node.init);
     if (/^Export(Named|Default)Declaration$/.test(node.type)) return component(node.declaration);
-    if (/^Class/.test(node.type)) { const base = unwrap(node.superClass); return !base || base.type === 'Identifier' ? base && resolve(base.name) : base.type === 'MemberExpression' && base.object.type === 'Identifier' ? resolve(base.object.name) : 'this class extends something the importer can\'t follow'; }
+    if (/^Class/.test(node.type)) {
+      for (const item of node.body.body) if (item.type === 'StaticBlock' || (item.static && ((item.computed && unwrap(item.key).type !== 'StringLiteral') || own(item)))) return 'this class changes itself while it is made, or has a static name that isn\'t written out';
+      const base = unwrap(node.superClass); return !base || base.type === 'Identifier' ? base && resolve(base.name) : base.type === 'MemberExpression' && base.object.type === 'Identifier' ? resolve(base.object.name) : 'this class extends something the importer can\'t follow';
+    }
     if (node.type === 'Identifier') return resolve(node.name);
     if (node.type !== 'CallExpression') return 'can\'t tell which component this file exports';
     // A wrapper: what it is made of, and each component it is given.
@@ -122,6 +129,8 @@ function wrapped(plan, file, local, seen = new Set()) {
   };
   return component(nodeOf(project, file, local));
 }
+/** Whether a static member uses the class through `this`. */
+function own(item) { let found = false; walk(item, (node) => { if (node.type === 'ThisExpression') found = true; }); return found; }
 /** What a file does with a component besides drawing and exporting it. Any function it is given to can add to it. */
 function handed(plan, file, local, seen = new Set()) {
   if (seen.has(local)) return undefined;
@@ -137,7 +146,8 @@ function handed(plan, file, local, seen = new Set()) {
       if (/MemberExpression$/.test(parent.type) && parent.object === at) {
         const over = path[i + 1];
         if (held) return 'this component is put in a list or an object, and used from there. Use it by its own name';
-        if (parent.computed && parent.property.type !== 'StringLiteral' && over?.type === 'AssignmentExpression' && over.left === parent) return 'this component gets a property whose name isn\'t written out';
+        if (/^(prototype|__proto__|constructor)$/.test(parent.property.name ?? parent.property.value ?? '')) return 'this component is changed through its prototype';
+        if (parent.computed && parent.property.type !== 'StringLiteral' && over) return 'this component gets a property whose name isn\'t written out';
         break;
       }
       if (/^(ArrayExpression|ObjectExpression|SpreadElement|ConditionalExpression|LogicalExpression|SequenceExpression)$/.test(parent.type) || (parent.type === 'ObjectProperty' && parent.value === at)) { if (!(parent.type === 'ConditionalExpression' && parent.test === at)) held ||= !/^(Cond|Log|Seq)/.test(parent.type); continue; }
@@ -155,7 +165,7 @@ function handed(plan, file, local, seen = new Set()) {
         if (why) return why;
         break;
       }
-      if (parent.type === 'AssignmentExpression' && parent.right === at) return 'this component is given another name. Use it by its own name';
+      if (/^Assignment(Expression|Pattern)$/.test(parent.type) && parent.right === at) return 'this component is given another name. Use it by its own name';
       if (parent.type === 'ReturnStatement' || (parent.type === 'ArrowFunctionExpression' && parent.body === at)) return 'a function gives this component to other code. Use it by its own name';
       if (parent.type === 'TaggedTemplateExpression' || parent.type === 'TemplateLiteral') return 'this component is handed to a template. Use it by its own name';
       if (held) return 'this component is put in a list or an object, and used from there. Use it by its own name';
@@ -166,13 +176,29 @@ function handed(plan, file, local, seen = new Set()) {
 }
 /** The same in every other browser file that imports it. */
 function elsewhere(plan, file, local) {
-  for (const other of plan.browser.keys()) if (other !== file) for (const [name, at] of declared(plan.project.module(other).program)) {
-    if (!at.specifier || at.type) continue;
-    const from = through(plan.project, other, at);
-    if (from?.file !== file || (from.local !== local && !from.namespace)) continue;
-    // `import * as page from "./page"; attach(page.default)`
-    const why = from.namespace ? uses(plan.project.module(other).program).found.some((use) => use.name === name && !use.type && use.node.type !== 'JSXIdentifier' && !(use.parent.type === 'MemberExpression' && !use.parent.computed && origin(plan.project, file, use.parent.property.name)?.local !== local)) ? 'this component is used through `import *`. Import it by name' : undefined : handed(plan, other, name);
-    if (why) return `${why} (in ${other})`;
+  const { project } = plan;
+  const is = (from) => from?.file === file && from.local === local;
+  const reaches = (from, seen = new Set()) => from === file || (!seen.has(from) && Boolean(seen.add(from)) && project.module(from).program.body.some((node) => /^Export/.test(node.type)) && project.module(from).imports.some((item) => /^Export/.test(item.node?.type ?? '') && item.target && isScript(item.target) && reaches(item.target, seen)));
+  for (const other of plan.browser.keys()) {
+    const { program } = project.module(other);
+    const all = 'this component is used through `import *` or `import()`. Import it by name';
+    if (other !== file) for (const [name, at] of declared(program)) {
+      if (!at.specifier || at.type) continue;
+      const from = through(project, other, at);
+      if (is(from)) { const why = handed(plan, other, name); if (why) return `${why} (in ${other})`; }
+      // `import * as all from "./components"; attach(all.Page)`
+      if (from?.namespace && reaches(from.file) && uses(program).found.some((use) => use.name === name && !use.type && use.node.type !== 'JSXIdentifier' && !(use.parent.type === 'MemberExpression' && !use.parent.computed && !is(origin(project, from.file, use.parent.property.name))))) return `${all} (in ${other})`;
+    }
+    let odd = false;
+    walk(program, (node, [parent, over]) => {
+      const source = node.type === 'ImportExpression' ? node.source : node.type === 'CallExpression' && node.callee.type === 'Import' ? node.arguments[0] : undefined;
+      if (!source) return;
+      const target = source.type === 'StringLiteral' && project.resolve(other, source.value);
+      if (!target || !isScript(target) || !reaches(target)) return;
+      // `dynamic(() => import("./page"))` and `lazy(…)` only draw it.
+      if (!(parent?.type === 'ArrowFunctionExpression' && over?.type === 'CallExpression' && /^(dynamic|lazy)$/.test(over.callee.name ?? over.callee.property?.name ?? ''))) odd = true;
+    });
+    if (odd) return `${all} (in ${other})`;
   }
   return undefined;
 }
@@ -223,6 +249,12 @@ function parts(project, file, local, seen = new Set()) {
   const { kept, used } = reachable(program, [root]);
   for (const unit of kept) walk(unit, (node, [parent]) => { if (node.type === 'AssignmentExpression' && node.left.computed && node.left.property.type !== 'StringLiteral' && node.left.property.type !== 'NumericLiteral') odd = 'this wrapper sets a property whose name isn\'t written out'; if (node.type === 'CallExpression' && node.callee.object?.name === 'Object' && /^define/.test(node.callee.property?.name ?? '') && parent) odd = 'this wrapper adds properties with Object.defineProperty()'; });
   if (odd) return odd;
+  // `let wrap = plain; wrap = withAuth`, and `hoc.wrap = withAuth`
+  for (const { name, write, parent, path } of uses(program).found) {
+    if (!(name === local || used.has(name)) || declared(program).get(name)?.specifier) continue;
+    const over = path[1];
+    if (write || (/MemberExpression$/.test(parent?.type ?? '') && parent.object.name === name && over?.type === 'AssignmentExpression' && over.left === parent && !/^(displayName|propTypes|defaultProps)$/.test(parent.property.name ?? ''))) return `${name} is changed after it is made`;
+  }
   for (const name of used) {
     const at = declared(program).get(name);
     if (!at?.specifier) continue;
@@ -252,13 +284,18 @@ function adds(project, spec) {
   const home = join(project.root, 'node_modules', base);
   if (!known.has(home)) {
     let left = 20_000;
-    const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (left-- < 0) throw new Error('too big'); const path = join(dir, item.name); if (item.isDirectory() ? item.name !== 'node_modules' && search(path) : /\.[cm]?[jt]sx?$/.test(item.name) && !/\.d\.[cm]?ts$/.test(item.name) && looks(readFileSync(path, 'utf8'))) return true; } return false; };
+    const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (left-- < 0) throw new Error('too big'); const path = join(dir, item.name); if (item.isDirectory() ? item.name !== 'node_modules' && search(path) : /\.([cm]?[jt]sx?|es\d?|jsm)$/.test(item.name) && !/\.d\.[cm]?ts$/.test(item.name) && looks(readFileSync(path, 'utf8'))) return true; } return false; };
     // A package can pass on another's wrapper as its own.
     const more = new Set();
-    const looks = (text) => { for (const [, next] of text.matchAll(/(?:\bfrom\s*|\brequire\(\s*|\bimport\(?\s*)["']([^"'.][^"']*)["']/g)) if (!next.startsWith(`${base}/`)) more.add(next); return /getInitialProps|["'`](getInitial\w{0,4}|(Initial)?Props|get)["'`]\s*[+\],.]+[^;\n]{0,40}Props|["'`]InitialProps["'`]/.test(text); };
+    const looks = (raw) => { const text = raw.replace(/\\u\{?([0-9a-f]{2,4})\}?|\\x([0-9a-f]{2})/gi, (_, a, b) => String.fromCharCode(parseInt(a ?? b, 16))); for (const [, next] of text.matchAll(/(?:\bfrom\s*|\brequire\(\s*|\bimport\(?\s*)["']([^"'.][^"']*)["']/g)) if (!next.startsWith(`${base}/`)) more.add(next); return /getInitialProps|`get\$\{[^}]*\}(Props|\$\{[^}]*\})`|getInitial\$\{|\}InitialProps`|["'`](getInitial\w{0,4}|(Initial)?Props|get)["'`]\s*[+\],.]+[^;\n]{0,40}Props|["'`]InitialProps["'`]/.test(text); };
     let why;
     known.set(home, undefined);
-    try { const real = realpathSync(home); if (search(real)) why = `${base} adds getInitialProps to components it wraps`; else for (const next of more) { const root = nearest(real, next); why ??= root && adds({ root }, next); } } catch { why = `can't read ${base} to see what it adds to a component`; }
+    try {
+      const real = realpathSync(home);
+      // `"imports": { "#guard": "other-package" }`
+      const inner = (value) => { if (typeof value === 'string') { if (!value.startsWith('.')) more.add(value); } else for (const one of Object.values(value ?? {})) inner(one); };
+      inner(JSON.parse(readFileSync(join(real, 'package.json'), 'utf8')).imports);
+      if (search(real)) why = `${base} adds getInitialProps to components it wraps`; else for (const next of more) { const root = nearest(real, next); why ??= root && adds({ root }, next); } } catch { why = `can't read ${base} to see what it adds to a component`; }
     known.set(home, why);
   }
   return known.get(home);

@@ -310,10 +310,11 @@ final class Islands {
 	/**
 	 * What `createClient()` reads on the page (`wp-script-module-data-@spacepress/client`): the REST
 	 * root as a path on this site, the app API's namespace, and for a signed-in visitor the REST
-	 * nonce. A signed-out render is cached, prebuilt and exported, so it carries no nonce and no
+	 * nonce and the account the client keeps to ({@see refuse_other_user()}). A signed-out render is
+	 * cached, prebuilt and exported, so it carries neither, and no
 	 * origin (`spacepress export --site` points `root` at the hosted site).
 	 *
-	 * @return array{root: string, api: string, nonce?: string, nonceEndpoint?: string, nonceSession?: string}
+	 * @return array{root: string, api: string, nonce?: string, user?: int, nonceEndpoint?: string, nonceSession?: string}
 	 */
 	public static function clientData( array $data ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$root     = rest_url();
@@ -326,6 +327,7 @@ final class Islands {
 		);
 		if ( is_user_logged_in() ) {
 			$data['nonce'] = wp_create_nonce( 'wp_rest' );
+			$data['user']  = get_current_user_id();
 			$session       = self::client_nonce_session();
 			if ( null !== $session ) {
 				$data['nonceEndpoint'] = admin_url( 'admin-ajax.php?action=spacepress_rest_nonce' );
@@ -334,6 +336,49 @@ final class Islands {
 		}
 
 		return $data;
+	}
+
+	/**
+	 * {@see clientData()} for a page WordPress didn't render (a static homepage, a PWA's shell), which
+	 * `createClient()` asks for before its first request, with `user` 0 for a signed-out one.
+	 */
+	public static function client_session(): void {
+		// admin-ajax.php also accepts the wp-admin cookie, which signs nobody in to the REST API. A user
+		// neither cookie names was signed in by the host.
+		$user = get_current_user_id();
+		if ( wp_validate_auth_cookie( '', 'logged_in' ) !== $user && wp_validate_auth_cookie( '', is_ssl() ? 'secure_auth' : 'auth' ) === $user ) {
+			wp_set_current_user( 0 );
+		}
+		$data = array();
+		if ( ! is_user_logged_in() ) {
+			// Identity's cookie signs in on the REST API alone, where it needs no nonce.
+			$user = Wp\IdentityBridge::cookie_user();
+			if ( is_wp_error( $user ) ) {
+				wp_send_json( array( 'code' => $user->get_error_code() ), 503 );
+			}
+			if ( null !== $user ) {
+				$data['user'] = $user;
+			}
+		}
+		wp_send_json( self::clientData( $data ), 200, JSON_UNESCAPED_SLASHES );
+	}
+
+	/**
+	 * rest_authentication_errors, after every sign-in: a client that says which account it belongs to
+	 * is refused once the browser is signed in as another. Core's nonce covers only its own login
+	 * cookie, not a person the host signed in. An application password or Bearer is the caller's own
+	 * choice of account.
+	 */
+	public static function refuse_other_user( mixed $result ): mixed {
+		$user = $_SERVER['HTTP_X_SPACEPRESS_USER'] ?? null;
+		if ( null === $user || (string) get_current_user_id() === $user
+			|| ( is_wp_error( $result ) && 'rest_cookie_invalid_nonce' !== $result->get_error_code() )
+			|| null !== rest_get_authenticated_app_password() || Wp\IdentityBridge::bearer()
+			|| ( ! is_user_logged_in() && Wp\IdentityBridge::bearer_failed() ) ) {
+			return $result;
+		}
+
+		return new \WP_Error( 'sp_session_changed', 'The WordPress login session changed. Reload the page.', array( 'status' => 409 ) );
 	}
 
 	/** The page can renew its nonce for the WordPress login session that rendered it. */

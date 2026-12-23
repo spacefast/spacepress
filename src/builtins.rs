@@ -641,6 +641,27 @@ pub fn contract(surface: &str, name: &str) -> Option<Contract> {
     INDEX.get(&(surface, name)).copied()
 }
 
+/// What to write instead of a method that no phase supports.
+fn instead(surface: &str, name: &str) -> Option<&'static str> {
+    Some(match (surface, name) {
+        ("set", "union") => "write `new Set([...a, ...b])`",
+        ("set", "intersection") => "write `new Set([...a].filter((v) => b.has(v)))`",
+        ("set", "difference") => "write `new Set([...a].filter((v) => !b.has(v)))`",
+        ("set", "symmetricDifference") => {
+            "write `new Set([...[...a].filter((v) => !b.has(v)), ...[...b].filter((v) => !a.has(v))])`"
+        }
+        ("set", "isSubsetOf") => "write `[...a].every((v) => b.has(v))`",
+        ("set", "isSupersetOf") => "write `[...b].every((v) => a.has(v))`",
+        ("set", "isDisjointFrom") => "write `![...a].some((v) => b.has(v))`",
+        (
+            "string",
+            "anchor" | "big" | "blink" | "bold" | "fixed" | "fontcolor" | "fontsize" | "italics" | "link" | "small"
+            | "strike" | "sub" | "sup",
+        ) => "render the text with JSX, such as `<b>{text}</b>`; JSX escapes it, and this method does not",
+        _ => return None,
+    })
+}
+
 pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) -> Result<(), Diag> {
     let Some(c) = contract(surface, name) else {
         return Ok(());
@@ -660,6 +681,9 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
     };
     if accepted.is_some_and(|a| (a.min..=a.max).contains(&count)) {
         return Ok(());
+    }
+    if let Some(instead) = instead(surface, name) {
+        return Err(Diag::new(span, format!("`{surface}.{name}()` isn't supported")).help(instead));
     }
     let message = format!("unsupported overload of `{surface}.{name}` ({count} arguments)");
     Err(Diag::new(span, message).help(format!("accepted contract: {}", c.overload)))

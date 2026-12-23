@@ -2,7 +2,10 @@
 // "npm run build" and "npm run dev" start it. Its answers stay fixed until the next build.
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import pages from "./pages.mjs";
+
+// As in "next build". Set before any page loads, so a check for production runs here too.
+process.env.NODE_ENV = "production";
+const { default: pages } = await import("./pages.mjs");
 
 const names = (route) => [...route.matchAll(/\[+(\.\.\.)?([^\]]+)\]+/g)].map(([, rest, name]) => ({ rest: Boolean(rest), name }));
 

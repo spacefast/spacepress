@@ -3,7 +3,7 @@
 // top to bottom, after the files it imports, once per request. Values it makes live in `state`.
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Edits, LASTS, isFunction, keyOf, line, runsCode, unwrap, walk } from './ast.mjs';
+import { Edits, isFunction, keyOf, line, runsCode, unwrap, walk } from './ast.mjs';
 import { claim } from './claim.mjs';
 import { FRAMEWORK } from './client.mjs';
 import { isScript, isStyle } from './project.mjs';
@@ -102,40 +102,6 @@ function changes({ node, write, path }) {
 }
 /** Whether load-time code could be a check, for this file or for one it changes. */
 export const mayMatter = (project, file, root) => { const { stops, touches } = loadEffects(project, file, root); return stops || touches.size > 0; };
-
-/** Module values that functions change while answering, which Node kept from one request to the next. */
-export function lasting(project, file, program, kept) {
-  const out = new Set();
-  for (const use of uses(program).found) {
-    if (use.type || (kept && !kept.has(use.part)) || !use.path.some((node) => isFunction(node) || /Method$/.test(node.type))) continue;
-    const at = declared(program).get(use.name);
-    if (!at) continue;
-    const from = at.specifier ? through(project, file, at) : undefined;
-    // A package's own client may keep connections. Only the project's plain values are counted here.
-    if (at.specifier && !from?.file) continue;
-    const home = from ? project.module(from.file).program : program;
-    const unit = from ? from.local && declared(home).get(from.local)?.unit : at.unit;
-    if (unit?.type !== 'VariableDeclarator' || (unit.init && isFunction(unwrap(unit.init)))) continue;
-    const init = unwrap(unit.init);
-    const plain = !init || /^(Object|Array)Expression$|Literal$/.test(init.type) || (init.type === 'NewExpression' && /^(Map|Set|WeakMap|WeakSet|Array|Object)$/.test(init.callee.name ?? '')) || use.write;
-    // Text and numbers never change in place. Only a new value for the name does.
-    if (!plain || (/Literal$/.test(init?.type ?? '') && !use.write) || !keeps(use)) continue;
-    out.add(use.node);
-  }
-  return [...out];
-}
-/** A change, unless it only fills an empty value: `client ??= make()` or `if (!client) client = make()`. */
-function keeps(use) {
-  if (/^(Optional)?CallExpression$/.test(use.path[0]?.type ?? '') && use.path[0].arguments.includes(use.node)) return false;
-  if (!changes(use)) return false;
-  const target = use.path.find((node) => node.type === 'AssignmentExpression' || node.type === 'UpdateExpression' || /^(Optional)?CallExpression$/.test(node.type));
-  if (target?.type !== 'AssignmentExpression') return true;
-  if (target.operator === '??=' || target.operator === '||=') return false;
-  if (target.operator !== '=') return true;
-  const names = (node) => { let found = false; walk(node, (item) => { if (item.type === 'Identifier' && item.name === use.name) found = true; }); return found; };
-  if (names(target.right)) return true;
-  return !use.path.some((node) => (node.type === 'IfStatement' && names(node.test)) || (node.type === 'LogicalExpression' && names(node.left)));
-}
 
 /** Whether a function is a component: it returns markup of its own. */
 function draws(fn) {
@@ -310,9 +276,18 @@ function common(plan, entry) {
       plan.env.add(`${node.property.name} → ${to}`);
       edits.replace(node.property.start, node.property.end, to);
     }
+    if (entry.target === 'php') environment(node, module.text, edits, block, '"production"');
     return undefined;
   });
   return { module, edits, block, program: module.program };
+}
+/** Next.js and Vite set NODE_ENV. Nothing sets it for PHP, so a check meant for production would stop running. */
+export function environment(node, source, edits, block, production) {
+  if (!/^(Optional)?MemberExpression$/.test(node.type) || !/^process\??\.env\b|^import\.meta\.env\b/.test(source.slice(node.start, node.end))) return;
+  const [, name] = /^(?:process\??\.env|import\.meta\.env)\s*(?:\??\.\s*(\w+)|(?:\?\.)?\[\s*["'](\w+)["']\s*\])$/.exec(source.slice(node.start, node.end))?.filter((part, i) => !i || part) ?? [];
+  if (name === 'NODE_ENV' || name === 'MODE') edits.replace(node.start, node.end, production);
+  else if (/^import/.test(source.slice(node.start, node.end)) && /^(PROD|DEV|SSR)$/.test(name ?? '')) edits.replace(node.start, node.end, `(${production} ${name === 'DEV' ? '!==' : '==='} "production")`);
+  else if (/^(VERCEL|VERCEL_ENV|VERCEL_TARGET_ENV|NEXT_RUNTIME|NEXT_PHASE|NETLIFY|CF_PAGES|CONTEXT)$/.test(name ?? '')) block(node, `only your current host or Next.js sets ${name}. A check that needs it would stop running. Use a variable of your own, and set it where the site runs`);
 }
 function packageImport(plan, entry, item, block, spec = item.source) {
   if (FRAMEWORK.test(item.source)) { block(item.node, `${item.live.map((part) => part.local.name).join(', ') || 'this import'} from ${item.source} has no equivalent in a data loader`); return ''; }
@@ -402,7 +377,8 @@ function phpModule(plan, entry) {
     else edits.replace(node.start, node.end, code);
   }
   for (const item of module.imports) if (item.dynamic && [...entry.kept].some((one) => one.start <= item.dynamic.start && one.end >= item.dynamic.end)) block(item.dynamic, 'PHP can\'t load a module at runtime. Import it at the top of the file');
-  for (const node of lasting(plan.project, entry.file, program, entry.kept)) block(node, LASTS);
+  const running = plan.serverCode.get(entry.file) ?? plan.serverCode.set(entry.file, new Set()).get(entry.file);
+  for (const unit of entry.kept) running.add(unit);
   for (const use of uses(program).found) {
     if (use.type || !entry.kept.has(use.part)) continue;
     const at = own.get(use.name);

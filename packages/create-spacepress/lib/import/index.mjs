@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
+import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
 import { BACKUP, apply, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
@@ -25,7 +26,7 @@ export function plan(root, forced = new Set(), version = undefined, unchecked = 
   const notes = new Map();
   const state = {
     project, forced, version, unchecked, react, native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
-    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), bodyClasses: [], routes: [],
+    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
@@ -34,6 +35,7 @@ export function plan(root, forced = new Set(), version = undefined, unchecked = 
   else throw new ImportError(`${project.root} isn't a Next.js or TanStack Start app: package.json lists neither next nor @tanstack/react-start.`);
   const major = Number(/\d+/.exec(project.dependency('react') ?? '')?.[0]);
   if (state.islands.size && major && major < 18) state.block('package.json', `browser components need React 18 or later, and this app uses ${major}. Upgrade react and react-dom first`);
+  lasting(state);
   contexts(state);
   finishDocument(state);
   references(state);

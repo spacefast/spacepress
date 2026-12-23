@@ -59,7 +59,8 @@ export class Edits {
 
 export const line = (text, at) => text.slice(0, at).split('\n').length;
 export const keyOf = (property) => property.computed ? undefined : property.key?.name ?? property.key?.value;
-export const property = (object, name) => object?.properties.find((item) => keyOf(item) === name);
+// Written twice, the last one counts.
+export const property = (object, name) => object?.properties.findLast((item) => keyOf(item) === name);
 export const unwrap = (node) => {
   while (node && ['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'ParenthesizedExpression'].includes(node.type)) node = node.expression;
   return node;
@@ -266,6 +267,9 @@ const QUIET_GLOBALS = /^(Object\.(freeze|keys|values|entries|fromEntries)|Math\.
 const QUIET_METHODS = /^(map|filter|flatMap|flat|sort|toSorted|slice|concat|join|split|replace|replaceAll|trim|toLowerCase|toUpperCase|toString|startsWith|endsWith|includes|find|some|every|reduce|reverse|repeat|padStart|padEnd|at|format|getFullYear|toISOString)$/;
 const path = (node) => node?.type === 'Identifier' ? node.name : node?.type === 'MemberExpression' && !node.computed && path(node.object) ? `${path(node.object)}.${node.property.name}` : '';
 
+/** Whether `node` is a function an array method runs now: `list.map(check)`, `Array.from(list, check)`. */
+const callsBack = (parent, node) => /^(Optional)?CallExpression$/.test(parent?.type ?? '') && parent.arguments[/\.from$/.test(path(unwrap(parent.callee))) ? 1 : 0] === node && (/^(map|filter|flatMap|sort|toSorted|find|some|every|reduce|replace|replaceAll)$/.test(unwrap(parent.callee).property?.name ?? '') || path(unwrap(parent.callee)) === 'Array.from');
+
 /** Whether loading this statement could run a check: any call, `new` or `await` not known to be harmless. */
 export function runsCode(program, statement) {
   const from = new Map(program.body.flatMap((item) => item.type === 'ImportDeclaration' ? item.specifiers.map((part) => [part.local.name, { source: item.source.value, name: part.imported?.name }]) : []));
@@ -282,11 +286,13 @@ export function runsCode(program, statement) {
   let found = false;
   walk(statement, (node, [parent]) => {
     // `list.map(check)` runs check now.
-    if (node.type === 'Identifier' && /^(Optional)?CallExpression$/.test(parent?.type ?? '') && parent.arguments.includes(node) && QUIET_METHODS.test(unwrap(parent.callee).property?.name ?? '') && !/^(String|Number|Boolean|parseInt|parseFloat)$/.test(node.name)) found = true;
+    if (/^(Identifier|MemberExpression|CallExpression)$/.test(node.type) && callsBack(parent, node) && !/^(String|Number|Boolean|parseInt|parseFloat)$/.test(node.name ?? '')) found = true;
+    // Reading a property runs its getter, if some file here has one.
+    if (program.getters && /^(MemberExpression|ObjectPattern)$/.test(node.type)) found = true;
     if (found || /^TS/.test(node.type)) return /^TS(As|Satisfies|NonNull)Expression$/.test(node.type) ? undefined : false;
     if (isFunction(node) || /^(Object|Class)(Private)?Method$/.test(node.type)) {
       // A callback given to an array method runs now. Other functions run later.
-      return parent?.type === 'CallExpression' && parent.arguments.includes(node) && QUIET_METHODS.test(unwrap(parent.callee).property?.name ?? '') ? undefined : false;
+      return callsBack(parent, node) ? undefined : false;
     }
     if (['AwaitExpression', 'TaggedTemplateExpression', 'AssignmentExpression', 'UpdateExpression', 'StaticBlock', 'ImportExpression'].includes(node.type)) found = true;
     if (/^(Call|OptionalCall|New)Expression$/.test(node.type) && !quiet(node.callee)) found = true;
@@ -307,7 +313,6 @@ export function effects(program, except) {
 }
 const quietLog = (program, statement) => logs(statement) && statement.expression.arguments.every((item) => !runsCode(program, item));
 const logs = (statement) => statement.type === 'ExpressionStatement' && statement.expression.type === 'CallExpression' && statement.expression.callee.object?.name === 'console';
-export const LASTS = 'this keeps a value between requests, such as a counter or a cache. PHP starts fresh for each request, so a limit counted here would never be reached. Keep it in a table or a WordPress transient';
 export const LOADS = 'this code runs when the file loads, and may be a check. Move it into the function that needs it';
 
 /** Removes module-level code that nothing in `roots` reaches, one declared name at a time. Returns the names still used. */

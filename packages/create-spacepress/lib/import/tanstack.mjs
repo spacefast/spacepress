@@ -111,7 +111,11 @@ function convert(plan, file, { dir, root = false, layout = false }) {
   if (!found) { plan.block(file, 'can\'t read this route\'s options. Write them inline in createFileRoute(...)({ ... })'); return; }
   const { statement, options } = found;
   const get = (name) => { const item = property(options, name); return item && (item.type === 'ObjectMethod' ? item : unwrap(item.value)); };
-  const type = paramsType(dir);
+  // TanStack gives what `$` matched as one text. SpacePress gives a page the list.
+  const listed = paramsType(dir);
+  const type = listed.replace('_splat: string[]', '_splat: string');
+  const splat = type !== listed;
+  const joined = splat ? `  const params = { ${[...type.matchAll(/(\w+): string/g)].map(([, name]) => name === '_splat' ? '_splat: route._splat.join("/")' : `${name}: route.${name}`).join(', ')} };\n` : '';
   const out = posix.join('sp/app', dir);
   const server = get('server');
   if (server) { handlers(plan, file, server, `${out}/route.ts`, type); if (!get('component')) return; plan.block(file, 'this route has both a page and handlers. Put the handlers in a route of their own'); return; }
@@ -181,13 +185,14 @@ function convert(plan, file, { dir, root = false, layout = false }) {
     });
 
     const meta = metadata();
-    const props = `{ params${layout ? ', children' : ''} }: { params: ${type}${layout ? '; children: ReactNode' : ''} }`;
+    const props = `{ params${splat ? ': route' : ''}${layout ? ', children' : ''} }: { params: ${listed}${layout ? '; children: ReactNode' : ''} }`;
     if (layout) api.types.add('ReactNode');
     api.tail = () => {
       let text = '';
       for (const [name, node] of lines) text += `const ${name} = ${node.type === 'ObjectMethod' ? `async ${node.params.length ? `(${edits.render(node.params[0].start, node.params[0].end)})` : '()'} => ${edits.render(node.body.start, node.body.end)}` : edits.render(node.start, node.end)};\n`;
-      if (meta) text += /\bloaderData\b/.test(meta) || /\bparams\b/.test(meta) ? `\nexport const metadata = async ({ params }: { params: ${type} }) => {\n  ${/\bloaderData\b/.test(meta) ? `${data.at(-1)}\n  ` : ''}return ${meta};\n};\n` : `\nexport const metadata = ${meta};\n`;
-      const body = data.map((item) => `  ${item}\n`).join('');
+      if (meta) text += /\bloaderData\b/.test(meta) || /\bparams\b/.test(meta) ? `\nexport const metadata = async ({ params${splat ? ': route' : ''} }: { params: ${listed} }) => {\n${joined}  ${/\bloaderData\b/.test(meta) ? `${data.at(-1)}\n  ` : ''}return ${meta};\n};\n` : `\nexport const metadata = ${meta};\n`;
+      const loads = data.map((item) => `  ${item}\n`).join('');
+      const body = loads || hooks || (fn && /\bparams\b/.test(edits.render(fn.body.start, fn.body.end))) ? joined + loads : '';
       const wrap = (inner) => shell ? `<${shell.name}>${inner}</${shell.name}>` : inner;
       if (hooks) {
         const made = routeIsland(plan, file, module, statement, fn, view, local);

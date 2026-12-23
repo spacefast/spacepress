@@ -239,7 +239,8 @@ function settings(plan, api) {
     const name = node && (node.id?.name ?? node.declarations?.[0].id.name);
     if (!SETTINGS.has(name)) continue;
     const value = node.declarations?.[0].init;
-    if (name === 'dynamicParams' && value?.value === false) api.block(statement, 'this page answers only the addresses it lists, and SpacePress would answer any. Call notFound() for the others, then remove this line');
+    const only = name === 'dynamicParams' ? evaluate(value, plan.project.scopeAt(api.module.file, statement)) !== true : name === 'generateStaticParams' && plan.exported;
+    if (only) api.block(statement, 'this page answers only the addresses it lists, and SpacePress would answer any. Call notFound() for the others, then remove this line');
     else if (name === 'revalidate') plan.note(api.where(statement), 'revalidate was removed. SpacePress purges a cached page when the WordPress data it read changes');
   }
 }
@@ -343,6 +344,13 @@ function errorPage(plan, file, out) {
   plan.files.set(`${out}/error.tsx`, `import { ${made.id} } from ${JSON.stringify(relativeImport(`${out}/error.tsx`, made.file))};\n\nexport default function ErrorPage() {\n  return <${made.id} json={${JSON.stringify('{"error":{"message":"Something went wrong."}}')}} />;\n}\n`);
 }
 
+/** A route's params as Next.js gives them: `[...path]` is a list there, and text on a SpacePress request. */
+function requestParams(request, route) {
+  const all = [...route.matchAll(/(\[?)\[(\.\.\.)?([^\]]+)\]/g)];
+  if (!all.some(([, , rest]) => rest)) return `${request}.params`;
+  return `({ ${all.map(([, optional, rest, name]) => { const value = `${request}.params[${JSON.stringify(name)}]`; return `${JSON.stringify(name)}: ${!rest ? value : optional ? `(${value} ? ${value}.split("/") : undefined)` : `${value}.split("/")`}`; }).join(', ')} })`;
+}
+
 function handler(plan, file, route, out) {
   const module = plan.project.module(file);
   serverModule(plan, file, `${out}/route.ts`, (edits, _module, api) => {
@@ -371,7 +379,7 @@ function handler(plan, file, route, out) {
         edits.replace(request.end, context.end, request.typeAnnotation ? '' : ': RouteRequest');
         walk(fn.body, (part) => {
           const inner = part.type === 'AwaitExpression' ? part.argument : undefined;
-          if (inner && readsProps(module.text.slice(inner.start, inner.end))) { edits.replace(part.start, part.end, `${request.name}.params`); return false; }
+          if (inner && readsProps(module.text.slice(inner.start, inner.end))) { edits.replace(part.start, part.end, requestParams(request.name, route)); return false; }
         });
       }
     }

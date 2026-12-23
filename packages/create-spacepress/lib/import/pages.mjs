@@ -1,8 +1,8 @@
 // Reads a Next.js Pages Router project. Next.js already sends every page component to the browser, so a
 // page stays React. Its data loader and API handlers become PHP, and never reach the browser.
-import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { effects, evaluate, isFunction, line, shake, tagName, attribute, unwrap, walk } from './ast.mjs';
 import { browserModule, place, renamed } from './client.mjs';
 import { API, DATA, PAGES_SHIM, STATIC, apiSource, dataSource, staticList, staticSource } from './pages-shim.mjs';
@@ -99,10 +99,14 @@ function wrapped(project, file, local, seen = new Set()) {
   seen.add(`${file}#${local}`);
   const { program } = project.module(file);
   // `Page[key] = …` and Object.assign(Page, …) can add one under a name that isn't written out.
-  for (const { name, node, path: [parent, over] } of uses(program).found) {
+  for (const { name, node, write, path } of uses(program).found) {
     if (name !== local) continue;
+    const [parent, over] = path;
+    if (write) return 'this component is replaced by another after it is made';
     if (/MemberExpression$/.test(parent.type) && parent.object === node && parent.computed && parent.property.type !== 'StringLiteral' && over?.type === 'AssignmentExpression' && over.left === parent) return 'this component gets a property whose name isn\'t written out';
     if (parent.type === 'CallExpression' && parent.arguments.includes(node) && /^(Object|Reflect)$/.test(parent.callee.object?.name ?? '')) return `this component is changed with ${parent.callee.object.name}.${parent.callee.property.name}()`;
+    // `attach(Page)`, called for what it does to the page.
+    if (parent.type === 'CallExpression' && parent.arguments.includes(node) && !path.some((item) => isFunction(item) || /Method$/.test(item.type))) { const why = maker(project, file, parent.callee); if (why) return why; }
   }
   const resolve = (name) => {
     const at = declared(program).get(name);
@@ -121,16 +125,19 @@ function wrapped(project, file, local, seen = new Set()) {
     if (node.type === 'Identifier') return resolve(node.name);
     if (node.type !== 'CallExpression') return 'can\'t tell which component this file exports';
     // A wrapper: what it is made of, and each component it is given.
-    let callee = unwrap(node.callee);
-    while (callee.type === 'CallExpression' || /MemberExpression$/.test(callee.type)) callee = unwrap(callee.type === 'CallExpression' ? callee.callee : callee.object);
-    if (callee.type !== 'Identifier') return 'this component is made by a function the importer can\'t follow';
-    const at = declared(program).get(callee.name);
-    if (!at) return `can't tell what ${callee.name} is here`;
-    const from = at.specifier ? through(project, file, at) : { file, local: callee.name };
-    const why = from?.spec ? adds(project, from.spec) : from?.file && from.local ? parts(project, from.file, from.local) : `can't tell what ${callee.name} is here`;
-    return why ?? node.arguments.map(unwrap).filter((item) => /^(Identifier|CallExpression|Class\w*)$/.test(item.type) || isFunction(item)).map((item) => item.type === 'Identifier' && declared(program).get(item.name) === undefined ? undefined : component(item)).find(Boolean);
+    return maker(project, file, node.callee) ?? node.arguments.map(unwrap).filter((item) => /^(Identifier|CallExpression|Class\w*)$/.test(item.type) || isFunction(item)).map((item) => item.type === 'Identifier' && declared(program).get(item.name) === undefined ? undefined : component(item)).find(Boolean);
   };
   return component(nodeOf(project, file, local));
+}
+/** The same for the function a component is given to. */
+function maker(project, file, raw) {
+  let callee = unwrap(raw);
+  while (callee.type === 'CallExpression' || /MemberExpression$/.test(callee.type)) callee = unwrap(callee.type === 'CallExpression' ? callee.callee : callee.object);
+  if (callee.type !== 'Identifier') return 'this component is made by a function the importer can\'t follow';
+  const at = declared(project.module(file).program).get(callee.name);
+  if (!at) return /^(console|String|Boolean)$/.test(callee.name) ? undefined : `can't tell what ${callee.name} is here`;
+  const from = at.specifier ? through(project, file, at) : { file, local: callee.name };
+  return from?.spec ? adds(project, from.spec) : from?.file && from.local ? parts(project, from.file, from.local) : `can't tell what ${callee.name} is here`;
 }
 /** The same for everything a project's own wrapper function uses, in whichever file. */
 function parts(project, file, local, seen = new Set()) {
@@ -160,6 +167,8 @@ function loaderFiles(plan, file, seen = new Set()) {
   for (const { target } of plan.scripts.get(`php:${file}`)?.imports ?? []) if (target && plan.scripts.has(`php:${target}`)) loaderFiles(plan, target, seen);
   return seen;
 }
+/** The folder whose node_modules holds a package that code in `from` imports. */
+function nearest(from, spec) { const base = spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/'); for (let at = from; at !== dirname(at); at = dirname(at)) if (existsSync(join(at, 'node_modules', base))) return at; return undefined; }
 /** Whether any file of a package mentions getInitialProps. The whole package is read. */
 const PLAIN = /^(react|react-dom|next)$/;
 const known = new Map();
@@ -170,9 +179,13 @@ function adds(project, spec) {
   const home = join(project.root, 'node_modules', base);
   if (!known.has(home)) {
     let left = 20_000;
-    const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (left-- < 0) throw new Error('too big'); const path = join(dir, item.name); if (item.isDirectory() ? item.name !== 'node_modules' && search(path) : /\.[cm]?js$/.test(item.name) && /getInitialProps/.test(readFileSync(path, 'utf8'))) return true; } return false; };
+    const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (left-- < 0) throw new Error('too big'); const path = join(dir, item.name); if (item.isDirectory() ? item.name !== 'node_modules' && search(path) : /\.[cm]?[jt]sx?$/.test(item.name) && !/\.d\.[cm]?ts$/.test(item.name) && looks(readFileSync(path, 'utf8'))) return true; } return false; };
+    // A package can pass on another's wrapper as its own.
+    const more = new Set();
+    const looks = (text) => { for (const [, next] of text.matchAll(/(?:\bfrom\s*|\brequire\(\s*|\bimport\(?\s*)["']([^"'.][^"']*)["']/g)) if (!next.startsWith(`${base}/`)) more.add(next); return /getInitialProps/.test(text); };
     let why;
-    try { if (search(realpathSync(home))) why = `${base} adds getInitialProps to components it wraps`; } catch { why = `can't read ${base} to see what it adds to a component`; }
+    known.set(home, undefined);
+    try { const real = realpathSync(home); if (search(real)) why = `${base} adds getInitialProps to components it wraps`; else for (const next of more) { const root = nearest(real, next); why ??= root && adds({ root }, next); } } catch { why = `can't read ${base} to see what it adds to a component`; }
     known.set(home, why);
   }
   return known.get(home);
@@ -246,6 +259,7 @@ function document(plan, file) {
   const base = (at) => { const node = nodeOf(plan.project, at.file, at.local); const value = unwrap(node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node); return isFunction(value) || /^Class/.test(value?.type ?? '') ? value : undefined; };
   if (from?.spec ? !STYLES.test(from.spec) : !from?.file || !base(from)) plan.block(file, 'can\'t see what this document does, and it may check the request. Write it as one class or function, with no wrapper');
   else if (from.file && !onlyStyles(plan.project, from.file)) { let loads = false; for (const name of [file, from.file]) walk(plan.project.module(name).program, (node) => { if ((node.type === 'Identifier' && node.name === 'getInitialProps') || (/^Class/.test(node.type) && node.superClass && through2(plan.project, name, node.superClass))) loads = true; }); if (loads) plan.block(file, 'its getInitialProps does more than collect styles, and may check the request. Move that into `export const access` or getServerSideProps, then remove it'); }
+  for (const name of new Set([file, from?.file].filter(Boolean))) walk(plan.project.module(name).program, (node) => { if (node.type === 'ThrowStatement') plan.block(`${name}:${line(plan.project.module(name).text, node.start)}`, 'this can stop every page from being shown, and SpacePress would drop it. Move the check into the pages it protects'); });
   const seen = new Set();
   const load = (name) => { if (seen.has(name)) return; seen.add(name); const own = plan.project.module(name); for (const unit of atLoad(own.program)) if (mayMatter(plan.project, name, unit)) plan.block(`${name}:${line(own.text, unit.start)}`, 'this runs when _document loads and may be a check, which SpacePress would drop. Move it into the pages it protects'); for (const item of own.imports) if (item.target && isScript(item.target) && !item.typeOnly) load(item.target); };
   load(file);
@@ -484,7 +498,7 @@ function api(plan, file, route) {
   (plan.runs ??= []).push({ out, script: file, name: 'default' });
   plan.files.set(API, apiSource);
   const local = (target) => { const found = posix.relative(posix.dirname(out), target); return JSON.stringify(found.startsWith('.') ? found : `./${found}`); };
-  plan.files.set(out, `import type { RouteRequest } from "spacepress/app";\n/*import run*/\nimport { answer } from ${local(API)};\n\nexport const access = "anyone";\n\nasync function reply(request: RouteRequest) {\n  const made = JSON.parse(String(await answer(run, request/*load*/))) as { status: number; headers: Record<string, string>; body: string };\n  return new Response(made.status === 204 || made.status === 304 ? null : made.body, { status: made.status, headers: made.headers });\n}\n${['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => `export async function ${method}(request: RouteRequest) { return await reply(request); }\n`).join('')}`);
+  plan.files.set(out, `import type { RouteRequest } from "spacepress/app";\n/*import run*/\nimport { answer } from ${local(API)};\n\nexport const access = "anyone";\n\nasync function reply(request: RouteRequest) {\n  const made = JSON.parse(String(await answer(run, request, ${JSON.stringify([...route.matchAll(/\[\.\.\.([^\]]+)\]/g)].map(([, name]) => name))}/*load*/))) as { status: number; headers: Record<string, string>; body: string };\n  return new Response(made.status === 204 || made.status === 304 ? null : made.body, { status: made.status, headers: made.headers });\n}\n${['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => `export async function ${method}(request: RouteRequest) { return await reply(request); }\n`).join('')}`);
 }
 
 /** Lists the pages data/build.mjs loads. After redirects and rewrites, which change what is at an address. */

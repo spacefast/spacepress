@@ -1090,6 +1090,20 @@ async function publishStaged({ appDir, publicDir, generated, directory, metadata
   }
 }
 
+// Page code always finds `window`, so a branch for when there is none is server code: the build leaves it
+// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and Vite
+// builds workers without these plugins.
+function browserOnly() {
+  return {
+    name: 'spacepress:browser-only',
+    enforce: 'post',
+    transform: {
+      filter: { code: /typeof\s*\(?\s*window|process\s*\.\s*browser/ },
+      handler: (code, id) => /^\0?[^?]*\.css|[?&]raw\b/.test(id) ? null : transformWithOxc(code, 'module.js', { define: { 'typeof window': '"object"', 'process.browser': 'true' } }),
+    },
+  };
+}
+
 // One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
 async function viteBuild({ root, output, inputs, plugins, logLevel }) {
   await build({
@@ -1099,7 +1113,7 @@ async function viteBuild({ root, output, inputs, plugins, logLevel }) {
     base: './',
     publicDir: false,
     envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins],
+    plugins: [tailwind(), ...plugins, browserOnly()],
     oxc: { jsx: { runtime: 'automatic' } },
     resolve: frontendResolve(root),
     build: {

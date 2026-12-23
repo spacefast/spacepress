@@ -28,10 +28,15 @@ class ApiResponse {
 }
 /** Every value of a repeated field, as Next.js gives them. */
 const collect = (names, all) => { const out = {}; for (const name of names) { const list = all(name); out[name] = list.length > 1 ? list : list[0]; } return out; };
-export async function answer(handler, request, loadFiles) {
+export async function answer(handler, request, rest, loadFiles) {
   const res = new ApiResponse();
   const query = collect(request.query.entries().map(([name]) => name), (name) => request.query.getAll(name));
-  for (const name of Object.keys(request.params)) query[name] = request.params[name];
+  // Next.js gives `[...path]` as a list. An empty `[[...path]]` leaves a query value of that name alone.
+  for (const name of Object.keys(request.params)) {
+    const value = request.params[name];
+    if (!rest.includes(name)) query[name] = value;
+    else if (value) query[name] = value.split("/");
+  }
   const cookies = {};
   for (const part of String(request.headers.cookie ?? "").split("; ")) { const at = part.indexOf("="); const name = part.slice(0, at); if (at > 0 && cookies[name] === undefined) cookies[name] = new URLSearchParams("v=" + part.slice(at + 1).split("+").join("%2B").split("&").join("%26")).get("v"); }
   const type = String(request.headers["content-type"] ?? "");
@@ -41,7 +46,8 @@ export async function answer(handler, request, loadFiles) {
   } else if (type.includes("application/x-www-form-urlencoded")) { const form = new URLSearchParams(request.body); body = collect([...form.keys()], (name) => form.getAll(name)); }
   try {
     if (loadFiles) loadFiles();
-    await handler({ method: request.method, headers: request.headers, url: request.url, query, body, cookies }, res);
+    // Node's address starts at the path.
+    await handler({ method: request.method, headers: request.headers, url: request.url.replace(/^https?:\/\/[^/?#]*/, ""), query, body, cookies }, res);
   } catch (error) {
     console.error(error);
     // The visitor doesn't get to read what went wrong.

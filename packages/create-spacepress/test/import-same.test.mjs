@@ -50,7 +50,7 @@ const cases={
  name:['const state = "mine"; const load1 = 2; const main = 3; const run = 4; '+h('res.json([state, load1, main, run, process.env.FLAG ?? null]);'),{}],
  later:['const g = () => later; const later = process.env.FLAG ?? "none"; '+h('res.json(g());'),{}],
  func:['import { f } from "../../lib/c"; '+h('res.json([f(3), f.name]);'),{'lib/c.js':'export function f(n) { return n ? n + f(n - 1) : 0; }'}],
- reassigned:['import { get, set } from "../../lib/c"; '+h('set(() => "new"); res.json(get()());'),{'lib/c.js':'export let fn = () => "old"; export const get = () => fn; export const set = (f) => { fn = f; };'}],
+ reassigned:['import { get } from "../../lib/c"; '+h('res.json(get()());'),{'lib/c.js':'export let fn = () => "old"; export const get = () => fn; fn = () => "new";'}],
  multi:['import x, { ON as flag, default as y } from "../../lib/c"; '+h('if (!flag) return res.status(403).json([x, y]); res.json([x, y]);'),{'lib/c.js':'export const ON = process.env.FLAG; export default "d";'}],
  commaDecl:['const a = 1, b = process.env.FLAG, c = b ? "on" : "off"; '+h('res.json([a, c]);'),{}],
  tryTop:['let ok = false; try { if (!process.env.FLAG) throw 1; ok = true; } catch (e) { ok = "caught"; } '+h('res.json(ok);'),{}],
@@ -85,7 +85,7 @@ async function original(dir, files) {
 const RUN = (file) => `import { answer } from ${JSON.stringify(next)}; const headers = JSON.parse(process.argv[2]);
 const request = { query: { entries: () => [], getAll: () => [] }, params: {}, headers, body: "", method: "GET", url: "/" };
 const { log } = console; console.error = console.log = () => {};
-let out; try { const m = await import(${JSON.stringify(file)}); const made = JSON.parse(await answer(m.run, request, m.load)); out = [made.status, made.body, made.headers.location]; } catch { out = [500, "Internal Server Error", undefined]; }
+let out; try { const m = await import(${JSON.stringify(file)}); const made = JSON.parse(await answer(m.run, request, [], m.load)); out = [made.status, made.body, made.headers.location]; } catch { out = [500, "Internal Server Error", undefined]; }
 log(JSON.stringify(out)); process.exit(0);`;
 
 test('converted API handlers answer as the originals did', { concurrency: 6 }, async (t) => {

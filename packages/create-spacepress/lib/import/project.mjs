@@ -1,9 +1,9 @@
 // The source project on disk: its files, its import aliases and what each module imports.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
-import { liveNames } from './scope.mjs';
+import { withoutServerBranches } from './constant.mjs';
 import { stripFlow } from './types.mjs';
-import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, unwrap, walk } from './ast.mjs';
+import { ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
 
 const IGNORED = new Set(['.spacepress-import-backup', 'node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
 // Build output at the root. The same names are ordinary route folders further down.
@@ -16,56 +16,6 @@ function jsonc(text) {
 }
 
 const isFolder = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
-
-/** `typeof window === "undefined"` and `process.browser` have one answer in a browser. Next.js's build cuts the other branch. */
-function withoutServerBranches({ text, program, file }) {
-  if (!/typeof\s+(window|document|self)\b|process\s*\.\s*browser|["']NEXT_RUNTIME["']|NEXT_RUNTIME/.test(text)) return text;
-  const edits = new Edits(text);
-  const known = new Map();
-  const answer = (raw) => {
-    const node = unwrap(raw);
-    if (!node) return undefined;
-    if (node.type === 'BooleanLiteral') return node.value;
-    if (node.type === 'Identifier') return known.get(node.name);
-    if (node.type === 'UnaryExpression' && node.operator === '!') { const inner = answer(node.argument); return inner === undefined ? undefined : !inner; }
-    if (node.type === 'MemberExpression' && text.slice(node.start, node.end).replace(/\s/g, '') === 'process.browser') return true;
-    if (node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator)) for (const [a, b] of [[node.left, node.right], [node.right, node.left]]) {
-      if (b.type !== 'StringLiteral') continue;
-      const value = a.type === 'UnaryExpression' && a.operator === 'typeof' && /^(window|document|self)$/.test(a.argument.name ?? '') ? 'object' : text.slice(a.start, a.end) === 'process.env.NEXT_RUNTIME' ? '' : undefined;
-      if (value !== undefined) return node.operator.startsWith('=') ? b.value === value : b.value !== value;
-    }
-    if (node.type === 'LogicalExpression') { const [a, b] = [answer(node.left), answer(node.right)]; if (node.operator === '&&') return a === false || b === false ? false : a && b; if (node.operator === '||') return a === true || b === true ? true : a === undefined || b === undefined ? undefined : a || b; }
-    return undefined;
-  };
-  for (const statement of program.body) { const node = statement.declaration ?? statement; if (node.type === 'VariableDeclaration' && node.kind === 'const') for (const item of node.declarations) if (item.id.type === 'Identifier') { const value = answer(item.init); if (value !== undefined) known.set(item.id.name, value); } }
-  const locals = localNames(program);
-  for (const { names } of locals) for (const name of names) known.delete(name);
-  walk(program, (node) => {
-    if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
-      const value = answer(node.test);
-      if (value === undefined) return undefined;
-      const [stays, goes] = value ? [node.consequent, node.alternate] : [node.alternate, node.consequent];
-      if (node.type === 'ConditionalExpression') { edits.replace(node.test.start, node.test.end, String(value)); edits.replace(goes.start, goes.end, 'undefined'); return undefined; }
-      edits.replace(node.test.start, node.test.end, String(value));
-      if (goes) edits.replace(goes.start, goes.end, '{}');
-      return stays ? undefined : false;
-    }
-    if (node.type === 'LogicalExpression' && node.operator !== '??') { const value = answer(node.left); if (value !== undefined && (node.operator === '&&') !== value) { edits.replace(node.start, node.end, `(${value})`); return false; } }
-    return undefined;
-  });
-  if (!edits.list.length) return text;
-  // Imports that only the cut code used go with it.
-  const cut = edits.render();
-  const rest = parseModule(cut, file);
-  const [before, after] = [liveNames(program), liveNames(rest)];
-  const last = new Edits(cut);
-  for (const node of rest.body) if (node.type === 'ImportDeclaration' && node.specifiers.length) {
-    const gone = node.specifiers.filter((item) => before.has(item.local.name) && !after.has(item.local.name));
-    if (gone.length === node.specifiers.length) last.remove(node);
-    else for (const item of gone) if (item.type === 'ImportSpecifier') last.replace(item.start, item.end + (/^\s*,/.exec(cut.slice(item.end))?.[0].length ?? 0), '');
-  }
-  return last.render();
-}
 
 export class Project {
   constructor(root) {
@@ -138,7 +88,7 @@ export class Project {
   /** The module as a browser runs it, without the branches only a server takes. */
   browserModule(file) {
     const key = `browser:${file}`;
-    if (!this.cache.has(key)) { const module = this.module(file); const text = withoutServerBranches(module); this.cache.set(key, text === module.text ? module : this.inspect(file, text)); }
+    if (!this.cache.has(key)) { const module = this.module(file); const text = withoutServerBranches(this, file); this.cache.set(key, text === module.text ? module : this.inspect(file, text)); }
     return this.cache.get(key);
   }
 
@@ -173,6 +123,8 @@ export class Project {
 
   inspect(file, text = stripFlow(this.read(file), file)) {
     const program = parseModule(text, file);
+    this.getters ??= this.files.some((name) => isScript(name) && /\bget\s+[\w$[#"']+[^\n]*\(\s*\)|__defineGetter__|defineProperty|new Proxy/.test(this.read(name)));
+    program.getters = this.getters;
     const imports = [];
     let hooks = false;
     let handlers = false;

@@ -3,17 +3,19 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
-import { Edits, LASTS, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, property, source, tagName, unwrap, walk } from './ast.mjs';
+import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, property, source, tagName, unwrap, walk } from './ast.mjs';
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
 import { liveNames } from './scope.mjs';
-import { atLoad, lasting, mayMatter } from './serverjs.mjs';
+import { atLoad, environment, mayMatter } from './serverjs.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { native } from './native.mjs';
 import { convertStyle } from './styles.mjs';
 import { fontClasses, isScript, isStyle, relativeImport, slug } from './project.mjs';
 
+/** Typed as any text, so comparing it with "development" still type-checks. */
+const PRODUCTION = '("production" as string)';
 const TYPES = new Set(['ReactNode', 'ReactElement', 'PropsWithChildren']);
 const WITH_CHILDREN = '\ntype PropsWithChildren<P = {}> = P & { children?: ReactNode };';
 const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: number; height?: number; sizes?: string; priority?: boolean; loading?: "lazy" | "eager"; className?: string };';
@@ -149,7 +151,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   prepare?.(edits, module, api);
   const loads = (name, own) => [...new Set([...effects(own, name === file ? api.except : undefined), ...atLoad(own).filter((unit) => unit !== api.except && !(api.except && unit.start >= api.except.start && unit.end <= api.except.end) && mayMatter(project, name, unit))])];
   for (const node of loads(file, program)) if (!dropped.has(node)) block(node, LOADS);
-  for (const node of lasting(project, file, program)) block(node, LASTS);
+  plan.serverCode.set(file, new Set(['all']));
   // An import that goes away takes its file's own checks with it.
   const checks = (target, seen = new Set()) => {
     if (!target || !isScript(target) || seen.has(target) || plan.browser.has(target)) return;
@@ -314,6 +316,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     return values;
   }
 
+  /** Whether a prop's value is there in the tag or already public, with no name in it that could stand for more. */
+  function spelled(root) { let whole = true; walk(root, (node, [parent]) => { if (/^(process\.env\.NEXT_PUBLIC_|import\.meta\.env\.VITE_)\w+$/.test(text.slice(node.start, node.end))) return false; if (node.type === 'Identifier' && node.name !== 'undefined' && !(parent?.type === 'ObjectProperty' && parent.key === node && !parent.computed && !parent.shorthand)) whole = false; return undefined; }); return whole; }
   /** Whether this use shows data from the request, in props the compiler can type. */
   function plain(element) {
     const { attributes } = element.openingElement;
@@ -332,6 +336,11 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     if (!project.has(target) && !target.startsWith('src/spacepress/')) {
       const why = packageRefusal(project, target, element.children.some((child) => child.type !== 'JSXText' || child.value.trim()), name);
       if (why) block(element, `<${tagName(element)}> from ${target} ${why}`);
+      // Next.js ran it on the server, so visitors never saw what it was given.
+      else if (!saysClient(createRequire(join(project.root, 'package.json')), target, name)) {
+        const seen = element.openingElement.attributes.filter((item) => item.type === 'JSXSpreadAttribute' || (item.value && item.name.name !== 'key' && !spelled(item.value))).map((item) => item.name?.name ?? '...');
+        if (seen.length) block(element, `<${tagName(element)}> from ${target} ran on the server, and an island would send all of its ${seen.join(', ')} to the visitor. Render it in a "use client" component, and pass that only what it shows`);
+      }
     }
     const attributes = element.openingElement.attributes;
     const statics = {};
@@ -444,9 +453,10 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   walk(program, (node, ancestors) => {
     const [parent] = ancestors;
     if (dropped.has(node)) return false;
+    environment(node, text, edits, block, PRODUCTION);
     if (node.type === 'Identifier' && settings.has(node.name) && !(parent?.type === 'MemberExpression' && parent.property === node) && !(parent?.type === 'ObjectProperty' && parent.key === node)) {
       const init = settings.get(node.name);
-      const code = text.slice(init.start, init.end).replace(/process\.env\.NEXT_PUBLIC_(\w+)/, (_, name) => { plan.env.add(`NEXT_PUBLIC_${name} → PUBLIC_${name}`); return `process.env.PUBLIC_${name}`; });
+      const code = text.slice(init.start, init.end).replace(/process\.env\.NEXT_PUBLIC_(\w+)/, (_, name) => { plan.env.add(`NEXT_PUBLIC_${name} → PUBLIC_${name}`); return `process.env.PUBLIC_${name}`; }).replace(/process\.env\.NODE_ENV\b/, PRODUCTION);
       edits.replace(node.start, node.end, `(${code})`);
       return;
     }

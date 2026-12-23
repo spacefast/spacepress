@@ -379,8 +379,8 @@ foreach ( array( 'redirect', 'swap' ) as $gate ) {
 	$out['layout keeps back'][ "region $gate" ] = $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ) )[0] );
 	$out['layout lets in'][ $gate ]             = array( $answer( "/gate/$gate/", $editor ), $answer( "/gate/$gate/doc/", $editor ), $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ), $editor )[0] ) );
 }
-// Every page below /gate/ is kept back in this build, except the late one.
-$out['layout llms'] = 1 === preg_match( '#/gate/(?!late/)#', (string) file_get_contents( "$url/llms.txt" ) );
+// Every page below /gate/ is kept back in this build, except the late one and the two at ask.
+$out['layout llms'] = 1 === preg_match( '#/gate/(?!late/|ask/)#', (string) file_get_contents( "$url/llms.txt" ) );
 
 // A layout whose answer changes with the site's data. Its pages' status in WordPress follows at each
 // install check, a layout that fails changes nothing, and a Page an editor made private stays so.
@@ -512,8 +512,10 @@ wpCopy( $argv[2] . '/plugins/' . basename( $app ), $app );
 $site->startServer();
 $url                                                 = $site->url();
 update_option( 'test_password_meanwhile', 'Late doc', false );
+update_option( 'test_sign', (int) $wpdb->get_var( "SELECT ID FROM {$wpdb->posts} WHERE post_title = 'Ask open' AND post_type = 'page'" ), false );
 $out['layout edits']['guard gone, layout fails']     = $status( 'Turn doc' );
 $out['layout edits']['editor private, new version'] = $status( 'Notice kept' );
+$out['layout edits']['hidden by a page stored after it'] = $status( 'Ask doc', false );
 $out['layout edits']['password set meanwhile']      = array( $status( 'Late doc' ), $wpdb->get_var( "SELECT post_password FROM {$wpdb->posts} WHERE post_title = 'Late doc' AND post_type = 'page'" ) );
 $out['layout edits']['no longer a draft, fails']   = $status( 'Notice soon' );
 $say( 'open' );

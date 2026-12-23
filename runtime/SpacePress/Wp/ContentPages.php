@@ -444,6 +444,8 @@ final class ContentPages {
 			// Each Page as it lands: a failure later in the loop leaves no Page the record doesn't know.
 			$this->keep( $state );
 		}
+		// A layout can read a Page stored after the one it decided about.
+		AppRouter::instance()?->layouts_changed();
 		foreach ( $this->moved( $state ) as $route => $hold ) {
 			$this->hold( $this->pages[ $route ], $state['pages'][ $route ], $hold );
 		}

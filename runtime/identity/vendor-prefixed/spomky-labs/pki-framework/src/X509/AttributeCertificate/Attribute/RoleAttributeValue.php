@@ -6,6 +6,7 @@ namespace SpacePress\Identity\Vendor\SpomkyLabs\Pki\X509\AttributeCertificate\At
 
 use LogicException;
 use SpacePress\Identity\Vendor\SpomkyLabs\Pki\ASN1\Element;
+use SpacePress\Identity\Vendor\SpomkyLabs\Pki\ASN1\Exception\DecodeException;
 use SpacePress\Identity\Vendor\SpomkyLabs\Pki\ASN1\Type\Constructed\Sequence;
 use SpacePress\Identity\Vendor\SpomkyLabs\Pki\ASN1\Type\Tagged\ExplicitlyTaggedType;
 use SpacePress\Identity\Vendor\SpomkyLabs\Pki\ASN1\Type\Tagged\ImplicitlyTaggedType;
@@ -26,7 +27,6 @@ use SpacePress\Identity\Vendor\SpomkyLabs\Pki\X509\GeneralName\UniformResourceId
 final class RoleAttributeValue extends AttributeValue
 {
     /**
-     * @param GeneralName $roleName Role name
      * @param null|GeneralNames $roleAuthority Issuing authority
      */
     private function __construct(
@@ -58,6 +58,11 @@ final class RoleAttributeValue extends AttributeValue
     public static function fromASN1(UnspecifiedType $el): AttributeValue
     {
         $seq = $el->asSequence();
+        // roleAuthority [0] is optional and roleName [1] is not: a second roleName would replace the first
+        $seq->assertTaggedFields('RoleSyntax', 0, 0, 1);
+        if (! $seq->hasTagged(1)) {
+            throw new DecodeException('RoleSyntax has no roleName.');
+        }
         $authority = null;
         if ($seq->hasTagged(0)) {
             $authority = GeneralNames::fromASN1(

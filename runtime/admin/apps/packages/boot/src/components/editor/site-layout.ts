@@ -384,8 +384,14 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit] { cursor: text }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit]:is(:focus-visible, :hover) {
-			outline: 1px dashed currentColor;
+			outline: 2px solid AccentColor;
 			outline-offset: 3px;
+			border-radius: 3px;
+		}
+		.is-root-container [data-sp-revealed] {
+			outline: 2px solid AccentColor;
+			outline-offset: 4px;
+			border-radius: 3px;
 		}
 	`;
 	doc.head.append( canvas );

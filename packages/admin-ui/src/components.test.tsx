@@ -13,6 +13,7 @@ import {
   NewDocumentView,
   ProposalReview,
 } from "./components/CollectionScreens.js";
+import { formatOrderLinesSummary, formatOrderQuantity } from "./components/commerce.js";
 import { DocumentForm, type DocumentChangeHandle } from "./components/DocumentForm.js";
 import { Fields } from "./components/Fields.js";
 import { AdminClientProvider } from "./components/context.js";
@@ -2314,7 +2315,7 @@ describe("@spacepress/admin-ui components", () => {
       </AdminClientProvider>,
     );
 
-    await screen.findByRole("button", { name: "10" });
+    await screen.findByRole("button", { name: "#10" });
 
     // Non-allowed order columns render plain text headers without sort buttons.
     for (const label of ["Paid At", "Payment Method"]) {
@@ -2324,9 +2325,9 @@ describe("@spacepress/admin-ui components", () => {
     }
     expect(queryChanges).toHaveLength(0);
 
-    // Allowed order column (Created At) remains sortable.
-    const createdHeader = screen.getByRole("columnheader", { name: "Created At" });
-    await user.click(within(createdHeader).getByRole("button", { name: "Created At" }));
+    // Allowed order column (createdAt, headed "Date") remains sortable.
+    const createdHeader = screen.getByRole("columnheader", { name: "Date" });
+    await user.click(within(createdHeader).getByRole("button", { name: "Date" }));
     expect(queryChanges).toEqual([
       expect.objectContaining({ page: 1, orderBy: "createdAt", direction: "desc" }),
     ]);
@@ -2355,5 +2356,147 @@ describe("@spacepress/admin-ui components", () => {
     expect(queryChanges).toEqual([
       expect.objectContaining({ page: 1, orderBy: "brand", direction: "desc" }),
     ]);
+  });
+
+  const ORDERS: Collection = {
+    name: "orders", label: "Orders", primaryKey: "id", commerce: "order",
+    access: { read: "admin", create: false, update: false, delete: false },
+    columns: columns({
+      id: { type: "integer", autoIncrement: true },
+      status: { type: "text" }, currency: { type: "text" }, customer: { type: "integer" },
+      billing: { type: "json" }, lines: { type: "json" }, total: { type: "text" }, createdAt: { type: "timestamp" },
+    }),
+  };
+  const STOCKED_SHOP = {
+    name: "shop", globals: {},
+    collections: { products: { name: "products", commerce: "product", primaryKey: "id", access: { read: "anyone" }, columns: { stockQuantity: { type: "integer" } } } },
+  };
+  const ORDER: Row = {
+    id: 42, status: "processing", currency: "EUR", createdAt: "2026-05-01T10:00:00Z",
+    subtotal: "30.00", shippingTotal: "5.00", discountTotal: "0.00", taxTotal: "0", total: "35.00",
+    billing: { first_name: "Maya", last_name: "Chen", email: "maya@example.test", city: "Lisbon" },
+    lines: [{ id: 1, name: "Mug", quantity: 2, total: "20.00" }, { id: 2, name: "Cap", quantity: 1, total: "5.00" },
+      { id: 3, name: "Pin", quantity: 1, total: "5.00" }],
+    refunds: [{ id: 9, amount: "5.00", reason: "Chipped", createdAt: "2026-05-02T10:00:00Z" }],
+  };
+
+  test("the orders list names the buyer and items, and offers details instead of New or Edit", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: [ORDER, { id: 43, status: "pending", customer: 8 }] } }));
+    render(<AdminClientProvider client={client}><CollectionList collection={ORDERS} query={{ page: 1, perPage: 20 }} onQueryChange={jest.fn()} onCreate={jest.fn()} onEdit={jest.fn()} /></AdminClientProvider>);
+    const row = (await screen.findByText("#42")).closest("tr")!;
+    expect(within(row).getByText("Maya Chen")).toBeTruthy();
+    expect(within(row).getByText("2× Mug, 1× Cap +1 more")).toBeTruthy();
+    expect(within(row).getByText("35.00 EUR")).toBeTruthy();
+    expect(screen.getByText("Customer #8")).toBeTruthy();
+    // The arrow marks the default sort, newest order first.
+    expect(screen.getAllByRole("columnheader").map((th) => th.textContent)).toEqual(
+      ["Order ↓", "Customer", "Products", "Status", "Total", "Date", "Actions"],
+    );
+    expect(screen.queryByRole("button", { name: /new order/i })).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: /actions/i }));
+    expect(await screen.findByText("View details")).toBeTruthy();
+  });
+
+  test.each(["admin", "editor"])("order details show totals and refunds, and only an admin can ship (%s)", async (role) => {
+    let status = "processing";
+    let fail = true;
+    const client = makeClient((req) => {
+      if (req.path.includes("/complete-order/run")) {
+        if (fail) return { status: 500, headers: {}, body: { message: "Mail server down" } };
+        status = "completed";
+        return { status: 200, headers: {}, body: {} };
+      }
+      if (req.path === "/spacepress/v1") return { status: 200, headers: {}, body: STOCKED_SHOP };
+      return { status: 200, headers: {}, body: { data: { ...ORDER, status } } };
+    }, { role });
+    render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
+    // The heading is up while the order loads, so wait for the order itself.
+    const items = await screen.findByRole("region", { name: "Items" });
+    expect(screen.getByRole("heading", { name: "Order #42" })).toBeTruthy();
+    expect(within(items).getByText("35.00 EUR")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Refunds" })).getByText(/Chipped/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "maya@example.test" })).toBeTruthy();
+    expect(document.querySelector("form")).toBeNull();
+    if (role !== "admin") {
+      expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
+      return;
+    }
+    await userEvent.click(await screen.findByRole("button", { name: "Mark as shipped" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Mail server down");
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Mark as shipped" }));
+    expect((await screen.findByRole("status")).textContent).toBe("Order marked as shipped.");
+    expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
+  });
+
+  test("a system UID is shown to copy but is never an editable field", async () => {
+    const collection: Collection = {
+      name: "tags", label: "Tags", primaryKey: "id", title: "name", access: { read: "anyone", create: "editor", update: "editor" },
+      columns: columns({ id: { type: "integer", autoIncrement: true }, name: { type: "text" }, uid: { type: "text", system: true } }),
+    };
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: { id: 3, name: "News", uid: "tag-abc" } } }));
+    render(<AdminClientProvider client={client}><EditDocumentView collection={collection} id="3" onBack={jest.fn()} /></AdminClientProvider>);
+    expect((await screen.findByText("tag-abc")).tagName).toBe("CODE");
+    expect(screen.getAllByRole("textbox").map((input) => (input as HTMLInputElement).value)).toEqual(["News"]);
+  });
+
+  test("a refused shipment shows the order's new status and stops offering the button", async () => {
+    let status = "processing";
+    const client = makeClient((req) => {
+      if (req.path.includes("/complete-order/run")) {
+        status = "cancelled";
+        return { status: 409, headers: {}, body: { message: "Only processing orders can be marked shipped." } };
+      }
+      if (req.path === "/spacepress/v1") return { status: 200, headers: {}, body: STOCKED_SHOP };
+      return { status: 200, headers: {}, body: { data: { ...ORDER, status } } };
+    });
+    render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Mark as shipped" }));
+    expect(await screen.findByText("Cancelled")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Only processing orders");
+    expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
+  });
+
+  test("an order the viewer may not read shows no customer details or actions", async () => {
+    const client = makeClient(() => ({ status: 403, headers: {}, body: { message: "Not allowed" } }), { role: "editor" });
+    render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByText(/Maya|maya@/)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Items" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
+  });
+
+  test("order lines read numeric text and never invent a quantity", () => {
+    expect(formatOrderLinesSummary([{ name: "Mug", quantity: "3" }, { name: "Cap" }])?.full).toBe("3× Mug, Cap");
+    expect(["3", 2, 0, "", null, "many"].map(formatOrderQuantity)).toEqual(["×3", "×2", "×0", "—", "—", "—"]);
+  });
+
+  test("copying a UID says when the browser refuses", async () => {
+    const collection: Collection = {
+      name: "tags", label: "Tags", primaryKey: "id", title: "name", access: { read: "anyone", update: "editor" },
+      columns: columns({ id: { type: "integer", autoIncrement: true }, name: { type: "text" }, uid: { type: "text", system: true } }),
+    };
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: { id: 3, name: "News", uid: "tag-abc" } } }));
+    const user = userEvent.setup();
+    const write = jest.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    render(<AdminClientProvider client={client}><EditDocumentView collection={collection} id="3" onBack={jest.fn()} /></AdminClientProvider>);
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Couldn’t copy. Select the UID instead.")).toBeTruthy();
+    write.mockRestore();
+  });
+
+  test("a store that doesn't track stock has no complete-order ability, so no ship button", async () => {
+    const schema = { ...STOCKED_SHOP, collections: { products: { ...STOCKED_SHOP.collections.products, columns: {} } } };
+    let described = 0;
+    const client = makeClient((req) => {
+      if (req.path !== "/spacepress/v1") return { status: 200, headers: {}, body: { data: ORDER } };
+      described += 1;
+      return { status: 200, headers: {}, body: schema };
+    });
+    render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
+    await screen.findByRole("region", { name: "Items" });
+    await waitFor(() => expect(described).toBe(1));
+    await act(async () => { await client.canCompleteOrders(); });
+    expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
   });
 });

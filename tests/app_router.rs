@@ -7031,10 +7031,16 @@ export default function Story() {
 
 /// `spacepress doctor --site <url> --links` on a served SpacePress site: every link and `#anchor` the docs
 /// pages make, from Markdown content, TSX and WordPress, is followed; the broken ones are reported
-/// with the page they are on.
+/// with the page they are on. The crawl starts at `/`, which the docs fixture leaves to WordPress: with a
+/// root layout and no front page that is a 404, so this site has a `page.tsx` there.
 #[test]
 fn doctor_finds_broken_links_and_anchors_on_a_site() {
     let project = fixture("docs-kind", "links");
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function Home() { return <a href=\"/docs/introduction\">Read the docs</a>; }\n",
+    )
+    .unwrap();
     // A doc whose links are good, broken, or point at a heading that isn't there.
     std::fs::write(
         project.join("content/docs/links.md"),
@@ -11137,14 +11143,26 @@ export default async function Index() { const note = await db.notes.get({ slug: 
         ),
         (
             "sp/app/studio/page.tsx",
-            r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+            r#"const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
+function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+function Offer({ kindLabel }: { kindLabel: string }) { return <i>{kindLabel === "sale" ? "On sale" : "Regular"}</i>; }
+function Visit({ visitHref, statusLabel }: { visitHref: string; statusLabel: string }) {
+  return <a href={visitHref}>{ICONS[statusLabel]!.mark}</a>;
+}
 export default function Studio() {
   const sessions = ["Print", "Bind"];
   return <main><h1>Studio hours</h1><p>Visit on Saturday</p><a href="/about">About</a>
     <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
+    <Visit visitHref="/visit" statusLabel="Open" /><Offer kindLabel="sale" />
     {sessions.map(session => <p>{session}</p>)}
   </main>;
 }"#,
+        ),
+        (
+            "sp/app/short/page.tsx",
+            r#"import { get_option } from "spacepress/server/wp";
+function Short({ title, noteLabel }: { title: string; noteLabel: string }) { return <p><i>{title.slice(0, 5)}</i><b>{noteLabel}</b></p>; }
+export default function Page() { return <main>{String(get_option("journal_short") || "")}<Short title="A long title" noteLabel="Note" /></main>; }"#,
         ),
         (
             "sp/app/internal/page.tsx",

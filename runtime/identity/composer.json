@@ -11,6 +11,9 @@
     "spomky-labs/otphp": "^11.5",
     "web-auth/webauthn-lib": "^5.3"
   },
+  "replace": {
+    "symfony/polyfill-php81": "*"
+  },
   "config": {
     "platform": {
       "php": "8.2.30"

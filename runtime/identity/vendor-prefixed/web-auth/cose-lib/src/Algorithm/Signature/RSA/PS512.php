@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Identity\Vendor\Cose\Algorithm\Signature\RSA;
 
-use SpacePress\Identity\Vendor\Cose\Hash;
+use SpacePress\Identity\Vendor\Cose\Algorithm\Hash\Hash;
+use SpacePress\Identity\Vendor\Cose\Algorithm\Hash\SHA512;
 use SpacePress\Identity\Vendor\Cose\Key\RsaKeyValidator;
 
 final class PS512 extends PSSRSA
@@ -23,6 +24,6 @@ final class PS512 extends PSSRSA
 
     protected function getHashAlgorithm(): Hash
     {
-        return Hash::sha512();
+        return SHA512::create();
     }
 }

@@ -320,7 +320,7 @@ final class Versions {
 		}
 		$params = array_merge( ...$pairs );
 		$values = implode( ', ', array_fill( 0, count( $pairs ), '(?, ?, 1)' ) );
-		$connection->run( 'INSERT INTO ' . self::table( $connection ) . " (`kind`, `scope`, `version`) VALUES $values ON DUPLICATE KEY UPDATE `version` = `version` + 1", $params );
+		$connection->run_shared( 'INSERT INTO ' . self::table( $connection ) . " (`kind`, `scope`, `version`) VALUES $values ON DUPLICATE KEY UPDATE `version` = `version` + 1", $params );
 	}
 
 	/**

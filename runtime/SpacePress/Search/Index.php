@@ -248,14 +248,14 @@ final class Index {
 		foreach ( $fields as $field ) {
 			$text = self::text( $row[ $field ] ?? null );
 			if ( '' === $text ) {
-				Storage::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ? AND "field" = ?', array( $kind, $item, Storage::bytes( $field ) ) );
+				Storage::write( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ? AND "field" = ?', array( $kind, $item, Storage::bytes( $field ) ) );
 			} else {
-				Storage::run( Storage::upsert(), array( $kind, $item, Storage::bytes( $field ), $text ) );
+				Storage::write( Storage::upsert(), array( $kind, $item, Storage::bytes( $field ), $text ) );
 			}
 		}
 		// Entries of a field that is no longer searchable (a build changed the kind's fields).
 		$keep = array_map( static fn ( string $f ) => Storage::bytes( $f ), $fields );
-		Storage::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?' . ( array() === $keep ? '' : ' AND "field" NOT IN (' . \SpacePress\Sql::placeholders( $keep ) . ')' ), array( $kind, $item, ...$keep ) );
+		Storage::write( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?' . ( array() === $keep ? '' : ' AND "field" NOT IN (' . \SpacePress\Sql::placeholders( $keep ) . ')' ), array( $kind, $item, ...$keep ) );
 	}
 
 	/** A stored value as the words a reader sees: markup and block comments gone, entities decoded. */

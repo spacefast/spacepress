@@ -649,6 +649,16 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
         "these props are { text: number }, but the component expects { text: string }",
         "sp/components/Card.tsx:6:10",
     );
+    // The message shortens both types; the help names the field that differs, however deep.
+    let nested = rejects(
+        "reject-jsx-nested-props",
+        "these props are {",
+        "sp/components/Card.tsx:12:10",
+    );
+    assert!(
+        nested.contains("`items[].tone` is string, but it expects \"warm\" | \"cool\" | undefined"),
+        "{nested}"
+    );
     let head = rejects(
         "reject-jsx-head",
         "a component can't render `<title>`",

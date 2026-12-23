@@ -170,14 +170,18 @@ pub struct Capture {
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
 pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Vec<Diag>> {
-    capture_for_host(fs, project, packages, false)
+    capture_for_host(fs, project, packages, false, false)
 }
 
+/// With `check_content`, a synced file the seed would refuse is an error at that file, as in
+/// `spacepress check`. A publish captures without it: a site keeps a record it already has whatever
+/// the file says.
 pub(crate) fn capture_for_host(
     fs: Rc<dyn Fs>,
     project: &Path,
     packages: bool,
     discover_browser: bool,
+    check_content: bool,
 ) -> Result<Capture, Vec<Diag>> {
     let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(|e| vec![io(e)])?;
     let project = root.real().to_path_buf();
@@ -201,6 +205,9 @@ pub(crate) fn capture_for_host(
         || Ok(pipeline::Previous::none()),
         pipeline::BuildOptions { emit: false },
     )?;
+    if check_content {
+        seed_records(&*fs, &project, &built.schema, true).map_err(|d| vec![d])?;
+    }
     capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
 }
 
@@ -1878,7 +1885,6 @@ pub(crate) fn shipped_seed_records(
     seed_records_inner(fs, root, schema, check, true)
 }
 
-#[cfg(feature = "host")]
 pub(crate) fn seed_records(
     fs: &dyn Fs,
     root: &Path,

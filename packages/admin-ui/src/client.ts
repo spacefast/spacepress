@@ -1,4 +1,5 @@
 import {
+  abilityNamespace,
   allowed,
   decodeHtmlEntities,
   hasSystemAuthor,
@@ -169,6 +170,7 @@ export class SpacepressAdminClient {
   readonly readable?: string[];
   private schemaPromise: Promise<Schema> | null = null;
   private rolePromise: Promise<string> | null = null;
+  private resolvedAppName?: string;
 
   constructor(options: SpacepressAdminClientOptions) {
     this.transport = options.transport;
@@ -180,14 +182,21 @@ export class SpacepressAdminClient {
     this.inferNativePostEditor = options.inferNativePostEditor ?? false;
     this.readable = options.readable;
     if (options.parsedSchema) {
+      this.resolvedAppName = options.parsedSchema.name;
       this.schemaPromise = Promise.resolve(options.parsedSchema);
     } else if (options.initialSchema !== undefined) {
       try {
-        this.schemaPromise = Promise.resolve(parseDescribedSchema(options.initialSchema));
+        const parsed = parseDescribedSchema(options.initialSchema);
+        this.resolvedAppName = parsed.name;
+        this.schemaPromise = Promise.resolve(parsed);
       } catch {
         this.schemaPromise = null;
       }
     }
+  }
+
+  get appName(): string | undefined {
+    return this.resolvedAppName;
   }
 
   get role(): string {
@@ -227,6 +236,11 @@ export class SpacepressAdminClient {
     return this.contributorId(c) !== undefined && c.columns.status?.options.includes("published")
       ? [...statuses, "published"]
       : statuses;
+  }
+
+  /** Whether the collection's list reads core's posts API, which has no price, stock or SKU for a product. */
+  listsNatively(c: Collection): boolean {
+    return Boolean(this.nativeConfig(c.name)) && c.commerce !== "product";
   }
 
   nativeConfig(collection: string): NativeCollectionTransport | undefined {
@@ -283,7 +297,11 @@ export class SpacepressAdminClient {
   schema(options?: { force?: boolean }): Promise<Schema> {
     if (!options?.force && this.schemaPromise) return this.schemaPromise;
     const pending = this.requestJson({ path: this.apiPrefix })
-      .then((described) => parseDescribedSchema(described))
+      .then((described) => {
+        const parsed = parseDescribedSchema(described);
+        this.resolvedAppName = parsed.name;
+        return parsed;
+      })
       .catch((error: unknown) => {
         if (this.schemaPromise === pending) this.schemaPromise = null;
         throw error;
@@ -380,19 +398,60 @@ export class SpacepressAdminClient {
     return fields;
   }
 
-  viewLink(c: Collection, row: Row): string | undefined {
-    if (row.status !== "published" || "_link" in c.columns) return undefined;
-    const link = safeHref(row._link);
-    if (!link) return undefined;
-    if (this.nativeConfig(c.name)) return link;
-    if (c.kindType !== "post" || !link.startsWith("/") || !this.publicUrl) return undefined;
+  /** An absolute link keeps its host, since a store can answer on several domains. */
+  private resolvePublicHref(link: string): string | undefined {
+    if (!link.startsWith("/")) {
+      const url = new URL(link);
+      return url.username || url.password ? undefined : link;
+    }
+    if (!this.publicUrl) return undefined;
     try {
       const base = new URL(this.publicUrl);
       const url = new URL(link, base);
-      return url.origin === base.origin && !url.username && !url.password ? safeHref(url.href) : undefined;
+      return url.origin === base.origin && !url.username && !url.password
+        ? safeHref(url.href)
+        : undefined;
     } catch {
       return undefined;
     }
+  }
+
+  viewLink(c: Collection, row: Row): string | undefined {
+    if (row.status !== "published") return undefined;
+    if (c.commerce === "product") {
+      const productUrl = safeHref(row.url);
+      if (productUrl) return this.resolvePublicHref(productUrl);
+    }
+    if ("_link" in c.columns) return undefined;
+    const link = safeHref(row._link);
+    if (!link) return undefined;
+    if (this.nativeConfig(c.name)) return link;
+    if (c.kindType !== "post" || !link.startsWith("/")) return undefined;
+    return this.resolvePublicHref(link);
+  }
+
+  /** SpacePress registers `complete-order` only for a store whose products track stock. */
+  async canCompleteOrders(): Promise<boolean> {
+    const { collections } = await this.schema();
+    return Object.values(collections).some(
+      (c) => c.commerce === "product" && Object.hasOwn(c.columns, "stockQuantity"),
+    );
+  }
+
+  async completeOrder(id: number): Promise<void> {
+    if (!Number.isSafeInteger(id) || id < 1) {
+      throw new Error("Invalid order ID.");
+    }
+    const schema = await this.schema();
+    const namespace = schema.name ? abilityNamespace(schema.name) : "";
+    if (!namespace) {
+      throw new Error("Order actions are unavailable for this store.");
+    }
+    await this.requestJson({
+      method: "POST",
+      path: `/wp-abilities/v1/abilities/${encodeURIComponent(namespace)}/complete-order/run`,
+      body: { input: { id } },
+    });
   }
 
   toNative(c: Collection, values: Row): Row {
@@ -465,7 +524,9 @@ export class SpacepressAdminClient {
     const filter = opts.status && opts.status !== "all" && (author === undefined || statuses.includes(opts.status))
       ? opts.status
       : undefined;
-    const isNative = Boolean(this.nativeConfig(c.name));
+    // Only core knows when a product last changed, so a list in that order still reads it.
+    const isNative =
+      this.listsNatively(c) || (opts.orderBy === "_modified" && Boolean(this.nativeConfig(c.name)));
     if (isNative) {
       q.set("context", "view");
       if (author !== undefined) q.set("author", String(author));
@@ -509,7 +570,7 @@ export class SpacepressAdminClient {
     try {
       result = await this.requestRaw({
         signal,
-        path: this.targetPath(c.name, `?${q}`),
+        path: isNative ? this.targetPath(c.name, `?${q}`) : `${this.facadePath(c)}?${q}`,
         ...(isNative ? { needsHeaders: true } : {}),
       });
     } catch (error) {

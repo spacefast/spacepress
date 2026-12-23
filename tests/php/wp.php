@@ -947,16 +947,21 @@ function wpRecordingPublisher( array &$sent ): \SpacePress\Realtime\Publisher {
 	};
 }
 
-/** After the site's URL is printed: serve until SIGTERM (then clean up), or exit 1 if the server dies. */
+/**
+ * After the site's URL is printed: serve until a signal ends it (then clean up), or exit 1 if the
+ * server dies. Ctrl+C reaches only this process: several workers are a process group of their own.
+ */
 function wpServeUntilKilled( WpSite $site ): never {
 	fclose( STDOUT );
-	pcntl_signal(
-		SIGTERM,
-		static function () use ( $site ): void {
-			$site->destroy();
-			exit( 0 );
-		}
-	);
+	foreach ( array( SIGTERM, SIGINT, SIGHUP ) as $signal ) {
+		pcntl_signal(
+			$signal,
+			static function () use ( $site ): void {
+				$site->destroy();
+				exit( 0 );
+			}
+		);
+	}
 	while ( true ) {
 		pcntl_signal_dispatch();
 		if ( ! $site->serving() ) {

@@ -78,6 +78,9 @@ final class ReservedNames {
 		'Held',
 		'Issued',
 		'OidcTokens',
-		'BrowserGlobals', 'SpacePressSession', 'SpacePressSessionData', 'SpacePressSessionOptions',
+		'BrowserGlobals',
+		'SpacePressSession',
+		'SpacePressSessionData',
+		'SpacePressSessionOptions',
 	);
 }

@@ -2665,3 +2665,35 @@ test("another client's `fetch` names the account, renews an expired nonce once a
     }
   }, (path, init) => (path === "/renew" ? new Response("abcdef1234") : answer(path, init)));
 });
+
+test("a publicly cached page asks whose session it is before its first write, and not for reads", async () => {
+  let account = 7;
+  const printed = { root: "/wp-json/", api: "/spacepress/v1" };
+  await onWordPressPage(async () => {
+    await onStaticPage(() => Response.json({ ...signedIn, ...printed, user: account }), async (sent) => {
+      const client = mod.createClient();
+      await client.actions.publishedCount();
+      await client.posts.count();
+      assert.equal(sent.some((s) => s.path === SESSION), false, "a visitor who only reads costs no extra request");
+      await client.actions.approveComment({ id: 1 });
+      assert.deepEqual([sent.at(-2)!.path, header(sent.at(-1)!.init, "x-spacepress-user")], [SESSION, "7"]);
+      account = 8;
+      const error = await client.files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+      assert.deepEqual([error.status, error.code], [409, "session_changed"]);
+      assert.equal(sent.filter((s) => s.path === SESSION).length, 1);
+    }, (path, init) => {
+      const as = header(init, "x-spacepress-user");
+      if (as !== undefined && as !== String(account)) return Response.json({ code: "session_changed", status: 409, title: "Conflict", type: "about:blank" }, { status: 409 });
+      return path.endsWith("/_live") ? Response.json({ data: { results: [{ changed: true, data: 3, token: "t" }], revisions: {} } }) : new Response("null");
+    });
+  }, [], printed);
+});
+
+test("a page exported for a hosted site on another origin asks nothing of its own", async () => {
+  await onWordPressPage(async () => {
+    await onStaticPage(() => new Response("<!doctype html>"), async (sent) => {
+      await mod.createClient().actions.approveComment({ id: 1 });
+      assert.deepEqual(sent.map((s) => s.path), ["https://hosted.test/wp-json/wp-abilities/v1/abilities/blog/approve-comment/run"]);
+    });
+  }, [], { root: "https://hosted.test/wp-json/", api: "/spacepress/v1" });
+});

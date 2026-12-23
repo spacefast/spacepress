@@ -841,7 +841,7 @@ export function createClient(options: ClientOptions = {}): Client {
       })
     : null;
   /** Nothing is sent, and no event stream opened, before WordPress was asked whose session this is. */
-  let asked = session?.known ?? true;
+  let asked = session === null || session.data !== null;
   /** Without `url`, the client calls the REST root and API namespace the page or WordPress names. */
   function useSite(data: SpacePressSessionData | null): void {
     if (options.url !== undefined) return;
@@ -937,7 +937,8 @@ export function createClient(options: ClientOptions = {}): Client {
   async function exchange(method: string, route: string, send: Send, retried: boolean, early?: (res: Response) => boolean) {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-    if (session && !session.known) await session.ready();
+    // A `_live` POST is a read.
+    if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous);
     const path = appRoute(route);
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = send.anonymous ? null : held();

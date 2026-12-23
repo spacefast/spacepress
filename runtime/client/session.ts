@@ -36,12 +36,15 @@ export interface SpacePressSessionOptions {
 export interface SpacePressSession {
   /** What the page printed or WordPress answered; null when it has no answer. */
   data: SpacePressSessionData | null;
-  /** False on a static page until WordPress has said whose session this is. */
+  /** False until the page or WordPress has said whose session this is: a static or a publicly cached page doesn't. */
   known: boolean;
   /** The current REST nonce of a signed-in visitor. */
   nonce: string | undefined;
-  /** Asks for the session when it isn't known yet. Nothing may be sent before it resolves. */
-  ready(): Promise<void>;
+  /**
+   * Asks for the session when it isn't known yet. Nothing may be sent before it resolves. A cached
+   * page's reads don't ask: it says where the API is, and its first write is what needs an account.
+   */
+  ready(write: boolean): Promise<void>;
   /** Replaces an expired nonce while the same login is active; false when there is no new one. */
   renew(): Promise<boolean>;
 }
@@ -99,10 +102,13 @@ const SAME_ORIGIN = { credentials: "same-origin", mode: "same-origin", cache: "n
 export function createSession(options: SpacePressSessionOptions): SpacePressSession | null {
   const named = onPageOrigin(options.root);
   if (options.root !== undefined && named === null) return null;
-  const site = named === null ? "/" : siteOf(named);
   /** Data of another REST API on this origin has nothing to say about the named one. */
   const applies = (data: SpacePressSessionData | null) => (data !== null && (named === null || sameRoot(named, onPageOrigin(data.root))) ? data : null);
   const send = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
+  const own = applies(pageData());
+  // The WordPress to ask. An exported page names a hosted site, which this origin can't answer for.
+  const at = named ?? onPageOrigin(own?.root);
+  const site = at === null ? "/" : siteOf(at);
   let asking: Promise<void> | null = null;
 
   /**
@@ -125,22 +131,21 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
       session.data = applies(data);
       session.nonce = session.data?.nonce;
     } else if (![400, 404, 405].includes(res.status)) {
-      // A frontend that names its `root` may forward only that path to WordPress and answer this one
+      // A frontend whose REST root is known may forward only that path to WordPress and answer this one
       // itself, with its own page or a redirect. Its request goes out as before; the next one asks again.
-      if (named !== null && res.status < 500) return options.onData?.(null);
+      if (at !== null && res.status < 500) return options.onData?.(session.data);
       throw options.error(0, "network_error", `WordPress session: unexpected answer (HTTP ${res.status})`);
     }
     session.known = true;
     options.onData?.(session.data);
   }
 
-  const own = applies(pageData());
   const session: SpacePressSession = {
     data: own,
-    known: own !== null,
+    known: own !== null && (own.user !== undefined || at === null),
     nonce: own?.nonce,
-    ready(): Promise<void> {
-      if (session.known) return Promise.resolve();
+    ready(write: boolean): Promise<void> {
+      if (session.known || (!write && session.data !== null)) return Promise.resolve();
       return (asking ??= ask().finally(() => {
         asking = null;
       }));
@@ -183,7 +188,8 @@ export function sessionFetch(session: SpacePressSession, send: typeof fetch = (i
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
     const url = input instanceof Request ? input.url : String(input);
     if (headers.has("authorization") || headers.has("x-wp-nonce") || init.credentials === "omit" || onPageOrigin(url) === null) return send(input, init);
-    await session.ready();
+    const method = (init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    await session.ready(method !== "GET" && method !== "HEAD");
     const attempt = () => {
       if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
       if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));

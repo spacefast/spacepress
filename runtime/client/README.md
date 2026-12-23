@@ -110,7 +110,8 @@ On a page SpacePress renders, `createClient()` with no options reads what the pa
 (`<script id="wp-script-module-data-@spacepress/client">`): the site's REST root, the app API's
 namespace and, for a signed-in visitor, the REST nonce. Every call is a `fetch` to those routes; the
 server checks each ability's input schema, permission and output and answers SpacePress's own errors.
-A visitor's page carries no nonce and stays cacheable. `wordpress: false` ignores the page's data; a
+A visitor's page carries no nonce and stays cacheable. The client asks whose session it is before its first
+write there, so a write stays with one account as on a [static page](#on-a-static-page); reads don't ask. `wordpress: false` ignores the page's data; a
 client given `url` ignores it too. `wordpress: true` uses the page's nonce even when `fetch`,
 `headers` or `auth` is set. These requests don't go through `wp.apiFetch`, so api-fetch middleware a
 plugin adds doesn't see them.

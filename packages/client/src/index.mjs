@@ -41,9 +41,11 @@ const SAME_ORIGIN = {
 function createSession(options) {
     const named = onPageOrigin(options.root);
     if (options.root !== undefined && named === null) return null;
-    const site = named === null ? "/" : siteOf(named);
     const applies = (data)=>data !== null && (named === null || sameRoot(named, onPageOrigin(data.root))) ? data : null;
     const send = options.fetch ?? ((input, init)=>globalThis.fetch(input, init));
+    const own = applies(pageData());
+    const at = named ?? onPageOrigin(own?.root);
+    const site = at === null ? "/" : siteOf(at);
     let asking = null;
     async function ask() {
         let res;
@@ -66,19 +68,18 @@ function createSession(options) {
             404,
             405
         ].includes(res.status)) {
-            if (named !== null && res.status < 500) return options.onData?.(null);
+            if (at !== null && res.status < 500) return options.onData?.(session.data);
             throw options.error(0, "network_error", `WordPress session: unexpected answer (HTTP ${res.status})`);
         }
         session.known = true;
         options.onData?.(session.data);
     }
-    const own = applies(pageData());
     const session = {
         data: own,
-        known: own !== null,
+        known: own !== null && (own.user !== undefined || at === null),
         nonce: own?.nonce,
-        ready () {
-            if (session.known) return Promise.resolve();
+        ready (write) {
+            if (session.known || !write && session.data !== null) return Promise.resolve();
             return asking ??= ask().finally(()=>{
                 asking = null;
             });
@@ -115,7 +116,8 @@ function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, ini
         const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
         const url = input instanceof Request ? input.url : String(input);
         if (headers.has("authorization") || headers.has("x-wp-nonce") || init.credentials === "omit" || onPageOrigin(url) === null) return send(input, init);
-        await session.ready();
+        const method = (init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+        await session.ready(method !== "GET" && method !== "HEAD");
         const attempt = ()=>{
             if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
             if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
@@ -432,7 +434,7 @@ export function createClient(SCHEMA, options = {}) {
             connect();
         }
     }) : null;
-    let asked = session?.known ?? true;
+    let asked = session === null || session.data !== null;
     function useSite(data) {
         if (options.url !== undefined) return;
         if (typeof data?.root === "string" && data.root !== "") root = data.root;
@@ -512,7 +514,7 @@ export function createClient(SCHEMA, options = {}) {
     const appRoute = (route)=>route.startsWith(API) ? api + route.slice(API.length) : route;
     async function exchange(method, route, send, retried, early) {
         const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-        if (session && !session.known) await session.ready();
+        if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous);
         const path = appRoute(route);
         const headers = {
             accept: "application/json"

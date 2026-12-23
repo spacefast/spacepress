@@ -25,20 +25,8 @@ pub const CONFIG: &str = "spacepress.config.ts";
 pub const ROOT: &str = "sp";
 /// Default generated directory (`sp/_generated`).
 pub const GENERATED: &str = "sp/_generated";
-/// Default type declarations that register the app's schema with `"spacepress"`.
-pub const DB_TYPES: &str = "sp/_generated/db.d.ts";
-/// Default typed links and params for `<dir>/app/` routes.
-pub const ROUTES_TYPES: &str = "sp/_generated/routes.d.ts";
 /// Default typed client output directory.
 pub const CLIENT: &str = "sp/_generated/client";
-/// Default OpenAPI 3.1 document path.
-pub const OPENAPI: &str = "sp/_generated/openapi.json";
-/// Default pinned WordPress plugin lock path.
-pub const WP_PLUGINS_LOCK: &str = "sp/_generated/wp-plugins.lock.json";
-/// Default build output directory (`sp/dist`), ignored by git.
-pub const DIST: &str = "sp/dist";
-/// Default `spacepress build` output: a `wp-content` directory.
-pub const WP_CONTENT: &str = "sp/dist/wp-content";
 
 /// Resolved project directory layout for a SpacePress app, parameterized by `defineConfig({ dir })`
 /// (default `"sp"`).
@@ -58,10 +46,6 @@ impl Default for Layout {
 impl Layout {
     pub fn new(dir: impl Into<String>) -> Result<Self> {
         validate_dir(&dir.into(), Span::NONE).map(|root| Self { root })
-    }
-
-    pub fn from_dir(dir: &str, span: Span) -> Result<Self> {
-        validate_dir(dir, span).map(|root| Self { root })
     }
 
     /// Reads `defineConfig({ dir })` from `spacepress.config.ts` on disk (defaults to `"sp"` if
@@ -636,13 +620,6 @@ const OLD_IN_CHECKOUT: &[(&str, &str, &str)] = &[
 /// Every committed file a checkout still keeps at its place from before `sp/_generated/`, in one
 /// (message, help): the message names each file and what goes wrong if it stays, and the help is
 /// one command that moves them all. Callers refuse to build: see [`OLD_IN_CHECKOUT`].
-pub fn old_in_checkout(
-    exists: impl Fn(&std::path::Path) -> bool,
-    project: &std::path::Path,
-) -> Option<(String, String)> {
-    old_in_checkout_for(exists, project, &Layout::default())
-}
-
 pub fn old_in_checkout_for(
     exists: impl Fn(&std::path::Path) -> bool,
     project: &std::path::Path,

@@ -133,6 +133,9 @@ test('packageSourceZip strips the workspace, normalizes file modes and rejects s
     const dependencies = '[dependencies]\nserde = "1"\n';
     await writeFile(path.join(repo, 'Cargo.toml'), pkg + workspace + dependencies);
     await writeFile(path.join(repo, 'src/host.rs'), 'pub fn host() {}\n');
+    await writeFile(path.join(repo, 'src/platform.rs'), 'pub const SERIES: &str = "0.3";\n');
+    await mkdir(path.join(repo, 'runtime/SpacePress'), { recursive: true });
+    await writeFile(path.join(repo, 'runtime/SpacePress/Schema.php'), "<?php final class Schema { public const SERIES = '0.3'; }\n");
     await writeFile(path.join(repo, 'src/run.sh'), '#!/bin/sh\necho ok\n');
     await chmod(path.join(repo, 'src/run.sh'), 0o755);
     const git = (args) =>
@@ -180,7 +183,6 @@ test('packageSourceZip strips the workspace, normalizes file modes and rejects s
         output: path.join(dir, 'out-link'),
         revision: linkRev,
         checkout: repo,
-        version: '0.3.2',
       }),
       /Refusing non-regular Git entry in source archive: src\/link\.rs \(120000 blob\)/,
     );
@@ -209,7 +211,7 @@ test('compiler-assets.mjs requires spacepress-source.zip and records its checksu
     await writeFile(path.join(dir, `${runtimeName}.sha256`), `${runtimeDigest}  ${runtimeName}\n`);
 
     await assert.rejects(
-      writeCompilerAssets(dir, revision, version),
+      writeCompilerAssets(dir, revision),
       /Release assets missing: spacepress-source\.zip/,
     );
 
@@ -217,7 +219,7 @@ test('compiler-assets.mjs requires spacepress-source.zip and records its checksu
     const zipHash = createHash('sha256').update(zipBytes).digest('hex');
     await writeFile(path.join(dir, 'spacepress-source.zip'), zipBytes);
 
-    const manifest = await writeCompilerAssets(dir, revision, version);
+    const manifest = await writeCompilerAssets(dir, revision);
     assert.equal(manifest.version, version);
     assert.equal(manifest.revision, revision);
     assert.equal(manifest.files['spacepress-source.zip'], zipHash);

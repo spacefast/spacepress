@@ -2644,7 +2644,7 @@ export function createClient(options: ClientOptions = {}): Client {
           visitor = true;
           return answer();
         }
-        if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
+        if (!visitor || !guests || !bearerExpired(e)) throw e;
         // The bucket takes nobody signed out, so nothing was begun: the whole upload is the guest's.
         if (!held()) await startGuest(from).catch(() => undefined);
         if (!guest()) throw e;

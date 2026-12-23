@@ -2676,7 +2676,7 @@ export function createClient(SCHEMA, options = {}) {
                     visitor = true;
                     return answer();
                 }
-                if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
+                if (!visitor || !guests || !bearerExpired(e)) throw e;
                 if (!held()) await startGuest(from).catch(()=>undefined);
                 if (!guest()) throw e;
                 visitor = false;

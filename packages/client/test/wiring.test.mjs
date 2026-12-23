@@ -246,6 +246,41 @@ test('a hook takes a global as a reference, a function or a read, and rendering 
   }
 });
 
+test('a hook takes a getter of the app\'s own that returns a query', async (t) => {
+  for (const createAppHooks of [createHooks, (await import('../../../runtime/client/react.ts')).createHooks]) {
+    for (const [name, use] of Object.entries({
+      'a wrapped get': (client) => () => client.globals.settings.get(),
+      'a bound get': (client) => client.globals.settings.get.bind(null),
+      'a wrapped list': (client) => () => client.posts.list(),
+      'a reference, to a client whose get is wrapped': (client) => {
+        setClient({ ...client, globals: { settings: { query: () => client.globals.settings.get(), get() { return this.query(); } } } });
+        return settings;
+      },
+      'a reference, to a client whose get answers another query': (client) => {
+        setClient({ ...client, globals: { settings: { get: () => client.posts.list() } } });
+        return settings;
+      },
+    })) {
+      // The app's own hooks take a query or a function; references are the package's.
+      if (createAppHooks !== createHooks && name.startsWith('a reference')) continue;
+      const { client } = recorded(({ path }) => (path === '/_live' ? { results: [{ changed: true, token: 't', data: 'One' }] } : 'One'));
+      setClient(client);
+      t.after(() => setClient(null));
+      const target = use(client);
+      const component = fakeReact();
+      const { useQuery, useLive } = createAppHooks(component.React);
+      for (const hook of [useQuery, useLive]) {
+        const read = () => component.render(() => hook(target));
+        read();
+        await turn();
+        await turn();
+        assert.deepEqual(read(), { data: 'One', error: undefined, loading: false }, name);
+      }
+      component.unmount();
+    }
+  }
+});
+
 test('a read that fails and then answers the same data again reports it, so the error goes', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const live = (changed) => ({ results: [{ changed, token: 't', ...(changed ? { data: [1] } : {}) }], revisions: { posts: 1 } });
@@ -390,6 +425,17 @@ test('autoGuest starts a guest session for a refused write, as guests does', asy
   assert.deepEqual(await client.posts.create({ title: 'Hi' }), { id: 1 });
   assert.deepEqual(calls.map((c) => c.path), ['posts-create', '/auth/guest', 'posts-create']);
 });
+
+for (const option of ['guests', 'autoGuest']) {
+  test(`${option} starts a guest session for a refused upload`, async () => {
+    const { client, calls } = recorded((call) => {
+      if (call.path === '/files/inbox') return calls.some((c) => c.path === '/auth/guest') ? { id: 9 } : problem(401, 'unauthenticated');
+      return signedIn(call);
+    }, { auth: { [option]: true } });
+    assert.deepEqual(await client.files.inbox.upload(new Blob(['x']), { filename: 'a.txt' }), { id: 9 });
+    assert.deepEqual(calls.map((c) => c.path), ['/files/inbox', '/auth/guest', '/files/inbox']);
+  });
+}
 
 // ---- staged versions and media
 

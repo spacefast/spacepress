@@ -80,7 +80,9 @@ function resolveQuery(ref, args) {
   if (ref.__sp === "global") {
     const client = boundClient;
     const g = client?.globals?.[ref.name];
-    return g?.get?.[READ]?.() ?? null;
+    if (typeof g?.get !== "function") return null;
+    // A client of the app's own may wrap `get`: then its own answer is the read.
+    return g.get[READ] ? g.get[READ]() : g.get();
   }
   return ref;
 }

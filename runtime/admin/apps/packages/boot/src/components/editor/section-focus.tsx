@@ -68,7 +68,6 @@ export function SectionFocus( { body, deck, initial, design }: {
 		style.textContent = `
 			body.editor-styles-wrapper::after,
 			.editor-visual-editor__post-title-wrapper,
-			[data-sp-layout],
 			.is-root-container:has(> ${ active }) > [data-block]:not(${ active }) { display: none !important }
 			.is-root-container > ${ active } { margin-block: 0 !important }
 		`;
@@ -85,6 +84,7 @@ export function SectionFocus( { body, deck, initial, design }: {
 			`;
 		}
 		doc.head.append( style );
+		body.dataset.spFocus = deck ? 'deck' : 'section';
 		const preventHiddenMerge = ( event: KeyboardEvent ) => {
 			if ( event.defaultPrevented || event.isComposing || ( event.key !== 'Backspace' && event.key !== 'Delete' ) ) return;
 			const backwards = event.key === 'Backspace';
@@ -110,6 +110,7 @@ export function SectionFocus( { body, deck, initial, design }: {
 		return () => {
 			body.removeEventListener( 'keydown', preventHiddenMerge, true );
 			style.remove();
+			delete body.dataset.spFocus;
 			body.querySelector( '.is-root-container > ' + active )?.scrollIntoView( { block: 'center' } );
 		};
 	}, [ body, current, focused, deck, blocks, mergeBlocks ] );

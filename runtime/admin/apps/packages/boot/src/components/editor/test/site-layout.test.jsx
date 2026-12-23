@@ -20,24 +20,29 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	const undo = mountCanvasStyles( body, layout, [], false, {
 		fields: { cover: 'media' }, mount: ( slots ) => { targets = slots; },
 	} );
-	expect( body ).toHaveAttribute( 'data-sp-post-layout' );
-	expect( body.querySelector( '[data-sp-layout="middle"] time' ) ).toHaveTextContent( 'Today' );
+	const shadow = body.shadowRoot;
+	expect( shadow.querySelector( 'time' ) ).toHaveTextContent( 'Today' );
+	expect( shadow.querySelector( 'h1' ) ).toBeNull();
 	expect( body.querySelectorAll( 'h1' ) ).toHaveLength( 1 );
+	expect( title.parentElement.slot ).toBe( 'sp-title' );
+	expect( shadow.querySelector( 'header > slot[name="sp-title"]' ).closest( '[inert]' ) ).toBeNull();
+	expect( shadow.querySelector( 'time' ).closest( '[inert]' ) ).not.toBeNull();
 	expect( title ).toHaveTextContent( 'Draft title' );
 	expect( title ).toHaveClass( 'native', 'headline' );
 	title.className = 'native is-selected';
 	await waitFor( () => expect( title ).toHaveClass( 'native', 'is-selected', 'headline' ) );
-	expect( body.querySelectorAll( 'svg path' ) ).toHaveLength( 1 );
-	expect( body.querySelector( '[href], [onload], use, path[fill]' ) ).toBeNull();
+	expect( shadow.querySelectorAll( 'svg path' ) ).toHaveLength( 1 );
+	expect( shadow.querySelector( '[href], [onload], use, path[fill]' ) ).toBeNull();
 	expect( targets ).toHaveLength( 1 );
 	expect( targets[ 0 ].target.closest( '[inert]' ) ).toBeNull();
-	expect( body.querySelector( '[data-sp-image-field="private"]' ) ).toHaveAttribute( 'inert' );
+	expect( shadow.querySelector( '[data-sp-image-field="private"]' ) ).toHaveAttribute( 'inert' );
 	expect( body.querySelector( 'main [data-sp-image-field]' ) ).toHaveAttribute( 'hidden' );
 	undo();
-	expect( body ).not.toHaveAttribute( 'data-sp-post-layout' );
+	expect( title.parentElement ).not.toHaveAttribute( 'slot' );
 	expect( title ).toHaveClass( 'native' );
 	expect( title ).not.toHaveClass( 'headline' );
-	expect( body.querySelector( '[data-sp-layout]' ) ).toBeNull();
+	expect( shadow.querySelector( '[data-sp-layout]' ) ).toBeNull();
+	expect( shadow.querySelector( 'slot' ) ).not.toBeNull();
 	expect( body.querySelector( 'main' ) ).toHaveTextContent( 'Article' );
 	frame.remove();
 } );
@@ -50,15 +55,16 @@ it( 'keeps unstyled chrome out of the autofocus path and cancels pending layouts
 	const dispose = mountCanvasStyles( body, layout, [ '/main.css', '/missing.css' ] );
 	const [ main, missing ] = head.querySelectorAll( 'link' );
 	main.dispatchEvent( new Event( 'load' ) );
-	expect( body.querySelector( 'nav' ) ).toBeNull();
+	body.shadowRoot.querySelectorAll( 'link' ).forEach( ( link ) => link.dispatchEvent( new Event( 'load' ) ) );
+	expect( body.shadowRoot.querySelector( 'nav' ) ).toBeNull();
 	missing.dispatchEvent( new Event( 'error' ) );
-	expect( body.querySelector( 'nav' ) ).toHaveTextContent( 'Navigation' );
+	expect( body.shadowRoot.querySelector( 'nav' ) ).toHaveTextContent( 'Navigation' );
 	dispose();
 	const cancel = mountCanvasStyles( body, layout, [ '/late.css' ] );
-	const late = head.querySelector( 'link' );
+	const late = [ head, body.shadowRoot ].map( ( root ) => root.querySelector( 'link' ) );
 	cancel();
-	late.dispatchEvent( new Event( 'load' ) );
-	expect( body.querySelector( 'nav' ) ).toBeNull();
+	late.forEach( ( link ) => link.dispatchEvent( new Event( 'load' ) ) );
+	expect( body.shadowRoot.querySelector( 'nav' ) ).toBeNull();
 	frame.remove();
 } );
 
@@ -72,14 +78,43 @@ it( 'refreshes the saved byline without reloading styles or losing the title', (
 	canvas.render( layout( 'New' ) );
 	const sheet = head.querySelector( 'link' );
 	sheet.dispatchEvent( new Event( 'load' ) );
+	body.shadowRoot.querySelector( 'link' ).dispatchEvent( new Event( 'load' ) );
 	const title = body.querySelector( 'h1' );
-	expect( body.querySelector( 'p' ) ).toHaveTextContent( 'New' );
+	expect( body.shadowRoot.querySelector( 'p' ) ).toHaveTextContent( 'New' );
 	canvas.render( layout( 'Saved' ) );
 	expect( head.querySelector( 'link' ) ).toBe( sheet );
 	expect( body.querySelector( 'h1' ) ).toBe( title );
 	expect( title ).toHaveClass( 'headline' );
-	expect( body.querySelector( 'p' ) ).toHaveTextContent( 'Saved' );
+	expect( body.shadowRoot.querySelector( 'p' ) ).toHaveTextContent( 'Saved' );
 	canvas.dispose();
 	expect( head.querySelector( 'link' ) ).toBeNull();
+	frame.remove();
+} );
+
+it( 'keeps each wrapper separate instead of merging their classes onto the canvas body', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body } = frame.contentDocument;
+	body.className = 'editor-styles-wrapper';
+	body.innerHTML = '<div class="is-root-container"><p>Article</p></div>';
+	const list = body.querySelector( '.is-root-container' );
+	const undo = mountCanvasStyles( body, `<div class="shell flex"><header><img src="/icon.png" width="16"></header>
+		<main class="column"><div class="prose" id="article" style="color:red" data-variant="guide"><div data-sp-page-slot></div></div></main></div>`, [] );
+	expect( body.className ).toBe( 'editor-styles-wrapper spacepress-app' );
+	const { shadowRoot } = body;
+	const prose = shadowRoot.querySelector( '.shell > main.column > .prose' );
+	expect( prose ).toHaveAttribute( 'data-variant', 'guide' );
+	expect( prose ).not.toHaveAttribute( 'id' );
+	expect( prose ).not.toHaveAttribute( 'style' );
+	expect( prose.firstElementChild.localName ).toBe( 'slot' );
+	expect( shadowRoot.querySelector( 'header img' ).closest( '.prose, .column' ) ).toBeNull();
+	// The article still answers to selectors written for its wrappers.
+	expect( list ).toHaveClass( 'is-root-container', 'shell', 'column', 'prose' );
+	expect( list ).toHaveAttribute( 'data-variant', 'guide' );
+	expect( list.parentElement ).toBe( body );
+	undo();
+	expect( list.className ).toBe( 'is-root-container' );
+	expect( list ).not.toHaveAttribute( 'data-variant' );
+	expect( body.className ).toBe( 'editor-styles-wrapper' );
 	frame.remove();
 } );

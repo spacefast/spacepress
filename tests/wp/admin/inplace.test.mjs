@@ -283,7 +283,7 @@ title: Grid example
   const switchTo = async (name) => {
     await mode.click();
     await host.getByRole('menuitemradio', { name, exact: true }).click();
-    await expect(canvas.locator('body')).toHaveAttribute('data-sp-editor-mode', name.toLowerCase());
+    await expect(canvas.locator('body.editor-styles-wrapper')).toHaveAttribute('data-sp-editor-mode', name.toLowerCase());
   };
   await switchTo('Content');
   await expect(placement).toBeHidden();
@@ -415,7 +415,10 @@ title: Grid example
     await expect(title).toHaveAttribute('contenteditable', 'true');
     const replace = canvas.getByRole('button', { name: 'Replace image' });
     await expect(replace).toBeVisible();
-    await expect(canvas.locator('h1, time, img, .is-root-container p')).toHaveText(['Field notes', 'Today', '', 'Article body']);
+    // The layout is a shadow tree around the title and blocks, so compare where each part is drawn.
+    const drawn = await canvas.locator('h1, time, img, .is-root-container p').evaluateAll((nodes) => nodes
+      .map((node) => [node.getBoundingClientRect().top, node.textContent]).sort((a, b) => a[0] - b[0]).map(([, text]) => text));
+    assert.deepEqual(drawn, ['Field notes', 'Today', '', 'Article body']);
     await title.fill('Updated notes');
     // At phone widths the full editor must still receive clicks above the list view.
     await page.setViewportSize({ width: 390, height: 844 });

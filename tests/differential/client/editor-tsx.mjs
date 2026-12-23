@@ -32,7 +32,7 @@ try {
   assert.equal(await canvas.locator("header").innerText(), "Northbank Print Studio");
   const width = (field) => field.evaluate((element) => element.getBoundingClientRect().width);
   assert.equal(await width(heading), await width(canvas.locator("header")));
-  assert.equal(await canvas.locator("body").getAttribute("data-sp-editor-mode"), "content");
+  assert.equal(await canvas.locator("body.editor-styles-wrapper").getAttribute("data-sp-editor-mode"), "content");
   assert.equal(await editor.getByRole("button", { name: "Editing mode" }).count(), 0);
   assert.equal(await canvas.locator(".editor-visual-editor__post-title-wrapper").isVisible(), false);
   assert.equal(await editor.getByRole("button", { name: "Block Inserter" }).count(), 0);

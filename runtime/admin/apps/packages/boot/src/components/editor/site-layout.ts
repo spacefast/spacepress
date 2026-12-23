@@ -1,6 +1,7 @@
-// The real title and block list stay in Gutenberg's React tree. Render the
-// layout around them as inert siblings. No app script, link, form or embed
-// should run inside the authenticated editing document.
+// The real title and block list stay in Gutenberg's React tree. The layout is
+// rebuilt in a shadow root on the canvas body and shows them through slots, so
+// every wrapper keeps its own box and its selectors never reach its siblings.
+// No app script, link, form or embed should run in the authenticated document.
 const tags = new Set( (
 	'header footer main nav aside article section div span p a ul ol li h1 h2 h3 h4 h5 h6 ' +
 	'strong em small b i time figure figcaption picture img hr br address blockquote'
@@ -65,64 +66,6 @@ function copy( doc: Document, node: Node ): Node | null {
 	return element;
 }
 
-// Gutenberg keeps ownership of the title, its selection and undo history.
-// Split the inert header at the marker instead of copying a second title.
-function placeTitle( body: HTMLElement, start: HTMLElement ) {
-	const markers = start.querySelectorAll< HTMLElement >( 'h1[data-sp-title]' );
-	if ( markers.length !== 1 ) return;
-	const marker = markers[ 0 ];
-	const tail = body.ownerDocument.createRange();
-	tail.selectNodeContents( start );
-	tail.setStartAfter( marker );
-	const middle = body.ownerDocument.createElement( 'div' );
-	middle.dataset.spLayout = 'middle';
-	body.dataset.spPostLayout = '';
-	middle.style.display = 'contents';
-	middle.inert = true;
-	middle.append( tail.extractContents() );
-	marker.remove();
-	start.after( middle );
-	let current: HTMLElement | null = null;
-	let added: string[] = [];
-	// RichText rewrites the same heading's class attribute on focus and blur.
-	// Observe just that heading and leave its selection and native classes intact.
-	function styleTitle() {
-		if ( ! current ) return;
-		for ( const token of added ) {
-			if ( ! current.classList.contains( token ) ) current.classList.add( token );
-		}
-	}
-	const classes = new MutationObserver( styleTitle );
-	function place() {
-		if ( current?.isConnected && middle.isConnected ) return;
-		const title = body.querySelector< HTMLElement >( '.editor-visual-editor__post-title-wrapper > h1' );
-		if ( ! title ) return;
-		if ( current !== title ) {
-			classes.disconnect();
-			current?.classList.remove( ...added );
-			current = title;
-			added = Array.from( marker.classList ).filter( ( token ) => ! title.classList.contains( token ) );
-			styleTitle();
-			classes.observe( title, { attributeFilter: [ 'class' ] } );
-		}
-		title.parentElement?.after( middle );
-	}
-	// The editor can remount its title after the iframe ref attaches.
-	const observer = new MutationObserver( place );
-	observer.observe( body, { childList: true, subtree: true } );
-	place();
-	return {
-		middle,
-		dispose() {
-			observer.disconnect();
-			classes.disconnect();
-			current?.classList.remove( ...added );
-			delete body.dataset.spPostLayout;
-			middle.remove();
-		},
-	};
-}
-
 export type ImageFields = Record< string, 'media' | 'group' >;
 
 export type ImageSlot = {
@@ -134,80 +77,199 @@ export type ImageSlot = {
 
 type LayoutImages = { fields: ImageFields; mount: ( slots: ImageSlot[] ) => void };
 
-// Only project controls into the sanitized layout. Markers in author-written
-// block HTML are never inspected. Keep every other sibling inert.
-function imageSlots( groups: HTMLElement[], fields: ImageFields ) {
-	const slots: ImageSlot[] = [];
-	for ( const group of groups ) {
-		const active = new Set< Element >();
-		for ( const node of group.querySelectorAll< HTMLElement >( '[data-sp-image-field]' ) ) {
-			const field = node.dataset.spImageField;
-			if ( ! field || ! Object.hasOwn( fields, field ) ) continue;
-			const target = node.ownerDocument.createElement( 'span' );
-			target.style.display = 'contents';
-			node.replaceWith( target );
-			slots.push( { target, field, kind: fields[ field ], original: {
-				src: node.getAttribute( 'src' ), alt: node.getAttribute( 'alt' ) ?? '', className: node.className,
-			} } );
-			for ( let part: HTMLElement | null = target; part; part = part.parentElement ) {
-				active.add( part );
-				if ( part === group ) break;
-			}
-		}
-		if ( active.size ) group.inert = false;
-		for ( const parent of active ) {
-			for ( const child of parent.children ) {
-				if ( ! active.has( child ) ) child.setAttribute( 'inert', '' );
-			}
-		}
-	}
-	return slots;
+const HOOKS = /^(?:class|dir|lang|data-(?!sp-|wp-|block$|type$|title$)[a-z0-9-]+)$/;
+
+/** Attributes a site's selectors can name on a wrapper. Never IDs, inline styles or handlers. */
+function hooks( source: Element ) {
+	return Array.from( source.attributes ).filter( ( { name } ) => HOOKS.test( name ) );
 }
 
-function mountSiteLayout( body: HTMLElement, html: string, component: boolean, images?: LayoutImages ) {
-	const doc = body.ownerDocument;
+// A site styles its article through the wrappers (`.prose img`). Slotted nodes
+// have no wrapper ancestor in their own tree, so Gutenberg's element answers to
+// the same selectors. RESET keeps the wrappers' boxes from applying twice.
+// Gutenberg rewrites class attributes as selection and focus change.
+function answerTo( element: HTMLElement, wrappers: Element[], reset = true ) {
+	const classes = new Set< string >();
+	const data = new Map< string, string >();
+	for ( const wrapper of wrappers ) {
+		for ( const { name, value } of hooks( wrapper ) ) {
+			if ( name === 'class' ) wrapper.classList.forEach( ( token ) => classes.add( token ) );
+			else if ( name.startsWith( 'data-' ) && ! element.hasAttribute( name ) ) data.set( name, value );
+		}
+	}
+	const added = Array.from( classes ).filter( ( token ) => ! element.classList.contains( token ) );
+	function restore() {
+		for ( const token of added ) {
+			if ( ! element.classList.contains( token ) ) element.classList.add( token );
+		}
+	}
+	restore();
+	data.forEach( ( value, name ) => element.setAttribute( name, value ) );
+	if ( reset ) element.dataset.spSlotted = '';
+	const observer = new MutationObserver( restore );
+	observer.observe( element, { attributeFilter: [ 'class' ] } );
+	return () => {
+		observer.disconnect();
+		element.classList.remove( ...added );
+		data.forEach( ( _value, name ) => element.removeAttribute( name ) );
+		delete element.dataset.spSlotted;
+	};
+}
+
+function ancestors( node: Element, root: Element ) {
+	const found: Element[] = [];
+	for ( let part = node.parentElement; part && part !== root; part = part.parentElement ) found.unshift( part );
+	return found;
+}
+
+/** Runs `mount` on each element Gutenberg renders for `selector`, also after it remounts. */
+function follow( body: HTMLElement, selector: string, mount: ( element: HTMLElement ) => () => void ) {
+	let current: HTMLElement | null = null;
+	let unmount: ( () => void ) | undefined;
+	function place() {
+		if ( current?.isConnected ) return;
+		const next = body.querySelector< HTMLElement >( selector );
+		if ( ! next ) return;
+		unmount?.();
+		current = next;
+		unmount = mount( next );
+	}
+	const observer = new MutationObserver( place );
+	observer.observe( body, { childList: true, subtree: true } );
+	place();
+	return () => {
+		observer.disconnect();
+		unmount?.();
+	};
+}
+
+/** The layout as inert elements, with the page's position replaced by a slot. */
+function buildLayout( doc: Document, html: string, component: boolean ) {
 	const template = doc.createElement( 'template' );
 	template.innerHTML = html;
 	const slots = template.content.querySelectorAll( '[data-sp-page-slot]' );
 	if ( slots.length !== 1 ) return;
-	const before: Node[] = [];
-	const after: Node[] = [];
-	const classes = new Set< string >( [ 'spacepress-app' ] );
-	// Project the wrappers' classes onto the canvas. Moving React's title or
-	// block list into a new parent would break selection, undo and unmounting.
-	for ( let part: Element | null = slots[ 0 ]; part; part = part.parentElement ) {
-		if ( part !== slots[ 0 ] ) part.classList.forEach( ( token ) => classes.add( token ) );
-		for ( let node = part.previousSibling; node; node = node.previousSibling ) before.unshift( node );
-		for ( let node = part.nextSibling; node; node = node.nextSibling ) after.push( node );
-	}
-	const added = Array.from( classes ).filter( ( token ) => ! body.classList.contains( token ) );
-	body.classList.add( ...added );
-	// The inserter preview needs the layout's selectors, without the page chrome.
-	if ( component ) return () => body.classList.remove( ...added );
-	const surround = ( nodes: Node[], position: 'before' | 'after' ) => {
-		const group = doc.createElement( 'div' );
-		group.dataset.spLayout = position;
-		group.inert = true;
-		group.style.display = 'contents';
-		for ( const child of nodes ) {
-			const clone = copy( doc, child );
-			if ( clone ) group.append( clone );
+	// The site's `body.spacepress-app` rules apply to this element as they do in public.
+	const root = doc.createElement( 'body' );
+	root.className = 'spacepress-app';
+	const page = doc.createElement( 'slot' );
+	const wrappers = new Set< Node >();
+	for ( let part = slots[ 0 ].parentElement; part; part = part.parentElement ) wrappers.add( part );
+	function fill( source: ParentNode, target: HTMLElement ) {
+		for ( const node of Array.from( source.childNodes ) ) {
+			if ( node === slots[ 0 ] ) {
+				target.append( page );
+			} else if ( wrappers.has( node ) ) {
+				const wrapper = node as Element;
+				const clone = doc.createElement( tags.has( wrapper.localName ) ? wrapper.localName : 'div' );
+				for ( const { name, value } of hooks( wrapper ) ) clone.setAttribute( name, value );
+				target.append( clone );
+				fill( wrapper, clone );
+			} else if ( ! component ) {
+				// The inserter preview needs the wrappers, without the page chrome.
+				const clone = copy( doc, node );
+				if ( clone ) target.append( clone );
+			}
 		}
-		return group;
-	};
-	const start = surround( before, 'before' );
-	const end = surround( after, 'after' );
-	body.prepend( start );
-	body.append( end );
-	const title = placeTitle( body, start );
-	if ( images ) images.mount( imageSlots( title ? [ start, title.middle, end ] : [ start, end ], images.fields ) );
+	}
+	fill( template.content, root );
+	return { root, page };
+}
+
+function mountSiteLayout( body: HTMLElement, shadow: ShadowRoot, html: string, component: boolean, images?: LayoutImages ) {
+	const doc = body.ownerDocument;
+	const layout = buildLayout( doc, html, component );
+	if ( ! layout ) return;
+	const { root, page } = layout;
+	const live: Element[] = [ page ];
+
+	const markers = root.querySelectorAll< HTMLElement >( 'h1[data-sp-title]' );
+	const marker = markers.length === 1 ? markers[ 0 ] : null;
+	const around = marker ? ancestors( marker, root ) : [];
+	if ( marker ) {
+		const slot = doc.createElement( 'slot' );
+		slot.name = 'sp-title';
+		marker.replaceWith( slot );
+		live.push( slot );
+	}
+
+	// Only project controls into the sanitized layout. Markers in author-written
+	// block HTML are never inspected.
+	const slots: ImageSlot[] = [];
+	if ( images ) {
+		for ( const node of root.querySelectorAll< HTMLElement >( '[data-sp-image-field]' ) ) {
+			const field = node.dataset.spImageField;
+			if ( ! field || ! Object.hasOwn( images.fields, field ) ) continue;
+			const target = doc.createElement( 'span' );
+			target.style.display = 'contents';
+			node.replaceWith( target );
+			slots.push( { target, field, kind: images.fields[ field ], original: {
+				src: node.getAttribute( 'src' ), alt: node.getAttribute( 'alt' ) ?? '', className: node.className,
+			} } );
+			live.push( target );
+		}
+	}
+
+	// Inertness reaches slotted nodes, so mark what surrounds them, never a wrapper.
+	const active = new Set< Element >( [ root ] );
+	for ( const node of live ) {
+		active.add( node );
+		for ( const part of ancestors( node, root ) ) active.add( part );
+	}
+	for ( const parent of active ) {
+		if ( live.includes( parent ) ) continue;
+		if ( parent.contains( page ) ) ( parent as HTMLElement ).dataset.spWrapper = '';
+		for ( const child of Array.from( parent.children ) ) {
+			if ( ! active.has( child ) ) child.setAttribute( 'inert', '' );
+			if ( ! child.contains( page ) ) child.setAttribute( 'data-sp-layout', '' );
+		}
+	}
+
+	const plain = shadow.querySelector( 'slot' );
+	plain?.replaceWith( root );
+	const wrappers = ancestors( page, root );
+	const undo = [ follow( body, '.is-root-container', ( list ) => answerTo( list, wrappers ) ) ];
+	if ( marker ) {
+		undo.push( follow( body, '.editor-visual-editor__post-title-wrapper', ( title ) => {
+			title.slot = 'sp-title';
+			const release = answerTo( title, around );
+			return () => { release(); title.removeAttribute( 'slot' ); };
+		} ) );
+		undo.push( follow( body, '.editor-visual-editor__post-title-wrapper > h1', ( title ) => answerTo( title, [ marker ], false ) ) );
+	}
+	if ( images ) images.mount( slots );
 	return () => {
-		title?.dispose();
-		start.remove();
-		end.remove();
-		body.classList.remove( ...added );
+		undo.forEach( ( release ) => release() );
+		root.replaceWith( doc.createElement( 'slot' ) );
 	};
 }
+
+/** A page without a background of its own is drawn on the browser's canvas, not on the admin. */
+function paintBackdrop( body: HTMLElement ) {
+	const doc = body.ownerDocument;
+	const view = doc.defaultView;
+	const clear = ( element: Element ) => {
+		const style = view?.getComputedStyle( element );
+		return ! style || ( /^(?:transparent|rgba\(0, 0, 0, 0\))?$/.test( style.backgroundColor ) && [ '', 'none' ].includes( style.backgroundImage ) );
+	};
+	const html = doc.documentElement;
+	if ( ! clear( html ) || ! clear( body ) ) return;
+	html.style.backgroundColor = 'Canvas';
+	return () => { html.style.backgroundColor = ''; };
+}
+
+// Everything the wrappers already draw in the shadow tree. `all` leaves custom
+// properties and direction alone, and inherited values come through the slot.
+const RESET = `
+	body.editor-styles-wrapper.spacepress-app {
+		display: block !important; max-width: none !important; min-width: 0 !important; width: auto !important;
+		margin: 0 !important; padding: 0 !important; border: 0 !important;
+	}
+	[data-sp-slotted] {
+		all: unset !important; display: flow-root !important; position: relative !important;
+		flex: 1 1 auto !important; min-width: 0 !important;
+	}
+`;
 
 export function mountCanvasStyles( body: HTMLElement, layout: string | null | undefined, styles: string[], component = false, images?: LayoutImages ) {
 	const canvas = attachCanvasStyles( body, styles );
@@ -224,20 +286,27 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 	// A bare header can be taller than the viewport when Gutenberg autofocuses
 	// the new title. Project it only once its styles have loaded or failed.
 	let unmount: ( () => void ) | undefined;
-	let pending = styles.length;
+	const shadow = body.shadowRoot ?? body.attachShadow( { mode: 'open' } );
+	shadow.replaceChildren( doc.createElement( 'slot' ) );
+	let pending = styles.length * 2;
 	let project: ( () => void ) | undefined;
 	function render( layout: string | null | undefined, component = false, images?: LayoutImages ) {
 		project = () => {
 			unmount?.();
-			unmount = layout ? mountSiteLayout( body, layout, component, images ) : undefined;
+			const release = layout ? mountSiteLayout( body, shadow, layout, component, images ) : undefined;
+			const unpaint = paintBackdrop( body );
+			unmount = () => { unpaint?.(); release?.(); };
 		};
 		if ( ! pending ) project();
 	}
 	function settled() {
 		if ( --pending === 0 ) project?.();
 	}
-	const canvas = doc.createElement( 'style' );
-	canvas.textContent = `
+	const chrome = doc.createElement( 'style' );
+	chrome.textContent = `
+		body { margin: 0; min-height: 100vh }
+		:host([data-sp-focus]) [data-sp-layout] { display: none !important }
+		:host([data-sp-focus="deck"]) [data-sp-wrapper] { display: contents !important }
 		[data-sp-layout] button[data-sp-image] {
 			display: block; position: relative; width: 100%; color: inherit; background: none;
 			padding: 0; border: 0; cursor: pointer; font: inherit;
@@ -247,6 +316,9 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		[data-sp-layout] button[data-sp-image]:is(:focus-visible, :hover) {
 			outline: 2px solid var(--wp-admin-theme-color, currentColor); outline-offset: -3px;
 		}
+	`;
+	const canvas = doc.createElement( 'style' );
+	canvas.textContent = RESET + `
 		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit] { cursor: text }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit]:is(:focus-visible, :hover) {
@@ -255,17 +327,23 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		}
 	`;
 	doc.head.append( canvas );
-	const sheets = styles.map( ( href ) => {
+	// The document's copy styles the blocks and loads fonts. The shadow's styles the layout.
+	const sheets = [ doc.head, shadow ].flatMap( ( root ) => styles.map( ( href ) => {
 		const link = doc.createElement( 'link' );
 		link.rel = 'stylesheet';
 		link.href = href;
 		link.onload = link.onerror = settled;
-		doc.head.append( link );
+		root.append( link );
 		return link;
-	} );
+	} ) );
+	shadow.append( chrome );
+	const marked = ! body.classList.contains( 'spacepress-app' );
+	if ( marked ) body.classList.add( 'spacepress-app' );
 	function dispose() {
 		unmount?.();
 		canvas.remove();
+		chrome.remove();
+		if ( marked ) body.classList.remove( 'spacepress-app' );
 		for ( const link of sheets ) {
 			link.onload = link.onerror = null;
 			link.remove();

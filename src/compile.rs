@@ -25,7 +25,7 @@ mod ui;
 use crate::builtins::ERROR_CONSTRUCTORS;
 use crate::diag::{Diag, Result, Span, suggest};
 use crate::eval::{BINARY_GLOBALS, Evaluator};
-use crate::extract::{Extracted, Root, Slot};
+use crate::extract::{Extracted, KeptPart, Root, Slot};
 use crate::ir::*;
 use crate::num::php_number;
 use crate::schema::{ColType, Column, HookKind, Owner, RelKind, RouteDependency, Schema};
@@ -689,6 +689,8 @@ pub struct Compiler<'a, 'p> {
     folded_parts: HashMap<String, Vec<FoldPart>>,
     used_names: HashSet<String>,
     pending: Vec<(Rc<Closure>, String, Option<Vec<Ty>>)>,
+    /// Compiling what a page's `kept` runs ([`Slot::AppKept`]), whose answer every visitor gets.
+    keeping: bool,
     pub output: String,
     source_files: sourcemaps::SourceFileTable,
     /// The `"use client"` component being compiled (generator B), if any.
@@ -910,6 +912,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             folded_parts: HashMap::new(),
             used_names: HashSet::new(),
             pending: Vec::new(),
+            keeping: false,
             output: String::new(),
             fx: None,
             action_results: HashMap::new(),
@@ -1125,6 +1128,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
         errors
     }
 
+    /// What `kept` loads is shown to everyone, so its code gets the address and nothing of the visit. WordPress,
+    /// the database and other plugins can answer one visitor differently from the next.
+    fn kept_refuses(&self, span: Span, what: &str) -> Result<()> {
+        if self.keeping {
+            return err_help(
+                span,
+                format!("a page's `kept` can't use {what}: every visitor gets the same answer"),
+                "use it in the page itself, and load only from outside services here",
+            );
+        }
+        Ok(())
+    }
+
     fn route_dep(&mut self, dep: RouteDependency) {
         if self.schema.app.is_some() {
             self.route_effects
@@ -1178,8 +1194,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// Plugins never share compiled state: their helpers, captured data and classes are emitted
-    /// once per plugin under its own prefix.
+    /// once per plugin under its own prefix. Nor does a page's `kept` share any with the rest of the
+    /// app, where a hook or a page could have put a visitor's data.
     fn owner(&self) -> usize {
+        if self.keeping {
+            return usize::MAX;
+        }
         self.plugin.as_ref().map_or(0, |(i, _)| i + 1)
     }
 
@@ -1418,6 +1438,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
         }
         self.plugin = None;
+        self.keeping = false;
         while let Some((closure, name, params)) = self.pending.pop() {
             if let Err(d) = self.compile_function(&closure, &name, params, None, DbMode::Full) {
                 errors.push(d.phase(crate::diag::Code::Compile));
@@ -1463,6 +1484,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
         self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
+        self.keeping = matches!(root.slot, Slot::AppKept { .. });
         let params = self.root_params(&root.slot);
         let name = self.unique_name(&root.name);
         // Tier 3 `"use client"` React 19 island: emit a PHP wrapper calling `\SpacePress\Islands::react(...)`
@@ -1777,6 +1799,23 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
         }
+        if let Slot::AppKept { file, part } = &root.slot {
+            let ret = self.compiled_return(key).unwrap_or(Ty::Unknown);
+            let (fits, want) = match part {
+                KeptPart::Until => (assignable(&ret, &Ty::Num), "a number"),
+                KeptPart::Load => (ret.is_str() && !ret.is_nullable(), "text"),
+            };
+            if !fits {
+                return err(
+                    root.closure.func.span,
+                    format!(
+                        "`kept.{}` in {file} returns {}, not {want}",
+                        part.name(),
+                        ret.describe()
+                    ),
+                );
+            }
+        }
         if let Slot::AppHandler { file, method } = &root.slot {
             let ret = self.compiled_return(key).unwrap_or(Ty::Unknown);
             if !assignable(&ret, &types::route_response()) {
@@ -1852,6 +1891,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Slot::AppGuard { .. } | Slot::AppAccess { .. } => vec![types::access_ctx(Ty::Map(Box::new(Ty::Unknown)))],
             Slot::AppHandler { .. } => vec![types::route_request(), types::route_ctx()],
             Slot::AppStaticParams { .. } => vec![types::static_params_ctx()],
+            Slot::AppKept { file, .. } => {
+                let Ty::Obj(mut props) = self.app_props(file) else {
+                    unreachable!()
+                };
+                props.retain(|name, _| name == "params");
+                vec![Ty::Obj(props)]
+            }
             Slot::ActionHandler { action } => {
                 let act = &self.schema.actions[action];
                 let ctx = if act.query {
@@ -5748,6 +5794,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ok(Out::atom(php_str(&t), Ty::Collection(t)))
             }
             Value::Builtin(Builtin::Db) => {
+                self.kept_refuses(span, "`db`")?;
                 if !self.fx().db_mode.allows_read() {
                     return Err(Diag::new(span, "field access rules can't query the database")
                         .code(crate::diag::Code::AccessQuery)
@@ -8305,6 +8352,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// A JSX node as rendered HTML. Literal parts fold to escaped strings at build time; every
     /// value goes through `\SpacePress\Html`, which follows react-dom/server's child and attribute rules.
     fn jsx(&mut self, jsx: &Jsx, span: Span) -> Result<Out> {
+        self.kept_refuses(span, "markup")?;
         match &jsx.kind {
             JsxKind::Component(call) => {
                 let ExprKind::Call { callee, args, .. } = &call.kind else {
@@ -10853,6 +10901,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "use `abilities.call(\"vendor/name\", input)`",
             );
         }
+        self.kept_refuses(span, "abilities")?;
         if self.fx().db_mode.is_restricted() {
             return err_help(
                 span,
@@ -10932,6 +10981,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// `SpacePress\Wp\Functions::call` with the catalog's fixed arguments appended.
     fn wp_function_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
         let f = crate::wordpress::function(name).expect("only catalog functions are imported");
+        self.kept_refuses(span, &format!("`{name}`"))?;
         if matches!(name, "update_option" | "delete_option" | "wp_insert_post") {
             self.writes(span, "calls a WordPress function that writes");
         }
@@ -11048,6 +11098,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// `x.enqueue(input, { delay, key })` for the job registered as `job`.
     fn enqueue_call(&mut self, job: &str, job_span: Span, args: &[ArrEl], span: Span) -> Result<Out> {
+        self.kept_refuses(span, "a job")?;
         self.uses("jobs", job, job_span);
         self.writes(job_span, "queues a job");
         let Some(spec) = self.schema.jobs.get(job) else {
@@ -13252,6 +13303,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Err(d);
         }
+        self.kept_refuses(span, "`db`")?;
         let db_mode = self.fx().db_mode;
         if !db_mode.allows_read() {
             return Err(Diag::new(span, "field access rules can't query the database")
@@ -14166,6 +14218,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Err(d);
         }
+        self.kept_refuses(span, "private files")?;
         if self.fx().db_mode.is_restricted() {
             return Err(Diag::new(
                 span,

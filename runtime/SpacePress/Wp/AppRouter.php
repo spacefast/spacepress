@@ -81,7 +81,6 @@ final class AppRouter {
 		// After the frontend-mode gate (-1) and a kind URL's old-slug redirect (0).
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
 		add_filter( 'pre_handle_404', array( self::$instance, 'paged' ), 10, 2 );
-		add_filter( 'nocache_headers', array( \SpacePress\Render\Cache::class, 'from_core' ), PHP_INT_MAX );
 	}
 
 	/**
@@ -2606,15 +2605,11 @@ final class AppRouter {
 		if ( ! $sets_cookie && preg_grep( '/^set-cookie:/i', headers_list() ) !== array() ) {
 			$sets_cookie = true;
 		}
-		$asked = \SpacePress\Render\Cache::asked();
-		if ( $asked && null !== $cc && preg_match( '/(?:private|no-store|no-cache)/i', $cc ) !== 1 ) {
-			$headers                  = array_filter( $headers, static fn ( $name ): bool => strcasecmp( (string) $name, 'Cache-Control' ) !== 0, ARRAY_FILTER_USE_KEY );
-			$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
-		}
-		$method       = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-		$has_auth     = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
+		$method    = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		$has_auth  = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| isset( $_SERVER['PHP_AUTH_USER'] );
+		$asked     = \SpacePress\Render\Cache::asked();
 		$is_public = 200 === $status
 			&& ! $this->rewritten_miss
 			&& ( 'GET' === $method || 'HEAD' === $method )
@@ -2631,6 +2626,10 @@ final class AppRouter {
 			&& ! \SpacePress\Render\Cache::viewerCookie()
 			&& ! ( function_exists( 'get_option' )
 				&& ! RoutePlan::sitePublic() );
+		if ( $asked && null !== $cc && preg_match( '/(?:private|no-store|no-cache)/i', $cc ) !== 1 ) {
+			$headers                  = array_filter( $headers, static fn ( $name ): bool => strcasecmp( (string) $name, 'Cache-Control' ) !== 0, ARRAY_FILTER_USE_KEY );
+			$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
+		}
 		if ( $body instanceof \Closure ) {
 			// A verified attachment already has a digest. Never buffer it in Batcache
 			// or advertise a private request as a publicly reusable download.

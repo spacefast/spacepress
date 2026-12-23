@@ -195,8 +195,30 @@ final class Cache {
 		self::send( $cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** The `Cache-Control` WordPress sent for its own reasons, as {@see from_core()} marked it. */
+	/** The `Cache-Control` WordPress sent for an address it has no post for, as {@see from_core()} marked it. */
 	private static ?string $core = null;
+	/** Code asked for no caching in this request, whatever replaced its header since. */
+	private static bool $asked = false;
+
+	/** Tells WordPress's own no-cache headers from the ones code asks for ({@see asked()}). */
+	public static function watch(): void {
+		add_filter( 'do_parse_request', array( self::class, 'began' ), PHP_INT_MIN );
+		add_filter( 'nocache_headers', array( self::class, 'from_core' ), PHP_INT_MAX );
+		add_filter( 'wp_headers', array( self::class, 'sending' ), PHP_INT_MAX );
+	}
+
+	/** `do_parse_request`, first: a PHP worker that outlives a request starts the next one clean. */
+	public static function began( mixed $parse ): mixed {
+		self::$core  = null;
+		self::$asked = false;
+		return $parse;
+	}
+
+	/** `wp_headers`, last: WordPress's headers go out next, and can replace the ones code has sent. */
+	public static function sending( mixed $headers ): mixed {
+		self::asked();
+		return $headers;
+	}
 
 	/**
 	 * Whether code asked for no caching: a `Cache-Control` already set (`nocache_headers()` in a page, a
@@ -204,20 +226,20 @@ final class Cache {
 	 * ever makes a response private; a `public` or `max-age` set there changes nothing.
 	 */
 	public static function asked(): bool {
-		foreach ( headers_list() as $header ) {
+		foreach ( self::$asked ? array() : headers_list() as $header ) {
 			if ( stripos( $header, 'Cache-Control:' ) === 0 && trim( substr( $header, strlen( 'Cache-Control:' ) ) ) !== self::$core
 				&& preg_match( '/(?:private|no-store|no-cache)/i', $header ) === 1 ) {
-				return true;
+				self::$asked = true;
 			}
 		}
-		return false;
+		return self::$asked;
 	}
 
 	/**
-	 * `nocache_headers`, last: WordPress's own request handling (the `WP` class) sends these headers for
-	 * every address it has no post for, which many app pages have. Those are marked with a repeated
-	 * `private`, so asked() can tell them from the same headers sent by anyone else, unless code
-	 * had already asked: WordPress's replace that code's.
+	 * `nocache_headers`, last: the `WP` class sends these headers for every address it has no post for,
+	 * which many app pages have. Those are marked with a repeated `private`, so asked() can tell them
+	 * from the same headers sent by anyone else. Its others (a signed-in visitor, a post with a
+	 * password) count as asked for, and so does a value a filter changed.
 	 */
 	public static function from_core( mixed $headers ): mixed {
 		if ( ! is_array( $headers ) || ! is_string( $headers['Cache-Control'] ?? null ) ) {
@@ -233,11 +255,26 @@ final class Cache {
 		if ( 'nocache_headers' === ( $caller['function'] ?? '' ) ) {
 			$caller = $trace[ $at + 2 ] ?? array();
 		}
-		if ( \WP::class === ( $caller['class'] ?? '' ) && ! self::asked() ) {
+		if ( \WP::class === ( $caller['class'] ?? '' ) && is_404() && ! is_user_logged_in()
+			&& self::unfiltered() === $headers['Cache-Control'] && ! self::asked() ) {
 			$headers['Cache-Control'] .= ', private';
 			self::$core                = $headers['Cache-Control'];
 		}
 		return $headers;
+	}
+
+	/** WordPress's no-cache `Cache-Control` before any filter. */
+	private static function unfiltered(): ?string {
+		global $wp_filter;
+		$hook = $wp_filter['nocache_headers'] ?? null;
+		unset( $wp_filter['nocache_headers'] );
+		try {
+			return wp_get_nocache_headers()['Cache-Control'] ?? null;
+		} finally {
+			if ( null !== $hook ) {
+				$wp_filter['nocache_headers'] = $hook; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Put back as it was.
+			}
+		}
 	}
 
 	/**

@@ -90,15 +90,14 @@ final class Feeds {
 		$managed = array_filter( $plugin->schema->collections(), static fn ( array $spec ): bool => ( $spec['editor'] ?? true ) && isset( $spec['wp']['postType'] ) );
 		if ( array() === $managed ) {
 			// Core answers every feed itself: only one whose code asked for no caching is ours to mark.
-			add_action(
-				'template_redirect',
-				static function (): void {
-					if ( is_feed() && \SpacePress\Render\Cache::asked() ) {
-						\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
-					}
-				},
-				PHP_INT_MAX
-			);
+			$mark = static function (): void {
+				if ( is_feed() && \SpacePress\Render\Cache::asked() ) {
+					\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+				}
+			};
+			add_action( 'template_redirect', $mark, PHP_INT_MAX, 0 );
+			// As below: a site that serves no theme never reaches `template_redirect`.
+			add_action( 'wp', static fn () => wp_using_themes() || $mark(), PHP_INT_MAX, 0 );
 			return;
 		}
 		// After KindUrls::request (10), which resolves the kind or term a feed address names.

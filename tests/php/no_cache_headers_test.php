@@ -128,8 +128,15 @@ add_shortcode( 'asks', static function (): string {
 	nocache_headers();
 	return '<p>Shortcode</p>';
 } );
+function test_once( callable $call ): void {
+	if ( ! isset( $GLOBALS['test_once'] ) ) {
+		$GLOBALS['test_once'] = true;
+		$call();
+	}
+}
+add_filter( 'wp_using_themes', static fn ( bool $use ): bool => $use && ! isset( $_SERVER['HTTP_X_TEST_NO_THEME'] ) );
 // A plugin that acts on one hook: `X-Test-Plugin: <hook> <what>`.
-foreach ( array( 'init', 'wp_headers', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
 		[$on, $what] = explode( ' ', ( $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) . ' ' );
 		if ( $on !== $hook ) {
@@ -142,6 +149,18 @@ foreach ( array( 'init', 'wp_headers', 'wp', 'template_redirect', 'wp_head', 'wp
 			'public'  => header( 'Cache-Control: public, max-age=86400' ),
 			'cookie'  => setcookie( 'seen', '1' ),
 			'filter'  => $value['Cache-Control'] = 'private',
+			// Inside the filter itself: once, or it would call itself for ever.
+			'nested'  => test_once( 'nocache_headers' ),
+			// WordPress's own value, computed and not sent, while it computes the same.
+			'reads'   => test_once( 'wp_get_nocache_headers' ),
+			// What a request before this one, in the same process, leaves behind.
+			'before'  => ( static function (): void {
+				nocache_headers();
+				if ( ! \SpacePress\Render\Cache::asked() ) {
+					throw new LogicException( 'the request before did not ask' );
+				}
+				header_remove();
+			} )(),
 		};
 		return $value;
 	}, 0 );
@@ -157,11 +176,30 @@ wp_insert_post(
 		'post_status' => 'publish',
 	)
 );
+// A WordPress Page with a password at an address the app serves.
+$parent = wp_insert_post(
+	array(
+		'post_type'   => 'page',
+		'post_title'  => 'Items',
+		'post_name'   => 'items',
+		'post_status' => 'publish',
+	)
+);
+wp_insert_post(
+	array(
+		'post_type'     => 'page',
+		'post_parent'   => $parent,
+		'post_title'    => 'Locked',
+		'post_name'     => 'locked',
+		'post_status'   => 'publish',
+		'post_password' => 'pw',
+	)
+);
 $site->actAs( null );
 $site->startServer();
 $url    = $site->url();
-$answer = static function ( string $path, string $plugin = '' ) use ( $url ): array {
-	$response = wpHttp( $url . $path, headers: '' === $plugin ? array() : array( "X-Test-Plugin: $plugin" ) );
+$answer = static function ( string $path, string $plugin = '', string ...$headers ) use ( $url ): array {
+	$response = wpHttp( $url . $path, headers: '' === $plugin ? $headers : array( "X-Test-Plugin: $plugin", ...$headers ) );
 	return array(
 		$response['status'],
 		implode( ' + ', $response['headers']['cache-control'] ?? array() ),
@@ -193,12 +231,24 @@ foreach ( array( 'init', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as 
 		eq( "and one WordPress has no post for, $what on $hook", $answer( '/items/one/', "$hook $what" ), $kept );
 	}
 }
+// On an address WordPress has no post for, it sends the same headers itself, at the same moments.
+foreach ( array( 'nocache_headers filter', 'nocache_headers session', 'nocache_headers nested', 'wp_headers filter', 'wp_headers asks', 'wp_headers session' ) as $plugin ) {
+	eq( "a page WordPress has no post for is private after $plugin", $answer( '/items/one/', $plugin ), $kept );
+	eq( "and a missing page, $plugin", $answer( '/no/such/page/', $plugin ), array( 404, $private, 'no-cache', 'cancel' ) );
+}
+eq( 'reading the headers is not asking', $answer( '/items/one/', 'nocache_headers reads' ), $public );
+eq( 'nor is what an earlier request in the process asked', $answer( '/items/one/', 'init before' ), $public );
+$cookie = wpCookieHeader( wpLoginCookie( 1 ) );
+eq( 'WordPress asks for a post with a password', $answer( '/items/locked/' ), $kept );
+eq( 'a signed-in visitor\'s page is private', $answer( '/items/one/', '', $cookie ), $kept );
 eq( 'and when a wp_headers filter asks', $answer( '/plain/', 'wp_headers filter' ), $kept );
 eq( 'a plugin cannot make a private page public', $answer( '/asks/', 'template_redirect public' ), $kept );
 eq( 'nor lengthen a public one', $answer( '/plain/', 'template_redirect public' ), $public );
 eq( 'a missing page is private when a plugin asks', $answer( '/no/such/page/', 'wp asks' ), array( 404, $private, 'no-cache', 'cancel' ) );
 eq( 'a redirect too', $answer( '/plain', 'wp asks' ), array( 301, $private, 'no-cache', 'cancel' ) );
 eq( 'a feed too', $answer( '/feed/', 'wp asks' ), $kept );
+eq( 'and one on a site that serves no theme', $answer( '/feed/', 'wp asks', 'X-Test-No-Theme: 1' ), $kept );
+eq( 'which otherwise carries no policy of its own', $answer( '/feed/', '', 'X-Test-No-Theme: 1' ), array( 200, '', null, 'keep' ) );
 eq( 'the twin of a page that asks too', $answer( '/asks.md' ), $kept );
 eq( '/llms.txt too', $answer( '/llms.txt', 'init asks' ), $kept );
 eq( 'and a route handler\'s public answer', $answer( '/data.json', 'init asks' ), $kept );

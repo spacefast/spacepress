@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { SpacepressAdminClient, type AdminRequest } from "./client.js";
 import { CollectionList } from "./components/CollectionList.js";
+import { NewDocumentView } from "./components/CollectionScreens.js";
 import { AdminClientProvider } from "./components/context.js";
 import { DocumentForm } from "./components/DocumentForm.js";
 import { fromEditor, isEditable, toEditor } from "./components/richText.js";
@@ -269,6 +270,63 @@ test("a calendar day is the same day in every time zone", async () => {
     </AdminClientProvider>,
   );
   await screen.findByText(new Date(2026, 11, 6).toLocaleDateString(undefined, { dateStyle: "medium" }));
+});
+
+test("a new record whose links failed to save says so, and saving again finishes it", async () => {
+  const writes: Array<[string | undefined, string]> = [];
+  const created: Row[] = [];
+  let reachable = false;
+  const schema = parseDescribedSchema({
+    globals: {},
+    kinds: {
+      trips: {
+        type: "post",
+        primaryKey: "id",
+        title: "title",
+        access: { create: "admin", update: "admin" },
+        columns: {
+          id: { type: "integer", autoIncrement: true },
+          title: { type: "text" },
+          moodIds: { ...moodIds, default: { value: [3] } },
+        },
+      },
+    },
+  });
+  const client = new SpacepressAdminClient({
+    role: "admin",
+    native: { trips: { path: "/wp/v2/sp_trips" } },
+    transport: {
+      // An older SpacePress: WordPress's route answers without saving the links.
+      async request({ method, path }) {
+        if (!method || method === "GET") return { status: 200, headers: {}, body: { data: [] } };
+        writes.push([method, path]);
+        if (path.startsWith("/wp/v2/")) {
+          return { status: 200, headers: {}, body: { id: 8, title: { raw: "Trip" }, meta: { moodIds: [] } } };
+        }
+        if (!reachable) throw new Error("Failed to fetch");
+        return { status: 200, headers: {}, body: { data: { id: 8, moodIds: [3] } } };
+      },
+    },
+  });
+  render(
+    <AdminClientProvider client={client}>
+      <NewDocumentView collection={schema.collections.trips!} onCreated={(row) => { created.push(row); }} />
+    </AdminClientProvider>,
+  );
+  await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Trip");
+  const save = screen.getByRole("button", { name: /^Create/ });
+  await userEvent.click(save);
+  await screen.findByText(/linked records weren’t saved/);
+  expect(created).toEqual([]);
+  reachable = true;
+  await userEvent.click(save);
+  await waitFor(() => expect(created).toMatchObject([{ id: 8, moodIds: [3] }]));
+  expect(writes).toEqual([
+    ["POST", "/wp/v2/sp_trips"],
+    ["PATCH", "/spacepress/v1/trips/8"],
+    ["POST", "/wp/v2/sp_trips/8"],
+    ["PATCH", "/spacepress/v1/trips/8"],
+  ]);
 });
 
 describe("rich text", () => {

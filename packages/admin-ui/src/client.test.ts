@@ -555,9 +555,7 @@ describe("@spacepress/admin-ui client & transports", () => {
       ["PATCH", "/spacepress/v1/trips/8"],
     ]);
     expect(calls[1]!.body).toEqual({ moodIds: [7, 3] });
-    // A record that was created is never reported as failed, or a second try would add another.
     reachable = false;
-    expect(await client.save(trips, { title: "New", moodIds: [9] })).toMatchObject({ id: 8, moodIds: [7, 3] });
     await expect(client.save(trips, { moodIds: [9] }, "8")).rejects.toThrow("Failed to fetch");
     calls.length = 2;
     keepsLinks = true;

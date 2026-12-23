@@ -86,6 +86,18 @@ export function formatErrorMessage(error: unknown): string {
   }
 }
 
+/** A new record was created, but not its links. Saving again must update `row`, not create another. */
+export class LinksNotSavedError extends Error {
+  readonly row: Row;
+  constructor(row: Row, cause: unknown) {
+    super(
+      `The record was created, but its linked records weren’t saved. Save again to finish. (${formatErrorMessage(cause)})`,
+    );
+    this.name = "LinksNotSavedError";
+    this.row = row;
+  }
+}
+
 export function unwrapEnvelope(value: unknown): unknown {
   if (!isRow(value)) return value;
   return "data" in value ? value.data : value;
@@ -735,9 +747,7 @@ export class SpacepressAdminClient {
     if (!isNative) return this.fromFacadeRecord(c, payload);
     const saved = this.fromNative(c, payload);
     return this.saveDroppedLinks(c, values, saved).catch((error: unknown) => {
-      if (id) throw error;
-      // The record exists: reporting a failure would have it created again.
-      return saved;
+      throw id ? error : new LinksNotSavedError(saved, error);
     });
   }
 

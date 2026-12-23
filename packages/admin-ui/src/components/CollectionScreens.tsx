@@ -3,7 +3,7 @@ import { Button, Icon, ButtonLink, Text } from "@wordpress/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
-import { AdminApiError, type SpacepressAdminClient } from "../client.js";
+import { AdminApiError, LinksNotSavedError, type SpacepressAdminClient } from "../client.js";
 import {
   allowed, authorDisplayName, defaults, hasPostAuthor, isAuthorId, isRow, singularLabel,
   type Collection, type Row,
@@ -208,8 +208,11 @@ export function NewDocumentView({
   const canCreate = client.canCreate(c);
   const [createdRow, setCreatedRow] = useState<Row | null>(null);
   const createdRowRef = useRef<Row | null>(null);
+  // Created, but not with all its links: saving again updates it.
+  const unfinishedRef = useRef<Row | null>(null);
   useEffect(() => {
     createdRowRef.current = null;
+    unfinishedRef.current = null;
     setCreatedRow(null);
   }, [c.name]);
   const submit = useCallback(
@@ -217,7 +220,13 @@ export function NewDocumentView({
       if (createdRowRef.current) {
         return createdRowRef.current;
       }
-      const result = await client.save(c, values);
+      const unfinished = unfinishedRef.current;
+      const result = await client
+        .save(c, values, unfinished ? String(unfinished[c.primaryKey]) : undefined)
+        .catch((error: unknown) => {
+          if (error instanceof LinksNotSavedError) unfinishedRef.current = error.row;
+          throw error;
+        });
       createdRowRef.current = result;
       setCreatedRow(result);
       return result;

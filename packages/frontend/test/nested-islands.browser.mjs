@@ -17,12 +17,15 @@ test('an island inside another one\'s children reads its context and keeps its s
     'package.json': '{"name":"nested","private":true,"type":"module"}',
     'sp/components/store.tsx': 'import { createContext } from "react"; export const Store = createContext<{ n: number; add: () => void }>({ n: -1, add() {} });',
     'sp/components/Outer.tsx': '"use client"; import { useState } from "react"; import { Store } from "./store"; export function Outer({ children, label }: any) { const [n, set] = useState(0); return <Store.Provider value={{ n, add: () => set((x) => x + 1) }}><b id="label">{label}</b>{children}</Store.Provider>; }',
+    'sp/components/Slow.tsx': '"use client"; import { Suspense, use, useState } from "react"; import { Store } from "./store"; const wait = new Map<number, Promise<number>>(); function Panel({ n }: any) { if (!wait.has(n)) wait.set(n, new Promise((done) => setTimeout(() => done(n), 150))); return <i id="panel">{use(wait.get(n)!)}</i>; } export function Slow({ children }: any) { const [n, set] = useState(0); return <Store.Provider value={{ n: 7, add() {} }}><button id="open" onClick={() => set(n + 1)}>open</button><Suspense fallback={<u id="wait">wait</u>}>{n > 0 && <Panel n={n} />}{children}</Suspense></Store.Provider>; }',
+    'sp/components/Twice.tsx': '"use client"; import { Store } from "./store"; export function Twice({ children }: any) { return <Store.Provider value={{ n: 3, add() {} }}><nav>{children}</nav><aside>{children}</aside></Store.Provider>; }',
+    'sp/components/Moody.tsx': '"use client"; export function Moody({ ok }: any) { if (!ok && typeof document !== "undefined") throw new Error("moody"); return <i id="moody">fine</i>; }',
     'sp/components/Bad.tsx': '"use client"; import { useEffect } from "react"; export function Bad() { useEffect(() => { throw new Error("bad island"); }, []); return <i id="bad">bad</i>; }',
     'sp/components/Field.tsx': '"use client"; import { useState } from "react"; export function Field() { const [v, set] = useState(""); return <label><input id="field" value={v} onChange={(e) => set(e.target.value)} /><b id="echo">{v}</b></label>; }',
     'sp/components/Inner.tsx': '"use client"; import { useContext, useState } from "react"; import { Store } from "./store"; export function Inner({ name }: any) { const { n, add } = useContext(Store); const [own, set] = useState(0); return <button id={name} onClick={() => { add(); set(own + 1); }}>{name} {n} {own}</button>; }',
   });
   const island = (name, loading) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, loading, ssrCases: [{ key: 'k', props: name === 'Inner' ? { name: 'a' } : name === 'Outer' ? { label: 'x' } : {}, hasChildren: name === 'Outer' }] });
-  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['Outer', 'Inner', 'Bad', 'Field'].map((name) => island(name)) });
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['Outer', 'Inner', 'Bad', 'Field', 'Slow', 'Twice', 'Moody'].map((name) => island(name)) });
   const html = Object.fromEntries(Object.entries(manifest).map(([name, entry]) => [name, entry.ssr.k]));
   const inner = (name) => `<div data-sp-react-island="demo/Inner" data-sp-props='{"name":"${name}"}' ${name === 'a' ? `data-sp-ssr="1">${html['demo/Inner']}` : '>'}</div>`;
   const slot = `<p>server text</p>${inner('a')}${inner('c')}`;
@@ -38,6 +41,11 @@ test('an island inside another one\'s children reads its context and keeps its s
     later: `<div style="height:3000px"></div>${wrap(inner('a'), ' data-sp-loading="visible"')}${['Outer', 'Inner'].map(script).join('')}`,
     missing: wrap(inner('a')) + '<img src="/slow.png"><script type="module" src="/gone.js"></script>' + script('Inner'),
   };
+  const other = (name, inside) => `<div data-sp-react-island="demo/${name}" data-sp-props='{}' data-sp-has-children="1"><sp-slot style="display:contents">${inside}</sp-slot></div>`;
+  pages.suspense = other('Slow', inner('a')) + ['Slow', 'Inner'].map(script).join('');
+  pages.twice = other('Twice', inner('a')) + ['Twice', 'Inner'].map(script).join('');
+  pages.moody = wrap('<div data-sp-react-island="demo/Moody" data-sp-props="{}"></div>') + ['Outer', 'Moody'].map(script).join('');
+  pages.home = `<main></main>${inner('b')}${script('Inner')}`;
   const held = [];
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://x');
@@ -106,6 +114,47 @@ test('an island inside another one\'s children reads its context and keeps its s
     const page = await open('missing');
     await shows(page, 'a', 'a -1 0');
     assert.notEqual(await page.evaluate(() => document.readyState), 'complete');
+    await page.close();
+  });
+  await t.test('one inside a Suspense boundary survives its fallback', async () => {
+    const page = await open('suspense');
+    await shows(page, 'a', 'a 7 0');
+    await page.click('#a');
+    await shows(page, 'a', 'a 7 1');
+    for (const n of ['1', '2']) {
+      await page.click('#open');
+      await shows(page, 'panel', n);
+      await shows(page, 'a', 'a 7 1');
+      assert.equal(await page.locator('#a').isVisible(), true);
+    }
+    await page.close();
+  });
+  await t.test('children placed twice mount each island once', async () => {
+    const page = await open('twice');
+    await shows(page, 'a', 'a 3 0');
+    await page.click('#a');
+    await shows(page, 'a', 'a 3 1');
+    assert.equal(await page.locator('button').count(), 1);
+    await page.close();
+  });
+  await t.test('one that threw is tried again with new props', async () => {
+    const page = await open('moody');
+    await page.waitForFunction(() => document.querySelector('[data-sp-react-island="demo/Moody"]').dataset.spHydrated === '1', null, { timeout: 5000 });
+    await page.evaluate(() => { document.querySelector('[data-sp-react-island="demo/Moody"]').dataset.spProps = '{"ok":true}'; });
+    await shows(page, 'moody', 'fine');
+    await page.close();
+  });
+  await t.test('after a navigation, one inside waits for the outer script', async () => {
+    const page = await open('home');
+    await shows(page, 'b', 'b -1 0');
+    await page.waitForFunction(() => document.readyState === 'complete');
+    await page.evaluate((html) => { document.querySelector('main').innerHTML = html; }, wrap(inner('a')));
+    await page.waitForTimeout(200);
+    await page.addScriptTag({ type: 'module', url: manifest['demo/Outer'].scripts[0] });
+    await shows(page, 'a', 'a 0 0');
+    // And doesn't wait for one that never comes.
+    await page.evaluate((html) => { document.querySelector('main').innerHTML = html; }, other('Gone', inner('c')));
+    await shows(page, 'c', 'c -1 0');
     await page.close();
   });
 });

@@ -1,5 +1,6 @@
 // Parsing, walking and position-based edits. Untouched source keeps its formatting.
 import { parse } from '@babel/parser';
+import { bound, isType, reachable, units, uses } from './scope.mjs';
 
 export class ImportError extends Error {}
 
@@ -193,10 +194,6 @@ export function evaluate(root, rootScope, text) {
   try { return visit(root, null, rootScope); } catch (error) { if (error === NONE) return undefined; throw error; }
 }
 
-const TYPED = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion', 'TSInstantiationExpression', 'TSEnumDeclaration', 'TSExportAssignment', 'TSParameterProperty', 'TSEnumMember', 'TSEnumBody', 'TSModuleDeclaration', 'TSModuleBlock', 'TSImportEqualsDeclaration', 'TSExternalModuleReference']);
-/** Whether a node exists only for the type checker. */
-export const isType = (node) => /^TS/.test(node.type) && !TYPED.has(node.type);
-
 const boundBy = (node, out = new Set()) => {
   if (!node) return out;
   if (node.type === 'Identifier') out.add(node.name);
@@ -284,6 +281,8 @@ export function runsCode(program, statement) {
   };
   let found = false;
   walk(statement, (node, [parent]) => {
+    // `list.map(check)` runs check now.
+    if (node.type === 'Identifier' && /^(Optional)?CallExpression$/.test(parent?.type ?? '') && parent.arguments.includes(node) && QUIET_METHODS.test(unwrap(parent.callee).property?.name ?? '') && !/^(String|Number|Boolean|parseInt|parseFloat)$/.test(node.name)) found = true;
     if (found || /^TS/.test(node.type)) return /^TS(As|Satisfies|NonNull)Expression$/.test(node.type) ? undefined : false;
     if (isFunction(node) || /^(Object|Class)(Private)?Method$/.test(node.type)) {
       // A callback given to an array method runs now. Other functions run later.
@@ -298,65 +297,47 @@ export function runsCode(program, statement) {
 const DECLARES = /^(Import|Export|Variable|Function|Class|TS\w*|Empty)(Named|Default|All)?(Declaration|Statement)$/;
 /** Module-level code that runs for its effect: bare statements, and results nobody reads. */
 export function effects(program, except) {
+  const { found } = uses(program);
   return program.body.filter((statement) => {
-    if (statement === except) return false;
-    const callee = statement.expression?.type === 'CallExpression' ? statement.expression.callee : undefined;
-    if (callee?.object?.name === 'console' && statement.expression.arguments.every((item) => !runsCode(program, item))) return false;
+    if (statement === except || quietLog(program, statement)) return false;
     if (!DECLARES.test(statement.type)) return statement.expression?.type !== 'AssignmentExpression' || statement.expression.left.property?.name !== 'displayName';
-    if (/^(Import|Export|Function|TS|Empty)/.test(statement.type) || !runsCode(program, statement)) return false;
-    const names = statement.id ? [statement.id.name] : statement.declarations.flatMap((item) => [...references(item.id)]);
-    return !program.body.some((other) => other !== statement && names.some((name) => references(other).has(name)));
+    if (/^(Import|Export|Function|TS|Empty)/.test(statement.type)) return false;
+    return units(statement).some((unit) => { const names = bound(unit); return runsCode(program, unit) && !found.some((use) => use.part !== unit && !use.write && names.has(use.name)); });
   });
 }
-
+const quietLog = (program, statement) => logs(statement) && statement.expression.arguments.every((item) => !runsCode(program, item));
 const logs = (statement) => statement.type === 'ExpressionStatement' && statement.expression.type === 'CallExpression' && statement.expression.callee.object?.name === 'console';
 export const LOADS = 'this code runs when the file loads, and may be a check. Move it into the function that needs it';
 
-/** Removes module-level code that nothing in `roots` reaches. Returns the names still used. */
+/** Removes module-level code that nothing in `roots` reaches, one declared name at a time. Returns the names still used. */
 export function shake({ program }, roots, edits, dropped, { styles = true, except, refuse } = {}) {
-  const owners = new Map();
-  for (const statement of program.body) {
-    if (statement.type === 'ImportDeclaration') continue;
-    const node = statement.declaration ?? statement;
-    for (const name of node.type === 'VariableDeclaration' ? node.declarations.flatMap((item) => [...references(item.id)]) : node.id ? [node.id.name] : []) owners.set(name, statement);
-  }
-  const used = new Set();
-  const kept = new Set();
-  const queue = [...roots];
-  while (queue.length) for (const name of references(queue.pop())) {
-    if (used.has(name)) continue;
-    used.add(name);
-    const owner = owners.get(name);
-    if (owner && owner !== except && !kept.has(owner)) { kept.add(owner); queue.push(owner); }
-  }
-  // Types come along for the checker. They can't carry a value, so they never keep a value alive.
-  const typeOwners = new Map(program.body.filter((item) => isType(item.declaration ?? item)).map((item) => [(item.declaration ?? item).id?.name, item]));
-  const typed = new Set();
-  const reached = [...kept, ...roots];
-  while (reached.length) for (const name of mentioned(reached.pop())) {
-    if (typed.has(name)) continue;
-    typed.add(name);
-    const owner = typeOwners.get(name);
-    if (owner && !kept.has(owner)) { kept.add(owner); reached.push(owner); }
-  }
+  const { kept, used, typed } = reachable(program, roots, { except });
+  const inRoot = (node) => roots.some((root) => (root.start >= node.start && root.end <= node.end) || (root.start <= node.start && root.end >= node.end));
   for (const statement of program.body) {
     if (statement === except) continue;
-    if (statement.type === 'ImportDeclaration' && statement.specifiers.length && !statement.specifiers.some((item) => used.has(item.local.name)) && statement.specifiers.some((item) => typed.has(item.local.name))) {
-      // Used only as a type. Said out loud, so no bundler follows it.
-      if (statement.importKind !== 'type') edits.replace(statement.start, statement.start + 'import'.length, 'import type');
-      continue;
-    }
-    if (statement.type === 'ImportDeclaration' && statement.specifiers.some((item) => used.has(item.local.name))) {
-      // Names only the removed code used go too.
-      const idle = statement.specifiers.filter((item) => item.type === 'ImportSpecifier' && !used.has(item.local.name) && !typed.has(item.local.name));
-      for (const item of idle) { const comma = /^\s*,/.exec(edits.text.slice(item.end)); edits.replace(item.start, item.end + (comma?.[0].length ?? 0), ''); }
-      continue;
-    }
     if (statement.type === 'ImportDeclaration') {
-      if (statement.specifiers.length ? !statement.specifiers.some((item) => used.has(item.local.name)) : !styles) { dropped.add(statement); edits.remove(statement); }
-    } else if (!kept.has(statement) && !roots.some((root) => root.start >= statement.start && root.end <= statement.end)) {
-      if (refuse && runsCode(program, statement) && !logs(statement)) refuse(statement, LOADS);
-      dropped.add(statement); edits.remove(statement); }
+      if (!statement.specifiers.length) { if (!styles) { dropped.add(statement); edits.remove(statement); } continue; }
+      const live = statement.specifiers.filter((item) => used.has(item.local.name));
+      const types = statement.specifiers.filter((item) => !live.includes(item) && typed.has(item.local.name));
+      if (!live.length && !types.length) { dropped.add(statement); edits.remove(statement); continue; }
+      // Used only as a type. Said out loud, so no bundler follows it.
+      if (!live.length) { if (statement.importKind !== 'type') edits.replace(statement.start, statement.start + 'import'.length, 'import type'); continue; }
+      cut(edits, statement.specifiers.filter((item) => item.type === 'ImportSpecifier'), (item) => !live.includes(item) && !types.includes(item));
+      continue;
+    }
+    const list = units(statement);
+    const gone = list.filter((unit) => !kept.has(unit) && !inRoot(unit));
+    for (const unit of gone) if (refuse && runsCode(program, unit) && !logs(statement)) refuse(unit, LOADS);
+    if (gone.length === list.length) { dropped.add(statement); edits.remove(statement); } else if (gone.length) { for (const unit of gone) dropped.add(unit); cut(edits, list, (unit) => gone.includes(unit)); }
   }
   return used;
+}
+/** Takes items out of a comma list, and the commas that held them. */
+function cut(edits, list, goes) {
+  let last;
+  list.forEach((item, i) => {
+    if (!goes(item)) { last = item; return; }
+    const next = list[i + 1];
+    if (next) edits.replace(item.start, next.start, ''); else if (last) edits.replace(last.end, item.end, ''); else edits.replace(item.start, item.end, '');
+  });
 }

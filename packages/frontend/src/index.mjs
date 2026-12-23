@@ -552,13 +552,15 @@ register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island
 
 // Every entry in a build shares one observer, including when a router region reuses
 // the same element for a different island.
-const reactRootsSource = `import { Component, createElement, Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+const reactRootsSource = `import { Component, createElement, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
 const components = new Map();
 const roots = new WeakMap();
 const waiting = new Set();
+// Islands that came with a navigation rather than with the document.
+const arrived = new WeakSet();
 const selector = "[data-sp-react-island]";
 
 const none = [];
@@ -566,20 +568,30 @@ let guestCount = 0;
 
 // An island among another island's server children renders through that island's slot. It is then
 // inside whatever the outer component puts around its children, so React contexts reach it.
-function Guest({ el, tree }) {
-  const [ready, setReady] = useState(false);
-  const typed = useRef(null);
-  useLayoutEffect(() => { typed.current = readFields(el); el.replaceChildren(); setReady(true); }, [el]);
-  useLayoutEffect(() => { if (ready && typed.current) { writeFields(el, typed.current); typed.current = null; } }, [ready, el]);
-  return ready ? createPortal(createElement(GuestBoundary, null, tree), el) : null;
+function Guest({ guest, tree }) {
+  const { el } = guest;
+  const [ready, setReady] = useState(guest.taken);
+  // React runs these again when a Suspense boundary shows its children once more. The server's HTML
+  // is only there the first time.
+  useLayoutEffect(() => {
+    if (guest.taken) return;
+    guest.taken = true;
+    guest.typed = readFields(el);
+    el.replaceChildren();
+    setReady(true);
+  }, [guest, el]);
+  useLayoutEffect(() => { if (ready && guest.typed) { writeFields(el, guest.typed); guest.typed = null; } }, [ready, guest, el]);
+  return ready ? createPortal(createElement(GuestBoundary, { tree }), el) : null;
 }
 
-// Each island used to be its own root. One that throws must still leave the others on the page.
+// Each island used to be its own root. One that throws must still leave the others on the page, and
+// gets another try when its props change.
 class GuestBoundary extends Component {
-  constructor(props) { super(props); this.state = { failed: false }; }
+  constructor(props) { super(props); this.state = { failed: false, tree: props.tree }; }
+  static getDerivedStateFromProps({ tree }, state) { return tree === state.tree ? null : { failed: false, tree }; }
   static getDerivedStateFromError() { return { failed: true }; }
   componentDidCatch(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
-  render() { return this.state.failed ? null : this.props.children; }
+  render() { return this.state.failed ? null : this.props.tree; }
 }
 
 // What a visitor typed into the server's HTML before the script ran.
@@ -612,21 +624,29 @@ function writeFields(el, { shape, changed, active, range }) {
 }
 
 function guestRoot(host, el) {
-  const key = "sp-" + ++guestCount;
+  const guest = { el, key: "sp-" + ++guestCount, taken: false, typed: null };
   const set = (guests) => { host.guests = guests; for (const run of host.listeners) run(); };
   return {
     render(tree) {
-      const guest = { el, key, tree };
-      set(host.guests.some((item) => item.key === key) ? host.guests.map((item) => item.key === key ? guest : item) : [...host.guests, guest]);
+      const item = { guest, tree };
+      set(host.guests.some((one) => one.guest === guest) ? host.guests.map((one) => one.guest === guest ? item : one) : [...host.guests, item]);
     },
-    unmount() { set(host.guests.filter((item) => item.key !== key)); },
+    unmount() { set(host.guests.filter((one) => one.guest !== guest)); },
   };
 }
 
 function ServerSlot({ html, slot, host }) {
   const guests = useSyncExternalStore(host.subscribe, () => host.guests, () => none);
+  // A component can place its children twice. The server's HTML is in one place only, and so are the
+  // islands in it. An effect keeps its claim while a Suspense boundary hides this.
+  const [me] = useState(() => ({}));
+  const owner = useSyncExternalStore(host.subscribe, () => host.owner, () => null);
+  useEffect(() => {
+    if (!host.owner) { host.owner = me; for (const run of [...host.listeners]) run(); }
+  }, [host, me, owner]);
+  useEffect(() => () => { if (host.owner === me) { host.owner = null; for (const run of [...host.listeners]) run(); } }, [host, me]);
   return createElement(Fragment, null, createElement(SlotContent, { html, slot }),
-    guests.map(({ el, key, tree }) => createElement(Guest, { el, key, tree })));
+    owner === me ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree })) : null);
 }
 
 function SlotContent({ html, slot }) {
@@ -672,10 +692,20 @@ function findHost(el) {
   const host = roots.get(at);
   if (host?.root) return host;
   if (at.dataset.spLoading) return null;
-  if (!host) return settled ? null : undefined;
+  if (!host) return settled && !expected(at) ? null : undefined;
   if (host.policy && host.policy !== "eager") return null;
   render(at, host);
   return host.root ? host : settled ? null : undefined;
+}
+
+// After a navigation the outer island's script is still on its way. The ones inside give it a moment.
+const WAIT = 3000;
+const since = new WeakMap();
+function expected(at) {
+  if (at.dataset.spReactIsland && components.has(at.dataset.spReactIsland)) return true;
+  if (!arrived.has(at)) return false;
+  if (!since.has(at)) { since.set(at, Date.now()); setTimeout(retry, WAIT + 10); }
+  return Date.now() - since.get(at) < WAIT;
 }
 
 function render(el, state) {
@@ -776,7 +806,7 @@ function update(el) {
   }
   if (!island) return;
   const listeners = new Set();
-  const state = { island, policy, guests: none, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
+  const state = { island, policy, guests: none, owner: null, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
   roots.set(el, state);
   el.dataset.spScheduled = "1";
   state.cancel = scheduleNode(el, policy, () => {
@@ -804,6 +834,7 @@ function observe() {
       if (change.type === "attributes") affected.add(change.target);
       for (const node of change.removedNodes) collect(node);
       for (const node of change.addedNodes) {
+        if (settled && node.nodeType === 1) for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) arrived.add(el);
         collect(node);
         if (node.localName === "sp-slot" && roots.has(change.target)) affected.add(change.target);
       }

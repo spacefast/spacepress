@@ -4,7 +4,7 @@ import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/pro
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 const metadata = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-const help = `Create SpacePress ${metadata.version}\n\nUsage: npm create spacepress@${metadata.version} <directory> [-- --no-install] [-- --dir <app-dir>]\n\nCreates a starter site with pages and sample content, served by WordPress. Installs npm dependencies\nunless --no-install is supplied, then writes AGENTS.md, .mcp.json and skills for coding\nagents (spacepress init). Existing destinations are never overwritten.\n\nOptions:\n  --dir <folder>   App directory inside the project (default: sp)\n  --no-install     Skip npm install\n\nNext: cd <directory> && npm run dev\nTo convert a Next.js or TanStack Start app, run npx create-spacepress@${metadata.version} --import in its folder.\nOptions: --dry-run, --no-install, --allow-dirty, --json.\n\nRequires Node.js 22+ and npm. No Rust toolchain or Docker required.\n`;
+const help = `Create SpacePress ${metadata.version}\n\nUsage: npm create spacepress@${metadata.version} <directory> [-- --no-install] [-- --dir <app-dir>]\n\nCreates a starter site with pages and sample content, served by WordPress. Installs npm dependencies\nunless --no-install is supplied, then writes AGENTS.md, .mcp.json and skills for coding\nagents (spacepress init). Existing destinations are never overwritten.\n\nOptions:\n  --dir <folder>   App directory inside the project (default: sp)\n  --no-install     Skip npm install\n\nNext: cd <directory> && npm run dev\nTo convert a Next.js or TanStack Start app, run npx create-spacepress@${metadata.version} --import in its folder.\nOptions: --dry-run, --no-install, --allow-dirty, --json. To put the app back, run it with --undo-import.\n\nRequires Node.js 22+ and npm. No Rust toolchain or Docker required.\n`;
 
 // Generate the agent files from the app's config with its installed compiler, or SP_BIN.
 async function agentFiles(destination, installed) {
@@ -34,9 +34,9 @@ function packageName(directory) {
 async function main() {
   const args = process.argv.slice(2).filter((arg) => arg !== '--');
   if (args.length === 1 && ['--version', '-v'].includes(args[0])) { process.stdout.write(`${metadata.version}\n`); return; }
-  if (args[0] === '--import' && !args.includes('--help')) {
+  if (['--import', '--undo-import'].includes(args[0]) && !args.includes('--help')) {
     const { importApp } = await import('../lib/import/index.mjs');
-    process.exitCode = await importApp(args.slice(1), metadata.version);
+    process.exitCode = await importApp(args[0] === '--import' ? args.slice(1) : args, metadata.version);
     return;
   }
   if (!args.length || args.includes('--help') || args.includes('-h')) { process.stdout.write(help); return; }

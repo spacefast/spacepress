@@ -7,7 +7,7 @@ import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
 import { isScript, isStyle, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
-import { values } from './types.mjs';
+import { liveNames } from './scope.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
 /** A file the import adds to the project, kept as real source beside this one. */
@@ -95,8 +95,7 @@ export function browserModule(plan, file, { prepare } = {}) {
   const dropped = new Set();
   prepare?.(edits, module, dropped);
   const at = (node) => `${file}:${line(module.text, node.start)}`;
-  const used = new Set();
-  for (const statement of module.program.body) if (statement.type !== 'ImportDeclaration' && !dropped.has(statement)) for (const name of values(statement)) used.add(name);
+  const used = liveNames(module.program, dropped);
   // An import nothing runs is a type, whether or not it says so.
   const runs = (specifier) => specifier.importKind !== 'type' && used.has(specifier.local.name);
   const live = (item) => !item.typeOnly && !dropped.has(item.node) && (item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some(runs));

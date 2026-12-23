@@ -7,7 +7,7 @@ import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, pr
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
-import { values } from './types.mjs';
+import { liveNames } from './scope.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { native } from './native.mjs';
 import { convertStyle } from './styles.mjs';
@@ -160,8 +160,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   walk(program, (node) => { if (node.type === 'BlockStatement' && node.directives?.some((item) => item.value.value === 'use server')) block(node, 'this function is a server action. Move it into a mutation() in sp/server.ts, with an access rule, and use it as the form\'s action'); });
 
   // An import nothing runs is a type, whether or not it says so.
-  const live = new Set();
-  for (const statement of program.body) if (statement.type !== 'ImportDeclaration' && !dropped.has(statement)) for (const name of values(statement)) live.add(name);
+  const live = liveNames(program, dropped);
   for (const item of traced(module)) {
     const { node, source: spec, target } = item;
     if (node?.type === 'ImportDeclaration' && !target && !FRAMEWORK.test(spec) && spec !== 'react' && node.specifiers.length && !node.specifiers.some((part) => live.has(part.local.name))) item.typeOnly = true;

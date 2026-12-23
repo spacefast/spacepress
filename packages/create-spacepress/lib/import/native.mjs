@@ -6,7 +6,7 @@ import { posix } from 'node:path';
 import { Edits, isFunction, line } from './ast.mjs';
 import { claim } from './claim.mjs';
 import { isStyle, slug } from './project.mjs';
-import { values } from './types.mjs';
+import { liveNames, uses } from './scope.mjs';
 
 const HOOKS = new Set(['useState', 'useEffect', 'useRef']);
 
@@ -22,9 +22,8 @@ export function native(plan, file, name, styleFile) {
   const fn = statement?.declaration;
   if (!isFunction(fn) || !/^[A-Z]/.test(fn.id?.name ?? '')) return undefined;
   if (program.body.some((item) => item !== statement && /^Export/.test(item.type) && item.exportKind !== 'type')) return undefined;
-  const used = new Set();
-  for (const item of program.body) if (item.type !== 'ImportDeclaration') for (const one of values(item)) used.add(one);
-  if (used.has('process')) return undefined;
+  const used = liveNames(program);
+  if (uses(program).globals.has('process')) return undefined;
   const id = fn.id.name;
   if ([...plan.native.values()].some((item) => item.id === id)) return undefined;
   const live = (item) => !item.typeOnly && item.node?.type === 'ImportDeclaration' && (!item.node.specifiers.length || item.node.specifiers.some((part) => part.importKind !== 'type' && used.has(part.local.name)));

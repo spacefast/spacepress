@@ -1,7 +1,7 @@
 // `<style jsx>` needs Next.js's own compiler step. This writes out what that step would produce:
 // a class on each element of the component, and the same class in each selector.
 import { createHash } from 'node:crypto';
-import { attribute, isFunction, tagName, unwrap, walk } from './ast.mjs';
+import { attribute, isFunction, tagName, unwrap, walk, shadowed } from './ast.mjs';
 
 /** Adds `.name` to every part of a selector, except inside :global(). */
 export function scopeSelector(selector, name) {
@@ -18,6 +18,9 @@ export function scopeSelector(selector, name) {
 }
 
 export function scopeCss(css, name) {
+  // A component's own animations get its name too, so two components can both have a "fade".
+  const own = [...css.matchAll(/@(?:-\w+-)?keyframes\s+([\w-]+)/g)].map(([, key]) => key);
+  const animations = (rule) => own.length && /^\s*(-\w+-)?animation(-name)?\s*:/.test(rule) ? rule.replace(/(:)([\s\S]*)$/, (_, colon, value) => colon + value.replace(/[\w-]+/g, (word) => own.includes(word) ? `${word}-${name}` : word)) : rule;
   let out = '';
   let head = '';
   const open = [];
@@ -28,10 +31,10 @@ export function scopeCss(css, name) {
     if (char === '{') {
       const text = head.trim();
       const plain = text.startsWith('@') || open.includes('keyframes');
-      out += `${head.match(/^\s*/)[0]}${plain ? text : scopeSelector(text, name)} {`;
+      out += `${head.match(/^\s*/)[0]}${/^@(-\w+-)?keyframes/.test(text) ? `${text}-${name}` : plain ? text : scopeSelector(text, name)} {`;
       open.push(/^@(-\w+-)?keyframes/.test(text) ? 'keyframes' : text.startsWith('@') && !/^@(font-face|page)/.test(text) ? 'group' : 'rule');
       head = '';
-    } else if (char === '}') { out += `${head}}`; head = ''; open.pop(); } else if (char === ';') { out += `${head};`; head = ''; } else head += char;
+    } else if (char === '}') { out += `${animations(head)}}`; head = ''; open.pop(); } else if (char === ';') { out += `${animations(head)};`; head = ''; } else head += char;
   }
   return out + head;
 }
@@ -50,6 +53,8 @@ export function styledJsx(program, edits, block) {
     if (inner && node.closingElement) edits.replace(node.openingElement.end - 1, node.closingElement.end, () => ` dangerouslySetInnerHTML={{ __html: ${edits.render(inner.start, inner.end)} }} />`);
     if (global) return;
     if (inner?.type !== 'TemplateLiteral' && inner?.type !== 'StringLiteral') { block(node, 'write this <style jsx> as a template in the component, or move it to a CSS module'); return; }
+    // Every copy of a component shares these rules, so a value that differs between copies can't be in them.
+    if (inner.type === 'TemplateLiteral' && inner.expressions.some((item) => !fixed(item, ancestors))) { block(node, 'this <style jsx> uses a value from the component\'s props or state. Set that value with the style attribute, and keep the rest here'); return; }
     // The outermost function that draws this element owns the style.
     const owner = [...ancestors].reverse().find(isFunction) ?? program;
     const css = inner.type === 'StringLiteral' ? inner.value : inner.quasis.map((part, i) => part.value.raw + (i < inner.expressions.length ? `\u0002${i}\u0002` : '')).join('');
@@ -69,4 +74,11 @@ export function styledJsx(program, edits, block) {
     else if (own.value?.type === 'StringLiteral') edits.replace(own.value.start, own.value.end, JSON.stringify(`${classes} ${own.value.value}`));
     else if (own.value) edits.replace(own.value.start, own.value.end, () => `{${JSON.stringify(`${classes} `)} + (${edits.render(own.value.expression.start, own.value.expression.end)} || "")}`);
   });
+}
+
+/** Whether an expression reads nothing the component made for itself. */
+function fixed(node, ancestors) {
+  let plain = true;
+  walk(node, (item, path) => { if (isFunction(item)) plain = false; if (item.type === 'Identifier' && !(/MemberExpression$/.test(path[0]?.type ?? '') && path[0].property === item && !path[0].computed) && shadowed(item.name, ancestors)) plain = false; });
+  return plain;
 }

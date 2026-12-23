@@ -1,240 +1,393 @@
-// Data loaders and API handlers keep their JavaScript. Types are cut out, because SpacePress compiles
-// typed code strictly and plain JavaScript as it runs. Only what a loader reaches comes along.
+// Data loaders and API handlers keep their JavaScript, with types cut out. In Node a file runs when it is
+// first imported. PHP has no such moment, so each file's own code becomes one function that runs it from
+// top to bottom, after the files it imports, once per request. Values it makes live in `state`.
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Edits, effects, evaluate, isFunction, keyOf, line, runsCode, shadowed, unwrap, walk } from './ast.mjs';
+import { Edits, isFunction, keyOf, line, runsCode, unwrap, walk } from './ast.mjs';
+import { claim } from './claim.mjs';
 import { FRAMEWORK } from './client.mjs';
 import { isScript, isStyle } from './project.mjs';
-import { claim } from './claim.mjs';
+import { bound, declared, isType, reachable, units, uses } from './scope.mjs';
+import { stripTypes } from './types.mjs';
 
-import { stripTypes, values } from './types.mjs';
+const nameOf = (part) => part.type === 'ImportDefaultSpecifier' ? 'default' : part.type === 'ImportNamespaceSpecifier' ? '*' : part.imported.name ?? part.imported.value;
+const text = (node) => node.name ?? node.value;
+const toward = (from, to) => { const path = posix.relative(posix.dirname(from), to); return path.startsWith('.') ? path : `./${path}`; };
 
-const nameOf = (specifier) => specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.type === 'ImportNamespaceSpecifier' ? '*' : specifier.imported.name ?? specifier.imported.value;
-const declared = (statement) => {
-  const node = statement.declaration ?? statement;
-  return node.type === 'VariableDeclaration' ? node.declarations.flatMap((item) => [...values(item.id)]) : node.id ? [node.id.name] : [];
-};
-const readsEnv = (root) => { let found = false; walk(root, (node) => { if (isFunction(node) || /Method$/.test(node.type)) return false; if (node.type === 'MemberExpression' && node.object.name === 'process' && node.property.name === 'env') found = true; }); return found; };
+/**
+ * What `name` exported by `file` is, through any files that pass it on: { file, local } for a value the
+ * file makes, { file, namespace } for `* as x`, { spec, name } for a package's, or undefined.
+ */
+export function origin(project, file, name, seen = new Set()) {
+  const key = `${file}#${name}`;
+  if (seen.has(key)) return undefined;
+  seen.add(key);
+  const { program, imports } = project.module(file);
+  const local = (own) => {
+    const at = declared(program).get(own);
+    if (!at?.specifier) return at ? { file, local: own } : undefined;
+    const item = imports.find(({ node }) => node === at.statement);
+    const from = nameOf(at.specifier);
+    if (!item.target) return { spec: item.source, name: from };
+    if (!isScript(item.target)) return { asset: item.target, name: from };
+    return from === '*' ? { file: item.target, namespace: true } : origin(project, item.target, from, seen);
+  };
+  for (const statement of program.body) {
+    if (statement.exportKind === 'type') continue;
+    if (statement.type === 'ExportDefaultDeclaration' && name === 'default') { const value = unwrap(statement.declaration); return value.type === 'Identifier' ? local(value.name) : { file, local: value.id && /Declaration$/.test(value.type) ? value.id.name : 'default' }; }
+    if (statement.type !== 'ExportNamedDeclaration') continue;
+    if (statement.declaration) { if (units(statement).some((unit) => bound(unit.declaration ?? unit).has(name))) return { file, local: name }; continue; }
+    const part = statement.specifiers.find((item) => text(item.exported) === name);
+    if (!part) continue;
+    if (!statement.source) return local(text(part.local));
+    const { target, source } = imports.find(({ node }) => node === statement);
+    if (part.type === 'ExportNamespaceSpecifier') return target ? { file: target, namespace: true } : { spec: source, name: '*' };
+    return target ? origin(project, target, text(part.local), seen) : { spec: source, name: text(part.local) };
+  }
+  if (name === 'default') return undefined;
+  for (const { node, target, source } of imports) if (node?.type === 'ExportAllDeclaration' && node.exportKind !== 'type') {
+    const found = target ? isScript(target) && origin(project, target, name, seen) : { spec: source, name };
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Whether code this runs when the file loads can stop the request or change what other code reads. */
+export function mayMatter(project, file, root, { writes = true, seen = new Set() } = {}) {
+  if (!root || seen.has(root)) return false;
+  seen.add(root);
+  const { program } = project.module(file);
+  let found = false;
+  walk(root, (node, [parent]) => {
+    if (found) return false;
+    if (node.type === 'ThrowStatement') found = true;
+    if (node.type === 'MemberExpression' && node.object.name === 'process' && !(node.property.name === 'env' && /^(NEXT_PUBLIC_\w+|NODE_ENV)$/.test(parent?.object === node && !parent.computed ? parent.property.name : ''))) found = true;
+    return undefined;
+  });
+  if (found) return true;
+  for (const use of uses(program).found) {
+    if (use.type || use.node.start < root.start || use.node.end > root.end) continue;
+    if (use.write) { if (writes) return true; continue; }
+    const at = declared(program).get(use.name);
+    if (!at) continue;
+    if (!at.specifier) { if (mayMatter(project, file, at.unit, { writes, seen })) return true; continue; }
+    const from = through(project, file, at);
+    if (from?.file && from.local) { const next = project.module(from.file).program; const unit = from.local === 'default' ? next.body.find((item) => item.type === 'ExportDefaultDeclaration') : declared(next).get(from.local)?.unit; if (mayMatter(project, from.file, unit, { writes, seen })) return true; }
+  }
+  return false;
+}
+/** What an import binding refers to. */
+export function through(project, file, { statement, specifier }) {
+  const item = project.module(file).imports.find(({ node }) => node === statement);
+  const name = nameOf(specifier);
+  if (!item.target) return { spec: item.source, name };
+  if (!isScript(item.target)) return { asset: item.target, name };
+  return name === '*' ? { file: item.target, namespace: true } : origin(project, item.target, name);
+}
+
+/** The pieces of a file that did something when it loaded. */
+export const atLoad = (program) => program.body.flatMap((statement) => {
+  if (statement.type === 'ImportDeclaration' || isType(statement) || statement.type === 'EmptyStatement' || (/^Export/.test(statement.type) && (!statement.declaration || isType(statement.declaration)))) return [];
+  return units(statement).filter((unit) => {
+    const node = unit.declaration ?? unit;
+    if (isFunction(node)) return false;
+    if (/^Class/.test(node.type)) return node.body.body.some((item) => item.static || item.type === 'StaticBlock') || Boolean(node.superClass && node.superClass.type !== 'Identifier');
+    if (unit.type === 'VariableDeclarator') return Boolean(unit.init) && !isFunction(unwrap(unit.init)) && runsCode(program, unit);
+    return unit.type !== 'ExportDefaultDeclaration' || runsCode(program, unit);
+  });
+});
 
 /**
  * Asks for `names` of a module as server JavaScript. Returns the file it will be written to.
  * `php` runs per request on the site. `node` runs once, before each build, as getStaticProps did.
+ * `page` is a file that also holds a component, whose own code stays in the browser.
  */
-export function serverScript(plan, file, names, target = 'php') {
+export function serverScript(plan, file, names, target = 'php', { page = false } = {}) {
   plan.scripts ??= new Map();
   const key = `${target}:${file}`;
   let entry = plan.scripts.get(key);
   if (!entry) {
     const out = claim(plan, `${target === 'php' ? 'sp/components/data' : 'data'}/${file.replace(/^src\//, '').replace(/\[+(\.\.\.)?|\]+/g, '').replace(/\.\w+$/, '')}.${target === 'php' ? 'js' : 'mjs'}`, `script ${key}`);
-    plan.scripts.set(key, entry = { file, target, out, names: new Set(), kept: new Set(), used: new Set(), lazy: new Set() });
+    plan.scripts.set(key, entry = { file, target, out, page, names: new Set(), kept: new Set(), used: new Set(), imports: [], ready: false });
     if (target === 'php') plan.origins.set(out, file);
     plan.moved.add(file);
   }
   const fresh = [...names].filter((name) => !entry.names.has(name));
-  if (fresh.length || !entry.loads) { for (const name of fresh) entry.names.add(name); reach(plan, file, entry); }
+  for (const name of fresh) entry.names.add(name);
+  if (fresh.length || !entry.ready) { entry.ready = true; reach(plan, entry); }
   return entry.out;
 }
 
-/** Follows the asked-for exports through the file, and on into the modules they import. */
-function reach(plan, file, entry) {
-  const module = plan.project.module(file);
-  if (!module.program.body.some((item) => /^(Import|Export)/.test(item.type)) && /\b(module\.exports|exports\.\w+)\s*=|\brequire\(/.test(module.text)) { plan.block(file, 'a data loader or API handler uses this CommonJS file. Write it with import and export'); entry.loads = new Set(); return; }
-  const { body } = module.program;
-  const owners = new Map(body.filter((item) => item.type !== 'ImportDeclaration').flatMap((item) => declared(item).map((name) => [name, item])));
-  const queue = [];
+function reach(plan, entry) {
+  const { project } = plan;
+  const { file } = entry;
+  const module = project.module(file);
+  const { program } = module;
+  entry.common = !program.body.some((item) => /^(Import|Export)/.test(item.type)) && /\b(module\.exports|exports\.\w+)\s*=|\brequire\(/.test(module.text);
+  if (entry.common) { plan.block(file, 'a data loader or API handler uses this CommonJS file. Write it with import and export'); return; }
+  const roots = new Set();
   const all = entry.names.has('*');
-  for (const statement of body) {
-    if (statement.exportKind === 'type') continue;
-    if (statement.type === 'ExportDefaultDeclaration') { if (all || entry.names.has('default')) queue.push(statement); }
-    else if (statement.type === 'ExportNamedDeclaration' && statement.declaration) { if (declared(statement).some((name) => all || entry.names.has(name))) queue.push(statement); }
-    else if (statement.type === 'ExportNamedDeclaration') { if (statement.specifiers.some((item) => all || entry.names.has(item.exported.name ?? item.exported.value))) queue.push(statement); }
-    else if (statement.type === 'ExportAllDeclaration') queue.push(statement);
-  }
-  // What the file does when it loads comes along: it may be a check its functions count on.
-  entry.loads = new Set(atLoad(plan, file, module, entry));
-  queue.push(...entry.loads);
-  while (queue.length) {
-    const statement = queue.pop();
-    if (entry.kept.has(statement)) continue;
-    entry.kept.add(statement);
-    for (const name of values(statement)) { entry.used.add(name); const owner = owners.get(name); if (owner) queue.push(owner); }
-  }
-  for (const item of module.imports) {
-    if (item.typeOnly || !item.target || !isScript(item.target)) continue;
-    if (item.dynamic) { if (entry.target === 'node' && [...entry.kept].some((one) => one.start <= item.dynamic.start && one.end >= item.dynamic.end)) serverScript(plan, item.target, ['*'], 'node'); continue; }
-    // An import for its effect alone, such as "./check".
-    if (item.node.type === 'ImportDeclaration' && !item.node.specifiers.length) { serverScript(plan, item.target, [], entry.target); continue; }
-    const names = item.node?.type === 'ImportDeclaration' ? item.node.specifiers.filter((part) => entry.used.has(part.local.name)).map(nameOf)
-      : item.node && entry.kept.has(item.node) ? (item.node.type === 'ExportAllDeclaration' ? [...entry.names].filter((name) => name !== 'default') : item.node.specifiers.map((part) => part.local.name)) : [];
-    if (names.length) serverScript(plan, item.target, names, entry.target);
-  }
-}
-
-/**
- * Statements that did something when the file loaded: bare ones, results nobody reads, and values made
- * by the project's own functions, which may close a door on the way. A package client that nothing
- * asked for is left out.
- */
-function atLoad(plan, file, { program, imports }) {
-  const local = new Set(program.body.flatMap((item) => isFunction(item.declaration ?? item) ? declared(item) : []));
-  for (const item of imports) if (item.target && item.node?.type === 'ImportDeclaration') for (const part of item.node.specifiers) local.add(part.local.name);
-  const own = (statement) => { let found = false; walk(statement, (node, [parent]) => { if (isFunction(node) && !(parent?.type === 'CallExpression' && parent.callee === node)) return false; if (/^(Call|OptionalCall|New)Expression$/.test(node.type)) { let callee = unwrap(node.callee); while (/MemberExpression$/.test(callee?.type ?? '')) callee = unwrap(callee.object); if (isFunction(callee) || local.has(callee?.name)) found = true; } return undefined; }); return found; };
-  const bare = new Set(effects(program));
-  return program.body.filter((item) => bare.has(item) || ((item.declaration ?? item).type === 'VariableDeclaration' && runsCode(program, item) && own(item)) || (item.type === 'ExportDefaultDeclaration' && !isFunction(unwrap(item.declaration)) && runsCode(program, item) && own(item)));
-}
-
-/** Whether `name` exported by a script is a value it now makes per request, through any re-exports. */
-function madeLazily(plan, file, name, seen = new Set()) {
-  const entry = plan.scripts.get(`php:${file}`);
-  if (!entry || seen.has(`${file}#${name}`)) return false;
-  seen.add(`${file}#${name}`);
-  const { program, imports } = plan.project.module(file);
-  const inside = (local) => entry.lazy.has(local) || imports.some((item) => item.target && item.node?.type === 'ImportDeclaration' && item.node.specifiers.some((part) => part.local.name === local && madeLazily(plan, item.target, nameOf(part), seen)));
   for (const statement of program.body) {
-    if (statement.type === 'ExportDefaultDeclaration' && name === 'default') { const value = unwrap(statement.declaration); return value.type === 'Identifier' && inside(value.name); }
-    if (statement.type === 'ExportNamedDeclaration' && statement.declaration && declared(statement).includes(name)) return entry.lazy.has(name);
-    if (statement.type === 'ExportNamedDeclaration') {
-      const part = statement.specifiers.find((item) => (item.exported.name ?? item.exported.value) === name);
-      if (!part) continue;
-      const local = part.local.name ?? part.local.value;
-      if (!statement.source) return inside(local);
-      const target = imports.find((item) => item.node === statement)?.target;
-      return Boolean(target) && madeLazily(plan, target, local, seen);
-    }
+    if (statement.exportKind === 'type' || statement.type === 'ImportDeclaration') continue;
+    if (statement.type === 'ExportDefaultDeclaration') { if (all || entry.names.has('default')) roots.add(statement); } else if (statement.type === 'ExportNamedDeclaration' && statement.declaration) { for (const unit of units(statement)) if (all || [...bound(unit.declaration ?? unit)].some((name) => entry.names.has(name))) roots.add(unit); } else if (statement.type === 'ExportNamedDeclaration' && !statement.source) { for (const part of statement.specifiers) if (part.exportKind !== 'type' && (all || entry.names.has(text(part.exported)))) { const at = declared(program).get(text(part.local)); if (at && !at.specifier) roots.add(at.unit); else entry.used.add(text(part.local)); } }
   }
-  return imports.some((item) => item.node?.type === 'ExportAllDeclaration' && item.target && name !== 'default' && madeLazily(plan, item.target, name, seen));
+  // Names other files reach through their origin are asked for by their own name.
+  for (const name of entry.names) { const at = declared(program).get(name); if (at && !at.specifier && !at.type) roots.add(at.unit); }
+  // In a page's file, the component's own values stay behind unless one could be a check.
+  entry.loads = new Set(atLoad(program).filter((unit) => !entry.page || (unit.type !== 'VariableDeclarator' && unit.type !== 'ExportDefaultDeclaration') || mayMatter(project, file, unit)));
+  const found = reachable(program, [...roots, ...entry.loads]);
+  for (const unit of found.kept) entry.kept.add(unit);
+  for (const name of found.used) entry.used.add(name);
+  entry.imports = [];
+  for (const item of module.imports) {
+    if (item.dynamic) {
+      if (![...entry.kept].some((one) => one.start <= item.dynamic.start && one.end >= item.dynamic.end)) continue;
+      if (entry.target === 'node' && item.target) serverScript(plan, item.target, ['*'], 'node');
+      continue;
+    }
+    if (item.typeOnly) continue;
+    const parts = item.node.type === 'ImportDeclaration' ? item.node.specifiers.filter((part) => part.importKind !== 'type') : [];
+    const live = parts.filter((part) => entry.used.has(part.local.name));
+    // TypeScript removes an import whose names nothing uses. In JavaScript the file still runs.
+    const bare = item.node.type === 'ImportDeclaration' && (!item.node.specifiers.length || (/\.[cm]?jsx?$/.test(file) && !live.length && !entry.page));
+    const passes = /^Export/.test(item.node.type);
+    if (!live.length && !bare && !passes) continue;
+    entry.imports.push({ ...item, live });
+    if (!item.target || !isScript(item.target)) continue;
+    serverScript(plan, item.target, [], entry.target);
+    for (const part of live) if (nameOf(part) !== '*') ask(plan, origin(project, item.target, nameOf(part)), entry.target);
+  }
+  for (const use of namespaceUses(plan, entry)) ask(plan, use.from, entry.target);
+  if (entry.target === 'node') for (const { node, target } of entry.imports) if (target && isScript(target) && (/^Export/.test(node.type) || node.specifiers.some((part) => part.type === 'ImportNamespaceSpecifier'))) serverScript(plan, target, node.type === 'ExportNamedDeclaration' ? node.specifiers.map((part) => part.local ? text(part.local) : '*') : ['*'], 'node');
+}
+const ask = (plan, from, target) => { if (from?.file) serverScript(plan, from.file, from.namespace ? [] : [from.local], target); };
+
+/** Each `ns.name` a script reads, with what it refers to. `from` is undefined when it can't be told. */
+function namespaceUses(plan, { file, kept }) {
+  const { program } = plan.project.module(file);
+  const out = [];
+  for (const use of uses(program).found) {
+    if (use.type || !kept.has(use.part)) continue;
+    const at = declared(program).get(use.name);
+    if (!at?.specifier) continue;
+    let from = through(plan.project, file, at);
+    if (!from?.namespace) continue;
+    let node = use.node;
+    let depth = 0;
+    while (from?.namespace) {
+      const parent = use.path[depth];
+      const name = /MemberExpression$/.test(parent?.type ?? '') && parent.object === node ? parent.computed ? parent.property.type === 'StringLiteral' ? parent.property.value : undefined : parent.property.name : undefined;
+      if (name === undefined) { from = undefined; break; }
+      from = origin(plan.project, from.file, name);
+      node = parent;
+      depth += 1;
+    }
+    out.push({ use, node, from });
+  }
+  return out;
 }
 
-/** Constants that read the environment or build a client become functions: PHP reads them per request. */
-function findLazy(plan) {
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const entry of plan.scripts.values()) {
-      if (entry.target !== 'php') continue;
-      const { file } = entry;
-      const module = plan.project.module(file);
-      const imported = new Set(module.imports.flatMap((item) => item.target && item.node?.type === 'ImportDeclaration' ? item.node.specifiers.filter((part) => madeLazily(plan, item.target, nameOf(part))).map((part) => part.local.name) : []));
-      for (const statement of entry.kept) {
-        const node = statement.declaration ?? statement;
-        if (node.type !== 'VariableDeclaration') continue;
-        for (const item of node.declarations) {
-          if (item.id.type !== 'Identifier' || !item.init || entry.lazy.has(item.id.name) || isFunction(unwrap(item.init))) continue;
-          let calls = false;
-          walk(item.init, (part) => { if (isFunction(part)) return false; if (/^(Identifier)$/.test(part.type) && (entry.lazy.has(part.name) || imported.has(part.name))) calls = true; });
-          if (calls || readsEnv(item.init) || runsCode(module.program, statement)) { entry.lazy.add(item.id.name); changed = true; }
-        }
-      }
-    }
+/** What must be a value in `state`, and what can stay a plain function or class beside it. */
+function layoutOf(plan, entry) {
+  const { program } = plan.project.module(entry.file);
+  const written = new Set(uses(program).found.filter((use) => use.write && !use.type).map((use) => use.name));
+  entry.state = new Set();
+  entry.steps = [];
+  for (const statement of program.body) for (const unit of units(statement)) {
+    if (!entry.kept.has(unit) || statement.type === 'ImportDeclaration') continue;
+    const node = unit.declaration ?? unit;
+    if (isType(node) || node.type === 'EmptyStatement' || node.type === 'TSEnumDeclaration' || node.declare) continue;
+    if (/^Export(Named|All)/.test(statement.type) && !statement.declaration) continue;
+    const names = [...bound(node)];
+    if (node.type === 'FunctionDeclaration' && !names.some((name) => written.has(name))) continue;
+    if (unit.type === 'VariableDeclarator' && unit.id.type === 'Identifier' && isFunction(unwrap(unit.init)) && !written.has(unit.id.name)) continue;
+    if (/^Class/.test(node.type) && node.id && !entry.loads.has(unit) && !written.has(node.id.name)) { const base = node.superClass?.name; const at = base && declared(program).get(base); if (!base || !at || at.specifier || /^Class/.test((at.unit.declaration ?? at.unit).type)) continue; }
+    for (const name of statement.type === 'ExportDefaultDeclaration' && !node.id ? ['default'] : names) entry.state.add(name);
+    entry.steps.push({ statement, unit, names });
   }
-}
-
-/** The name of the function that runs a script's load-time checks, and those of every script it imports. */
-function checksOf(plan, entry, seen = new Set()) {
-  if (entry.checks !== undefined || seen.has(entry)) return entry.checks;
-  seen.add(entry);
-  const below = plan.project.module(entry.file).imports.filter((item) => item.target && !item.typeOnly && item.node && (item.node.type !== 'ImportDeclaration' ? entry.kept.has(item.node) : !item.node.specifiers.length || item.node.specifiers.some((part) => entry.used.has(part.local.name)))).map((item) => plan.scripts.get(`${entry.target}:${item.target}`)).filter((item) => item && item !== entry);
-  entry.below = [...new Set(below)].filter((item) => checksOf(plan, item, seen));
-  entry.checks = entry.loads.size || entry.below.length ? `checkOnce${[...plan.scripts.values()].indexOf(entry)}` : null;
-  return entry.checks;
 }
 
 export function writeScripts(plan) {
   if (!plan.scripts) return;
-  findLazy(plan);
-  for (const entry of plan.scripts.values()) if (entry.loads && entry.target === 'php') checksOf(plan, entry);
-  for (const entry of plan.scripts.values()) if (entry.loads) plan.files.set(entry.out, render(plan, entry.file, entry));
-  // Pages and routes run the checks before their loader or handler, as loading the file did.
-  for (const { out, script } of plan.runs ?? []) {
-    const name = plan.scripts.get(`php:${script}`)?.checks;
-    plan.files.set(out, plan.files.get(out).replaceAll('/*, checks*/', name ? `, ${name}` : '').replace(', /*checks*/', name ? `, { ${name} }` : '').replace(/\/\*call checks\*\/ ?/, name ? `${name}(); ` : ''));
+  const entries = [...plan.scripts.values()].filter((entry) => !entry.common);
+  const php = entries.filter((entry) => entry.target === 'php');
+  for (const entry of php) layoutOf(plan, entry);
+  const under = (entry) => entry.imports.map((item) => plan.scripts.get(`php:${item.target}`)).filter((other) => other && !other.common && other !== entry);
+  const loaded = new Set(php.filter((entry) => entry.steps.length));
+  for (let size = -1; size !== loaded.size;) { size = loaded.size; for (const entry of php) if (under(entry).some((other) => loaded.has(other))) loaded.add(entry); }
+  php.forEach((entry, i) => { entry.load = loaded.has(entry) ? `load${i + 1}` : undefined; entry.under = [...new Set(under(entry))].filter((other) => loaded.has(other)); });
+  for (const entry of entries) plan.files.set(entry.out, entry.target === 'php' ? phpModule(plan, entry) : nodeModule(plan, entry));
+  // Pages and routes get the function to call, and the one that runs its files first.
+  for (const { out, script, name } of plan.runs ?? []) {
+    const from = origin(plan.project, script, name);
+    const own = plan.scripts.get(`php:${from?.file}`);
+    if (!own || own.common) { plan.block(script, `can't tell what \`${name}\` is here. Write it as a function in this file`); continue; }
+    const start = plan.scripts.get(`php:${script}`);
+    const value = own.state.has(from.local);
+    if (value) plan.files.set(own.out, `${plan.files.get(own.out).trimEnd()}\nexport function main(...args) { return ${own.load}()${/^[A-Za-z_$][\w$]*$/.test(from.local) ? `.${from.local}` : `[${JSON.stringify(from.local)}]`}(...args); }\n`);
+    const lines = [`import { ${value ? 'main' : from.local === 'default' ? 'main' : from.local} as run${start === own && start.load ? `, ${start.load} as load` : ''} } from ${JSON.stringify(toward(out, own.out))};`];
+    if (start !== own && start.load) lines.push(`import { ${start.load} as load } from ${JSON.stringify(toward(out, start.out))};`);
+    plan.files.set(out, plan.files.get(out).replace('/*import run*/', lines.join('\n')).replaceAll('/*load*/', start.load ? ', load' : ''));
   }
 }
 
-function render(plan, file, entry) {
-  const { project } = plan;
-  const module = project.module(file);
-  const { program, text } = module;
-  const edits = new Edits(text);
-  const dropped = new Set();
-  const block = (node, reason) => plan.block(`${file}:${line(text, node.start)}`, reason);
-  for (const statement of program.body) {
-    if (statement.type === 'ImportDeclaration' || entry.kept.has(statement)) continue;
-    dropped.add(statement);
-    edits.remove(statement);
-  }
-  const lazy = new Set(entry.lazy);
-  for (const item of module.imports) {
-    const { node, target, source: spec } = item;
-    if (item.dynamic && entry.target === 'node' && item.target) {
-      const other = plan.scripts.get(`node:${item.target}`);
-      if (other) { const path = posix.relative(posix.dirname(entry.out), other.out); edits.replace(item.dynamic.start, item.dynamic.end, JSON.stringify(path.startsWith('.') ? path : `./${path}`)); }
-      continue;
-    }
-    if (item.dynamic) { if (entry.target === 'php' && [...entry.kept].some((statement) => statement.start <= item.dynamic.start && statement.end >= item.dynamic.end)) block(item.dynamic, 'PHP can\'t load a module at runtime. Import it at the top of the file'); continue; }
-    if (item.typeOnly || dropped.has(node)) continue;
-    const wanted = node.type !== 'ImportDeclaration' ? entry.kept.has(node) : !node.specifiers.length || node.specifiers.some((part) => entry.used.has(part.local.name));
-    if (!wanted) { dropped.add(node); edits.remove(node); continue; }
-    if (target && (isStyle(target) || !isScript(target))) {
-      if (!node.specifiers?.length) { dropped.add(node); edits.remove(node); continue; }
-      const data = /\.json$/.test(target) && node.specifiers.length === 1 && node.specifiers[0].type === 'ImportDefaultSpecifier';
-      if (data) { dropped.add(node); edits.replace(node.start, node.end, `const ${node.specifiers[0].local.name} = ${JSON.stringify(project.json(target))};`); } else block(node, `a data loader can't import ${posix.basename(target)}`);
-      continue;
-    }
-    if (target) {
-      const other = plan.scripts.get(`${entry.target}:${target}`);
-      if (!other) continue;
-      if (node.type === 'ImportDeclaration') {
-        for (const part of node.specifiers) if (madeLazily(plan, target, nameOf(part))) lazy.add(part.local.name);
-        // `import * as db` and lazy constants: each use would have to become a call.
-        if (other.lazy.size && node.specifiers.some((part) => part.type === 'ImportNamespaceSpecifier')) block(node, 'import these by name, so values from the environment can be read per request');
-      }
-      const path = posix.relative(posix.dirname(entry.out), other.out);
-      edits.replace(node.source.start, node.source.end, JSON.stringify(path.startsWith('.') ? path : `./${path}`));
-      continue;
-    }
-    if (entry.target === 'node') { const full = nodePath(project, spec); if (full !== spec) edits.replace(node.source.start, node.source.end, JSON.stringify(full)); }
-    if (entry.target === 'php' && !node.specifiers?.length && node.type === 'ImportDeclaration') { block(node, `${spec} runs its own code when it loads, which PHP can't do for a package it can't see used`); continue; }
-    if (FRAMEWORK.test(spec) && node.type === 'ImportDeclaration' && node.specifiers.some((part) => entry.used.has(part.local.name) && part.importKind !== 'type')) {
-      const kept = node.specifiers.filter((part) => entry.used.has(part.local.name));
-      block(node, `${kept.map((part) => part.local.name).join(', ')} from ${spec} has no equivalent in a data loader`);
-    }
-  }
-  if (lazy.size) callLazy(program, edits, dropped, entry, lazy);
-  if (entry.target === 'php') loadOnce(program, edits, dropped, entry, block);
-  stripTypes(edits, program, { dropped, block });
-  walk(program, (node) => {
-    if (dropped.has(node)) return false;
+function common(plan, entry) {
+  const module = plan.project.module(entry.file);
+  const edits = new Edits(module.text);
+  const block = (node, reason) => plan.block(`${entry.file}:${line(module.text, node.start)}`, reason);
+  for (const unit of entry.kept) walk(unit, (node, [parent]) => {
     if (/^JSX(Element|Fragment)$/.test(node.type)) { block(node, 'a data loader can\'t build React elements'); return false; }
-    if (node.type === 'MemberExpression' && /^process\.env\.NEXT_PUBLIC_\w+$/.test(text.slice(node.start, node.end))) {
+    if (node.type === 'MemberExpression' && parent?.type !== undefined && node.object.type === 'MemberExpression' && node.object.object.name === 'process' && node.object.property.name === 'env' && !node.computed && /^NEXT_PUBLIC_/.test(node.property.name)) {
       const to = node.property.name.replace('NEXT_PUBLIC_', 'PUBLIC_');
       plan.env.add(`${node.property.name} → ${to}`);
       edits.replace(node.property.start, node.property.end, to);
     }
+    return undefined;
   });
-  return edits.render().replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n');
+  return { module, edits, block, program: module.program };
 }
+function packageImport(plan, entry, item, block, spec = item.source) {
+  if (FRAMEWORK.test(item.source)) { block(item.node, `${item.live.map((part) => part.local.name).join(', ') || 'this import'} from ${item.source} has no equivalent in a data loader`); return ''; }
+  const main = item.live.find((part) => part.type === 'ImportDefaultSpecifier');
+  const all = item.live.find((part) => part.type === 'ImportNamespaceSpecifier');
+  const names = item.live.filter((part) => part.type === 'ImportSpecifier').map((part) => text(part.imported) === part.local.name ? part.local.name : `${part.imported.type === 'StringLiteral' ? JSON.stringify(part.imported.value) : part.imported.name} as ${part.local.name}`);
+  const list = [main?.local.name, all && `* as ${all.local.name}`, names.length && `{ ${names.join(', ')} }`].filter(Boolean).join(', ');
+  return `import ${list ? `${list} from ` : ''}${JSON.stringify(spec)};`;
+}
+const plainText = (plan, entry, code, block) => {
+  const { text: out, why } = stripTypes(code, plan.project.module(entry.file).program, entry.kept, plan.project.root, entry.file);
+  if (why) block({ start: 0 }, why);
+  return out;
+};
 
-/** PHP has no moment when a file loads, so what it did then becomes a function that runs once per request. */
-function loadOnce(program, edits, dropped, entry, block) {
-  if (!entry.checks) return;
-  const steps = [];
-  for (const statement of program.body) {
-    if (!entry.loads.has(statement) || dropped.has(statement)) continue;
-    const node = statement.declaration ?? statement;
-    if (node.type === 'VariableDeclaration') {
-      if (node.declarations.some((item) => item.id.type !== 'Identifier' || !entry.lazy.has(item.id.name))) { block(statement, 'this value is made when the file loads, which may check something. Move it into the function that needs it'); continue; }
-      steps.push(() => node.declarations.map((item) => `${item.id.name}();`).join(' '));
-    } else if (/^Export/.test(statement.type)) block(statement, 'this export is made when the file loads, which may check something. Move it into the function that needs it');
-    else if (statement.type !== 'ImportDeclaration') {
-      // Cut from where it stands, and written out again below.
-      edits.replace(statement.start, statement.end, '');
-      const cut = edits.list.at(-1);
-      steps.push(() => { cut.active = true; try { return edits.render(statement.start, statement.end); } finally { cut.active = false; } });
+function phpModule(plan, entry) {
+  const { module, edits, block, program } = common(plan, entry);
+  const own = declared(program);
+  const taken = new Set([...own.keys(), ...uses(program).globals]);
+  walk(program, (node) => { if (node.type === 'Identifier') taken.add(node.name); });
+  const fresh = (name) => { let made = name; while (taken.has(made)) made = `${made}_`; taken.add(made); return made; };
+  const state = fresh('state');
+  const field = (name) => /^[A-Za-z_$][\w$]*$/.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
+  const lines = new Set();
+  const constants = [];
+  const loads = new Map();
+  const loadName = (other) => { if (other === entry) return entry.load; if (!loads.has(other)) { const as = taken.has(other.load) ? fresh(other.load) : other.load; loads.set(other, as); lines.add(`import { ${other.load}${as === other.load ? '' : ` as ${as}`} } from ${JSON.stringify(toward(entry.out, other.out))};`); } return loads.get(other); };
+  for (const other of entry.under) loadName(other);
+  /** Code for a value another script makes, reading it when it is used as an import would. */
+  const imported = (from, wanted) => {
+    if (from.spec) { const as = fresh(wanted); lines.add(from.name === 'default' ? `import ${as} from ${JSON.stringify(from.spec)};` : from.name === '*' ? `import * as ${as} from ${JSON.stringify(from.spec)};` : `import { ${from.name} as ${as} } from ${JSON.stringify(from.spec)};`); return as; }
+    const other = plan.scripts.get(`php:${from.file}`);
+    if (!other || other.common) return undefined;
+    if (other === entry) return other.state.has(from.local) ? `${state}${field(from.local)}` : from.local === 'default' ? 'main' : from.local;
+    if (other.state.has(from.local)) return `${loadName(other)}()${field(from.local)}`;
+    const name = from.local === 'default' ? 'main' : from.local;
+    const as = fresh(wanted);
+    lines.add(`import { ${name}${as === name ? '' : ` as ${as}`} } from ${JSON.stringify(toward(entry.out, other.out))};`);
+    return as;
+  };
+  const values = new Map();
+  for (const item of entry.imports) {
+    if (item.target && !isScript(item.target)) {
+      if (isStyle(item.target) || !item.live.length) continue;
+      if (/\.json$/.test(item.target) && item.live.every((part) => part.type === 'ImportDefaultSpecifier')) constants.push(`const ${item.live[0].local.name} = ${JSON.stringify(plan.project.json(item.target))};`); else block(item.node, `a data loader can't import ${posix.basename(item.target)}`);
+      continue;
+    }
+    if (!item.target) {
+      if (/^Export/.test(item.node.type)) continue;
+      if (!item.live.length) { block(item.node, `${item.source} runs its own code when it loads, which PHP can't do for a package it can't see used`); continue; }
+      const text = packageImport(plan, entry, item, block);
+      if (text) lines.add(text);
+      continue;
+    }
+    for (const part of item.live) if (nameOf(part) !== '*') {
+      const from = origin(plan.project, item.target, nameOf(part));
+      if (!from) { block(item.node, `${item.target} has no export named ${nameOf(part)}`); continue; }
+      if (from.namespace) continue;
+      if (from.asset) { block(item.node, `a data loader can't import ${posix.basename(from.asset)}`); continue; }
+      taken.delete(part.local.name);
+      values.set(part.local.name, imported(from, part.local.name) ?? part.local.name);
     }
   }
-  const from = (other) => { const path = posix.relative(posix.dirname(entry.out), other.out); return JSON.stringify(path.startsWith('.') ? path : `./${path}`); };
-  edits.insert(0, entry.below.map((other) => `import { ${other.checks} } from ${from(other)};\n`).join(''));
-  edits.insert(edits.text.length, () => `\nlet checked = false;\n/** What this file, and the ones it imports, did when they loaded. */\nexport function ${entry.checks}() {\n  if (checked) return;\n  checked = true;\n  ${[...entry.below.map((other) => `${other.checks}();`), ...steps.map((step) => step())].join('\n  ')}\n}\n`);
+  const spaces = new Map(namespaceUses(plan, entry).map((item) => [item.use.node, item]));
+  for (const use of uses(program).found) {
+    if (use.type || !entry.kept.has(use.part)) continue;
+    const { node, parent, name } = use;
+    let code;
+    if (spaces.has(node)) {
+      const item = spaces.get(node);
+      const made = item.from && (item.from.file || item.from.spec) ? imported(item.from, item.from.local && item.from.local !== 'default' ? item.from.local : name) : undefined;
+      if (!made) { block(node, `import what you need from this module by name. The importer can't tell which of its values \`${name}\` stands for here`); continue; }
+      edits.replace(item.node.start, item.node.end, made);
+      continue;
+    }
+    if (values.has(name)) code = values.get(name);
+    else if (entry.state.has(name)) {
+      // A pattern's own names are local until the whole pattern is read.
+      if (use.part.type === 'VariableDeclarator' && use.part.id.type !== 'Identifier' && node.start < use.part.id.end && bound(use.part.id).has(name)) continue;
+      code = `${state}${field(name)}`;
+    }
+    if (!code || code === name) continue;
+    if (parent.type === 'ExportSpecifier') continue;
+    const holder = use.path.find((item) => item.type === 'ObjectProperty');
+    if (holder?.shorthand && (holder.value === node || (holder.value.type === 'AssignmentPattern' && holder.value.left === node))) edits.replace(node.start, node.end, `${name}: ${code}`);
+    else edits.replace(node.start, node.end, code);
+  }
+  for (const item of module.imports) if (item.dynamic && [...entry.kept].some((one) => one.start <= item.dynamic.start && one.end >= item.dynamic.end)) block(item.dynamic, 'PHP can\'t load a module at runtime. Import it at the top of the file');
+  const stepped = new Set(entry.steps.map((item) => item.unit));
+  const plain = [];
+  for (const statement of program.body) for (const unit of units(statement)) {
+    if (!entry.kept.has(unit) || stepped.has(unit) || statement.type === 'ImportDeclaration') continue;
+    const node = unit.declaration ?? unit;
+    if (isType(node) || node.declare || (/^Export/.test(statement.type) && !statement.declaration)) continue;
+    if (unit.type === 'VariableDeclarator') plain.push(`export const ${edits.render(unit.start, unit.end)};`);
+    else if (unwrap(node).type === 'Identifier') continue;
+    else if (statement.type === 'ExportDefaultDeclaration') plain.push(node.id ? `export ${edits.render(node.start, node.end)}` : `export const main = ${edits.render(node.start, node.end)};`);
+    else plain.push(`export ${edits.render(node.start, node.end)}`);
+  }
+  const steps = entry.steps.map(({ statement, unit, names }) => {
+    const code = (node) => edits.render(node.start, node.end);
+    if (unit.type === 'VariableDeclarator') {
+      if (unit.id.type === 'Identifier') return unit.init ? `${state}${field(unit.id.name)} = ${code(unit.init)};` : `${state}${field(unit.id.name)} = undefined;`;
+      return `{ const ${code(unit)}; ${names.map((name) => `${state}${field(name)} = ${name};`).join(' ')} }`;
+    }
+    const node = unit.declaration ?? unit;
+    if (statement.type === 'ExportDefaultDeclaration') return `${state}${field(node.id?.name ?? 'default')} = ${code(node)};`;
+    return names.length ? `${state}${field(names[0])} = ${code(node)};` : code(node);
+  });
+  const body = [...constants, ...plain];
+  if (entry.load) body.push(`let ${state};\n/** Runs this file's own code, once per request, after the files it imports. */\nexport function ${entry.load}() {\n  if (${state}) return ${state};\n  ${state} = {};\n  ${[...entry.under.map((other) => `${loads.get(other)}();`), ...steps].join('\n  ')}\n  return ${state};\n}`);
+  return `${[...lines].join('\n')}${lines.size ? '\n\n' : ''}${plainText(plan, entry, body.join('\n\n'), block)}\n`;
+}
+
+/** Node runs files as they are, so this one keeps its shape, without what no loader needs. */
+function nodeModule(plan, entry) {
+  const { module, edits, block, program } = common(plan, entry);
+  const parts = [];
+  for (const item of entry.imports) {
+    if (item.target && !isScript(item.target)) {
+      if (isStyle(item.target) || !item.live.length) continue;
+      if (/\.json$/.test(item.target) && item.live.every((part) => part.type === 'ImportDefaultSpecifier')) parts.push(`const ${item.live[0].local.name} = ${JSON.stringify(plan.project.json(item.target))};`); else block(item.node, `a data loader can't import ${posix.basename(item.target)}`);
+      continue;
+    }
+    const other = item.target && plan.scripts.get(`node:${item.target}`);
+    if (item.target && (!other || other.common)) continue;
+    const spec = other ? toward(entry.out, other.out) : nodePath(plan.project, item.source);
+    if (item.node.type === 'ImportDeclaration') parts.push(other ? packageImport(plan, entry, { ...item, source: spec }, block, spec) : packageImport(plan, entry, item, block, spec));
+    else if (item.node.type === 'ExportAllDeclaration') parts.push(`export * from ${JSON.stringify(spec)};`);
+    else parts.push(`export { ${item.node.specifiers.filter((part) => part.exportKind !== 'type').map((part) => part.type === 'ExportNamespaceSpecifier' ? `* as ${text(part.exported)}` : `${text(part.local)} as ${text(part.exported)}`).join(', ')} } from ${JSON.stringify(spec)};`.replace(/export \{ (\* as [^,}]+) \}/, 'export $1'));
+  }
+  for (const item of module.imports) if (item.dynamic && item.target) { const other = plan.scripts.get(`node:${item.target}`); if (other) edits.replace(item.dynamic.start, item.dynamic.end, JSON.stringify(toward(entry.out, other.out))); }
+  const passed = [];
+  for (const statement of program.body) {
+    if (statement.type === 'ImportDeclaration' || isType(statement)) continue;
+    if (statement.type === 'ExportNamedDeclaration' && !statement.declaration) { if (!statement.source && statement.exportKind !== 'type') for (const part of statement.specifiers) if (part.exportKind !== 'type' && (entry.used.has(text(part.local)) || [...entry.kept].some((unit) => bound(unit.declaration ?? unit).has(text(part.local))))) passed.push(`${text(part.local)} as ${text(part.exported)}`); continue; }
+    const list = units(statement).filter((unit) => entry.kept.has(unit));
+    if (!list.length) continue;
+    const node = statement.declaration ?? statement;
+    if (node.type === 'VariableDeclaration') parts.push(`${statement.declaration ? 'export ' : ''}${node.kind} ${list.map((unit) => edits.render(unit.start, unit.end)).join(', ')};`); else if (!isType(node)) parts.push(edits.render(statement.start, statement.end));
+  }
+  if (passed.length) parts.push(`export { ${passed.join(', ')} };`);
+  return `${plainText(plan, entry, parts.filter(Boolean).join('\n'), block)}\n`;
 }
 
 /** Bundlers find `pkg/dist/file`. Node needs the extension when the package lists no exports. */
@@ -245,30 +398,6 @@ function nodePath(project, spec) {
   const home = join(project.root, 'node_modules', base);
   if (!existsSync(join(home, 'package.json')) || JSON.parse(readFileSync(join(home, 'package.json'), 'utf8')).exports) return spec;
   return ['', '.js', '.mjs', '.cjs', '/index.js'].map((end) => spec + end).find((name) => /\.\w+$/.test(name) && existsSync(join(project.root, 'node_modules', name))) ?? spec;
-}
-
-function callLazy(program, edits, dropped, entry, lazy) {
-  for (const statement of program.body) {
-    if (dropped.has(statement) || statement.type === 'ImportDeclaration') continue;
-    walk(statement, (node, ancestors) => {
-      const [parent] = ancestors;
-      if (/^TS(Type|Interface)/.test(node.type)) return false;
-      if (node.type === 'VariableDeclarator' && entry.lazy.has(node.id.name) && (statement.declaration ?? statement).declarations?.includes(node)) {
-        const name = node.id.name;
-        edits.replace(node.id.start, node.id.end, name);
-        edits.replace(node.init.start, node.init.end, () => `() => (kept_${name} ??= [${edits.render(node.init.start, node.init.end)}])[0]`);
-        edits.insert(statement.start, `let kept_${name};\n`);
-        return;
-      }
-      if (node.type !== 'Identifier' || !lazy.has(node.name) || shadowed(node.name, ancestors)) return;
-      // `export default KEY` passes the function on. Whoever imports it makes the call.
-      if (parent?.type === 'ExportDefaultDeclaration') return;
-      if ((/MemberExpression$/.test(parent?.type ?? '') && parent.property === node && !parent.computed) || (parent?.type === 'VariableDeclarator' && parent.id === node) || parent?.type === 'ExportSpecifier') return;
-      if (parent?.type === 'ObjectProperty' && parent.key === node && !parent.computed) { if (parent.shorthand) edits.replace(parent.start, parent.end, `${node.name}: ${node.name}()`); return parent.shorthand ? false : undefined; }
-      if (parent?.type === 'ObjectProperty' && parent.shorthand) return;
-      edits.replace(node.start, node.end, `${node.name}()`);
-    });
-  }
 }
 
 /** What a data loader's `context` is read for. `undefined` when it is passed on whole. */
@@ -283,11 +412,10 @@ export function contextKeys(fn) {
   walk(fn.body, (node, [parent]) => {
     if (node.type !== 'Identifier' || node.name !== target.name) return;
     if (/MemberExpression$/.test(parent?.type ?? '') && parent.object === node && !parent.computed) keys.add(parent.property.name);
-    else if (/MemberExpression$/.test(parent?.type ?? '') && parent.property === node) return;
+    else if (/MemberExpression$/.test(parent?.type ?? '') && parent.property === node && !parent.computed) return;
     else if (parent?.type === 'VariableDeclarator' && parent.id.type === 'ObjectPattern' && !parent.id.properties.some((item) => item.type === 'RestElement')) for (const item of parent.id.properties) keys.add(keyOf(item));
-    else if (!isTypeOnly(parent)) whole = true;
+    else if (!/^TS(TypeQuery|QualifiedName)$/.test(parent?.type ?? '')) whole = true;
   });
   return whole ? undefined : keys;
 }
-const isTypeOnly = (node) => /^TS(TypeQuery|QualifiedName)$/.test(node?.type ?? '');
-export const fixedValue = (plan, file, node) => evaluate(node, plan.project.scopeAt(file, node));
+

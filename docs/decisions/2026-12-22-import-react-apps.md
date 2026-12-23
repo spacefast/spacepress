@@ -4,7 +4,7 @@
 
 It ships in `create-spacepress` because that package is already on npm. The command still needs a release after 1.0.1: that compiler can't bundle fonts the import uses or load a page's `.client.ts` files. `spacepress-migrate` stays the importer for content systems and isn't published.
 
-The project changes in one step. Every file the import replaces or removes is copied into the project first, because a clean `git status` says nothing about ignored files. A failed write puts them back. Paths outside the project and symbolic links are refused.
+The project changes in one step. Every file the import replaces or removes is copied into the project first, because a clean `git status` says nothing about ignored files. A failed write or Ctrl+C puts them back, and `--undo-import` does the same later. Paths outside the project and symbolic links are refused.
 
 The compiler decides what works. The importer writes the plan to a temporary copy and runs `spacepress check` there. Anything the compiler refuses is reported against the original file, and the project stays as it was.
 
@@ -13,6 +13,10 @@ A Next.js server file never moves to the browser, even when that would make it w
 Server code compiles to PHP. Browser components reach the first HTML by the means SpacePress already has. The build renders an island whose props are fixed. A component that needs only `useState`, `useEffect` and `useRef` is handed to the Interactivity API compiler when its props come from the request, so PHP prints it. The importer tries that first and falls back to a React island when the compiler refuses. An island that needs full React and request data is still missing from the HTML until its JavaScript runs, and the report names it.
 
 Next.js already sent every Pages Router component to the browser, so those pages stay React, one island per page. Their loaders must not follow. `getStaticProps` runs in Node before each build and its answer is written into the page, which lets the build render the page to HTML and lets the loader use any npm package. The cost is that `revalidate` stops working and paths outside `getStaticPaths` answer 404. `getServerSideProps` and API handlers run per request, so they become plain JavaScript that compiles to PHP, with their types cut out.
+
+In Node, a file's own code runs when it is first imported, and apps rely on that for settings, clients and checks. PHP has no such moment. So each server file becomes one function that runs that code from top to bottom, after the files it imports, once per request, and keeps its values in one object. An earlier version turned single constants into functions instead. Two reviews found uses it had missed, where a flag that was off read as on, so the importer now converts files whole.
+
+What a name refers to comes from Babel's scope analysis, and types are erased by Node's own stripper. Next.js calls `getInitialProps` on whatever a page exports, so the importer follows that component through every wrapper to its function and refuses what it can't follow. A test runs about 40 handlers as written and as converted, and compares the answers.
 
 React contexts often wrap a whole page. Islands were separate React roots, which cut those off. The island runtime now renders an island inside another one's children through the outer root. A bundler setting couldn't do this, because the pieces are only put together in the page.
 

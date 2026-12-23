@@ -40,7 +40,7 @@ async function write(page) {
     const { paths } = await page.load.getStaticPaths({ locales: [] });
     const key = all.map(({ rest, name }) => (rest ? `(params[${literal(name)}] ?? []).join("/")` : `params[${literal(name)}]`)).join(' + "\\n" + ');
     const found = [];
-    for (let i = 0; i < paths.length; i += 20) found.push(...await Promise.all(paths.slice(i, i + 20).map(async (path) => { const params = read(page.route, path); return [all.map(({ name }) => [params[name] ?? []].flat().join("/")).join("\n"), await answer(page, params)]; })));
+    for (let i = 0; i < paths.length; i += 20) found.push(...await Promise.all(paths.slice(i, i + 20).map(async (path) => { const params = read(page.route, path); return [all.map(({ name }) => [params[name] || []].flat().join("/")).join("\n"), await answer(page, params)]; })));
     // A build renders each page it can see. Past a few hundred that costs more than it saves, so those become a table.
     const props = found.map(([id, code]) => [id, /^return <\w+ json=\{("(?:\\.|[^"\\])*")\} \/>$/.exec(code)?.[1]]);
     if (found.length > MANY && props.every(([, json]) => json)) {

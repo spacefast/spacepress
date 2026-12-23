@@ -3,12 +3,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { BACKUP, apply } from '../lib/import/apply.mjs';
+import { BACKUP, apply, undo } from '../lib/import/apply.mjs';
 import { plan } from '../lib/import/index.mjs';
 
 const exec = promisify(execFile);
@@ -329,10 +330,10 @@ test('Pages Router loaders stay out of the browser, and pages with checks are re
   for (const file of ['src/pages/index.jsx', 'src/pages/live/[id].tsx']) assert.doesNotMatch(state.files.get(file), /getStaticProps|getServerSideProps|lib\/db|TOKEN/, file);
   assert.ok(![...state.files.keys()].some((file) => file.startsWith('src/') && /db/.test(file)));
   // PHP reads the variable per request. Node reads it once, before the build.
-  assert.match(state.files.get('sp/components/data/lib/db.js'), /TOKEN = \(\) => .*process\.env\.CMS_TOKEN[\s\S]*TOKEN\(\)\.length/);
+  assert.match(state.files.get('sp/components/data/lib/db.js'), /token: state\.TOKEN\.length[\s\S]*state\.TOKEN = process\.env\.CMS_TOKEN;/);
   assert.match(state.files.get('data/lib/db.mjs'), /const TOKEN = process\.env\.CMS_TOKEN/);
   assert.match(state.files.get('sp/app/live/[id]/page.tsx'), /search = \{ "q": f\.text\(\)\.optional\(\) \}/);
-  assert.match(state.files.get('sp/app/api/hi/route.ts'), /answer\(handler, request\)/);
+  assert.match(state.files.get('sp/app/api/hi/route.ts'), /answer\(run, request\)/);
   assert.match(JSON.parse(state.files.get('package.json')).scripts.build, /data\/build\.mjs && spacepress build/);
   const view = 'export default function P() { return <p>x</p>; }\n';
   for (const [text, expected] of [
@@ -351,10 +352,10 @@ test('a check a loader file runs when it loads still runs before its functions',
   });
   assert.deepEqual(state.blocks, []);
   const gate = state.files.get('sp/components/data/lib/gate.js');
-  const [, name] = /export function (checkOnce\d+)\(\) \{[\s\S]*process\.env\.CLOSED[\s\S]*throw new Error/.exec(gate);
-  // The page runs its loader file's checks, which run those of the files it imports.
-  assert.match(state.files.get('sp/components/data/pages/index.js'), new RegExp(`import \\{ ${name} \\} from "\\.\\./lib/gate\\.js";[\\s\\S]*checked = true;\\s*${name}\\(\\);`));
-  assert.match(state.files.get('sp/app/page.tsx'), /import \{ getServerSideProps, (checkOnce\d+) \}[\s\S]*pageData\(getServerSideProps,.*, \1\);/);
+  const [, name] = /export function (load\d+)\(\) \{[\s\S]*process\.env\.CLOSED[\s\S]*throw new Error/.exec(gate);
+  // The page runs its loader file, which first runs the files it imports.
+  assert.match(state.files.get('sp/components/data/pages/index.js'), new RegExp(`state = \\{\\};\\s*${name}\\(\\);`));
+  assert.match(state.files.get('sp/app/page.tsx'), /getServerSideProps as run, load\d+ as load[\s\S]*pageData\(run,.*, load\);/);
 });
 
 test('app/ and pages/ together keep app/\'s layout away from the other pages', async (t) => {
@@ -446,20 +447,22 @@ test('what only a type or a member name mentions stays out of the browser', asyn
 test('checks in shared loader code are carried over or refused', async (t) => {
   const view = 'export default function P() { return <p>x</p>; }\n';
   const api = (body, extra = {}) => pagesApp(t, { 'pages/index.js': view, 'pages/api/x.js': body, ...extra });
-  const text = (state, file) => state.files.get(`sp/components/data/${file}.js`);
-  // A result nobody reads, and a check behind a file that only passes on what it imports.
-  const unread = await api('import { licensed } from "../../lib/l"; const _ = licensed(); export default function h(req, res) { res.json({}); }', { 'lib/l.js': 'export function licensed() { if (!process.env.L) throw new Error("no"); return 1; }' });
-  assert.match(text(unread, 'pages/api/x'), /export function checkOnce\d+\(\) \{[\s\S]*_\(\);/);
-  const barrel = await api('import { data } from "../../lib/all"; export default function h(req, res) { res.json(data()); }', { 'lib/all.js': 'if (!process.env.L) throw new Error("no");\nexport { data } from "./data";', 'lib/data.js': 'export const data = () => 1;' });
-  assert.match(barrel.files.get('sp/app/api/x/route.ts'), /import handler, \{ (checkOnce\d+) \}[\s\S]*\1\(\); const made/);
-  // A flag read through another file, and one whose name a callback also uses.
-  const flag = await api('import { on } from "../../lib/all"; export default function h(req, res) { if (!on) return res.status(403).end(); res.json([1].map((on) => on)); }', { 'lib/all.js': 'export { on } from "./s";', 'lib/s.js': 'export const on = process.env.ON === "1";' });
-  assert.match(text(flag, 'pages/api/x'), /if \(!on\(\)\)[\s\S]*map\(\(on\) => on\)/);
+  const hoc = { 'node_modules/pkg-hoc/package.json': '{"name":"pkg-hoc"}', 'node_modules/pkg-hoc/index.js': 'module.exports = (P) => { const W = () => P; W.getInitialProps = () => {}; return W; };' };
   assert.match(reasons(await api('export default async () => new Response("x");')), /returns a Response/);
   for (const [files, expected] of [
     [{ 'pages/admin.js': 'import { withAuth } from "../lib/w"; export default withAuth(() => <p>x</p>);', 'lib/w.js': 'export function withAuth(V) { function W(p) { return <V {...p} />; } W.getInitialProps = async ({ req, res }) => { if (!req.headers.cookie) res.end(); return {}; }; return W; }' }, /lib\/w\.js:1 getInitialProps runs before the page/],
     [{ 'pages/_app.js': 'export { default } from "../components/App";', 'components/App.js': 'export default function App({ Component, pageProps }) { return <Component {...pageProps} />; }\nApp.getInitialProps = async () => ({});' }, /components\/App\.js:2 getInitialProps/],
     [{ 'pages/_document.js': 'import D, { Html, Head, Main, NextScript } from "next/document"; export default class X extends D { static async getInitialProps(ctx) { if (ctx.req.headers.authorization !== "x") ctx.res.end(); return D.getInitialProps(ctx); } render() { return <Html><Head /><body><Main /><NextScript /></body></Html>; } }' }, /does more than collect styles/],
+    [{ ...hoc, 'lib/w.js': 'import a from "pkg-hoc"; export const secure = (P) => a(P);', 'pages/admin.js': 'import { secure } from "../lib/w"; const P = () => <p>x</p>; export default secure(P);' }, /pkg-hoc adds getInitialProps/],
+    [{ ...hoc, 'lib/a.js': 'import a from "pkg-hoc"; export const App = a(({ Component }) => <Component />);', 'pages/_app.js': 'export { App as default } from "../lib/a";' }, /pkg-hoc adds getInitialProps/],
+    [{ 'pages/admin.js': 'const K = "getInitial" + "Props"; function P() { return <p>x</p>; } P[K] = async () => ({}); export default P;' }, /a property whose name isn't written out/],
+    [{ 'pages/admin.js': 'function P() { return <p>x</p>; } Object.assign(P, { [String(1)]: 1 }); export default P;' }, /changed with Object\.assign/],
+    [{ 'pages/admin.js': 'const guarded = () => ({ getServerSideProps() {} }); export const { getServerSideProps } = guarded();\n' + view }, /write getServerSideProps as a function/],
+    [{ 'lib/p.js': 'export const getServerSideProps = async () => ({ props: {} });', 'pages/admin.js': 'export * from "../lib/p";\n' + view }, /write getServerSideProps in this file/],
+    [{ 'pages/admin.js': `${view}exports.getServerSideProps = async () => ({ props: {} });` }, /CommonJS exports/],
+    [{ 'lib/doc.js': 'import D from "next/document"; export default class X extends D { static async getInitialProps(c) { c.res.end(); return {}; } }', 'pages/_document.js': 'export { default } from "../lib/doc";' }, /does more than collect styles/],
+    [{ 'pages/_document.js': 'import D from "next/document"; const s = (x) => x; export default s(D);' }, /can't see what this document does/],
+    [{ 'lib/gate.js': 'if (!process.env.OPEN) throw new Error("closed"); export const g = 1;', 'pages/_app.js': 'import "../lib/gate"; export default function A({ Component, pageProps }) { return <Component {...pageProps} />; }', 'pages/admin.js': `${view}export async function getServerSideProps() { return { props: {} }; }` }, /lib\/gate\.js:1 this runs when the file loads and can stop the request/],
   ]) assert.match(reasons(await pagesApp(t, { 'pages/index.js': view, ...files })), expected);
 });
 
@@ -482,6 +485,7 @@ test('an API handler\'s first answer is the one sent', async () => {
 
 test('types and styles keep their meaning once rewritten', async (t) => {
   const { scopeCss } = await import('../lib/import/styled.mjs');
+  assert.equal(scopeCss('@keyframes go { to { top: 0 } } b { animation: go 1s }', 'j'), '@keyframes go-j { to { top: 0 } } b.j { animation: go-j 1s }');
   assert.equal(scopeCss('p::before { content: "\\""; } a[data-a="b c"]:not(.x, .y) { top: 0 }', 'j'), 'p.j::before { content: "\\""; } a[data-a="b c"].j:not(.x, .y) { top: 0 }');
   const state = await pagesApp(t, { 'pages/index.tsx': 'export default function P({ n }: any) { return <p>{n}</p>; }\nenum Role { Guest = 1 << 0, Member, Admin = 1 << 3, Top = Admin }\nabstract class Base { abstract go(): void; }\nclass Own extends Base { go() {} }\nexport async function getServerSideProps(ctx: any) { const { query } = ctx; return { props: { n: ((Role.Member)) as number, k: Object.keys(new Own()), q: query.q } }; }' });
   assert.deepEqual(state.blocks, []);
@@ -509,9 +513,9 @@ test('a page with thousands of addresses stays a size the compiler can read', as
 
 test('an import keeps only the names the page still uses', async (t) => {
   const state = await pagesApp(t, { 'lib/c.js': 'export const a = "x"; export const hidden = "y";', 'pages/index.js': 'import { a, hidden } from "../lib/c"; export async function getServerSideProps() { return { props: { n: hidden } }; }\nexport default function P() { return <p>{a}</p>; }' });
-  assert.match(state.files.get('src/pages/index.jsx'), /import \{ a, ?\s*\} from/);
+  assert.match(state.files.get('src/pages/index.jsx'), /import \{ a\s*\} from/);
   // The server's copy of the same file still has its own.
-  assert.match(state.files.get('sp/components/data/pages/index.js'), /import \{ hidden \} from/);
+  assert.match(state.files.get('sp/components/data/pages/index.js'), /n: load\d+\(\)\.hidden/);
   assert.match(reasons(await pagesApp(t, { 'lib/c.js': 'module.exports = { a: 1 };', 'pages/index.js': 'import { a } from "../lib/c"; export async function getServerSideProps() { return { props: { a } }; }\nexport default function P() { return <p>x</p>; }' })), /uses this CommonJS file/);
 });
 
@@ -519,4 +523,39 @@ test('a page that names next/image\'s props type gets one of its own', async (t)
   const state = plan(await app(t, { 'app/page.tsx': 'import Image, { type ImageProps } from "next/image"; function Pic(props: Omit<ImageProps, "src">) { return <Image {...props} src="/a.png" />; } export default function Page() { return <Pic alt="a" />; }' }));
   assert.deepEqual(state.blocks, []);
   assert.match(state.files.get('sp/app/page.tsx'), /type ImageProps = \{ src: string/);
+});
+
+test('server values stay out of the page whatever shares their name or statement', async (t) => {
+  for (const [head, use] of [
+    ['const LABEL = "Hi", token = connect("sk_live");', 'LABEL'],
+    ['const token = connect("sk_live"); class K { #token = 1; get() { return this.#token; } }', 'new K().get()'],
+    ['const token = connect("sk_live"); enum Kind { token = "t" }', 'Kind.token'],
+    ['const token = connect("sk_live"); const f = () => { token: for (;;) break token; return 1; };', 'f()'],
+    ['const LABEL = "x"; const secrets: any = connect("sk_live"); const { token = LABEL } = secrets;', 'LABEL'],
+  ]) {
+    const state = await pagesApp(t, { 'lib/c.js': 'export const connect = (k) => ({ k });', 'pages/index.tsx': `import { connect } from "../lib/c";\n${head}\nexport async function getServerSideProps() { return { props: { n: String(token) } }; }\nexport default function P() { return <p>{${use}}</p>; }` });
+    assert.deepEqual(state.blocks, [], head);
+    const page = state.files.get('src/pages/index.tsx');
+    assert.doesNotMatch(page, /sk_live|lib\/c/, head);
+    assert.match(state.files.get('sp/components/data/pages/index.js'), /sk_live/, head);
+    if (/LABEL/.test(use)) assert.match(page, /const LABEL = "/, head);
+  }
+});
+
+test('an import can be undone, unless a file was edited since', async (t) => {
+  const root = await app(t, { 'app/page.tsx': page, 'app/loading.tsx': 'export default function Loading() { return null; }', '.gitignore': 'loading.tsx\n' });
+  const before = await snapshot(root);
+  await apply(plan(root), root);
+  assert.equal(await readFile(join(root, BACKUP, '.gitignore'), 'utf8'), '*\n');
+  await writeFile(join(root, 'sp/app/page.tsx'), '// mine');
+  await assert.rejects(undo(root), /You changed these files after the import: sp\/app\/page\.tsx/);
+  await rm(join(root, 'sp/app/page.tsx'));
+  await undo(root);
+  assert.deepEqual(await snapshot(root), before);
+  // Ctrl+C during the import puts everything back too.
+  const signals = new EventEmitter();
+  const stopped = apply(plan(root), root, { signals });
+  signals.emit('SIGINT', 'SIGINT');
+  await assert.rejects(stopped, /stopped before it finished\. Your files were put back/);
+  assert.deepEqual(await snapshot(root), before);
 });

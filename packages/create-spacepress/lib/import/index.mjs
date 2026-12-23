@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
-import { BACKUP, apply, leaves } from './apply.mjs';
+import { BACKUP, apply, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { Project, isScript, isStyle, relativeImport } from './project.mjs';
@@ -404,16 +404,21 @@ export const usage = `Import a Next.js or TanStack Start app:
   --no-install    Skip your package manager's install, which runs package scripts as usual
   --allow-dirty   Import with uncommitted changes
   --json          Print the report as JSON
+
+Put the app back as it was before the import:
+  npx create-spacepress@latest --undo-import [directory]
 `;
 
 export async function importApp(args, version) {
   const flags = new Set(args.filter((arg) => arg.startsWith('-')));
-  const unknown = [...flags].find((flag) => !['--dry-run', '--no-install', '--allow-dirty', '--json'].includes(flag));
+  const unknown = [...flags].find((flag) => !['--dry-run', '--no-install', '--allow-dirty', '--json', '--undo-import'].includes(flag));
   const directories = args.filter((arg) => !arg.startsWith('-'));
   if (unknown || directories.length > 1) throw new Error(usage);
   const root = resolve(directories[0] ?? '.');
   const say = (text) => { if (!flags.has('--json')) process.stdout.write(text); };
   if (!existsSync(join(root, 'package.json'))) throw new Error(`${root} has no package.json. Run this in the app's own folder.`);
+  if (flags.has('--undo-import')) { const count = await undo(root); say(`Your app is back as it was: ${count} file${count === 1 ? '' : 's'} restored. Run your package manager's install to bring its packages back.\n`); return 0; }
+  if (existsSync(join(root, BACKUP, 'import.json')) && !flags.has('--dry-run')) throw new Error(`An earlier import left ${BACKUP} here. Run npx create-spacepress@latest --undo-import to put your files back, or delete that folder to keep the import. Nothing was changed.`);
   if (existsSync(join(root, 'spacepress.config.ts'))) throw new Error('This is already a SpacePress app: it has a spacepress.config.ts.');
   if (existsSync(join(root, 'sp'))) throw new Error('This project already has an sp/ folder, which SpacePress needs. Rename it first. Nothing was changed.');
   if (!flags.has('--dry-run') && !flags.has('--allow-dirty')) {
@@ -447,7 +452,7 @@ export async function importApp(args, version) {
     }
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}${flags.has('--allow-dirty') ? '' : ' To undo it, run git restore . and git clean -fd here.'}\n`}`);
+    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}`);
     return 0;
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }

@@ -1,5 +1,10 @@
-// Turns TypeScript into plain JavaScript by cutting the types out. The rest of the source keeps its formatting.
-import { Edits, isType, keyOf, line, parseModule, references as values, walk } from './ast.mjs';
+// Turns TypeScript into plain JavaScript. The erasing is done by Node's own type stripper, or by the
+// project's TypeScript. Only enums, which aren't erasable, are written out here.
+import { createRequire } from 'node:module';
+import * as node from 'node:module';
+import { join } from 'node:path';
+import { Edits, parseModule, references as values, walk } from './ast.mjs';
+import { isType } from './scope.mjs';
 
 /** An enum's members with their values worked out, or undefined when one depends on something else. */
 function enumMembers(node) {
@@ -24,55 +29,45 @@ function enumMembers(node) {
   return known;
 }
 
-/** Edits that remove every type in `program`, and imports only types used. */
-export function stripTypes(edits, program, { dropped = new Set(), block }) {
-  const { text } = edits;
-  const used = new Set();
-  for (const statement of program.body) if (statement.type !== 'ImportDeclaration' && !dropped.has(statement)) for (const name of values(statement)) used.add(name);
-  walk(program, (node, [parent]) => {
-    if (dropped.has(node)) return false;
-    if (node.type === 'ImportDeclaration') {
-      if (node.importKind === 'type') { dropped.add(node); edits.remove(node); return false; }
-      const kept = node.specifiers.filter((item) => item.importKind !== 'type' && used.has(item.local.name));
-      if (node.specifiers.length && !kept.length) { dropped.add(node); edits.remove(node); return false; }
-      if (kept.length < node.specifiers.length) {
-        const main = kept.find((item) => item.type === 'ImportDefaultSpecifier');
-        const names = kept.filter((item) => item.type === 'ImportSpecifier').map((item) => text.slice(item.start, item.end));
-        const all = kept.find((item) => item.type === 'ImportNamespaceSpecifier');
-        edits.replace(node.specifiers[0].start === node.start ? node.start : node.start + 'import'.length, node.source.start, ` ${[main?.local.name, all && `* as ${all.local.name}`, names.length && `{ ${names.join(', ')} }`].filter(Boolean).join(', ')} from `);
-      }
-      return false;
-    }
-    if (/^Export/.test(node.type) && (node.exportKind === 'type' || (node.declaration && (isType(node.declaration) || node.declaration.declare)))) { dropped.add(node); edits.remove(node); return false; }
-    if (node.declare || (isType(node) && /Declaration$|^TSDeclareFunction$/.test(node.type) && node.type !== 'TSTypeParameterDeclaration')) { dropped.add(node); edits.remove(node); return false; }
-    if (node.type === 'Identifier' && node.optional) edits.replace(node.start + node.name.length, node.start + node.name.length + 1, '');
-    if (isType(node) || (/^Class/.test(node.type) && node.abstract && !/^Class(Declaration|Expression)$/.test(node.type))) { edits.replace(node.start, node.end, ''); return false; }
-    if (node.type === 'TSAsExpression' || node.type === 'TSSatisfiesExpression') {
-      // From the keyword on, so parentheses around the value stay whole.
-      const between = text.slice(node.expression.end, node.typeAnnotation.start);
-      edits.replace(node.expression.end + between.lastIndexOf(node.type === 'TSAsExpression' ? 'as' : 'satisfies'), node.end, '');
-    }
-    else if (node.type === 'TSNonNullExpression') edits.replace(node.end - 1, node.end, '');
-    else if (node.type === 'TSTypeAssertion') edits.replace(node.start, text.indexOf('>', node.typeAnnotation.end) + 1, '');
-    else if (node.type === 'TSEnumDeclaration') {
-      const members = enumMembers(node);
-      if (!members || program.body.filter((item) => (item.declaration ?? item).type === 'TSEnumDeclaration' && (item.declaration ?? item).id.name === node.id.name).length > 1) { block(node, 'write this enum with fixed values, in one declaration'); return false; }
+/** JavaScript for `code`, or the reason it has none. */
+export function stripTypes(code, _program, _kept, root, file) {
+  if (/\.[cm]?jsx?$/.test(file)) return { text: code };
+  let program;
+  try { program = parseModule(code, 'loader.ts'); } catch (error) { return { text: code, why: `can't rewrite this file as JavaScript: ${error.message}` }; }
+  const edits = new Edits(code);
+  const seen = new Set();
+  let why;
+  walk(program, (item, [parent]) => {
+    if (item.type === 'TSEnumDeclaration') {
+      const members = !item.declare && enumMembers(item);
+      if (!members || seen.has(item.id.name)) { why = 'write this enum with fixed values, in one declaration'; return false; }
+      seen.add(item.id.name);
       // Numbers also map back to their names, as TypeScript's own output does.
       const back = [...members].filter(([, value]) => typeof value === 'number').map(([key, value]) => [String(value), key]);
-      edits.replace(node.start, node.end, `const ${node.id.name} = { ${[...new Map([...back, ...members])].map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(', ')} };`);
+      edits.replace(item.start, item.end, `const ${item.id.name} = { ${[...new Map([...back, ...members])].map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(', ')} };`);
       return false;
-    } else if (node.type === 'TSParameterProperty' || ['TSExportAssignment', 'TSModuleDeclaration', 'TSImportEqualsDeclaration'].includes(node.type) || node.decorators?.length) block(node, 'this TypeScript syntax has no JavaScript form the importer can write. Rewrite it first');
-    else if (/^Class(Property|Method|PrivateProperty|PrivateMethod)$/.test(node.type)) {
-      const head = text.slice(node.start, node.key.start);
-      const plain = head.replace(/\b(public|private|protected|readonly|override|abstract)\s+/g, '');
-      if (plain !== head) edits.replace(node.start, node.key.start, plain);
-      if (node.optional || node.definite) edits.replace(node.key.end, node.key.end + 1, '');
-    } else if (/^Class/.test(node.type) && node.abstract) edits.replace(node.start, node.start + 'abstract '.length, '');
-    if (/^Class(Declaration|Expression)$/.test(node.type) && node.implements?.length) edits.replace(node.implements[0].start - 'implements '.length, node.implements.at(-1).end, '');
-    return parent && undefined;
+    }
+    if ((item.type === 'TSParameterProperty' || ['TSExportAssignment', 'TSImportEqualsDeclaration'].includes(item.type) || (item.type === 'TSModuleDeclaration' && !item.declare) || item.decorators?.length) && parent) why = 'this TypeScript syntax has no JavaScript form the importer can write. Rewrite it first';
+    return undefined;
   });
+  if (why) return { text: code, why };
+  try {
+    const text = erase(edits.render(), root);
+    parseModule(text, 'loader.js');
+    return { text: text.split('\n').map((row, i, all) => row.trim() || !row ? row : all[i - 1]?.trim() ? '' : null).filter((row) => row !== null).join('\n') };
+  } catch (error) { return { text: code, why: `can't turn this TypeScript into JavaScript: ${error.message.split('\n')[0]}` }; }
 }
-export { isType, keyOf, line, values };
+function erase(code, root) {
+  if (node.stripTypeScriptTypes) {
+    // Node calls this function experimental once per process. Its output is checked by the parser below.
+    const { emitWarning } = process;
+    process.emitWarning = () => {};
+    try { return node.stripTypeScriptTypes(code, { mode: 'strip' }); } finally { process.emitWarning = emitWarning; }
+  }
+  const typescript = createRequire(join(root, 'package.json'))('typescript');
+  return typescript.transpileModule(code, { compilerOptions: { target: 99, module: 99, verbatimModuleSyntax: false } }).outputText;
+}
+export { isType, values };
 
 /** The same for a Flow file, before anything else reads it. */
 export function stripFlow(text, file) {

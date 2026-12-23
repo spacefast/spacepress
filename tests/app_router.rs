@@ -528,6 +528,8 @@ fn app_router_serves_pages_on_wordpress() {
     assert!(body.contains("Something broke.") && !body.contains("hunter2"), "{body}");
     // route.ts, and a page's own POST handler.
     assert_eq!(seen["api"], serde_json::json!([200, "[\"Hello\"]"]));
+    // A folder's capital letters are part of its address, as everywhere else on the web.
+    assert_eq!(seen["api capitals"], serde_json::json!(["1", 404]));
     assert_eq!(seen["api method"], 405);
     assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
     assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
@@ -1621,6 +1623,14 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         ],
         "both serve /blog/:",
         "sp/app/blog/",
+    );
+    // A Linux checkout holds both folders; macOS and Windows hold one.
+    #[cfg(target_os = "linux")]
+    rejects(
+        &dir,
+        &[("sp/app/Team/a/page.tsx", page), ("sp/app/team/b/page.tsx", page)],
+        "Team/ and team/ differ only in capital letters",
+        "sp/app/team",
     );
     rejects(
         &dir,

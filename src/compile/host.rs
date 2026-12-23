@@ -627,11 +627,13 @@ impl Compiler<'_, '_> {
                 let e = self.arg(args, 0, span, "body")?;
                 let v = self.expr(e)?;
                 let v = self.finish_value(v, e.span)?;
-                if !assignable(&v.ty, &Ty::union([Ty::Str, Ty::Null, Ty::Undefined])) {
+                if v.ty != Ty::Dynamic
+                    && !assignable(&v.ty, &Ty::union([Ty::Str, Ty::UrlParams, Ty::Null, Ty::Undefined]))
+                {
                     return err_help(
                         e.span,
                         format!(
-                            "`new Response()` body must be a string or null, not {}",
+                            "`new Response()` body must be a string, null or a body such as `response.body`, not {}",
                             v.ty.describe()
                         ),
                         "pass a string (or use `Response.json(data, init?)` for JSON)",
@@ -876,6 +878,13 @@ impl Compiler<'_, '_> {
                 Err(d)
             }
         }
+    }
+
+    /// `{ status, ...rest }`: a host object keeps its properties on its prototype, so the rest
+    /// would always be empty.
+    pub(super) fn host_rest(&self, h: &HostTy, span: Span) -> Diag {
+        Diag::new(span, format!("`...` takes nothing from a {}", h.name()))
+            .help("name each property you need, like `{ status, headers }`")
     }
 
     /// Method calls on `Response`, `Headers` and `URLSearchParams`.

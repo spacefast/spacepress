@@ -463,6 +463,7 @@ $out       = array(
 	'guard subscriber'    => page( fetch( "$url/account/", headers: array( $cookie( 'reader' ) ) ) ),
 	'broken'              => page( fetch( "$url/broken/" ) ),
 	'api'                 => array( fetch( "$url/api/notes" )['status'], fetch( "$url/api/notes" )['body'] ),
+	'api capitals'        => array( fetch( "$url/api/noteCount" )['body'], fetch( "$url/api/notecount" )['status'] ),
 	'download failure'    => ( static function () use ( $url ): array {
 		$r = fetch( "$url/downloads/" . str_repeat( '0', 64 ) . '/guide.pdf' );
 		return array( $r['status'], json_decode( $r['body'], true )['code'] ?? null, $r['headers']['cache-control'][0] ?? null, str_contains( $r['body'], 'origin.example.test' ) );

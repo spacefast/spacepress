@@ -40,6 +40,10 @@ add an interactive island.
 | `not-found.tsx` | Render the 404 page. |
 | `login.tsx` | Customize the WordPress sign-in screen. |
 
+Folder names keep their capital letters: `api/uploadToken/route.ts` answers
+`/api/uploadToken` and not `/api/uploadtoken`. Two folders side by side can't
+differ only in capital letters.
+
 Export `const search = { page: f.integer().default(1) }` to parse a typed
 query parameter. Use `PageProps<typeof search>` to infer the parsed values.
 A name you declare is your page's, even one WordPress also uses, such as

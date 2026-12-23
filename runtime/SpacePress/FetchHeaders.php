@@ -16,6 +16,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	/** @var ?list<int|string> Sorted names, invalidated when names are added or removed. */
 	private ?array $ordered_names = null;
 
+	/** Whether these came with a body fetch() decoded, so content-encoding and content-length describe other bytes. */
+	public bool $decoded = false;
+
 	/** Generated PHP can use null for omitted headers. Explicit JavaScript null is invalid. */
 	public static function construct( mixed $init = JsUndefined::Value ): self {
 		if ( null === $init ) {
@@ -29,7 +32,8 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			return;
 		}
 		if ( $init instanceof self ) {
-			$this->values = $init->values;
+			$this->values  = $init->values;
+			$this->decoded = $init->decoded;
 			return;
 		}
 		if ( $init instanceof JsMap ) {
@@ -64,8 +68,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 
 	/** @param array<string, string> $values lowercase names, already validated */
 	public static function received( array $values ): self {
-		$headers         = new self( immutable: true );
-		$headers->values = $values;
+		$headers          = new self( immutable: true );
+		$headers->values  = $values;
+		$headers->decoded = true;
 
 		return $headers;
 	}
@@ -86,6 +91,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			$this->ordered_names = null;
 		}
 		$this->values[ $name ] = $value;
+		if ( 'content-encoding' === $name ) {
+			$this->decoded = false;
+		}
 	}
 
 	public function append( mixed $name, mixed $value ): void {

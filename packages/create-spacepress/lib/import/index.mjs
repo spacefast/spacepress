@@ -293,6 +293,26 @@ async function modules(from, to, tailwind3) {
   for (const name of await readdir(from)) if (!['tailwindcss', '@tailwindcss', '.bin'].includes(name)) await symlink(join(from, name), join(to, name));
 }
 
+/** Reads names from a CommonJS package's own object. Node can't always tell its names before it runs, as Next.js's bundler did. */
+function fromDefault(text, file, from, lost) {
+  const edits = new Edits(text);
+  const { body } = parseModule(text, file);
+  const taken = new Set(text.match(/[\w$]+/g));
+  let own = 'commonjs';
+  while (taken.has(own)) own += '_';
+  for (const node of body) {
+    if (node.type !== 'ImportDeclaration' || node.source.value !== from) continue;
+    const nameOf = (part) => part.imported.name ?? part.imported.value;
+    const moved = node.specifiers.filter((part) => part.type === 'ImportSpecifier' && lost.includes(nameOf(part)));
+    if (!moved.length) continue;
+    const whole = node.specifiers.find((part) => part.type === 'ImportDefaultSpecifier')?.local.name;
+    const rest = node.specifiers.filter((part) => part.type === 'ImportSpecifier' && !moved.includes(part)).map((part) => text.slice(part.start, part.end));
+    edits.replace(node.start, node.end, `import ${whole ?? own}${rest.length ? `, { ${rest.join(', ')} }` : ''} from ${JSON.stringify(from)};\nconst { ${moved.map((part) => `${JSON.stringify(nameOf(part))}: ${part.local.name}`).join(', ')} } = ${whole ?? own};`);
+    own += '_';
+  }
+  return edits.render();
+}
+
 /** Checks the code data/build.mjs will run: its syntax, and that each package has what it imports. */
 async function loaders(state, stage) {
   const list = [...state.files.keys()].filter((file) => /^data\/.+\.mjs$/.test(file));
@@ -300,11 +320,13 @@ async function loaders(state, stage) {
   for (const file of list) try { await exec(process.execPath, ['--check', join(stage, file)]); } catch (error) { return { at: file, reason: `Node can't read this converted loader: ${/^\w*Error: .*$/m.exec(error.stderr)?.[0] ?? 'syntax error'}` }; }
   const wanted = list.flatMap((file) => parseModule(state.files.get(file), file).body.filter((item) => item.type === 'ImportDeclaration' && !/^[./]|^node:/.test(item.source.value)).map((item) => ({ file, from: item.source.value, names: item.specifiers.filter((part) => part.type === 'ImportSpecifier').map((part) => part.imported.name ?? part.imported.value) })));
   if (!wanted.length) return undefined;
-  const code = 'for (const item of JSON.parse(process.argv[1])) { let found; try { found = await import(item.from); } catch (error) { console.log(JSON.stringify({ ...item, why: String(error.message).split("\\n")[0] })); break; } const name = item.names.find((one) => !(one in found)); if (name) { console.log(JSON.stringify({ ...item, why: `it has no "${name}" when Node loads it` })); break; } } process.exit(0);';
+  const code = 'for (const item of JSON.parse(process.argv[1])) { let found; try { found = await import(item.from); } catch (error) { console.log(JSON.stringify({ ...item, why: String(error.message).split("\\n")[0] })); break; } const lost = item.names.filter((one) => !(one in found)); const name = lost.find((one) => !(Object(found.default) === found.default && one in found.default)); if (name) { console.log(JSON.stringify({ ...item, why: `it has no "${name}" when Node loads it` })); break; } if (lost.length) console.log(JSON.stringify({ ...item, lost })); } process.exit(0);';
   try {
     const { stdout } = await exec(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(wanted)], { cwd: stage, timeout: 30_000 });
-    const failed = stdout.split('\n').find((item) => item.startsWith('{"file"'));
-    if (failed) { const { file, from, why } = JSON.parse(failed); return { at: file, reason: `getStaticProps now runs in Node, which can't load ${from}: ${why}` }; }
+    for (const { file, from, why, lost } of stdout.split('\n').filter((item) => item.startsWith('{"file"')).map((item) => JSON.parse(item))) {
+      if (why) return { at: file, reason: `getStaticProps now runs in Node, which can't load ${from}: ${why}` };
+      state.files.set(file, fromDefault(state.files.get(file), file, from, lost));
+    }
   } catch { /* a package that needs its settings to load is checked by the first build */ }
   return undefined;
 }

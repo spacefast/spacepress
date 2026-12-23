@@ -470,6 +470,7 @@ fn walk(
             }),
         }
     }
+    let mut names: HashMap<String, String> = HashMap::new();
     for path in entries {
         if !fs.is_dir(&path) || fs.is_symlink(&path) {
             continue;
@@ -485,6 +486,15 @@ fn walk(
                 continue;
             }
         };
+        if let Some(other) = names.insert(name.to_ascii_lowercase(), name.clone()) {
+            diags.push(located(
+                fs,
+                &path,
+                format!("{other}/ and {name}/ differ only in capital letters"),
+                "rename one: macOS and Windows treat them as the same folder",
+            ));
+            continue;
+        }
         if root
             && segments.is_empty()
             && let Some(Segment::Literal(l)) = &segment
@@ -605,12 +615,12 @@ pub fn parse_segment(name: &str) -> std::result::Result<Option<Segment>, Refusal
     let literal = !name.is_empty()
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_' | '~'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~'))
         && !name.ends_with('.');
     if !literal {
         return Err((
             format!("`{name}` isn't a URL segment SpacePress routes"),
-            "use lowercase letters, digits, `-`, `.`, `_` and `~` in folder names",
+            "use the letters a to z, digits, `-`, `.`, `_` and `~` in folder names",
         ));
     }
     Ok(Some(Segment::Literal(name.into())))
@@ -873,7 +883,11 @@ mod tests {
             Some(Segment::OptionalCatchAll("rest".into()))
         );
         assert_eq!(parse_segment("(marketing)").unwrap(), None);
-        for bad in ["post-[slug]", "@modal", "(.)photo", "About", "[]", "[a-b]", "x."] {
+        assert_eq!(
+            parse_segment("uploadToken").unwrap(),
+            Some(Segment::Literal("uploadToken".into()))
+        );
+        for bad in ["post-[slug]", "@modal", "(.)photo", "caf\u{e9}", "[]", "[a-b]", "x."] {
             assert!(parse_segment(bad).is_err(), "{bad} should be refused");
         }
     }

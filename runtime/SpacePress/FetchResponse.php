@@ -157,6 +157,7 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	/** Older compilers passed an empty string for both null and empty bodies and no media type. */
 	public static function from( mixed $body = null, mixed $init = null, ?string $type = null ): self {
+		$media       = $type;
 		$status      = 200;
 		$status_text = '';
 		$raw_headers = JsUndefined::Value;
@@ -195,6 +196,17 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			$body = Js::jsonStringify( JsBinary::refuseWire( $body, 'Response.json' ) ) ?? throw new JsError( 'Response.json value is not JSON serializable', 'TypeError' );
 		} elseif ( JsUndefined::Value === $body ) {
 			$body = null;
+		} elseif ( $body instanceof JsReadableStream ) {
+			if ( $body->disturbed || $body->locked() ) {
+				throw new JsError( 'Response body object should not be disturbed or locked', 'TypeError' );
+			}
+			$media = null;
+		} elseif ( $body instanceof JsUrlSearchParams || $body instanceof JsFormData || JsBinary::is( $body ) ) {
+			$sent  = array();
+			$body  = Fetch::extract_body( $body, $sent, PHP_INT_MAX );
+			$media = $sent['content-type'] ?? null;
+		} elseif ( null !== $body && ! is_string( $body ) ) {
+			$body = Js::str( $body );
 		}
 		if ( $status < 200 || $status > 599 ) {
 			throw new JsError( 'Response status must be between 200 and 599', 'RangeError' );
@@ -209,11 +221,11 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			}
 			$body = null;
 		}
-		if ( null !== $body && null !== $type && ( JsUndefined::Value === $raw_headers || ! $headers->has( 'content-type' ) ) ) {
-			$headers->set( 'content-type', $type );
+		if ( null !== $body && null !== $media && ( JsUndefined::Value === $raw_headers || ! $headers->has( 'content-type' ) ) ) {
+			$headers->set( 'content-type', $media );
 		}
 
-		return new self( $status, $status_text, '', false, $headers, $body );
+		return new self( $status, $status_text, '', false, $headers, $body, $headers->decoded );
 	}
 
 	/** Route transport representation. */

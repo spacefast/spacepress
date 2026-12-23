@@ -166,6 +166,64 @@ test('only code the browser may see can move there', async (t) => {
   } finally { process.stdout.write = write; console.log = log; }
 });
 
+test('a build plugin that writes code the app needs is refused, and one that changes nothing is not', async (t) => {
+  const files = { 'app/page.tsx': page };
+  for (const [more, expected] of [
+    [{ '.babelrc': '{"presets":["next/babel"],"plugins":["relay"]}' }, /\.babelrc .*doesn't run Babel, so relay would stop/],
+    [{ 'babel.config.js': 'module.exports = { presets: ["next/babel", ["@linaria", {}]] };' }, /@linaria would stop/],
+    [{ 'babel.config.js': 'module.exports = (api) => ({ presets: ["next/babel"] });' }, /its settings|settings would stop/],
+    [{ '.babelrc': '{"presets":["next/babel"],"env":{"production":{"plugins":["x"]}}}' }, /env\.production would stop/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { rules: { "*.svg": { loaders: ["@svgr/webpack"], condition: { path: /a/ } } } } };', 'app/a.svg': '<svg/>' }, /turbopack\.rules for \*\.svg/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { rules: { "src/**": {} } } };' }, /turbopack\.rules for src/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveAlias: { gate: "./open.js" } } };' }, /resolveAlias for gate/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveAlias: { gate: "open" } } };', 'node_modules/gate/package.json': '{}', 'node_modules/open/package.json': '{}' }, /resolveAlias for gate/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveExtensions: [".web.tsx", ".tsx"] } };', 'app/a.web.tsx': 'export {};' }, /resolveExtensions/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { ...other } };' }, /turbopack\.settings/],
+    [{ 'next.config.js': 'module.exports = { turbopack: {}, webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"15.5.0"}' }, /`webpack` changes/],
+    [{ 'next.config.js': 'module.exports = { webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"16.0.0"}' }, /`webpack` changes/],
+  ]) await refuses(t, { ...files, ...more }, expected);
+  const state = plan(await app(t, {
+    'app/page.tsx': 'import { Box } from "./box"; export default function Page() { return <Box />; }', 'app/box.tsx': '"use client"; import { View } from "react-native"; export function Box() { return <View />; }',
+    '.babelrc': '{"presets":["next/babel"],"plugins":["transform-flow-strip-types",["styled-components",{"ssr":true}]],"env":{"test":{"plugins":["istanbul"]}}}',
+    'node_modules/next/package.json': '{"version":"16.5.3"}', 'node_modules/react-native-web/package.json': '{}',
+    'next.config.js': 'module.exports = { turbopack: { root: __dirname, resolveAlias: { "react-native": "react-native-web" }, resolveExtensions: [".web.js", ".js"], rules: { "*.svg": { loaders: ["x"], condition: { path: /a/ } } } }, webpack: (config) => config };',
+  }));
+  assert.equal(reasons(state), '');
+  assert.match(state.browser.get('app/box.tsx'), /import \{ View \} from "react-native-web"/);
+});
+
+test('CSS a document writes for itself is named in the report when it is left out', async (t) => {
+  const state = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const css = "#__next { display: flex }"; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [<style dangerouslySetInnerHTML={{ __html: css }} />] }; } }' });
+  assert.equal(reasons(state), '');
+  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /_document\.js:1 the CSS in this <style> was left out/);
+});
+
+test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
+  const { importApp } = await import('../lib/import/index.mjs');
+  const pass = join(await mkdtemp(join(tmpdir(), 'spacepress-import-pass-')), 'pass.sh');
+  await writeFile(pass, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+  t.after(() => rm(dirname(pass), { recursive: true, force: true }));
+  const before = process.env.SP_BIN;
+  process.env.SP_BIN = pass;
+  t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
+  const run = async (names) => {
+    const directory = await app(t, {
+      'node_modules/legacy/package.json': '{"main":"index.js"}', 'node_modules/legacy/index.js': 'exports.seen = 1; Object.assign(exports, { read: () => "read", other: 2 });',
+      'pages/index.js': `import { ${names} } from "legacy"; const commonjs = "mine"; export default function P({ v }) { return <p>{v}</p>; }\nexport async function getStaticProps() { return { props: { v: [${names.replace(/\w+ as /g, '')}, commonjs].map((one) => typeof one === "function" ? one() : one).join() } }; }`,
+    }, { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0', legacy: '1.0.0' });
+    await rm(join(directory, 'app'), { recursive: true, force: true });
+    const code = await importApp([directory, '--allow-dirty', '--no-install', '--json'], '1.0.1');
+    if (code) return code;
+    const { getStaticProps } = await import(join(directory, 'data/pages/index.mjs'));
+    return (await getStaticProps()).props.v;
+  };
+  const write = process.stdout.write; process.stdout.write = () => true;
+  try {
+    assert.equal(await run('seen, read as get, other'), '1,read,2,mine');
+    assert.equal(await run('seen, missing'), 2);
+  } finally { process.stdout.write = write; }
+});
+
 test('a prop is fixed only when nothing can change it', async (t) => {
   const badge = { 'app/badge.tsx': '"use client"; export function Badge(props: any) { return <b>{String(props.v)}</b>; }' };
   for (const [code, expected] of [
@@ -343,6 +401,25 @@ test('Pages Router loaders stay out of the browser, and pages with checks are re
     ['P.getInitialProps = () => ({});', /getInitialProps/],
     ['import Head from "next/head"; export function X({ hide }) { return <Head>{hide && <meta name="robots" content="noindex" />}<meta name="robots" content={hide} /></Head>; }', /robots rules would only be added by JavaScript/],
   ]) assert.match(reasons(await pagesApp(t, { 'pages/index.js': view + text })), expected, text);
+});
+
+test('a layout component\'s fixed <Head> is in the HTML of the pages it wraps', async (t) => {
+  const layout = 'import Head from "next/head"; const site = "Photos"; export default function Layout({ children }) { return <div><Head><title>{site}</title><meta name="description" content={site} /><meta name="robots" content="noindex" /></Head>{children}</div>; }';
+  const page = (body, extra = '') => `import Layout from "../components/layout"; import Head from "next/head"; ${extra} export default function P({ on }) { return ${body}; }`;
+  const wrapped = page('<Layout><Head><title>Home</title></Head><p>x</p></Layout>');
+  const files = { 'components/layout.js': layout, 'pages/index.js': wrapped };
+  const state = await pagesApp(t, files);
+  assert.equal(reasons(state), '');
+  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{"title":"Home","description":"Photos","robots":\{"index":false,"follow":true\}\}/);
+  const all = await pagesApp(t, { 'components/layout.js': layout, 'pages/_app.js': 'import Layout from "../components/layout"; export default function App({ Component, pageProps }) { return <Layout><Component {...pageProps} /></Layout>; }', 'pages/index.js': 'export default function P() { return <p>x</p>; }' });
+  assert.equal(reasons(all), '');
+  assert.match(all.files.get('sp/app/layout.tsx'), /"robots":\{"index":false,"follow":true\}/);
+  // Another page that may not show the layout, or shows it below its own markup, still needs its rules written out.
+  for (const body of ['on ? <Layout /> : <p>x</p>', '<main><Layout /></main>', '<p>{Layout.name}</p>']) assert.match(reasons(await pagesApp(t, { ...files, 'pages/other.js': page(body) })), /only be added by JavaScript/, body);
+  const shadow = page('x').replace('{ on }) { return x; }', '{ Layout }) { return <Layout />; }');
+  assert.match(reasons(await pagesApp(t, { ...files, 'pages/other.js': shadow })), /only be added by JavaScript/);
+  assert.match(reasons(await pagesApp(t, { ...files, 'pages/index.js': page('<Layout><Head><meta name="robots" content="index" /></Head></Layout>') })), /different robots rules/);
+  assert.match(reasons(await pagesApp(t, { ...files, 'components/layout.js': layout.replace('"noindex"', '{children.rule}') })), /depend on the page's data/);
 });
 
 test('a check a loader file runs when it loads still runs before its functions', async (t) => {

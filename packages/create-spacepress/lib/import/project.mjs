@@ -4,7 +4,7 @@ import { join, posix, resolve } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
 import { uses } from './scope.mjs';
 import { stripFlow } from './types.mjs';
-import { ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
+import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
 
 const IGNORED = new Set(['.spacepress-import-backup', 'node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
 // Build output at the root. The same names are ordinary route folders further down.
@@ -24,6 +24,7 @@ export class Project {
   constructor(root) {
     this.root = resolve(root);
     this.cache = new Map();
+    this.renames = new Map();
     if (!existsSync(join(this.root, 'package.json'))) throw new ImportError(`${this.root} has no package.json. Run this in the app's own folder.`);
     this.manifest = JSON.parse(this.read('package.json').replace(/^\uFEFF/, ''));
     this.files = [];
@@ -124,8 +125,19 @@ export class Project {
     return (name) => local?.has(name) ? undefined : outer(name);
   }
 
+  /** The app's build gives the package `from` as `to`. */
+  rename(from, to) { this.renames.set(from, to); this.cache.clear(); }
+
   inspect(file, text = stripFlow(this.read(file), file)) {
-    const program = parseModule(text, file);
+    let program = parseModule(text, file);
+    if (this.renames.size) {
+      const edits = new Edits(text);
+      walk(program, (node) => {
+        const from = /^(Import|Export)\w*Declaration$|^ImportExpression$/.test(node.type) ? node.source : node.type === 'CallExpression' && (node.callee.type === 'Import' || node.callee.name === 'require') ? node.arguments[0] : undefined;
+        if (from?.type === 'StringLiteral' && this.renames.has(from.value)) edits.replace(from.start, from.end, JSON.stringify(this.renames.get(from.value)));
+      });
+      if (edits.list.length) { text = edits.render(); program = parseModule(text, file); }
+    }
     this.getters ??= this.files.some((name) => isScript(name) && /\bget\s+[\w$[#"']+[^\n]*\(\s*\)|__defineGetter__|defineProperty|new Proxy/.test(this.read(name)));
     program.getters = this.getters;
     this.converters ??= this.files.some((name) => isScript(name) && /\b(toString|valueOf|toJSON)\s*(\(\s*\)\s*(:\s*\w+\s*)?\{|[:=][^=])|\[\s*Symbol\.\w+\s*\]/.test(this.read(name)));

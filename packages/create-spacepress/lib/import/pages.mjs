@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix } from 'node:path';
-import { effects, evaluate, isFunction, line, shake, tagName, attribute, unwrap, walk } from './ast.mjs';
+import { effects, evaluate, isFunction, keyOf, line, shake, tagName, attribute, unwrap, walk } from './ast.mjs';
 import { browserModule, place, renamed } from './client.mjs';
 import { API, DATA, PAGES_SHIM, STATIC, apiSource, dataSource, staticList, staticSource } from './pages-shim.mjs';
 import { isScript, isStyle, manifestAt, relativeImport, slug } from './project.mjs';
@@ -42,6 +42,7 @@ export function planPages(plan, files, markdown) {
   const name = (file) => file.slice(dir.length + 1).replace(/\.\w+$/, '');
   const special = (wanted) => files.find((file) => name(file) === wanted);
   const app = special('_app');
+  plan.app = app;
   const layout = document(plan, special('_document'));
   if (app) {
     const { text, program } = project.module(app);
@@ -326,6 +327,12 @@ function adds(project, spec) {
   return known.get(home);
 }
 
+/** Whether every page that loads this <Head> has its tags in the HTML. */
+const headRead = (plan, file, node) => {
+  const pages = plan.headsRead?.get(node);
+  return Boolean(pages && (pages.has(plan.app) || plan.origins.values().every((page) => pages.has(page) || !plan.browserOf(page).has(file))));
+};
+
 /** Search engine rules in a component's <Head> would only be added by JavaScript, too late for a crawler. */
 function hiddenHeads(plan) {
   for (const file of plan.browser.keys()) {
@@ -334,7 +341,7 @@ function hiddenHeads(plan) {
     walk(module.program, (node) => {
       if (node.type !== 'JSXElement') return;
       const seo = node.openingElement.attributes.some((item) => /^(noindex|nofollow|robotsProps)$/i.test(item.name?.name ?? ''));
-      if (seo || (local && tagName(node) === local && !plan.headsRead?.has(node) && /robots|noindex/i.test(module.text.slice(node.start, node.end)))) plan.block(`${file}:${line(module.text, node.start)}`, 'these robots rules would only be added by JavaScript, so search engines could miss them. Write them in a <Head> in the page itself, with fixed values');
+      if (seo || (local && tagName(node) === local && !headRead(plan, file, node) && /robots|noindex/i.test(module.text.slice(node.start, node.end)))) plan.block(`${file}:${line(module.text, node.start)}`, 'these robots rules would only be added by JavaScript, so search engines could miss them. Write them in a <Head> in the page itself, with fixed values');
     });
   }
   if (plan.lateHead) plan.note([...plan.lateHead][0], `<Head> tags that depend on data are added by JavaScript in ${plan.lateHead.size} file${plan.lateHead.size === 1 ? '' : 's'}. Link previews that don't run it won't see them. Move them to \`metadata\` in the page under sp/app/`);
@@ -389,6 +396,10 @@ function document(plan, file) {
     else if (/^[A-Z]/.test(tag) && !node.children.length) plan.note(file, `<${tag}> was left out. It only ran on the server. If you need its script, render it in _app`);
     else refuse(node, 'move this part of _document into _app');
     return false;
+  });
+  walk(module.program, (node, ancestors) => {
+    if (node.type !== 'JSXElement' || tagName(node) !== 'style' || !ancestors.some((item) => /^(ClassMethod|ClassProperty|ObjectMethod)$/.test(item.type) ? keyOf(item) === 'getInitialProps' : item.type === 'AssignmentExpression' && item.left.property?.name === 'getInitialProps')) return;
+    plan.note(`${file}:${line(module.text, node.start)}`, 'the CSS in this <style> was left out. Put it in a stylesheet that _app imports. SpacePress pages have no #__next element, so rules for it need another selector');
   });
   const from = origin(plan.project, file, 'default');
   const base = (at) => { const node = nodeOf(plan.project, at.file, at.local); const value = unwrap(node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node); return isFunction(value) || /^Class/.test(value?.type ?? '') ? value : undefined; };
@@ -450,16 +461,17 @@ function collect(plan, file, element, out, refuse) {
 }
 
 /** Fixed <Head> tags in a page or in _app, so they are in the HTML and not only added by JavaScript. */
-function headValues(plan, file, program, out = { meta: [], links: [], scripts: [] }) {
+function headValues(plan, file, program, out = { meta: [], links: [], scripts: [] }, view = component(program), page = file, seen = new Set()) {
+  if (view && !seen.has(view)) followHead(plan, file, view, out, page, seen.add(view));
   const local = plan.project.module(file).imports.find((item) => item.source.replace(/\.js$/, '') === 'next/head')?.node?.specifiers[0]?.local.name;
   if (!local) return out;
   // Only what the page's own component always shows. Another component in the file may not be used.
-  const view = component(program);
   const sole = view && (view.body.type !== 'BlockStatement' || returns(view) === 1);
   walk(program, (node, ancestors) => {
     if (node.type !== 'JSXElement' || tagName(node) !== local || !ancestors.includes(view) || ancestors.slice(0, ancestors.indexOf(view)).some(isFunction)) return;
     if (!sole) { (plan.lateHead ??= new Set()).add(file); return false; }
-    (plan.headsRead ??= new Set()).add(node);
+    plan.headsRead ??= new Map();
+    plan.headsRead.set(node, (plan.headsRead.get(node) ?? new Set()).add(page));
     // Inside a condition the tag may not apply.
     const sure = !ancestors.some((item) => ['ConditionalExpression', 'LogicalExpression', 'IfStatement'].includes(item.type));
     if (!sure) { if (/robots|noindex/i.test(plan.project.module(file).text.slice(node.start, node.end))) plan.block(file, 'these robots rules only apply sometimes, so search engines could miss them. Write them outside the condition'); return false; }
@@ -469,9 +481,23 @@ function headValues(plan, file, program, out = { meta: [], links: [], scripts: [
   return out;
 }
 
-/** The function behind a file's default export, through one wrapper such as memo() or observer(). */
-function component(program) {
-  let node = unwrap(program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration);
+/** The <Head> of the project's own component that a component always returns, such as <Layout>. Its tags come first, so the page's own win. */
+function followHead(plan, file, view, out, page, seen) {
+  if (view.body.type === 'BlockStatement' && returns(view) !== 1) return;
+  const root = unwrap(view.body.type === 'BlockStatement' ? view.body.body.find((item) => item.type === 'ReturnStatement')?.argument : view.body);
+  const own = plan.project.module(file).program;
+  // A name the component declares for itself isn't in `found`, so it can't be taken for the import.
+  const at = root?.type === 'JSXElement' && uses(own).found.some((use) => use.node === root.openingElement.name) && declared(own).get(tagName(root));
+  if (!at) return;
+  const from = at.specifier ? through(plan.project, file, at) : { file, local: tagName(root) };
+  if (!from?.file || !from.local) return;
+  const { program } = plan.project.module(from.file);
+  const next = from.local === 'default' ? component(program) : component(program, { type: 'Identifier', name: from.local });
+  if (next) headValues(plan, from.file, program, out, next, page, seen);
+}
+
+/** The function behind a file's default export, or behind `node`, through one wrapper such as memo() or observer(). */
+function component(program, node = unwrap(program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration)) {
   for (let i = 0; i < 4 && node && !isFunction(node); i++) {
     if (node.type === 'CallExpression') node = unwrap(node.arguments[0]);
     else if (node.type === 'Identifier') { const { name } = node; const found = program.body.flatMap((item) => (item.declaration ?? item).declarations ?? [item.declaration ?? item]).find((item) => item.id?.name === name); node = found?.type === 'VariableDeclarator' ? unwrap(found.init) : found; } else return undefined;
@@ -526,6 +552,7 @@ function page(plan, file, route, app, out) {
   const type = paramsType(route);
   const path = `/${route}`;
   const head = headValues(plan, file, program);
+  if (new Set(head.meta.filter((item) => item.name === 'robots').map((item) => item.content)).size > 1) plan.block(file, 'this page and a component it uses give search engines different robots rules. Keep one of them');
   const values = tanstackMetadata(plan, head, file, () => false);
   const metadata = Object.keys(values).length ? `\nexport const metadata = ${JSON.stringify(values)};\n` : '';
   const found = LOADERS.map((name) => [name, origin(project, file, name)]).find(([, at]) => at);

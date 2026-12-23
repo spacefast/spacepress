@@ -152,13 +152,16 @@ A WordPress error (`ability_invalid_input`, `rest_ability_cannot_execute`, `rest
 the page was open, the client gets a new one from WordPress once and sends the request again.
 
 A cached page names no visitor. The client asks WordPress who that is once, before its first write
-or `auth.me()`; other reads don't ask. If a login began after the page was opened, the write fails with 409
-`session_changed` and isn't sent: reload the page. Reload it too after a sign-in that didn't leave it.
-A visitor who signs out before that first write makes it signed out. If `/wp-admin/admin-ajax.php` is
-blocked or down, writes and `auth.me()` fail with status 0 there.
+or `auth.me()`. Until then its reads show what the account signed in at that moment may see; from then on
+every request is held to the account WordPress named. If a login began after the page was opened, the write
+fails with 409 `session_changed` and isn't sent: reload the page. Reload it too after a sign-in that didn't
+leave it. A visitor who signs out before that first write makes it signed out. If WordPress can't say who
+is signed in, writes and `auth.me()` fail with status 0.
 
 A login that began just before the page was opened can be refused the same way when several PHP machines
-answer and their clocks differ by more than that time.
+answer and their clocks differ by more than that time. One that began within the time the question takes
+to reach WordPress after the page was opened is not refused. Only the page's first client counts from its
+opening: one created later counts from its own creation, so that it works after a sign-in.
 
 WordPress can tell when a SpacePress Identity login began, but not one a host makes itself
 (`determine_current_user`): there, the first write runs as whoever is signed in by then, and the page

@@ -8739,8 +8739,8 @@ fn static_export_from_a_hosted_site() {
     assert!(String::from_utf8_lossy(&hosted.stdout).contains("action=spacepress_client"));
     let exported = std::fs::read_to_string(dist.join("notes/hello.html")).unwrap();
     assert!(
-        !exported.contains("action=spacepress_client"),
-        "a login on the hosted site is none of the exported page's: {exported}"
+        exported.contains("action=spacepress_client"),
+        "served on the hosted site's origin, the page asks there who its visitor is: {exported}"
     );
     assert!(!dist.join("notes/secret.html").exists(), "the draft is never exported");
     let mut server = Command::new("node")

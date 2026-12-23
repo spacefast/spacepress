@@ -920,10 +920,6 @@ impl<'a> Export<'a> {
                 data["state"]["core/router"]["url"] = Value::String(format!("{served}{path}{suffix}"));
                 changed = true;
             }
-            // An exported page is no page of the hosted site: a visitor's login there never applies to it.
-            if &c[2] == "@spacepress/client" && data.as_object_mut().is_some_and(|d| d.remove("session").is_some()) {
-                changed = true;
-            }
             // With --site, the typed client's REST root is the hosted site, where the page's actions run.
             if &c[2] == "@spacepress/client"
                 && let (Some(site), Some(root)) = (&self.flags.site, data.get("root").and_then(Value::as_str))

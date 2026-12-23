@@ -155,7 +155,7 @@ final class ResumableUpload {
 		if ( null !== $digest && 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $digest ) ) {
 			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/digest' );
 		}
-		$spec = array( 'filename' => $meta['filename'] ?? 'upload' ) + array_intersect_key( $meta, array_flip( array( 'key', 'alt' ) ) );
+		$spec = array( 'filename' => $meta['filename'] ?? 'upload' ) + array_intersect_key( $meta, array_flip( array( 'key', 'alt', 'title' ) ) );
 		if ( strlen( self::encode( $spec ) ) > self::MAX_SPEC ) {
 			throw new HttpError( 400, 'invalid_input', 'Upload-Metadata is too long' );
 		}

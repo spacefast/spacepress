@@ -121,6 +121,7 @@ return array(
 	'SpacePress\\Media\\RemoteDownload'            => __DIR__ . '/Media/RemoteDownload.php',
 	'SpacePress\\Media\\S3'                        => __DIR__ . '/Media/S3.php',
 	'SpacePress\\Media\\S3Egress'                  => __DIR__ . '/Media/S3Egress.php',
+	'SpacePress\\Media\\TitledMedia'               => __DIR__ . '/Media/TitledMedia.php',
 	'SpacePress\\Media\\VerifiedDownload'          => __DIR__ . '/Media/VerifiedDownload.php',
 	'SpacePress\\Money'                            => __DIR__ . '/Money.php',
 	'SpacePress\\Node\\Asn1'                       => __DIR__ . '/Node/Asn1.php',

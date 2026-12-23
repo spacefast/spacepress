@@ -11,6 +11,10 @@ const SERVER_SUBPATHS = [
   ['./server/wp', 'spacepress/server/wp'],
 ];
 
+test('the npm package offers every import the compiler and the local types know', () => {
+  assert.deepEqual(Object.keys(cliPkg.exports).sort(), Object.keys(typesPkg.exports).sort());
+});
+
 test('spacepress package exports declare types and browser server-only stubs for every server subpath', async () => {
   for (const [subpath, moduleName] of SERVER_SUBPATHS) {
     for (const [label, pkg] of [['packages/cli', cliPkg], ['types/spacepress', typesPkg]]) {

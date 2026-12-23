@@ -1477,7 +1477,7 @@ final class Facade {
 	}
 
 	/**
-	 * `POST /media`: a multipart upload (`file`, optional `alt`) as core's `POST /wp/v2/media`, which
+	 * `POST /media`: a multipart upload (`file`, optional `alt` and `title`) as core's `POST /wp/v2/media`, which
 	 * keeps core's file validation, metadata and hooks, with SpacePress's media rules around it
 	 * ({@see Media\Rest}). An `Idempotency-Key` stores the file once, however often it is sent.
 	 */
@@ -1486,11 +1486,15 @@ final class Facade {
 		$file    = \SpacePress\Media\Files::upload_field( $_FILES );
 		$request = new \WP_REST_Request( 'POST', $kind['route'] );
 		$request->set_file_params( array( 'file' => $file ) );
-		$alt = $_POST['alt'] ?? null;
-		if ( null !== $alt && ! is_string( $alt ) ) {
-			throw HttpError::invalidInput( 'alt must be a string', '/alt' );
+		$fields = array();
+		foreach ( array( 'alt', 'title' ) as $name ) {
+			$value = $_POST[ $name ] ?? null;
+			if ( null !== $value && ! is_string( $value ) ) {
+				throw HttpError::invalidInput( "$name must be a string", "/$name" );
+			}
+			$fields[ $name ] = null === $value ? null : wp_unslash( $value );
 		}
-		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => wp_unslash( $alt ) ) );
+		$request->set_body_params( self::media_params( $fields['alt'], $fields['title'] ) );
 
 		$row       = null;
 		$store     = static function () use ( $kind, $request, &$row ): int {
@@ -1516,8 +1520,14 @@ final class Facade {
 		);
 	}
 
+	/** An upload's texts as core's parameters. The title is cleaned as WpMedia does it; without one, core takes the file's name. */
+	private static function media_params( ?string $alt, ?string $title ): array {
+		return ( null === $alt ? array() : array( 'alt_text' => $alt ) )
+			+ ( null === $title ? array() : array( 'title' => sanitize_text_field( $title ) ) );
+	}
+
 	/** Store a file that arrived in parts as `POST /media` stores one: through core's route, with its checks and hooks. */
-	public static function store_media( string $path, string $filename, ?string $alt ): int {
+	public static function store_media( string $path, string $filename, ?string $alt, ?string $title ): int {
 		$kind    = self::media_kind();
 		$request = new \WP_REST_Request( 'POST', $kind['route'] );
 		$request->set_headers(
@@ -1528,7 +1538,7 @@ final class Facade {
 		);
 		// Core takes a raw body as a string. It gets one byte, and the real file before it looks at it.
 		$request->set_body( '-' );
-		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => $alt ) );
+		$request->set_body_params( self::media_params( $alt, $title ) );
 		$hook     = 'wp_handle_sideload_prefilter';
 		$sideload = $GLOBALS['wp_filter'][ $hook ] ?? null;
 		$restore  = static function () use ( $hook, $sideload ): void {

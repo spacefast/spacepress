@@ -6827,6 +6827,27 @@ fn the_openapi_document_describes_what_the_api_answers() {
             .len(),
         1
     );
+    let mut titled =
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nCompany mark\r\n").into_bytes();
+    titled.extend(multipart("logo.png", "image/png", &png));
+    let titled = check(
+        "POST",
+        "/media",
+        Some("author"),
+        &[("Content-Type", &form)],
+        &titled,
+        201,
+    );
+    let found = check(
+        "GET",
+        "/media?search=Company&media_type=image&mime_type=image%2Fpng",
+        None,
+        &[],
+        b"",
+        200,
+    );
+    let found: Vec<&Value> = found["data"].as_array().unwrap().iter().map(|row| &row["id"]).collect();
+    assert_eq!(found, [&titled["data"]["id"]]);
     check("GET", &format!("/media/{media}"), None, &[], b"", 200);
     assert_eq!(
         check(

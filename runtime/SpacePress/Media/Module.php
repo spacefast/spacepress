@@ -46,12 +46,13 @@ final class Module {
 				return array( 200, db()->mediaList( $opts ) );
 			}
 			[$tmp, $filename] = Files::uploaded( $files );
-			$alt = $form['alt'] ?? null;
-			if ( null !== $alt && ! is_string( $alt ) ) {
-				throw HttpError::invalidInput( 'alt must be a string', '/alt' );
+			foreach ( array( 'alt', 'title' ) as $name ) {
+				if ( isset( $form[ $name ] ) && ! is_string( $form[ $name ] ) ) {
+					throw HttpError::invalidInput( "$name must be a string", "/$name" );
+				}
 			}
 
-			return array( 201, db()->mediaUpload( $tmp, $filename, $alt, $viewer ) );
+			return array( 201, db()->mediaUpload( $tmp, $filename, $form['alt'] ?? null, $viewer, $form['title'] ?? null ) );
 		}
 		if ( 2 !== $n ) {
 			throw HttpError::notFound( 'No such media route' );

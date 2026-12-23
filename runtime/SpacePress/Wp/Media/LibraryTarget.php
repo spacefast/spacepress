@@ -38,7 +38,7 @@ final class LibraryTarget implements UploadTarget {
 	}
 
 	public function store( string $path, int $size, string $sha256, array $spec, Viewer $viewer ): int {
-		return Facade::store_media( $path, $spec['filename'], $spec['alt'] ?? null );
+		return Facade::store_media( $path, $spec['filename'], $spec['alt'] ?? null, $spec['title'] ?? null );
 	}
 
 	public function stored( int $id ): ?array {

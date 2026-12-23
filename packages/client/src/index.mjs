@@ -685,6 +685,40 @@ function keysetError(q) {
     if (q.cursor != null && typeof q.cursor !== "string") return invalidQuery("cursor must be a string", "/cursor");
     if (q.limit !== undefined && !(Number.isInteger(q.limit) && q.limit >= 1)) return invalidQuery("limit must be a positive integer", "/limit");
 }
+function invalidInput(detail, pointer) {
+    return new SpacePressError({
+        type: "about:blank",
+        title: "Invalid input",
+        status: 422,
+        code: "invalid_input",
+        detail,
+        pointer
+    });
+}
+function writeConditions(options, patch, hasRev) {
+    const given = isObject(options) ? options : {};
+    const inPatch = isObject(patch) ? patch : {};
+    if (given.ifUnmodifiedSince !== undefined) {
+        throw invalidInput("ifUnmodifiedSince can't be checked: SpacePress compares revisions, not dates. Send the row's _rev as ifMatch", "/ifUnmodifiedSince");
+    }
+    const revs = new Set([
+        inPatch._rev,
+        given._rev,
+        given.ifMatch
+    ].filter((rev)=>rev !== undefined));
+    if (revs.size > 1) throw invalidInput("The write names two different revisions", "/ifMatch");
+    const [rev] = revs;
+    if (rev !== undefined && (typeof rev !== "string" || rev === "")) throw invalidInput("Send the _rev a read returned", "/ifMatch");
+    if (rev !== undefined && !hasRev) throw invalidInput("Rows of this kind have no _rev, so the write can't be conditional", "/ifMatch");
+    return {
+        ...rev !== undefined ? {
+            _rev: rev
+        } : {},
+        ...inPatch.takeover || given.takeover ? {
+            takeover: true
+        } : {}
+    };
+}
 function invalidQuery(detail, pointer) {
     return new SpacePressError({
         type: "about:blank",
@@ -747,6 +781,11 @@ function restUrl(root, route, query) {
 const API = "app:";
 const browser = ()=>globalThis;
 const PKCE_KEY = "spacepress.auth.pkce";
+const SCOPES = [
+    "openid",
+    "profile",
+    "email"
+];
 function base64url(bytes) {
     let bin = "";
     for (const b of bytes)bin += String.fromCharCode(b);
@@ -808,6 +847,7 @@ export function createClient(SCHEMA, options = {}) {
     const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
     const app = SCHEMA.app;
     const authOpts = options.auth ?? {};
+    const guests = authOpts.guests ?? authOpts.autoGuest;
     const doFetch = (input, init)=>(options.fetch ?? globalThis.fetch)(input, init);
     const storageKey = `spacepress.auth:${base}`;
     let memory = {};
@@ -947,7 +987,7 @@ export function createClient(SCHEMA, options = {}) {
         if (bearerExpired(error) && !send.anonymous && !answer.retried) {
             if (bearer) {
                 if (await refreshFor(bearer, started)) return request(method, path, send, true);
-            } else if (!tokens && authOpts.guests && method !== "GET" && !answer.authorized) {
+            } else if (!tokens && guests && method !== "GET" && !answer.authorized) {
                 if (!held()) await startGuest(started).catch(()=>undefined);
                 if (guestSid !== "" && currentSid() === guestSid && guestFromSid === started) return request(method, path, send, true);
             }
@@ -962,7 +1002,7 @@ export function createClient(SCHEMA, options = {}) {
             cursor: parsed.cursor ?? null
         } : parsed.data;
     }
-    async function ability(name, input, annotations = {}, onRevisions) {
+    async function ability(name, input, annotations = {}, onRevisions, signal) {
         const full = `${app}/${name}`;
         const route = `/wp-abilities/v1/abilities/${full}/run`;
         const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
@@ -976,7 +1016,8 @@ export function createClient(SCHEMA, options = {}) {
         return request(method, route, {
             query: inputQuery(input),
             raw: true,
-            onRevisions
+            onRevisions,
+            signal
         });
     }
     function renew(sent) {
@@ -1082,8 +1123,20 @@ export function createClient(SCHEMA, options = {}) {
         const code = typeof body.error === "string" ? body.error : "http_error";
         throw authError(res.status, code, typeof body.error_description === "string" ? body.error_description : `HTTP ${res.status}`);
     }
-    async function redirectToIssuer(returnTo, extra) {
-        const { clientId, redirectUri } = authOpts;
+    function scope() {
+        const asked = authOpts.scopes ?? SCOPES;
+        const unknown = asked.filter((s)=>!SCOPES.includes(s));
+        if (unknown.length > 0) console.warn(`SpacePress sign-in has no scope ${unknown.join(", ")}: only ${SCOPES.join(", ")}`);
+        return SCOPES.filter((s)=>s === "openid" || asked.includes(s) || unknown.length === asked.length).join(" ");
+    }
+    async function offers(provider) {
+        const config = await request("GET", `${API}/auth/config`, {
+            anonymous: true
+        }).catch(()=>null);
+        return Array.isArray(config?.providers) && config.providers.includes(provider);
+    }
+    async function redirectToIssuer({ provider, redirectUri = authOpts.redirectUri, returnTo }, extra) {
+        const { clientId } = authOpts;
         if (!clientId || !redirectUri) throw authError(400, "invalid_input", "auth.clientId and auth.redirectUri are required to sign in");
         const { sessionStorage, location } = browser();
         if (!sessionStorage || !location) throw authError(400, "not_supported", "Redirect sign-in needs a browser");
@@ -1094,18 +1147,23 @@ export function createClient(SCHEMA, options = {}) {
             response_type: "code",
             client_id: clientId,
             redirect_uri: redirectUri,
-            scope: "openid profile email",
+            scope: scope(),
             state,
             nonce,
             code_challenge: await s256(verifier),
             code_challenge_method: "S256",
             ...extra
         });
-        const url = `${await issuer()}/authorize?${params}`;
+        const authorize = `/authorize?${params}`;
+        const url = await issuer() + (provider !== undefined && await offers(provider) ? `/provider/start?${new URLSearchParams({
+            provider,
+            return_to: authorize
+        })}` : authorize);
         sessionStorage.setItem(PKCE_KEY, JSON.stringify({
             verifier,
             state,
             nonce,
+            redirectUri,
             ...returnTo !== undefined ? {
                 returnTo
             } : {}
@@ -1115,11 +1173,12 @@ export function createClient(SCHEMA, options = {}) {
     }
     const auth = {
         signIn (opts = {}) {
-            return redirectToIssuer(opts.returnTo, {});
+            return redirectToIssuer(opts, {});
         },
-        async handleCallback () {
+        async handleCallback (url) {
             const { sessionStorage, location } = browser();
-            const params = new URLSearchParams(location?.search ?? "");
+            const given = typeof url === "string" ? new URLSearchParams(url.split("#")[0].split("?")[1] ?? "") : null;
+            const params = given?.has("state") ? given : new URLSearchParams(location?.search ?? "");
             let pkce = {};
             try {
                 pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
@@ -1138,7 +1197,7 @@ export function createClient(SCHEMA, options = {}) {
             const out = await issuerPost("/token", {
                 grant_type: "authorization_code",
                 code,
-                redirect_uri: authOpts.redirectUri ?? "",
+                redirect_uri: typeof pkce.redirectUri === "string" ? pkce.redirectUri : authOpts.redirectUri ?? "",
                 client_id: clientId,
                 code_verifier: pkce.verifier
             });
@@ -1169,7 +1228,7 @@ export function createClient(SCHEMA, options = {}) {
             const current = held();
             if (!current) throw authError(401, "unauthenticated", "Only a guest session can be upgraded");
             const { handoff } = await issuerPost("/handoff", {}, current.accessToken);
-            return redirectToIssuer(undefined, {
+            return redirectToIssuer({}, {
                 handoff
             });
         },
@@ -1208,8 +1267,38 @@ export function createClient(SCHEMA, options = {}) {
                 refreshToken: current.refreshToken,
                 expiresAt: current.expiresAt
             } : null;
+        },
+        onChange (listener) {
+            const entry = {
+                listener
+            };
+            sessionListeners.add(entry);
+            return ()=>void sessionListeners.delete(entry);
         }
     };
+    const sessionListeners = new Set();
+    let wasSignedIn = held() !== null;
+    async function announceSession() {
+        const tokens = held();
+        const sid = currentSid();
+        const signedOut = wasSignedIn && tokens === null;
+        wasSignedIn = tokens !== null;
+        if (sessionListeners.size === 0 || tokens === null && !signedOut) return;
+        let session = null;
+        if (tokens !== null) {
+            const user = await auth.me().catch(()=>null);
+            if (currentSid() !== sid) return;
+            session = {
+                user,
+                authenticated: true,
+                guest: user?.role === "guest",
+                expiresAt: new Date((held() ?? tokens).expiresAt).toISOString()
+            };
+        }
+        for (const { listener } of [
+            ...sessionListeners
+        ])guarded(()=>listener(session));
+    }
     const rtOpts = options.realtime ?? {};
     const pollOpt = rtOpts.pollMs;
     const pollMs = pollOpt === false ? false : typeof pollOpt === "number" ? pollOpt : pollOpt?.max ?? 30_000;
@@ -1482,6 +1571,7 @@ export function createClient(SCHEMA, options = {}) {
             s.error = undefined;
         }
         gap = bounds().min;
+        void announceSession();
     };
     const syncTransport = ()=>{
         if (subscriptions.size === 0) return;
@@ -1532,6 +1622,7 @@ export function createClient(SCHEMA, options = {}) {
         }
     };
     const fail = (s, error)=>{
+        s.failed = error !== s.error;
         for (const to of [
             ...s.subscribers
         ])guarded(()=>to.onError?.(error));
@@ -1563,7 +1654,9 @@ export function createClient(SCHEMA, options = {}) {
         ])deliver(s, to);
     };
     const reschedule = (restart = false)=>{
-        const every = live ? livePollMs : pollOpt === false ? false : gap;
+        const every = live ? livePollMs : pollOpt === false ? false : [
+            ...subscriptions.values()
+        ].every((s)=>s.run) ? bounds().max : gap;
         const off = subscriptions.size === 0 || every === false || hidden();
         if (off) {
             if (liveTimer !== null) clearTimeout(liveTimer);
@@ -1577,7 +1670,7 @@ export function createClient(SCHEMA, options = {}) {
         liveAt = due;
         liveTimer = setTimeout(()=>{
             liveTimer = null;
-            markDue(()=>true);
+            markDue((s)=>!s.run || Date.now() - s.ranAt >= bounds().max * 0.8);
             void ask(true);
         }, due - Date.now());
     };
@@ -1682,7 +1775,8 @@ export function createClient(SCHEMA, options = {}) {
             if (error.status === 401 || error.status === 403 || error.status === 404) cacheEntries.delete(s.key);
             const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
             s.error = error;
-            if (!same) emit(s);
+            if (!same || s.failed) emit(s);
+            s.failed = false;
             return false;
         }
         s.answered = Math.max(s.answered, request);
@@ -1718,12 +1812,53 @@ export function createClient(SCHEMA, options = {}) {
             token: s.token,
             sid: s.sid
         });
-        const recovered = s.error !== undefined;
+        const recovered = s.error !== undefined || s.failed;
         s.error = undefined;
+        s.failed = false;
         if (changed || dropped || recovered) emit(s);
         return changed;
     };
+    async function runRead(key, s) {
+        if (s.running) return;
+        s.running = true;
+        s.due = false;
+        s.ranAt = Date.now();
+        const number = s.sent = ++sent;
+        const visitor = currentSid();
+        const controller = new AbortController();
+        inFlight.set(number, {
+            controller,
+            keys: new Set([
+                key
+            ])
+        });
+        const current = ()=>subscriptions.get(key) === s && currentSid() === visitor && !controller.signal.aborted;
+        try {
+            const data = await s.run(controller.signal);
+            if (current()) settle(key, s, {
+                changed: !s.has || JSON.stringify(data) !== JSON.stringify(s.data),
+                data
+            }, number);
+        } catch (e) {
+            const error = asError(e);
+            if (!current()) return;
+            if (error.status >= 400 && error.status < 500) settle(key, s, {
+                error: {
+                    ...error
+                }
+            }, number);
+            else fail(s, error);
+        } finally{
+            inFlight.delete(number);
+            s.running = false;
+            if (s.due && subscriptions.get(key) === s && !hidden()) void runRead(key, s);
+        }
+    }
     async function ask(fromTimer = false) {
+        if (!hidden()) {
+            syncIdentity();
+            for (const [key, s] of subscriptions)if (s.run && s.due) void runRead(key, s);
+        }
         if (asking) {
             askAgain = true;
             if (!fromTimer) nonTimerKick = true;
@@ -1742,7 +1877,7 @@ export function createClient(SCHEMA, options = {}) {
                 syncIdentity();
                 let due = [
                     ...subscriptions.entries()
-                ].filter(([, s])=>s.due);
+                ].filter(([, s])=>s.due && !s.run);
                 if (due.length === 0) break;
                 let changed = false;
                 let failed = false;
@@ -1783,6 +1918,12 @@ export function createClient(SCHEMA, options = {}) {
                                         ...directDue,
                                         ...stillDue
                                     ];
+                                    for (const entry of probeDue){
+                                        const [key, s] = entry;
+                                        if (!s.failed || subscriptions.get(key) !== s || stillDue.includes(entry)) continue;
+                                        s.failed = false;
+                                        emit(s);
+                                    }
                                 } else if (probe.status === 404 || probe.status === 405) {
                                     syncSupported = false;
                                     due = [
@@ -1900,6 +2041,7 @@ export function createClient(SCHEMA, options = {}) {
             void ask();
         });
     };
+    const readsAgain = (s, collection)=>s.descriptor.op === "action" || s.descriptor.op === "global" && (collection === undefined || collection === `global:${s.descriptor.id}`);
     const wrote = (run, collection)=>{
         let capturedRevs = null;
         return run((revs)=>{
@@ -1916,9 +2058,9 @@ export function createClient(SCHEMA, options = {}) {
                 const bumped = capturedRevs ? Object.keys(capturedRevs) : null;
                 if (bumped !== null && bumped.length > 0) {
                     const set = new Set(bumped);
-                    markDue((s)=>anyDep(s, (d)=>set.has(d) || collection === undefined && !topicRevisions.has(d)) || collection !== undefined && s.deps.has(collection));
+                    markDue((s)=>readsAgain(s, collection) || anyDep(s, (d)=>set.has(d) || collection === undefined && !topicRevisions.has(d)) || collection !== undefined && s.deps.has(collection));
                 } else {
-                    markDue((s)=>collection === undefined || s.deps.has(collection));
+                    markDue((s)=>readsAgain(s, collection) || collection === undefined || s.deps.has(collection));
                 }
                 kick();
             }
@@ -1943,7 +2085,7 @@ export function createClient(SCHEMA, options = {}) {
     const restored = (event)=>{
         if (event?.persisted === true) shown();
     };
-    function subscribe(key, descriptor, deps, to, seed) {
+    function subscribe(key, descriptor, deps, to, seed, run) {
         syncIdentity();
         let s = subscriptions.get(key);
         if (!s) {
@@ -1965,7 +2107,11 @@ export function createClient(SCHEMA, options = {}) {
                 subscribers: new Set(),
                 sent: 0,
                 answered: 0,
-                sentAtWrite: 0
+                sentAtWrite: 0,
+                failed: false,
+                run,
+                running: false,
+                ranAt: 0
             };
             if (seed !== undefined) touchCache(key, {
                 descriptor,
@@ -1986,7 +2132,7 @@ export function createClient(SCHEMA, options = {}) {
                 };
                 statusListeners.add(onStatus);
                 const stop = realtime.subscribe(null, (notice)=>{
-                    markDue((sub)=>notice === null || notice.changes.some((c)=>sub.deps.has(c.collection)));
+                    markDue((sub)=>notice === null || readsAgain(sub, "") || notice.changes.some((c)=>sub.deps.has(c.collection)));
                     if (!hidden()) kick();
                 });
                 stopNotices = ()=>{
@@ -2219,7 +2365,7 @@ export function createClient(SCHEMA, options = {}) {
         if (!isObject(result) || !("data" in result)) throw networkError("POST /_live: the answer has no result");
         return result.data;
     }
-    function query(descriptor, deps, run, refuse, keyed) {
+    function query(descriptor, deps, run, refuse, keyed, own = false, started) {
         const key = stableStringify(descriptor.op === "page" ? [
             "page",
             descriptor.args.url,
@@ -2233,7 +2379,7 @@ export function createClient(SCHEMA, options = {}) {
                 keyed
             ] : []
         ]);
-        let started;
+        started?.catch(()=>{});
         const promise = ()=>started ??= run();
         const read = {
             key,
@@ -2246,7 +2392,7 @@ export function createClient(SCHEMA, options = {}) {
                 return subscribe(key, descriptor, deps, {
                     onData: onData,
                     onError
-                }, seed);
+                }, seed, own ? run : undefined);
             },
             optimistic: (update)=>optimistic(key, update),
             [QUERY_CACHE]: cache,
@@ -2254,6 +2400,14 @@ export function createClient(SCHEMA, options = {}) {
         };
         return read;
     }
+    const abilityQuery = (op, name, input, abilityName, annotations, now = false)=>{
+        const run = (signal)=>ability(abilityName, input, annotations, undefined, signal);
+        return query({
+            op,
+            id: name,
+            args: input
+        }, [], run, undefined, undefined, true, now ? run() : undefined);
+    };
     function conditions(options) {
         const out = {};
         if (options?._rev !== undefined) out._rev = options._rev;
@@ -2280,6 +2434,7 @@ export function createClient(SCHEMA, options = {}) {
     };
     function collection(key) {
         const desc = SCHEMA.collections[key];
+        const hasRev = desc.rev ?? desc.revisions !== false;
         const path = `${API}/${seg(desc.path)}`;
         const one = (id)=>`${path}/${seg(id)}`;
         const kind = desc.ability;
@@ -2346,6 +2501,37 @@ export function createClient(SCHEMA, options = {}) {
                 with: q.with,
                 locale: q.locale
             } : undefined;
+        const stage = (id, patch)=>ability(op("stage"), patchInput(id, patch));
+        const staged = (id)=>ability(op("staged-get"), {
+                id
+            }, readonly);
+        const compare = (id)=>ability(op("staged-compare"), {
+                id
+            }, readonly);
+        const promote = (id, options)=>wrote((onRevisions)=>ability(op("staged-promote"), {
+                    id,
+                    ...options && "at" in options ? {
+                        at: options.at
+                    } : {},
+                    ...conditions(options)
+                }, {}, onRevisions), key);
+        const discard = (id, options)=>ability(op("staged-discard"), {
+                id,
+                ...conditions(options)
+            });
+        const previewLink = (id, options)=>ability(op("staged-preview"), {
+                id,
+                ...options?.ttl !== undefined ? {
+                    ttl: options.ttl
+                } : {}
+            });
+        const preview = async (id, options)=>{
+            const link = await previewLink(id, options);
+            return {
+                ...link,
+                url: link.url ?? link.api
+            };
+        };
         return {
             list,
             paginate,
@@ -2381,16 +2567,39 @@ export function createClient(SCHEMA, options = {}) {
                         json: data,
                         onRevisions
                     }) : ability(op("create"), isObject(data) ? data : {}, {}, onRevisions), key),
-            update: (id, patch)=>wrote((onRevisions)=>kind === undefined ? request("PATCH", one(id), {
-                        json: patch,
+            update: async (id, patch, options)=>{
+                const only = writeConditions(options, patch, hasRev);
+                const { _rev, takeover, ...fields } = isObject(patch) ? patch : {};
+                return wrote((onRevisions)=>kind === undefined ? request("PATCH", one(id), {
+                        json: isObject(patch) ? {
+                            ...patch,
+                            ...only
+                        } : patch,
                         onRevisions
-                    }) : ability(op("update"), patchInput(id, patch), {}, onRevisions), key),
-            delete: (id, options)=>wrote((onRevisions)=>kind === undefined ? request("DELETE", one(id), {
+                    }) : ability(op("update"), {
+                        id,
+                        patch: fields,
+                        ...only
+                    }, {}, onRevisions), key);
+            },
+            delete: async (id, options)=>{
+                const only = writeConditions(options, undefined, hasRev);
+                const params = new URLSearchParams({
+                    ...only._rev !== undefined ? {
+                        _rev: only._rev
+                    } : {},
+                    ...only.takeover ? {
+                        takeover: "1"
+                    } : {}
+                });
+                return wrote((onRevisions)=>kind === undefined ? request("DELETE", one(id), {
+                        query: params,
                         onRevisions
                     }) : ability(op("delete"), {
                         id,
-                        ...conditions(options)
-                    }, destructive, onRevisions), key),
+                        ...only
+                    }, destructive, onRevisions), key);
+            },
             restore: (id)=>wrote((onRevisions)=>request("POST", `${one(id)}/restore`, {
                         onRevisions
                     }), key),
@@ -2426,30 +2635,19 @@ export function createClient(SCHEMA, options = {}) {
                             onRevisions
                         }), key)
             },
-            stage: (id, patch)=>ability(op("stage"), patchInput(id, patch)),
-            staged: (id)=>ability(op("staged-get"), {
-                    id
-                }, readonly),
-            compare: (id)=>ability(op("staged-compare"), {
-                    id
-                }, readonly),
-            promote: (id, options)=>wrote((onRevisions)=>ability(op("staged-promote"), {
-                        id,
-                        ...options && "at" in options ? {
-                            at: options.at
-                        } : {},
-                        ...conditions(options)
-                    }, {}, onRevisions), key),
-            discard: (id, options)=>ability(op("staged-discard"), {
-                    id,
-                    ...conditions(options)
-                }),
-            previewLink: (id, options)=>ability(op("staged-preview"), {
-                    id,
-                    ...options?.ttl !== undefined ? {
-                        ttl: options.ttl
-                    } : {}
-                })
+            stage,
+            staged: Object.assign(staged, {
+                get: staged,
+                save: stage,
+                diff: compare,
+                promote,
+                discard,
+                preview
+            }),
+            compare,
+            promote,
+            discard,
+            previewLink
         };
     }
     const upload = async (route, file, given, fields)=>{
@@ -2478,7 +2676,7 @@ export function createClient(SCHEMA, options = {}) {
                     visitor = true;
                     return answer();
                 }
-                if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
+                if (!visitor || !guests || !bearerExpired(e)) throw e;
                 if (!held()) await startGuest(from).catch(()=>undefined);
                 if (!guest()) throw e;
                 visitor = false;
@@ -2491,13 +2689,26 @@ export function createClient(SCHEMA, options = {}) {
     };
     const client = {
         media: {
-            list: (q)=>request("GET", `${API}/media`, {
-                    query: listParams(q)
-                }),
+            list: async (q)=>{
+                const query = listParams(q);
+                const mime = typeof q?.mime === "string" ? q.mime : "";
+                const family = /^(image|video|audio|text|application)(?:\/\*)?$/.exec(mime)?.[1];
+                if (family !== undefined) query.set("media_type", family);
+                else if (mime !== "") query.set("mime_type", mime);
+                const rows = await request("GET", `${API}/media`, {
+                    query
+                });
+                return family === undefined && mime !== "" ? rows.filter((row)=>row.mime === mime) : rows;
+            },
             get: (id)=>request("GET", `${API}/media/${seg(id)}`),
-            upload: (file, opts = {})=>upload(`${API}/media`, file, opts, opts.alt !== undefined ? {
-                    alt: opts.alt
-                } : {}),
+            upload: (file, opts = {})=>upload(`${API}/media`, file, opts, {
+                    ...opts.alt !== undefined ? {
+                        alt: opts.alt
+                    } : {},
+                    ...opts.title !== undefined ? {
+                        title: opts.title
+                    } : {}
+                }),
             update: (id, patch)=>request("PATCH", `${API}/media/${seg(id)}`, {
                     json: patch
                 }),
@@ -2513,18 +2724,25 @@ export function createClient(SCHEMA, options = {}) {
             ])),
         actions: Object.fromEntries(SCHEMA.actions.map((name)=>{
             const meta = SCHEMA.abilities.actions[name];
+            const run = (input)=>wrote((onRevisions)=>ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions));
+            const read = (input)=>abilityQuery("action", name, isObject(input) ? input : {}, meta.ability, meta);
             return [
                 name,
-                (input)=>wrote((onRevisions)=>ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions))
+                meta.readonly ? Object.assign(run, {
+                    [READ]: read
+                }) : run
             ];
         })),
         globals: Object.fromEntries(SCHEMA.globals.map((name)=>{
             const k = SCHEMA.abilities.globals[name];
+            const get = (now)=>abilityQuery("global", name, {}, `global-${k}-get`, readonly, now);
             return [
                 name,
                 {
-                    get: ()=>ability(`global-${k}-get`, {}, readonly),
-                    update: (patch)=>ability(`global-${k}-update`, isObject(patch) ? patch : {})
+                    get: Object.assign(()=>get(true), {
+                        [READ]: ()=>get(false)
+                    }),
+                    update: (patch)=>wrote((onRevisions)=>ability(`global-${k}-update`, isObject(patch) ? patch : {}, {}, onRevisions), `global:${name}`)
                 }
             ];
         })),
@@ -2554,6 +2772,7 @@ const pageReads = new WeakMap();
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
+const READ = Symbol.for("sp/read");
 export function pageRead(client, url, region, deps) {
     const read = pageReads.get(client) ?? (()=>{
         throw new TypeError("pageRead() needs a client from createClient()");

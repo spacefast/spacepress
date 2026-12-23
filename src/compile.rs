@@ -11306,7 +11306,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
             ("Boolean", Some(v)) => Out::new(self.truthy(v), Ty::Bool),
-            ("encodeURI" | "encodeURIComponent", Some(v)) => {
+            ("encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent", Some(v)) => {
                 Out::atom(format!("\\SpacePress\\Js::{g}({})", v.php), Ty::Str).checked_str(v, span)?
             }
             ("parseInt", Some(v)) => {

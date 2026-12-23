@@ -2458,6 +2458,39 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     );
     let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
     assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
+    // Without its uid, or as a published page, the folder's index is not that draft: nothing is applied.
+    let index = dir.join(folder).join("index.md");
+    let kept = std::fs::read_to_string(&index).unwrap();
+    let before = site.rows("docs");
+    for (changed, message) in [
+        (
+            kept.replacen("uid: zr_", "was: zr_", 1),
+            "the folder is named by the draft it stands for",
+        ),
+        (
+            kept.replacen("status: draft", "status: published", 1),
+            "only a draft without a slug has a folder named by its uid",
+        ),
+    ] {
+        assert_ne!(changed, kept);
+        std::fs::write(&index, changed).unwrap();
+        for check in [true, false] {
+            let args: &[&str] = if check {
+                &["--only", "docs", "--check"]
+            } else {
+                &["--only", "docs"]
+            };
+            let out = sync(&project, &site, args);
+            assert_ne!(out.status.code(), Some(0), "check: {check}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains(message),
+                "{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
+        assert_eq!(site.rows("docs"), before, "{message}");
+    }
+    std::fs::write(&index, kept).unwrap();
     // Once it has a slug, its folder takes that name.
     let (s, named) = site.call(
         "PATCH",

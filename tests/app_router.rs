@@ -8329,6 +8329,22 @@ fn docs_kind_serves_a_folder_tree_with_navigation() {
     );
 }
 
+/// The file named `name` in a `seed` folder below `dir`.
+fn find_seed(dir: &Path, name: &str) -> PathBuf {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.ends_with(Path::new("seed").join(name)) {
+                return path;
+            }
+        }
+    }
+    panic!("no seed/{name} below {}", dir.display());
+}
+
 /// A folder-tree sync and a hierarchical kind refuse what they can't serve, at the line.
 #[test]
 fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
@@ -8403,7 +8419,7 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
             let uid = ["zr_0123456789abcdef0123", "zr_0123456789abcdef4567"]
                 .into_iter()
                 .find(|uid| text.ends_with(uid))
-                .map(|uid| format!("uid: {uid}\n"))
+                .map(|uid| format!("uid: {uid}\nstatus: draft\n"))
                 .unwrap_or_default();
             std::fs::write(path, format!("---\n{uid}title: {text}\n---\n")).unwrap();
         }
@@ -8429,6 +8445,33 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
             out.status.success() == message.is_empty() && stderr.contains(message),
             "expected {message:?} in:\n{stderr}"
         );
+        if message.is_empty() {
+            let seed = std::fs::read_to_string(find_seed(&work.path().join("out"), "docs.json")).unwrap();
+            let records: serde_json::Value = serde_json::from_str(&seed).unwrap();
+            let records: Vec<_> = records["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    (
+                        r["uid"].as_str().unwrap(),
+                        r["fields"]["slug"].as_str().unwrap(),
+                        r["fields"]["parent"].as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                records[..2],
+                [
+                    ("zr_0123456789abcdef0123", "", None),
+                    ("zr_0123456789abcdef4567", "", None)
+                ]
+            );
+            assert_eq!(
+                (records[2].1, records[2].2),
+                ("install", Some("zr_0123456789abcdef4567"))
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -4,7 +4,9 @@
 use crate::sync::base::Bases;
 use crate::sync::client::{Client, Problem};
 use crate::sync::conflict;
-use crate::sync::files::{self as layout, Shape, json_record, md_record, md_record_plain, tree_path, tree_place};
+use crate::sync::files::{
+    self as layout, Shape, check_draft_folder, json_record, md_record, md_record_plain, tree_path, tree_place,
+};
 use crate::sync::plan::{self, Action, Item, Remote};
 use crate::sync::uid::{for_file, valid as valid_uid};
 use crate::sync::{Deferred, Report, write_atomic, yaml_out};
@@ -319,7 +321,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             .to_string_lossy()
             .replace('\\', "/");
         let place = if c.nested() {
-            match tree_place(&below, &c.format) {
+            match check_draft_folder(&below, &c.format, &front).and_then(|()| tree_place(&below, &c.format)) {
                 Ok((slug, parent)) => {
                     let slug_col = c.slug_col();
                     if let Some(key) = [slug_col, "parent"].into_iter().find(|k| front.contains_key(*k)) {

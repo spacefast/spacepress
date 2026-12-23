@@ -260,6 +260,30 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
     Ok((if is_uid(slug) { String::new() } else { slug.to_string() }, parent))
 }
 
+/// Refuses a folder named by a uid unless its index file is that record, still a draft. Read as any
+/// other page, it would replace the record, or take a published page's slug away.
+pub fn check_draft_folder(rel: &str, format: &str, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let index = format!("index.{format}");
+    let Some(folder) = std::path::Path::new(rel)
+        .parent()
+        .and_then(|folder| folder.file_name()?.to_str())
+        .filter(|folder| rel.ends_with(&format!("/{index}")) && crate::sync::uid::valid(folder))
+    else {
+        return Ok(());
+    };
+    if fields.get("uid").and_then(Value::as_str) != Some(folder) {
+        return Err(format!(
+            "the folder is named by the draft it stands for: restore `uid: {folder}` in {index}, or rename the folder"
+        ));
+    }
+    if fields.get("status").and_then(Value::as_str) != Some("draft") {
+        return Err(format!(
+            "only a draft without a slug has a folder named by its uid: rename `{folder}` to the page's slug"
+        ));
+    }
+    Ok(())
+}
+
 /// The path below the sync directory a record of a folder-tree sync belongs at, from its slug and
 /// its ancestors' slugs (nearest last), and whether other records sit below it: an item with
 /// children is its folder's index file.

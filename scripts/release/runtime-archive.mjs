@@ -15,7 +15,7 @@ import { assertReleaseSources, isEntry, releaseVersion, root } from './version.m
 const exec = promisify(execFile);
 
 /** Top-level directories under `runtime/` that belong to the GPL-2.0-or-later PHP runtime. */
-export const RUNTIME_DIRS = Object.freeze([
+const RUNTIME_DIRS = Object.freeze([
   'SpacePress',
   'admin',
   'identity',

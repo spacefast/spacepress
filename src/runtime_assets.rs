@@ -179,10 +179,17 @@ fn require_series(dir: &Path) -> io::Result<()> {
     const SCHEMA: &str = "SpacePress/Schema.php";
     let schema = read_file_from(dir, SCHEMA)?.unwrap_or_default();
     let schema = String::from_utf8_lossy(&schema);
-    let found = schema
-        .split_once("const SERIES")
-        .and_then(|(_, rest)| rest.split('\'').nth(1))
-        .unwrap_or("of an unknown version");
+    // The declaration as scripts/release/version.mjs reads it: on a line of its own, and only one.
+    let declared = regex::Regex::new(r#"(?m)^\s*(?:public\s+)?const\s+SERIES\s*=\s*(?:'([^']*)'|"([^"]*)")\s*;"#)
+        .expect("series pattern");
+    let mut series = declared
+        .captures_iter(&schema)
+        .filter_map(|c| c.get(1).or(c.get(2)))
+        .map(|m| m.as_str());
+    let found = match (series.next(), series.next()) {
+        (Some(found), None) => found,
+        _ => "of an unknown version",
+    };
     let wanted = crate::platform::SERIES;
     if found == wanted {
         return Ok(());
@@ -274,6 +281,7 @@ fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) 
     let cached = resolved_cache().lock().unwrap().get(&key).cloned();
     if let Some(entry) = cached {
         if entry.is_still_valid() {
+            require_series(entry.path())?;
             return Ok(entry.path().to_path_buf());
         }
         let mut cache = resolved_cache().lock().unwrap();
@@ -1631,20 +1639,49 @@ mod tests {
         std::fs::write(&marker, "<?php\n").unwrap();
         assert_eq!(resolve_runtime_dir_for_key(key.clone(), None).unwrap(), root);
 
-        // Another series is refused, naming both; so is a runtime that declares none.
+        // The same key again after the runtime there became another series: refused, naming both.
         std::fs::write(&schema, schema_of("1.0")).unwrap();
-        let other = ResolutionKey {
-            runtime_dir: Some(root.join(".").into_os_string()),
-            ..key
-        };
-        let err = resolve_runtime_dir_for_key(other.clone(), None)
-            .unwrap_err()
-            .to_string();
+        let err = resolve_runtime_dir_for_key(key, None).unwrap_err().to_string();
         let compiler = format!("this compiler is SpacePress {}", crate::platform::SERIES);
         assert!(err.contains("is SpacePress 1.0,") && err.contains(&compiler), "{err}");
-        std::fs::remove_file(&schema).unwrap();
-        let err = resolve_runtime_dir_for_key(other, None).unwrap_err().to_string();
-        assert!(err.contains("of an unknown version"), "{err}");
+    }
+
+    /// The declaration PHP reads decides, however it is written; a comment never does.
+    #[test]
+    fn a_runtimes_series_is_its_one_declaration() {
+        let work = tempfile::tempdir().unwrap();
+        let schema = work.path().join("SpacePress/Schema.php");
+        std::fs::create_dir(schema.parent().unwrap()).unwrap();
+        let now = crate::platform::SERIES;
+        let refusal = |source: String| {
+            std::fs::write(&schema, format!("<?php\n{source}\n")).unwrap();
+            require_series(work.path()).err().map(|e| e.to_string())
+        };
+        for source in [
+            format!("\tpublic const SERIES = '{now}';"),
+            format!("const  SERIES=\"{now}\" ;\r"),
+            format!("// const SERIES = '1.0';\n * public const SERIES = '1.0';\n\tpublic  const SERIES = '{now}';"),
+        ] {
+            assert_eq!(refusal(source.clone()), None, "{source}");
+        }
+        for (source, found) in [
+            (
+                format!("// New: public const SERIES = '{now}';\n\tpublic const SERIES = '1.0';"),
+                "1.0",
+            ),
+            (format!("public const SERIES = \"1.0\"; // '{now}'"), "1.0"),
+            (
+                format!("/*\nconst SERIES = '{now}';\n*/\nconst SERIES = '1.0';"),
+                "of an unknown version",
+            ),
+            (format!("// const SERIES = '{now}';"), "of an unknown version"),
+        ] {
+            let refused = refusal(source.clone()).unwrap_or_default();
+            assert!(
+                refused.contains(&format!("is SpacePress {found},")),
+                "{source}: {refused}"
+            );
+        }
     }
 
     #[cfg(unix)]

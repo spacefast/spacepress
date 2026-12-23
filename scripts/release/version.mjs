@@ -44,8 +44,11 @@ export async function releaseVersion(requested, readManifest = (file) => readFil
 /** The series (major.minor) an app is built for, which `spacepress doctor` and the runtime compare, must follow the version. */
 export async function assertSeries(version) {
   const series = version.split('.', 2).join('.');
-  for (const [file, declared] of [['src/platform.rs', /\bSERIES: &str = "([^"]+)"/], ['runtime/SpacePress/Schema.php', /\bSERIES\s*=\s*'([^']+)'/]]) {
-    const found = (await readFile(new URL(file, root), 'utf8')).match(declared)?.[1];
+  // The PHP pattern is require_series()'s in src/runtime_assets.rs: a declaration on a line of its own, and only one.
+  for (const [file, declared] of [['src/platform.rs', /^pub const SERIES: &str = "([^"]*)";/gm], ['runtime/SpacePress/Schema.php', /^\s*(?:public\s+)?const\s+SERIES\s*=\s*(?:'([^']*)'|"([^"]*)")\s*;/gm]]) {
+    const matches = [...(await readFile(new URL(file, root), 'utf8')).matchAll(declared)];
+    if (matches.length !== 1) throw new Error(`${file} must declare SERIES exactly once on a line of its own; found ${matches.length}.`);
+    const found = matches[0][1] ?? matches[0][2];
     if (found !== series) throw new Error(`${file} declares series ${found}, but Cargo.toml is ${version}. Set it to ${series} and keep the previous series compatible.`);
   }
 }

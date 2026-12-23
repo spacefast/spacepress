@@ -8206,8 +8206,8 @@ fn a_runtime_of_another_series_is_refused_before_anything_is_written() {
     assert_ne!(older, text);
     std::fs::write(&schema, older).unwrap();
 
-    // A new column, so a build that went on would write a migration as well as the plugins.
-    config("title: f.text(), body: f.text()");
+    // A new column, so a build that went on would write a migration before it reached the plugins.
+    config("title: f.text(), body: f.text().optional()");
     let before = tree(&project);
     let store = work.path().join("store");
     let output = work.path().join("compiled");

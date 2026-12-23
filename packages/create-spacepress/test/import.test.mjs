@@ -2,6 +2,7 @@
 // test/import/import.browser.mjs runs whole imported apps on WordPress.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -164,6 +165,91 @@ test('only code the browser may see can move there', async (t) => {
     // Even a harmless Next.js page stays on the server: its file was never public before.
     assert.equal((await run('', '"Ada"')).code, 2);
   } finally { process.stdout.write = write; console.log = log; }
+});
+
+test('a build plugin that writes code the app needs is refused, and one that changes nothing is not', async (t) => {
+  const files = { 'app/page.tsx': page };
+  for (const [more, expected] of [
+    [{ '.babelrc': '{"presets":["next/babel"],"plugins":["relay"]}' }, /\.babelrc .*doesn't run Babel, so relay would stop/],
+    [{ 'babel.config.js': 'module.exports = { presets: ["next/babel", ["@linaria", {}]] };' }, /@linaria would stop/],
+    [{ 'babel.config.js': 'module.exports = (api) => ({ presets: ["next/babel"] });' }, /its settings|settings would stop/],
+    [{ '.babelrc': '{"presets":["next/babel"],"env":{"production":{"plugins":["x"]}}}' }, /env\.production would stop/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { rules: { "*.svg": { loaders: ["@svgr/webpack"], condition: { path: /a/ } } } } };', 'app/a.svg': '<svg/>' }, /turbopack\.rules for \*\.svg/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { rules: { "src/**": {} } } };' }, /turbopack\.rules for src/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveAlias: { gate: "./open.js" } } };', 'node_modules/next/package.json': '{"version":"16.0.0"}' }, /resolveAlias for gate/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveAlias: { gate: "open" } } };', 'node_modules/gate/package.json': '{}', 'node_modules/open/package.json': '{}', 'node_modules/next/package.json': '{"version":"16.0.0"}' }, /resolveAlias for gate/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveExtensions: [".web.tsx", ".tsx"] } };', 'app/a.web.tsx': 'export {};' }, /resolveExtensions/],
+    [{ 'next.config.js': 'module.exports = { turbopack: { ...other } };' }, /turbopack\.settings/],
+    [{ 'next.config.js': 'module.exports = { turbopack: {}, webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"15.5.0"}' }, /`webpack` changes/],
+    [{ 'next.config.js': 'module.exports = { webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"16.0.0"}' }, /`webpack` changes/],
+    ...['module.exports = { presets: ["next/babel"] }; module.exports.plugins = ["relay"];', 'module.exports = { presets: ["next/babel"] }; module.exports = { plugins: ["relay"] };', 'const plugins = []; plugins.push("relay"); module.exports = { plugins };'].map((code) => [{ 'babel.config.js': code }, /settings would stop/]),
+    [{ '.babelrc': '{"presets":["next/babel"],"plugins":["styled-components"]}', 'app/box.tsx': '"use client"; export function Box() { return <div css="color: red" />; }' }, /box\.tsx:1 the styled-components step in \.babelrc turns this css prop/],
+    [{ 'next.config.js': 'module.exports = { compiler: { styledComponents: true } };', 'app/box.tsx': '"use client"; export function Box() { return <div css="color: red" />; }' }, /turns this css prop/],
+    ...['server-only', 'crypto', 'node:fs'].map((name) => [{ 'next.config.js': `module.exports = { turbopack: { resolveAlias: { "${name}": "open" } } };`, 'node_modules/open/package.json': '{}', 'node_modules/next/package.json': '{"version":"16.0.0"}' }, /resolveAlias for/]),
+    // webpack, or a Next.js that may use it, builds the package the code names.
+    ...[{}, { 'node_modules/next/package.json': '{"version":"15.4.0"}' }, { 'node_modules/next/package.json': '{"version":"16.0.0"}', 'vercel.json': '{"buildCommand":"next build --webpack"}' }].map((more) => [{ 'next.config.js': 'module.exports = { turbopack: { resolveAlias: { "one": "open" } } };', 'node_modules/open/package.json': '{}', ...more }, /turbopack\.resolveAlias/]),
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveExtensions: [".json", ".ts"] } };', 'app/data.json': '{}', 'app/data.ts': 'export {};' }, /resolveExtensions/],
+    ...['<div css = "color: red" />', '<div {...{ id: "a" }} css={red} />'].map((view) => [{ '.babelrc': '{"presets":["next/babel"],"plugins":["styled-components"]}', 'app/box.tsx': `"use client"; export function Box() { return ${view}; }` }, /turns this css prop/]),
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveExtensions: [".js", ".tsx"] } };', 'app/x.js': 'export {};', 'app/x.tsx': 'export {};' }, /resolveExtensions/],
+    [{ 'next.config.js': 'module.exports = { experimental: { turbo: { rules: { "*.svg": {} } } } };', 'app/a.svg': '<svg/>' }, /turbopack\.rules for \*\.svg/],
+    [{ 'next.config.js': 'module.exports = { experimental: { swcPlugins: [["@swc/plugin-relay", {}]] } };' }, /experimental\.swcPlugins/],
+    ...[{ 'next.config.js': 'const withRspack = require("next-rspack"); module.exports = withRspack({ turbopack: {}, webpack: (c) => c });' }, { 'vercel.json': '{"buildCommand":"next build --webpack"}' }, { justfile: 'build:\n  next build --webpack' }, { 'bin/build': 'next build --webpack' }, { 'docker/app.dockerfile': 'RUN next build --webpack' }, { Dockerfile: 'RUN npx next build --webpack' }].map((more) => [{ 'next.config.js': 'module.exports = { turbopack: {}, webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"16.0.0"}', ...more }, /`webpack` changes/]),
+  ]) await refuses(t, { ...files, ...more }, expected);
+  const state = plan(await app(t, {
+    'app/page.tsx': 'import { Box } from "./box"; export default function Page() { return <Box />; }', 'app/box.tsx': '"use client"; import { View } from "react-native"; export function Box() { return <View />; }',
+    '.babelrc': '{"presets":["next/babel"],"plugins":["transform-flow-strip-types",["styled-components",{"ssr":true}]],"env":{"test":{"plugins":["istanbul"]}}}',
+    'node_modules/next/package.json': '{"version":"16.5.3"}', 'node_modules/react-native-web/package.json': '{}',
+    'next.config.js': 'module.exports = { turbopack: { root: __dirname, resolveAlias: { "react-native": "react-native-web" }, resolveExtensions: [".web.js", ".js"], rules: { "*.svg": { loaders: ["x"], condition: { path: /a/ } } } }, webpack: (config) => config };',
+  }));
+  assert.equal(reasons(state), '');
+  assert.match(state.browser.get('app/box.tsx'), /import \{ View \} from "react-native-web"/);
+});
+
+test('a package alias leaves an app\'s own function called require alone', async (t) => {
+  const state = await pagesApp(t, {
+    'node_modules/next/package.json': '{"version":"16.0.0"}', 'node_modules/open/package.json': '{}', 'next.config.js': 'module.exports = { turbopack: { resolveAlias: { gate: "open" } } };',
+    'pages/index.js': 'import gate from "gate"; export default function P({ name }) { return <p>{name}</p>; } export async function getStaticProps() { const require = (value) => value; return { props: { name: require("gate") + gate } }; }',
+  });
+  assert.equal(reasons(state), '');
+  const loader = state.files.get('data/pages/index.mjs');
+  assert.match(loader, /import gate from "open"/);
+  assert.match(loader, /require\("gate"\)/);
+});
+
+test('CSS a document writes for itself is named in the report when it is left out', async (t) => {
+  const helper = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const sheet = (css) => <style dangerouslySetInnerHTML={{ __html: css }} />; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [sheet("p { color: red }")] }; } }' });
+  assert.match(helper.notes.map(({ reason }) => reason).join('\n'), /the CSS in this <style> was left out/);
+  const state = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const css = "#__next { display: flex }"; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [<style dangerouslySetInnerHTML={{ __html: css }} />] }; } }' });
+  assert.equal(reasons(state), '');
+  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /_document\.js:1 the CSS in this <style> was left out/);
+});
+
+test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
+  const { importApp } = await import('../lib/import/index.mjs');
+  const pass = join(await mkdtemp(join(tmpdir(), 'spacepress-import-pass-')), 'pass.sh');
+  await writeFile(pass, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+  t.after(() => rm(dirname(pass), { recursive: true, force: true }));
+  const before = process.env.SP_BIN;
+  process.env.SP_BIN = pass;
+  t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
+  const run = async (names, more = '') => {
+    const directory = await app(t, {
+      'node_modules/legacy/package.json': '{"main":"index.js"}', 'node_modules/legacy/index.js': 'exports.seen = 1; Object.assign(exports, { read: () => "read", other: 2 });',
+      'pages/index.js': `import { ${names} } from "legacy"; ${more} const commonjs = "mine"; export default function P({ v }) { return <p>{v}</p>; }\nexport async function getStaticProps() { return { props: { v: [${names.replace(/\w+ as /g, '')}, commonjs].map((one) => typeof one === "function" ? one() : one).join() } }; }`,
+    }, { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0', legacy: '1.0.0' });
+    await rm(join(directory, 'app'), { recursive: true, force: true });
+    const code = await importApp([directory, '--allow-dirty', '--no-install', '--json'], '1.0.1');
+    if (code) return code;
+    const { getStaticProps } = await import(join(directory, 'data/pages/index.mjs'));
+    return (await getStaticProps()).props.v;
+  };
+  const write = process.stdout.write; process.stdout.write = () => true;
+  try {
+    assert.equal(await run('seen, read as get, other'), '1,read,2,mine');
+    assert.equal(await run('seen, missing'), 2);
+    // Each import gets a name of its own, also when the app already uses the next one.
+    assert.equal(await run('read as get', 'import { other as more } from "legacy"; const commonjs_ = more; export const held = commonjs_;'), 'read,mine');
+  } finally { process.stdout.write = write; }
 });
 
 test('a prop is fixed only when nothing can change it', async (t) => {
@@ -343,6 +429,113 @@ test('Pages Router loaders stay out of the browser, and pages with checks are re
     ['P.getInitialProps = () => ({});', /getInitialProps/],
     ['import Head from "next/head"; export function X({ hide }) { return <Head>{hide && <meta name="robots" content="noindex" />}<meta name="robots" content={hide} /></Head>; }', /robots rules would only be added by JavaScript/],
   ]) assert.match(reasons(await pagesApp(t, { 'pages/index.js': view + text })), expected, text);
+});
+
+test('robots rules and canonical links that another component adds are refused', async (t) => {
+  const layout = 'import Head from "next/head"; export default function Layout({ children }) { return <div><Head><title>Photos</title><meta name="robots" content="noindex" /></Head>{children}</div>; }';
+  const wrapped = 'import Layout from "../components/layout"; export default function P() { return <Layout><p>x</p></Layout>; }';
+  const lazy = 'import dynamic from "next/dynamic"; const Page = dynamic(() => import("./index")); export default function P() { return <Page />; }';
+  const app = (body) => `import Head from "next/head"; export default function App({ Component, pageProps }) { return <div>${body}</div>; }`;
+  const rule = '<Head><meta name="robots" content="noindex" /></Head>';
+  const own = `import Head from "next/head"; export default function P() { return <div>${rule}x</div>; }`;
+  for (const [files, expected] of [
+    [{ 'components/layout.js': layout, 'pages/index.js': wrapped }, /only be added by JavaScript/],
+    [{ 'components/layout.js': layout, 'pages/index.js': wrapped, 'pages/_app.js': 'import Layout from "../components/layout"; export default function App({ Component, pageProps }) { return <Layout><Component {...pageProps} /></Layout>; }' }, /only be added by JavaScript/],
+    // A page that shows another page's component, now or once it has loaded.
+    ...[lazy, lazy.replace('"./index"', '`./index`'), lazy.replace('"./index"', '`./${name}`').replace('const Page', 'const name = "index"; const Page')].map((other) => [{ 'pages/index.js': own, 'pages/other.js': other }, /only be added by JavaScript/]),
+    [{ 'pages/index.js': own, 'pages/other.js': 'import Page from "./index"; export default function P() { return <Page />; }' }, /only be added by JavaScript/],
+    [{ 'pages/index.js': own.replace(rule, `<Box head={${rule}} />`).replace('export default', 'function Box() { return null; } export default') }, /only apply sometimes/],
+    // A tag whose name and rule are only known at run time.
+    [{ 'pages/index.js': own.replace(rule, '<Box head={<Head><meta name={tag} content={content}/></Head>} />').replace('export default', 'const tag = "robots", content = "noindex"; function Box() { return null; } export default') }, /only apply sometimes|depend on the page's data|only be added by JavaScript/],
+    // The last tag wins in Next.js.
+    [{ 'pages/index.js': page, 'pages/_app.js': app(`<Component {...pageProps} />${rule}`) }, /may come after the page/],
+    ...[
+      ['{ Component: Page, pageProps }', `<div><Page {...pageProps} />${rule}</div>`], ['props', `<div><props.Component {...props.pageProps} />${rule}</div>`],
+      ['{ Component, pageProps }', `<div><Page {...pageProps} />${rule}</div>`, 'const Page = Component;'], ['{ Component, pageProps }', `<div><Component {...pageProps} />{head}</div>`, `const head = ${rule};`],
+      ['{ Component, pageProps }', `<div>{React.createElement(Component, pageProps)}${rule}</div>`], ['{ Component, pageProps }', `<div><Show view={Component} />${rule}</div>`],
+    ].map(([given, body, before = '']) => [{ 'pages/index.js': page, 'pages/_app.js': `import Head from "next/head"; import React from "react"; function Show({ view: View }) { return <View />; } export default function App(${given}) { ${before} return ${body}; }` }, /may come after the page|can't find where _app shows|_app/]),
+    // Rules under another name, or for one crawler.
+    ...['<Head><meta name="googlebot" content="none" /></Head>', '<Head><meta {...hide} /></Head>', '<H><meta name="robots" content="noindex" /></H>', '<Head><meta name={name} content="x" /></Head>'].map((head) => [{ 'lib/hide.js': 'export const hide = { name: "robots", content: "noindex" };', 'components/seo.js': `import Head from "next/head"; import * as N from "next/head"; import { hide } from "../lib/hide"; const H = N.default; export default function Seo({ name }) { return ${head}; }`, 'pages/index.js': 'import Seo from "../components/seo"; export default function P() { return <Seo />; }' }, /only be added by JavaScript/]),
+    [{ 'lib/hide.js': 'export const hide = (x) => x;', 'pages/index.js': 'import Head from "next/head"; import { hide } from "../lib/hide"; export default function P({ a }) { return <Head><meta {...hide(a)} /></Head>; }' }, /depend on the page's data/],
+    [{ 'pages/index.js': 'import Head from "next/head"; export default function P({ url }) { return <div><Head><link rel="canonical" href={url} key="c" /></Head></div>; } export async function getServerSideProps() { return { props: { url: "/a" } }; }', 'pages/_app.js': app('<Head><link rel="canonical" href="https://a.b/" key="c" /></Head><Component {...pageProps} />') }, /first see _app's/],
+    ...['import Seo from "../components/seo"; export default function P({ url }) { return <Seo url={url} />; }', 'import Head from "next/head"; export default function P({ url }) { return <div>{url && <Head><link rel="canonical" href={url} key="c" /></Head>}</div>; }', 'import Head from "next/head"; export default function P({ url }) { if (!url) return <p />; return <Head><link rel="canonical" href={url} key="c" /></Head>; }']
+      .map((text) => [{ 'components/seo.js': 'import Head from "next/head"; export default function Seo({ url }) { return <Head><link rel="canonical" href={url} key="c" /></Head>; }', 'pages/index.js': `${text} export async function getServerSideProps() { return { props: { url: "/a" } }; }`, 'pages/_app.js': app('<Head><link rel="canonical" href="https://a.b/" key="c" /></Head><Component {...pageProps} />') }, /first see _app's/]),
+  ]) assert.match(reasons(await pagesApp(t, files)), expected, JSON.stringify(files));
+  const state = await pagesApp(t, { 'pages/index.js': own, 'pages/_app.js': app('<Head><title>Photos</title></Head><Component {...pageProps} />') });
+  assert.equal(reasons(state), '');
+  assert.match(state.files.get('sp/app/page.tsx'), /"robots":\{"index":false,"follow":true\}/);
+  // Ordinary uses of Component, and tags no crawler is told by.
+  assert.equal(reasons(await pagesApp(t, { 'components/seo.js': 'import Head from "next/head"; export default function Seo({ text }) { return <Head><meta name="description" content={text} /><meta property="og:title" content={text} /><link rel="icon" href={text} /></Head>; }', 'pages/index.js': 'import Seo from "../components/seo"; export default function P() { return <Seo text="a" />; }', 'pages/_app.js': 'import Head from "next/head"; export default function App({ Component, pageProps }) { const getLayout = Component.getLayout ?? ((page) => page); return <div><Head><title>A</title></Head>{getLayout(<Component {...pageProps} />)}</div>; }' })), '');
+});
+
+test('two robots tags are refused unless Next.js prints only the last', async (t) => {
+  const N = '<meta name="robots" content="noindex" />', F = '<meta name="robots" content="nofollow" />';
+  const keyed = (tag, key) => tag.replace('<meta', `<meta key="${key}"`);
+  const head = (tags, before = '') => `import Head from "next/head"; ${before} export default function P() { return <div><Head>${tags}</Head>x</div>; }`;
+  const app = (tags) => `import Head from "next/head"; export default function App({ Component, pageProps }) { return <div><Head>${tags}</Head><Component {...pageProps} /></div>; }`;
+  const doc = `import { Html, Head, Main, NextScript } from "next/document"; export default function D() { return <Html><Head>${N}</Head><body><Main /><NextScript /></body></Html>; }`;
+  const loose = 'export default function Label({ id }) { return <title key={id}>T</title>; }';
+  for (const files of [
+    { 'pages/index.js': head(`<meta key="privacy" name="robots" {...privacy} />${keyed(F, 'links')}`, 'const privacy = { content: "noindex" };') },
+    { 'pages/index.js': head(keyed(N, 'a') + keyed(F, 'b')) }, { 'pages/index.js': head(keyed(N, 'a') + F) },
+    { 'pages/_app.js': app(keyed(N, 'a')), 'pages/index.js': head(F) }, { 'pages/_document.js': doc, 'pages/index.js': head(F) },
+    // Another tag with its key takes the rule's place.
+    { 'pages/index.js': head(`${keyed(N, 'a')}<title key="a">T</title>`) }, { 'pages/_app.js': app(keyed(N, 'a')), 'pages/index.js': head('<title key="a">T</title>') },
+    { 'pages/index.js': head(`${keyed(N, 'a')}<title key={id}>T</title>`, 'let id = "a";') },
+    { 'pages/_app.js': app(keyed(N, 'a')), 'components/label.js': `import Head from "next/head"; ${loose}`, 'pages/index.js': 'import Label from "../components/label"; export default function P() { return <Label id="a" />; }' },
+  ]) assert.match(reasons(await pagesApp(t, files)), /can print more than one of these robots tags|can take the place of a robots tag/, JSON.stringify(files));
+  for (const [files, rule] of [
+    [{ 'pages/index.js': head(N + F) }, '"robots":{"index":true,"follow":false}'], [{ 'pages/index.js': head(keyed(N, 'a') + keyed(F, 'a')) }, '"robots":{"index":true,"follow":false}'],
+    [{ 'pages/_app.js': app(keyed(N, 'a')), 'pages/index.js': head(keyed(F, 'a')) }, '"robots":{"index":true,"follow":false}'],
+    [{ 'pages/index.js': head(keyed(N, 'a') + keyed(N, 'b')) }, '"robots":{"index":false,"follow":true}'],
+  ]) {
+    const state = await pagesApp(t, files);
+    assert.equal(reasons(state), '', JSON.stringify(files));
+    assert.ok(state.files.get('sp/app/page.tsx').includes(rule), JSON.stringify(files));
+  }
+  // app/ prints the tags in <head> beside those from metadata.
+  await refuses(t, { 'app/layout.tsx': layout.replace('<body>', `<head>${N}</head><body>`), 'app/page.tsx': page }, /robots rules into the metadata/);
+  await refuses(t, { 'src/routes/__root.tsx': root.replace('<HeadContent />', '<HeadContent /><link rel="canonical" href="/a" />'), 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, /into head\(\)/, start);
+});
+
+test('an expression in the <head> of a layout is refused, since it can hold robots rules', async (t) => {
+  const N = '<meta name="robots" content="noindex" />';
+  const inHead = (part) => ({ 'app/layout.tsx': layout.replace('<body>', `<head>${part}</head><body>`), 'app/page.tsx': page });
+  for (const part of [`{true && ${N}}`, `{[${N}]}`, `<>${N}</>`, '{tags()}']) await refuses(t, inHead(part), /can't read this part of <head>/);
+  assert.equal(reasons(plan(await app(t, inHead('{/* icons */}{" "}<link rel="icon" href="/a.png" />')))), '');
+});
+
+test('robots rules count only where the page surely shows them', async (t) => {
+  const page = (body, before = '') => `import Head from "next/head"; ${before} export default function P({ draft, attrs }) { ${body} }`;
+  const rules = 'const rules = { name: "robots", content: "noindex" };', tag = '<Head><meta {...rules} /></Head>';
+  for (const text of [
+    page(`const head = ${tag}; return <>{draft && head}<h1>Post</h1></>;`, rules), page(`const head = ${tag}; return <>{head}</>;`, rules), page(`const head = () => ${tag}; return <>{head()}</>;`, rules),
+    page(`return <Show when={draft}>${tag}<h1>Post</h1></Show>;`, `${rules} function Show({ when, children }) { return when ? children : null; }`),
+    // A spread can replace what stands before it.
+    page('const own = { name: "robots", content: "noindex" }; return <div><Head><meta name="description" {...own} /></Head>x</div>;'),
+    page('return <div><Head><meta name="description" {...attrs} /></Head>x</div>;'),
+  ]) assert.notEqual(reasons(await pagesApp(t, { 'pages/index.js': text })), '', text);
+  for (const text of [
+    page('return <div><Head><meta {...attrs} name="description" content="a" /></Head>x</div>;'),
+    page('const head = <Head><title>T</title></Head>; return <>{draft && head}<h1>Post</h1></>;'),
+  ]) {
+    const state = await pagesApp(t, { 'pages/index.js': text });
+    assert.equal(reasons(state), '', text);
+    assert.doesNotMatch(state.files.get('sp/app/page.tsx'), /metadata/);
+  }
+  // A page whose loader borrows from another never shows that one's tags.
+  const own = 'import Head from "next/head"; export const posts = [1]; export default function P() { return <div><Head><meta name="robots" content="noindex" /></Head>x</div>; }';
+  const loader = (more = '') => `import Page, { posts } from "./index"; export default function Q({ n }) { return <p>{n}</p>; } export async function getStaticProps() { ${more} return { props: { n: posts.length } }; }`;
+  assert.equal(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader() })), '');
+  assert.match(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader().replace('<p>{n}</p>', '<Page />') })), /only be added by JavaScript/);
+});
+
+test('a redirect hides a page however its address is written', async (t) => {
+  const config = (source) => ({ 'next.config.js': `module.exports = { async redirects() { return [{ source: "${source}", destination: "/", permanent: false }]; } };` });
+  for (const file of ['app/(team)/Secret/page.tsx', 'app/Secret/page.tsx', 'app/(team)/secret/page.tsx', 'app/[slug]/page.tsx', 'app/[...rest]/page.tsx', 'app/secret/[[...rest]]/page.tsx', 'app/[slug]/[[...rest]]/page.tsx']) assert.match(reasons(plan(await app(t, { 'app/page.tsx': page, [file]: page, ...config('/secret') }))), /the redirect from \/secret hides/, file);
+  assert.equal(reasons(plan(await app(t, { 'app/page.tsx': page, 'app/secret/page.tsx': page, 'app/secretive/page.tsx': page, 'app/c++/page.tsx': page, 'app/secret/[...rest]/page.tsx': page, ...config('/secret') }))), '');
+  const about = plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/About.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/About")({ component: () => <p>x</p> });' }, start));
+  assert.match(about.notes.map(({ reason }) => reason).join('\n'), /\/About only answers in these capital letters/);
 });
 
 test('a check a loader file runs when it loads still runs before its functions', async (t) => {
@@ -746,10 +939,26 @@ test('undo keeps files someone put into the backup folder', async (t) => {
   const root = await app(t, loading);
   const before = await snapshot(root);
   await apply(plan(root), root);
-  await mkdir(join(root, BACKUP, 'app/notes'), { recursive: true });
-  for (const file of ['todo.txt', 'app/notes/a.md']) await writeFile(join(root, BACKUP, file), file);
-  assert.deepEqual((await undo(root)).moved.sort(), [`${BACKUP}/app/notes/a.md`, `${BACKUP}/todo.txt`]);
-  for (const file of ['todo.txt', 'app/notes/a.md']) assert.equal(await readFile(join(root, KEPT, BACKUP, file), 'utf8'), file);
+  for (const dir of ['app/notes', '.new']) await mkdir(join(root, BACKUP, dir), { recursive: true });
+  for (const file of ['todo.txt', 'app/notes/a.md', '.next', '.new/a.md']) await writeFile(join(root, BACKUP, file), file);
+  // An import that was killed leaves the file it names in import.json. Another one like it is theirs.
+  const { scratch } = JSON.parse(await readFile(join(root, BACKUP, 'import.json'), 'utf8'));
+  await writeFile(join(root, BACKUP, scratch), 'half');
+  const like = `.new-${randomUUID()}`;
+  await writeFile(join(root, BACKUP, like), 'mine');
+  assert.deepEqual((await undo(root)).moved.sort(), [like, '.new/a.md', '.next', 'app/notes/a.md', 'todo.txt'].map((file) => `${BACKUP}/${file}`).sort());
+  for (const file of ['todo.txt', 'app/notes/a.md', '.next', '.new/a.md']) assert.equal(await readFile(join(root, KEPT, BACKUP, file), 'utf8'), file);
+  await rm(join(root, KEPT), { recursive: true });
+  assert.deepEqual(await snapshot(root), before);
+});
+
+test('undo works with a folder called .next in the backup folder', async (t) => {
+  const root = await app(t, loading);
+  const before = await snapshot(root);
+  await apply(plan(root), root);
+  await mkdir(join(root, BACKUP, '.next/cache'), { recursive: true });
+  await writeFile(join(root, BACKUP, '.next/cache/a'), 'a');
+  assert.deepEqual((await undo(root)).moved, [`${BACKUP}/.next/cache/a`]);
   await rm(join(root, KEPT), { recursive: true });
   assert.deepEqual(await snapshot(root), before);
 });
@@ -882,6 +1091,15 @@ test('an entry file is left out only when it does what the template\'s does', as
     'const root = hydrateRoot(document, <StartClient />); root.unmount();', 'hydrateRoot(document, <main><StartClient /></main>);', 'enum Go { X = location.replace("/x") } hydrateRoot(document, <StartClient />);',
   ]) await refuses(t, app2({ ...tree, 'src/client.tsx': open + more }), /client\.tsx this file runs extra code/, start);
   for (const more of ['const router = getRouter(); hydrateRoot(document, <StartClient router={router} />);', 'const root = createRoot(document.getElementById("root")!); startTransition(() => root.render(<StrictMode><StartClient /></StrictMode>));']) assert.deepEqual(plan(await app(t, app2({ ...tree, 'src/client.tsx': open + more }), start)).blocks, []);
+});
+
+test('an app whose route tree was never written is told how to write it', async (t) => {
+  const files = { 'src/routes/__root.tsx': root, 'src/router.tsx': 'import { createRouter } from "@tanstack/react-router"; import { routeTree } from "./routeTree.gen"; export const getRouter = () => createRouter({ routeTree });' };
+  for (const [scripts, command] of [[{ 'generate-routes': 'tsr generate' }, 'generate-routes'], [{ dev: 'vite dev' }, 'dev']]) {
+    const dir = await app(t, { ...files, 'package.json': JSON.stringify({ name: 'demo', dependencies: start, scripts }) }, start);
+    const said = () => { const text = reasons(plan(dir)); if (text) throw new Error(text); };
+    assert.throws(said, new RegExp(`Run \`npm run ${command}\` once, then import again`));
+  }
 });
 
 test('TanStack\'s own blank template imports', async (t) => {

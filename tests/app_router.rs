@@ -267,6 +267,9 @@ fn app_router_serves_pages_on_wordpress() {
         ("Guest preview", [200, 403, 403]),
         ("Checkout", [302, 403, 200]),
         ("Signed desk", [302, 403, 200]),
+        ("Staff lead", [302, 403, 200]),
+        ("Member Lead", [200, 200, 200]),
+        ("Member lead", [200, 200, 200]),
     ] {
         for (viewer, status) in ["guest", "reader", "admin"].into_iter().zip(statuses) {
             assert_eq!(
@@ -276,6 +279,15 @@ fn app_router_serves_pages_on_wordpress() {
             );
         }
     }
+    assert!(
+        access["capitals"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|shown| shown == false),
+        "{}",
+        access["capitals"]
+    );
     assert_eq!(access["direct login"][0], access["direct login"][1]);
     assert_eq!(
         access["guard redirect"],
@@ -528,6 +540,8 @@ fn app_router_serves_pages_on_wordpress() {
     assert!(body.contains("Something broke.") && !body.contains("hunter2"), "{body}");
     // route.ts, and a page's own POST handler.
     assert_eq!(seen["api"], serde_json::json!([200, "[\"Hello\"]"]));
+    // A folder's capital letters are part of its address, as everywhere else on the web.
+    assert_eq!(seen["api capitals"], serde_json::json!(["1", 404]));
     assert_eq!(seen["api method"], 405);
     assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
     assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
@@ -866,6 +880,14 @@ fn page_md_is_a_wordpress_page() {
             .replace("title: Field guide", "title: Field guide\nstatus: draft"),
     )
     .unwrap();
+    std::fs::create_dir_all(app.join("news")).unwrap();
+    std::fs::write(app.join("news/page.md"), "# News\n\nNothing yet.\n").unwrap();
+    std::fs::create_dir_all(app.join("bulletin")).unwrap();
+    std::fs::write(
+        app.join("bulletin/page.md"),
+        "---\nid: site.bulletin\n---\n# Bulletin\n\nNothing yet.\n",
+    )
+    .unwrap();
     build(&third);
     // A fourth: the guide, still `status: draft`, moves to another route group (same URL) and
     // gets a typo fixed; /colophon is now a page.tsx route.
@@ -894,6 +916,11 @@ fn page_md_is_a_wordpress_page() {
         "export default function Colophon() { return <h1>Colophon, now code</h1>; }\n",
     )
     .unwrap();
+    // Two pages move under the account layout's guard, and their addresses get a capital. One has an id.
+    std::fs::create_dir_all(app.join("(members)")).unwrap();
+    std::fs::copy(app.join("account/layout.tsx"), app.join("(members)/layout.tsx")).unwrap();
+    std::fs::rename(app.join("news"), app.join("(members)/News")).unwrap();
+    std::fs::rename(app.join("bulletin"), app.join("(members)/Bulletin")).unwrap();
     assert!(
         std::fs::read_to_string(&guide).unwrap().contains("one per walk, again"),
         "the fourth build changes the guide"
@@ -1151,12 +1178,30 @@ fn page_md_is_a_wordpress_page() {
     // The record keeps what the last applied file said, so the next file is compared with it.
     assert_eq!(seen["third record"], "draft");
     let exports = seen["published draft"].as_array().expect("editor export");
-    assert_eq!(exports.len(), 1, "{exports:?}");
+    let files: Vec<String> = exports.iter().map(|page| text(&page["file"])).collect();
+    assert_eq!(files, ["app/(site)/guide/page.md", "app/news/page.md"], "{exports:?}");
     let published = spacepress::sync::front_matter::parse_document(&text(&exports[0]["source"])).unwrap();
     assert_eq!(published.front["title"], "Field guide, revised");
     assert!(!published.front.contains_key("status"));
     assert!(published.body.contains("Edited in the block editor."));
     assert_eq!(seen["fourth guide"], 200);
+    // Without an id a new address is a new Page, also when only its capitals changed. The old one stays as it is.
+    let news = &seen["renamed"]["news"];
+    assert_ne!(news["after"]["id"], news["before"]["id"], "{news}");
+    assert_eq!(news["after"]["status"], "private");
+    assert_eq!(
+        (&news["subscriber"], &news["old"]["status"]),
+        (&serde_json::json!([200, false]), &serde_json::json!("publish"))
+    );
+    assert!(text(&news["old"]["content"]).contains("Edited news."));
+    // With one, the Page and its edits follow, and only the new layout's readers see them.
+    let bulletin = &seen["renamed"]["bulletin"];
+    assert_eq!(bulletin["after"]["id"], bulletin["before"]["id"], "{bulletin}");
+    assert_eq!(bulletin["after"]["status"], "private");
+    assert_eq!(bulletin["subscriber"], serde_json::json!([200, true]));
+    for (path, shown) in bulletin["anonymous"].as_object().unwrap() {
+        assert_eq!(shown, false, "{path}: {bulletin}");
+    }
     assert_eq!(seen["fourth guide stored"]["id"], seen["guide stored"]["id"]);
     assert_eq!(seen["fourth guide stored"]["status"], "publish");
     // WordPress's own address for the old colophon Page (slug `colophon`) never redirects away
@@ -1169,8 +1214,8 @@ fn page_md_is_a_wordpress_page() {
         "{}",
         seen["fourth by id"]
     );
-    // Six routes over the four builds, one Page each.
-    assert_eq!(seen["pages"], serde_json::json!([1, 1, 1, 1, 1, 1]));
+    // Eight routes over the four builds, one Page each.
+    assert_eq!(seen["pages"], serde_json::json!([1, 1, 1, 1, 1, 1, 1, 1]));
 }
 
 /// Runs `check` on a fresh project in `dir`: the default config, then `files` (which may replace it).
@@ -1185,6 +1230,11 @@ fn check_project(dir: &Path, files: &[(&str, &str)]) -> std::process::Output {
     );
     write_files(dir, files);
     first().arg("check").arg(dir).output().unwrap()
+}
+
+fn accepts(dir: &Path, files: &[(&str, &str)]) {
+    let out = check_project(dir, files);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 fn rejects(dir: &Path, files: &[(&str, &str)], message: &str, at: &str) {
@@ -1621,6 +1671,46 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         ],
         "both serve /blog/:",
         "sp/app/blog/",
+    );
+    // A Linux checkout holds both folders; macOS and Windows hold one.
+    #[cfg(target_os = "linux")]
+    rejects(
+        &dir,
+        &[("sp/app/Team/a/page.tsx", page), ("sp/app/team/b/page.tsx", page)],
+        "Team/ and team/ differ only in capital letters",
+        "sp/app/team",
+    );
+    // Route groups and parameters aren't part of the address.
+    #[cfg(target_os = "linux")]
+    accepts(
+        &dir,
+        &[
+            ("sp/app/(Shop)/x/page.tsx", page),
+            ("sp/app/(shop)/y/page.tsx", page),
+            ("sp/app/docs/[Slug]/page.tsx", page),
+            ("sp/app/docs/[slug]/a/page.tsx", page),
+        ],
+    );
+    // Sites already have such pages. Capitals would be a second spelling of a name WordPress answers.
+    accepts(&dir, &[("sp/app/(site)/category/page.md", "# Categories\n")]);
+    for folder in ["(site)/WP-Content", "(a)/(b)/Category"] {
+        let name = folder.rsplit('/').next().unwrap();
+        rejects(
+            &dir,
+            &[(&format!("sp/app/{folder}/page.md"), "# Pay\n")],
+            &format!("sp/app/{folder}/ would shadow /{name}"),
+            &format!("sp/app/{folder}"),
+        );
+    }
+    // WordPress finds a page.md's stored Page without regard to capitals, so members would read the staff's.
+    rejects(
+        &dir,
+        &[
+            ("sp/app/(staff)/Reports/page.md", "# Pay\n"),
+            ("sp/app/(members)/reports/page.md", "# News\n"),
+        ],
+        "app/(members)/reports/page.md differ only in capital letters",
+        "sp/app/(staff)/Reports/page.md",
     );
     rejects(
         &dir,

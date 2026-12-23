@@ -1,7 +1,8 @@
 // Files beside the app that change how requests are answered: host rules, server entries, build config.
+import { isBuiltin } from 'node:module';
 import { posix } from 'node:path';
-import { effects, evaluate, isFunction, keyOf, property, unwrap, walk } from './ast.mjs';
-import { isScript } from './project.mjs';
+import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
+import { isScript, manifestAt } from './project.mjs';
 import { sameRobots } from './robots.mjs';
 import { isType } from './scope.mjs';
 import { atLoad, mayMatter } from './serverjs.mjs';
@@ -40,6 +41,8 @@ export function buildConfig(plan, file) {
   walk(program, (node) => { if (/^Object(Property|Method)$/.test(node.type) && RULES.has(keyOf(node))) found.add(keyOf(node)); });
   const START = new Set(['target', 'customViteReactPlugin', 'spa', 'sitemap', 'prerender', 'pages']);
   walk(program, (node) => { if (node.type === 'CallExpression' && node.callee.name === 'tanstackStart') for (const item of node.arguments[0]?.properties ?? (node.arguments[0] ? [undefined] : [])) if (!START.has(item && keyOf(item)) && !(item && keyOf(item) === 'srcDirectory' && /^(\.\/)?(src|app)\/?$/.test(item.value?.value ?? ''))) found.add((item && keyOf(item)) ?? 'tanstackStart options'); });
+  walk(program, (node) => { if (/^Object(Property|Method)$/.test(node.type) && keyOf(node) === 'babel') babel(plan, file, node.value && evaluate(node.value, plan.project.scope(file))); });
+  if (effects(program).length) plan.block(file, CHANGES);
   if (found.size) plan.block(file, `\`${[...found].join('`, `')}\` changes how this app is built or answers requests, and has no automatic equivalent. Move it, then remove it here`);
   const lost = imports.filter((item) => !item.typeOnly && (item.target || !PLUGINS.test(item.source))).map((item) => item.source);
   if (lost.length) plan.note(file, `left out, with what it loaded: ${lost.join(', ')}`);
@@ -122,7 +125,81 @@ export function startEntry(plan, file) {
   plan.block(file, name === 'client' ? 'this file runs extra code when the site opens. Move it into a component or a .client.ts file, then delete it' : 'this file handles every request and may protect pages. Move what it does into access rules or route.ts files, then delete it');
 }
 
-const HARMLESS = new Set(['reactStrictMode', 'images', 'typescript', 'eslint', 'turbopack', 'experimental', 'poweredByHeader', 'compress', 'productionBrowserSourceMaps', 'reactCompiler', 'cacheComponents', 'partialPrefetching', 'outputFileTracingRoot', 'transpilePackages', 'devIndicators', 'logging', 'output', 'allowedDevOrigins', 'pageExtensions', 'typedRoutes', 'distDir', 'swcMinify', 'assetPrefix', 'trailingSlash', 'skipTrailingSlashRedirect', 'staticPageGenerationTimeout', 'generateBuildId', 'onDemandEntries']);
+const CHANGES = 'this config changes itself with code. Write it as one object, so its rules can be read';
+const exported = (item) => item.expression?.type === 'AssignmentExpression' && item.expression.left.property?.name === 'exports';
+/** What a config file exports, when nothing else in it runs and it exports once. */
+function config(program) {
+  const all = [...effects(program), ...program.body.filter((item) => item.type === 'ExportDefaultDeclaration')];
+  return all.length === 1 && (exported(all[0]) ? all[0].expression.right : all[0].declaration) || undefined;
+}
+/** styled-components' build step turns a `css` prop into a component. */
+function cssProp(plan, file) {
+  for (const name of plan.project.files.filter((one) => isScript(one) && /\bcss\b/.test(plan.project.read(one)))) {
+    const { program, text } = plan.project.module(name);
+    // The step reads attributes only. Props spread into an element reach React as they are, here too.
+    walk(program, (node) => { if (node.type === 'JSXAttribute' && node.name.name === 'css') plan.block(`${name}:${line(text, node.start)}`, `the styled-components step in ${file} turns this css prop into a component, and SpacePress's build doesn't run it. Write it as a styled component`); });
+  }
+}
+
+/** Babel steps that only remove types, read syntax the importer reads too, or name classes for debugging. */
+const STEPS = /^((babel-plugin-|@babel\/plugin-)?(transform-flow-strip-types|syntax-[\w-]+|react-compiler)|(babel-plugin-)?(styled-components|transform-typescript-metadata))$/;
+/** SpacePress's build doesn't run Babel. A plugin can write code the app needs, such as compiled queries. */
+function babel(plan, file, value) {
+  if (/styled-components/.test(JSON.stringify(value))) cssProp(plan, file);
+  const names = (list) => list === undefined ? [] : Array.isArray(list) ? list.map((item) => Array.isArray(item) && typeof item[0] === 'string' ? item[0] : item) : ['its settings'];
+  const { presets, plugins, env, ...rest } = value && typeof value === 'object' ? value : { settings: true };
+  const lost = [...names(presets).filter((item) => item !== 'next/babel'), ...(Array.isArray(presets) ? presets.filter((item) => Array.isArray(item) && item[0] === 'next/babel' && Object.keys(item[1] ?? {}).length).map(() => 'next/babel options') : []),
+    ...names(plugins).filter((item) => typeof item !== 'string' || !STEPS.test(item)), ...Object.keys(env ?? {}).filter((name) => name !== 'test').map((name) => `env.${name}`), ...Object.keys(rest).filter((name) => name !== '$schema')];
+  if (lost.length) plan.block(file, `SpacePress's build doesn't run Babel, so ${lost.map((item) => typeof item === 'string' ? item : 'a plugin it loads').join(', ')} would stop changing this app's code. Remove it if the site works without it`);
+}
+function babelConfig(plan) {
+  const { project } = plan;
+  if (project.manifest.babel) babel(plan, 'package.json', project.manifest.babel);
+  for (const file of project.files.filter((name) => /^(\.babelrc(\.\w+)?|babel\.config\.\w+)$/.test(name))) {
+    if (/^\.babelrc$|\.json$/.test(file)) { babel(plan, file, project.json(file)); continue; }
+    const value = config(project.module(file).program);
+    babel(plan, file, value && evaluate(value, project.scope(file)));
+  }
+}
+
+/** Turbopack's own settings: other names for packages, and loaders for kinds of file. */
+function turbopack(plan, file, settings, scope) {
+  const { project } = plan;
+  const refuse = (what) => plan.block(file, `next.config turbopack.${what} changes how the app is built and has no automatic equivalent. Remove it if the site works without it`);
+  const installed = (name) => { try { return Boolean(manifestAt(`${project.root}/node_modules/${name}`)); } catch { return false; } };
+  const NAME = /^(@[\w.-]+\/)?[\w.-]+$/;
+  for (const item of unwrap(settings).properties ?? [undefined]) {
+    const key = item && keyOf(item);
+    if (key === 'root') continue;
+    const rule = item?.value && evaluate(item.value, scope);
+    if (key === 'resolveAlias') {
+      // With the first package absent, an import this misses fails the build and can't load other code. Next.js and Node bring some of their own.
+      const own = (name) => isBuiltin(name) || /^(server-only|client-only|next|react|react-dom|styled-jsx)$/.test(name);
+      // webpack never reads these names, so the app it builds has the packages its code asks for.
+      if (!rule || typeof rule !== 'object' || !ignoresWebpack(plan)) { refuse(key); continue; }
+      for (const [from, to] of Object.entries(rule)) if (typeof to === 'string' && NAME.test(from) && NAME.test(to) && !own(from) && !installed(from) && installed(to)) project.rename(from, to); else refuse(`resolveAlias for ${from}`);
+    } else if (key === 'resolveExtensions') {
+      const other = Array.isArray(rule) ? rule.filter((name) => typeof name !== 'string' || /\..*\./.test(name)) : ['settings'];
+      // The order picks a file only when two differ in nothing else.
+      const listed = (name) => Array.isArray(rule) && rule.some((ending) => typeof ending === 'string' && name.endsWith(ending));
+      const stems = project.files.filter((name) => (isScript(name) || listed(name)) && !name.endsWith('.d.ts')).map((name) => name.replace(/\.\w+$/, ''));
+      if (other.some((name) => typeof name !== 'string' || project.files.some((one) => one.endsWith(name))) || new Set(stems).size < stems.length) refuse(key);
+    } else if (key === 'rules') {
+      for (const one of unwrap(item.value)?.properties ?? [undefined]) {
+        const glob = one && keyOf(one);
+        const ending = /^(\*\*\/)?\*((\.[\w-]+)+)$/.exec(glob ?? '')?.[2];
+        if (!ending || project.files.some((name) => name.endsWith(ending))) refuse(`rules for ${glob ?? 'some files'}`);
+      }
+    } else refuse(key ?? 'settings');
+  }
+}
+/** Next.js 16 builds with Turbopack, which never reads `webpack`, unless a script or a host's settings ask for webpack or Rspack. */
+function ignoresWebpack({ project }) {
+  const asks = (name) => !/(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock)$|\.(mdx?|map|css|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp[34]|webm|zip)$/i.test(name) && /--webpack\b|rspack/i.test(project.read(name));
+  try { return Number.parseInt(manifestAt(`${project.root}/node_modules/next`).version, 10) >= 16 && !project.files.some(asks); } catch { return false; }
+}
+
+const HARMLESS = new Set(['reactStrictMode', 'images', 'typescript', 'eslint', 'experimental', 'poweredByHeader', 'compress', 'productionBrowserSourceMaps', 'reactCompiler', 'cacheComponents', 'partialPrefetching', 'outputFileTracingRoot', 'transpilePackages', 'devIndicators', 'logging', 'output', 'allowedDevOrigins', 'pageExtensions', 'typedRoutes', 'distDir', 'swcMinify', 'assetPrefix', 'trailingSlash', 'skipTrailingSlashRedirect', 'staticPageGenerationTimeout', 'generateBuildId', 'onDemandEntries']);
 /** Wrappers that only change how Next.js itself builds. */
 const WRAPPERS = /^(next-rspack|@next\/bundle-analyzer|next-transpile-modules|@vanilla-extract\/next-plugin|@next\/mdx|@markdoc\/next\.js)$/;
 /** Build steps for browser code. The first group changes nothing a visitor sees. */
@@ -131,14 +208,13 @@ const COMPILERS = { styledComponents: '', emotion: '', relay: null, removeConsol
 /** Reads next.config. Returns the fixed redirects and rewrites the routes should add. */
 export function nextConfig(plan) {
   const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
+  babelConfig(plan);
   const file = plan.project.files.find((name) => /^next\.config\.\w+$/.test(name));
   if (!file) return rules;
   const { program } = plan.project.module(file);
   const scope = plan.project.scope(file);
-  const exported = (item) => item.expression?.type === 'AssignmentExpression' && item.expression.left.property?.name === 'exports';
-  for (const statement of effects(program)) if (!exported(statement)) { plan.block(file, 'this config changes itself with code. Write it as one object, so its rules can be read'); return rules; }
-  let node = program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration
-    ?? program.body.find(exported)?.expression.right;
+  let node = config(program);
+  if (!node) { plan.block(file, CHANGES); return rules; }
   const { imports, text } = plan.project.module(file);
   const from = (name) => imports.find((item) => item.node?.specifiers?.some((part) => part.local.name === name))?.source ?? new RegExp(`\\b${name}\\s*=\\s*require\\(["']([^"']+)["']\\)`).exec(text)?.[1] ?? '';
   node = unwrap(node);
@@ -153,9 +229,17 @@ export function nextConfig(plan) {
     if (key === 'pageExtensions' && !(Array.isArray(value) && value.every((name) => /^([jt]sx?|mdx?|mdoc)$/.test(name)))) plan.block(file, 'pageExtensions renames route files. Use the plain names, such as page.tsx, then remove it');
     else if (key === 'pageExtensions') rules.extensions = value;
     if (key === 'basePath' && typeof evaluate(item.value, scope) === 'string') { plan.note(file, `basePath was removed. Pages move from ${evaluate(item.value, scope)}/… to /…. Set the site's folder in WordPress if you need it`); continue; }
+    if (key === 'turbopack') { turbopack(plan, file, item.value, scope); continue; }
+    if (key === 'experimental') for (const part of unwrap(item.value)?.properties ?? [undefined]) {
+      const name = part && keyOf(part);
+      if (name === 'turbo') turbopack(plan, file, part.value, scope);
+      else if (!name || name === 'swcPlugins') plan.block(file, `next.config experimental.${name ?? 'settings'} changes how the app is built and has no automatic equivalent. Remove it if the site works without it`);
+    }
+    if (key === 'webpack' && node.properties.some((one) => keyOf(one) === 'turbopack') && ignoresWebpack(plan)) continue;
     if (key === 'compiler') {
       for (const part of unwrap(item.value).properties ?? [undefined]) {
         const why = COMPILERS[part && keyOf(part)];
+        if (part && keyOf(part) === 'styledComponents' && evaluate(part.value, scope) !== false) cssProp(plan, file);
         if (typeof why !== 'string') plan.block(file, `next.config compiler.${(part && keyOf(part)) ?? 'spread'} changes how the app is built and has no equivalent. Remove it if the site works without it`);
         else if (why) plan.note(file, `compiler.${keyOf(part)} was left out: ${why}`);
       }

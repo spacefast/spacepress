@@ -886,11 +886,15 @@ try {
 	$response_state = JsJobs::run(
 		static fn () => JsJobs::async(
 			static function () use ( $test_origin ): array {
-				// String-backed response: reading text() prevents body() from exposing a fresh readable stream.
+				// String-backed response: after text(), body() is the stream that was read, and stays locked as in Node.
 				$r_str     = FetchResponse::from( 'hello' );
 				$first     = JsJobs::await( $r_str->text() );
-				$after_rd  = $r_str->body()->getReader();
-				$after_res = JsJobs::await( $after_rd->p['read']() );
+				$after_err = null;
+				try {
+					$r_str->body()->getReader();
+				} catch ( JsError $e ) {
+					$after_err = array( $r_str->body()->locked(), $e->jsName, $e->getMessage() );
+				}
 
 				// Locked but unread stream: bodyUsed is false, text() rejects while locked, succeeds after releaseLock().
 				$r_lock      = FetchResponse::from( 'locked-ok' );
@@ -933,7 +937,7 @@ try {
 
 				return array(
 					'first'        => $first,
-					'afterDone'    => $after_res->p['done'],
+					'afterRead'    => $after_err,
 					'usedLocked'   => $used_locked,
 					'lockedErr'    => $locked_err,
 					'afterUnlock'  => $after_unlock,
@@ -950,7 +954,7 @@ try {
 		$response_state,
 		array(
 			'first'        => 'hello',
-			'afterDone'    => true,
+			'afterRead'    => array( true, 'TypeError', 'Invalid state: ReadableStream is locked' ),
 			'usedLocked'   => false,
 			'lockedErr'    => 'TypeError',
 			'afterUnlock'  => 'locked-ok',
@@ -1195,6 +1199,57 @@ try {
 			'x-custom'       => '1',
 		)
 	);
+
+	// 8c. Each header keeps its own mark, read when the response is sent: a value the route sets is its own.
+	$wire = static fn (): FetchHeaders => new FetchHeaders(
+		FetchHeaders::received(
+			array(
+				'content-encoding' => 'gzip',
+				'content-length'   => '9',
+				'x'                => 'y',
+			)
+		)
+	);
+	foreach ( array(
+		'copied'            => array( static fn ( FetchHeaders $h ) => null, array( 'x' => 'y' ) ),
+		'encoding set'      => array( static fn ( FetchHeaders $h ) => $h->set( 'content-encoding', 'identity' ), array( 'content-encoding' => 'identity', 'x' => 'y' ) ),
+		'length set'        => array( static fn ( FetchHeaders $h ) => $h->set( 'Content-Length', '5' ), array( 'content-length' => '5', 'x' => 'y' ) ),
+		'removed and added' => array(
+			static function ( FetchHeaders $h ): void {
+				$h->delete( 'content-encoding' );
+				$h->append( 'content-encoding', 'br' );
+			},
+			array( 'content-encoding' => 'br', 'x' => 'y' ),
+		),
+	) as $case => [$change, $expected] ) {
+		$before = $wire();
+		$change( $before );
+		$after = FetchResponse::from( 'hello', array( 'headers' => $wire() ) );
+		$change( $after->headers );
+		eq( "$case: headers changed before the Response is made", FetchResponse::from( 'hello', array( 'headers' => $before ) )->to_route_array()['headers'], $expected );
+		eq( "$case: headers changed on the Response", $after->to_route_array()['headers'], $expected );
+	}
+	// What the app adds is sent, whichever of the two headers came with the response. A received value never is.
+	foreach ( array(
+		'neither'  => array(),
+		'length'   => array( 'content-length' => '9' ),
+		'encoding' => array( 'content-encoding' => 'gzip' ),
+		'both'     => array(
+			'content-encoding' => 'gzip',
+			'content-length'   => '9',
+		),
+	) as $case => $received ) {
+		foreach ( array( 'append', 'set' ) as $method ) {
+			$headers = new FetchHeaders( FetchHeaders::received( $received ) );
+			$headers->$method( 'Content-Encoding', 'br' );
+			$joined = 'append' === $method && isset( $received['content-encoding'] ) ? 'gzip, br' : 'br';
+			eq(
+				"$method() on a response that came with: $case",
+				array( $headers->get( 'content-encoding' ), FetchResponse::from( 'hello', array( 'headers' => $headers ) )->to_route_array()['headers'] ),
+				array( $joined, array( 'content-encoding' => 'br' ) )
+			);
+		}
+	}
 
 	// 9. Nested Html::component keeps the fetch scheduler alive until placed children finish reading streamed bodies.
 	$child_component  = static fn ( JsObject $props ): JsPromise => JsJobs::async(

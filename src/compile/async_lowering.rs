@@ -233,7 +233,7 @@ impl Compiler<'_, '_> {
                 let body_name = self.unique_name(&format!("{}__body", info.name));
                 let callee = app_callable(&body_name);
                 format!(
-                    "{}function {body_name}({}) {{\n{}}}\n\n{}function {}(mixed ...$args) {{\n\treturn \\SpacePress\\JsJobs::async({callee}, $args);\n}}\n",
+                    "{}function {body_name}({}) {{\n{}}}\n\n{}function {}(mixed ...$args): \\SpacePress\\JsPromise {{\n\treturn \\SpacePress\\JsJobs::async({callee}, $args);\n}}\n",
                     info.body_docs, info.params_php, info.body, info.wrapper_docs, info.name
                 )
             } else if !info.is_root && self.async_lowering.needs_promise_wrapper.contains(&info.name) {
@@ -244,7 +244,7 @@ impl Compiler<'_, '_> {
                 let sync_name = self.unique_name(&format!("{}__sync", info.name));
                 sync_targets.insert(info.name.clone(), (sync_name.clone(), info.receives_this));
                 format!(
-                    "{}function {sync_name}({}) {{\n{}}}\n\n{}function {}(mixed ...$args) {{\n\ttry {{\n\t\treturn \\SpacePress\\JsPromise::from(\\SpacePressApp\\{sync_name}(...$args));\n\t}} catch (\\SpacePress\\JsError $e) {{\n\t\treturn \\SpacePress\\JsPromise::rejected(\\SpacePress\\Js::thrownValue($e));\n\t}}\n}}\n",
+                    "{}function {sync_name}({}) {{\n{}}}\n\n{}function {}(mixed ...$args): \\SpacePress\\JsPromise {{\n\ttry {{\n\t\treturn \\SpacePress\\JsPromise::from(\\SpacePressApp\\{sync_name}(...$args));\n\t}} catch (\\SpacePress\\JsError $e) {{\n\t\treturn \\SpacePress\\JsPromise::rejected(\\SpacePress\\Js::thrownValue($e));\n\t}}\n}}\n",
                     info.docs, info.params_php, info.body, info.wrapper_docs, info.name
                 )
             } else {

@@ -259,6 +259,9 @@ foreach ( array(
 		'/members/tools/'        => 'Admin tools',
 		'/guest/'                => 'Guest preview',
 		'/onboarding/'           => 'Admin onboarding',
+		'/Team/Lead/'            => 'Staff lead',
+		'/team/Lead/'            => 'Member Lead',
+		'/team/lead/'            => 'Member lead',
 	) as $path => $heading ) {
 		$response                               = fetch( $url . $path, headers: $headers );
 		$access['pages'][ $viewer ][ $heading ] = array( $response['status'], str_contains( $response['body'], "<h1>$heading</h1>" ) );
@@ -272,6 +275,10 @@ foreach ( array(
 			$access['guard redirect'] = $response['headers']['location'][0] ?? null;
 		}
 	}
+}
+// Another spelling of the address is another page, and never shows the staff's.
+foreach ( array( '/team/Lead/', '/team/lead/', '/TEAM/LEAD/', '/Team/lead/', '/team/Lead.md', '/Team/Lead.md' ) as $path ) {
+	$access['capitals'][ $path ] = str_contains( fetch( $url . $path )['body'], 'Staff lead' );
 }
 foreach ( array(
 	'Office'  => '/office/?view=todo#queue',
@@ -463,6 +470,7 @@ $out       = array(
 	'guard subscriber'    => page( fetch( "$url/account/", headers: array( $cookie( 'reader' ) ) ) ),
 	'broken'              => page( fetch( "$url/broken/" ) ),
 	'api'                 => array( fetch( "$url/api/notes" )['status'], fetch( "$url/api/notes" )['body'] ),
+	'api capitals'        => array( fetch( "$url/api/noteCount" )['body'], fetch( "$url/api/notecount" )['status'] ),
 	'download failure'    => ( static function () use ( $url ): array {
 		$r = fetch( "$url/downloads/" . str_repeat( '0', 64 ) . '/guide.pdf' );
 		return array( $r['status'], json_decode( $r['body'], true )['code'] ?? null, $r['headers']['cache-control'][0] ?? null, str_contains( $r['body'], 'origin.example.test' ) );

@@ -26,6 +26,11 @@ class JsError extends \Exception {
 		return $error;
 	}
 
+	/** The errors web APIs throw as a DOMException, by name. Node's own errors carry a code instead. */
+	public function is_dom_exception(): bool {
+		return null === $this->node_code && in_array( $this->jsName, array( 'AbortError', 'DataCloneError', 'DataError', 'InvalidAccessError', 'InvalidCharacterError', 'NotSupportedError', 'OperationError', 'QuotaExceededError', 'TimeoutError', 'TypeMismatchError' ), true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match JsError::$jsName.
+	}
+
 	/** Node's AbortError assigns code and name after constructing the error with its cause. */
 	public function own_keys( bool $enumerable ): JsArray {
 		$keys  = $enumerable ? array() : array( 'stack' );

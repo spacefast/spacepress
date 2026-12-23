@@ -165,8 +165,8 @@ function Toolbar({ editor, disabled, label, onHtml }: {
       run().extendMarkRange("link").unsetLink().run();
       return;
     }
-    // "example.com" is a site, not a page beside this one.
-    const url = /^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(href) ? href : `https://${href}`;
+    // "example.com" is a site; a page beside this one starts with "./" or "../".
+    const url = /^(?:[a-z][a-z\d+.-]*:|[/#?]|\.\.?(?:\/|$))/i.test(href) ? href : `https://${href}`;
     if (editor.state.selection.empty && !state.link) {
       run().insertContent({ type: "text", text: href, marks: [{ type: "link", attrs: { href: url } }] }).run();
     } else run().extendMarkRange("link").setLink({ href: url }).run();

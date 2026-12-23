@@ -1,5 +1,5 @@
 import { lazy } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { SpacepressAdminClient, type AdminRequest } from "./client.js";
@@ -30,6 +30,7 @@ const MEDIA = [1, 2, 3].map((id) => ({
 
 function site() {
   const requests: AdminRequest[] = [];
+  let upload = Promise.resolve();
   const client = new SpacepressAdminClient({
     role: "admin",
     initialSchema: {
@@ -54,7 +55,10 @@ function site() {
           const where = JSON.parse(query.get("where") ?? "{}");
           return ok({ data: where.id ? MOODS.filter(({ id }) => where.id.in.includes(id)) : MOODS });
         }
-        if (path === "/wp/v2/media" && req.method === "POST") return ok({ ...MEDIA[2], id: 30 });
+        if (path === "/wp/v2/media" && req.method === "POST") {
+          await upload;
+          return ok({ ...MEDIA[2], id: 30 });
+        }
         if (path === "/wp/v2/media") {
           const include = query.get("include")?.split(",").map(Number);
           return ok(MEDIA.filter(({ id }) => !include || include.includes(id)));
@@ -63,12 +67,18 @@ function site() {
       },
     },
   });
-  return { client, requests };
+  /** Uploads wait until the returned function is called. */
+  const holdUpload = () => {
+    let release = () => {};
+    upload = new Promise((resolve) => { release = resolve; });
+    return () => release();
+  };
+  return { client, requests, holdUpload };
 }
 
 /** An edit form over `initial`, and what each save sent. */
 function edit(fields: Record<string, unknown>, initial: Row, editing = true) {
-  const { client, requests } = site();
+  const { client, requests, holdUpload } = site();
   const saved: Row[] = [];
   render(
     <AdminClientProvider client={client} richText={RichText}>
@@ -82,7 +92,7 @@ function edit(fields: Record<string, unknown>, initial: Row, editing = true) {
     </AdminClientProvider>,
   );
   const save = () => userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  return { saved, save, requests };
+  return { saved, save, requests, holdUpload };
 }
 
 const moodIds = { type: "refList", references: { collection: "moods", column: "id" } };
@@ -165,6 +175,43 @@ test("one picture is replaced and cleared as a single id", async () => {
   await waitFor(() => expect(saved[1]).toEqual({ cover: null }));
 });
 
+test("one picture can't be changed while another uploads", async () => {
+  const { saved, save, holdUpload } = edit({ cover: { type: "media" } }, { cover: 1 });
+  const release = holdUpload();
+  const remove = await screen.findByRole("button", { name: "Remove Photo 1" });
+  await userEvent.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, new File(["x"], "new.png"));
+  await screen.findByRole("button", { name: "Uploading…" });
+  expect(remove).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("combobox", { name: "Choose an existing file" })).toBeDisabled();
+  release();
+  await userEvent.click(await screen.findByRole("button", { name: "Remove Photo 3" }));
+  await save();
+  await waitFor(() => expect(saved).toEqual([{ cover: null }]));
+});
+
+test("required links, pictures and lists are asked for on saving, and an empty list is an answer", async () => {
+  const required = { notNull: true };
+  const { saved, save } = edit(
+    {
+      cover: { type: "media", ...required },
+      mood: { type: "integer", references: { collection: "moods", column: "id" }, ...required },
+      moodIds: { ...moodIds, ...required },
+      stops: { type: "repeater", fields: { name: { type: "text" } }, ...required },
+      photos: { type: "mediaList", ...required, default: { value: [] } },
+    },
+    {},
+    false,
+  );
+  await save();
+  expect(await screen.findAllByText("Required.")).toHaveLength(4);
+  expect(saved).toEqual([]);
+  cleanup();
+
+  const empty = edit({ moodIds: { ...moodIds, ...required } }, { moodIds: [] }, false);
+  await empty.save();
+  await waitFor(() => expect(empty.saved).toEqual([{ moodIds: [] }]));
+});
+
 test("a required time is shown in local time, and is asked for only on saving", async () => {
   const utc = "2026-07-12T18:00:00Z";
   const local = new Date(utc).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -224,6 +271,25 @@ test("limits reach fields inside a list", async () => {
   await waitFor(() => expect(saved).toEqual([{ items: [{ amount: 1 }] }]));
 });
 
+test("a limit inside a read-only field doesn't stop someone from saving beside it", async () => {
+  const note = { type: "text", rules: { max: 2 } };
+  const { save, saved } = edit(
+    {
+      settings: {
+        type: "group",
+        fields: { name: { type: "text" }, locked: { type: "group", access: { update: false }, fields: { note } } },
+      },
+    },
+    { settings: { name: "Old", locked: { note: "from before the limit" } } },
+  );
+  expect(screen.getByRole("textbox", { name: "Note" })).toBeDisabled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "New" } });
+  await save();
+  await waitFor(() =>
+    expect(saved).toEqual([{ settings: { name: "New", locked: { note: "from before the limit" } } }]),
+  );
+});
+
 test("sections are added by layout and moved with what they hold", async () => {
   const { saved, save } = edit(
     {
@@ -262,7 +328,7 @@ test("a calendar day is the same day in every time zone", async () => {
   });
   const client = new SpacepressAdminClient({
     role: "admin",
-    transport: { request: async () => ({ status: 200, headers: {}, body: { data: [{ id: 1, day: "2026-12-06" }] } }) },
+    transport: { request: async () => ({ status: 200, headers: {}, body: { data: [{ id: 1, day: "2026-12-06" }, { id: 2, day: "0099-06-15" }] } }) },
   });
   render(
     <AdminClientProvider client={client}>
@@ -270,6 +336,7 @@ test("a calendar day is the same day in every time zone", async () => {
     </AdminClientProvider>,
   );
   await screen.findByText(new Date(2026, 11, 6).toLocaleDateString(undefined, { dateStyle: "medium" }));
+  screen.getByText("Jun 15, 99");
 });
 
 test("a new record whose links failed to save says so, and saving again finishes it", async () => {
@@ -337,6 +404,7 @@ describe("rich text", () => {
       "<p>One <strong>two</strong> <em>three</em></p>\n\n<h2>Four</h2>",
       "<p>One <b>two</b><br>three</p>",
       '<ul><li>One</li><li>Two<ul><li>Deep</li></ul></li></ul><ol start="3"><li>Three</li></ol>',
+      "<p><strong>One</strong> <em>two</em></p>",
       '<blockquote><p>Said</p></blockquote><p><a href="https://example.com">Site</a></p>',
       '<p><a href="https://example.com" target="_blank">New tab</a></p>',
     ]) expect([html, isEditable(html)]).toEqual([html, true]);
@@ -344,6 +412,8 @@ describe("rich text", () => {
       "<!-- wp:paragraph --><p>Block</p><!-- /wp:paragraph -->",
       '<!-- wp:spacer {"height":"50px"} /-->\n<p>Block</p>',
       "<style>p{color:red}</style><p>Styled</p>",
+      // The editor would join these two words.
+      "<p><strong>One</strong>\n<em>two</em></p>",
       '<p class="lead">Styled</p>',
       "<ul><li><p>Spaced</p></li></ul>",
       '<p><img src="https://example.com/a.jpg" alt=""></p>',
@@ -366,6 +436,22 @@ describe("rich text", () => {
     await userEvent.click(screen.getByRole("button", { name: "Heading 2" }));
     await save();
     await waitFor(() => expect(saved).toEqual([{ body: "<h2>Hello</h2>" }]));
+  });
+
+  test("a link beside this page stays one, and a bare host gets https", async () => {
+    const { saved, save } = edit({ body: { type: "richText" } }, { body: '<p><a href="../guide">Guide</a></p>' });
+    const set = async (address?: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: "Link" }));
+      const box = screen.getByRole("textbox", { name: "Link address" });
+      if (address) fireEvent.change(box, { target: { value: address } });
+      await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    };
+    await set("./guide");
+    await save();
+    await waitFor(() => expect(saved).toEqual([{ body: '<p><a href="./guide">Guide</a></p>' }]));
+    await set("example.com");
+    await save();
+    await waitFor(() => expect(saved[1]).toEqual({ body: '<p><a href="https://example.com">Guide</a></p>' }));
   });
 
   test("text the editor can't hold is left as HTML", async () => {

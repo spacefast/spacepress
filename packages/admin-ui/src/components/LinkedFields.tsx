@@ -412,6 +412,8 @@ export function MediaField({ column, value, onChange, disabled }: {
   const search = useOptionSearch(column);
   const chosen = useChosen(column, ids.map(String));
   const { busy, error, start } = useUpload();
+  // A finished upload takes the one place, so nothing else may be chosen meanwhile.
+  const locked = disabled || (busy && !many);
   const put = (id: number) => onChange(many ? withId(id) : () => [id]);
   return (
     <Fieldset.Root className="sp-ui-fieldset" disabled={disabled}>
@@ -432,7 +434,7 @@ export function MediaField({ column, value, onChange, disabled }: {
                   disabled={disabled}
                   onMove={(by) => onChange((latest) => moved(latest, latest.indexOf(id), by))}
                 />
-                <RemoveButton label={label} disabled={disabled} onClick={() => onChange(without(id))} />
+                <RemoveButton label={label} disabled={locked} onClick={() => onChange(without(id))} />
               </li>
             );
           })}
@@ -468,7 +470,7 @@ export function MediaField({ column, value, onChange, disabled }: {
           <OptionCombobox
             label={`Choose an existing ${noun}`}
             hideLabel
-            disabled={disabled}
+            disabled={locked}
             search={search}
             items={search.choices.filter((option) => !ids.includes(Number(option.value)))}
             value={null}

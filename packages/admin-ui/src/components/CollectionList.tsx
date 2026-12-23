@@ -98,7 +98,10 @@ function formatDate(value: unknown): string {
   // A calendar day has no time zone. Read as UTC, it is the day before in the Americas.
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (day) {
-    return dateFormatter.format(new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])));
+    const date = new Date(2000, 0);
+    // The constructor would read the year 99 as 1999.
+    date.setFullYear(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
+    return dateFormatter.format(date);
   }
   const normalized =
     value.includes("T") && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? `${value}Z` : value;

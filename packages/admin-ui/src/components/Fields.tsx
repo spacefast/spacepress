@@ -92,18 +92,21 @@ function rowPath(path: string, row: Row, column: Column, objects: EditingObjects
   return `${path}/${objects.key(row)}/${layoutPart}`;
 }
 
-type ActiveField = { path: string; column: Column; value: unknown };
+type ActiveField = { path: string; column: Column; value: unknown; writable: boolean };
 
 /** Every field on screen, including those inside groups, lists and sections. */
 function* activeFields(
   tree: FieldTree,
   operation: FieldState["operation"] = tree.editing === false ? "create" : "update",
+  parentWritable = true,
 ): Generator<ActiveField> {
   const { fields, values, objects, editing = true, omit, path = "", role = "subscriber" } = tree;
   for (const [key, column] of shownFields(fields, values, editing, operation, role, omit)) {
     const field = `${path}${key}`;
     const value = values[key];
-    yield { path: field, column, value };
+    // What is inside a read-only field can't be changed either.
+    const writable = parentWritable && canWrite(column, operation, role);
+    yield { path: field, column, value, writable };
     if (column.type === "group") {
       const row = isRow(value) ? value : {};
       yield* activeFields(
@@ -116,6 +119,7 @@ function* activeFields(
           role,
         },
         operation,
+        writable,
       );
     } else if ((column.type === "repeater" || column.type === "blocks") && Array.isArray(value)) {
       for (const item of value) {
@@ -131,6 +135,7 @@ function* activeFields(
             role,
           },
           operation,
+          writable,
         );
       }
     }
@@ -148,11 +153,14 @@ function draftPaths(tree: FieldTree): Set<string> {
 const isTime = (c: Column) => c.type === "timestamp" || c.type === "datetime";
 const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 
+const UNCHECKED = ["timestamp", "datetime", "richText", "media", "mediaList", "file", "refList", "repeater", "blocks"];
+/** Whether the browser itself asks for a missing value. It can't where the control is not an input. */
+const browserChecks = (c: Column) => !UNCHECKED.includes(c.type) && !c.reference && !c.multiple;
+
 /** What the schema's rules find wrong with a value, as the server would. */
 function problemWith(c: Column, value: unknown, complete: boolean): string | undefined {
   if (value === null || value === undefined || value === "") {
-    // The browser checks the other required controls; these two are not inputs.
-    return complete && c.required && (isTime(c) || c.type === "richText") ? "Required." : undefined;
+    return complete && c.required && !browserChecks(c) ? "Required." : undefined;
   }
   const { min, max } = c;
   if (typeof value === "number" && (c.type === "integer" || c.type === "real")) {
@@ -181,12 +189,11 @@ export function fieldProblems(
   { changed, complete = false }: { changed?: readonly string[]; complete?: boolean } = {},
 ): ReadonlyMap<string, string> {
   const problems = new Map<string, string>();
-  const operation = tree.editing === false ? "create" : "update";
   const fields = changed
     ? Object.fromEntries(Object.entries(tree.fields).filter(([key]) => changed.includes(key)))
     : tree.fields;
-  for (const { path, column, value } of activeFields({ ...tree, fields })) {
-    if (!canWrite(column, operation, tree.role ?? "subscriber")) continue;
+  for (const { path, column, value, writable } of activeFields({ ...tree, fields })) {
+    if (!writable) continue;
     const problem = problemWith(column, value, complete);
     if (problem) problems.set(path, problem);
   }

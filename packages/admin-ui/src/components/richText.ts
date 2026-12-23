@@ -1,5 +1,5 @@
 // Reading and writing rich text without changing what the visual editor can't hold.
-import { getSchema } from "@tiptap/core";
+import { elementFromString, getSchema } from "@tiptap/core";
 import { DOMParser as ModelParser, DOMSerializer } from "@tiptap/pm/model";
 import { StarterKit } from "@tiptap/starter-kit";
 
@@ -77,11 +77,13 @@ let schema: ReturnType<typeof getSchema> | undefined;
 export function isEditable(value: string): boolean {
   if (!value.trim()) return true;
   schema ??= getSchema(extensions);
-  const before = parse(toEditor(value));
+  const html = toEditor(value);
+  const before = parse(html);
+  // Read as the editor reads it: that drops a line break alone between two words.
   const holder = document.createElement("div");
   holder.append(
     DOMSerializer.fromSchema(schema).serializeFragment(
-      ModelParser.fromSchema(schema).parse(before).content,
+      ModelParser.fromSchema(schema).parse(elementFromString(html)).content,
     ),
   );
   const after = parse(holder.innerHTML);

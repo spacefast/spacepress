@@ -118,8 +118,8 @@ async function cached(directory, { version, target }) {
 }
 
 /** The compiler from the platform package npm installed for this machine, or undefined. */
-export async function packaged({ platform = process.platform, arch = process.arch } = {}) {
-  const entry = platformPackages[targets[`${platform}-${arch}`]];
+async function packaged() {
+  const entry = platformPackages[targets[`${process.platform}-${process.arch}`]];
   if (!entry) return undefined;
   let manifest;
   try { manifest = createRequire(import.meta.url).resolve(`${entry.name}/package.json`); }
@@ -179,7 +179,7 @@ export async function compiler({ env = process.env } = {}) {
     const next = unpublished
       ? `The compiler for SpacePress ${version} is not downloadable from ${env.SP_RELEASE_BASE_URL ? 'SP_RELEASE_BASE_URL' : releasePage(version)}. Either the release is not published yet or its assets are not public. Retry once it is, or set SP_BIN=/absolute/path/to/spacepress (build one with \`cargo build --release\` in a checkout of https://github.com/spacefast/spacepress).`
       : 'No Rust build or alternate executable was attempted. Retry, or set SP_BIN=/absolute/path/to/spacepress to use a compiler you provide.';
-    const optional = platformPackages[target] ? `\nnpm normally installs this compiler as ${platformPackages[target].name}; if you installed with --omit=optional or --no-optional, reinstall without it.` : '';
+    const optional = `\nnpm normally installs this compiler as ${platformPackages[target].name}; if you installed with --omit=optional or --no-optional, reinstall without it.`;
     throw new Error(`Cannot install SpacePress ${version} for ${target}: ${error.message}\n${next}${optional}`);
   } finally {
     await rm(temporary, { recursive: true, force: true });

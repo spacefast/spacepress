@@ -38,6 +38,33 @@ const SCHEMA = {
   buckets: ['inbox'],
 };
 
+/** An EventSource that records every instance opened and lets a test emit its events. */
+function trackedEventSource() {
+  const opened = [];
+  class TrackingEventSource {
+    constructor(url, init) {
+      this.url = url;
+      this.init = init;
+      this.readyState = 1;
+      this.closed = false;
+      this.listeners = new Map();
+      opened.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, ev = {}) {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev);
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 2;
+    }
+  }
+  return { opened, TrackingEventSource };
+}
+
 test('@spacepress/client bind(SCHEMA) calls WordPress Abilities run routes for kinds, actions, and globals', async () => {
   const calls = [];
   const mockFetch = async (url, init = {}) => {
@@ -384,28 +411,7 @@ test('targeted <Live> browser module morphs in place and delegates to router onl
 });
 
 test('SSE skips EventSource when Authorization header is set, passes _wpnonce for cookie auth, and avoids reconnect churn on same topics', async () => {
-  const opened = [];
-  class TrackingEventSource {
-    constructor(url, init) {
-      this.url = url;
-      this.init = init;
-      this.readyState = 1;
-      this.closed = false;
-      this.listeners = new Map();
-      opened.push(this);
-    }
-    addEventListener(type, fn) {
-      if (!this.listeners.has(type)) this.listeners.set(type, []);
-      this.listeners.get(type).push(fn);
-    }
-    emit(type, ev = {}) {
-      for (const fn of this.listeners.get(type) ?? []) fn(ev);
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 2;
-    }
-  }
+  const { opened, TrackingEventSource } = trackedEventSource();
 
   let rev = 1;
   const fetchMock = async () =>
@@ -1106,27 +1112,7 @@ test('pending /_live result does not advance write confirmation before retry com
 });
 
 test('SSE eligibility is re-evaluated after sign-out from a held Bearer session', async () => {
-  const opened = [];
-  class MockEventSource {
-    constructor(url) {
-      this.url = url;
-      this.closed = false;
-      this.readyState = 1;
-      this.listeners = new Map();
-      opened.push(this);
-    }
-    addEventListener(type, fn) {
-      if (!this.listeners.has(type)) this.listeners.set(type, []);
-      this.listeners.get(type).push(fn);
-    }
-    emit(type, ev = {}) {
-      for (const fn of this.listeners.get(type) ?? []) fn(ev);
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 2;
-    }
-  }
+  const { opened, TrackingEventSource } = trackedEventSource();
 
   let liveCalls = 0;
   let guestCalls = 0;
@@ -1151,7 +1137,7 @@ test('SSE eligibility is re-evaluated after sign-out from a held Bearer session'
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     },
-    realtime: { sse: true, pollMs: false, EventSource: MockEventSource },
+    realtime: { sse: true, pollMs: false, EventSource: TrackingEventSource },
   });
 
   // Start with a held Bearer session before subscribing.

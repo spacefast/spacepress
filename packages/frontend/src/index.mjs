@@ -927,12 +927,7 @@ async function renderStaticSsr(root, islands) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
   const ssrByNamespace = new Map();
-  let req;
-  try {
-    req = projectRequire(root);
-  } catch {
-    return ssrByNamespace;
-  }
+  const req = projectRequire(root);
   let React;
   let ReactDOMServer;
   try {
@@ -1197,7 +1192,7 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
         writes.push(writeFile(clientFile, reactIslandHydratorSource(island, specifier)));
         const clientRel = normalizePath(path.relative(root, clientFile));
         inputs.push([island.id, clientRel]);
-        const recordEntry = { clientName: island.id, clientRel, blockName: null, blockRel: null };
+        const recordEntry = { clientRel };
         if (island.isBlock && island.blockName) {
           const blockId = `block-${island.id}`;
           const blockFile = path.join(entryDir, `${blockId}.mjs`);
@@ -1225,8 +1220,8 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       const metadata = await Promise.all(islands.map((island) => {
         const info = islandEntries.get(island.namespace);
         return Promise.all([
-          entryMetadata(manifest, info.clientName, info.clientRel, output, islandDirectory),
-          info.blockName && info.blockRel ? entryMetadata(manifest, info.blockName, info.blockRel, output, islandDirectory) : undefined,
+          entryMetadata(manifest, island.id, info.clientRel, output, islandDirectory),
+          info.blockName ? entryMetadata(manifest, info.blockName, info.blockRel, output, islandDirectory) : undefined,
         ]);
       }));
       const launchers = [];
@@ -1253,10 +1248,9 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
 }
 
 async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntries, pageImports, logLevel, plugins }) {
-  const directory = assetDirectory;
-  return withGeneratedLock(root, appDir, directory, async ({ publicDir, generated }) => {
+  return withGeneratedLock(root, appDir, assetDirectory, async ({ publicDir, generated }) => {
     const output = await publishStaged({
-      appDir, publicDir, generated, directory, metadataName: 'frontend.ts', leftovers: frontendLeftovers,
+      appDir, publicDir, generated, directory: assetDirectory, metadataName: 'frontend.ts', leftovers: frontendLeftovers,
       owns: (text) => text.replace(/^\uFEFF/, '').replace('\r\n', '\n').startsWith(generatedHeader),
       serialize: (result) => `${generatedHeader}export const frontend = ${JSON.stringify(result, null, 2)};\n`,
       kind: 'frontend', label: 'frontend build',

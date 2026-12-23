@@ -1,5 +1,5 @@
 // The packed `spacepress` tarball, installed the way npm users get it: with the platform compiler
-// package npm picks by os, cpu and libc, and without it (--omit=optional) against a local copy of
+// package npm picks by os and cpu, and without it (--omit=optional) against a local copy of
 // a release whose archives and checksums are named the way lib/release.mjs downloads them. The
 // compiler inside is a stand-in script, so this needs no Rust build;
 // scripts/release/acceptance.mjs runs the same install with the real compiler.

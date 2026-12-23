@@ -9,7 +9,6 @@ import { crc32, deflateRawSync } from 'node:zlib';
 import { shouldSkip } from './runtime-archive.mjs';
 import { isEntry, releaseVersion, root } from './version.mjs';
 
-const REPOSITORY = 'spacefast/spacepress';
 const DOS_TIME_1980 = 0x0000;
 const DOS_DATE_1980 = 0x0021; // 1980-01-01
 const UTF8_FLAG = 0x0800;
@@ -76,7 +75,7 @@ function stripCargoWorkspace(manifest) {
 }
 
 /** Build a deterministic classic ZIP archive from `{ name, data, mode }` entries. */
-export function buildZip(entries) {
+function buildZip(entries) {
   const ordered = [...entries].sort((left, right) =>
     left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
   );
@@ -191,9 +190,7 @@ function readGitBlobs(checkout, selected) {
 export async function packageSourceZip({
   output,
   revision,
-  repository = REPOSITORY,
   checkout = fileURLToPath(root),
-  version,
 }) {
   if (!output || !/^[a-f0-9]{40}$/.test(revision ?? '')) {
     throw new Error('Usage: source-zip.mjs <output-directory> <source-revision>');
@@ -221,7 +218,7 @@ export async function packageSourceZip({
     throw new Error(`Revision ${revision} has no src/host.rs host entry.`);
   }
 
-  const resolvedVersion = version ?? await releaseVersion(undefined, (file) => (
+  const version = await releaseVersion(undefined, (file) => (
     execFileSync('git', ['-C', checkout, 'show', `${revision}:${file}`], { encoding: 'utf8' })
   ));
   const blobs = readGitBlobs(checkout, selected);
@@ -234,9 +231,9 @@ export async function packageSourceZip({
   });
 
   const provenance = {
-    repository,
+    repository: 'spacefast/spacepress',
     revision,
-    version: resolvedVersion,
+    version,
     sourceKind: 'git-commit',
   };
   entries.push({
@@ -250,7 +247,7 @@ export async function packageSourceZip({
   await mkdir(output, { recursive: true });
   const archivePath = path.join(output, 'spacepress-source.zip');
   await writeFile(archivePath, archive);
-  return { archivePath, sha256, fileCount: entries.length, version: resolvedVersion, revision };
+  return { archivePath, sha256, fileCount: entries.length, version, revision };
 }
 
 if (isEntry(import.meta.url)) {

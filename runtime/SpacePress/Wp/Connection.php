@@ -1385,9 +1385,13 @@ final class Connection {
 			} catch ( \Throwable $e ) {
 				$frame = array_pop( $this->frames ) ?? self::empty_frame();
 				--$this->depth;
+				$this->notice_conflict();
 				try {
-					$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
-					$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+					// The server ended the transaction, and its savepoints, with a snapshot conflict.
+					if ( null === $this->conflict ) {
+						$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
+						$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+					}
 				} catch ( \Throwable ) {
 					$this->mark_tx_aborted();
 				}

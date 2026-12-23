@@ -9,7 +9,8 @@ import { RevisionVersions } from './revision-versions';
 import { NewFromPage } from './new-from-page';
 import { IconButton } from '@wordpress/ui';
 import { arrowLeft, styles } from '@wordpress/icons';
-import { PostLastRevision, store as editorStore } from '@wordpress/editor';
+import { PostLastRevision, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
+import { unlock } from '@spacepress-admin/admin-toolkit';
 import { store as blockStore } from '@wordpress/block-editor';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
@@ -19,6 +20,9 @@ import { store as adminStore } from '../../store';
 import type { PageEditing } from '../../store/types';
 import { isEmbedded } from '../../embed';
 import { returnPath } from '../../return-link';
+
+// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs
+const { interfaceStore } = unlock( editorPrivateApis );
 
 type SiteLayout = {
 	imageFields?: ImageFields;
@@ -117,6 +121,21 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 		return select( blockStore ).getBlockOrder()[ page.block ] ?? null;
 	}, [ page, postType, postId ] );
 	const { selectBlock } = useDispatch( blockStore );
+	// A React page is one block. Select it so its sections are listed on arrival,
+	// without moving focus into the canvas.
+	const only = useSelect( ( select ) => {
+		const blocks = select( blockStore );
+		return ! preview && postType === 'sp_tsx_page' && ! blocks.hasSelectedBlock() ? blocks.getBlockOrder()[ 0 ] ?? null : null;
+	}, [ preview, postType ] );
+	const { enableComplementaryArea } = useDispatch( interfaceStore );
+	const arrived = useRef( false );
+	useEffect( () => {
+		if ( ! only || arrived.current ) return;
+		arrived.current = true;
+		void selectBlock( only, null );
+		// Gutenberg remembers a sidebar that a phone-sized window closed.
+		if ( window.matchMedia( '(min-width: 782px)' ).matches ) void enableComplementaryArea( 'core', 'edit-post/block' );
+	}, [ only, selectBlock, enableComplementaryArea ] );
 	const [ images, setImages ] = useState< ImageSlot[] >( [] );
 	const live = useRef< ReturnType< typeof attachCanvasStyles > >( undefined );
 	useLayoutEffect( () => {

@@ -200,3 +200,9 @@ test("a cleared required field inside an object keeps its empty value", () => {
   const next = inline.change(attributes, "tiers.0.name", inline.cleared(fields, "tiers.0.name"));
   assert.deepEqual(next, { tiers: [{ name: "", price: 9 }] });
 });
+
+test("clearing a required top-level prop keeps its empty value and an optional one is unset", () => {
+  assert.deepEqual(inline.change({ heading: "A" }, "heading", "", ["heading"]), { heading: "" });
+  assert.deepEqual(inline.change({ heading: "A" }, "heading", "", []), { heading: undefined });
+  assert.deepEqual(inline.change({ heading: "A" }, "heading", ""), { heading: undefined });
+});

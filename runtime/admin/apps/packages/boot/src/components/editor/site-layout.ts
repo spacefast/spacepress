@@ -236,6 +236,9 @@ function mountSiteLayout( body: HTMLElement, shadow: ShadowRoot, html: string, c
 			return () => { release(); title.removeAttribute( 'slot' ); };
 		} ) );
 		undo.push( follow( body, '.editor-visual-editor__post-title-wrapper > h1', ( title ) => answerTo( title, [ marker ], false ) ) );
+	} else {
+		// Without a marker the title sits above the blocks, inside the same wrappers.
+		undo.push( follow( body, '.editor-visual-editor__post-title-wrapper', ( title ) => answerTo( title, wrappers ) ) );
 	}
 	if ( images ) images.mount( slots );
 	return () => {
@@ -260,12 +263,13 @@ function paintBackdrop( body: HTMLElement ) {
 
 // Everything the wrappers already draw in the shadow tree. `all` leaves custom
 // properties and direction alone, and inherited values come through the slot.
+// It has no specificity, so the editor's own `!important` rules can hide a part.
 const RESET = `
 	body.editor-styles-wrapper.spacepress-app {
 		display: block !important; max-width: none !important; min-width: 0 !important; width: auto !important;
 		margin: 0 !important; padding: 0 !important; border: 0 !important;
 	}
-	[data-sp-slotted] {
+	:where([data-sp-slotted]) {
 		all: unset !important; display: flow-root !important; position: relative !important;
 		flex: 1 1 auto !important; min-width: 0 !important;
 	}
@@ -322,8 +326,14 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit] { cursor: text }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit]:is(:focus-visible, :hover) {
-			outline: 1px dashed currentColor;
+			outline: 2px solid AccentColor;
 			outline-offset: 3px;
+			border-radius: 3px;
+		}
+		.is-root-container [data-sp-revealed] {
+			outline: 2px solid AccentColor;
+			outline-offset: 4px;
+			border-radius: 3px;
 		}
 	`;
 	doc.head.append( canvas );

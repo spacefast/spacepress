@@ -14,6 +14,12 @@ $header-height: variables.$header-height;
 	display: none !important; // Override Gutenberg’s button display in all toolbar states.
 }
 
+// Its card and toolbar only repeat the page's name and a lock nobody can open.
+.spacepress-admin-site-editor[data-fixed-page] {
+	.block-editor-block-inspector > .block-editor-block-card,
+	.block-editor-block-contextual-toolbar { display: none; }
+}
+
 .spacepress-admin-site-editor .interface-interface-skeleton {
 	position: relative;
 	height: 100%;

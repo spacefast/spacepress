@@ -155,6 +155,7 @@ final class Blocks {
 						'attributes'  => self::attributes( $spec ),
 						'fields'      => $spec['fields'] ?? array(),
 						'required'    => $spec['required'] ?? array(),
+						'sections'    => $spec['sections'] ?? array(),
 						'children'    => ! empty( $spec['children'] ),
 						'reactIsland' => $react_ns,
 						'supports'    => $spec['supports'] ?? null,
@@ -188,7 +189,7 @@ final class Blocks {
 					}
 				}
 				wp_enqueue_script( 'spacepress-inline', plugins_url( 'sp/Content/client/inline.js', \SpacePress\Wp\Runtime::file() ), array(), null, true );
-				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-i18n', 'wp-url' ), null, true );
+				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
 				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs, JSON_HEX_TAG ) . ';', 'before' );
 			}
 		);
@@ -320,10 +321,13 @@ final class Blocks {
 	 * that shows it. Text is wrapped (U+2063, the path, U+2062, the text, U+2064), so the script knows
 	 * where it starts and ends; a URL is followed by its mark (U+2063, the path, U+2064), so it still
 	 * starts with its scheme and passes the renderer's URL checks.
+	 *
+	 * An empty value stays empty, because a component can test it (`title && <h2>`). `$empty_text`
+	 * marks empty text too, for values known to go straight into the markup.
 	 */
-	public static function mark( mixed $value, array $field, string $path ): mixed {
+	public static function mark( mixed $value, array $field, string $path, bool $empty_text = false ): mixed {
 		$kind = $field['kind'] ?? null;
-		if ( is_string( $value ) && '' !== $value && in_array( $kind, array( 'text', 'media', 'url' ), true ) ) {
+		if ( is_string( $value ) && ( '' !== $value || ( $empty_text && 'text' === $kind ) ) && in_array( $kind, array( 'text', 'media', 'url' ), true ) ) {
 			$code = '';
 			foreach ( str_split( $path ) as $byte ) {
 				for ( $shift = 6; $shift >= 0; $shift -= 2 ) {
@@ -338,7 +342,7 @@ final class Blocks {
 		$out = array();
 		foreach ( $value as $key => $member ) {
 			$inner       = 'list' === $kind ? ( $field['item'] ?? array() ) : ( $field['fields'][ $key ] ?? array() );
-			$out[ $key ] = self::mark( $member, $inner, "$path.$key" );
+			$out[ $key ] = self::mark( $member, $inner, "$path.$key", $empty_text );
 		}
 
 		return $out;

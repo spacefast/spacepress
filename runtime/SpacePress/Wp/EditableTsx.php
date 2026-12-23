@@ -113,12 +113,20 @@ final class EditableTsx {
 				'editableTsx' => true,
 				'attributes'  => $attributes,
 				'fields'      => $fields,
+				'sections'    => $page['sections'] ?? array(),
 				'required'    => array_keys( $fields ),
 				'supports'    => array(
-					'html'     => false,
-					'inserter' => false,
-					'reusable' => false,
-					'multiple' => false,
+					'html'            => false,
+					'inserter'        => false,
+					'reusable'        => false,
+					'multiple'        => false,
+					// Each of these stores an attribute the page has no field for, and the save is refused.
+					'anchor'          => false,
+					'customClassName' => false,
+					'customCSS'       => false,
+					'lock'            => false,
+					'renaming'        => false,
+					'visibility'      => false,
 				),
 			);
 		}
@@ -164,13 +172,13 @@ final class EditableTsx {
 	}
 
 	/** Compiled expressions use the original literal until an editor changes this source version. */
-	private static function value( string $route, string $key ): mixed {
+	private static function value( string $route, string $key, bool $displayed = false ): mixed {
 		$self = self::$instance;
 		if ( ! isset( $self->pages[ $route ] ) ) {
 			return null;
 		}
 		if ( ( self::$preview['route'] ?? null ) === $route ) {
-			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key );
+			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key, $displayed );
 		}
 		if ( ! isset( $self->values[ $route ] ) ) {
 			$entry                  = $self->entry( $route );
@@ -181,7 +189,7 @@ final class EditableTsx {
 	}
 
 	public static function text( string $route, string $key, string $literal, string $leading = '', string $trailing = '' ): string {
-		return $leading . ( self::value( $route, $key ) ?? $literal ) . $trailing;
+		return $leading . ( self::value( $route, $key, true ) ?? $literal ) . $trailing;
 	}
 
 	public static function attr( string $route, string $key, string $literal ): string {
@@ -189,7 +197,8 @@ final class EditableTsx {
 	}
 
 	public static function list( string $route, string $key, JsArray $literal ): JsArray {
-		$items = self::value( $route, $key );
+		// The compiler only accepts a list whose values go straight into JSX.
+		$items = self::value( $route, $key, true );
 
 		return null === $items ? $literal : new JsArray( array_map( static fn ( $item ) => is_array( $item ) ? new JsObject( $item ) : $item, $items ) );
 	}
@@ -232,7 +241,41 @@ final class EditableTsx {
 			return null;
 		}
 
-		return self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+		$id = self::post_id( $route );
+		if ( null !== $id ) {
+			$self->add_new_fields( $route, $id );
+			return $id;
+		}
+
+		return Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+	}
+
+	/** A newer compiler can find more fields in the same source. Give the open document their defaults. */
+	private function add_new_fields( string $route, int $id ): void {
+		$page   = $this->pages[ $route ];
+		$blocks = parse_blocks( get_post( $id )->post_content );
+		$attrs  = self::document( $page, get_post( $id )->post_content );
+		if ( null !== $attrs && $attrs !== $blocks[0]['attrs'] ) {
+			wp_update_post(
+				wp_slash(
+					array(
+						'ID'           => $id,
+						'post_content' => get_comment_delimited_block_content( $page['block'], $attrs, '' ),
+					)
+				)
+			);
+		}
+	}
+
+	/** Attributes saved before the compiler knew a field, with that field's original value. */
+	private static function complete( array $page, array $attrs ): array {
+		foreach ( $page['fields'] as $key => $field ) {
+			if ( ! array_key_exists( $key, $attrs ) ) {
+				$attrs[ $key ] = $field['default'];
+			}
+		}
+
+		return $attrs;
 	}
 
 	private function open( string $route ): ?int {
@@ -275,14 +318,20 @@ final class EditableTsx {
 	}
 
 	/** Require one complete block, rejecting stale tabs as well as added or malformed fields. */
-	private static function document( array $page, string $content ): ?array {
+	private static function document( array $page, string $content, bool $saving = false ): ?array {
 		$blocks = parse_blocks( trim( $content ) );
 		if ( 1 !== count( $blocks ) || $page['block'] !== $blocks[0]['blockName'] || '' !== $blocks[0]['innerHTML'] || $blocks[0]['innerBlocks'] ) {
 			return null;
 		}
 		$attrs = $blocks[0]['attrs'];
+		if ( ! is_array( $attrs ) ) {
+			return null;
+		}
+		if ( ! $saving ) {
+			$attrs = self::complete( $page, $attrs );
+		}
 
-		return is_array( $attrs ) && self::valid_attributes( $page, $attrs ) ? $attrs : null;
+		return self::valid_attributes( $page, $attrs ) ? $attrs : null;
 	}
 
 	private static function valid_attributes( array $page, array $attrs ): bool {
@@ -336,7 +385,7 @@ final class EditableTsx {
 			|| 'private' !== ( $prepared->post_status ?? 'private' ) ) {
 			return new \WP_Error( 'source_conflict', __( 'Open the current page before saving.' ), array( 'status' => 409 ) );
 		}
-		if ( isset( $prepared->post_content ) && null === self::document( $this->pages[ $route ], $prepared->post_content ) ) {
+		if ( isset( $prepared->post_content ) && null === self::document( $this->pages[ $route ], $prepared->post_content, true ) ) {
 			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
 		}
 

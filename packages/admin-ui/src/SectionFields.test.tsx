@@ -1,0 +1,60 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+
+import { SectionFields, type ContentField, type SectionFieldsProps } from "./components/SectionFields.js";
+
+const text = (label: string): ContentField => ({ kind: "text", label });
+const fields: Record<string, ContentField> = {
+  heading_1: text("Heading"), text_1: text("Text"), text_2: text("Text"), link_url_1: { kind: "url", label: "Link URL" }, link_text_1: text("Link text"),
+  heading_2: text("Heading"), plans: { kind: "list", label: "Plans", minItems: 1, item: { kind: "object", fields: { title: text("Title") }, required: ["title"] } },
+};
+const props: SectionFieldsProps = {
+  fields,
+  sections: [[["heading_1"], ["text_1", "text_2"], ["link_url_1", "link_text_1"]], [["heading_2"], ["plans"]]],
+  required: Object.keys(fields),
+  values: { heading_1: "Open studio", text_1: "Start", text_2: "today", link_url_1: "/go", link_text_1: "Go", heading_2: "Plans we offer", plans: [{ title: "Solo" }] },
+  onChange: jest.fn(),
+  createItem: () => ({ title: "" }),
+  renderMedia: () => null,
+};
+
+it("lists sections by their own words, then shows one section's fields", () => {
+  const onReveal = jest.fn();
+  render(<SectionFields {...props} onReveal={onReveal} />);
+  const outline = within(screen.getByRole("list", { name: "Page sections" }));
+  expect(outline.getAllByRole("button").map((row) => row.textContent)).toEqual(["Open studioStart today", "Plans we offerSolo"]);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(outline.getByText("Open studio"));
+  expect(onReveal).toHaveBeenCalledWith(["heading_1", "text_1", "text_2", "link_url_1", "link_text_1"]);
+  expect(screen.getByLabelText("Heading")).toHaveValue("Open studio");
+  expect(screen.queryByLabelText("Title")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Next section" }));
+  expect(screen.getByLabelText("Title")).toHaveValue("Solo");
+});
+
+it("edits one sentence in one box without merging its stored pieces", () => {
+  const onChange = jest.fn();
+  render(<SectionFields {...props} onChange={onChange} active={{ path: "text_2" }} />);
+  const sentence = within(screen.getByRole("group", { name: "Text" }));
+  expect(sentence.getAllByRole("textbox").map((part) => (part as HTMLTextAreaElement).value)).toEqual(["Start", "today"]);
+  const part = sentence.getByRole("textbox", { name: "Text, part 2 of 2" });
+  expect(part).toHaveAttribute("data-active");
+  fireEvent.change(part, { target: { value: "now" } });
+  expect(onChange).toHaveBeenLastCalledWith("text_2", "now");
+});
+
+it("opens the section of the element chosen on the page and edits its list", () => {
+  const onChange = jest.fn();
+  render(<SectionFields {...props} onChange={onChange} active={{ path: "plans.0.title" }} />);
+  expect(screen.getByRole("button", { name: "Remove Plans 1" })).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(onChange).toHaveBeenLastCalledWith("plans", [{ title: "Solo" }, { title: "" }]);
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Team" } });
+  expect(onChange).toHaveBeenLastCalledWith("plans.0.title", "Team");
+});
+
+it("skips the outline for one section and keeps fields a build left out of its sections", () => {
+  const { rerender } = render(<SectionFields {...props} fields={{ title: text("Title") }} sections={[]} values={{ title: "Card" }} />);
+  expect(screen.getByLabelText("Title")).toHaveValue("Card");
+  rerender(<SectionFields {...props} sections={[[["heading_1"]]]} />);
+  expect(within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button")).toHaveLength(2);
+});

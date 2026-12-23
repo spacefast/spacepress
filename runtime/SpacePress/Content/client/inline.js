@@ -262,13 +262,17 @@
 		return copy;
 	}
 
-	/** The block attributes after one prop changes: `{ [top]: new value }` for `setAttributes`. */
-	function change(attributes, path, next) {
+	/**
+	 * The block attributes after one prop changes: `{ [top]: new value }` for `setAttributes`.
+	 * `required` lists the block's required props.
+	 */
+	function change(attributes, path, next, required) {
 		const [top, ...segments] = split(path);
 		const rest = segments.join('.');
 		const start = attributes[top] == null ? (typeof segments[0] === 'number' ? [] : {}) : attributes[top];
-		// A cleared top-level text or choice is an unset prop, as the sidebar's fields store it.
-		const value = rest === '' ? (next === '' ? undefined : next) : set(start, rest, next);
+		// A cleared top-level text or choice is an unset prop, unless the block needs it, as the
+		// sidebar's fields store it.
+		const value = rest === '' ? (next === '' && !(required || []).includes(String(top)) ? undefined : next) : set(start, rest, next);
 		return { [top]: value };
 	}
 

@@ -13,6 +13,7 @@ import { useMediaQuery, useMergeRefs, useRefEffect, usePrevious } from '@wordpre
 import '../media-modal';
 import './content-fields-panel';
 import './field-binding-revision';
+import './block-fields';
 import { LayoutImage } from './layout-images';
 import { PageNavigation, usePageCanvas } from './page-canvas';
 import { InteractExit, useCanvasMode } from './canvas-mode';

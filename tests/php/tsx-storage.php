@@ -48,6 +48,20 @@ $html    = $preview->get_data()['rendered'] ?? '';
 check( 'The block preview marks edited text inside the actual component', str_contains( $html, '<main><h1>' ) && str_contains( $html, "\u{2063}" ) && str_contains( $html, 'tomorrow' ), $preview->get_data() );
 check( 'Image and component props reach the compiled elements', str_contains( $html, '<h2>' ) && str_contains( $html, 'Open workshops' ) && str_contains( $html, '/spring.png' ) && str_contains( $html, 'Spring poster' ), $html );
 eq( 'Preview changes never reach the live route', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
+$cleared             = $block['attrs'];
+$cleared[ $heading ] = '';
+$cleared[ $list ]    = array( 'Print', '' );
+$html                = $rest(
+	'POST',
+	'block-renderer/' . $block['blockName'],
+	array(
+		'post_id'    => $id,
+		'context'    => 'edit',
+		'spEdit'     => 1,
+		'attributes' => $cleared,
+	)
+)->get_data()['rendered'] ?? '';
+check( 'Emptied text and a new list item keep their marks, so both can be typed into', 1 === preg_match( '~<h1>\x{2063}[^<]*\x{2062}\x{2064}</h1>~u', $html ) && 1 === preg_match( '~<p>\x{2063}[^<]*\x{2062}\x{2064}</p>~u', $html ), $html );
 $save                      = static fn ( array $doc ) => $rest( 'POST', "sp-tsx-pages/$id", array( 'content' => serialize_block( $doc ) ) );
 $invalid                   = $block;
 $invalid['attrs'][ $link ] = "java\tscript:alert(1)";
@@ -58,6 +72,9 @@ eq( 'A list cannot lose its last typed item', $save( $invalid )->get_status(), 4
 $invalid                       = $block;
 $invalid['attrs']['_spSource'] = str_repeat( '0', 64 );
 eq( 'A stale tab cannot replace the active source version', $save( $invalid )->get_status(), 422 );
+$older = $block;
+unset( $older['attrs'][ $link ] );
+eq( 'A save that lost a field is refused, never filled in', $save( $older )->get_status(), 422 );
 eq( 'A failed edit leaves the previous document intact', get_post( $id )->post_content, $original->post_content );
 $save_result = $save( $block );
 eq( 'Gutenberg saves the literal edits', $save_result->get_status(), 200 );
@@ -69,3 +86,15 @@ $before    = reset( $revisions );
 eq( 'The initial page is retained as a revision', $before->post_content ?? null, $original->post_content );
 wp_restore_post_revision( $before->ID );
 eq( 'Restoring the original revision also reverts an earlier sync', (array) ( EditableTsx::changes()['records'][0]['overrides'] ?? array() ), array( $heading => 'Studio hours' ) );
+// A newer compiler finds a field that this document was saved without.
+$current = parse_blocks( get_post( $id )->post_content )[0];
+$older   = $current;
+unset( $older['attrs'][ $link ] );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => serialize_block( $older ) ), array( 'ID' => $id ) );
+clean_post_cache( $id );
+$pending = wp_json_encode( EditableTsx::changes()['records'] );
+eq( 'Opening an older document keeps its post', EditableTsx::ensure_post( $route ), $id );
+$opened = parse_blocks( get_post( $id )->post_content )[0]['attrs'];
+eq( 'A newly found field starts at its value in the code', $opened[ $link ] ?? null, '/about' );
+eq( 'The saved fields are untouched', array_diff_key( $opened, array( $link => '' ) ), $older['attrs'] );
+eq( 'Finding a field is not an edit to sync', wp_json_encode( EditableTsx::changes()['records'] ), $pending );

@@ -96,7 +96,8 @@ it( 'keeps each wrapper separate instead of merging their classes onto the canva
 	document.body.append( frame );
 	const { body } = frame.contentDocument;
 	body.className = 'editor-styles-wrapper';
-	body.innerHTML = '<div class="is-root-container"><p>Article</p></div>';
+	body.innerHTML = '<div class="editor-visual-editor__post-title-wrapper"><h1>Title</h1></div><div class="is-root-container"><p>Article</p></div>';
+	const title = body.firstElementChild;
 	const list = body.querySelector( '.is-root-container' );
 	const undo = mountCanvasStyles( body, `<div class="shell flex"><header><img src="/icon.png" width="16"></header>
 		<main class="column"><div class="prose" id="article" style="color:red" data-variant="guide"><div data-sp-page-slot></div></div></main></div>`, [] );
@@ -112,9 +113,11 @@ it( 'keeps each wrapper separate instead of merging their classes onto the canva
 	expect( list ).toHaveClass( 'is-root-container', 'shell', 'column', 'prose' );
 	expect( list ).toHaveAttribute( 'data-variant', 'guide' );
 	expect( list.parentElement ).toBe( body );
+	expect( title ).toHaveClass( 'shell', 'column', 'prose' );
 	undo();
 	expect( list.className ).toBe( 'is-root-container' );
 	expect( list ).not.toHaveAttribute( 'data-variant' );
+	expect( title.className ).toBe( 'editor-visual-editor__post-title-wrapper' );
 	expect( body.className ).toBe( 'editor-styles-wrapper' );
 	frame.remove();
 } );

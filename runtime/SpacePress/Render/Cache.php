@@ -261,7 +261,6 @@ final class Cache {
 		}
 		self::withhold( $policy );
 		if ( ! $last ) {
-			self::$core   = $policy; // Sent here: the next run must not read it as code asking for no caching.
 			self::$answer = array( $policy, false, $status, $whole, $printed ); // Part of it has left as private: so does the rest.
 		}
 		return $body;

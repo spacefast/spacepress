@@ -889,7 +889,8 @@ final class MarkdownTwins {
 		status_header( $status );
 		$policy = $headers['Cache-Control'] ?? null;
 		unset( $headers['Cache-Control'] );
-		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : false );
+		// Held until it is whole, as a page is: decided once, after everything that can still ask for no caching.
+		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : false, true );
 		if ( 200 === $status && null === $policy && ! headers_sent() ) {
 			header_remove( 'Expires' );
 		}
@@ -899,6 +900,7 @@ final class MarkdownTwins {
 		if ( self::method() !== 'HEAD' ) {
 			echo $body;
 		}
+		\SpacePress\Render\Cache::complete();
 		exit;
 	}
 }

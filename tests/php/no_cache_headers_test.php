@@ -120,7 +120,7 @@ PHP,
 // The host's page caches: Batcache, marked on the response when told to drop it, and a purge listener.
 $GLOBALS['batcache'] = (object) array( 'cancel' => false );
 // As Batcache does: its buffer starts first, holds the whole answer, and stores what is there when it ends.
-if ( isset( $_SERVER['HTTP_X_TEST_STORE'] ) ) {
+if ( isset( $_SERVER['HTTP_X_TEST_STORE'] ) || get_option( 'test_buffer' ) ) {
 	ob_start( static function ( string $body ): string {
 		file_put_contents( WP_CONTENT_DIR . '/stored.json', json_encode( $GLOBALS['batcache']->cancel ? null : preg_grep( '/^cache-control/i', headers_list() ) ) );
 		return $body;
@@ -165,6 +165,8 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_hea
 			'named'   => header( 'Cache-Control: public, max-age=300, x-private=1, no-cache-hint' ),
 			'quoted'  => header( 'Cache-Control: public, max-age=300, x-note="kept, private, for now"' ),
 			'argument' => header( 'Cache-Control: public, max-age=300, no-cache="Set-Cookie"' ),
+			// Only its Markdown asks, in the words the runtime uses itself.
+			'twin'    => preg_grep( '#^content-type: text/markdown#i', headers_list() ) && header( 'Cache-Control: private, no-store, max-age=0' ),
 			'untidy'  => header( 'Cache-Control: max-age=0; private' ),
 			'cookie'  => setcookie( 'seen', '1' ),
 			'exits'   => exit,
@@ -415,6 +417,18 @@ foreach ( array( 'init asks, wp_loaded public', 'send_headers asks, wp public', 
 	eq( "nothing is stored after $plugins", $stored(), array() );
 }
 delete_option( 'test_plugin' );
+// Behind a page cache's buffer, which holds the headers until the request ends, the Markdown is stored too.
+$twins = static fn (): array => array_map( 'basename', glob( \SpacePress\Render\Prebuilt::dir() . '/*.md' ) ?: array() );
+update_option( 'test_buffer', '1' );
+\SpacePress\Render\Prebuilt::build();
+eq( 'a page and its Markdown are stored behind a buffer', array( $stored(), $twins() ), array( array( 'plain' ), array( 'plain.md' ) ) );
+update_option( 'test_plugin', 'shutdown twin' );
+\SpacePress\Render\Prebuilt::build();
+eq( 'but not Markdown that asks at the end', array( $stored(), $twins() ), array( array( 'plain' ), array() ) );
+delete_option( 'test_plugin' );
+delete_option( 'test_buffer' );
+\SpacePress\Render\Prebuilt::build();
+eq( 'nor without one is it left out', $twins(), array( 'plain.md' ) );
 // Two jobs overlap: a plugin starts to ask while the first holds its answer, and the second is refused.
 $queued  = static fn (): int => count( as_get_scheduled_actions( array( 'hook' => \SpacePress\Render\Prebuilt::ACTION, 'per_page' => -1 ), 'ids' ) );
 $before  = $queued();

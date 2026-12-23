@@ -72,6 +72,23 @@ test('edit the visible block, insert content, review revisions and return to the
   `);
   await writeFile(join(app, 'sp/app/about/page.md'),
     '---\ntitle: About\n---\n\n<Slide text="Opening" />\n\n<Slide text="Mission" />\n\nFirst paragraph.\n');
+  await mkdir(join(app, 'sp/app/layered'));
+  await writeFile(join(app, 'sp/app/layered/layered.css'), `
+    @layer base, utilities;
+    @layer base { p, ul, h2 { margin: 0; padding: 0; font-size: inherit; line-height: inherit } ul { list-style: none } }
+    @layer utilities {
+      .hidden { display: none }
+      @media (min-width: 1px) { .wide\\:block { display: block } }
+      .lead { font-size: 21px; line-height: 31px }
+    }
+  `);
+  await writeFile(join(app, 'sp/app/layered/page.tsx'), `
+    import "./layered.css";
+    export default function Layered() {
+      return <main id="layered"><h2>Layered heading</h2><p className="lead">Layered text</p>
+        <ul><li>Layered item</li></ul><span className="hidden wide:block">Wordmark</span><button>Action</button></main>;
+    }
+  `);
   await mkdir(join(app, 'sp/app/deck'));
   await writeFile(join(app, 'sp/app/deck/page.md'),
     '---\ntitle: Deck\n---\n\n<DeckSlide title="Intro" />\n\n<DeckSlide title="Conclusion" />\n');
@@ -398,6 +415,28 @@ title: Grid example
     await library.getByRole('option', { name: /replacement/i }).click();
     await library.getByRole('button', { name: 'Select', exact: true }).click();
   }
+
+  await t.test('the canvas gives a page the styles its visitors get, without those of wp-admin', async () => {
+    const read = (main) => [...main.querySelectorAll('*')].filter((node) => node.textContent.trim()).map((node) => {
+      const style = getComputedStyle(node);
+      return [node.localName, ...['display', 'fontSize', 'fontWeight', 'lineHeight', 'fontFamily', 'color', 'backgroundColor', 'marginTop',
+        'marginBottom', 'paddingLeft', 'paddingTop', 'listStyleType', 'overflowWrap', 'borderTopWidth'].map((name) => style[name])];
+    });
+    const page = await visit('admin');
+    await page.goto(url + '/layered/');
+    const expected = await page.locator('#layered').evaluate(read);
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const host = page.frameLocator('iframe[title="Edit page"]');
+    const canvas = host.frameLocator('iframe[name="editor-canvas"]');
+    await expect(canvas.locator('[data-sp-edit]').first()).toHaveText('Layered heading', { timeout: 30000 });
+    assert.deepEqual(await canvas.locator('#layered, .sp-inline-preview main').first().evaluate(read), expected);
+    // Without the page's styles, the canvas is WordPress's own again.
+    const admin = () => canvas.locator('body').evaluate(() => document.getElementById('common-css').sheet.disabled);
+    assert.equal(await admin(), true);
+    await host.getByRole('button', { name: 'Use page styles', exact: true }).click();
+    await expect.poll(admin).toBe(false);
+    await page.close();
+  });
 
   await t.test('edit the post title and cover in the layout without changing the body', async () => {
     const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };

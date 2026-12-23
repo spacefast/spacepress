@@ -18,6 +18,14 @@ function logo( doc: Document, source: Element ) {
 		if ( value ) svg.setAttribute( key, value );
 	}
 	svg.setAttribute( 'fill', source.getAttribute( 'fill' ) === 'none' ? 'none' : 'currentColor' );
+	// An outline icon has no fill, so it needs its stroke to show.
+	if ( ! [ null, 'none' ].includes( source.getAttribute( 'stroke' ) ) ) {
+		svg.setAttribute( 'stroke', 'currentColor' );
+		for ( const key of [ 'stroke-width', 'stroke-linecap', 'stroke-linejoin' ] ) {
+			const value = source.getAttribute( key );
+			if ( value ) svg.setAttribute( key, value );
+		}
+	}
 	for ( const child of source.children ) {
 		if ( child.localName !== 'path' ) continue;
 		const path = doc.createElementNS( ns, 'path' );
@@ -326,6 +334,25 @@ function paintBackdrop( doc: Document ) {
 	return () => { html.style.backgroundColor = ''; };
 }
 
+// For a theme without theme.json, WordPress adds wp-admin's own `common` and `forms` sheets to the
+// canvas, and a reset that needs them. No visitor gets them, and their unlayered rules (`.hidden`,
+// `p`, `ul`) beat every rule a site keeps in a cascade layer, as Tailwind does.
+const ADMIN_SHEETS = [ 'common', 'forms', 'wp-reset-editor-styles', 'wp-editor-classic-layout-styles' ]
+	.flatMap( ( handle ) => [ `#${ handle }-css`, `#${ handle }-rtl-css` ] ).join();
+
+/** Turns wp-admin's sheets off while the canvas has the site's own. */
+function withoutAdminStyles( doc: Document ) {
+	const off: CSSStyleSheet[] = [];
+	for ( const { sheet } of doc.querySelectorAll< HTMLLinkElement >( ADMIN_SHEETS ) ) {
+		if ( ! sheet || sheet.disabled ) continue;
+		sheet.disabled = true;
+		off.push( sheet );
+	}
+	return () => {
+		for ( const sheet of off ) sheet.disabled = false;
+	};
+}
+
 export function mountCanvasStyles( body: HTMLElement, layout: string | null | undefined, styles: string[], component = false, images?: LayoutImages ) {
 	const canvas = attachCanvasStyles( body, styles );
 	canvas?.render( layout, component, images );
@@ -382,6 +409,8 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 			outline: 2px solid var(--wp-admin-theme-color, currentColor); outline-offset: -3px;
 		}
 		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
+		/* Gutenberg breaks long words in every block. The site decides that in public. */
+		.is-root-container .block-editor-block-list__block { overflow-wrap: inherit }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit] { cursor: text }
 		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit]:is(:focus-visible, :hover) {
 			outline: 2px solid AccentColor;
@@ -404,6 +433,7 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		return link;
 	} );
 	// Only with the site's own rules: otherwise the canvas keeps the theme's.
+	const restoreAdminStyles = styles.length > 0 ? withoutAdminStyles( doc ) : undefined;
 	const marked = styles.length > 0 && ! body.classList.contains( 'spacepress-app' );
 	if ( marked ) body.classList.add( 'spacepress-app' );
 	function dispose() {
@@ -412,6 +442,7 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		project = undefined;
 		unmount?.();
 		canvas.remove();
+		restoreAdminStyles?.();
 		if ( marked ) body.classList.remove( 'spacepress-app' );
 		for ( const link of sheets ) {
 			link.onload = link.onerror = null;

@@ -29,6 +29,8 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 		if ( style ) {
 			style.textContent = `
 				.editor-visual-editor__post-title-wrapper { display: none !important; }
+				/* Gutenberg's room to scroll past the last block. A component's page ends at its footer. */
+				body.editor-styles-wrapper::after { content: none; }
 				body.editor-styles-wrapper .is-root-container,
 				body.editor-styles-wrapper .is-root-container > .sp-inline-block {
 					max-width: none !important;

@@ -912,12 +912,9 @@ final class WpPostStore implements Store {
 			return $data;
 		}
 		foreach ( array( 'post_title', 'post_content', 'post_excerpt' ) as $field ) {
-			$given = $unsanitized[ $field ] ?? null;
-			foreach ( is_string( $given ) ? $stored : array() as $post ) {
-				if ( wp_unslash( $given ) === $post->$field ) {
-					$data[ $field ] = wp_slash( $post->$field ); // core unslashes this filter's result
-					break;
-				}
+			$given = $unsanitized[ $field ] ?? null; // slashed, as core expects this filter's result
+			if ( is_string( $given ) && in_array( wp_unslash( $given ), array_column( $stored, $field ), true ) ) {
+				$data[ $field ] = $given;
 			}
 		}
 

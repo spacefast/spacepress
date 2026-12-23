@@ -5449,6 +5449,21 @@ export default async function Late({ children, user }: LayoutProps) {
 "#,
     )
     .unwrap();
+    // One layout reads a Page this build stores after the Page it decides about.
+    std::fs::write(gate.join("ask/doc/page.md"), "# Ask doc\n\nNOTICE ASK\n").unwrap();
+    std::fs::write(gate.join("ask/sign/page.md"), "# Ask closed\n\nNOTICE SIGN\n").unwrap();
+    std::fs::write(
+        gate.join("ask/layout.tsx"),
+        r#"import { notFound, type LayoutProps } from "spacepress/app";
+import { get_option, get_post } from "spacepress/server/wp";
+
+export default function Ask({ children }: LayoutProps) {
+  if (get_post(Number(get_option("test_sign")))?.post_title === "Ask closed") notFound();
+  return <section>{children}</section>;
+}
+"#,
+    )
+    .unwrap();
     build(&second);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -5535,6 +5550,7 @@ export default async function Late({ children, user }: LayoutProps) {
             "draft file, hidden": ["private", 404, 404, false, false],
             "editor private, shown": ["private", 404, 404, false, false],
             "editor private, new version": ["private", 500, 500, false, false],
+            "hidden by a page stored after it": ["private", 404, 404, false, false],
             "checked by an editor": ["private", 404, 404, false, false],
             // The install check had decided to publish it.
             "drafted meanwhile": ["draft", 404, 404, false, false],

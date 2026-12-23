@@ -112,7 +112,10 @@ function execute(file, args, { capture = false, log = false, timeout = 180000, e
         if (output === 'inherit') process.stderr.write(chunk);
         else stderr += chunk;
       });
-    } else child.stderr?.on('data', (chunk) => { stderr += chunk; });
+    } else child.stderr?.on('data', (chunk) => {
+      if (log && /^waiting up to .* for another spacepress build/m.test(chunk)) process.stderr.write(chunk);
+      else stderr += chunk;
+    });
     child.once('error', (error) => { clearTimeout(timer); reject(error); });
     child.once('close', (code, signal) => {
       clearTimeout(timer);

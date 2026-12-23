@@ -4098,6 +4098,99 @@ fn mcp_killed_by_its_client_leaves_no_command_running() {
     assert_command_stopped(&command, std::time::Duration::from_secs(30));
 }
 
+/// A build waits for the one that holds any of the project's locks, and writes no migration until
+/// then: `spacepress dev` and a build run by hand take turns.
+#[test]
+fn a_build_waits_for_the_build_that_holds_its_locks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let ledger = project.join("sp/_generated/migrations");
+    std::fs::create_dir_all(project.join("sp/dist")).unwrap();
+    for name in ["sp/.wp-plugins.build.lock", "sp/dist/.wp-content.spacepress-build.lock"] {
+        let _ = std::fs::remove_dir_all(&ledger);
+        let held = project.join(name);
+        std::fs::write(&held, "").unwrap();
+        let mut build = first()
+            .arg("build")
+            .arg(&project)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = std::io::BufReader::new(build.stderr.take().unwrap());
+        let mut said = String::new();
+        while !said.contains("waiting up to 30 seconds for another spacepress build") {
+            assert_ne!(
+                stderr.read_line(&mut said).unwrap(),
+                0,
+                "did not wait for {name}: {said}"
+            );
+        }
+        assert!(!ledger.exists(), "a waiting build wrote a migration");
+        std::fs::remove_file(&held).unwrap();
+        std::io::Read::read_to_string(&mut stderr, &mut said).unwrap();
+        assert!(build.wait().unwrap().success(), "{said}");
+        assert_eq!(std::fs::read_dir(&ledger).unwrap().count(), 1);
+        assert!(!held.exists());
+    }
+}
+
+/// The programs a build runs know that they are inside one: a build that `php -l` starts is refused
+/// at once, and the outer build goes on.
+#[cfg(unix)]
+#[test]
+fn a_build_started_from_inside_a_build_fails_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let tools = tmp.path().join("bin");
+    std::fs::create_dir(&tools).unwrap();
+    let nested = tmp.path().join("nested");
+    executable(
+        &tools.join("php"),
+        &format!(
+            "#!/bin/sh\nmkdir '{nested}' 2>/dev/null || exit 0\n'{first}' build '{project}' > '{nested}/log' 2>&1\necho \"exit $?\" >> '{nested}/log'\n",
+            nested = nested.display(),
+            first = env!("CARGO_BIN_EXE_spacepress"),
+            project = project.display(),
+        ),
+    );
+    let mut command = first();
+    with_path(&mut command, &tools);
+    let out = command.arg("build").arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let log = std::fs::read_to_string(nested.join("log")).unwrap();
+    assert!(
+        log.contains("cannot acquire build lock") && log.contains("exit 1") && !log.contains("waiting"),
+        "{log}"
+    );
+}
+
+/// Two first builds at once both succeed, and the project gets one migration.
+#[test]
+fn two_builds_at_once_write_one_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let build = || {
+        first()
+            .arg("build")
+            .arg(&project)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    for build in [build(), build()] {
+        let out = build.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    assert_eq!(
+        std::fs::read_dir(project.join("sp/_generated/migrations"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn dev_refuses_musl_before_launching_npx() {

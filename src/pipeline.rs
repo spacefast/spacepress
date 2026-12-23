@@ -24,6 +24,8 @@ pub struct Built {
     pub functions_php: String,
     pub functions_map_php: String,
     pub snapshot: serde_json::Value,
+    /// The migrations this compile read: `migrations` follow them.
+    pub history: Vec<String>,
     /// New migration folders (`<id>/{ops.json,migration.sql}`); empty when the SQL schema did not change.
     pub migrations: Vec<migrate::MigrationEntry>,
     pub gen_ts: String,
@@ -684,7 +686,6 @@ pub(crate) fn build_with_options(
         migrations.push(entry);
         warnings.extend(notes);
     }
-    drop(previous);
     let unsupported_plugins = ext.plugins.as_ref().map(wp_plugins::unsupported).unwrap_or_default();
     // Always made: a check of a clean checkout returns the client its browser code imports.
     let client_files = client::files(&schema, &action_results);
@@ -742,6 +743,7 @@ pub(crate) fn build_with_options(
     };
     Ok(Built {
         theme_css,
+        history: previous.ids,
         layout: program.layout.clone(),
         #[cfg(feature = "typecheck")]
         browser_files: program

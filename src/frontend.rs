@@ -549,6 +549,7 @@ impl Module {
 fn node_eval(dir: &Path, script: &str) -> Command {
     let mut node = Command::new("node");
     node.current_dir(dir)
+        .env(INSIDE_BUILD, "1")
         .args(["--input-type=module", "--eval", script])
         .stdout(std::io::stderr())
         .stderr(Stdio::inherit());
@@ -577,6 +578,28 @@ pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<Prepa
     prepare(project, false)
 }
 
+/// Set for the programs a build runs: a build one of them starts would wait for its own parent.
+pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
+
+/// Tries to `take` a lock for up to 30 seconds while another build holds it.
+pub(crate) fn wait_for_lock<T>(mut take: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    use std::io::ErrorKind::{AlreadyExists, WouldBlock};
+    const TRIES: u32 = if cfg!(test) { 3 } else { 300 };
+    let nested = std::env::var_os(INSIDE_BUILD).is_some();
+    for attempt in 0..if nested { 0 } else { TRIES } {
+        match take() {
+            Err(e) if matches!(e.kind(), AlreadyExists | WouldBlock) => {
+                if attempt == 0 {
+                    eprintln!("waiting up to 30 seconds for another spacepress build");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+    take()
+}
+
 struct FrontendLock(File);
 
 impl FrontendLock {
@@ -589,7 +612,7 @@ impl FrontendLock {
             .create(true)
             .truncate(false)
             .open(state.join("frontend.lock"))?;
-        lock.try_lock().map_err(std::io::Error::other)?;
+        lock.try_lock()?;
         Ok(Self(lock))
     }
 }
@@ -645,8 +668,8 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         return Ok(None);
     }
     let module = Module::default();
-    let guard = FrontendLock::acquire(project)
-        .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
+    let guard = wait_for_lock(|| FrontendLock::acquire(project))
+        .map_err(|e| vec![error(format!("can't lock .sp/frontend.lock for this build: {e}"))])?;
     let islands = if defer_islands && !react_islands.is_empty() {
         react_islands
     } else {

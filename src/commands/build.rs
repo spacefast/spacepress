@@ -248,7 +248,7 @@ pub(super) fn replace_and_refresh(
 }
 
 /// Persist new migrations and plugin grants alongside the reproducible outputs.
-pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()> {
+fn emit_project(project: &Path, built: &Built) -> std::io::Result<()> {
     let layout = &built.layout;
     let migrations = migrations_dir(project, layout);
     for entry in &built.migrations {
@@ -406,8 +406,9 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Stage the complete artifact, publish it, then persist the sole dependency lock.
-pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
+/// Under the build locks: write the project's files, stage the complete artifact, publish it, then
+/// persist the sole dependency lock.
+pub(super) fn emit(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
     let empty = wp_plugins::Config { plugins: Vec::new() };
     let config = built.plugins.as_ref().unwrap_or(&empty);
     let plan = wp_plugins::resolve(
@@ -445,19 +446,39 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|e| std::io::Error::other(format!("cannot acquire build lock {}: {e}", path.display())))?;
+            .map_err(|e| {
+                let hint = "If this file exists and no build is running, delete it";
+                std::io::Error::new(
+                    e.kind(),
+                    format!("cannot acquire build lock {}: {e}. {hint}", path.display()),
+                )
+            })?;
         Ok(Guard(path, file))
     }
     let lock = project.join(built.layout.wp_plugins_lock());
     std::fs::create_dir_all(lock.parent().unwrap())?;
     // Serialize the project lockfile and publication to a shared output root. The guard lives in
     // the SpacePress root, which no output may contain (checked above), so publication never renames it
-    // away while a build holds it.
-    let _project_guard = guard(built.layout.root_path(project).join(".wp-plugins.build.lock"))?;
-    let _output_guard = guard(parent.join(format!(
+    // away while a build holds it. A build that waits holds neither, so stopping it leaves none behind.
+    let output = parent.join(format!(
         ".{}.spacepress-build.lock",
         root.file_name().unwrap().to_string_lossy()
-    )))?;
+    ));
+    let _guards = crate::frontend::wait_for_lock(|| {
+        if output.exists() {
+            guard(output.clone())?;
+        }
+        let own = guard(built.layout.root_path(project).join(".wp-plugins.build.lock"))?;
+        Ok((own, guard(output.clone())?))
+    })?;
+    let previous = read_previous(project, &built.layout).map_err(|d| std::io::Error::other(d.message))?;
+    if previous.ids != built.history {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "another build added a migration meanwhile. Run the build again",
+        ));
+    }
+    emit_project(project, built)?;
     let mut prepared = wp_plugins::Prepared::acquire(&plan, &lock, &platform::cache(project))?;
     let temp = tempfile::tempdir_in(&parent)?;
     let stage = temp.path().join("wp-content");
@@ -582,6 +603,7 @@ fn php_lint(files: &[PathBuf]) -> Result<(), String> {
         let child = std::process::Command::new("php")
             .arg("-l")
             .arg(path)
+            .env(crate::frontend::INSIDE_BUILD, "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -966,10 +988,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
     }
 
-    if let Err(e) = emit_project(&project, &built) {
-        eprintln!("error: couldn't write migrations or the client: {e}");
-        return ExitCode::from(1);
-    }
     // A project that syncs commits its sync bases, and nothing else under .sp (design §5.4).
     if built
         .schema
@@ -985,8 +1003,13 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         .out
         .clone()
         .unwrap_or_else(|| project.join(built.layout.wp_content()));
-    let out = match emit_wp_content(&project, &root, &built) {
+    let out = match emit(&project, &root, &built) {
         Ok(directory) => directory,
+        // Compile again, on top of that migration. `spacepress dev` accepts only the history it knows.
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted && args.preserve_data.is_none() => {
+            drop(_frontend);
+            return run(args);
+        }
         Err(error) => {
             // Some I/O errors display as an empty string; their debug form still names the cause.
             let message = error.to_string();
@@ -1098,6 +1121,47 @@ mod tests {
             );
             assert!(crate::frontend::prepare_build(project).is_err(), "lock released early");
         }
+    }
+
+    /// Each refusal comes before the migration is written and leaves no lock of its own behind.
+    #[test]
+    fn a_build_that_is_refused_writes_no_migration() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path();
+        fs::write(
+            project.join("spacepress.config.ts"),
+            r#"import { collection, defineConfig, f } from "spacepress";
+            export const notes = collection({ title: f.text() });
+            export default defineConfig({ name: "books" });"#,
+        )
+        .unwrap();
+        let root = project.join("sp/dist/wp-content");
+        fs::create_dir_all(project.join("sp/dist")).unwrap();
+        let compile = || super::build(project, false).unwrap_or_else(|ds| panic!("{}", ds[0].message));
+        let built = compile();
+        assert_eq!(built.migrations.len(), 1);
+        let ledger = project.join("sp/_generated/migrations");
+        let locks = [
+            project.join("sp/.wp-plugins.build.lock"),
+            project.join("sp/dist/.wp-content.spacepress-build.lock"),
+        ];
+        for (held, other) in [(&locks[0], &locks[1]), (&locks[1], &locks[0])] {
+            fs::write(held, "").unwrap();
+            let error = super::emit(project, &root, &built).unwrap_err().to_string();
+            assert!(
+                error.contains(held.to_str().unwrap()) && error.contains("delete it"),
+                "{error}"
+            );
+            assert!(!ledger.exists() && !other.exists());
+            fs::remove_file(held).unwrap();
+        }
+        // The other build has published: this one read the migrations before it did.
+        super::emit_project(project, &compile()).unwrap();
+        let error = super::emit(project, &root, &built).unwrap_err().to_string();
+        assert!(error.contains("another build added a migration"), "{error}");
+        assert_eq!(fs::read_dir(&ledger).unwrap().count(), 1);
+        assert!(!locks[0].exists() && !locks[1].exists());
     }
 
     #[test]

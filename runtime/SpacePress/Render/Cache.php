@@ -233,7 +233,11 @@ final class Cache {
 		if ( $last ) {
 			self::$answer = null;
 		}
-		if ( headers_sent() || null === $answer || ( $cleaned && ! $last ) ) {
+		if ( headers_sent() || null === $answer ) {
+			return $body;
+		}
+		if ( $cleaned && ! $last ) {
+			self::$answer[3] = $answer[3] && '' === $body; // What was thrown away was part of a whole answer.
 			return $body;
 		}
 		[$policy, $shared, $status, $whole, $printed] = $answer;

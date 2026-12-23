@@ -167,6 +167,9 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_hea
 			'argument' => header( 'Cache-Control: public, max-age=300, no-cache="Set-Cookie"' ),
 			// Only its Markdown asks, in the words the runtime uses itself.
 			'twin'    => preg_grep( '#^content-type: text/markdown#i', headers_list() ) && header( 'Cache-Control: private, no-store, max-age=0' ),
+			// Throws away what was printed: any answer's, or only its Markdown's.
+			'empties' => ob_clean(),
+			'cleans'  => preg_grep( '#^content-type: text/markdown#i', headers_list() ) && ob_clean(),
 			'untidy'  => header( 'Cache-Control: max-age=0; private' ),
 			'cookie'  => setcookie( 'seen', '1' ),
 			'exits'   => exit,
@@ -313,6 +316,7 @@ eq( 'and no more public than it was', $answer( '/plain/', 'wp_footer opens' ), $
 // A page that does not reach its end, or whose first part has left.
 eq( 'a page cut short is not shared', $answer( '/plain/', 'wp_footer exits' ), $kept );
 eq( 'nor one that fails half-way', array_slice( $answer( '/plain/', 'wp_footer throws' ), 1 ), array_slice( $kept, 1 ) );
+eq( 'nor one thrown away after its end', $answer( '/plain/', 'shutdown empties' ), $kept );
 eq( 'nor one flushed before its end', $answer( '/plain/', 'wp_body_open flushes' ), $kept );
 eq( 'whatever is sent after that', $answer( '/plain/', 'wp_body_open flushes, wp_footer public', 'X-Test-Store: 1' ), $kept );
 // The feed's template runs hooks as well, with a theme and without one.
@@ -425,7 +429,14 @@ eq( 'a page and its Markdown are stored behind a buffer', array( $stored(), $twi
 update_option( 'test_plugin', 'shutdown twin' );
 \SpacePress\Render\Prebuilt::build();
 eq( 'but not Markdown that asks at the end', array( $stored(), $twins() ), array( array( 'plain' ), array() ) );
+update_option( 'test_plugin', 'shutdown cleans' );
+foreach ( array( '1', '' ) as $buffer ) {
+	update_option( 'test_buffer', $buffer );
+	\SpacePress\Render\Prebuilt::build();
+	eq( 'nor Markdown thrown away at the end', array( $stored(), $twins() ), array( array( 'plain' ), array() ) );
+}
 delete_option( 'test_plugin' );
+check( 'which is served whole after that', str_contains( wpHttp( "$url/plain.md" )['body'], 'Hello' ) );
 delete_option( 'test_buffer' );
 \SpacePress\Render\Prebuilt::build();
 eq( 'nor without one is it left out', $twins(), array( 'plain.md' ) );

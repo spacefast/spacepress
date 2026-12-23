@@ -37,6 +37,16 @@ export async function releaseVersion(requested, readManifest = (file) => readFil
       if (wanted !== version) throw new Error(`${file} pins ${name}@${wanted}; platform compiler packages must be exactly ${version}.`);
     }
   }
+  // The compiler, the runtime and the schemas they exchange name the release series, such as 1.1.
+  const series = version.split('.', 2).join('.');
+  const older = [];
+  for (const [file, pattern] of [['src/platform.rs', /pub const SERIES: &str = "([^"]*)"/], ['runtime/SpacePress/Schema.php', /const SERIES\s*=\s*'([^']*)'/]]) {
+    const source = await readManifest(file);
+    const found = source.match(pattern)?.[1];
+    if (found !== series) throw new Error(`${file} declares series ${found}; version ${version} needs ${series}. Keep the previous series in COMPATIBLE_SERIES.`);
+    older.push([...(source.match(/COMPATIBLE_SERIES[^=]*=([^;]*);/)?.[1] ?? '').matchAll(/["'](\d+\.\d+)["']/g)].map(([, name]) => name).join(', '));
+  }
+  if (older[0] !== older[1]) throw new Error(`COMPATIBLE_SERIES differs: src/platform.rs accepts ${older[0] || 'none'}, runtime/SpacePress/Schema.php accepts ${older[1] || 'none'}.`);
   if (requested && requested.replace(/^v/, '') !== version) throw new Error(`Requested release ${requested} differs from package version ${version}.`);
   return version;
 }

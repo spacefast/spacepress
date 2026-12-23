@@ -4311,7 +4311,7 @@ fn the_dev_site_runs_through_bun_where_npm_is_missing() {
         executable(
             &tools.join("bun"),
             &format!(
-                "#!/bin/sh\n[ \"$1\" = -e ] && exit {check}\necho \"$@\" >> '{}'\nexit 1\n",
+                "#!/bin/sh\ncase \"$BUN_OPTIONS\" in *'--config=/dev/null --no-env-file') ;; *) exit 9;; esac\n[ \"$1\" = -e ] && exit {check}\necho \"$@\" >> '{}'\nexit 1\n",
                 log.display()
             ),
         );
@@ -4361,6 +4361,16 @@ fn the_dev_site_runs_through_bun_where_npm_is_missing() {
     let (export, ran) = run(&["export"], &project, 43);
     assert_eq!((export.status.code(), ran.as_str()), (Some(1), ""));
     assert!(text(&export.stderr).contains("bun upgrade"), "{}", text(&export.stderr));
+    // Refused before the export downloads plugins or writes the build.
+    assert!(!project.join(".sp/cache").exists() && !project.join("sp/dist").exists());
+    // `--site` runs no local Studio.
+    let (remote, ran) = run(&["export", "--site", "http://127.0.0.1:9"], &project, 43);
+    assert_eq!((remote.status.code(), ran.as_str()), (Some(1), ""));
+    assert!(
+        !text(&remote.stderr).contains("bun upgrade"),
+        "{}",
+        text(&remote.stderr)
+    );
 
     // Nothing to ask Studio: no runtime is needed.
     let empty = tempfile::tempdir().unwrap();

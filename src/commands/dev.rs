@@ -43,12 +43,12 @@ fn runner() -> Result<PathBuf, String> {
 }
 
 /// What `dev` needs on PATH to run Studio, for the errors that say it is missing.
-pub(super) const NEEDS: &str = "Node.js 22+ with npm (npx), or Bun 1.4.4+";
+pub(super) const NEEDS: &str = "Node.js 22+ with npm (npx), or Bun 1.4.4+ where npx is missing";
 
 const NPX: &str = if cfg!(windows) { "npx.cmd" } else { "npx" };
 const BUN: &str = if cfg!(windows) { "bun.exe" } else { "bun" };
 
-/// Whether Bun runs Studio: npm is not installed, and Bun is.
+/// Whether Bun runs Studio: npx is not on PATH, and Bun is.
 fn uses_bun() -> bool {
     let on_path = |name: &str| {
         std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
@@ -56,11 +56,28 @@ fn uses_bun() -> bool {
     !on_path(NPX) && on_path(BUN)
 }
 
+/// Bun without the project's own settings (`bunfig.toml`, `.env`), which could run its code first.
+/// scripts/dev/studio.mjs adds `--no-install` for what it starts, and `bun x` can't take that.
+fn bun() -> Command {
+    let set = std::env::var("BUN_OPTIONS")
+        .unwrap_or_default()
+        .replace("--no-install", "");
+    let nothing = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut bun = Command::new(BUN);
+    bun.env("BUN_OPTIONS", format!("{set} --config={nothing} --no-env-file"));
+    bun
+}
+
+/// Where Bun runs Studio, refuses a Bun that can't. Called before anything is downloaded.
+pub(super) fn require_bun() -> Result<(), String> {
+    if uses_bun() { require_runtime(bun()) } else { Ok(()) }
+}
+
 /// Asks `runtime` (`node` or `bun`) whether it can run Studio on this system.
-fn require_runtime(runtime: &str) -> Result<(), String> {
+fn require_runtime(mut runtime: Command) -> Result<(), String> {
     // The distributed compiler itself is linked with musl, so it can't tell which libc Studio's PHP
     // will find. An older `bun x --package` downloads Studio and then can't run `node`.
-    let status = Command::new(runtime)
+    let status = runtime
         .args([
             "-e",
             "const { bun } = process.versions; \
@@ -84,14 +101,14 @@ fn require_runtime(runtime: &str) -> Result<(), String> {
 /// Studio starts here. With Bun, `node` is Bun (`--bun`) and resolves installed packages only
 /// (`--no-install`), as Node.js does.
 fn studio_node() -> Result<Command, String> {
-    let (program, args): (_, &[&str]) = if uses_bun() {
-        require_runtime(BUN)?;
-        (BUN, &["x", "--bun", "--package", STUDIO, "node", "--no-install"])
-    } else {
-        (NPX, &["--yes", "--package", STUDIO, "--", "node"])
-    };
-    let mut command = Command::new(program);
-    command.args(args);
+    require_bun()?;
+    if uses_bun() {
+        let mut command = bun();
+        command.args(["x", "--bun", "--package", STUDIO, "node", "--no-install"]);
+        return Ok(command);
+    }
+    let mut command = Command::new(NPX);
+    command.args(["--yes", "--package", STUDIO, "--", "node"]);
     Ok(command)
 }
 
@@ -419,7 +436,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             return Ok(ExitCode::SUCCESS);
         }
         if mode == "start" && cfg!(target_os = "linux") && !uses_bun() {
-            require_runtime("node")?;
+            require_runtime(Command::new("node"))?;
         }
         let mut command = command(&project, mode)?;
         if mode == "start" {

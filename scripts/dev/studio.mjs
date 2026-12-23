@@ -20,6 +20,8 @@ const WORDPRESS_VERSION = '7.2';
 const PHP_VERSION = '8.5';
 const SQLITE_VERSION = '3.2.1';
 const SQLITE_SHA256 = '931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798';
+// What this process starts resolves installed packages only, as with Node.js (src/commands/dev.rs).
+if (process.versions.bun) process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ''} --no-install`;
 const modulePath = await realpath(fileURLToPath(import.meta.url));
 const here = dirname(modulePath);
 const exists = async (path) => access(path).then(() => true, () => false);
@@ -1538,7 +1540,7 @@ async function detached(managed) {
   const out = await open(log, 'w', 0o600);
   try {
     const args = process.argv.slice(2).filter((arg) => arg !== '--detach');
-    const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), ...args], { detached: true, stdio: ['ignore', out.fd, out.fd, 'ipc'] });
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { detached: true, stdio: ['ignore', out.fd, out.fd, 'ipc'] });
     const outcome = await new Promise((done) => {
       child.once('message', done);
       child.once('error', (error) => done({ failed: error.message }));

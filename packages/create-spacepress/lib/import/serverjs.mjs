@@ -58,7 +58,10 @@ export function mayMatter(project, file, root, { writes = true, seen = new Set()
   seen.add(root);
   const { program } = project.module(file);
   let found = false;
+  // `observer(function Page() { return <p /> })`: a component given to a wrapper runs when it is drawn, not now.
+  const drawn = [];
   walk(root, (node, [parent]) => {
+    if (isFunction(node) && /^(Optional)?CallExpression$/.test(parent?.type ?? '') && parent.arguments.includes(node) && draws(node)) { drawn.push(node); return false; }
     if (found) return false;
     if (node.type === 'ThrowStatement') found = true;
     if (node.type === 'MemberExpression' && node.object.name === 'process' && !(node.property.name === 'env' && /^(NEXT_PUBLIC_\w+|NODE_ENV)$/.test(parent?.object === node && !parent.computed ? parent.property.name : ''))) found = true;
@@ -66,7 +69,7 @@ export function mayMatter(project, file, root, { writes = true, seen = new Set()
   });
   if (found) return true;
   for (const use of uses(program).found) {
-    if (use.type || use.node.start < root.start || use.node.end > root.end) continue;
+    if (use.type || use.node.start < root.start || use.node.end > root.end || drawn.some((fn) => use.node.start >= fn.start && use.node.end <= fn.end)) continue;
     if (use.write) { if (writes) return true; continue; }
     const at = declared(program).get(use.name);
     if (!at) continue;
@@ -75,6 +78,13 @@ export function mayMatter(project, file, root, { writes = true, seen = new Set()
     if (from?.file && from.local) { const next = project.module(from.file).program; const unit = from.local === 'default' ? next.body.find((item) => item.type === 'ExportDefaultDeclaration') : declared(next).get(from.local)?.unit; if (mayMatter(project, from.file, unit, { writes, seen })) return true; }
   }
   return false;
+}
+/** Whether a function is a component: it returns markup of its own. */
+function draws(fn) {
+  if (fn.async) return false;
+  let markup = /^JSX/.test(unwrap(fn.body).type);
+  walk(fn.body, (node) => { if (isFunction(node)) return false; if (node.type === 'ReturnStatement' && /^JSX/.test(unwrap(node.argument)?.type ?? '')) markup = true; return undefined; });
+  return markup;
 }
 /** What an import binding refers to. */
 export function through(project, file, { statement, specifier }) {
@@ -149,7 +159,7 @@ function reach(plan, entry) {
     const parts = item.node.type === 'ImportDeclaration' ? item.node.specifiers.filter((part) => part.importKind !== 'type') : [];
     const live = parts.filter((part) => entry.used.has(part.local.name));
     // TypeScript removes an import whose names nothing uses. In JavaScript the file still runs.
-    const bare = item.node.type === 'ImportDeclaration' && (!item.node.specifiers.length || (/\.[cm]?jsx?$/.test(file) && !live.length && !entry.page));
+    const bare = item.node.type === 'ImportDeclaration' && (!item.node.specifiers.length || (item.target && /\.[cm]?jsx?$/.test(file) && !live.length && !entry.page));
     const passes = /^Export/.test(item.node.type);
     if (!live.length && !bare && !passes) continue;
     entry.imports.push({ ...item, live });

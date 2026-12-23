@@ -559,3 +559,14 @@ test('an import can be undone, unless a file was edited since', async (t) => {
   await assert.rejects(stopped, /stopped before it finished\. Your files were put back/);
   assert.deepEqual(await snapshot(root), before);
 });
+
+test('a component a wrapper holds isn\'t taken for load-time code, and a check beside it is', async (t) => {
+  const app = (body) => ({ 'node_modules/obs/package.json': '{"name":"obs"}', 'node_modules/obs/index.js': 'module.exports = { observer: (x) => x };', 'lib/v.js': body, 'pages/index.js': 'import { V } from "../lib/v"; export default function P() { return <V />; }\nexport async function getServerSideProps() { return { props: {} }; }' });
+  const held = 'import { observer } from "obs"; const need = () => { if (!process.env.L) throw new Error("no"); };';
+  assert.deepEqual((await pagesApp(t, app(`${held} export const V = observer(function V() { need(); return <p>x</p>; });`))).blocks, []);
+  assert.match(reasons(await pagesApp(t, app(`${held} export const V = observer((need(), function V() { return <p>x</p>; }));`))), /can stop the request/);
+  assert.match(reasons(await pagesApp(t, app(`${held} const _ = [1].map(() => { need(); return 1; }); export const V = () => <p>{_}</p>;`))), /can stop the request/);
+  // A loader may share a file with a component, without the packages only that component uses.
+  const shared = await pagesApp(t, { 'lib/g.js': 'import Link from "next/link"; export const data = [1, 2]; export default function G() { return <Link href="/">x</Link>; }', 'pages/index.js': 'import { data } from "../lib/g"; export default function P() { return <p>x</p>; }\nexport async function getStaticProps() { return { props: { n: data.length } }; }' });
+  assert.deepEqual(shared.blocks, []);
+});

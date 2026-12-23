@@ -270,7 +270,7 @@ export async function generateAiAssets() {
     "## Pages and components",
     "",
     "- Put server pages and layouts in `sp/app/` by default. Import `Link`, `Content` and `useFormState` from `spacepress/app`. Bind a form to a mutation with `<form action={save}>`.",
-    "- To read a URL query parameter, export `const search = { page: f.integer().default(1) }` from the page and read the `search` prop. `searchParams` is not a page prop.",
+    "- To read a URL query parameter, export `const search = { page: f.integer().default(1) }` from the page and accept it as `Page({ search: query }: PageProps<typeof search>)`. `searchParams` is not a page prop.",
     "- Put interactive components in separate TSX files starting with `\"use client\"`. Import React state from `react`, `useMutation` from `spacepress/react` and `api` from `#sp/api`. Keep server imports out of the client.",
     "",
     "## Schema changes",

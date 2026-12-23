@@ -5425,14 +5425,27 @@ fn refuses_forms_it_cannot_post() {
 fn live_regions_answer_page_reads() {
     let project = fixture("live-regions", "serve");
     build(&project);
+    let second = fixture("live-regions", "serve-second");
+    common::copy_tree(
+        &project.join("sp/_generated/migrations"),
+        &second.join("sp/_generated/migrations"),
+        &[],
+    );
+    let gate = second.join("sp/app/gate");
+    std::fs::write(gate.join("notice/kept/page.md"), "# Notice kept\n\nNOTICE REVISED\n").unwrap();
+    std::fs::copy(gate.join("notice/layout.tsx"), gate.join("turn/layout.tsx")).unwrap();
+    build(&second);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/live_regions.php"))
         .arg(project.join("sp/dist/wp-content"))
+        .arg(second.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .output()
         .unwrap();
-    let _ = std::fs::remove_dir_all(&project);
+    for dir in [&project, &second] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     assert!(
         out.status.success(),
         "{}{}",
@@ -5489,6 +5502,27 @@ fn live_regions_answer_page_reads() {
             "recovered": ["publish", 200, 200, true, false],
             "editor private, hidden": ["private", 404, 404, false, false],
             "editor private, shown": ["private", 404, 404, false, false],
+        })
+    );
+    assert_eq!(
+        take("layout edits"),
+        serde_json::json!({
+            // WordPress drops the password of a private Page, so this one stays as it is.
+            "password, hidden": ["publish", 404, 404, false, false],
+            "password, shown": ["publish", 200, 200, false, false],
+            "password, locked": [[200, []], [200, []]],
+            // Held as soon as it is published, not at the next install check.
+            "published while hidden": ["private", 404, 404, false, false],
+            "published, shown": ["publish", 200, 200, true, false],
+            "draft file published while hidden": ["private", 404, 404, false, false],
+            "draft file, shown": ["publish", 200, 200, true, false],
+            "draft file, hidden": ["private", 404, 404, false, false],
+            "editor private, shown": ["private", 404, 404, false, false],
+            "editor private, new version": ["private", 500, 500, false, false],
+            "checked by an editor": ["private", 404, 404, false, false],
+            "guarded": ["private", 302, 404, false, false],
+            "guard gone, layout fails": ["private", 500, 500, false, false],
+            "guard gone, layout shows": ["publish", 200, 200, true, false],
         })
     );
     assert_eq!(

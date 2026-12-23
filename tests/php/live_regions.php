@@ -7,7 +7,7 @@ declare(strict_types=1);
  * tests/fixtures/live-regions, built by `spacepress build`, on WordPress with php -S. Every answer comes
  * from `POST /wp-json/spacepress/v1/_live` over HTTP, as the browser asks. Prints one JSON object.
  *
- *   SP_WP_THEMES=1 php tests/php/live_regions.php <wp-content dir>
+ *   SP_WP_THEMES=1 php tests/php/live_regions.php <wp-content dir> <second build's>
  */
 
 require __DIR__ . '/wp.php';
@@ -318,7 +318,7 @@ $out['region endpoint']    = array(
 
 // A layout can redirect a visitor or leave its children out. No other address may then show what it
 // kept back, and a signed-in viewer still gets the pages.
-$answer = static function ( string $path, array $headers = array() ) use ( $url ): array {
+$answer = static function ( string $path, array $headers = array() ) use ( &$url ): array {
 	$ch = curl_init( $url . $path );
 	curl_setopt_array(
 		$ch,
@@ -330,7 +330,7 @@ $answer = static function ( string $path, array $headers = array() ) use ( $url 
 	);
 	$body = (string) curl_exec( $ch );
 
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), preg_match_all( '/MEMBERS (?:PAGE|REGION|DOC)|NOTICE (?:DOC|MEMO)|your first post/', $body, $m ) ? array_values( array_unique( $m[0] ) ) : array() );
+	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), preg_match_all( '/MEMBERS (?:PAGE|REGION|DOC)|NOTICE [A-Z]+|your first post/', $body, $m ) ? array_values( array_unique( $m[0] ) ) : array() );
 };
 $out['layout keeps back'] = array();
 foreach ( array(
@@ -374,16 +374,16 @@ $say    = static function ( string ...$names ): void {
 	wp_set_current_user( 0 );
 	\SpacePress\Wp\InstallMarker::forget();
 };
-$status = static function ( string $title ) use ( $answer ): array {
+$status = static function ( string $title, bool $check = true ) use ( $answer, &$url ): array {
 	global $wpdb;
-	$path = '/gate/notice/' . strtolower( substr( $title, 7 ) );
+	$path = '/gate/' . strtolower( str_replace( ' ', '/', $title ) );
 	// This request makes the install check; the page itself is asked after it.
-	$about = file_get_contents( $GLOBALS['url'] . '/about/' );
+	$about = $check ? file_get_contents( "$url/about/" ) : '';
 	return array(
 		$wpdb->get_var( $wpdb->prepare( "SELECT post_status FROM {$wpdb->posts} WHERE post_title = %s AND post_type = 'page'", $title ) ),
 		$answer( "$path/" )[0],
 		$answer( "$path.md" )[0],
-		str_contains( $answer( '/wp-json/wp/v2/pages?per_page=100&search=' . rawurlencode( $title ) )[1][0] ?? '', 'NOTICE' ),
+		str_contains( $answer( '/wp-json/wp/v2/pages?per_page=100&search=' . rawurlencode( "\"$title\"" ) )[1][0] ?? '', 'NOTICE' ),
 		str_contains( $about, 'counter' ) || str_contains( $about, 'Counter' ),
 	);
 };
@@ -412,6 +412,53 @@ $say();
 $out['layout changes']['editor private, hidden'] = $status( 'Notice memo' );
 $say( 'open' );
 $out['layout changes']['editor private, shown'] = $status( 'Notice memo' );
+
+// What an editor does to a Page its layouts hide, or are about to.
+$edit = static function ( string $title, array ...$changes ) use ( $site ): void {
+	global $wpdb;
+	$id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_title = %s AND post_type = 'page'", $title ) );
+	$site->actAs( 'chief' );
+	foreach ( $changes as $change ) {
+		wp_cache_flush();
+		wp_update_post( array( 'ID' => $id ) + $change );
+	}
+	$site->actAs( null );
+};
+$edit( 'Notice lock', array( 'post_password' => 'hunter' ) );
+$edit( 'Notice doc', array( 'post_status' => 'draft' ) );
+$say();
+$out['layout edits']['password, hidden'] = $status( 'Notice lock' );
+$edit( 'Notice doc', array( 'post_status' => 'publish' ) );
+$out['layout edits']['published while hidden'] = $status( 'Notice doc', false );
+$edit( 'Notice draft', array( 'post_status' => 'publish' ) );
+$out['layout edits']['draft file published while hidden'] = $status( 'Notice draft', false );
+$edit( 'Notice kept', array( 'post_status' => 'draft' ), array( 'post_status' => 'private' ) );
+$say( 'open' );
+$out['layout edits']['password, shown']       = $status( 'Notice lock' );
+$out['layout edits']['password, locked']      = array( $answer( '/gate/notice/lock/' ), $answer( '/gate/notice/lock.md' ) );
+$out['layout edits']['published, shown']      = $status( 'Notice doc' );
+$out['layout edits']['draft file, shown']     = $status( 'Notice draft' );
+$out['layout edits']['editor private, shown'] = $status( 'Notice kept' );
+$say();
+$out['layout edits']['draft file, hidden'] = $status( 'Notice draft' );
+$say( 'open' );
+// The install check an editor's own request makes asks for a signed-out visitor all the same.
+$answer( '/about/', $editor );
+$out['layout edits']['checked by an editor'] = $status( 'Who doc', false );
+$out['layout edits']['guarded']              = $status( 'Turn doc' );
+
+// The second build changes the kept page's text, and trades the guard for a layout that fails.
+$say( 'open', 'crash' );
+$app = (string) glob( $site->dir . '/content/plugins/spacepress-app-*' )[0];
+$site->stopServer();
+exec( 'rm -rf ' . escapeshellarg( $app ) );
+wpCopy( $argv[2] . '/plugins/' . basename( $app ), $app );
+$site->startServer();
+$url                                                 = $site->url();
+$out['layout edits']['guard gone, layout fails']     = $status( 'Turn doc' );
+$out['layout edits']['editor private, new version'] = $status( 'Notice kept' );
+$say( 'open' );
+$out['layout edits']['guard gone, layout shows'] = $status( 'Turn doc' );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

@@ -60,7 +60,8 @@ Use `export const access = "authenticated"` to require sign-in.
 A layout can also check `user` and redirect, or leave out `children`. SpacePress applies
 that to the page's Markdown copy, its `<Live>` regions and `/llms.txt`, and stores a
 `page.md` below it as a private WordPress page. SpacePress updates that status when it
-installs a build and, on self-hosted sites, once a day. WordPress's REST API, search, feeds and
+installs a build, when someone publishes the page and, on self-hosted sites, once a day. A page
+with a password stays published, because WordPress removes the password of a private page. WordPress's REST API, search, feeds and
 sitemap don't run layouts for posts and collection items. Set those posts to private, or protect
 a collection with its own [access rule](/docs/core/queries-and-access#declarative-access-rules).
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)

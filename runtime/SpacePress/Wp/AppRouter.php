@@ -1596,7 +1596,7 @@ final class AppRouter {
 			try {
 				$this->plugin->app();
 				$props = self::page_props( $match['params'], $viewer );
-				$html  = \SpacePress\Islands::apart( fn (): string => Seam::asViewer( $viewer, fn (): array => $this->render( array( 'slot' => Html::raw( $mark ) ), $this->layouts( $route ), $props ) )[1] );
+				$html  = self::signed_out( fn (): string => \SpacePress\Islands::apart( fn (): string => Seam::asViewer( $viewer, fn (): array => $this->render( array( 'slot' => Html::raw( $mark ) ), $this->layouts( $route ), $props ) )[1] ) );
 
 				$this->withheld[ $key ] = ! str_contains( $html, $mark );
 			} catch ( Halt ) {
@@ -1610,6 +1610,23 @@ final class AppRouter {
 			}
 		}
 		return $this->withheld[ $key ];
+	}
+
+	/** Runs $fn as WordPress sees a signed-out visitor, also for code that asks it who is signed in. */
+	private static function signed_out( \Closure $fn ): mixed {
+		$user     = get_current_user_id();
+		$name     = 'wp-postpass_' . COOKIEHASH;
+		$password = $_COOKIE[ $name ] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Put back as it was, never used.
+		unset( $_COOKIE[ $name ] );
+		wp_set_current_user( 0 );
+		try {
+			return $fn();
+		} finally {
+			wp_set_current_user( $user );
+			if ( null !== $password ) {
+				$_COOKIE[ $name ] = $password;
+			}
+		}
 	}
 
 	/** @return ?array{route: array, params: array} */
@@ -1690,6 +1707,9 @@ final class AppRouter {
 			// A redirect too: WordPress's own twin would show an item the visitor is sent away from.
 			return array( 404, "# Not found\n\nNothing is published at this address.\n" );
 		} catch ( \Throwable $error ) {
+			if ( $error instanceof \SpacePress\HttpError && in_array( $error->status, array( 401, 403, 404 ), true ) ) {
+				return array( 404, "# Not found\n\nNothing is published at this address.\n" ); // As the page answers.
+			}
 			error_log( 'SpacePress page twin ' . ( $route['id'] ?? '?' ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
 			return array( 500, "# Something went wrong\n" );
 		}

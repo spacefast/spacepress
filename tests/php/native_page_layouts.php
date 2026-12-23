@@ -202,6 +202,9 @@ $purges  = static function ( string $path, callable $write ) use ( $url ): array
 	$GLOBALS['test_purged'] = array();
 	$write();
 	\SpacePress\Wp\Purges::flush();
+	if ( $GLOBALS['wp_object_cache'] instanceof SP_Test_Object_Cache ) {
+		$GLOBALS['wp_object_cache']->save(); // A cache server has a write when it is made.
+	}
 	return array( str_starts_with( $cache, 'public' ), in_array( $path, $GLOBALS['test_purged'], true ) );
 };
 $publish = static fn ( string $title, array $more = array() ): int => wp_insert_post(
@@ -286,6 +289,9 @@ if ( isset( $plugin->schema->collections()['posts']['access']['read'] ) ) {
 	// A post that lists the others, so the list is also in its own feed entry.
 	$listed( 'Digest', '03', array( 'post_content' => "[queries]$latest" ) );
 	$beside = (string) wp_parse_url( get_permalink( $hidden ), PHP_URL_PATH );
+	if ( $GLOBALS['wp_object_cache'] instanceof SP_Test_Object_Cache ) {
+		$GLOBALS['wp_object_cache']->save();
+	}
 	foreach ( array( 'visitor' => '', 'reader' => $login( 'reader' ), 'writer' => $login( 'writer' ), 'chief' => $login( 'chief' ) ) as $who => $with ) {
 		foreach ( array(
 			'latest'     => '/latest/',

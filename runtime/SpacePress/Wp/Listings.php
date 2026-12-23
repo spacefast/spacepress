@@ -152,7 +152,7 @@ final class Listings {
 				foreach ( $kinds as $type => $kind ) {
 					$allowed = null === $viewer ? false : self::allowed( $kind, $viewer );
 					if ( is_array( $allowed ) ) {
-						Reads::listed( $kind );
+						self::depends( $kind, $allowed );
 						$sql .= self::compiled( $kind, $type, $allowed, $alias );
 					} elseif ( ! $allowed ) {
 						$sql .= $wpdb->prepare( ' AND %i.post_type <> %s', $alias, $type );
@@ -181,6 +181,19 @@ final class Listings {
 			return $plugin->db()->current( static fn (): bool|array => Access::evaluate( $rule, $viewer, 'read', null, $spec['columns'], $kind ) );
 		} catch ( HttpError ) {
 			return false;
+		}
+	}
+
+	/** The page depends on every row the filter looks at: the kind's own, and those of the kinds it relates to. */
+	private static function depends( string $kind, array $filter ): void {
+		Reads::listed( $kind );
+		$relations = Plugin::instance()->schema->collection( $kind )['relations'] ?? array();
+		foreach ( $filter as $key => $value ) {
+			if ( isset( $relations[ $key ] ) ) {
+				self::depends( (string) $relations[ $key ]['collection'], is_array( $value ) ? $value : array() );
+			} elseif ( is_array( $value ) && ( is_int( $key ) || in_array( $key, array( 'AND', 'OR', 'NOT' ), true ) ) ) {
+				self::depends( $kind, $value );
+			}
 		}
 	}
 

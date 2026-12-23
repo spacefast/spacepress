@@ -890,6 +890,40 @@ final class WpPostStore implements Store {
 		clean_post_cache( $id );
 	}
 
+	/**
+	 * `wp_insert_post_data`: text nobody edited stays exactly as stored. wp_update_post() saves the
+	 * whole post again, and for a user without `unfiltered_html` WordPress filters all of it: an
+	 * unrelated update turned `&` in a title into `&amp;`. Only a value equal to the one this post, or
+	 * the post a revision copies, already has is kept, so nothing a caller sends skips the filter.
+	 *
+	 * @param array<string, mixed> $data        slashed and sanitized
+	 * @param array<string, mixed> $unsanitized slashed, as it was given to core
+	 * @return array<string, mixed>
+	 */
+	public static function keep_unedited( array $data, array $postarr, array $unsanitized ): array {
+		$stored = array();
+		foreach ( array( (int) ( $postarr['ID'] ?? 0 ), 'revision' === ( $data['post_type'] ?? '' ) ? (int) ( $data['post_parent'] ?? 0 ) : 0 ) as $id ) {
+			$post = $id > 0 ? get_post( $id ) : null;
+			if ( $post instanceof \WP_Post ) {
+				$stored[] = $post;
+			}
+		}
+		if ( array() === $stored || null === CoreAccess::collection( end( $stored )->post_type ) ) {
+			return $data;
+		}
+		foreach ( array( 'post_title', 'post_content', 'post_excerpt' ) as $field ) {
+			$given = $unsanitized[ $field ] ?? null;
+			foreach ( is_string( $given ) ? $stored : array() as $post ) {
+				if ( wp_unslash( $given ) === $post->$field ) {
+					$data[ $field ] = wp_slash( $post->$field ); // core unslashes this filter's result
+					break;
+				}
+			}
+		}
+
+		return $data;
+	}
+
 	/** The modified date the seed left on a post, as `updatedAt` reads one; null when it never recorded one. */
 	public static function seeded_at( int $id ): ?string {
 		$gmt = get_post_meta( $id, self::SEED_MODIFIED_META, true );

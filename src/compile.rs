@@ -13625,10 +13625,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         return err(v.span, "`keyset` orders by id; remove `orderBy`");
                     }
                     let direction = self.expr(v)?;
-                    if !assignable(
-                        &direction.ty,
-                        &Ty::union([Ty::StrLit("asc".into()), Ty::StrLit("desc".into())]),
-                    ) {
+                    if !assignable(&direction.ty, &sort_direction()) {
                         return err(v.span, "`keyset` must be \"asc\" or \"desc\"");
                     }
                     self.queried.insert((table.to_string(), "id".to_string()));
@@ -13825,12 +13822,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     format!("`orderBy` on `{col}` isn't supported on editor collections"),
                 );
             }
-            match &dir.kind {
-                ExprKind::Str(d) if d == "asc" || d == "desc" => {
-                    parts.push(format!("{} => {}", php_str(col), php_str(d)))
-                }
-                _ => return err(dir.span, "sort direction must be \"asc\" or \"desc\""),
+            let direction = self.expr(dir)?;
+            if !assignable(&direction.ty, &sort_direction()) {
+                return err_help(
+                    dir.span,
+                    format!(
+                        "sort direction must be \"asc\" or \"desc\", not {}",
+                        direction.ty.describe()
+                    ),
+                    "type a variable direction as `\"asc\" | \"desc\"`",
+                );
             }
+            parts.push(format!("{} => {}", php_str(col), direction.wrapped()));
         }
         Ok(format!("[{}]", parts.join(", ")))
     }
@@ -13863,7 +13866,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn filter(&mut self, table: &str, e: &Expr, allow_relations: bool) -> Result<String> {
         let ExprKind::Object(props) = &e.kind else {
             let v = self.expr(e)?;
-            if !matches!(v.ty.non_null(), Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)) {
+            // `on ? { status: "open" } : {}` is a union of objects.
+            let given = v.ty.non_null();
+            let members = match &given {
+                Ty::Union(items) => items.as_slice(),
+                ty => std::slice::from_ref(ty),
+            };
+            if !members
+                .iter()
+                .all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)))
+            {
                 return err(e.span, format!("a filter must be an object, not {}", v.ty.describe()));
             }
             return Ok(v.php);
@@ -15424,6 +15436,10 @@ thread_local! {
 }
 
 /// Is a value of type `a` usable where `b` is expected?
+fn sort_direction() -> Ty {
+    Ty::union([Ty::StrLit("asc".into()), Ty::StrLit("desc".into())])
+}
+
 pub fn assignable(a: &Ty, b: &Ty) -> bool {
     if a == b || *b == Ty::Unknown || *b == Ty::Dynamic || *a == Ty::Never {
         return true;

@@ -1022,3 +1022,49 @@ export default function Home() {
         island.source
     );
 }
+
+/// A sort direction may be a typed variable and a filter may be conditional, as `tsc` allows. A
+/// plain string is still refused: it could hold anything.
+#[test]
+fn queries_take_typed_sort_directions_and_conditional_filters() {
+    let project = |direction: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"orders\" });\n",
+        );
+        write(
+            tmp.path(),
+            "sp/schema.ts",
+            &r#"import { f, query, table } from "spacepress";
+
+export const orders = table({ status: f.text(), total: f.integer() });
+export const recent = query({ access: "anyone" }, async ({ db }, { open, up }: { open: boolean; up: boolean }) => {
+  const direction: DIRECTION = up ? "asc" : "desc";
+  const where = open ? { status: "open" } : {};
+  return await db.orders.list({ where, orderBy: { total: direction } });
+});
+"#
+            .replace("DIRECTION", direction),
+        );
+        tmp
+    };
+    let built = compile_ok(project("\"asc\" | \"desc\"").path());
+    assert!(
+        built.functions_php.contains("'total' => $direction"),
+        "{}",
+        built.functions_php
+    );
+
+    let refused = project("string");
+    let program = loader::load(&refused.path().join("spacepress.config.ts")).expect("program should load");
+    let Err(diags) = pipeline::build(refused.path(), &program, || Ok(pipeline::Previous::none())) else {
+        panic!("a plain string direction compiled");
+    };
+    assert!(
+        diags[0].message.contains("sort direction must be"),
+        "{}",
+        diags[0].message
+    );
+}

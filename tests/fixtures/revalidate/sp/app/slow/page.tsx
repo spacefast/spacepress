@@ -1,7 +1,9 @@
-import { revalidated } from "spacepress/server";
+export const kept = {
+  until: () => 0,
+  load: async () => JSON.stringify({ text: "slow", revalidate: 60 }),
+};
 
-export default async function Slow() {
-  const kept = await revalidated({ path: "/slow", build: 1000, seconds: 0 }, async () => JSON.stringify({ revalidate: 60 }));
+export default function Slow({ kept }: { kept: string | null }) {
   // Time passes after the answer was read.
   const start = Date.now();
   while (Date.now() - start < 2100) {}

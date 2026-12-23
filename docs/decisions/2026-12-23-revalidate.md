@@ -7,35 +7,57 @@ PHP, as `getServerSideProps` already did, and WordPress keeps its answers.
 ## How a page gets its answer
 
 `data/build.mjs` still writes the page with the build's answer, which the build renders to HTML. A page that needs
-more first calls `revalidated()` from `"spacepress/server"` (`SpacePress\Render\Revalidate`). It returns null while
-the build's answer is the latest one, and the kept answer otherwise. It never makes a visitor wait for a refresh.
+more also exports `kept`: `until` says when the build's answer is out of date, and `load` gives the next one.
+SpacePress (`SpacePress\Render\Revalidate`) gets the kept answer before the page renders and passes it as a prop, or
+null while the build's own is the latest. It never makes a visitor wait for a refresh.
 
 A visit starts each refresh, and it is for that page only. The first visit to reach WordPress after the window gets
-the saved page and schedules one `wp_schedule_single_event`. Its arguments name the option, so WordPress itself drops
-duplicates. Nothing runs on a timer, and a page nobody visits is never refreshed. On a host that sets
-`DISABLE_WP_CRON`, the event waits for the host's own cron run.
+the saved page and schedules one `wp_schedule_single_event`. Nothing runs on a timer, and a page nobody visits is never
+refreshed. `/llms.txt` and other lists that render pages are not visits. On a host that sets `DISABLE_WP_CRON`, the
+event waits for the host's own cron run.
 
-The event renders the page as a signed-out visitor. That runs the page's own code with its own
-parameters, so there is no second list of loaders to keep in step with the pages. A named lock allows one refresh
-of an answer at a time. At most 100 refreshes wait at once, because WordPress reads all of its events on every
-request. A later visit schedules the rest.
+The event names the build and the address, so WordPress itself drops duplicates. It does nothing when either no longer
+fits, before `load` or any code of the page runs. Otherwise it calls `load`, and never renders the page. A named lock allows one refresh of an
+answer at a time, and has simultaneous first visits to one unlisted address wait up to five seconds for one request.
+At most 100 refreshes wait at once, because WordPress reads all of its events on every request.
 
 We used WP-Cron rather than Action Scheduler or `job()`. A job leaves a row and an action for each run, which a page
 with `revalidate: 1` would pile up, and an importer that declared jobs and tables would give each app migrations.
 
+## One answer for everyone
+
+What `load` returns is shown to every visitor, so it must not be able to depend on one. An earlier version was a
+function, `revalidated(page, load)`, that a page called while it rendered. Its closure could keep the page's `user` or
+`search`, and one visitor's data was stored for all. Refusing closures in that call would still have left the loader
+running in the middle of the page.
+
+As an export of the module, `load` has nothing to capture. It gets the address's `params`. The compiler refuses `db`,
+WordPress functions, abilities, jobs, markup and form state in it and in every function it calls. Its helpers and module
+values are compiled apart from the rest of the app's, so a page can't leave something in a shared `let` for it. It runs
+signed out, without a post's password cookie, and to its end before the page starts. So nothing of the page runs signed
+out meanwhile.
+
+This is for pages the importer writes. It isn't documented as something to write by hand: a hand-written page that
+reads an outside service can use `export const revalidate`.
+
 ## What is kept
 
 One option per address, not autoloaded. Transients can vanish at any time, and "the last good answer stays" can't
-rest on one. An answer names its build, and another build's counts as missing. Options are named by address, so a
-new build replaces them and nothing has to be deleted.
+rest on one. Each answer names a hash of the build's compiled code, the loader and the page included, and another
+build's counts as missing. Options are named by address, so a new build replaces them and nothing has to be deleted.
 
 Anyone can ask for an address the build didn't list, so those share 1,000 slots chosen by a hash of the address.
-Two addresses in one slot take turns. Answers over 128 KB and `notFound` are not kept for them, so made-up
-addresses store nothing.
+Two addresses in one slot take turns. Answers over 128 KB are not kept for them. An address the loader says is not found
+is remembered for up to a minute, so that repeated visits don't each ask the outside service. Those have 1,000 slots of
+their own and can't push an answer out.
+
+A refresh that fails, or that a signed-out visitor's `access` stops, moves the answer's deadline by its own window,
+between 3 and 30 seconds.
 
 ## Shared caches
 
-A page's `s-maxage` is at most the time its answer has left, and one second for an old answer. A changed answer
+A page's `s-maxage` is at most the time its answer has left, and one second for an old answer. `stale-while-revalidate`
+only gets what is left after that, and the Markdown copy is sent with the same limit. A changed answer
 purges the address through the same path as an edited page. `export const revalidate` on a page sets the window in
 the route plan. The importer writes it for App Router pages, taking the shortest of the page and its layouts. Those
 pages already load their data on every render, so there is nothing to keep.
@@ -44,6 +66,8 @@ pages already load their data on every render, so there is nothing to keep.
 
 - PHP can't render React. Until the next build, changed data and unlisted addresses appear when JavaScript runs.
 - The loader needs its environment variables on the site, and `fetch()` there reaches public HTTPS addresses only.
+- Visits to many different made-up addresses still each ask the outside service once a minute.
+- `output: "static"` refuses `kept` and `revalidate`, because nothing changes a written file.
 - `fallback: true` waits for the data, as `"blocking"` does.
 - When the compiler or the importer refuses a loader, the import goes on without it: that page stays as at the last
   build, and the report says why. Otherwise an app that imported before could stop importing.

@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 // As in "next build". Set before any page loads, so a check for production runs here too.
 process.env.NODE_ENV = "production";
 const { default: pages } = await import("./pages.mjs");
-const started = Date.now();
+const started = Math.floor(Date.now() / 1000);
 
 const names = (route) => [...route.matchAll(/\[+(\.\.\.)?([^\]]+)\]+/g)].map(([, rest, name]) => ({ rest: Boolean(rest), name }));
 
@@ -39,26 +39,27 @@ const literal = (value) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (cha
 
 async function answer(page, params) {
   const found = await page.load.getStaticProps({ params, preview: false, draftMode: false });
-  // The site counts from the build. -1 is for ever.
-  const seconds = Math.ceil(Number(found.revalidate) || 0) || -1;
-  if (found.notFound) return { seconds, code: "notFound()" };
-  if (found.redirect) return { seconds, code: `redirect(${literal(found.redirect.destination)}, ${found.redirect.statusCode ?? (found.redirect.permanent ? 308 : 307)})` };
+  // When the site loads it again, in Unix seconds. -1 is never.
+  const seconds = Math.ceil(Number(found.revalidate) || 0);
+  const until = seconds > 0 ? started + seconds : -1;
+  if (found.notFound) return { until, code: "notFound()" };
+  if (found.redirect) return { until, code: `redirect(${literal(found.redirect.destination)}, ${found.redirect.statusCode ?? (found.redirect.permanent ? 308 : 307)})` };
   const json = JSON.stringify({ pageProps: await found.props, route: page.route, params });
-  return { seconds, code: `return <${page.component} json={${literal(json)}} />` };
+  return { until, code: `return <${page.component} json={${literal(json)}} />` };
 }
-
-/** The code that asks the site for a newer answer than the build's. `seconds` is how long the build's stays fresh. */
-const newer = (page, seconds) => page.live.code.replace("PATH", () => page.live.path).replace("SECONDS", () => seconds).replace("BUILD", () => started);
 
 async function write(page) {
   const all = names(page.route);
   let body;
   let table = "";
   let wanted;
+  // When the build's answer for an address is out of date.
+  let until;
   if (!all.length) {
-    const { seconds, code } = await answer(page, {});
-    wanted = seconds > 0;
-    body = `${wanted && page.live ? newer(page, seconds) : ""}  ${code};`;
+    const own = await answer(page, {});
+    until = own.until;
+    wanted = until > 0;
+    body = `  ${own.code};`;
   } else {
     const { paths, fallback } = await page.load.getStaticPaths({ locales: [] });
     const key = all.map(({ rest, name }) => (rest ? `(params[${literal(name)}] ?? []).join("/")` : `params[${literal(name)}]`)).join(' + "\\n" + ');
@@ -70,18 +71,21 @@ async function write(page) {
       table = `const pages: Record<string, string> = {\n${props.map(([id, json]) => `  ${named(id)}: ${json},`).join("\n")}\n};\n`;
       body = `  const json = Object.hasOwn(pages, ${key}) ? pages[${key}] : undefined;\n  if (!json) notFound();\n  return <${page.component} json={json} />;`;
     } else body = [...found.map(([id, { code }]) => `  if (${key} === ${literal(id)}) ${code};`), "  notFound();"].join("\n");
-    wanted = Boolean(fallback) || found.some(([, { seconds }]) => seconds > 0);
+    wanted = Boolean(fallback) || found.some(([, own]) => own.until > 0);
     if (wanted && page.live) {
-      table += `/** Seconds each address the build loaded stays fresh. -1 is for ever. */\nconst fresh: Record<string, number> = {\n${found.map(([id, { seconds }]) => `  ${named(id)}: ${seconds},`).join("\n")}\n};\n`;
-      body = `${fallback ? "" : `  if (!Object.hasOwn(fresh, ${key})) notFound();\n`}${newer(page, `Object.hasOwn(fresh, ${key}) ? fresh[${key}] ?? 0 : 0`)}${body}`;
+      table += `/** When the build's answer for each address is out of date, in Unix seconds. -1 is never. */\nconst fresh: Record<string, number> = {\n${found.map(([id, own]) => `  ${named(id)}: ${own.until},`).join("\n")}\n};\n`;
+      // 0 has the site load an address the build didn't. Without fallback, that one is not found.
+      until = `Object.hasOwn(fresh, ${key}) ? fresh[${key}] ?? 0 : ${fallback ? 0 : -1}`;
     }
   }
   const live = wanted && page.live;
+  if (live) body = `${page.live.code}${body}`;
   if (wanted && !live) console.warn(`${page.route}: its getStaticProps only runs before the build, so its data stays as in this build${all.length ? ", and other addresses answer 404" : ""}.`);
   // JSON in a literal can hold these words, so look only outside it.
   const code = body.replace(/"(?:\\.|[^"\\])*"/g, '""');
   const used = ["notFound", "redirect"].filter((name) => code.includes(`${name}(`));
-  const params = all.length ? `{ params }: { params: { ${all.map(({ rest, name }) => `${literal(name)}: string${rest ? "[]" : ""}`).join("; ")} } }` : "";
+  const passed = [...(all.length ? [["params", `{ ${all.map(({ rest, name }) => `${literal(name)}: string${rest ? "[]" : ""}`).join("; ")} }`]] : []), ...(live ? [["kept", "string | null"]] : [])];
+  const given = passed.length ? `{ ${passed.map(([name]) => name).join(", ")} }: { ${passed.map((item) => item.join(": ")).join("; ")} }` : "";
   const text = [
     "// Written by data/build.mjs. Change this page's getStaticProps instead.",
     ...(used.length ? [`import { ${used.join(", ")} } from "spacepress/app";`] : []),
@@ -89,7 +93,8 @@ async function write(page) {
     ...(live ? [live.imports] : []),
     page.metadata,
     ...(table ? [table] : []),
-    `export default ${live ? "async " : ""}function Page(${params}) {`, body, "}", "",
+    ...(live ? [page.live.kept.replace("UNTIL", () => until), ""] : []),
+    `export default function Page(${given}) {`, body, "}", "",
   ].join("\n");
   await mkdir(dirname(page.out), { recursive: true });
   await writeFile(page.out, text);

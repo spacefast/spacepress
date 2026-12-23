@@ -83,6 +83,9 @@ pub(super) fn build(
         if route.page.is_none() || special.is_some() {
             dependencies.insert(RouteDependency::opaque(special.unwrap_or("HTTP handler")));
         }
+        if page.is_some_and(|page| page.kept.is_some()) {
+            dependencies.insert(RouteDependency::opaque("kept"));
+        }
         // Editor saves purge the fixed route directly. A prebuilt page would
         // bypass its runtime lookup and keep serving the original copy.
         let literal_markup = pure && search.is_none() && dependencies.is_empty() && route.is_literal();

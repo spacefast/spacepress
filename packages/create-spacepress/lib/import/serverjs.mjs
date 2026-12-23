@@ -264,7 +264,7 @@ export function writeScripts(plan) {
     const fill = (text) => text.replace('/*import run*/', lines.join('\n')).replaceAll('/*load*/', start.load ? ', load' : '');
     plan.files.set(out, fill(plan.files.get(out)));
     // data/build.mjs writes the page again with the same code.
-    if (live) { live.imports = fill(live.imports); live.code = fill(live.code); }
+    if (live) { live.imports = fill(live.imports); live.kept = fill(live.kept); }
   }
 }
 

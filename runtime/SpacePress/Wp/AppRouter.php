@@ -857,6 +857,7 @@ final class AppRouter {
 		if ( isset( $page['search'] ) ) {
 			$props->p['search'] = $this->search( $page['search'] );
 		}
+		self::with_kept( $page, $props, $path );
 		if ( isset( $route['kind'] ) && $this->root_kind( $route )
 			&& null === Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $params, $path ) ) ) {
 			return null;
@@ -864,6 +865,34 @@ final class AppRouter {
 		$layouts = $this->layouts( $route );
 		[$head]  = Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 		return $head;
+	}
+
+	/** Gives a page that keeps an answer (`Render\Revalidate`) that answer, before any of its code runs. */
+	private static function with_kept( ?array $page, JsObject $props, string $path, bool $visit = false ): void {
+		if ( isset( $page['kept'] ) ) {
+			$input            = new JsObject( array( 'params' => $props->p['params'] ) );
+			$props->p['kept'] = \SpacePress\Render\Revalidate::answer( $page['kept'], $input, $path, $visit );
+		}
+	}
+
+	/**
+	 * The page at a path (below the home URL) that keeps an answer: its functions, what they get, and
+	 * whether a signed-out visitor may open it. Runs none of the app's code itself.
+	 *
+	 * @return ?array{array{until: string, load: string}, JsObject, \Closure(): bool}
+	 */
+	public function kept_page( string $path ): ?array {
+		$match = $this->reserved( $path ) ? null : $this->match_path( $path );
+		$page  = $this->file( $match['route']['page'] ?? null );
+		if ( ! isset( $page['kept'] ) ) {
+			return null;
+		}
+		$viewer = new Viewer( null );
+		return array(
+			$page['kept'],
+			new JsObject( array( 'params' => self::page_props( $match['params'], $viewer )->p['params'] ) ),
+			fn (): bool => $this->page_allowed( $match['route']['guards'], $viewer ),
+		);
 	}
 
 	private static function page_props( array $params, Viewer $viewer ): JsObject {
@@ -1225,6 +1254,7 @@ final class AppRouter {
 			if ( ( $page['search'] ?? null ) !== null ) {
 				$props->p['search'] = $this->search( $page['search'] );
 			}
+			self::with_kept( $page, $props, (string) $this->path(), true );
 			// The item a kind URL names is one of the render's reads: a write to any of its fields
 			// purges this URL (and rebuilds a prebuilt one), not only a write core's post hooks see.
 			[$head, $body] = \SpacePress\Render\Live::page(
@@ -1523,30 +1553,14 @@ final class AppRouter {
 	 */
 	public function visitor_head( array $route, string $path ): ?array {
 		$match = $this->twin_route( home_url( $path ) );
-		return null === $match || $match['route']['id'] !== $route['id'] ? null : $this->unseen( $match['route'], $match['params'], $path );
-	}
-
-	/** Runs the page at a path (below the home URL) as a signed-out visitor, for what its code does: {@see \SpacePress\Render\Revalidate}. */
-	public function visit( string $path ): void {
-		$match = $this->match_path( $path );
-		if ( null !== $match && null !== ( $match['route']['page'] ?? null ) ) {
-			$this->unseen( $match['route'], $match['params'], $path );
+		if ( null === $match || $match['route']['id'] !== $route['id'] ) {
+			return null;
 		}
-	}
-
-	/**
-	 * The head of a page rendered for nobody, or null when it answers notFound(), a redirect or an error.
-	 *
-	 * @param array<string, mixed>               $route
-	 * @param array<string, string|list<string>> $params
-	 * @return ?array<string, mixed>
-	 */
-	private function unseen( array $route, array $params, string $path ): ?array {
 		// What a shortcode echoes belongs to the page, not to the sitemap that asks.
 		$level = ob_get_level();
 		ob_start();
 		try {
-			return Reads::during( fn (): ?array => $this->page_head( $route, $params, $path, new Viewer( null ) ) );
+			return Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) );
 		} catch ( \Throwable ) {
 			return null;
 		} finally {
@@ -1690,14 +1704,15 @@ final class AppRouter {
 	 * HTML (not its layouts' navigation) converted to Markdown. Null when the URL is not an app
 	 * page, so the WordPress twin answers. A missing item or `notFound()` is a 404 twin. `$reads`
 	 * gets what the render read, `$also` the globals among it and `$search` the page's declared
-	 * query parameters, for the caller that serves the twin to record (rendering.md §6.2).
+	 * query parameters, for the caller that serves the twin to record (rendering.md §6.2). `$visit` is
+	 * for a visitor's own request, not a list that asks about many pages.
 	 *
 	 * @param-out array<string, array{ids: list<int|string>, listed: bool}> $reads
 	 * @param-out list<string> $also
 	 * @param-out list<string> $search
 	 * @return ?array{int, string}
 	 */
-	public function twin( string $url, ?array &$reads = null, ?array &$also = null, ?array &$search = null ): ?array {
+	public function twin( string $url, ?array &$reads = null, ?array &$also = null, ?array &$search = null, bool $visit = false ): ?array {
 		$reads  = array();
 		$also   = array();
 		$search = array();
@@ -1713,11 +1728,12 @@ final class AppRouter {
 		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] );
 		try {
 			$rendered = Reads::during(
-				function () use ( $match, $route, $page, $layouts, $viewer ): ?array {
+				function () use ( $match, $route, $page, $layouts, $viewer, $url, $visit ): ?array {
 					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
+					self::with_kept( $page, $props, MarkdownTwins::relative( (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' ) ), $visit );
 					if ( null !== ( $route['kind'] ?? null ) && $this->root_kind( $route ) ) {
 						$item = Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $match['params'] ) );
 						if ( null === $item ) {
@@ -1799,11 +1815,12 @@ final class AppRouter {
 		try {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
-				function () use ( $page, $layouts, $match, $viewer ): string {
+				function () use ( $page, $layouts, $match, $viewer, $path ): string {
 					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
+					self::with_kept( $page, $props, $path );
 					return Seam::asViewer(
 						$viewer,
 						function () use ( $page, $layouts, $props, $match ): string {

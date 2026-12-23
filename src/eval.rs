@@ -367,7 +367,6 @@ pub const SERVER_EXPORTS: &[&str] = &[
     "parseCsv",
     "parseMinorUnits",
     "formatMinorUnits",
-    "revalidated",
 ];
 /// Type-only exports of `"spacepress/server"`: importable, erased.
 const SERVER_TYPES: &[&str] = &[
@@ -3759,7 +3758,6 @@ impl<'p> Evaluator<'p> {
                 "move the call into a handler",
             ),
             Builtin::Once
-            | Builtin::Revalidated
             | Builtin::Mail
             | Builtin::Connectors
             | Builtin::Abilities
@@ -5505,7 +5503,6 @@ fn server_export(name: &str, span: Span) -> R<Value> {
         "parseCsv" => Builtin::ParseCsv,
         "parseMinorUnits" => Builtin::ParseMinorUnits,
         "formatMinorUnits" => Builtin::FormatMinorUnits,
-        "revalidated" => Builtin::Revalidated,
         "bytes" => Builtin::NodeModule(crate::builtins::BuiltinModule::ServerBytes, None),
         n if SERVER_TYPES.contains(&n) => return Ok(Value::Undef),
         n if SP_EXPORTS.contains(&n) => {

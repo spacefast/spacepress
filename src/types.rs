@@ -980,11 +980,6 @@ pub fn money_format() -> Ty {
     ])
 }
 
-/// The first argument of `revalidated()`.
-pub fn revalidated_page() -> Ty {
-    obj(&[("path", Ty::Str), ("build", Ty::Num), ("seconds", Ty::Num)])
-}
-
 /// `{ id, name, role }` (§5.1).
 pub fn user() -> Ty {
     obj(&[("id", Ty::Num), ("name", Ty::Str), ("role", role())])

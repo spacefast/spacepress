@@ -6687,7 +6687,7 @@ fn check_reports_page_cache_plans_from_compiled_calls() {
     std::fs::remove_dir_all(&project).unwrap();
 }
 
-/// `revalidated()` on WordPress with a stand-in CMS (tests/php/revalidate.php): the build's answer
+/// A page's kept answer on WordPress with a stand-in CMS (tests/php/revalidate.php): the build's answer
 /// first, an old one while WP-Cron loads the next, the last good one when that fails, one refresh at
 /// a time, and a bounded number of answers for paths the build didn't list. Shared caches keep a page
 /// no longer than its answer, or than `export const revalidate` says.
@@ -6695,14 +6695,29 @@ fn check_reports_page_cache_plans_from_compiled_calls() {
 fn a_page_keeps_its_answer_and_refreshes_it_in_the_background() {
     let project = fixture("revalidate", "cron");
     build(&project);
+    let next = fixture("revalidate", "cron-next");
+    let load = next.join("sp/components/load.js");
+    let source = std::fs::read_to_string(&load).unwrap();
+    std::fs::write(
+        &load,
+        source.replace(
+            "{ kind, text, revalidate, seen }",
+            "{ kind, text: `second build: ${text}`, revalidate, seen }",
+        ),
+    )
+    .unwrap();
+    build(&next);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/revalidate.php"))
         .arg(project.join("sp/dist/wp-content"))
+        .arg(next.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .output()
         .unwrap();
-    let _ = std::fs::remove_dir_all(&project);
+    for built in [&project, &next] {
+        let _ = std::fs::remove_dir_all(built);
+    }
     assert!(
         out.status.success(),
         "{}{}",
@@ -6741,43 +6756,100 @@ fn a_page_with_a_shared_window_is_not_prebuilt() {
     assert_eq!(plans, [(true.into(), 300.into()), (false.into(), 20.into())]);
 }
 
-/// What `revalidated()` and `export const revalidate` refuse at build time.
+/// What `export const revalidate` and `kept` refuse at build time. The answer `kept` loads is shown to
+/// everyone, so nothing in it, or in a function it calls, may tell one visitor from the next.
 #[test]
 fn revalidate_refuses_what_it_cannot_keep() {
-    let page = |body: &str| format!("import {{ revalidated }} from \"spacepress/server\";\n{body}\n");
-    for (source, message) in [
+    let kept = |imports: &str, load: &str| {
+        format!(
+            "{imports}export const kept = {{ until: () => 0, load: {load} }};\nexport default function P({{ kept }}: {{ kept: string | null }}) {{ return <p>{{kept}}</p>; }}\n"
+        )
+    };
+    let shown_to_all = "every visitor gets the same answer";
+    let cases = [
         (
-            page("export default async function P() { return <p>{await revalidated({ path: \"/\", build: 1, seconds: 1 }, async () => 1)}</p>; }"),
-            "revalidated() needs a function that returns text",
+            "import { get_current_user_id } from \"spacepress/server/wp\";\n",
+            "async () => String(get_current_user_id())",
+            "`get_current_user_id`",
         ),
         (
-            page("export default async function P() { return <p>{await revalidated({ path: \"/\" }, async () => \"{}\")}</p>; }"),
-            "revalidated() can't use",
+            "import { abilities } from \"spacepress/server/wp\";\n",
+            "async () => JSON.stringify(await abilities.call(\"x/me\"))",
+            "abilities",
         ),
         (
-            "export const revalidate = \"soon\";\nexport default function P() { return <p>x</p>; }\n".to_string(),
-            "not a whole number of seconds",
+            "import { db } from \"spacepress/server\";\n",
+            "async () => JSON.stringify(await db.notes.list())",
+            "`db`",
         ),
         (
-            "export const revalidate = 5;\nexport const prerender = true;\nexport default function P() { return <p>x</p>; }\n".to_string(),
-            "and it exports `revalidate`",
+            "import { useFormState } from \"spacepress/app\";\nimport { say } from \"../server\";\n",
+            "async () => JSON.stringify(useFormState(say))",
+            "`useFormState()`",
         ),
-    ] {
+        (
+            "import { who } from \"../components/who.js\";\n",
+            "async () => String(await who())",
+            "`get_current_user_id`",
+        ),
+    ]
+    .map(|(imports, load, what)| (kept(imports, load), vec![what, shown_to_all]))
+    .into_iter()
+    .chain([
+        // The page's props are nowhere near it, and TypeScript says so of any it asks for.
+        (kept("", "async ({ user }: { user: { name: string } }) => user.name"), vec!["user"]),
+        (kept("", "async () => 1"), vec!["`kept.load` in app/page.tsx returns number, not text"]),
+        ("export const kept = 1;\nexport default function P() { return <p>x</p>; }\n".into(), vec!["`kept` needs two functions"]),
+        (
+            format!("export const prerender = true;\n{}", kept("", "async () => \"{}\"")),
+            vec!["and it exports `kept`"],
+        ),
+        (
+            "export const revalidate = \"soon\";\nexport default function P() { return <p>x</p>; }\n".into(),
+            vec!["not a whole number of seconds"],
+        ),
+        (
+            "export const revalidate = 5;\nexport const prerender = true;\nexport default function P() { return <p>x</p>; }\n".into(),
+            vec!["and it exports `revalidate`"],
+        ),
+    ]);
+    let check = |config: &str, source: &str| {
         let project = tempfile::tempdir().unwrap();
         write_files(
             project.path(),
             &[
+                ("spacepress.config.ts", config),
                 (
-                    "spacepress.config.ts",
-                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"refused\" });\n",
+                    "sp/server.ts",
+                    "import { collection, f, mutation } from \"spacepress\";\nexport const notes = collection({ title: f.text() }, { access: { read: \"anyone\" } });\nexport const say = mutation({ access: \"anyone\", input: { text: f.text() } }, async (_ctx, { text }) => text);\n",
                 ),
-                ("sp/app/page.tsx", &source),
+                (
+                    "sp/components/who.js",
+                    "import { get_current_user_id } from \"spacepress/server/wp\";\nexport async function who() { return get_current_user_id(); }\n",
+                ),
+                ("sp/app/page.tsx", source),
             ],
         );
         let out = first().arg("check").arg(project.path()).output().unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && said.contains(message), "{source}\n{said}");
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let config = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"refused\" });\n";
+    let fine = kept("", "async () => \"{}\"");
+    let (ok, said) = check(config, &fine);
+    assert!(ok, "{said}");
+    for (source, messages) in cases {
+        let (ok, said) = check(config, &source);
+        assert!(
+            !ok && messages.iter().all(|message| said.contains(message)),
+            "{source}\n{said}"
+        );
     }
+    // A static site is files, which nothing refreshes.
+    let (ok, said) = check(&config.replace("name:", "output: \"static\", name:"), &fine);
+    assert!(
+        !ok && said.contains("prebuilds every page") && said.contains("and it exports `kept`"),
+        "{said}"
+    );
 }
 
 /// What a page cache holds and what a write drops from it, on WordPress with a stand-in host

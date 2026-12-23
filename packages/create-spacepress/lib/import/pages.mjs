@@ -652,7 +652,7 @@ function page(plan, file, route, app, out) {
     const live = refreshed(plan, file, out, route, id);
     (plan.staticPages ??= []).push({ file, script, out, route: path, component: id, from: relativeImport(out, at), island: at, metadata, live });
     // Until the first build has run the loader, there is nothing to show.
-    plan.files.set(out, `import { notFound${live ? ', redirect' : ''} } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n${live ? `${live.imports}\n` : ''}${metadata}\nexport default ${live ? 'async ' : ''}function Page(${live && type !== '{}' ? `{ params }: { params: ${type} }` : ''}) {\n  if (1 + 1 === 2) notFound();\n${live ? live.code.replace('PATH', () => live.path).replace('SECONDS', '0').replace('BUILD', '0') : ''}  return <${id} json="{}" />;\n}\n`);
+    plan.files.set(out, `import { notFound${live ? ', redirect' : ''} } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n${live ? `${live.imports}\n` : ''}${metadata}${live ? `\n${live.kept.replace('UNTIL', '-1')}\n` : ''}\nexport default function Page(${live ? '{ kept }: { kept: string | null }' : ''}) {\n  if (1 + 1 === 2) notFound();\n${live ? live.code : ''}  return <${id} json="{}" />;\n}\n`);
     if (live) plan.runs.at(-1).live = live;
     return;
   }
@@ -708,7 +708,7 @@ function says(plan, file, key) {
 
 /**
  * `revalidate` and `fallback` load data after the build. The loader then also compiles to PHP, and the page
- * asks `revalidated()` for a newer answer than the build's. Undefined when the page needs neither, or when
+ * exports `kept`, from which SpacePress gets a newer answer than the build's. Undefined when the page needs neither, or when
  * PHP can't run its loader (`plan.still`), so it stays as at the last build.
  */
 function refreshed(plan, file, out, route, id) {
@@ -721,10 +721,12 @@ function refreshed(plan, file, out, route, id) {
   plan.files.set(DATA, dataSource);
   serverScript(plan, file, ['getStaticProps'], 'php', { page: true });
   const params = /\[/.test(route);
+  const given = params ? `{ params }: { params: { ${[...route.matchAll(/\[+(\.\.\.)?([^\]]+)\]+/g)].map(([, rest, name]) => `${JSON.stringify(name)}: string${rest ? '[]' : ''}`).join('; ')} } }` : '';
   const live = {
-    imports: `import { revalidated } from "spacepress/server";\n/*import run*/\nimport { pageData } from ${beside(out, DATA)};`,
-    path: params ? `\`/${route.replace(/\[+(\.\.\.)?([^\]]+)\]+/g, (_, rest, name) => rest ? `\${(params[${JSON.stringify(name)}] ?? []).join("/")}` : `\${params[${JSON.stringify(name)}]}`)}\`` : JSON.stringify(`/${route}`),
-    code: `  const newer = await revalidated({ build: BUILD, seconds: SECONDS, path: PATH }, async () => String(JSON.stringify(await pageData(run, { params: ${params ? 'params' : '{}'}, preview: false, draftMode: false }, ${JSON.stringify(`/${route}`)}/*load*/))));\n  if (newer) {\n    const data = JSON.parse(newer) as { kind: string; json: string; to: string; status: number };\n${leave('    ')}    return <${id} json={data.json} />;\n  }\n`,
+    imports: `/*import run*/\nimport { pageData } from ${beside(out, DATA)};`,
+    // SpacePress runs these before the page, with the address's params and nothing else.
+    kept: `export const kept = {\n  until: (${given}) => UNTIL,\n  load: async (${given}) => String(JSON.stringify(await pageData(run, { params: ${params ? 'params' : '{}'}, preview: false, draftMode: false }, ${JSON.stringify(`/${route}`)}/*load*/))),\n};`,
+    code: `  if (kept) {\n    const data = JSON.parse(kept) as { kind: string; json: string; to: string; status: number };\n${leave('    ')}    return <${id} json={data.json} />;\n  }\n`,
   };
   (plan.runs ??= []).push({ out, script: file, name: 'getStaticProps' });
   return live;

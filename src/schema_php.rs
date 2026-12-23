@@ -1082,6 +1082,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         if !app.editable_tsx.is_empty() {
             out.push_str(&crate::editable_tsx::schema_php(&app.editable_tsx));
         }
+        if let Some(revision) = &app.kept_revision {
+            let _ = writeln!(out, "        'keptRevision' => {},", php_str(revision));
+        }
         out.push_str("        'files' => [\n");
         for (path, f) in &app.files {
             let browser = if f.browser.is_empty() {
@@ -1114,7 +1117,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 f.static_params
                     .as_ref()
                     .map(|n| format!(", 'staticParams' => {}", php_str(n)))
-                    .unwrap_or_default(),
+                    .into_iter()
+                    .chain(f.kept.as_ref().map(|(until, load)| {
+                        format!(
+                            ", 'kept' => ['until' => {}, 'load' => {}]",
+                            php_str(until),
+                            php_str(load)
+                        )
+                    }))
+                    .collect::<String>(),
             );
         }
         out.push_str("        ],\n");

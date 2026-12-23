@@ -103,6 +103,10 @@ impl Compiler<'_, '_> {
                 (types::action_input(&search.fields, &types::json_ty), false),
             );
         }
+        // What `kept.load` answered, or null while the build's own answer is the latest.
+        if app.files.get(file).is_some_and(|f| f.kept.is_some()) {
+            props.insert("kept".to_string(), (Ty::Str.nullable(), false));
+        }
         if file.ends_with("layout.tsx") {
             props.insert("children".to_string(), (Ty::Html, false));
         }
@@ -551,6 +555,7 @@ impl Compiler<'_, '_> {
 
     /// `notFound()` and `redirect(url, status?)`: they never return.
     pub(super) fn app_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
+        self.kept_refuses(span, &format!("`{name}()`"))?;
         if !matches!(name, "notFound" | "headings" | "blocks" | "footnotes" | "apiReference") {
             self.route_opaque(name);
         }

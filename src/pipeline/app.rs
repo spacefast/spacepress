@@ -16,7 +16,7 @@
 
 use crate::app::{self, RouteKind};
 use crate::diag::{Diag, Span};
-use crate::extract::{self, Root, Slot};
+use crate::extract::{self, KeptPart, Root, Slot};
 use crate::schema::{Access, AppFile, AppRoute, AppSearch, Output, Schema};
 use crate::value::Value;
 use crate::{eval, loader};
@@ -1201,6 +1201,41 @@ pub(super) fn register(
                 }
             }
         }
+        match exports.get("kept") {
+            None | Some(Value::Undef) => {}
+            Some(kept) => {
+                let part = |name: &str| match kept {
+                    Value::Object(o) => match o.borrow().get(name) {
+                        Some(Value::Closure(c)) => Some(c.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let (Some(until), Some(load)) = (part("until"), part("load")) {
+                    file.kept = Some((String::new(), String::new()));
+                    for (closure, part) in [(until, KeptPart::Until), (load, KeptPart::Load)] {
+                        ext.roots.push(Root {
+                            closure,
+                            slot: Slot::AppKept {
+                                file: path.clone(),
+                                part,
+                            },
+                            name: format!("{stem}__kept_{}", part.name()),
+                            plugin: None,
+                        });
+                    }
+                } else {
+                    diagnostics.push(
+                        Diag::new(
+                            export_at(program, *module, "kept"),
+                            "`kept` needs two functions, `until` and `load`",
+                        )
+                        .help("data/build.mjs writes it for an imported getStaticProps; run the build again")
+                        .phase(crate::diag::Code::Schema),
+                    );
+                }
+            }
+        }
         match exports.get("staticParams") {
             None | Some(Value::Undef) => {}
             Some(Value::Closure(c)) => {
@@ -1458,7 +1493,9 @@ pub(super) fn register(
             continue;
         };
         // A guarded page must never expose an editor or a source export.
-        if files.get(page_file).and_then(|f| f.editable) == Some(false)
+        if files
+            .get(page_file)
+            .is_some_and(|f| f.editable == Some(false) || f.kept.is_some())
             || r.layouts
                 .iter()
                 .chain([page_file])
@@ -1494,6 +1531,7 @@ pub(super) fn register(
     }
     let app = crate::schema::App {
         image_revision: None,
+        kept_revision: None,
         routes,
         not_found: program.app.not_found.as_ref().map(route),
         login: program.app.login.as_ref().map(route),
@@ -1616,13 +1654,16 @@ fn prebuilt(
             return Err(Diag::new(at, format!("{path} is prebuilt ({why}), and nothing lists its URLs"))
                 .help(format!("export `async function staticParams() {{ return [{{ {}: \"…\" }}]; }}` with one entry per page to build, or {fix}", app::params_of(path).first().map(|(n, _)| n.as_str()).unwrap_or("slug"))));
         }
-        if file.revalidate.is_some() {
+        if let Some(name) = [(file.revalidate.is_some(), "revalidate"), (file.kept.is_some(), "kept")]
+            .iter()
+            .find_map(|(has, name)| has.then_some(*name))
+        {
             return Err(Diag::new(
                 at,
-                format!("{path} is prebuilt ({why}), and it exports `revalidate`"),
+                format!("{path} is prebuilt ({why}), and it exports `{name}`"),
             )
             .help(format!(
-                "a prebuilt page is a file that changes when the site writes it again: remove `export const revalidate`, or {fix}"
+                "a prebuilt page is a file that changes when the site writes it again: remove `export const {name}`, or {fix}"
             )));
         }
         if file.search.is_some() {
@@ -1965,6 +2006,14 @@ pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
         }
         Slot::AppStaticParams { file } => {
             app.files.get_mut(file).expect("app file").static_params = Some(name.to_string());
+        }
+        Slot::AppKept { file, part } => {
+            let kept = &mut app.files.get_mut(file).expect("app file").kept;
+            let (until, load) = kept.as_mut().expect("kept page");
+            *match part {
+                KeptPart::Until => until,
+                KeptPart::Load => load,
+            } = name.to_string();
         }
         Slot::AppHandler { file, method } => {
             app.files

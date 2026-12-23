@@ -96,12 +96,14 @@ final class Cache {
 				return array( self::PRIVATE, false );
 			}
 			$window = max( 0, (int) apply_filters( 'sp_app_cache_window', $window ) );
-			$window = min( $window, null === self::$until ? $window : max( 1, self::$until - time() ) );
+			$left   = null === self::$until ? null : max( 1, self::$until - time() );
+			$window = min( $window, $left ?? $window );
 			// Stale-while-revalidate: enabled by default on WP Cloud edge hosts (where
 			// `edge_cache_purge_uris` is active) or via `SP_APP_STALE_WHILE_REVALIDATE`,
 			// and overridable (including 0 to disable) via `sp_app_stale_while_revalidate`.
 			// Placed BEFORE `s-maxage` so Batcache's greedy `.*max-?age=(\d+)` regex still parses `$window`.
 			$swr      = max( 0, (int) apply_filters( 'sp_app_stale_while_revalidate', self::default_swr( $window ), $window ) );
+			$swr      = null === $left ? $swr : min( $swr, $left - $window );
 			$swr_part = $swr > 0 ? " stale-while-revalidate=$swr," : '';
 			return array( "public, max-age=0,{$swr_part} s-maxage=$window, must-revalidate", true );
 		}
@@ -125,6 +127,10 @@ final class Cache {
 	/** What the page shows is out of date at $until: no shared cache may keep this response longer, whatever a filter says. */
 	public static function limit( int $until ): void {
 		self::$until = min( $until, self::$until ?? $until );
+	}
+
+	public static function limited(): bool {
+		return null !== self::$until;
 	}
 
 	/** Whether the request is a GET or HEAD, the only methods a shared copy may answer. */

@@ -667,6 +667,7 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "search",
             "prerender",
             "revalidate",
+            "kept",
             "staticParams",
             "canonical",
             "editable",

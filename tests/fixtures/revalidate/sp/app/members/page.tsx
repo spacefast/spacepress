@@ -1,7 +1,12 @@
-import { revalidated } from "spacepress/server";
 import { load } from "../../components/load.js";
 
-export default async function Page() {
-  const kept = await revalidated({ path: "/members", build: 1000, seconds: 60 }, async () => String(await load("/members")));
-  return <p>{kept ?? "from the build"}</p>;
+export const access = "authenticated";
+
+export const kept = {
+  until: () => 1000,
+  load: async () => String(await load("/members")),
+};
+
+export default function Page({ kept }: { kept: string | null }) {
+  return <p>{kept ? "kept" : "from the build"}</p>;
 }

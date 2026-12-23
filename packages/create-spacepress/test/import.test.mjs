@@ -730,24 +730,24 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   await exec(process.execPath, ['data/build.mjs'], { cwd: directory, env: { ...process.env, CMS_KEY: 'a-secret' } });
   const read = (route) => readFile(join(directory, 'sp/app', route, 'page.tsx'), 'utf8');
   const [home, open, shut] = await Promise.all(['', 'open/[id]', 'shut/[id]'].map(read));
-  const [, build, seconds, path] = /revalidated\(\{ build: (\d+), seconds: (.+?), path: (.+?) \}/.exec(home);
-  assert.ok(Number(build) >= before && Number(build) <= Date.now());
-  assert.deepEqual([seconds, path], ['60', '"/"']);
+  // The loader is an export of the module, which gets the params and nothing else.
+  const until = Number(/^export const kept = \{\n {2}until: \(\) => (\d+),\n {2}load: async \(\) => /m.exec(home)[1]) - 60;
+  assert.ok(until >= Math.floor(before / 1000) && until <= Date.now() / 1000);
+  assert.match(home, /^export default function Page\(\{ kept \}: \{ kept: string \| null \}\) \{$/m);
   // The build's answer is there in fixed props, which the build can render.
   assert.match(home, /return <HomePage json="?\{?"\{\\"pageProps\\":\{\\"v\\":\\"home8\\"\}/);
-  // A rewrite shows the same page at an address with an answer of its own.
+  // A rewrite shows the same page at an address, which gets an answer of its own.
   const also = await read('also/here');
-  assert.match(also, /path: "\/also\/here" \}/);
+  assert.match(also, /^export const kept = /m);
   assert.equal(/from "(.*)\/data\/pages\/index\.js"/.exec(also)[1], '../../../components');
-  assert.match(open, /"a": -1,\n {2}"b": 9,/);
-  assert.match(open, /seconds: Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0, path: `\/open\/\$\{params\["id"\]\}`/);
-  assert.doesNotMatch(open, /if \(!Object/);
+  assert.ok(Number(/"a": -1,\n {2}"b": (\d+),/.exec(open)[1]) >= Math.floor(before / 1000) + 9);
+  // 0 is an address to load, and -1 one that is not found.
+  assert.match(open, /until: \(\{ params \}: \{ params: \{ "id": string \} \}\) => Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0,/);
+  assert.match(shut, /\?\? 0 : -1,/);
   // The compiler refuses a plain `__proto__` key.
   assert.match(await read('json/[id]'), /\n {2}\["__proto__"\]: -1,/);
-  // Only listed addresses exist with `fallback: false`, before anything is loaded.
-  assert.ok(shut.indexOf('if (!Object.hasOwn(fresh, params["id"])) notFound();') > 0 && shut.indexOf('if (!Object') < shut.indexOf('revalidated({'));
   for (const text of [home, open, shut]) assert.doesNotMatch(text, /a-secret|CMS_KEY/);
-  for (const route of ['fixed', 'off', 'plain/[id]']) assert.doesNotMatch(await read(route), /revalidated|async/, route);
+  for (const route of ['fixed', 'off', 'plain/[id]']) assert.doesNotMatch(await read(route), /kept|async/, route);
   assert.ok(state.notes.some(({ at, reason }) => at === 'pages/index.js' && /also runs in PHP on the site/.test(reason)));
 });
 

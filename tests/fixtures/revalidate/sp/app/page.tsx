@@ -1,9 +1,12 @@
 import { notFound, redirect } from "spacepress/app";
-import { revalidated } from "spacepress/server";
 import { load } from "../components/load.js";
 
-export default async function Home() {
-  const kept = await revalidated({ path: "/", build: 1000, seconds: 60 }, async () => String(await load("/home")));
+export const kept = {
+  until: () => 1000,
+  load: async () => String(await load("/home")),
+};
+
+export default function Home({ kept }: { kept: string | null }) {
   if (!kept) return <p>from the build</p>;
   const data = JSON.parse(kept) as { kind: string; text: string };
   if (data.kind === "notFound") notFound();

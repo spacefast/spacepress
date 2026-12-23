@@ -271,6 +271,17 @@ eq(
 	)
 );
 
+// An address as Node sends it. Any that is written out already stays byte for byte.
+$normalized = static fn ( string $url ): string => ( new ReflectionMethod( Fetch::class, 'normalized' ) )->invoke( null, $url );
+foreach ( array(
+	'https://api.example/a b?q=c d#e f' => 'https://api.example/a%20b?q=c%20d#e%20f',
+	' https://api.example/é "x" '      => 'https://api.example/%C3%A9%20%22x%22',
+	'https://API.example/%zz/%20?a[]=1' => 'https://API.example/%zz/%20?a[]=1',
+	'not an address'                    => 'not an address',
+) as $written => $sent ) {
+	eq( "fetch() sends $written", $normalized( $written ), $sent );
+}
+
 // Location resolution, RFC 3986 §5.2: query-only and fragment-only references keep the base path.
 foreach ( array(
 	array( 'https://api.example/items/42', '?page=2', 'https://api.example/items/42?page=2' ),

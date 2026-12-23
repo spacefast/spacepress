@@ -463,6 +463,7 @@ pub(crate) fn build_with_options(
             | Slot::AppGuard { .. }
             | Slot::AppAccess { .. }
             | Slot::AppStaticParams { .. }
+            | Slot::AppKept { .. }
             | Slot::AppHandler { .. } => {
                 app::fill(&mut schema, &slot, &name);
             }
@@ -624,11 +625,14 @@ pub(crate) fn build_with_options(
     } else {
         (String::new(), String::new())
     };
-    if let Some(app) = &mut schema.app
-        && app.files.keys().any(|file| crate::app::is_image_template(file))
-    {
-        use sha2::Digest;
-        app.image_revision = Some(crate::hex(sha2::Sha256::digest(functions_php.as_bytes())));
+    if let Some(app) = &mut schema.app {
+        let revision = || crate::sha256_hex(functions_php.as_bytes());
+        if app.files.keys().any(|file| crate::app::is_image_template(file)) {
+            app.image_revision = Some(revision());
+        }
+        if app.files.values().any(|file| file.kept.is_some()) {
+            app.kept_revision = Some(revision());
+        }
     }
     let previous = previous_value;
     let snapshot = migrate::snapshot_with(&schema, &queried);

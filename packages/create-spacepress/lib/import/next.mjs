@@ -136,8 +136,7 @@ function forward(plan, { redirects, rewrites }) {
     if (layouts.length) { plan.block('next.config', `the rewrite from ${from} shows ${destination} without its own layout. Move the page, or redirect to it`); continue; }
     const page = plan.staticPages?.find((item) => item.out === at(destination));
     const move = (text) => text.replace(/(from |import )(["'])(\.[^"']+)\2/g, (_all, start, quote, path) => { const next = posix.relative(posix.dirname(file), posix.join(posix.dirname(at(destination)), path)); return `${start}${quote}${next.startsWith('.') ? next : `./${next}`}${quote}`; });
-    // At its own address, the page keeps an answer of its own.
-    const live = page?.live && { ...page.live, imports: move(page.live.imports), path: JSON.stringify(from) };
+    const live = page?.live && { ...page.live, imports: move(page.live.imports) };
     if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island), live });
     plan.files.set(file, move(target));
     if (plan.windows?.has(at(destination))) plan.windows.set(file, plan.windows.get(at(destination)));

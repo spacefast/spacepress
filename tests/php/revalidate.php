@@ -3,12 +3,12 @@
 declare(strict_types=1);
 
 /*
- * `revalidated()` and `export const revalidate` on WordPress (tests/app_router.rs
+ * A page's kept answer and `export const revalidate` on WordPress (tests/app_router.rs
  * `a_page_keeps_its_answer_and_refreshes_it_in_the_background`): tests/fixtures/revalidate with a
  * stand-in CMS whose answers this script writes, and a must-use plugin recording purges. WP-Cron runs
  * only when this script starts it, and time passes by moving the stored deadline.
  *
- *   SP_WP_THEMES=1 php tests/php/revalidate.php <wp-content dir>
+ *   SP_WP_THEMES=1 php tests/php/revalidate.php <wp-content dir> [wp-content dir of a build with another loader]
  */
 
 if ( ( $argv[1] ?? '' ) === '--cms' ) {
@@ -36,6 +36,9 @@ if ( ( $argv[1] ?? '' ) === '--cms' ) {
 		[$status, $body] = $answers[ $path ] ?? array( 200, array( 'kind' => 'notFound', 'text' => '', 'revalidate' => 60 ) );
 		$body            = json_encode( $body );
 		file_put_contents( "$dir/log", "$path $token\n", FILE_APPEND );
+		if ( isset( $answers[ $path ][2] ) ) {
+			usleep( $answers[ $path ][2] );
+		}
 		fwrite( $client, "HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: " . strlen( $body ) . "\r\nConnection: close\r\n\r\n$body" );
 		fclose( $client );
 	}
@@ -78,6 +81,13 @@ $site   = wpSite(
 add_filter( 'sp_fetch_resolve', static fn ( $answer, $host ) => 'cms.test' === $host ? array( '127.0.0.1' ) : $answer, 10, 2 );
 add_filter( 'sp_fetch_allow_address', static fn ( $open, $address, $host ) => $open || 'cms.test' === $host, 10, 3 );
 add_filter( 'http_request_args', static fn ( $args, $url ) => 'cms.test' === parse_url( $url, PHP_URL_HOST ) ? array( 'sslcertificates' => getenv( 'CMS_CERT' ) ) + $args : $args, 10, 2 );
+// What the loader could tell a visitor by, as it asks the CMS.
+add_filter( 'http_request_args', static function ( $args ) {
+	if ( isset( $_SERVER['HTTP_X_LOG_VISITOR'] ) ) {
+		update_option( 'test_loader', array( get_current_user_id(), array_filter( array_keys( $_COOKIE ), static fn ( $name ) => str_starts_with( (string) $name, 'wp-postpass_' ) ) ), false );
+	}
+	return $args;
+} );
 add_action( 'sp_purge_urls', static function ( array $paths ): void {
 	update_option( 'test_purges', array_merge( (array) get_option( 'test_purges', array() ), $paths ), false );
 } );
@@ -85,7 +95,8 @@ PHP,
 		),
 	)
 );
-$site->startServer();
+putenv( 'SP_APP_STALE_WHILE_REVALIDATE=300' );
+$site->startServer( 4 );
 $url  = $site->url();
 $get  = static function ( string $path, array $headers = array() ) use ( $url ): array {
 	$r = wpHttp( $url . $path, headers: $headers );
@@ -94,6 +105,7 @@ $get  = static function ( string $path, array $headers = array() ) use ( $url ):
 		'text'   => preg_match( '#<main><p>(.*?)</p></main>#s', $r['body'], $m ) === 1 ? $m[1] : null,
 		'body'   => $r['body'],
 		'cache'  => $r['headers']['cache-control'][0] ?? '',
+		'edge'   => $r['headers']['a8c-edge-cache'][0] ?? '',
 		'to'     => $r['headers']['location'][0] ?? null,
 	);
 };
@@ -130,9 +142,12 @@ $say( array( '/home' => $props( 'one' ) ) );
 $first = $get( '/' );
 eq( 'the first request gets the build\'s answer', $first['text'], 'from the build' );
 $get( '/' );
-eq( 'requests schedule one refresh between them', $events(), array( array( $home, '/' ) ) );
+eq( 'requests schedule one refresh between them', array_column( $events(), 1 ), array( '/' ) );
+[$build] = $events()[0];
 eq( 'no request waits for the loader', $asked(), array() );
-eq( 'shared caches keep an old answer for a second', $window( $first ), 1 );
+eq( 'shared caches keep an old answer for a second, and no longer while they fetch another', $first['cache'], 'public, max-age=0, s-maxage=1, must-revalidate' );
+$twin = $get( '/index.md' );
+eq( 'and so does its Markdown copy', array( $twin['cache'], $twin['edge'] ), array( $first['cache'], 'cache' ) );
 
 $cron();
 $fresh = $get( '/' );
@@ -176,7 +191,7 @@ $expire( $home );
 $get( '/' );
 $count      = count( $asked() );
 $connection = \SpacePress\Wp\Runtime::plugin()->connection();
-$connection->locked( $connection->siteLockName( 'sp:revalidate:', $home ), 0, $cron );
+$connection->locked( $connection->siteLockName( 'sp:revalidate:', '/' ), 0, $cron );
 eq( 'a second refresh leaves it to the one that is running', count( $asked() ), $count );
 
 // notFound and redirect take effect, and can be taken back.
@@ -221,24 +236,57 @@ check( 'and is purged as browsers write it', in_array( '/posts/caf%C3%A9/', (arr
 $count = count( $asked() );
 eq( 'a loader whose address is not set on the site fails, and asks nobody', array( $get( '/posts/unset/' )['status'], count( $asked() ) - $count ), array( 500, 0 ) );
 
-// A signed-in visitor's request loads what everyone gets.
+// A signed-in visitor's request loads what everyone gets, and the page stays theirs.
 $member = array( wpCookieHeader( wpLoginCookie( $site->userId( 'subscriber' ) ) ) );
-$user   = static fn ( array $r ): mixed => json_decode( html_entity_decode( (string) $r['text'] ), true )['user'] ?? null;
-eq( 'the loader runs signed out, whoever asks first', array( $user( $get( '/me/1/', $member ) ), $user( $get( '/me/1/' ) ) ), array( 0, 0 ) );
-$both = $get( '/both/', $member )['text'];
-eq( 'nor do two loaders at once see who asked', substr_count( html_entity_decode( (string) $both ), '"user":0' ), 2 );
-check( 'and the page still knows its visitor', str_ends_with( (string) $both, 'true' ), $both );
-$left = $window( $get( '/slow/' ) );
-check( 'a slow page is shared only until its answer is old', $left > 0 && $left <= 58, $left );
+$said   = static fn ( array $r ): array => explode( ': ', html_entity_decode( (string) $r['text'] ), 2 );
+$say( array( '/mine/1' => $props( 'for all' ) ) );
+[$who, $answer] = $said( $get( '/mine/1/', array( $member[0] . '; wp-postpass_' . COOKIEHASH . '=secret', 'X-Log-Visitor: 1' ) ) );
+eq( 'the loader sees no user and no unlocked post', $option( 'test_loader' ), array( 0, array() ) );
+eq( 'nor what other code of the app left in a module it shares', json_decode( $answer, true )['seen'], 'nobody' );
+eq( 'the page is the visitor\'s while its answer loads', $who, 'a member' );
+$mine = $get( '/mine/1/' );
+eq( 'everyone gets the same answer', $said( $mine ), array( 'nobody', $answer ) );
+$slow = $get( '/slow/' );
+check( 'a slow page is shared only until its answer is old', $window( $slow ) > 0 && $window( $slow ) <= 58, $slow['cache'] );
+check( 'and not while caches fetch another', ! str_contains( $slow['cache'], 'stale-while-revalidate' ), $slow['cache'] );
+check( 'which other pages still allow', str_contains( $get( '/short/' )['cache'], 'stale-while-revalidate=300' ) );
 
-// A page that sends signed-out visitors away can't be refreshed, and says so.
-eq( 'a member sees the build\'s answer', $get( '/members/', $member )['text'], 'from the build' );
+// A page a signed-out visitor may not open is not run for a refresh.
+$log   = static fn (): int => substr_count( (string) file_get_contents( WP_CONTENT_DIR . '/debug.log' ), '/members keeps its last data' );
+$count = count( $asked() );
+for ( $n = 0; $n < 3; $n++ ) {
+	eq( 'a member sees the build\'s answer', $get( '/members/', $member )['text'], 'from the build' );
+	$cron();
+}
+eq( 'its loader never runs', count( $asked() ) - $count, 0 );
+eq( 'the log says so once, as the next try has to wait', $log(), 1 );
+$retry = $option( 'sp_static_' . md5( '/members' ) )['until'] - time();
+check( 'for up to half a minute', $retry > 0 && $retry <= 30, $retry );
+
+// A list of the site's pages is not a visit to them.
+$expire( $home );
+wp_unschedule_hook( 'sp_revalidate' );
+eq( '/llms.txt schedules nothing', array( $get( '/llms.txt' )['status'], $events() ), array( 200, array() ) );
+$get( '/index.md' );
+eq( 'a visit to a page\'s Markdown copy does', array_column( $events(), 1 ), array( '/' ) );
+
+// An event does nothing unless its address still has an answer of its build.
+wp_unschedule_hook( 'sp_revalidate' );
+$say( array( '/home' => $props( 'again' ), '/posts/a' => $props( 'post a' ) ) );
+$expire( $slot( '/posts/a' ) );
+$count = count( $asked() );
+foreach ( array( array( 'another build', '/' ), array( $build, '/posts/never-asked' ), array( $build, '/short' ), array( $build, '/nowhere' ) ) as $args ) {
+	wp_schedule_single_event( time() - 1, 'sp_revalidate', $args );
+}
 $cron();
-check( 'the log says why it stays', str_contains( (string) file_get_contents( WP_CONTENT_DIR . '/debug.log' ), '/members keeps its last data, because the page stopped before loading it' ) );
+eq( 'an event for another build, address or page loads nothing', count( $asked() ) - $count, 0 );
+wp_schedule_single_event( time() - 1, 'sp_revalidate', array( $build, '/posts/a' ) );
+$cron();
+eq( 'and one that still fits does', count( $asked() ) - $count, 1 );
 
 // WordPress reads its cron events on every request, so only so many wait.
 for ( $n = 0; $n < \SpacePress\Render\Revalidate::WAITING; $n++ ) {
-	wp_schedule_single_event( time() + 3600, 'sp_revalidate', array( "sp_static_wait$n", '/' ) );
+	wp_schedule_single_event( time() + 3600, 'sp_revalidate', array( $build, "/wait/$n" ) );
 }
 $waiting = count( $events() );
 $say( array( '/home' => $props( 'again' ) ) );
@@ -247,13 +295,25 @@ $get( '/' );
 eq( 'no more refreshes are scheduled than may wait', count( $events() ), $waiting );
 wp_unschedule_hook( 'sp_revalidate' );
 $get( '/' );
-eq( 'and a later visit schedules it', $events(), array( array( $home, '/' ) ) );
+eq( 'and a later visit schedules it', $events(), array( array( $build, '/' ) ) );
 $cron();
 
 // What visitors can store is bounded.
 $before = $names();
-eq( 'a made-up path is not found', $get( '/posts/none/' )['status'], 404 );
-eq( 'and stores nothing', $names(), $before );
+$count  = count( $asked() );
+$made   = array();
+for ( $n = 0; $n < 4; $n++ ) {
+	$made[] = $get( '/posts/none/' )['status'];
+}
+eq( 'a made-up path is not found, and the CMS hears of it once', array( $made, count( $asked() ) - $count ), array( array( 404, 404, 404, 404 ), 1 ) );
+$none = 'sp_static_n' . ( crc32( '/posts/none' ) % \SpacePress\Render\Revalidate::SLOTS );
+eq( 'it is remembered apart from the answers', $names(), ( static function ( array $all ) { sort( $all ); return $all; } )( array( ...$before, $none ) ) );
+$left = $option( $none )['until'] - time();
+check( 'for a minute at most', $left > 0 && $left <= 60, $left );
+$say( array( '/posts/none' => $props( 'here now' ) ) );
+$expire( $none );
+eq( 'and then looked for again', $get( '/posts/none/' )['text'], 'here now' );
+$before = $names();
 $say( array( '/posts/big' => $props( str_repeat( 'x', 200000 ) ) ) );
 eq( 'a large answer is shown', strlen( (string) $get( '/posts/big/' )['text'] ), 200000 );
 eq( 'and not stored', $names(), $before );
@@ -267,9 +327,67 @@ $say( array( $paths[0] => $props( 'left' ), $paths[1] => $props( 'right' ) ) );
 eq( 'two paths can share a slot and each gets its own answer', array( $get( "$paths[0]/" )['text'], $get( "$paths[1]/" )['text'], $get( "$paths[0]/" )['text'] ), array( 'left', 'right', 'left' ) );
 eq( 'in one option', count( $names() ), count( $before ) + 1 );
 
-// Another build's answer counts for nothing.
-update_option( $home, array( 'build' => 999, 'answer' => json_encode( array( 'kind' => 'props', 'text' => 'old build' ) ) ) + $option( $home ), false );
+// Simultaneous first visits make one request.
+$say( array( '/posts/busy' => array( ...$props( 'busy' ), 700000 ) ) );
+$count = count( $asked() );
+$all   = curl_multi_init();
+$each  = array();
+for ( $n = 0; $n < 3; $n++ ) {
+	$each[ $n ] = curl_init( "$url/posts/busy/" );
+	curl_setopt_array( $each[ $n ], array( CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 60 ) );
+	curl_multi_add_handle( $all, $each[ $n ] );
+}
+do {
+	curl_multi_exec( $all, $running );
+	curl_multi_select( $all, 0.1 );
+} while ( $running );
+eq( 'simultaneous first visits all get the answer', array_map( static fn ( $c ) => str_contains( (string) curl_multi_getcontent( $c ), '<p>busy</p>' ), $each ), array( true, true, true ) );
+eq( 'from one request', count( $asked() ) - $count, 1 );
+
+$say( array( '/posts/a%20b' => $props( 'spaced' ) ) );
+eq( 'an address with a space reaches the CMS as Node sends it', $get( '/posts/a%20b/' )['text'], 'spaced' );
+
+// One lock that can't be taken doesn't stop the run's other events.
+$expire( $home );
+$say( array( '/home' => $props( 'after all' ) ) );
+wp_schedule_single_event( time() - 5, 'sp_revalidate', array( $build, '/posts/a' ) );
+wp_schedule_single_event( time() - 1, 'sp_revalidate', array( $build, '/' ) );
+$expire( $slot( '/posts/a' ) );
+$plugin = WPMU_PLUGIN_DIR . '/broken.php';
+file_put_contents(
+	$plugin,
+	<<<'PHP'
+<?php
+add_action( 'sp_revalidate', static function ( $build, $path ): void {
+	\SpacePress\Wp\Connection::$observer = '/posts/a' !== $path ? null : static function ( string $sql ): void {
+		if ( str_contains( $sql, 'sp__locks' ) ) {
+			throw new \RuntimeException( 'the locks are broken' );
+		}
+	};
+}, 1, 2 );
+PHP
+);
+$cron();
+unlink( $plugin );
+eq( 'a lock that fails stops its own refresh only', $get( '/' )['text'], 'after all' );
+check( 'and is logged', str_contains( (string) file_get_contents( WP_CONTENT_DIR . '/debug.log' ), 'could not refresh /posts/a' ) );
+
+// Another build's answer counts for nothing, whatever it says of itself.
+update_option( $home, array( 'build' => 'another', 'until' => null ) + $option( $home ), false );
 eq( 'an answer from another build is dropped', $get( '/' )['text'], 'from the build' );
+if ( isset( $argv[2] ) ) {
+	// A deploy with another loader. Its page would read the old answer wrongly, and that one never gets old.
+	$say( array( '/posts/a' => $props( 'old shape', 0 ) ) );
+	delete_option( $slot( '/posts/a' ) );
+	eq( 'an answer kept for ever', $get( '/posts/a/' )['text'], 'old shape' );
+	$from = glob( "$argv[2]/plugins/spacepress-app-*/sp/app" )[0];
+	$to   = glob( WP_PLUGIN_DIR . '/spacepress-app-*/sp/app' )[0];
+	foreach ( array( 'functions.php', 'functions.map.php', 'schema.php' ) as $part ) {
+		copy( "$from/$part", "$to/$part" );
+	}
+	$say( array( '/posts/a' => $props( 'new shape', 0 ) ) );
+	eq( 'is gone once a new build changes the loader', $get( '/posts/a/' )['text'], 'second build: new shape' );
+}
 
 eq( '`export const revalidate` limits the shared window', $window( $get( '/short/' ) ), 20 );
 

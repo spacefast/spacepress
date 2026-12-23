@@ -230,6 +230,7 @@ final class Fetch {
 					if ( null !== $signal && $signal->aborted ) {
 						throw Js::throwable( $signal->reason );
 					}
+					$url                     = self::normalized( $url );
 					[$host, $port, $address] = self::target( $url, $hosts );
 					$remaining               = $deadline - microtime( true );
 					if ( $remaining <= 0.0 ) {
@@ -266,6 +267,11 @@ final class Fetch {
 				}
 			}
 		);
+	}
+
+	/** An address as Node sends it: a space, a quote or a letter outside ASCII is encoded. Any other stays as written. */
+	private static function normalized( string $url ): string {
+		return 1 === preg_match( '/[^\x21-\x7E]|["\'<>`{}\\\\]/', $url ) ? (string) ( JsUrl::parse( $url ) ?? $url ) : $url;
 	}
 
 	/**

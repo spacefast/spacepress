@@ -21,7 +21,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * own kind deadlock the group. The other kind is delayed only by work already
  * in flight, which is finite.
  */
-export type Kind = "dom" | "module";
+type Kind = "dom" | "module";
 
 interface Group {
   readonly kind: Kind;

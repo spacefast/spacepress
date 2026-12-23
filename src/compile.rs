@@ -8378,13 +8378,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 match callable_argument(&params, 0) {
                     Some(want) if !assignable(&props.ty, &want) => {
-                        return err(
+                        return mismatch_err(
                             props_expr.span,
                             format!(
                                 "these props are {}, but the component expects {}",
                                 props.ty.describe(),
                                 want.describe()
                             ),
+                            &props.ty,
+                            &want,
                         );
                     }
                     None if !matches!(&props_expr.kind, ExprKind::Object(p) if p.is_empty()) => {
@@ -10803,13 +10805,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && (props.ty.is_nullable() && !declared.is_nullable()
                 || !self.argument_constraint(e).is_some_and(|t| assignable(&t, &declared)))
         {
-            return err(
+            return mismatch_err(
                 e.span,
                 format!(
                     "these props are {}, but the template expects {}",
                     props.ty.describe(),
                     declared.describe()
                 ),
+                &props.ty,
+                &declared,
             );
         }
         self.uses("mail", "render", span);
@@ -11160,13 +11164,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 && (v.ty.is_nullable() && !w.is_nullable()
                     || !self.argument_constraint(x).is_some_and(|t| assignable(&t, w)))
             {
-                return err(
+                return mismatch_err(
                     x.span,
                     format!(
                         "this argument is {}, but the function expects {}",
                         v.ty.describe(),
                         w.describe()
                     ),
+                    &v.ty,
+                    w,
                 );
             }
             if want.is_none() {
@@ -14447,6 +14453,25 @@ pub(super) fn static_host(e: &Expr, is_builtin_url: impl FnOnce(&Expr) -> bool) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mismatch_names_no_field_when_a_record_could_take_the_value() {
+        use super::{Ty, mismatch};
+        let object = |fields: &[(&str, Ty)]| {
+            Ty::Obj(
+                fields
+                    .iter()
+                    .map(|(k, t)| ((*k).to_string(), (t.clone(), false)))
+                    .collect(),
+            )
+        };
+        let id = object(&[("id", Ty::Num)]);
+        let have = object(&[("data", object(&[("id", Ty::Str), ("label", Ty::Num)]))]);
+        let help = |data: Ty| mismatch(&have, &object(&[("data", data)]), "", 0).unwrap();
+        assert!(help(id.clone()).starts_with("`data.id` is"), "{}", help(id.clone()));
+        let either = help(Ty::union([id, Ty::Map(Box::new(Ty::Str))]));
+        assert!(either.starts_with("`data` is"), "{either}");
+    }
+
     use super::{Compiler, static_host};
     use crate::diag::{Diag, Span};
     use crate::ir::{ArrEl, Expr, ExprKind};
@@ -15556,6 +15581,81 @@ pub fn assignable(a: &Ty, b: &Ty) -> bool {
         }
         _ => false,
     }
+}
+
+/// A refused value: `message` shows both types shortened, so the help names the field that differs.
+fn mismatch_err<T>(span: Span, message: String, have: &Ty, want: &Ty) -> Result<T> {
+    let diag = Diag::new(span, message);
+    Err(match mismatch(have, want, "", 0) {
+        Some(field) => diag.help(field),
+        None => diag,
+    })
+}
+
+/// The first field below `path` that keeps `have` from being assignable to `want`, with both of its
+/// types. `None` when the two differ as a whole, which the message already says.
+fn mismatch(have: &Ty, want: &Ty, path: &str, depth: usize) -> Option<String> {
+    // A recursive type unfolds without end.
+    const MAX_DEPTH: usize = 16;
+    let (a, b) = (have.unfold(), want.unfold());
+    let is_shape = |t: &Ty| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Array(_) | Ty::ArrayLiteral(_));
+    // The member of a union at fault: the only object or list, once null and undefined agree. A
+    // `Record` beside it could take the value after another change.
+    let member = |t: &Ty, other: &Ty| match t {
+        Ty::Union(items) if items.iter().any(|i| matches!(i, Ty::Map(_))) => None,
+        Ty::Union(items) => {
+            let mut shapes = items.iter().filter(|i| is_shape(i));
+            let shape = shapes.next().filter(|_| shapes.next().is_none())?;
+            let rest_fits = items.iter().filter(|i| !is_shape(i)).all(|i| assignable(i, other));
+            rest_fits.then(|| shape.clone())
+        }
+        t => is_shape(t).then(|| t.clone()),
+    };
+    if depth < MAX_DEPTH
+        && let (Some(a), Some(b)) = (member(&a, &b), member(&b, &Ty::Unknown))
+    {
+        let field = |key: &str| {
+            if path.is_empty() {
+                key.to_string()
+            } else {
+                format!("{path}.{key}")
+            }
+        };
+        match (&a, &b) {
+            (Ty::Array(x), Ty::Array(y)) => return mismatch(x, y, &format!("{path}[]"), depth + 1),
+            (Ty::ArrayLiteral(xs), Ty::Array(y)) => {
+                if let Some(i) = xs.iter().position(|x| !assignable(x, y)) {
+                    return mismatch(&xs[i], y, &format!("{path}[{i}]"), depth + 1);
+                }
+            }
+            (Ty::Obj(fields) | Ty::ObjLiteral(fields), Ty::Obj(need) | Ty::ObjLiteral(need)) => {
+                for (key, (ty, optional)) in need {
+                    let Some((given, may_miss)) = fields.get(key) else {
+                        if *optional {
+                            continue;
+                        }
+                        return Some(format!("`{}` is missing: it expects {}", field(key), ty.describe()));
+                    };
+                    if *may_miss && !*optional {
+                        return Some(format!("`{}` may be missing: it expects {}", field(key), ty.describe()));
+                    }
+                    let accepts = if *optional {
+                        Ty::union([ty.clone(), Ty::Undefined])
+                    } else {
+                        ty.clone()
+                    };
+                    if !assignable(given, &accepts) {
+                        return mismatch(given, &accepts, &field(key), depth + 1);
+                    }
+                }
+                if let (Ty::ObjLiteral(_), Some(extra)) = (&a, fields.keys().find(|k| !need.contains_key(*k))) {
+                    return Some(format!("`{}` isn't a field it takes", field(extra)));
+                }
+            }
+            _ => {}
+        }
+    }
+    (!path.is_empty()).then(|| format!("`{path}` is {}, but it expects {}", have.describe(), want.describe()))
 }
 
 /// URL's writable accessors (`origin` and `searchParams` are read-only).

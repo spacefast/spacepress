@@ -7786,6 +7786,9 @@ fn public_files_serve_at_the_site_root() {
             "/logo.svg": [200, "image/svg+xml", 41],
             "/files/blog.json": [200, "application/json", 11],
             "/.env": [404, "text/html; charset=UTF-8", null],
+            "/%2eenv": [404, "text/html; charset=UTF-8", null],
+            "/files/../.env": [404, "text/html; charset=UTF-8", null],
+            "/files/%2e%2e/.env": [404, "text/html; charset=UTF-8", null],
             "/nested/run.php": [404, "text/html; charset=UTF-8", null],
             "/linked.txt": [404, "text/html; charset=UTF-8", null],
             "/missing.png": [404, "text/html; charset=UTF-8", null]

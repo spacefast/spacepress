@@ -120,7 +120,7 @@ $out['without symlink'] = array(
 	'linked' => is_link( $publicRoot . '/logo.svg' ),
 	'about'  => fetch( "$url/about/" )['status'],
 );
-foreach ( array( '/logo.svg', '/files/blog.json', '/.env', '/nested/run.php', '/linked.txt', '/missing.png' ) as $path ) {
+foreach ( array( '/logo.svg', '/files/blog.json', '/.env', '/%2eenv', '/files/../.env', '/files/%2e%2e/.env', '/nested/run.php', '/linked.txt', '/missing.png' ) as $path ) {
 	$r                                = fetch( "$url$path" );
 	$out['without symlink'][ $path ] = array( $r['status'], $r['type'], 200 === $r['status'] ? strlen( $r['body'] ) : null );
 }

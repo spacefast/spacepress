@@ -621,7 +621,6 @@ test('state kept between requests and parts of the request that are gone are ref
   assert.match(await api('const tries = new Map(); export default function h(req, res) { const n = (tries.get("a") ?? 0) + 1; tries.set("a", n); if (n > 2) return res.status(429).end(); res.json(n); }'), /keeps a value between requests/);
   assert.match(await api('let n = 0; export default function h(req, res) { n++; res.json(n); }'), /keeps a value between requests/);
   assert.equal(await api('const KEY = "abc"; export default function h(req, res) { res.json(KEY.charAt(1) + KEY.normalize()); }'), '');
-  assert.equal(await api('let db; const get = () => { if (!db) db = { a: 1 }; return db; }; let c; const d = () => (c ??= [1]); export default function h(req, res) { res.json([get(), d()]); }'), '');
   await refuses(t, { 'app/page.tsx': page, 'app/api/a/route.ts': 'const seen = new Set<string>(); export async function GET(request: Request) { seen.add("a"); return Response.json(seen.size); }' }, /keeps a value between requests/);
   assert.match(await api('const BLOCKED = ["1.2.3.4"]; export default function h(req, res) { if (BLOCKED.includes(req.socket?.remoteAddress)) return res.status(403).end(); res.json(1); }'), /no socket on its request/);
   assert.match(await api('export default function h({ user, method }, res) { if (!user) return res.status(401).end(); res.json(method); }'), /reads req\.user/);
@@ -744,4 +743,24 @@ test('a check hidden in a getter or a callback is found when the file loads', as
   const need = 'const need = (n) => { if (!process.env[n]) throw new Error(n); return 1; };';
   for (const top of [`${need} const g = { get ok() { return need("A"); } }; const { ok } = g;`, `${need} const env = { need }; const _ = ["A"].map(env.need);`, `${need} const _ = Array.from(["A"], need);`]) await refuses(t, { 'app/page.tsx': page, 'app/api/a/route.js': `${top}\nexport async function GET() { return Response.json(1); }` }, /when the file loads/);
   assert.match(reasons(await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import { Html, Head, Main, NextScript } from "next/document"; export default function D() { if (!process.env.OPEN) throw new Error("closed"); return <Html><Head /><body><Main /><NextScript /></body></Html>; }' })), /can stop every page from being shown/);
+});
+
+test('browser code never gets a private environment variable, however it reads it', async (t) => {
+  const client = async (body) => {
+    const plan = await pagesApp(t, { 'pages/index.js': `import { useReducer } from "react"; ${body}` });
+    return { reasons: reasons(plan), text: [...plan.browser.values()].join('\n') };
+  };
+  const draw = (value, before = '') => `${before} export default function P() { const [n, go] = useReducer((x) => x + 1, 1); return <p onClick={go}>{n}{${value}}</p>; }`;
+  for (const read of ['process.env.KEY', 'process?.env?.KEY', 'process["env"]["KEY"]', 'globalThis.process.env.KEY', 'window.process?.env.KEY']) {
+    const { reasons: refused, text } = await client(draw(read));
+    assert.equal(refused, '', read);
+    assert.doesNotMatch(text, /KEY/, read);
+  }
+  for (const [value, before] of [['process.env[n]'], ['env.KEY', 'const { env } = process;'], ['p.env.KEY', 'const p = process;'], ['p.env.KEY', 'import p from "process"; const q = p;'], ['KEY', 'const { KEY } = process?.env;'], ['process[n]'], ['JSON.stringify(process.env)'], ['(process).env[n]'], ['{ ...process.env }.KEY']]) {
+    assert.match((await client(draw(value, before))).reasons, /read each environment variable by its own name/, `${before} ${value}`);
+  }
+  assert.match((await client(draw('process?.env?.NEXT_PUBLIC_NAME'))).text, /import\.meta\.env\.PUBLIC_NAME/);
+  assert.match((await client(draw('process?.env?.NODE_ENV'))).text, /process\.env\.NODE_ENV/);
+  assert.equal((await client('export default function P({ process, job }) { const [n, go] = useReducer((x) => x + 1, 1); return <p onClick={() => { job.process(process); go(); }}>{n}{process}{typeof window}</p>; }')).reasons, '');
+  assert.equal((await client(draw('typeof process === "undefined" ? 1 : process.platform'))).reasons, '');
 });

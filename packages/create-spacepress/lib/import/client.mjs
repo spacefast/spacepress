@@ -1,13 +1,13 @@
 // Browser code keeps running as React. Its framework imports point at one small file the project owns.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Edits, evaluate, line, source, walk } from './ast.mjs';
+import { Edits, evaluate, line, source, unwrap, walk } from './ast.mjs';
 import { bundleFont } from './fonts.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
 import { isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
-import { liveNames, uses } from './scope.mjs';
+import { liveNames, processes, uses } from './scope.mjs';
 import { HOSTS, hosted } from './serverjs.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
@@ -85,6 +85,10 @@ function placeAsset(plan, file) {
 /** A renamed file can sit beside its old copy, so its import says which one. */
 export const renamed = (from, to) => posix.basename(from) === posix.basename(to) ? '' : posix.extname(to);
 
+const isMember = (node) => /^(Optional)?MemberExpression$/.test(node?.type ?? '');
+/** The name a member is read by, or undefined when it is worked out. */
+const named = ({ computed, property }) => computed ? unwrap(property).type === 'StringLiteral' ? unwrap(property).value : undefined : property.name;
+
 /** Rewrites one browser module and queues the modules it imports. */
 export function browserModule(plan, file, { prepare } = {}) {
   if (plan.browser.has(file)) return;
@@ -150,6 +154,9 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (text) edits.replace(item.node.start, item.node.end, text); else edits.remove(item.node);
   }
   styledJsx(module.program, edits, (node, reason) => plan.block(at(node), reason));
+  const own = /\bprocess\b/.test(module.text) ? processes(module.program) : new Set();
+  const isProcess = (raw) => { const node = unwrap(raw); return own.has(node) || (isMember(node) && named(node) === 'process' && /^(globalThis|global|window|self)$/.test(unwrap(node.object).name ?? '')); };
+  const isEnv = (raw) => { const node = unwrap(raw); return isMember(node) && named(node) === 'env' && isProcess(node.object); };
   walk(module.program, (node, [parent]) => {
     if (dropped.has(node)) return false;
     if (node.type === 'CallExpression' && node.callee.name === 'require') plan.block(at(node), 'browser code loads this with require(). Use import instead');
@@ -162,18 +169,22 @@ export function browserModule(plan, file, { prepare } = {}) {
       edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), isScript(target) ? place(plan, target) : placeAsset(plan, target)))));
       return false;
     }
-    if (node.type !== 'MemberExpression') return;
+    // An island is also drawn during the build, where every variable has its value.
+    if (isProcess(node) && !(parent?.type === 'UnaryExpression' && parent.operator === 'typeof') && !(isMember(parent) && parent.object === node && ![undefined, 'env'].includes(named(parent))) && !/^TS/.test(parent?.type ?? '')
+      || isEnv(node)) { plan.block(at(node), 'read each environment variable by its own name in browser code, as in process.env.NAME'); return false; }
+    if (node.type === 'StringLiteral' && /^(Import|Export|ImportExpression|CallExpression)/.test(parent?.type ?? '') && (parent.source === node || parent.callee?.type === 'Import') && /^(node:)?process$/.test(node.value)) plan.block(at(node), 'read each environment variable by its own name in browser code, as in process.env.NAME');
+    if (!isMember(node)) return;
     // `views[typeof window]` keeps every view in the browser's download.
     if (node.computed && /typeof\s+(window|document)\b/.test(module.text.slice(node.property.start, node.property.end))) plan.block(at(node), 'this picks code by whether it runs in a browser, so the server\'s code would be sent too. Write it as `if (typeof window === "undefined")`');
     const text = module.text.slice(node.start, node.end);
-    if (text === 'process.env' && !(parent?.object === node && !parent.computed)) { plan.block(at(node), 'read each environment variable by its own name in browser code'); return; }
-    if (parent?.object === node && text === 'process.env') return;
-    const name = /^(?:process\.env\.NEXT_PUBLIC_|import\.meta\.env\.VITE_)(\w+)$/.exec(text)?.[1];
-    if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(text.split('.').at(-1)));
-    if (name) { edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`); plan.env.add(`${text.split('.').at(-1)} → PUBLIC_${name}`); return false; }
-    if (/^process\.env\.(?!NODE_ENV$)\w+$/.test(text)) {
+    const variable = isEnv(node.object) ? named(node) : undefined;
+    const name = /^NEXT_PUBLIC_(\w+)$/.exec(variable ?? '')?.[1] ?? /^import\.meta\.env\.VITE_(\w+)$/.exec(text)?.[1];
+    if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(variable ?? `VITE_${name}`));
+    if (name) { edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`); plan.env.add(`${variable ?? `VITE_${name}`} → PUBLIC_${name}`); return false; }
+    if (variable === 'NODE_ENV') { edits.replace(node.start, node.end, 'process.env.NODE_ENV'); return false; }
+    if (variable !== undefined) {
       // Next.js leaves a private variable empty in the browser. Its value must not start to travel.
-      plan.note(at(node), `browser code reads ${text}, which is private. It was already empty in the browser, and is now empty everywhere`);
+      plan.note(at(node), `browser code reads process.env.${variable}, which is private. It was already empty in the browser, and is now empty everywhere`);
       edits.replace(node.start, node.end, '(undefined as string | undefined)'.slice(0, /\.tsx?$/.test(file) ? undefined : 0) || 'undefined');
       return false;
     }

@@ -33,14 +33,8 @@ const RANDOM = /^(uuid|nanoid|ulid|short-uuid|@paralleldrive\/cuid2|cuid2?|crypt
 const CRYPTO = /^(node:)?crypto$/;
 /** React only runs these in the browser. */
 const LATER = /^use(Effect|LayoutEffect|InsertionEffect|ImperativeHandle|Callback)$/;
-/** Methods of clients and what they make that only make, connect or read something. */
-const MAKES = /^(connect|init|initialize|open|start|ready|on|once|use|plugin|extend|ping|authenticate|then|catch|finally|get\w*|from\w*|with\w*|\$extends|db|collection|model|schema|define|promise|promises|default|parse|safeParse|find\w*|list|load|read\w*|json|text|arrayBuffer|blob|select|all|values|entries|keys|map|filter|forEach|reduce|to[A-Z]\w*|string|number|boolean|object|optional|nullable|min|max|url|email|array|enum|config\w*|credential\w*|cert|applicationDefault|app|apps|auth|firestore|storage|database)$/;
-/** What code calls to change something elsewhere, such as a row, a queue or a mailbox. */
-const EFFECTS = /^(create(Many)?|insert\w*|update\w*|upsert\w*|delete\w*|destroy|remove\w*|save\w*|put\w*|patch|post|send\w*|publish|enqueue|dispatch|emit|notify|charge|incr\w*|decr\w*|increment|decrement|write\w*|append\w*|exec\w*|\$executeRaw\w*|track|capture\w*|unlink|mkdir|rename|truncate|drop\w*)$/;
-const CLIENTS = /(Client|Pool|Connection|Cluster|Transport(er)?|Store|Instance|Api|App|Server|Engine|SDK|AI|Cache|Context|Schema|Config|Logger|Database|Db|Adapter|Handler|Router|Caller|Storage|Loader|Yoga|Provider)$/i;
-const logs = (node) => node.type === 'ExpressionStatement' && unwrap(node.expression).type === 'CallExpression' && unwrap(node.expression).callee.object?.name === 'console';
 const HOST = new Set(['Object', 'Array', 'Promise', 'JSON', 'Reflect', 'Math', 'Date', 'crypto', 'performance', 'console', 'structuredClone', 'setTimeout', 'setInterval', 'queueMicrotask', 'process', 'Symbol', 'Map', 'Set', 'fetch', 'URL']);
-const LASTS = 'this keeps a value between requests, such as a counter or a cache. PHP starts fresh for each request, so a limit counted here would never be reached. Keep it in a table or a WordPress transient';
+const LASTS = 'this keeps a value between requests, such as a counter or a cache. PHP starts fresh for each request, so a limit counted here would never be reached. Keep it in a table or a WordPress transient. If it only saves making the same thing twice, make it for each request instead';
 
 /** Refuses each line of server code that changes a kept value. Runs last: any file can hand one to a shared helper. */
 export function lasting({ project, serverCode, block }) {
@@ -60,7 +54,6 @@ class Values extends Set {
 const NOTHING = new Set();
 const method = (node) => /Method$/.test(node?.type ?? '');
 const runnable = (node) => isFunction(node) || method(node);
-const isClass = (node) => /^Class(Declaration|Expression)$/.test(node?.type ?? '');
 const union = (...sets) => { const full = sets.filter((set) => set?.size); if (full.length < 2) return full[0] ?? NOTHING; const out = new Set(); for (const set of full) for (const item of set) out.add(item); return out; };
 
 class Flow {
@@ -76,9 +69,7 @@ class Flow {
     this.work = 0;
     this.running = new Set();
     /** The functions a request starts. */
-    this.entries = new Set();
     /** What is written while files load. */
-    this.filled = [];
     this.again = new Set();
     this.functions = new Set();
     this.called = new Set();
@@ -218,13 +209,6 @@ class Flow {
     if (binding.kind === 'module') return this.imported(through(this.project, this.home.get(binding.identifier).file, { statement: binding.path.parent, specifier: binding.path.node }));
     return this.place(this.holder(binding, env).vars, binding);
   }
-  name(node, binding, env) {
-    if (!this.last || env.kept) return;
-    if (binding.kind !== 'module') { this.read(node, this.holder(binding, env), binding, env); return; }
-    const from = through(this.project, this.home.get(binding.identifier).file, { statement: binding.path.parent, specifier: binding.path.node });
-    const info = from?.file && from.local && this.code.has(from.file) && this.file(from.file);
-    if (info && info.own.has(from.local)) this.read(node, info.env, info.own.get(from.local), env);
-  }
   imported(from) {
     if (!from) return NOTHING;
     if (from.asset) return /\.json$/.test(from.asset) ? this.lone(`file ${from.asset}`, 'data', { whole: true }) : NOTHING;
@@ -251,8 +235,7 @@ class Flow {
   get(values, name, env, node) {
     const out = [];
     for (const item of values) {
-      this.read(node, item, name, env);
-      if (item.kind === 'module') { if (this.last && !env.kept) { const from = name && origin(this.project, item.file, name); const info = from?.file && this.code.has(from.file) && this.file(from.file); if (info) this.read(node, info.env, from.local && info.own.get(from.local), env); else if (!name) this.read(node, this.file(item.file).env, undefined, env); } if (name) out.push(this.imported(origin(this.project, item.file, name))); else for (const key of this.file(item.file).own.keys()) out.push(this.imported(origin(this.project, item.file, key))); continue; }
+      if (item.kind === 'module') { if (name) out.push(this.imported(origin(this.project, item.file, name))); else for (const key of this.file(item.file).own.keys()) out.push(this.imported(origin(this.project, item.file, key))); continue; }
       if (item === this.world && HOST.has(name)) { out.push(this.host(name)); continue; }
       if (item.kind === 'host') { if (item.name !== 'process.env') out.push(name && /^\w+(\.prototype)?$/.test(item.name) ? this.host(`${item.name}.${name}`) : new Set([item])); out.push(item.names.get(name) ?? NOTHING); continue; }
       if (item.whole) out.push(new Set([item]));
@@ -282,7 +265,6 @@ class Flow {
     for (const item of values) {
       // An iterator is used up as it is read.
       if (item.kind === 'iterator') this.change(node, item, env);
-      this.read(node, item, undefined, env);
       if (item.whole) out.push(new Set([item]));
       if (item.memory) out.push(this.pairs(item, env, node));
       out.push(item.kind === 'map' ? this.pairs(item, env, node) : item.any);
@@ -296,17 +278,11 @@ class Flow {
   iterator(node, env, values, part) { const made = this.make(node, env, 'iterator', undefined, part); this.into(made.any, values); return new Set([made]); }
   list(node, env, values, part) { const made = this.make(node, env, 'array', undefined, part); this.into(made.any, values); return new Set([made]); }
 
-  /** Records that this line changes these objects. They are checked once everything is known. */
-  change(node, item, env, more) {
-    if (this.last && env.kept && more?.target) this.filled.push({ node, item, name: more.name });
+  /** Records request code that changes something kept. */
+  change(node, item, env) {
     if (!this.last || env.kept || item === this.start) return;
-    if (item.kept) this.writes.push({ node, item, ...more }); else this.alters.push({ node, item });
+    if (item.kept) this.writes.add(node);
   }
-  /** Records objects asked whether they are the same one. */
-  compare(env, a, b) { if (this.last && !env.kept && a.size && b.size) for (const item of union(a, b)) if (!item.whole) this.compared.add(item); }
-  ran(node, what, env) { if (!this.last || env.kept) return; if (!this.runsAt.has(node)) this.runsAt.set(node, new Set()); this.runsAt.get(node).add(what); }
-  /** Records that this line reads `name` of a kept object or scope, or all of it. */
-  read(node, item, name, env) { if (this.last && !env.kept && item.kept && node) { if (!this.reads.has(node)) this.reads.set(node, []); this.reads.get(node).push({ item, name }); } }
 
   // ------------------------------------------------------------------ calls
 
@@ -323,11 +299,9 @@ class Flow {
     const out = [];
     const packages = [];
     for (const item of values) {
-      if (item.kind !== 'bound') this.ran(node, item.kind === 'function' ? item.fn : item, env);
       if (item.kind === 'function') {
         const { fn } = item;
         this.called.add(fn);
-        if (this.entering) this.entries.add(fn);
         const inner = this.scope(fn, item.env, env.kept);
         inner.of = item.owner ?? inner.of;
         if (env.sure && !this.handing && !inner.sure) { inner.sure = true; this.again.add(inner); this.moved = true; }
@@ -361,7 +335,6 @@ class Flow {
       if (env.kept) this.enter(new Set([item]), self, this.later(env), node);
     };
     for (const item of this.deep(this.every(args), false, true)) {
-      this.read(node, item, undefined, env);
       if (item.kind === 'bound' || (item.fn && item.kind !== 'class')) run(item, NOTHING);
       // An object of the site's own class: its methods can be called too.
       else if (item.kind === 'object') for (const fn of this.methods(item)) run(fn, new Set([item]));
@@ -369,7 +342,7 @@ class Flow {
     return union(...out);
   }
   /** Calls a function the way a request would. */
-  enter(values, self, env, node) { this.entering = true; this.call(values, self, { list: [], rest: this.request }, env, node); this.entering = false; }
+  enter(values, self, env, node) { this.call(values, self, { list: [], rest: this.request }, env, node); }
   methods(item, seen = new Set()) {
     const out = [];
     for (const over of item.over) if (!seen.has(over)) {
@@ -391,11 +364,10 @@ class Flow {
     const given = this.every(args);
     const items = [...new Set(pairs.map(([, base]) => base))];
     const any = (test) => items.some(test);
-    for (const item of items) this.ran(node, item, env);
     for (const item of items) if (item.memory && (name ? !READS.test(name) : item.limits && item.node)) this.change(node, item, env);
-    for (const one of given) if (one.limits && one.node && this.last) this.writes.push({ node });
+    for (const one of given) if (one.limits && one.node && this.last) this.writes.add(node);
     // `door.once("claim", …)` answers the first visitor only.
-    for (const item of items) { if (env.kept && name === 'once') item.single = true; if (name === 'emit' && item.single) this.change(node, item, env); }
+    for (const item of items) { if (env.kept && name === 'once') item.single = true; if (/^(on|once|addListener|prepend\w*Listener)$/.test(name) || (name === 'emit' && item.single)) this.change(node, item, env); }
     const first = items.filter((item) => item.spec && !item.node);
     const says = first.map((item) => name ?? item.name ?? '');
     // It may write to a Map, a Set or an empty list it is given, and `set(object, …)` says that it does.
@@ -443,12 +415,11 @@ class Flow {
     const rest = new Set();
     if (!values.size) rest.add(undefined);
     for (const item of values) {
-      this.read(node, item, name, env);
       if (item === this.asked) { this.hand(args, env, node, this.request); out.push(this.request); out.push(this.call(item.names.get(name) ?? NOTHING, new Set([item]), args, env, node)); continue; }
       if (/^(module|host)$/.test(item.kind) || item === this.world) { const found = this.get(new Set([item]), name, env, node); if (item.kind === 'host' && /^(call|apply|bind)$/.test(name) && /\./.test(item.name)) out.push(this.borrow(item.name.split('.').at(-1), name, args, env, node)); else out.push(this.call(found, item === this.world ? new Set([item]) : NOTHING, args, env, node)); continue; }
       const own = name === undefined ? union(...item.names.values(), item.any) : this.find(item, name);
       const gets = name === undefined ? NOTHING : this.find(item, name, 'gets');
-      if (own.size || gets.size) { if (this.last && !env.kept) this.straight.add(node); out.push(this.call(gets.size ? this.get(new Set([item]), name, env, node) : own, new Set([item]), args, env, node)); if (name !== undefined) continue; }
+      if (own.size || gets.size) { out.push(this.call(gets.size ? this.get(new Set([item]), name, env, node) : own, new Set([item]), args, env, node)); if (name !== undefined) continue; }
       if (/^(function|class|bound|method|resolve)$/.test(item.kind) && /^(call|apply|bind)$/.test(name)) {
         const [first = args.rest, ...list] = args.list;
         const to = name === 'apply' ? { list: [], rest: this.items(union(list[0], args.rest), env, node) } : { list, rest: args.rest };
@@ -476,7 +447,7 @@ class Flow {
     if (name === 'valueOf') return all;
     // A plain object or a function has no `push` of its own.
     const on = /^(then|catch|finally)$/.test(name) ? all : new Set([...all].filter((item) => !/^(object|function|class|bound|method)$/.test(item.kind) || this.over(item, (one) => one.kind === 'host')));
-    if (all.size && !on.size) { for (const item of all) this.read(node, item, undefined, env); return this.plain(this.every(args)); }
+    if (all.size && !on.size) return this.plain(this.every(args));
     const [first = args.rest, second = args.rest] = args.list;
     const run = (...given) => this.call(first, NOTHING, { list: given, rest: NOTHING }, env, node);
     const [maps, rest] = [[...on].filter((item) => item.kind === 'map'), new Set([...on].filter((item) => item.kind !== 'map'))];
@@ -499,7 +470,7 @@ class Flow {
       case 'getOrInsert': add(second); return held();
       case 'getOrInsertComputed': add(this.call(second, NOTHING, { list: [first], rest: NOTHING }, env, node)); return held();
       case 'join': case 'toString': case 'toLocaleString': return union(this.plain(on, inside()), this.written(inside(), env, node));
-      case 'includes': case 'indexOf': case 'lastIndexOf': case 'has': this.compare(env, first, union(held(), keys())); return this.plain(on, first);
+      case 'includes': case 'indexOf': case 'lastIndexOf': case 'has': return this.plain(on, first);
       case 'splice': add(union(...args.list.slice(2), args.rest)); return this.list(node, env, inside());
       case 'find': case 'findLast': { const items = inside(); run(items, NOTHING, on); return items; }
       case 'at': case 'get': case 'pop': case 'shift': case 'deref': return union(held(), this.plain(on));
@@ -546,8 +517,6 @@ class Flow {
   global(name, self, args, env, node) {
     const [first = args.rest, second = args.rest, third = args.rest] = args.list;
     const all = this.every(args);
-    if (/^(Object\.(?!freeze|seal|prevent|setP|is\b|assign|define)|JSON\.|Reflect\.|structuredClone)/.test(name)) for (const item of all) this.read(node, item, undefined, env);
-    if (name === 'Object.assign') for (const item of union(...args.list.slice(1), args.rest)) this.read(node, item, undefined, env);
     const contents = (values) => union(...[...values].flatMap((item) => [item.any, ...item.names.values(), item.whole ? new Set([item]) : NOTHING]), ...[...values].flatMap((item) => [...item.gets.keys()].map((key) => this.get(new Set([item]), key, env, node))));
     switch (name) {
       case 'Object': case 'Object.freeze': case 'Object.seal': case 'Object.preventExtensions': case 'Promise.resolve': return first;
@@ -559,13 +528,13 @@ class Flow {
       case 'Object.fromEntries': { const made = this.make(node, env, 'object'); this.into(made.any, this.items(this.items(first, env, node), env, node)); return new Set([made]); }
       case 'Object.groupBy': case 'Map.groupBy': { const items = this.items(first, env, node); const by = this.call(second, NOTHING, { list: [items], rest: NOTHING }, env, node); const made = this.make(node, env, name[0] === 'M' ? 'map' : 'object'); if (name[0] === 'M') this.into(this.place(made.names, '@@keys'), by); this.into(made.any, this.list(node, env, items, 'group')); return new Set([made]); }
       case 'Object.getOwnPropertyDescriptor': case 'Object.getOwnPropertyDescriptors': { const made = this.make(node, env, 'object'); this.into(made.any, contents(first)); if (name.endsWith('s')) this.into(made.any, new Set([made])); return new Set([made]); }
-      case 'Object.is': this.compare(env, first, second); return this.plain(all);
+      case 'Object.is': return this.plain(all);
       case 'Object.getPrototypeOf': return union(...[...first].map((item) => item.over));
       case 'Object.keys': case 'Object.getOwnPropertyNames': return this.list(node, env, this.plain(first));
       case 'Array.fromAsync': case 'Array.from': { const items = this.items(first, env, node); return this.list(node, env, second.size ? this.call(second, NOTHING, { list: [items], rest: NOTHING }, env, node) : items); }
       case 'Array.of': case 'Array': return this.list(node, env, all);
       case 'Map': case 'WeakMap': { const made = this.make(node, env, 'map'); const both = this.items(this.items(first, env, node), env, node); this.into(made.any, both); this.into(this.place(made.names, '@@keys'), both); return new Set([made]); }
-      case 'Set': case 'WeakSet': { this.compare(env, this.items(first, env, node), this.items(first, env, node)); const made = this.make(node, env, 'set'); this.into(made.any, this.items(first, env, node)); return new Set([made]); }
+      case 'Set': case 'WeakSet': { const made = this.make(node, env, 'set'); this.into(made.any, this.items(first, env, node)); return new Set([made]); }
       case 'WeakRef': return this.list(node, env, first);
       case 'Proxy': this.hand({ list: [second], rest: NOTHING }, env, node, first); return first;
       case 'Promise': { const made = this.make(node, env, 'resolve'); made.sure ||= env.sure; this.call(first, NOTHING, { list: [new Set([made]), this.rejecter(node, env)], rest: NOTHING }, env, node); return made.any; }
@@ -618,7 +587,6 @@ class Flow {
     seen.add(item);
     if (item.kind === 'function') { this.call(new Set([item]), self, args, env, node); return; }
     if (item.kind !== 'class') return;
-    this.ran(node, item.fn, env);
     this.called.add(item.fn);
     const first = item.fn.body.body.find((one) => one.kind === 'constructor');
     const fields = this.scope(item.fn, item.env, env.kept);
@@ -668,7 +636,6 @@ class Flow {
     return args;
   }
   spread(to, from, env, node) {
-    this.read(node, from, undefined, env);
     if (from.whole) this.into(to.any, new Set([from]));
     this.into(to.any, to.kept ? this.keep(from.any) : from.any);
     for (const [name, values] of from.names) this.put(to, name, values);
@@ -685,14 +652,13 @@ class Flow {
     const node = unwrap(raw);
     if (!node) return NOTHING;
     const values = this.evaluate(node, env);
-    if (this.last && !env.kept && this.plain(values).has(this.asked)) this.asking.add(node);
     return values;
   }
   evaluate(node, env) {
     switch (node.type) {
       case 'Identifier': case 'JSXIdentifier': {
         const binding = this.home.get(node).names.get(node);
-        if (binding) { this.name(node, binding, env); return this.variable(binding, env); }
+        if (binding) return this.variable(binding, env);
         if (node.name === 'arguments') { let at = env; while (at.up && at.fn.type === 'ArrowFunctionExpression') at = at.up; return this.list(at.fn, at, at.given, 'arguments'); }
         return this.host(node.name);
       }
@@ -722,16 +688,15 @@ class Flow {
         if (node.operator === 'delete') { const at = unwrap(node.argument); if (/MemberExpression$/.test(at.type)) for (const item of this.value(at.object, env)) this.change(node, item, env); }
         return /^[-+~]$/.test(node.operator) ? union(this.plain(values), this.written(values, env, node)) : this.plain(values);
       }
-      case 'BinaryExpression': { if (node.operator === 'in') for (const item of this.value(node.right, env)) this.read(node, item, undefined, env); if (node.operator === 'instanceof') for (const item of this.value(node.right, env)) this.call(this.find(item, '@@hasInstance'), new Set([item]), { list: [this.value(node.left, env)], rest: NOTHING }, env, node); const [a, b] = [this.value(node.left, env), this.value(node.right, env)];
+      case 'BinaryExpression': { if (node.operator === 'instanceof') for (const item of this.value(node.right, env)) this.call(this.find(item, '@@hasInstance'), new Set([item]), { list: [this.value(node.left, env)], rest: NOTHING }, env, node); const [a, b] = [this.value(node.left, env), this.value(node.right, env)];
         // `Date.now() - start`: how long the server has been running, which PHP starts again each time.
         const [one, two] = [this.plain(a), this.plain(b)];
-        if (/^[!=]==?$/.test(node.operator)) this.compare(env, a, b);
         const late = /^([-<>]=?)$/.test(node.operator) ? this.clock : /^[!=]==?$/.test(node.operator) ? this.asked : undefined;
         // Only the value itself is compared, not everything a client that uses one holds.
         const early = (set) => [...set].some((item) => item === this.start || (item.random && item.any.has(this.start)) || (late === this.clock && item.kind === 'data' && item.any.has(this.start)));
         // Numbers from both times on both sides are sums that say nothing about how long it has been.
         const mixed = one.has(this.start) && two.has(this.start) && one.has(late) && two.has(late);
-        if (this.last && !env.kept && late && !mixed && ((early(a) && two.has(late)) || (early(b) && one.has(late)))) this.writes.push({ node });
+        if (this.last && !env.kept && late && !mixed && ((early(a) && two.has(late)) || (early(b) && one.has(late)))) this.writes.add(node);
         return union(this.plain(a, b), this.written(union(a, b), env, node)); }
       case 'TemplateLiteral': { const values = union(...node.expressions.map((item) => this.value(item, env))); return union(this.plain(values), this.written(values, env, node)); }
       case 'UpdateExpression': return this.assign(node.argument, NOTHING, env, node, true);
@@ -772,7 +737,7 @@ class Flow {
     const spec = at?.type === 'StringLiteral' ? at.value : at?.type === 'TemplateLiteral' && !at.expressions.length ? at.quasis[0].value.cooked : undefined;
     if (spec === undefined) { this.value(at, env); return NOTHING; }
     const target = this.project.resolve(this.home.get(at).file, spec);
-    if (target && isScript(target) && !this.code.has(target) && (required || /^Template/.test(at.type)) && this.last) this.writes.push({ node: at });
+    if (target && isScript(target) && !this.code.has(target) && (required || /^Template/.test(at.type)) && this.last) this.writes.add(at);
     return this.imported(!target ? { spec, name: '*' } : isScript(target) ? { file: target, namespace: true } : { asset: target, name: 'default' });
   }
   apply(node, raw, args, env) {
@@ -785,7 +750,6 @@ class Flow {
       return callee.object.type === 'Super' ? this.call(this.get(on, name, env, node), this.self(env), args, env, node) : this.method(on, name, args, env, node);
     }
     const values = this.value(callee, env);
-    if (this.last && !env.kept) this.straight.add(node);
     return this.call(values, NOTHING, args, env, node);
   }
   /** `<Card item={…}>` runs Card with these props. */
@@ -815,32 +779,27 @@ class Flow {
     const binding = at.type === 'Identifier' && this.home.get(at).names.get(at);
     if (binding) { const holder = this.holder(binding, env); this.into(this.place(holder.vars, binding), holder.kept ? this.keep(values) : values); }
   }
-  /** `sure` marks a write that can't be a value made once, such as `n++`. */
+  /** `sure` marks a write that builds on what was there, such as `n++`. */
   assign(raw, values, env, node, sure) {
     const at = unwrap(raw);
-    const more = { target: at, values, sure };
-    if (this.last && !env.kept) this.sets.push({ node, at });
     if (at.type === 'Identifier') {
       const binding = this.home.get(at).names.get(at);
-      if (!binding) { more.name = at.name; this.change(node, this.world, env, more); this.put(this.world, at.name, values); return values; }
+      if (!binding) { this.change(node, this.world, env); this.put(this.world, at.name, values); return values; }
       if (binding.kind === 'module') return values;
       const holder = this.holder(binding, env);
-      more.name = binding;
-      this.change(node, holder, env, more);
+      this.change(node, holder, env);
       const held = holder.kept ? this.keep(values) : values;
       this.into(this.place(holder.vars, binding), held);
       return union(held, sure ? this.plain(this.place(holder.vars, binding)) : NOTHING);
     }
     if (!/MemberExpression$/.test(at.type)) return values;
     const name = this.key(at, env);
-    more.name = name;
-    if (name === undefined) more.asks = this.plain(this.value(at.property, env)).size > 0;
     let kept = false;
     for (const item of this.value(at.object, env)) {
       if (item.kind === 'module') continue;
       const setters = name === undefined ? NOTHING : this.find(item, name, 'sets');
       if (setters.size) { this.call(setters, new Set([item]), { list: [values], rest: NOTHING }, env, node); continue; }
-      this.change(node, item, env, more);
+      this.change(node, item, env);
       if (item.fn && name === 'prototype') { for (const one of values) this.into(this.prototype(item).over, new Set([one])); continue; }
       this.put(item, name, values);
       kept ||= item.kept;
@@ -872,7 +831,6 @@ class Flow {
       case 'ExportDefaultDeclaration': { const { main } = this.home.get(node); if (/^(Function|Class)Declaration$/.test(node.declaration.type) && node.declaration.id) this.run(node.declaration, env); this.into(main, this.value(node.declaration, env)); return; }
       case 'ForOfStatement': case 'ForInStatement': {
         const values = this.value(node.right, env);
-        if (node.type === 'ForInStatement') for (const item of values) this.read(node.right, item, undefined, env);
         const items = node.type === 'ForOfStatement' ? this.items(values, env, node) : this.plain(values);
         if (node.left.type === 'VariableDeclaration') this.bind(node.left.declarations[0].id, items, env, node); else this.bind(node.left, items, env, node, true);
         this.run(node.body, env);
@@ -889,7 +847,7 @@ class Flow {
         this.value(node.update, env);
         for (const part of [node.consequent, node.alternate, node.body]) if (part) this.run(part, env);
         return;
-      case 'SwitchStatement': { const on = this.value(node.discriminant, env); for (const item of node.cases) { this.compare(env, on, this.value(item.test, env)); for (const one of item.consequent) this.run(one, env); } return; }
+      case 'SwitchStatement': { this.value(node.discriminant, env); for (const item of node.cases) { this.value(item.test, env); for (const one of item.consequent) this.run(one, env); } return; }
       case 'ThrowStatement': this.into(this.thrown, this.value(node.argument, env)); return;
       case 'TryStatement': this.run(node.block, env); if (node.handler) { if (node.handler.param) this.bind(node.handler.param, this.thrown, env, node); this.run(node.handler.body, env); } if (node.finalizer) this.run(node.finalizer, env); return;
       case 'BlockStatement': for (const item of node.body) { this.run(item, env); if (item.type === 'IfStatement' && this.leaves(item)) return; } return;
@@ -946,11 +904,11 @@ class Flow {
     }
     this.settle(true);
     if (this.work > MAX) return undefined;
-    this.writes = []; this.alters = []; this.sets = []; this.reads = new Map(); this.runsAt = new Map(); this.asking = new Set(); this.compared = new Set(); this.straight = new Set();
+    this.writes = new Set();
     this.last = true;
     for (const env of [...this.running]) this.step(env);
     this.last = false;
-    return this.refused();
+    return this.writes;
   }
   /** Whether code that runs calls something by a name this function has. */
   wanted(item) {
@@ -959,355 +917,5 @@ class Flow {
     return !names.size || this.said.has(undefined) || [...names].some((name) => this.said.has(name));
   }
   exported(fn) { for (let at = this.parent(fn); at; at = this.parent(at)) if (/^Export/.test(at.type)) return true; else if (runnable(at)) return false; return false; }
-
-  // ------------------------------------------------------------------ values made once
-
-  /**
-   * `client ??= make()` and `if (!client) client = make()` make one value for everyone, which PHP makes for
-   * each request. To tell whether anyone could notice, each function a request starts is walked through as two
-   * runs side by side: one where the value isn't there yet, and one where an earlier request left it. Both must
-   * do the same, apart from code that only makes the value. Whatever this can't follow is refused.
-   */
-  refused() {
-    /** Everything written to one place: a variable, or a name on an object. */
-    const places = new Map();
-    const out = new Set(this.writes.filter((write) => !write.item).map(({ node }) => node));
-    for (const write of this.writes) { if (!write.item) continue; const key = `${this.id(write.item)}:${typeof write.name === 'object' ? this.id(write.name) : write.name}`; if (!places.has(key)) places.set(key, { item: write.item, name: write.name, all: [], fills: [] }); places.get(key).all.push(write); }
-    const making = [];
-    const rest = [];
-    for (const place of places.values()) {
-      place.fills = place.all.filter((write) => write.target && !this.empties(write.node));
-      place.good = place.name !== undefined && place.fills.length > 0 && place.all.every((write) => write.target && !write.sure && !write.asks && write.node.type === 'AssignmentExpression') && this.vacant(place) && new Set(place.fills.map(({ node }) => this.text(node.right))).size === 1;
-      const alone = place.good && this.unnoticed([place]);
-      if (alone) making.push(...alone); else rest.push(place);
-    }
-    // `client = new Client(); db = client.db()`: two that are always made together.
-    const block = (place) => { for (let at = place.fills[0]?.node; at; at = this.parent(at)) if (at.type === 'BlockStatement') return at; return undefined; };
-    for (const [at, group] of Map.groupBy([...places.values()].filter((place) => place.good && place.fills.length === 1), block)) {
-      const both = at && group.length > 1 && group.some((place) => rest.includes(place)) && this.unnoticed(group);
-      if (both) { making.push(...both); for (const place of group) if (rest.includes(place)) rest.splice(rest.indexOf(place), 1); }
-    }
-    // `table = new Map(); for (…) table.set(…)`: still making it, in code that only runs to make it.
-    const inside = (node) => node && making.some((root) => this.home.get(root) === this.home.get(node) && root.start <= node.start && root.end >= node.end);
-    for (const place of rest) if (!place.all.every(({ node, item }) => inside(node) && inside(item.from?.node ?? item.node))) for (const { node } of place.all) out.add(node);
-    return out;
-  }
-  empties(node) { const right = node.type === 'AssignmentExpression' && node.operator === '=' ? unwrap(node.right) : undefined; return Boolean(right) && (right.type === 'NullLiteral' || right.name === 'undefined' || right.value === false); }
-  /** Whether a place holds nothing when the files have loaded. */
-  vacant({ item, name }) {
-    const nothing = (raw) => { const at = unwrap(raw); return !at || at.type === 'NullLiteral' || at.name === 'undefined' || at.value === false || at.value === 0 || at.value === ''; };
-    if (typeof name === 'object') { const { node } = name.path; return node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && (nothing(node.init) || this.fromWorld(node.init)); }
-    const node = item.node ?? item.from?.node;
-    const list = node?.type === 'ObjectExpression' ? node.properties : isClass(node) ? node.body.body : node?.type === 'NewExpression' ? [...(item.over ?? [])].flatMap((one) => [...(one.names.get('constructor') ?? [])]).flatMap((one) => isClass(one.fn) ? one.fn.body.body : []) : [];
-    if (list.some((one) => one.type === 'SpreadElement')) return false;
-    if (!list.filter((one) => String(one.key?.name ?? one.key?.value ?? (one.key?.type === 'PrivateName' ? `#${one.key.id.name}` : '')) === name).every((one) => nothing(one.value))) return false;
-    return !this.filled.some((one) => one.item === item && (one.name === name || one.name === undefined) && !nothing(one.node.right ?? one.node));
-  }
-  /** `let cached = global.mongoose`, which is empty when a process starts. */
-  fromWorld(raw) { const at = unwrap(raw); return at?.type === 'MemberExpression' && /^(global|globalThis)$/.test(at.object.name ?? ''); }
-
-  /** Whether every function a request starts does the same in both runs. Returns the code that only makes the places. */
-  unnoticed(places) {
-    const run = { places, makes: [], known: new Map(), touched: new Map() };
-    for (const fn of this.entries) if (this.touches(fn.body ?? fn, run) && this.body(fn, new Set(), run) === undefined) return undefined;
-    // A place no request reads or fills here is filled by code this didn't reach.
-    if (!places.every((place) => place.fills.every(({ node }) => run.makes.some((root) => root.start <= node.start && root.end >= node.end && this.home.get(root) === this.home.get(node))))) return undefined;
-    return this.quiet(run.makes, places) && places.every((place) => place.fills.every(({ node, values }) => !this.asks(values) && !this.chosen(node.right, run.makes) && ![...values].some((one) => [one, one.twin, one.from].some((same) => this.compared.has(same))))) ? run.makes : undefined;
-  }
-  at(node, places) { const list = this.reads.get(node); return list && places.find((place) => list.some(({ item, name }) => item === place.item && (name === place.name || name === undefined))); }
-  /** Whether an expression is one of these places itself, as in `client` or `cached.client`. */
-  is(raw, places) { const node = unwrap(raw); return places.find((place) => /^(Identifier|(Optional)?MemberExpression)$/.test(node?.type ?? '') && this.reads.get(node)?.some(({ item, name }) => item === place.item && name === place.name)); }
-  filling(node, places) { return places.find((place) => place.all.some((write) => write.node === node)); }
-  /** Whether running this reads or fills a place, itself or in a function it calls. */
-  touches(root, run, seen = new Set()) {
-    if (run.touched.has(root)) return run.touched.get(root);
-    if (seen.has(root)) return false;
-    seen.add(root);
-    let found = false;
-    walk(root, (node) => {
-      if (found || (node !== root && (runnable(node) || isClass(node)))) return false;
-      if (this.at(node, run.places) || this.filling(node, run.places)) found = true;
-      for (const fn of this.runsAt.get(node) ?? []) if (fn.type && this.touches(isClass(fn) ? fn : fn.body, run, seen)) found = true;
-      return !found;
-    });
-    if (found || seen.size === 1) run.touched.set(root, found);
-    return found;
-  }
-  /** Walks through a function in both runs. Returns what is always made by the end, or undefined when they differ. */
-  body(fn, made, run) {
-    if (isClass(fn)) return this.touches(fn, run) && made.size < run.places.length ? undefined : made;
-    const key = `${this.id(fn)}:${run.places.map((place) => Number(made.has(place))).join('')}`;
-    if (run.known.has(key)) return run.known.get(key);
-    run.known.set(key, made);
-    const ends = [];
-    let after = made;
-    for (const param of fn.params ?? []) if (after) after = this.expression(param, after, run);
-    if (after) after = fn.body.type === 'BlockStatement' ? this.statements(fn.body.body, after, { run, ends }) : this.expression(fn.body, after, run);
-    const out = after === undefined ? undefined : this.both([...ends, ...(after ? [after] : [])], made);
-    run.known.set(key, out);
-    return out;
-  }
-  both(list, other) { return list.length ? new Set([...list[0]].filter((place) => list.every((set) => set.has(place)))) : other; }
-  /** `null` when nothing goes on past these, and undefined when the runs differ. `says` is what code that only makes must return. */
-  statements(list, made, more) {
-    let at = made;
-    for (let i = 0; i < list.length; i++) {
-      if (at === null) return null;
-      at = this.statement(list[i], at, more, list.slice(i + 1));
-      if (at === undefined) return undefined;
-      if (at?.done !== undefined) return at.done;
-    }
-    return at;
-  }
-  statement(node, made, more, rest) {
-    const { run, ends, alone } = more;
-    const inner = (one, from = made) => !one ? from : one.type === 'BlockStatement' ? this.statements(one.body, from, more) : this.statements([one], from, more);
-    const join = (...all) => all.includes(undefined) ? undefined : (([first, ...others]) => first ? this.both([first, ...others]) : null)(all.filter(Boolean));
-    if (!alone && !this.touches(node, run) && !this.has(node, (item) => /^(Return|Throw)Statement$/.test(item.type) && !this.within(item, node))) return made;
-    switch (node.type) {
-      case 'ExpressionStatement': {
-        const at = unwrap(node.expression);
-        // `!client && (client = make());`
-        if (at.type === 'LogicalExpression' && at.operator === '&&' && this.unsure(at.left, made, run)) return this.split(at.left, { type: 'ExpressionStatement', expression: at.right, start: at.right.start, end: at.right.end, of: at.right }, undefined, made, more, rest);
-        return this.expression(node.expression, made, run, alone);
-      }
-      case 'VariableDeclaration': { let at = made; for (const item of node.declarations) if (at && item.init) at = this.expression(item.init, at, run, alone); return at; }
-      case 'BlockStatement': return inner(node);
-      case 'IfStatement': {
-        if (this.unsure(node.test, made, run)) return this.split(node.test, node.consequent, node.alternate, made, more, rest);
-        const from = this.expression(node.test, made, run, alone);
-        return from && join(inner(node.consequent, from), node.alternate ? inner(node.alternate, from) : from);
-      }
-      case 'ReturnStatement': {
-        const at = node.argument ? this.expression(node.argument, made, run, alone) : made;
-        if (at === undefined || (alone && !(more.says !== undefined && this.given(more.says, run.places) === this.given(node.argument, run.places)))) return undefined;
-        ends.push(at);
-        return null;
-      }
-      // Throwing once the value is there happens to the first request only.
-      case 'ThrowStatement': return alone && made.size && !more.catching ? undefined : this.expression(node.argument, made, run, alone) && null;
-      case 'TryStatement': {
-        const tried = inner(node.block);
-        const caught = node.handler ? this.statements(node.handler.body.body, made, { ...more, catching: true, run: { ...run, catching: true } }) : null;
-        const last = node.finalizer ? inner(node.finalizer) : made;
-        if (tried === undefined || caught === undefined || last === undefined) return undefined;
-        return last === null ? null : join(tried, caught);
-      }
-      case 'ForStatement': case 'WhileStatement': case 'DoWhileStatement': case 'ForOfStatement': case 'ForInStatement': case 'LabeledStatement': case 'SwitchStatement': {
-        const parts = [node.init, node.right, node.test, node.discriminant, ...(node.cases ?? []).map((item) => item.test)].filter(Boolean);
-        for (const part of parts) if ((part.type === 'VariableDeclaration' ? this.statement(part, made, more, []) : this.expression(part, made, run, alone)) === undefined) return undefined;
-        if (node.update && this.expression(node.update, made, run, alone) === undefined) return undefined;
-        const loop = { ...more, loop: true };
-        for (const part of node.cases ? node.cases.map((item) => item.consequent) : [[node.body]]) if (this.statements(part.flatMap((item) => item.type === 'BlockStatement' ? item.body : [item]), made, loop) === undefined) return undefined;
-        return made;
-      }
-      case 'BreakStatement': case 'ContinueStatement': return null;
-      case 'FunctionDeclaration': case 'EmptyStatement': return made;
-      default: return this.touches(node, run) ? undefined : made;
-    }
-  }
-  /** Whether a condition asks about a place that isn't made yet. */
-  unsure(test, made, run) { return this.has(test, (item) => { const place = this.at(item, run.places); return place && !made.has(place); }); }
-  /** What a condition is in a run where the missing places are `there`, or undefined when that isn't known. */
-  known(raw, there, made, run) {
-    const at = unwrap(raw);
-    const place = this.is(at, run.places);
-    if (place && !made.has(place)) return there;
-    if (at.type === 'UnaryExpression' && at.operator === '!') { const one = this.known(at.argument, there, made, run); return one === undefined ? undefined : !one; }
-    if (at.type === 'LogicalExpression' && at.operator !== '??') {
-      const [a, b] = [at.left, at.right].map((one) => this.known(one, there, made, run));
-      const ends = at.operator === '||';
-      return a === ends || b === ends ? ends : a === undefined || b === undefined ? undefined : !ends;
-    }
-    if (at.type === 'BinaryExpression' && /^[!=]==?$/.test(at.operator)) {
-      const right = unwrap(at.right);
-      const left = unwrap(at.left);
-      const kind = left.type === 'UnaryExpression' && left.operator === 'typeof' && right.value === 'undefined';
-      const one = this.is(kind ? left.argument : left, run.places);
-      // A place that starts as null isn't `undefined`, so only `== null` covers both.
-      const starts = one && (typeof one.name === 'object' && !one.name.path.node.init ? 'undefined' : 'other');
-      if (one && !made.has(one) && (right.type === 'NullLiteral' ? at.operator.length === 2 || starts === 'other' : (kind || right.name === 'undefined') && (at.operator.length === 2 && !kind ? true : starts === 'undefined'))) return at.operator[0] === '!' ? there : !there;
-      return undefined;
-    }
-    // `client.closed`: a client can stop working, and is then made again.
-    const base = (one) => /^(Optional)?(Member|Call)Expression$/.test(one.type) ? base(unwrap(one.object ?? one.callee)) : one;
-    const on = this.is(base(at), run.places);
-    return there && on && at !== base(at) && !made.has(on) && on.fills.every(({ values }) => values.size && [...values].every((one) => one.kind === 'package' && !one.memory)) ? 'usable' : there ? undefined : on ? false : undefined;
-  }
-  /** `if (client) return client;` and `if (!client) client = make();`: the two runs part here. */
-  split(test, yes, no, made, more, rest) {
-    const { run, ends, alone } = more;
-    if (alone || more.loop || this.has(test, (item) => this.asking.has(item) && !this.at(item, run.places))) return undefined;
-    const [without, found] = [false, true].map((there) => this.known(test, there, made, run));
-    if (typeof without !== 'boolean') return undefined;
-    // `!client || client.closed`: usable as it is, unless it has to be made again.
-    const there = typeof found === 'boolean' ? found : this.has(test, (item) => item.type === 'LogicalExpression') ? !without : undefined;
-    if (there === undefined || there === without) return undefined;
-    const list = (one) => !one ? [] : one.type === 'BlockStatement' ? one.body : [one];
-    const [makes, has] = without ? [list(yes), list(no)] : [list(no), list(yes)];
-    const leaves = (body) => body.at(-1)?.type === 'ReturnStatement' ? body.at(-1) : undefined;
-    const logged = (body) => body.every(logs);
-    const only = (body, says) => {
-      const own = [];
-      const at = this.statements(body, made, { run, ends: own, alone: true, says });
-      if (at === undefined) return undefined;
-      run.makes.push(...body.map((item) => item.of ?? item));
-      return { at, own };
-    };
-    const back = leaves(has);
-    if (back) {
-      // With it, the function ends here. Without it, what follows must only make it and return the same.
-      if (!logged(has.slice(0, -1)) || more.nested || !this.isRest(test, rest)) return undefined;
-      const got = only([...makes, ...rest], back.argument ?? null);
-      if (!got || (got.at && back.argument)) return undefined;
-      const all = [...got.own, ...(got.at ? [got.at] : [])];
-      ends.push(this.both(all, made));
-      return { done: null };
-    }
-    if (!logged(has)) return undefined;
-    const end = leaves(makes);
-    if (end) {
-      // Without it, the function ends here. With it, only the same return may follow.
-      const next = rest.filter((item) => !logs(item));
-      if (next[0]?.type !== 'ReturnStatement') return undefined;
-      const got = only(makes, next[0].argument ?? null);
-      if (!got || got.at) return undefined;
-      ends.push(this.both(got.own, made));
-      return { done: null };
-    }
-    const got = only(makes);
-    return got && (got.at ?? { done: null });
-  }
-  /** Whether what follows a condition is the rest of the function. */
-  isRest(test, rest) { let at = this.parent(test); while (at && at.type !== 'BlockStatement') at = this.parent(at); return Boolean(at) && runnable(this.parent(at)) && (!rest.length || at.body.at(-1) === rest.at(-1)); }
-  within(item, root) { for (let at = this.parent(item); at && at !== root; at = this.parent(at)) if (runnable(at)) return true; return false; }
-
-  /** Works through an expression in the order it runs. `alone` marks code that only runs to make a place. */
-  expression(raw, made, run, alone) {
-    const node = unwrap(raw);
-    if (!node || runnable(node)) return made;
-    if (!this.touches(node, run)) return made;
-    const each = (list) => { let at = made; for (const item of list) if (at) at = this.expression(item, at, run, alone); return at; };
-    const makes = (place, value, whole = node) => { if (this.expression(value, made, run, alone) === undefined) return undefined; run.makes.push(whole); return new Set([...made, place]); };
-    const place = this.filling(node, run.places);
-    if (place) {
-      if (this.empties(node)) return run.catching ? made : undefined;
-      if (/^(\?\?|\|\|)=$/.test(node.operator)) return makes(place, node.right);
-      const right = unwrap(node.right);
-      if (right.type === 'LogicalExpression' && right.operator !== '&&' && this.is(right.left, [place])) return makes(place, right.right);
-      // Every request makes it again, the same way.
-      return node.operator === '=' ? makes(place, node.right) : undefined;
-    }
-    const own = this.is(node, run.places);
-    if (own) return made.has(own) ? made : undefined;
-    switch (node.type) {
-      case 'LogicalExpression': {
-        const one = node.operator !== '&&' && this.is(node.left, run.places);
-        const right = unwrap(node.right);
-        // `client || (client = make())`
-        if (one && !made.has(one)) { if (this.filling(right, [one]) && right.operator === '=' && !alone) return makes(one, right.right, right); return undefined; }
-        const left = this.expression(node.left, made, run, alone);
-        return left && this.expression(node.right, left, run, alone) && left;
-      }
-      case 'ConditionalExpression': {
-        const one = this.is(node.test, run.places);
-        const other = unwrap(node.alternate);
-        // `client ? client : (client = make())`
-        if (one && !made.has(one)) { if (!alone && this.is(node.consequent, [one]) && this.filling(other, [one]) && other.operator === '=') return makes(one, other.right, other); return undefined; }
-        const from = this.expression(node.test, made, run, alone);
-        const ways = from && [node.consequent, node.alternate].map((item) => this.expression(item, from, run, alone));
-        return ways && !ways.includes(undefined) ? this.both(ways) : undefined;
-      }
-      default: {
-        const parts = [];
-        for (const key of Object.keys(node)) if (!/^(loc|extra|leadingComments|trailingComments|innerComments)$/.test(key)) for (const item of [node[key]].flat()) if (item && typeof item.type === 'string') parts.push(item);
-        const from = each(parts.sort((a, b) => a.start - b.start));
-        if (from === undefined) return undefined;
-        const read = this.at(node, run.places);
-        if (read && !made.has(read) && !from.has(read)) return undefined;
-        let after = from;
-        const ran = [...(this.runsAt.get(node) ?? [])];
-        for (const fn of ran) if (fn.type && this.touches(isClass(fn) ? fn : fn.body, run)) {
-          const got = this.body(fn, from, run);
-          if (got === undefined) return undefined;
-          // A function that isn't waited for, or that something else calls, may not have run yet.
-          const surely = this.straight.has(node) && ran.every((one) => one.type) && !fn.generator && (!fn.async || this.waited(node));
-          after = surely ? after === from ? got : this.both([after, got]) : from;
-          if (!surely) break;
-        }
-        return after;
-      }
-    }
-  }
-  waited(node) { let at = this.parent(node); while (/^(TS|Parenthesized)/.test(at?.type ?? '')) at = this.parent(at); return at?.type === 'AwaitExpression'; }
   has(root, test) { let found = false; walk(root, (item) => { if (!found && test(item)) found = true; return !found; }); return found; }
-  /** What a function gives, with each place written the same way as the value it was filled with. */
-  given(raw, places) {
-    const node = unwrap(raw);
-    if (!node) return '';
-    const place = this.is(node, places) ?? places.find((one) => one.fills.some(({ node: write }) => write === node || (node.type === 'Identifier' && unwrap(write.right)?.name === node.name && this.home.get(write).names.get(unwrap(write.right)) === this.home.get(node).names.get(node) && this.home.get(node).names.get(node)?.constant)));
-    if (place) return `place ${this.id(place)}`;
-    if (node.type === 'AwaitExpression') return this.given(node.argument, places);
-    if (node.type === 'ObjectExpression' && node.properties.every((item) => item.type === 'ObjectProperty')) return JSON.stringify(node.properties.map((item) => [this.text(item.key), this.given(item.value, places)]).sort());
-    // Anything else has to be written out, or the two could differ.
-    return /^(String|Numeric|Boolean|Null)Literal$/.test(node.type) ? this.text(node) : `other ${this.id(node)}`;
-  }
-  /** Whether the request had a part in what this gives, through any variable or argument on the way. */
-  chosen(raw, roots, seen = new Set()) {
-    if (!raw || seen.has(raw)) return false;
-    seen.add(raw);
-    if (this.has(raw, (item) => this.asking.has(item))) return true;
-    const { names } = this.home.get(raw);
-    const makes = (node) => roots.some((root) => this.home.get(root) === this.home.get(node) && root.start <= node.start && root.end >= node.end);
-    return this.has(raw, (item) => {
-      const binding = item.type === 'Identifier' && names.get(item);
-      if (!binding || binding.kind === 'module') return false;
-      const fn = this.owner(binding);
-      if (fn.type === 'Program' || (fn.start >= raw.start && fn.end <= raw.end)) return false;
-      const init = binding.path.node.init;
-      if (makes(binding.identifier)) return Boolean(init) && this.chosen(init, roots, seen);
-      // From before the making started: only something fixed that nothing changes on the way.
-      if (this.sets.some(({ at }) => { let on = unwrap(at); while (/MemberExpression$/.test(on.type)) on = unwrap(on.object); return names.get(on) === binding; }) || !binding.constant) return true;
-      if (binding.kind === 'param') return [...this.runsAt].some(([call, set]) => set.has(fn) && (call === fn || !call.arguments || call.arguments.some((one) => this.chosen(one, roots, seen))));
-      return !init || this.chosen(init, roots, seen) || [...this.alters, ...this.writes].some((one) => { const node = one.item && (one.item.node ?? one.item.from?.node); return node && node === unwrap(init) && !makes(one.node); });
-    });
-  }
-  /** Whether code that makes a value does nothing else anyone could notice, in any function it calls. */
-  quiet(nodes, places) {
-    const roots = new Set(nodes);
-    const inside = (node) => node && [...roots].some((root) => this.home.get(root) === this.home.get(node) && node.start >= root.start && node.end <= root.end);
-    const calls = [];
-    for (const root of roots) walk(root, (item) => { const run = this.runsAt.get(item); if (run) { calls.push([item, run]); for (const fn of run) if (fn.type && !inside(fn)) { for (const one of isClass(fn) ? fn.body.body.filter((part) => /Property$/.test(part.type) && !part.static && part.value).map((part) => part.value) : [fn]) roots.add(one); } } });
-    for (const root of roots) if (this.has(root, (item) => this.asking.has(item))) return false;
-    // Only what this code made itself may change.
-    for (const { node, item } of this.alters) if (inside(node) && !(item.vars ? inside(item.fn) || roots.has(item.fn) : inside(item.node) || inside(item.from?.node))) { const at = this.sets.find((one) => one.node === node)?.at; if (!(at?.type === 'Identifier' && inside(this.home.get(at).names.get(at)?.identifier))) return false; }
-    for (const root of roots) if (this.has(root, (item) => /^(New|(Optional)?Call|TaggedTemplate)Expression$/.test(item.type) && !this.harmless(item, places))) return false;
-    return true;
-  }
-  /** Whether a call to code we can't read only makes or reads something. */
-  harmless(node, places) {
-    const outside = [...(this.runsAt.get(node) ?? [])].filter((one) => !one.type);
-    const callee = unwrap(node.callee ?? node.tag);
-    const name = callee.property?.name ?? callee.name ?? '';
-    const args = node.arguments ?? [];
-    if (callee.object?.name === 'console') return true;
-    if (name === 'fetch' && !callee.object) return !args.some((item) => item.type === 'NewExpression') && (args.length < 2 || (args[1].type === 'ObjectExpression' && args[1].properties.every((item) => item.type === 'ObjectProperty' && !item.computed && (/^(headers|cache|next|signal|redirect)$/.test(item.key.name ?? '') || (item.key.name === 'method' && /^get$/i.test(item.value.value ?? ''))))));
-    if (!outside.some((one) => one.kind === 'package')) return true;
-    if (node.type === 'NewExpression') return true;
-    if (callee.computed || !name || args.some((item) => /\bmethod["']?:["'`](?!get\b)/i.test(this.text(item)))) return false;
-    // `const add = db.coupon.create; add({})`
-    const binding = callee.type === 'Identifier' && this.home.get(callee).names.get(callee);
-    if (binding && binding.kind !== 'module' && !/^require\(/.test(binding.path.node.init ? this.text(binding.path.node.init) : '')) return false;
-    // Text that a database runs.
-    const text = [...args, ...(node.quasi?.quasis ?? [])].map((item) => item.type === 'StringLiteral' ? item.value : item.type === 'TemplateLiteral' ? item.quasis[0].value.cooked : item.value?.cooked ?? '');
-    if (text.some((one) => /^\s*(insert|update|delete|drop|truncate|alter|replace|merge|call|grant)\b/i.test(one))) return false;
-    if (/^(query|execute|\$queryRaw|sql)$/.test(name) || node.type === 'TaggedTemplateExpression') return text.some((one) => /^\s*(select|show|pragma|create\s+(table|index)\s+if\s+not)\b/i.test(one));
-    const direct = outside.every((one) => one.kind !== 'package' || (one.spec && !one.node));
-    // `drizzle(pool)`, `axios.create(…)` and `mongoose.set("strictQuery", true)` belong to the package itself.
-    if (direct && /^(create|make|build)[A-Z]/.test(name)) return CLIENTS.test(name);
-    if (direct && !callee.object) return !EFFECTS.test(name);
-    if (direct && name === 'create') return outside.every((one) => one.kind !== 'package' || /^(default|\*)$/.test(one.name));
-    if (direct && name === 'set') return outside.every((one) => one.kind !== 'package' || one.spec === 'mongoose');
-    return MAKES.test(name);
-  }
 }

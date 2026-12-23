@@ -115,3 +115,15 @@ export function reachable(program, roots, { except } = {}) {
   }
   return { kept, used, typed };
 }
+
+/** Where a file reads `process` itself, and not something of its own by that name. */
+export function processes(program) {
+  const found = new Set();
+  traverse({ type: 'File', program }, {
+    Identifier(path) {
+      if (path.node.name !== 'process' || !path.isReferencedIdentifier()) return;
+      if (!path.scope.getBinding('process')) found.add(path.node);
+    },
+  });
+  return found;
+}

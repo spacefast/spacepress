@@ -81,6 +81,7 @@ These need your changes before the import can run:
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
+- **Values kept between requests.** Counters, caches and a client made on first use, such as `client ??= new Client()`. PHP starts fresh for each request. Make the client in the function that uses it, and keep counters in a table.
 - **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
 - **Parallel routes, `getInitialProps` and React 17 or older.** Change these in your app first.
 

@@ -269,7 +269,7 @@ impl Local {
         eprintln!("starting a local WordPress for the export…");
         let mut child = command
             .spawn()
-            .map_err(|e| format!("spacepress export needs Node.js 22+ and npm (npx): {e}"))?;
+            .map_err(|e| format!("spacepress export needs {}: {e}", super::dev::NEEDS))?;
         let stdout = child.stdout.take().expect("piped");
         let mut line = String::new();
         std::io::BufReader::new(stdout)

@@ -52,7 +52,7 @@ fn require_glibc() -> Result<(), String> {
             "if (!process.report.getReport().header.glibcVersionRuntime) process.exitCode = 42;",
         ])
         .status()
-        .map_err(|e| format!("spacepress dev needs Node.js 22+ and npm (npx): {e}"))?;
+        .map_err(|e| format!("spacepress dev needs {NEEDS}: {e}"))?;
     match status.code() {
         Some(0) => Ok(()),
         Some(42) => Err(
@@ -63,17 +63,41 @@ fn require_glibc() -> Result<(), String> {
     }
 }
 
+/// What `dev` needs on PATH to run Studio, for the errors that say it is missing.
+pub(super) const NEEDS: &str = "Node.js 22+ with npm (npx), or Bun (bunx)";
+
+/// `node` with the pinned Studio package on PATH: through npx where npm is installed, else through
+/// `bun x` (a Bun-only machine), where Bun runs the scripts in place of Node.js.
+fn studio_node() -> Command {
+    let (program, args) = studio_launcher(std::env::var_os("PATH"));
+    let mut command = Command::new(program);
+    command.args(args);
+    command
+}
+
+/// [`studio_node`]'s program and arguments for the directories of `path`.
+fn studio_launcher(path: Option<std::ffi::OsString>) -> (&'static str, &'static [&'static str]) {
+    let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
+    let bun = if cfg!(windows) { "bun.exe" } else { "bun" };
+    let on_path = |name: &str| {
+        path.as_ref()
+            .is_some_and(|path| std::env::split_paths(path).any(|dir| dir.join(name).is_file()))
+    };
+    if !on_path(npx) && on_path(bun) {
+        return (bun, &["x", "--package", STUDIO, "node"]);
+    }
+    (npx, &["--yes", "--package", STUDIO, "--", "node"])
+}
+
 fn command(project: &Path, mode: &str) -> Result<Command, String> {
-    let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
-    command.args(["--yes", "--package", STUDIO, "--", "node"]);
+    let mut command = studio_node();
     command.arg(runner()?).arg(mode).arg(project);
     Ok(command)
 }
 
 /// `spacepress export`'s throwaway WordPress (scripts/dev/studio.mjs `export`): its arguments follow.
 pub(super) fn export_command() -> Result<Command, String> {
-    let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
-    command.args(["--yes", "--package", STUDIO, "--", "node"]);
+    let mut command = studio_node();
     command.arg(runner()?).arg("export");
     command.env("SP_DEV_COMPILER", std::env::current_exe().map_err(|e| e.to_string())?);
     Ok(command)
@@ -218,7 +242,7 @@ pub(super) fn status(project: &Path) -> Result<serde_json::Value, String> {
         studio
             .stdin(std::process::Stdio::null())
             .output()
-            .map_err(|e| format!("spacepress needs Node.js 22+ and npm (npx) for the dev site: {e}"))
+            .map_err(|e| format!("spacepress needs {NEEDS} for the dev site: {e}"))
     })
 }
 
@@ -455,7 +479,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
         let status = command
             .status()
-            .map_err(|e| format!("spacepress dev needs Node.js 22+ and npm (npx): {e}"))?;
+            .map_err(|e| format!("spacepress dev needs {NEEDS}: {e}"))?;
         Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
     })();
     match result {
@@ -470,6 +494,35 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::agent_drives;
+
+    #[test]
+    fn dev_runs_studio_through_npx_and_through_bun_where_npm_is_missing() {
+        let dir = |names: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            for name in names {
+                std::fs::write(dir.path().join(name), "").unwrap();
+            }
+            dir
+        };
+        let (npx, bun) = if cfg!(windows) {
+            ("npx.cmd", "bun.exe")
+        } else {
+            ("npx", "bun")
+        };
+        let node = dir(&[npx]);
+        let both = dir(&[npx, bun]);
+        let bun_only = dir(&[bun]);
+        let empty = dir(&[]);
+        let path = |dirs: &[&tempfile::TempDir]| Some(std::env::join_paths(dirs.iter().map(|d| d.path())).unwrap());
+        let npx_args: &[&str] = &["--yes", "--package", super::STUDIO, "--", "node"];
+        let bun_args: &[&str] = &["x", "--package", super::STUDIO, "node"];
+        assert_eq!(super::studio_launcher(path(&[&node])), (npx, npx_args));
+        assert_eq!(super::studio_launcher(path(&[&both])), (npx, npx_args));
+        assert_eq!(super::studio_launcher(path(&[&empty, &bun_only])), (bun, bun_args));
+        // Neither on PATH: npx, so the error names what to install.
+        assert_eq!(super::studio_launcher(path(&[&empty])), (npx, npx_args));
+        assert_eq!(super::studio_launcher(None), (npx, npx_args));
+    }
 
     #[test]
     fn dev_credentials_never_go_to_another_host_over_plain_http() {

@@ -70,7 +70,7 @@ async function studioBinary() {
     const pkg = await json(packagePath);
     if (pkg.name === 'wp-studio' && pkg.version === STUDIO_VERSION) return main;
   }
-  throw new Error(`Cannot find wp-studio@${STUDIO_VERSION}. Run spacepress dev with Node.js 22+ and npm installed.`);
+  throw new Error(`Cannot find wp-studio@${STUDIO_VERSION}. Run spacepress dev with Node.js 22+ and npm, or with Bun.`);
 }
 
 // Studio writes an update box before lifecycle output. Updating a global npm

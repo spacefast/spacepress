@@ -16,7 +16,7 @@ use oxc_ast::ast::{
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const CAPITAL_P_DANGIT: &str = "capital_P_dangit";
@@ -758,21 +758,35 @@ fn has_clean_boundaries(slice: &str, start: usize, end: usize) -> bool {
     true
 }
 
-/// A file whose fixes couldn't be written. It is as it was, unless [`crate::sync::rewrite`] had to write
-/// it in place: then it can be cut off. `changed` names the files fixed before it.
-#[cfg(feature = "cli")]
+/// A file whose fixes couldn't be written, why, and the files fixed before it.
 #[derive(Debug)]
 pub struct FixError {
     pub file: String,
-    pub error: std::io::Error,
+    pub error: String,
     pub changed: Vec<String>,
 }
 
-/// Applies auto-fixes for `warnings` on disk with [`crate::sync::rewrite`], and stops at the first file
-/// it can't write. Returns `(fixes_applied, files_modified)`.
-#[cfg(feature = "cli")]
+/// Writes `new` over `old` in the file at `path`, and `old` again when that fails. The file is never
+/// emptied first, so a full disk doesn't cut it off; a killed process can leave part of both.
+fn overwrite(path: &Path, old: &str, new: &str) -> Result<(), String> {
+    let write = |text: &str| {
+        let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.set_len(text.len() as u64)
+    };
+    write(new).map_err(|error| {
+        let _ = write(old);
+        match std::fs::read(path) {
+            Ok(now) if now == old.as_bytes() => error.to_string(),
+            _ => format!("{error}; its old text couldn't be restored, so this file may be incomplete"),
+        }
+    })
+}
+
+/// Applies auto-fixes for `warnings` in place on disk, and stops at the first file it can't write.
+/// Returns `(fixes_applied, files_modified)`.
 pub fn apply_fixes(warnings: &[Warning]) -> Result<(usize, usize), FixError> {
-    let mut by_file: std::collections::BTreeMap<&Path, Vec<&Warning>> = std::collections::BTreeMap::new();
+    let mut by_file: BTreeMap<&Path, Vec<&Warning>> = BTreeMap::new();
     for w in warnings {
         by_file.entry(w.path.as_path()).or_default().push(w);
     }
@@ -780,10 +794,14 @@ pub fn apply_fixes(warnings: &[Warning]) -> Result<(usize, usize), FixError> {
     let mut changed: Vec<String> = Vec::new();
     for (path, mut list) in by_file {
         let file = list[0].file.clone();
-        let mut source = match std::fs::read_to_string(path) {
-            Ok(source) => source,
-            Err(error) => return Err(FixError { file, error, changed }),
+        let original = match std::fs::read_to_string(path) {
+            Ok(original) => original,
+            Err(error) => {
+                let error = error.to_string();
+                return Err(FixError { file, error, changed });
+            }
         };
+        let mut source = original.clone();
         list.sort_by_key(|a| std::cmp::Reverse(a.start));
         let mut last_start = usize::MAX;
         let mut file_fixes = 0;
@@ -799,7 +817,7 @@ pub fn apply_fixes(warnings: &[Warning]) -> Result<(usize, usize), FixError> {
             file_fixes += 1;
         }
         if file_fixes > 0 {
-            if let Err(error) = crate::sync::rewrite(path, source.as_bytes()) {
+            if let Err(error) = overwrite(path, &original, &source) {
                 return Err(FixError { file, error, changed });
             }
             total_fixes += file_fixes;
@@ -880,7 +898,6 @@ export default defineConfig({ name: "demo" });
         );
     }
 
-    #[cfg(feature = "cli")]
     #[test]
     fn auto_fix_rewrites_files_in_place() {
         let dir = tempfile::tempdir().unwrap();

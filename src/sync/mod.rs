@@ -184,37 +184,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// [`write_atomic`] over an existing file its author owns: the file keeps its mode, a linked file is
-/// replaced at its target, and one that isn't writable is refused, as writing in place would. Where a
-/// replacement wouldn't be the same file to others (another hard link, another owner or group, a folder
-/// that takes no new file), it is written in place, and a failed write can leave it cut off.
-#[cfg(all(feature = "cli", unix))]
-pub fn rewrite(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let path = path.canonicalize()?;
-    let file = std::fs::OpenOptions::new().write(true).open(&path)?.metadata()?;
-    let mut tmp = match tempfile::NamedTempFile::new_in(path.parent().expect("a file has a directory")) {
-        Ok(tmp) => tmp,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return std::fs::write(&path, bytes),
-        Err(e) => return Err(e),
-    };
-    let new = tmp.as_file().metadata()?;
-    if file.nlink() > 1 || (file.uid(), file.gid()) != (new.uid(), new.gid()) {
-        return std::fs::write(&path, bytes);
-    }
-    std::io::Write::write_all(&mut tmp, bytes)?;
-    tmp.as_file().set_permissions(file.permissions())?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&path).map_err(|e| e.error)?;
-    Ok(())
-}
-
-/// Off Unix std can't tell whether a file has another hard link, so it is always written in place.
-#[cfg(all(feature = "cli", not(unix)))]
-pub fn rewrite(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)
-}
-
 /// [`write_atomic`] for a file that holds a secret: owner-only (0600 on Unix) before any byte is
 /// written. The directory must exist.
 #[cfg(feature = "cli")]

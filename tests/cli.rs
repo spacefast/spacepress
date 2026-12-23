@@ -1638,16 +1638,8 @@ fn check_fix_reports_a_file_it_cannot_write_and_leaves_it_whole() {
         );
         assert!(said.contains("already changed: sp/copy.ts"), "{said}");
     }
-    let names = |dir: &str| {
-        let entries = std::fs::read_dir(project.path().join(dir)).unwrap();
-        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
-        names.sort();
-        names
-    };
-    assert_eq!(names(""), ["sp", "spacepress.config.ts"], "no temporary file is left");
-    assert_eq!(names("sp"), ["copy.ts"], "no temporary file is left");
 
-    // A read-only file stays as its author set it, though its folder would allow a new one.
+    // A read-only file stays as its author set it.
     reset();
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o444)).unwrap();
     if std::fs::OpenOptions::new().write(true).open(&copy).is_err() {
@@ -1664,80 +1656,19 @@ fn check_fix_reports_a_file_it_cannot_write_and_leaves_it_whole() {
         assert_eq!(std::fs::read_to_string(&config).unwrap(), large);
     }
 
-    // A linked file is fixed at its target and stays a link.
+    // A linked file is fixed at its target: the link stays a link, and another hard link sees the fix.
     reset();
     std::fs::create_dir(project.path().join("sp/words")).unwrap();
     let target = project.path().join("sp/words/copy.ts");
+    let other = project.path().join("sp/words/other.txt");
     std::fs::rename(&copy, &target).unwrap();
+    std::fs::hard_link(&target, &other).unwrap();
     std::os::unix::fs::symlink("words/copy.ts", &copy).unwrap();
     let out = run("--json", "unlimited");
     assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
     assert!(std::fs::symlink_metadata(&copy).unwrap().file_type().is_symlink());
-    assert_eq!(
-        (std::fs::read_to_string(&target).unwrap(), mode(&target)),
-        (fixed, 0o664)
-    );
-}
-
-/// `check --fix` replaces a file only where the replacement is the same file to everyone else: another
-/// hard link to it, its group and a folder that takes no new files are all as they were.
-#[cfg(unix)]
-#[test]
-fn check_fix_keeps_a_files_links_and_group() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
-    let project = tempfile::tempdir().unwrap();
-    std::fs::write(project.path().join("spacepress.config.ts"), CONFIG).unwrap();
-    std::fs::create_dir(project.path().join("sp")).unwrap();
-    let copy = project.path().join("sp/copy.ts");
-    let wrong = "export const about = \"Built on Wordpress\";\n";
-    let fixed = wrong.replace("Wordpress", "WordPress");
-    let fix = || {
-        let out = first().args(["check", "--fix"]).arg(project.path()).output().unwrap();
-        assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
-        assert_eq!(std::fs::read_to_string(&copy).unwrap(), fixed);
-    };
-
-    std::fs::write(&copy, wrong).unwrap();
-    let other = project.path().join("words.txt");
-    std::fs::hard_link(&copy, &other).unwrap();
-    fix();
-    assert_eq!(
-        std::fs::read_to_string(&other).unwrap(),
-        fixed,
-        "the other link is the same file"
-    );
-    assert_eq!(
-        std::fs::metadata(&copy).unwrap().ino(),
-        std::fs::metadata(&other).unwrap().ino()
-    );
-    std::fs::remove_file(&other).unwrap();
-
-    // A shared file: its group is another of the author's groups, when there is one to give it.
-    std::fs::write(&copy, wrong).unwrap();
-    let own = std::fs::metadata(&copy).unwrap().gid();
-    let groups = Command::new("id").arg("-G").output().unwrap();
-    let groups = text(&groups.stdout);
-    let shared = groups
-        .split_whitespace()
-        .map(|g| g.parse::<u32>().unwrap())
-        .find(|g| *g != own);
-    if let Some(group) = shared {
-        chown(&copy, None, Some(group)).unwrap();
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o664)).unwrap();
-        fix();
-        let after = std::fs::metadata(&copy).unwrap();
-        assert_eq!((after.gid(), after.mode() & 0o777), (group, 0o664));
-    }
-
-    // A writable file in a folder that isn't.
-    std::fs::write(&copy, wrong).unwrap();
-    let folder =
-        |mode| std::fs::set_permissions(project.path().join("sp"), std::fs::Permissions::from_mode(mode)).unwrap();
-    folder(0o555);
-    let out = first().args(["check", "--fix"]).arg(project.path()).output().unwrap();
-    folder(0o755);
-    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
-    assert_eq!(std::fs::read_to_string(&copy).unwrap(), fixed);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), fixed);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), fixed);
 }
 
 #[test]

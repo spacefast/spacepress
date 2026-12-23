@@ -385,12 +385,12 @@ final class Connection {
 		}
 		if ( null === $error && $this->handle instanceof \mysqli ) {
 			try {
-				$error = new DbError( $this->handle->error, $this->handle->errno );
+				$error = DbError::ends_transaction( $this->handle->errno ) ? new DbError( $this->handle->error, $this->handle->errno ) : null;
 			} catch ( \Error ) {
 				return; // Uninitialized mysqli test doubles have no native handle.
 			}
 		}
-		if ( true === $error?->ends_transaction() ) {
+		if ( null !== $error && DbError::ends_transaction( $error->getCode() ) ) {
 			$this->ended = $error;
 		}
 	}

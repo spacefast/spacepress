@@ -66,7 +66,7 @@ const user = await client.auth.me();
 await client.files.attachments.upload(photo);
 ```
 
-A client keeps the login it started with. If that login ends or another account signs in, its next request fails with `409` and the code `session_changed`, so an upload never lands in the wrong account. Create a new client to continue. Do the same after a visitor signs in. This also applies when you pass the site's own address as `url`.
+A client keeps the login of its first request. If that login ends or another account signs in, its next request fails with `409` and the code `session_changed`, so an upload never lands in the wrong account. Create a new client to continue. Do the same after a visitor signs in. This also applies when you pass the site's own address as `url`.
 
 For work queued offline, store `user.id` with each item. Before sending an item, check that `client.auth.me()` on the same client returns that ID.
 

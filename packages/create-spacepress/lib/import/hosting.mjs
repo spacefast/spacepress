@@ -4,16 +4,17 @@ import { posix } from 'node:path';
 import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
 import { sameRobots } from './robots.mjs';
-import { isType } from './scope.mjs';
+import { isType, loadsOnly } from './scope.mjs';
 import { atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
-import { commands, startCommands } from './starts.mjs';
+import { nextFolders, startScripts } from './starts.mjs';
 
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
 /** Host config stays in the project, but its rules stop applying. */
 export function hostRules(plan) {
   const { project } = plan;
+  startScripts(plan);
   if (project.has('vercel.json')) {
     let keys;
     try { keys = Object.keys(JSON.parse(project.read('vercel.json'))).filter((key) => !VERCEL.has(key)); } catch { keys = ['contents']; }
@@ -22,12 +23,11 @@ export function hostRules(plan) {
   // An nginx file that only serves static files and compresses them sets no rule a visitor could notice.
   const PLAIN = new Set(['worker_processes', 'worker_connections', 'pid', 'events', 'http', 'server', 'include', 'default_type', 'access_log', 'error_log', 'sendfile', 'tcp_nopush', 'tcp_nodelay', 'keepalive_timeout', 'types', 'gzip', 'gzip_types', 'gzip_min_length', 'gzip_vary', 'gzip_proxied', 'gzip_comp_level', 'listen', 'server_name', 'root', 'index', 'location', 'try_files', 'error_page', 'internal', 'expires', 'client_body_temp_path', 'proxy_temp_path', 'fastcgi_temp_path', 'uwsgi_temp_path', 'scgi_temp_path']);
   const plainNginx = (file) => /(^|\/)nginx\.conf$/.test(file) && project.read(file).replace(/#[^\n]*/g, '').replace(/rewrite \^\/\(\.\+\)\/\$ \/\$1\.html break;|add_header Cache-Control [^;]*;/g, '').split(/[;{}]/).every((part) => !part.trim() || PLAIN.has(part.trim().split(/\s+/)[0]));
-  startCommands(plan, plainNginx);
   // public/ is served, except for addresses WordPress answers itself.
   if (project.has('public/robots.txt')) sameRobots(plan, 'public/robots.txt');
   for (const file of ['public/sitemap.xml', 'public/llms.txt']) if (project.has(file)) plan.note(file, `no longer served: WordPress answers /${file.slice('public/'.length)} itself. Check its version before you launch`);
   for (const file of project.files) {
-    if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. It only served the exported files'); continue; }
+    if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. WordPress serves the site'); continue; }
     if (/^(functions|netlify|api|edge-functions)\/.+\.[cm]?[jt]sx?$|^(public\/)?(_worker\.js(\/.*)?|_routes\.json|\.htaccess|web\.config)$|^(staticwebapp\.config\.json|firebase\.json|nginx\.conf|Caddyfile|amplify\.yml|customHttp\.yml)$/.test(file)) plan.block(file, 'this runs or sets rules at your current host, and won\'t apply to a WordPress site. Move what it does into the app, then remove it');
     if (/^wrangler\.(toml|jsonc?)$/.test(file)) { const main = /["']?main["']?\s*[=:]\s*["']([^"']+)["']/.exec(project.read(file))?.[1]; if (main && !main.startsWith('@tanstack/')) plan.block(file, `it starts ${main}, which handles every request. Move what that does into the app, then remove it`); }
     if (/^vercel\.[cm]?[jt]s$/.test(file) || /^(public\/)?_(headers|redirects)$/.test(file) || (/^netlify\.toml$/.test(file) && /^\s*\[\[?(headers|redirects|edge_functions)/m.test(project.read(file)))) plan.block(file, 'these host rules won\'t apply to a WordPress site. Move them into pages, route.ts files or your new host\'s rules, then remove them');
@@ -212,10 +212,9 @@ export function nextConfig(plan) {
   const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
   babelConfig(plan);
   // `next build src/` runs in src/, and reads its settings there.
-  const runs = Object.values(plan.project.manifest.scripts ?? {}).flatMap(commands).map((words) => words.slice(words.findIndex((word) => !/^(npx|cross-env|\w+=.*)$/.test(word)))).filter(([tool, verb]) => tool === 'next' && (!verb || /^(dev|build|start|-.*|(\.\/)?src\/?)$/.test(verb)));
-  const inside = runs.filter((words) => words.some((word) => /^(\.\/)?src\/?$/.test(word)));
-  const under = inside.length > 0;
-  if (under && inside.length < runs.length) plan.block('package.json', 'some scripts run Next.js in src/ and others in the project\'s own folder. Use one of them');
+  const folders = nextFolders(plan.project);
+  const under = folders.includes('src');
+  if (under && folders.some((folder) => folder !== 'src')) plan.block('package.json', 'some scripts run Next.js in src/ and others in the project\'s own folder. Use one of them');
   const { files } = plan.project;
   for (const name of files) {
     if (under && /^(app|pages|public)\/|^next\.config\.\w+$/.test(name)) plan.block(name, 'Next.js runs in src/ here, so it never read or served this. Move it, or run Next.js from the project\'s own folder');
@@ -229,6 +228,7 @@ export function nextConfig(plan) {
   let node = config(program);
   if (!node) { plan.block(file, CHANGES); return rules; }
   const { imports, text } = plan.project.module(file);
+  for (const item of imports) if (loadsOnly(program, item) || (item.target && /^Export/.test(item.node?.type))) plan.block(file, `it loads ${item.source} only for what that file does, which may be a check. Move that into the pages it protects`);
   const from = (name) => imports.find((item) => item.node?.specifiers?.some((part) => part.local.name === name))?.source ?? new RegExp(`\\b${name}\\s*=\\s*require\\(["']([^"']+)["']\\)`).exec(text)?.[1] ?? '';
   node = unwrap(node);
   // `withMDX(config)`, `wrap()(config)`, or `const withMDX = require("@next/mdx")()` before it.

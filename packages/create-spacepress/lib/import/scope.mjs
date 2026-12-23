@@ -53,6 +53,13 @@ function isWrite(path) {
 /** Names code still in the file reads when it runs, once `gone` statements or declarators are out. */
 export const liveNames = (program, gone = new Set()) => new Set([...uses(program).found].filter((use) => !use.type && !gone.has(use.part) && !gone.has(use.statement)).map((use) => use.name));
 
+/** Whether a file of the app is imported only for what it does when it loads: no name of it is used, not even as a type. */
+export function loadsOnly(program, { node, source, target, typeOnly }) {
+  if (typeOnly || node?.type !== 'ImportDeclaration' || !(target || /^([./#~]|file:)/.test(source)) || /\.(css|s[ac]ss)$/.test(source)) return false;
+  const values = node.specifiers.filter((part) => part.importKind !== 'type').map((part) => part.local.name);
+  return (values.length > 0 || !node.specifiers.length) && ![...uses(program).found].some((use) => values.includes(use.name));
+}
+
 /** The pieces of a statement that can be kept or cut on their own. */
 export const units = (statement) => {
   const node = statement.declaration ?? statement;

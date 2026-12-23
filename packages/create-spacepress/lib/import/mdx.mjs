@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { claim } from './claim.mjs';
 import { Edits, evaluate, isFunction, parseModule, tagName, unwrap, walk } from './ast.mjs';
-import { isType, liveNames } from './scope.mjs';
+import { isType, liveNames, loadsOnly } from './scope.mjs';
 import { atLoad } from './serverjs.mjs';
 
 /**
@@ -24,7 +24,9 @@ function prose(body) {
   }
   if (open) return body;
   const text = kept.join('\n');
-  return kept.some((row) => /\\`|``/.test(row) || (row.split('`').length - 1) % 2) ? text : text.replace(/`[^`\n]*`/g, '');
+  const bare = text.replace(/`[^`\n]*`/g, '');
+  // Beside a tag, a backtick can be part of an attribute.
+  return /<[a-z/!]/i.test(bare) || kept.some((row) => /\\`|``/.test(row) || (row.split('`').length - 1) % 2) ? text : bare;
 }
 /** Whether MDX text imports code, renders components or works something out. */
 export const mdxRuns = (body) => { const text = prose(body); return /^(import|export)\s/m.test(text) || /<[A-Z]/.test(text) || /\{/.test(text); };
@@ -55,7 +57,7 @@ function plainElements(project, file) {
 /** Whether a file does more when it loads than declare functions and fixed values. */
 function runsOnLoad({ program, imports }) {
   const live = liveNames(program);
-  return atLoad(program).length > 0 || imports.some((item) => !item.typeOnly && (item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some((part) => part.importKind !== 'type' && live.has(part.local.name))));
+  return atLoad(program).length > 0 || imports.some((item) => !item.typeOnly && (loadsOnly(program, item) || item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some((part) => part.importKind !== 'type' && live.has(part.local.name))));
 }
 /** Why Markdown would lose its look, when the app's mdx-components file gives it elements of its own. */
 export function replacesElements({ project, moved }) {

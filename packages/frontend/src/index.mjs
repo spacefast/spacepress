@@ -103,8 +103,8 @@ function cssModules(root) {
     if (seen.has(file)) return '';
     seen.add(file);
     const text = read(file);
-    const near = [...text.matchAll(/(?:@(?:reference|import|config|plugin|use|forward)|from)\s+["'](\.[^"']+)["']/g)].map(([, name]) => path.resolve(path.dirname(file), name));
-    return [text, ...near.flatMap((name) => [name, `${name}.css`, `${name}.scss`, path.join(path.dirname(name), `_${path.basename(name)}.scss`)]).filter((name) => existsSync(name)).map((name) => written(name, seen))].join('\n');
+    const near = [...text.matchAll(/(?:(?:@(?:reference|import|config|plugin|use|forward)|\bfrom|\bimport)\s*(?:url\(\s*)?|\brequire\(\s*)["']?(\.[^"')\s]+)/g)].map(([, name]) => path.resolve(path.dirname(file), name));
+    return [text, ...near.flatMap((name) => [...['', '.css', '.scss', '.js', '.cjs', '.mjs', '.ts', '/index.js', '/index.ts'].map((end) => name + end), path.join(path.dirname(name), `_${path.basename(name)}.scss`)]).filter((name) => existsSync(name)).map((name) => written(name, seen))].join('\n');
   };
   let project;
   try { project = JSON.parse(read(path.join(root, 'package.json'))).name; } catch { /* it has none */ }

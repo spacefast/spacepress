@@ -12,6 +12,7 @@ import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
+import { outside } from './starts.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { Project, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { finishDocument } from './route.mjs';
@@ -250,7 +251,7 @@ function scripts(state, before) {
     let last = '';
     for (const part of command.split(/(\s*(?:&&|\|\||;|\||(?<!>)&(?![>\d]))\s*)/)) {
       if (/^\s*(&&|\|\||;|\||&)\s*$/.test(part)) { last = part; continue; }
-      const found = /^((?:[A-Z_]\w*=\S+\s+|cross-env\s+|(?:npx|pnpm|bunx|yarn)\s+(?:exec\s+)?)*)(next|vite|vinxi|tsr|tsc|node)(?=\s|$)\s*(.*)$/.exec(part.trim());
+      const found = /^((?:[A-Z_]\w*=\S+\s+|cross-env\s+|(?:npx|pnpm|bunx|yarn|bun)\s+(?:(?:exec|run|--bun)\s+)*)*)(next|vite|vinxi|tsr|tsc|node)(?=\s|$)\s*(.*)$/.exec(part.trim());
       let now = part;
       if (found) {
         const [, , tool, rest] = found;
@@ -488,10 +489,11 @@ export async function importApp(args, version) {
       if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
       throw new Error(`The importer failed on code it didn't expect: ${error.message}. Nothing was changed. Please report this with ${error.stack.split('\n')[1]?.trim()}`);
     }
-    const report = { framework: state.framework, status: state.blocks.length ? 'refused' : flags.has('--dry-run') ? 'dry-run' : 'imported', pages: state.routes.map((route) => route.path).sort(), browserComponents: [...state.islands.keys()].map((key) => key.split('#').slice(0, 2).join('#')), problems: state.blocks, notes: state.notes, removed: state.remove };
+    const report = { framework: state.framework, status: state.blocks.length ? 'refused' : flags.has('--dry-run') ? 'dry-run' : 'imported', pages: state.routes.map((route) => route.path).sort(), browserComponents: [...state.islands.keys()].map((key) => key.split('#').slice(0, 2).join('#')), problems: state.blocks, notes: state.notes, removed: state.remove, outside: outside(state.project) };
+    const notice = `\nNot part of this import:\n  ${report.outside.text}\n`;
     if (state.blocks.length) {
       if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-      say(`\nThis ${state.framework} app can't be imported yet. Nothing was changed.\n\n${state.blocks.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}\nFix ${state.blocks.length === 1 ? 'this' : 'these'} and run the command again, or give this list to your coding agent.\n`);
+      say(`\nThis ${state.framework} app can't be imported yet. Nothing was changed.\n\n${state.blocks.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}\nFix ${state.blocks.length === 1 ? 'this' : 'these'} and run the command again, or give this list to your coding agent.\n${notice}`);
       return 2;
     }
     if (!flags.has('--dry-run')) {
@@ -507,7 +509,7 @@ export async function importApp(args, version) {
     }
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}`);
+    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}${notice}`);
     return 0;
   } finally { settle(); await rm(scratch, { recursive: true, force: true }); }
 }

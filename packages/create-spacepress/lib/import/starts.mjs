@@ -1,198 +1,237 @@
-// What starts the site. A command can load a check before Next.js, or run a server of its own that has one.
-// So every start command must be one of a few known forms, and anything else is refused.
-import { isScript } from './project.mjs';
+// What the scripts in package.json start. A check that runs there before Next.js, or beside it, would be lost, so
+// each script that starts the site has to be understood completely. What isn't is refused.
+import { realpathSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { isScript, manifestAt } from './project.mjs';
 
-/** Splits shell text into commands, each a list of words without quotes. */
-export function commands(text) {
-  const out = [[]];
-  let word;
-  let quote = '';
-  const end = () => { if (word !== undefined) out.at(-1).push(word); word = undefined; };
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (quote) { if (char === quote) quote = ''; else word += char; continue; }
-    if (char === '"' || char === '\'') { quote = char; word ??= ''; continue; }
-    if (char === '\\' && text[i + 1] === '\n') { i++; end(); continue; }
-    // `2>&1` and `>&2` aren't separators.
-    if (/[;\n|]/.test(char) || (char === '&' && !/>$/.test(word ?? '') && text[i + 1] !== '>')) { end(); if (out.at(-1).length) out.push([]); continue; }
-    if (/\s/.test(char)) end(); else word = (word ?? '') + char;
-  }
-  end();
-  return out.filter((words) => words.length);
-}
-
-/** Settings that change nothing about who may see a page. */
-const PLAIN_ENV = /^(NODE_ENV|PORT|HOST|HOSTNAME|TZ|BROWSER|FORCE_COLOR|NEXT_TELEMETRY_DISABLED|NODE_NO_WARNINGS|WATCHPACK_POLLING|NEXT_OTEL_\w+)=/;
+/** Programs that run a file, or tasks written in one. */
+const RUNS_CODE = /^(node|nodejs|deno|tsx|ts-node[\w-]*|vite-node|nodemon|pm2[\w-]*|forever|jiti|esno|babel-node|zx|(ba|z|da)?sh|env|exec|turbo|nx|lerna|wireit|gulp|grunt|jake|nps|moon|rush|nest|node-dev|srvx)$/;
+const LAUNCHERS = /^(npm|npx|pnpm|pnpx|yarn|bun|bunx|next|vite|cross-env|srvx)$/;
+const CODE = ['', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.sh', '.bash', '/index.js', '/index.ts'];
+const VERBS = /^(dev|build|start|preview|lint|info|export|telemetry|typegen|upgrade|analyze|optimize|experimental-[\w-]+)$/;
+const isCode = (file) => /\.([cm]?[jt]sx?|sh|bash|py|rb|php)$|(^|\/)[^./]+$/.test(file);
+/** Variables that change which programs run, whatever is written after them. */
+const LOADS = /^(PATH|HOME|NODE_PATH|LD_\w+|DYLD_\w+|BASH_ENV|BUN_\w+|YARN_\w+|p?npm_config_\w+)$/i;
 /** Options of `next` and `vite` that take a value. */
-const VALUED = /^(-p|--port|-H|--hostname|--host|--keepAliveTimeout|--experimental-https-(key|cert|ca))$/;
-const FLAGS = { next: /^--(turbo|turbopack|webpack|inspect|experimental-https|no-lint|debug|profile|disable-source-maps)$/, vite: /^--(open|strictPort|host|force)$/ };
-/** Tools that prepare something and leave, or run beside the site. The converted script keeps them. */
-const BESIDE = [/^prisma (generate|migrate deploy|migrate dev|db push)\b/, /^drizzle-kit (generate|migrate|push)\b/, /^(rm|rimraf|mkdir|echo|sleep|tee|pino-pretty|tsc)( |$)/, /^convex dev\b/, /^docker(-| )compose( (-f|--file) \S*compose[\w.-]*\.ya?ml)* (up|build|down)( (-d|--build|--detach|--wait))*$/, /^next-sitemap$/];
-const RUNNERS = /^(npx|pnpx|bunx|cross-env|exec|dumb-init|tini|--)$/;
+const VALUED = /^(-[pH]|--(port|hostname|host|keepAliveTimeout|experimental-https-(key|cert|ca)|experimental-build-mode|debug-build-paths|mode|logLevel))$/;
 
-/** Checks the start commands of one app. `scripts` are package.json's, which can name each other. */
-class Starts {
-  constructor(project) { this.project = project; this.scripts = project.manifest.scripts ?? {}; this.reached = new Set(); }
-  /** Whether every command in the text is known. `built` says that Next.js's own server.js is copied in. */
-  all(text, built) { return commands(text).every((words) => this.known(words, built)); }
-  named(name) { if (this.reached.has(name)) return true; this.reached.add(name); return Object.hasOwn(this.scripts, name) && (name === 'build' || this.all(this.scripts[name])); }
-  known(list, built = false) {
-    let words = list.filter((word) => !/^\d?>>?(&\d|\S*)$/.test(word));
-    while (words.length && (RUNNERS.test(words[0]) || PLAIN_ENV.test(words[0]))) words = words.slice(1);
-    if (!words.length) return true;
-    // `$(node guard.js)` runs something else first.
-    if (words.some((word) => /\$\(|`/.test(word))) return false;
-    words = [words[0].replace(/^\/(usr\/(local\/)?)?s?bin\//, ''), ...words.slice(1)];
-    if (RUNNERS.test(words[0])) return this.known(words.slice(1), built);
-    const [tool, verb] = words;
-    if (tool === 'bun' && built && words.length === 2 && /^(\.\/)?server\.js$/.test(verb)) return true;
-    const text = words.join(' ');
-    if (/^(yarn|pnpm)$/.test(tool) && verb && !Object.hasOwn(this.scripts, verb) && !/^(run|start|install|--)/.test(verb)) return this.known(words.slice(verb === 'exec' ? 2 : 1), built);
-    if (/^(npm|yarn|pnpm|bun)$/.test(tool)) {
-      if (/^(ci|install)$/.test(verb)) return true;
-      const [name, ...rest] = verb === 'run' ? words.slice(2) : words.slice(1);
-      return Boolean(name) && this.named(name) && rest.every((word) => /^(--|-p|--port|\d+)$/.test(word));
-    }
-    if (/^(npm-run-all|run-p|run-s)$/.test(tool)) return words.slice(1).every((word) => /^(-[psl]+|--(parallel|sequential|print-label))$/.test(word) || this.group(word));
-    if (tool === 'concurrently') return words.slice(1).every((word) => /^(-r|--raw|-k|--kill-others)$/.test(word) || (word.startsWith('npm:') ? this.group(word.slice(4)) : !word.startsWith('-') && this.all(word)));
-    if (/^(ba)?sh$/.test(tool)) return verb === '-c' && words.length === 3 && this.all(words[2], built);
-    // TinaCMS's own content server, and the command it runs beside it.
-    if (tool === 'tinacms') return verb === 'server:start' && words[2] === '-c' && words.length === 4 && this.all(words[3]);
-    if (tool === 'next' || tool === 'vite') return this.framework(tool, words.slice(1));
-    // What the framework's own build writes.
-    if (/^(node|bun)$/.test(tool) && words.length === 2) return /^(\.\/)?(\.next\/standalone\/server\.js|\.output\/server\/index\.mjs)$/.test(verb) || (this.project.dependency('next') === undefined && /^(\.\/)?dist\/server\/(server|index)\.js$/.test(verb)) || (built && /^(\.\/)?server\.js$/.test(verb));
-    if (/^srvx --prod -s \.\.\/client dist\/server\/(server|index)\.js$/.test(text)) return true;
-    if (/^serve(@[\w.]+)?$/.test(tool)) return words.includes('out') && words.slice(1).every((word) => /^(out|-s|-n|-l|-p|\d+)$/.test(word));
-    // Its own file is judged with the other host settings.
-    if (tool === 'nginx') return true;
-    return BESIDE.some((form) => form.test(text));
+/**
+ * The commands in a script, each a list of words without quotes, or undefined when any of it isn't plain. Plain is
+ * words, whole quotes, `&&` between commands, and variables such as $PORT. Nothing here can hide another command.
+ */
+function read(text) {
+  if (/[\\`#\n]|\$(?!\w|\{\w+(:-\w+)?\})/.test(text)) return undefined;
+  const parts = [[]];
+  let rest = text.trim();
+  while (rest) {
+    const next = /^(?:(&&)|((?:"[^"]*"|'[^']*'|[^\s"';&|<>()!~{}]|\$\{[^}]*\})+))(?=\s|&&|$)\s*/.exec(rest);
+    if (!next) return undefined;
+    if (next[1]) parts.push([]); else parts.at(-1).push(next[2].replace(/"([^"]*)"|'([^']*)'/g, (_all, a, b) => a ?? b));
+    rest = rest.slice(next[0].length);
   }
-  group(pattern) { const wanted = new RegExp(`^${pattern.replace(/[^\w*]/g, '\\$&').replace(/\*+/g, '.*')}$`); const names = Object.keys(this.scripts).filter((name) => wanted.test(name)); return names.length > 0 && names.every((name) => this.named(name)); }
-  framework(tool, words) {
-    const rest = /^(dev|start|build|preview)$/.test(words[0]) ? words.slice(1) : words;
-    for (let i = 0; i < rest.length; i++) {
-      if (VALUED.test(rest[i])) { if (rest[i + 1] && !rest[i + 1].startsWith('-')) i++; }
-      else if (VALUED.test(rest[i].split('=')[0]) || FLAGS[tool].test(rest[i])) continue;
-      // Next.js in another folder is another app.
-      else if (tool !== 'next' || !/^(\.\/?|(\.\/)?src\/?)$/.test(rest[i])) return false;
-    }
-    return true;
-  }
+  return parts.every((words) => words.length) ? parts : undefined;
 }
 
-const STARTS = /^(pre|post)?(start|dev|develop|serve|server|preview|prod|production|web|launch|up)([:._-]|$)|[:._-](start|serve|prod|production)$/;
-/** Whether a script starts Next.js, whatever its name. */
-const runsNext = (text) => /\bnext\s+(dev|start)\b/.test(text) || commands(text).some((words) => { const rest = words.slice(words.findIndex((word) => !RUNNERS.test(word) && !/^\w+=/.test(word))); return rest[0] === 'next' && (!rest[1] || rest[1].startsWith('-')); });
-const SERVES = /(^|[\s;&|"'/])(node|bun|deno|ts-node|tsx|nodemon|pm2|forever)\s/;
-const HOSTS = /(^|\/)((docker-)?compose[\w.-]*\.ya?ml|app\.ya?ml|render\.ya?ml|heroku\.yml|fly[\w.]*\.toml|railway\.(json|toml)|nixpacks\.toml|[\w.@-]+\.service|(deployment|deploy|statefulset|pod|cronjob|values)[\w.-]*\.ya?ml)$|(^|\/)(k8s|kubernetes|helm|charts|manifests|\.do|\.platform)\/.*\.ya?ml$/i;
-const DOCKER = /(^|\/)([\w.-]*\.)?(Dockerfile|Containerfile)([.-][\w.-]*)?$/i;
-/** Every file that can say how the site starts or who gets in, whatever folder or link it is behind. */
-export const deploys = (file) => PM2.test(file) || (!/\.([cm]?[jt]sx?|mdx?|css|s[ac]ss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|html?|txt|map)$/i.test(file) && (DOCKER.test(file) || HOSTS.test(file) || PROXY.test(file) || SHELL.test(file)));
-const PM2 = /(^|\/)(ecosystem[\w.-]*\.(c?js|json|ya?ml)|pm2[\w.-]*\.(c?js|json|ya?ml)|process\.(json|ya?ml))$/;
-const SHELL = /(^|\/)(Procfile[\w.]*|(GNU)?Makefile|justfile|[\w.-]+\.(sh|bash))$/i;
-const PROXY = /(^|\/)[\w.-]*(nginx|caddy|apache|httpd|haproxy|traefik|envoy|ingress)[\w.-]*$|(^|\/)(nginx|caddy|apache2?|httpd|haproxy|traefik|envoy)\/|(^|\/)(app\.ya?ml|\.htaccess|\.htpasswd)$/i;
-/** A rule that lets some visitors in and keeps others out, in any of those files' languages. */
-const AUTH = /auth|htpasswd|login|sign-?in|jwt|oidc|saml|password|\b(deny|allow|satisfy|forbid|forbidden|respond|abort)\b|\b40[13]\b|require\s+(valid-user|user|group|ip|host|all)|verify_client|client_auth|white-?list|allow-?list|remote_ip|\bacl\b/i;
-/** The same in files that also hold passwords of databases and the like. */
-const GATE = /(basic|forward|digest)-?_?auth|auth[-_](url|signin|type|secret|realm|request)|oauth2?-proxy|source-range|ip-?(white|allow)-?list|middlewares/i;
+/** The first Node.js option that may load more code. */
+const loader = (options) => options.find((option) => !/^--[a-z][\w-]*(=[\w.,:/-]*)?$/.test(option) || /require|import|load|eval|print|config|env-file|condition|snapshot|run|test/.test(option.split('=')[0]));
+/** What is wrong with a NAME=value setting, if anything. */
+function setting(word) {
+  const [, name, value] = /^(\w+)=(.*)$/s.exec(word);
+  if (LOADS.test(name)) return `sets ${name}, which can change what runs`;
+  if (name === 'NODE_OPTIONS') { const option = loader(value.split(/\s+/).filter(Boolean)); if (option) return `gives Node.js the option ${option}, which can load more code`; }
+  return undefined;
+}
 
-/** What each stage of a Dockerfile runs: ENTRYPOINT with CMD after it. */
-function image(text) {
-  const stages = new Map();
-  let at = {};
-  const all = [at];
-  for (const line of text.replace(/^\s*#.*$/gm, '').replace(/\\\r?\n/g, ' ').split('\n')) {
-    const [, name, value] = /^\s*(FROM|CMD|ENTRYPOINT)\s+(.*?)\s*$/i.exec(line) ?? [];
-    if (!name) continue;
-    if (/from/i.test(name)) {
-      const [from, as] = value.replace(/^--\S+\s+/, '').split(/\s+as\s+/i);
-      all.push(at = { ...stages.get(from) });
-      if (as) stages.set(as, at);
-      continue;
-    }
-    let list;
-    try { list = JSON.parse(value); } catch { /* the shell's form */ }
-    at[name.toUpperCase()] = Array.isArray(list) ? [list.map(String)] : commands(value);
-    if (/entrypoint/i.test(name)) delete at.CMD;
+/** The programs the app's packages bring, and whether each is the project's own code. */
+const brought = new WeakMap();
+function toolsOf(project) {
+  if (brought.has(project)) return brought.get(project);
+  const tools = new Map();
+  for (const [name, from] of Object.entries({ ...project.manifest.devDependencies, ...project.manifest.optionalDependencies, ...project.manifest.dependencies })) {
+    const plain = name.replace(/^@[^/]+\//, '');
+    // `file:./tools/gate` is the project's own code, and so is a linked workspace.
+    let own = /^(file|link|portal|workspace):|^(\.{1,2}|~)?\//.test(from);
+    let bin = Object.fromEntries((NAMED[name] ?? [plain]).map((tool) => [tool, '']));
+    try { const home = join(project.root, 'node_modules', name); own ||= !/[\\/]node_modules[\\/]/.test(realpathSync(home)); bin = manifestAt(home).bin ?? {}; } catch { /* not installed: it can only be called by its own name */ }
+    for (const tool of typeof bin === 'string' ? [plain] : Object.keys(bin)) tools.set(tool, own ? 'own' : 'package');
   }
-  return all.flatMap(({ ENTRYPOINT: before, CMD: after }) => before?.length === 1 && after?.length === 1 ? [[...before[0], ...after[0]]] : [...(before ?? []), ...(after ?? [])]);
+  for (const tool of Object.keys(typeof project.manifest.bin === 'object' ? project.manifest.bin : {})) tools.set(tool, 'own');
+  brought.set(project, tools);
+  return tools;
 }
-const KEYS = /^(\s*)(?:-\s+)?["']?([\w-]+)["']?\s*[:=]\s*(.*)$/;
-const COMMAND = /^(command|entrypoint|args|startCommand|start_command|run_command|dockerCommand|cmd|ExecStart\w*)$/;
-/** The commands that a YAML, TOML, JSON or systemd file gives, by the usual names of the setting. */
-function settings(text) {
-  const lines = text.replace(/^\s*;.*$/gm, '').split(/\r?\n/);
-  const found = [];
-  // Fly's [processes] and Heroku's `run:` name each process as they like.
-  let processes = false;
-  lines.forEach((line, i) => {
-    if (/^\s*\[/.test(line) && !line.includes('=')) processes = /^\s*\[processes\]/.test(line);
-    else if (/^\S/.test(line) && /:\s*$/.test(line)) processes = /^run:/.test(line);
-    const [, space, key, raw] = KEYS.exec(line) ?? [];
-    if (!key || !(processes || COMMAND.test(key))) return;
-    const value = raw.replace(/\s+#.*$/, '').replace(/,\s*$/, '').trim();
-    let words;
-    if (value.startsWith('[')) { let whole = value; for (let next = i + 1; !whole.includes(']') && next < lines.length; next++) whole += ` ${lines[next].trim()}`; words = [...whole.slice(1, whole.lastIndexOf(']')).matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s,"']+)/g)].map(([, a, b, c]) => a ?? b ?? c); } else if (!value || /^[|>][-+]?$/.test(value)) {
-      const inner = [];
-      for (let next = i + 1; next < lines.length; next++) { const row = lines[next]; const deep = /^\s*/.exec(row)[0].length; if (row.trim() && (deep < space.length || (deep === space.length && !/^\s*-\s/.test(row)))) break; if (row.trim()) inner.push(row.trim()); }
-      if (value) words = commands(inner.join('\n')); else if (inner.length && inner.every((row) => /^-\s/.test(row) && !/^-\s+[\w-]+:\s/.test(row))) words = inner.map((row) => row.slice(1).trim().replace(/^(["'])(.*)\1$/, '$2')); else return;
-    } else words = commands(value.replace(/^(["'])(.*)\1$/, '$2'));
-    if (!words.length) return;
-    const list = Array.isArray(words[0]) ? words : [words];
-    // `command` and `args`, or `entrypoint` and `command`, are one command.
-    const last = found.at(-1);
-    if (last?.space === space.length && last.list.length === 1 && list.length === 1 && ((key === 'args' && last.key === 'command') || (key === 'command' && last.key === 'entrypoint'))) last.list = [[...last.list[0], ...list[0]]];
-    else found.push({ key, space: space.length, list });
-  });
-  return found.flatMap(({ list }) => list);
-}
-/** A database or cache beside the site. */
-const DATABASE = /^(redis|valkey|keydb)-server$|^(postgres|mysqld|mariadbd|mongod|memcached)$/;
 
-const HOW = 'It may check visitors before the site answers, and WordPress wouldn\'t run it. Move the check into `export const access`. If it isn\'t one, start the site with the framework\'s own command, and give other tools a script of their own';
-const NODE_OPTIONS = 'this gives Node.js options or a shell for every command, which can load a check before the site starts. Move the check into `export const access`, then remove the setting';
-/** Refuses each command that starts the site in a way the importer doesn't know. */
-export function startCommands(plan, plain) {
+/** Commands whose package has another name, for an app that isn't installed. */
+const NAMED = { typescript: ['tsc'], 'npm-run-all': ['npm-run-all', 'run-p', 'run-s'], 'npm-run-all2': ['npm-run-all', 'run-p', 'run-s'], 'dotenv-cli': ['dotenv'], 'react-email': ['email'], '@graphql-codegen/cli': ['graphql-codegen'], '@tinacms/cli': ['tinacms'], '@tanstack/router-cli': ['tsr'] };
+/** Commands that write JavaScript, so perhaps over the framework's own server. */
+const WRITES = /\b(tsup|tsdown|unbuild|esbuild|rollup|rolldown|webpack|swc|babel|ncc|cp|mv|cpx|copyfiles|shx)\b/;
+
+class Scripts {
+  constructor(project) {
+    this.project = project;
+    this.all = project.manifest.scripts ?? {};
+    this.seen = new Set();
+    /** The arguments of each `next` command found on the way. */
+    this.next = [];
+    /** Built servers that are started, and every other command that runs. */
+    this.outputs = [];
+    this.ran = [];
+    this.tools = toolsOf(project);
+  }
+
+  /** Why a script can't be followed, with the ones npm runs before and after it. `more` is what `--` adds. */
+  script(name, more = []) {
+    const key = [name, ...more].join(' ');
+    if (this.seen.has(key)) return undefined;
+    this.seen.add(key);
+    if (!Object.hasOwn(this.all, name)) return `runs a "${name}" script that isn't there`;
+    const inside = (own, extra) => { const why = Object.hasOwn(this.all, own) && this.text(this.all[own], extra); return why ? `${why} (in the "${own}" script)` : undefined; };
+    return first([inside(`pre${name}`), this.text(this.all[name], more), inside(`post${name}`)]);
+  }
+  text(text, more = []) {
+    const parts = read(text);
+    if (!parts) return `has \`${text}\`, which holds more than plain commands joined by &&`;
+    parts.at(-1).push(...more);
+    return first(parts.map((words) => this.command(words)));
+  }
+  command(list) {
+    let words = list;
+    for (let i = 0; i < words.length && (/^\w+=/.test(words[i]) || (words[i] === 'cross-env' && this.tools.get('cross-env') !== 'own')); i++) { const why = words[i] !== 'cross-env' && setting(words[i]); if (why) return why; if (!/^\w+=|^cross-env$/.test(words[i + 1] ?? '')) { words = words.slice(i + 1); break; } }
+    const [called, ...args] = words;
+    if (!called) return undefined;
+    const tool = called.replace(/^(\.\/)?node_modules\/\.bin\//, '');
+    if (!/^(node|srvx|npm|npx|pnpm|pnpx|yarn|bun|bunx)$/.test(tool)) this.ran.push(words.join(' '));
+    if (this.tools.get(tool) === 'own') return `runs ${tool}, which is this project's own code`;
+    if (tool === 'next' || tool === 'vite') return this.framework(tool, args);
+    if (/^(npm|pnpm|yarn|bun)$/.test(tool)) return this.manager(tool, args.filter((word) => !/^(-s|--silent|--bun)$/.test(word)));
+    if (/^(npx|pnpx|bunx)$/.test(tool)) {
+      const [name = '', ...rest] = args.filter((word) => !/^(-y|--yes|--no-install|--bun)$/.test(word));
+      return name ? this.command([name.replace(/(?<=.)@[\w.^~-]+$/, ''), ...rest]) : `runs ${tool} with nothing to run`;
+    }
+    if (tool === 'node') {
+      const rest = args.filter((word) => !/^--env-file(-if-exists)?=\.env[\w.]*$/.test(word));
+      const at = rest.findIndex((word) => !word.startsWith('-'));
+      if (at >= 0 && !loader(rest.slice(0, at)) && /^(\.\/)?node_modules\/(next\/dist\/bin|\.bin)\/next$/.test(rest[at])) return first([rest.length < args.length && this.variables(), this.command(['next', ...rest.slice(at + 1)])]);
+      return first([rest.length < args.length && this.variables(), this.output(rest)]);
+    }
+    // TanStack Start's own templates start this way.
+    if (tool === 'srvx' && args.slice(0, -1).join(' ') === '--prod -s ../client') return this.output(args.slice(-1));
+    if (RUNS_CODE.test(tool)) return `runs ${tool}, which can run any code`;
+    if (this.tools.get(tool) !== 'package') return `runs ${tool}, which isn't a tool from this app's dependencies`;
+    if (/^(npm-run-all|run-[ps])$/.test(tool)) return first(args.filter((word) => !/^(-[psl]+|--(parallel|sequential|serial|print-label))$/.test(word)).map((word) => this.group(word)));
+    if (tool === 'concurrently') return first(args.map((word, i) => /^(-[rk]|--(names|prefix-colors|prefix)=.*|--(raw|kill-others|kill-others-on-fail)|-[ncp]|--(names|prefix-colors|prefix))$/.test(word) || /^(-[ncp]|--(names|prefix-colors|prefix))$/.test(args[i - 1] ?? '') ? undefined : /^(npm|pnpm|yarn|bun):/.test(word) ? this.group(word.replace(/^\w+:/, '')) : this.text(word)));
+    // A tool can start something itself: `dotenv -- next dev`, `tinacms server:start -c "next dev"`.
+    const at = args.findIndex((word) => LAUNCHERS.test(word) || RUNS_CODE.test(word));
+    const own = at < 0 ? args : args.slice(0, at);
+    return first([...own.map((word, i) => {
+      if (/^--(require|import|preload|(experimental-)?loader)(=|$)/.test(word) || (word === '-r' && /^[./]/.test(own[i + 1] ?? ''))) return `gives ${tool} the option ${word}, which can load more code`;
+      if (/^\w+=/.test(word)) return setting(word);
+      if (/[\s;&|<>()]/.test(word)) return this.text(word);
+      if (/[$*?[]/.test(word)) return `gives ${tool} \`${word}\`, which is worked out when it runs`;
+      // `start-server-and-test start …` runs a script by its name.
+      if (Object.hasOwn(this.all, word)) return this.script(word);
+      if (this.tools.get(word) === 'own') return this.command([word]);
+      return !/^--config(=|$)/.test(word) && own[i - 1] !== '--config' && word.split(/[=,:]/).some((part) => part && this.file(part)) ? `gives ${tool} the file ${word}, which it may run` : undefined;
+    }), at < 0 ? undefined : first([this.variables(), this.command(args.slice(at))])]);
+  }
+  /** Settings in the .env files that a command reads before it starts Node.js. */
+  variables() {
+    for (const file of this.project.files) if (/^\.env[^/]*$/.test(file)) for (const [, name, value] of this.project.read(file).matchAll(/^\s*(?:export\s+)?(\w+)\s*=\s*(.*)$/gm)) if (name === 'NODE_OPTIONS' || LOADS.test(name)) { const why = setting(`${name}=${value.trim().replace(/^(['"])(.*)\1$/, '$2')}`); if (why) return `reads ${file}, which ${why}`; }
+    return undefined;
+  }
+  /** A code file of the project that a word names, with or without its extension. */
+  file(word) { const path = posix.normalize(word); return CODE.map((end) => path + end).find((name) => this.project.has(name) && isCode(name)); }
+  manager(tool, args) {
+    const [verb, ...rest] = args;
+    if (!verb) return `runs ${tool} install, which can run more scripts`;
+    if (tool === 'bun') { const why = this.variables(); if (why) return why; }
+    // npm reads the options before `--` itself, and some of them load code.
+    const option = tool === 'npm' && rest.slice(0, rest.includes('--') ? rest.indexOf('--') : undefined).find((word) => word.startsWith('-') && word !== '--if-present');
+    if (option) return `gives npm the option ${option}`;
+    const plus = (list) => list.filter((word, i) => word !== '--' || list.indexOf('--') !== i);
+    if (verb === 'run' || verb === 'run-script') return Object.hasOwn(this.all, rest[0] ?? '') || tool === 'npm' ? this.script(rest[0], plus(rest.slice(1))) : this.command(rest);
+    if (verb === 'exec' || verb === 'dlx') return this.command(rest[0] === '--' ? rest.slice(1) : rest);
+    if (tool === 'npm') return /^(start|test)$/.test(verb) ? this.script(verb, plus(rest)) : `runs npm ${verb ?? ''}, which the importer can't follow`;
+    return Object.hasOwn(this.all, verb ?? '') ? this.script(verb, plus(rest)) : this.command(args);
+  }
+  /** `dev:*`, as run-p and concurrently read it. */
+  group(word) {
+    if (/[^\w:.*-]/.test(word)) return `runs scripts by \`${word}\`, which the importer can't follow`;
+    const wanted = new RegExp(`^${word.replace(/[.-]/g, '\\$&').replace(/\*+/g, '.*')}$`);
+    const names = Object.keys(this.all).filter((name) => wanted.test(name));
+    return names.length ? first(names.map((name) => this.script(name))) : `runs a "${word}" script that isn't there`;
+  }
+  framework(tool, args) {
+    const verb = VERBS.test(args[0] ?? '') ? args[0] : 'dev';
+    const folder = folderOf(verb === args[0] ? args.slice(1) : args);
+    if (tool === 'next') this.next.push([verb, folder]);
+    if (args.some((word) => /^(-c|--config|--configLoader)(=|$)/.test(word))) return `gives ${tool} another config`;
+    return !/^(dev|start|build|preview)$/.test(verb) || !folder || (tool === 'next' && folder === 'src') ? undefined : `runs ${tool} in ${folder}, which is another app`;
+  }
+  /** `node .output/server/index.mjs` runs the framework's own server, when nothing but its build can write that file. */
+  output(args) {
+    const [file, ...rest] = args;
+    const tanstack = this.project.dependency('next') === undefined;
+    const known = !rest.length && (tanstack ? /^(\.\/)?(\.output\/server\/index\.mjs|dist\/server\/(server|index)\.js)$/ : /^(\.\/)?\.next\/standalone\/server\.js$/).test(file ?? '');
+    if (!known) return 'runs a file with node, which may check visitors';
+    this.outputs.push(file);
+    return undefined;
+  }
+  /** Whether TypeScript writes JavaScript here. Another config, or none that says otherwise, may. */
+  emits(text) {
+    return text.split('&&').some((part) => /\btsc\b/.test(part) && !/--noEmit\b(?!\s+false)/.test(part) && (/\s(-p|-b|--project|--build|--outDir|--noEmit)\b/.test(part) || !this.project.has('tsconfig.json') || !/^\s*"noEmit"\s*:\s*true/m.test(this.project.read('tsconfig.json'))));
+  }
+  /** Whether anything but the framework's build may have written the server that was started. */
+  written() {
+    if (!this.outputs.length) return undefined;
+    const build = new Scripts(this.project);
+    const unknown = Object.hasOwn(this.all, 'build') ? build.script('build') : 'has no build';
+    return !unknown && ![...Object.values(this.all), ...this.ran].some((text) => WRITES.test(text) || this.emits(text)) ? undefined : `runs ${this.outputs[0]}, and another command may write its own code there`;
+  }
+}
+const first = (list) => list.find(Boolean) || undefined;
+/** The folder `next` or `vite` is given, or undefined for the project's own. */
+const folderOf = (args) => { const word = args.find((item, i) => !item.startsWith('-') && !VALUED.test(args[i - 1] ?? '')); return word === undefined ? undefined : posix.normalize(word).replace(/\/$/, '').replace(/^\.$/, '') || undefined; };
+
+/** Whether a script starts the site, in whatever way it is written. */
+const starts = (text, tool) => new RegExp(`\\b${tool}(@\\S+)?\\s+(dev|start)\\b|(^|&&|[;&|"'(])\\s*(\\w+=\\S*\\s+|(npx|pnpx|bunx|yarn|pnpm|bun|--bun|exec|run|cross-env)\\s+)*${tool}(?![\\w:.@/-]|\\s+(?!(dev|start)\\b)${VERBS.source.slice(1, -1)}(\\s|$))`).test(text);
+
+const HOW = 'If it checks visitors, WordPress wouldn\'t run that check: move it into `export const access`. Otherwise start the site with the framework\'s own command, and give the rest a script of its own';
+/** Refuses each script that starts the site in a way that can't be followed, and names the others that run the project's code. */
+export function startScripts(plan) {
   const { project } = plan;
-  const starts = new Starts(project);
-  for (const [name, text] of Object.entries(starts.scripts)) {
-    if (!(STARTS.test(name) || runsNext(text) || (/^deploy/.test(name) && SERVES.test(text)))) continue;
-    if (!starts.all(text)) plan.block('package.json', `the "${name}" script runs \`${text}\`, which isn't a start command the importer knows. ${HOW}`);
+  const scripts = Object.entries(project.manifest.scripts ?? {});
+  const others = [];
+  const followed = new Set();
+  const names = new Scripts(project);
+  for (const [name, text] of scripts) {
+    const own = name === 'start' && text.split(/\s+/).map((word) => word.replace(/^\.\//, '')).find((word) => project.has(word) && isScript(word));
+    if (own) plan.block(own, 'the "start" script runs this file. Move what it does into the app, then delete it');
+    if (/^(dev|start)$/.test(name) || starts(text, plan.framework === 'Next.js' ? 'next' : 'vite')) {
+      const all = new Scripts(project);
+      const why = all.script(name) ?? all.written();
+      for (const key of all.seen) followed.add(key.split(' ')[0]);
+      if (why) plan.block('package.json', `the "${name}" script ${why}. ${HOW}`);
+    } else if (text.split(/[\s"'=;&|()]+/).some((word, i, all) => /^(node|deno|tsx|ts-node|nodemon|pm2|(ba|z)?sh)$/.test(word) || ((/[./]/.test(word) || (/^(bun|run)$/.test(all[i - 1] ?? '') && !Object.hasOwn(names.all, word))) && !/^--config$/.test(all[i - 1] ?? '') && names.file(word)))) others.push(name);
   }
-  const { scripts: _scripts, ...settled } = project.manifest;
-  if (/"node[-_]?options"/i.test(JSON.stringify(settled))) plan.block('package.json', NODE_OPTIONS);
-  if (project.manifest.apps) plan.block('package.json', `\`apps\` tells PM2 how to start the site. ${HOW}`);
-  const unread = [];
-  for (const file of [...project.files, ...project.aside]) {
-    if (/^\.(github|vscode|idea)\/|(^|\/)(node_modules|package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock)$|\.(mdx?|txt|map|css|s[ac]ss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp[34]|webm|zip)$/i.test(file)) continue;
-    if ((isScript(file) && !deploys(file)) || plain(file)) continue;
-    const text = project.read(file);
-    if (text.length > 1_000_000 || text.includes('\0')) continue;
-    const said = text.replace(/^\s*(#|\/\/).*$/gm, '');
-    // `node-options` in .npmrc, `nodeOptions` for pnpm, NODE_OPTIONS in an .env file, `preload` for Bun.
-    if (/\bnode[-_]?options\b/i.test(said) || (/(^|\/)\.npmrc$|pnpm-workspace\.yaml$/.test(file) && /script-?shell/i.test(said)) || (/(^|\/)bunfig\.toml$/.test(file) && /^\s*preload\s*=/m.test(said))) { plan.block(file, NODE_OPTIONS); continue; }
-    if (!deploys(file)) continue;
-    if (PM2.test(file)) { plan.block(file, `this tells a process manager how to start the site. ${HOW}`); continue; }
-    // `X-Frame-Options: DENY` is about frames, not visitors.
-    if (PROXY.test(file) && AUTH.test(said.replace(/X-Frame-Options\W+DENY/gi, ''))) { plan.block(file, 'this has rules about who may visit the site, and WordPress won\'t apply them. Use `export const access` in the pages they protect, then remove them'); continue; }
-    if (GATE.test(said)) { plan.block(file, 'this puts a login or an address check in front of the site, and WordPress won\'t have it. Use `export const access` in the pages it protects, then remove it'); continue; }
-    const list = DOCKER.test(file) ? image(text) : HOSTS.test(file) ? settings(pretty(file, said)) : SHELL.test(file) ? shell(file, said) : undefined;
-    // Next.js's `output: "standalone"` writes a server.js of its own.
-    const built = DOCKER.test(file) && /\.next\/standalone/.test(said) && !project.files.some((name) => /(^|\/)server\.[cm]?[jt]s$/.test(name));
-    const odd = list?.find((words) => !DATABASE.test(words[0]) && !(/^--/.test(words[0]) && !words.some((word) => /^(-r|--(require|import|loader|experimental-loader))\b/.test(word))) && !starts.known(words, built));
-    if (odd) plan.block(file, `it runs \`${odd.join(' ')}\`, which isn't a start command the importer knows. ${HOW}`);
-    else if (PROXY.test(file)) unread.push(file);
-  }
-  if (unread.length) plan.note(unread[0], `the importer didn't read ${unread.length === 1 ? 'this file' : unread.join(', ')}. WordPress won't use ${unread.length === 1 ? 'it' : 'them'}, so check for rules your site needs, such as redirects, headers or who may visit`);
+  // Those that `dev` or `start` runs were read above.
+  const unread = others.filter((name) => !followed.has(name)).map((name) => `"${name}"`);
+  if (unread.length) plan.note('package.json', `${unread.length === 1 ? `the script ${unread[0]} runs` : `the scripts ${unread.join(', ')} run`} code the importer didn't read. If one of them starts the site or checks visitors, move that check into \`export const access\``);
 }
-const pretty = (file, text) => { try { return /\.json$/.test(file) ? JSON.stringify(JSON.parse(text), null, 2) : text; } catch { return text; } };
-/** Whether a command in a shell script or a Makefile runs a server, and not a tool of the project's. */
-const runsServer = (words) => words.some((word, i) => /^(\/\S*\/)?(next|nodemon|pm2|forever)$/.test(word) || (/^(\/\S*\/)?(node|bun|deno|tsx|ts-node)$/.test(word) && words.slice(i + 1).some((next) => /^(-r|--(require|import|loader|experimental-loader)\b.*|\.)$/.test(next) || /(^|\/)(server|app|main|index|start|prod)(\.\w+)*$/.test(next))));
-/** What a Procfile, a shell script or a Makefile runs to start the site. */
-function shell(file, text) {
-  if (/Procfile/i.test(file)) return text.split('\n').flatMap((line) => commands(/^[\w-]+:\s*(.*)$/.exec(line)?.[1] ?? line));
-  const bare = (words) => words.slice(Math.max(0, words.findIndex((word) => !/^(then|else|do|if|[@-]+)$/.test(word)))).map((word, i) => i ? word : word.replace(/^[@-]+(?=\w)/, ''));
-  if (!/makefile|justfile/i.test(file)) return commands(text).map(bare).filter(runsServer);
-  let on = false;
-  return text.replace(/\\\r?\n/g, ' ').split('\n').flatMap((line) => { const target = /^([\w.-]+)[^:=]*:(?!=)/.exec(line)?.[1]; if (target) { on = STARTS.test(target) || /^(run|all)$/.test(target); return []; } return /^\s/.test(line) ? commands(line).map(bare).filter((words) => on || runsServer(words)) : []; });
+/** The folder of each `next` command that serves or builds the site. A script that can't be read is searched for them. */
+export function nextFolders(project) {
+  return Object.values(project.manifest.scripts ?? {}).flatMap((text) => {
+    const scripts = new Scripts(project);
+    if (!read(text) || scripts.text(text)) for (const [, verb, rest] of text.matchAll(/\bnext\s+(dev|build|start)\b([^;&|"'`]*)/g)) scripts.next.push([verb, folderOf(rest.trim().split(/\s+/).filter(Boolean))]);
+    return scripts.next.filter(([verb]) => /^(dev|build|start)$/.test(verb)).map(([, folder]) => folder);
+  });
+}
+
+/** Files that often say how a site starts, or who gets in. They are listed in the notice at the end, and never judged. */
+const OUTSIDE = /(^|\/)((?![^/]*\.[cm]?[jt]s$)[^/]*(docker|containerfile|compose|nginx|caddy|apache|httpd|haproxy|traefik|envoy|supervisor)[^/]*|procfile[^/]*|(gnu)?makefile|justfile|taskfile[^/]*|(ecosystem|pm2|nodemon)[^/]*\.(c?js|mjs|json|ya?ml)|\.ht(access|passwd)|(app|render|heroku|apprunner|amplify)\.ya?ml|(fly|railway|netlify|nixpacks|wrangler|vercel|firebase|now)[^/]*\.(toml|jsonc?)|(sst|open-next)\.config\.\w+|captain-definition|\.?mise\.toml|[^/]*(deployment|ingress|service|task-definition)\.(ya?ml|json)|[^/]+\.(sh|bash|zsh|ps1|bat|cmd|service|tf|conf|vcl|docker))$|(^|\/)(\.?k8s|kubernetes|kustomize|helm|charts?|deploy(ment)?s?|infra(structure)?|terraform|ops|\.ebextensions|\.platform)\/|^\.github\/workflows\/[^/]*deploy/i;
+const TEXT = /\.(mdx?|txt|[jt]sx|css|s[ac]ss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp[34]|webm|zip|map)$|(^|\/)\.dockerignore$/i;
+const APP = /^(src|app|pages|components|lib|content|public)\/.*\.[cm]?[jt]s$/;
+export function outside(project) {
+  const files = project.files.filter((file) => !TEXT.test(file) && !APP.test(file) && (OUTSIDE.test(file) || (/(^|\/)(\.npmrc|\.yarnrc[^/]*|pnpm-workspace\.yaml|bunfig\.toml|\.env[^/]*|package\.json)$/.test(file) && /node[-_]?options|script-?shell|^\s*"?preload|"apps"|"nodemonConfig"/im.test(project.read(file)))));
+  const named = files.length > 12 ? `${files.slice(0, 12).join(', ')} and ${files.length - 12} more` : files.join(', ');
+  return { files, text: `The site moves to WordPress. Logins, address rules, headers and redirects set up outside the app's code don't come along, and this import can't tell which ones you had. Set them up again with \`export const access\` or on the new host. ${files.length ? `These files look like hosting or start-up settings: ${named}. There may be others` : 'It found no files that look like hosting or start-up settings, but there may be some'}, such as at your host or in a folder above this one.` };
 }

@@ -375,7 +375,7 @@ final class WpFiles implements IndexedFileStorage {
 		if ( $for_update && ! $this->db->sqlite() ) {
 			// MySQL 8.0 forbids FOR UPDATE with aggregate functions; sum row sizes after a locking current read.
 			$total = 0;
-			foreach ( $this->db->run( 'SELECT f.size ' . $where . ' FOR UPDATE', $params ) as $r ) {
+			foreach ( $this->db->run_shared( 'SELECT f.size ' . $where . ' FOR UPDATE', $params ) as $r ) {
 				$total += (int) ( $r['size'] ?? 0 );
 			}
 			return $total;

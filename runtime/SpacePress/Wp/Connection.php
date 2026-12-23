@@ -418,8 +418,9 @@ final class Connection {
 
 	/**
 	 * {@see run()} for a row that unrelated requests share (a counter, a lock, a derived index entry)
-	 * and whose new value doesn't depend on anything this transaction read. MariaDB would otherwise
-	 * refuse it as a snapshot conflict whenever another request committed to that row first.
+	 * and whose new value doesn't depend on anything this transaction read, or for a locking read whose
+	 * caller wants the latest committed row and compares it with the snapshot itself. MariaDB would
+	 * otherwise refuse it as a snapshot conflict whenever another request committed to that row first.
 	 *
 	 * @param list<int|float|string|null> $params
 	 * @return list<array<string, mixed>>

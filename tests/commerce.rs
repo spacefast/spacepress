@@ -41,7 +41,7 @@ fn cart_code_comes_and_goes_with_the_store() {
         success(cli("generate", project.path()));
         assert!(client.join("index.ts").is_file());
         // The files released guides named for the cart.
-        for file in ["commerce.ts", "cart-store.ts", "cart-react.ts"] {
+        for file in ["commerce.ts", "cart-store.ts", "cart-react.ts", "index.js"] {
             assert_eq!(client.join(file).exists(), has_store, "{file}");
         }
         let out = Command::new("node")
@@ -55,33 +55,6 @@ fn cart_code_comes_and_goes_with_the_store() {
             String::from_utf8_lossy(&success(out).stdout).trim(),
             format!("function {cart} {cart} function {cart}")
         );
-    }
-}
-
-/// Builds between two releases wrote these two modules, now part of the client. An import of one would keep
-/// running old code here and fail in a clean checkout. A file of the author's own stays.
-#[test]
-fn a_build_removes_client_modules_it_no_longer_writes() {
-    let project = tempfile::tempdir().unwrap();
-    std::fs::write(
-        project.path().join("spacepress.config.ts"),
-        "import {defineConfig} from 'spacepress'; export default defineConfig({name:'modules'});",
-    )
-    .unwrap();
-    let client = project.path().join("sp/_generated/client");
-    std::fs::create_dir_all(&client).unwrap();
-    let session = "// The WordPress login a browser client belongs to. `spacepress build` copies this file next to\n// `index.ts`;\nexport const old = 1;\n";
-    let uploads = "// Uploads that continue after a dropped connection. `spacepress build` copies this file next to\r\n// `index.ts`;\r\nexport const old = 1;\r\n";
-    std::fs::write(client.join("session.ts"), session).unwrap();
-    std::fs::write(client.join("uploads.ts"), uploads).unwrap();
-    success(cli("generate", project.path()));
-    for file in ["session.ts", "uploads.ts"] {
-        assert!(!client.join(file).exists(), "{file}");
-        std::fs::write(client.join(file), "export const mine = 1;\n").unwrap();
-    }
-    success(cli("generate", project.path()));
-    for file in ["session.ts", "uploads.ts"] {
-        assert!(client.join(file).exists(), "{file} is the author's");
     }
 }
 

@@ -1019,7 +1019,11 @@ pub fn api_d_ts(schema: &Schema) -> String {
 ///
 /// `index.ts` is the client, one TypeScript module that imports only types, so an app compiled by `tsc`
 /// misses nothing. `client.js` with `client.d.ts` is the same client for a page without a bundler. `react.ts`
-/// adds the hooks, and in an app with a store the cart's modules name parts of `index.ts`.
+/// adds the hooks, and in an app with a store the cart's modules name parts of `index.ts`. They import it as
+/// `./index.js`, which every TypeScript setup accepts: `tsc` writes that file, and in the sources it is one
+/// that forwards to `index.ts`. A host writes [`INDEX_JS`] only with a changed `index.ts` or when it is
+/// missing: `tsc` without `outDir` puts the compiled client there, and may not do so again. An app without a
+/// store has nothing that needs the file, and gets none: `ts-jest` can't read it.
 pub fn files(schema: &Schema, results: &HashMap<String, Ty>) -> Vec<(String, Vec<u8>)> {
     let own = names(schema).types;
     let descriptor = descriptor(schema);
@@ -1041,6 +1045,8 @@ pub fn files(schema: &Schema, results: &HashMap<String, Ty>) -> Vec<(String, Vec
     ];
     if schema.store.is_some() {
         license.push_str(COMMERCE_NOTICE);
+        // First, so that a write that stopped before `index.ts` is done again.
+        out.insert(0, (INDEX_JS.into(), FORWARD.into()));
         for (file, values, types) in CART_MODULES {
             let types = types.iter().map(|name| {
                 if own.contains(*name) {
@@ -1050,11 +1056,7 @@ pub fn files(schema: &Schema, results: &HashMap<String, Ty>) -> Vec<(String, Vec
                 }
             });
             let names: Vec<String> = values.iter().map(ToString::to_string).chain(types).collect();
-            // Node needs the file's full name, which TypeScript refuses without a setting.
-            let module = format!(
-                "// @ts-ignore\nexport {{ {} }} from \"./index.ts\";\n",
-                names.join(", ")
-            );
+            let module = format!("export {{ {} }} from \"./{INDEX_JS}\";\n", names.join(", "));
             if file == "cart-react.ts" {
                 react.push_str(&format!("\n{module}"));
             }
@@ -1070,6 +1072,8 @@ pub(crate) fn registry_value(c: &Column, insert: bool) -> String {
     value_ts_with(c, insert, &crate::types::json_authored_ty)
 }
 
+pub(crate) const INDEX_JS: &str = "index.js";
+pub(crate) const FORWARD: &str = "export * from \"./index.ts\";\n";
 const COMMERCE_NOTICE: &str = "\nPortions are adapted from Spacefast's Woo Store SDK (@woo/storefront-core),\nhttps://github.com/spacefast/woo-store-sdk, under the MIT License above.\n";
 
 /// A part of the client as `build.rs` makes it from `runtime/client/`: the same for every app.

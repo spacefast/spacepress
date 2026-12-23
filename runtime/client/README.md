@@ -235,8 +235,11 @@ visitor's WordPress login is used, and the client handles its nonce.
 `auth.session()` hands out the held tokens to forward elsewhere.
 
 This folder is MIT (see its LICENSE). It needs no TypeScript settings with `"moduleResolution": "bundler"`.
-Node runs `./sp/_generated/client/index.ts` and `client.js` as they are, by their full names. If you compile
-your app with `tsc` to run it in Node, set `"rewriteRelativeImportExtensions": true`: the hooks and the cart's
-files import `index.ts` by its full name.
+Node runs `./sp/_generated/client/index.ts` and `client.js` as they are, by their full names. An app you compile
+with `tsc` needs no setting for the client either.
+In an app with a store, `index.js` forwards to `index.ts` for the hooks and the cart's files. Jest reads it first,
+so let `ts-jest` transform JavaScript too (`"preset": "ts-jest/presets/js-with-ts"`, with `allowJs`).
+Import either the folder or `client.js` in one app, not both. They are two separate modules, so `watch()`,
+`instanceof SpacePressError` and the default `cart` of one don't work with the client of the other.
 If your app has a type with the name of one of the client's, such as `SignedIn`, that name is your app's here,
 and the client's is `SpacePress$SignedIn`. `react` and `cart-react` export the client's own types by their names.

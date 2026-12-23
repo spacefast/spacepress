@@ -223,6 +223,19 @@ pub enum Phase {
     Runtime,
 }
 
+impl Phase {
+    const ALL: [Phase; 3] = [Phase::Evaluator, Phase::Emitter, Phase::Runtime];
+
+    /// Where the phase's code runs, to finish "isn't supported ..." and "works ...".
+    fn place(self) -> &'static str {
+        match self {
+            Phase::Evaluator => "while the config is evaluated",
+            Phase::Emitter => "in compiled TypeScript",
+            Phase::Runtime => "in installed JavaScript at run time",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Arity {
     pub min: usize,
@@ -235,6 +248,16 @@ pub struct Contract {
     pub evaluator: Option<Arity>,
     pub emitter: Option<Arity>,
     pub runtime: Option<Arity>,
+}
+
+impl Contract {
+    fn accepted(&self, phase: Phase) -> Option<Arity> {
+        match phase {
+            Phase::Evaluator => self.evaluator,
+            Phase::Emitter => self.emitter,
+            Phase::Runtime => self.runtime,
+        }
+    }
 }
 
 const fn arity(min: usize, max: usize) -> Option<Arity> {
@@ -729,12 +752,21 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
         .code(crate::diag::Code::BuildTimeClock)
         .help("compute the time in a hook or use timestamp().defaultNow()"));
     }
-    let accepted = match phase {
-        Phase::Evaluator => c.evaluator,
-        Phase::Emitter => c.emitter,
-        Phase::Runtime => c.runtime,
+    let Some(accepted) = c.accepted(phase) else {
+        // No argument count would be accepted here, so don't blame the arguments.
+        let message = format!("`{surface}.{name}` isn't supported {}", phase.place());
+        let places: Vec<_> = Phase::ALL
+            .into_iter()
+            .filter(|phase| c.accepted(*phase).is_some())
+            .map(Phase::place)
+            .collect();
+        return Err(Diag::new(span, message).help(if places.is_empty() {
+            c.overload.to_string()
+        } else {
+            format!("it works {}: {}", places.join(" and "), c.overload)
+        }));
     };
-    if accepted.is_some_and(|a| (a.min..=a.max).contains(&count)) {
+    if (accepted.min..=accepted.max).contains(&count) {
         return Ok(());
     }
     let message = format!("unsupported overload of `{surface}.{name}` ({count} arguments)");

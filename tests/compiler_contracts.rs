@@ -3702,24 +3702,52 @@ fn configuration_validates_callbacks_before_empty_input_shortcuts() {
 
 #[test]
 fn schema_builders_refuse_discarded_arguments_at_the_call_site() {
-    for expression in [
-        "f.text({}, 1)",
-        "f.text().optional(false)",
-        "f.text().default('x', 1)",
-        "f.json<string>(1)",
-        "f.select(['a'], 1)",
-        "defineConfig({}, 1)",
-        "mutation({}, ()=>1, 1)",
-        "new HttpError(400, 'bad', 'message')",
+    for (expression, message) in [
+        ("f.text({}, 1)", "unsupported overload"),
+        ("f.text().optional(false)", "unsupported overload"),
+        ("f.text().default('x', 1)", "unsupported overload"),
+        ("f.json<string>(1)", "unsupported overload"),
+        ("f.select(['a'], 1)", "unsupported overload"),
+        ("defineConfig({}, 1)", "unsupported overload"),
+        ("mutation({}, ()=>1, 1)", "unsupported overload"),
+        (
+            "new HttpError(400, 'bad', 'message')",
+            "isn't supported while the config is evaluated",
+        ),
     ] {
         let report = refused(format!(
             "import {{f, defineConfig, mutation}} from 'spacepress'; import {{HttpError}} from 'spacepress/server';\nconst invalid = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});"
         ));
         let diagnostic = &report["diagnostics"][0];
-        assert!(
-            diagnostic["message"].as_str().unwrap().contains("unsupported overload"),
-            "{report}"
-        );
+        assert!(diagnostic["message"].as_str().unwrap().contains(message), "{report}");
+        assert_eq!(diagnostic["location"]["line"], 2, "{report}");
+    }
+}
+
+#[test]
+fn configuration_refuses_collection_methods_it_cannot_run() {
+    for (expression, message) in [
+        ("new Set([1]).union(new Set([2]))", "`set.union` isn't supported"),
+        (
+            "new Set([1]).add(2)",
+            "`set.add` isn't supported while the config is evaluated",
+        ),
+        (
+            "new Map([[1, 2]]).set(1, 3)",
+            "`map.set` isn't supported while the config is evaluated",
+        ),
+        (
+            "new Map([[1, 2]]).get()",
+            "unsupported overload of `map.get` (0 arguments)",
+        ),
+        ("new Set([env('TOKEN')]).has('x')", "env() is only allowed"),
+        ("new Map([['x', 1]]).get(env('TOKEN'))", "env() is only allowed"),
+    ] {
+        let report = refused(format!(
+            "import {{defineConfig, env, mutation}} from 'spacepress';\nconst folded = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});"
+        ));
+        let diagnostic = &report["diagnostics"][0];
+        assert!(diagnostic["message"].as_str().unwrap().contains(message), "{report}");
         assert_eq!(diagnostic["location"]["line"], 2, "{report}");
     }
 }
@@ -3797,6 +3825,8 @@ fn unknown_configuration_builtin_properties_are_located_refusals() {
         "typeof /x/.global",
         "typeof [1, 2]['01']",
         "typeof [1, 2]['+1']",
+        "typeof new Set([1]).notReal",
+        "typeof new Map([[1, 2]]).notReal",
     ] {
         let report = refused(format!(
             "import {{defineConfig, mutation}} from 'spacepress';\nconst folded={expression};\nconst __probe = mutation({{}}, ()=>folded); export {{ __probe as probe }}; export default defineConfig({{}});"
@@ -8122,8 +8152,27 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
         (
             "function f() { return 1; }",
             "Object.assign({}, { a: 1 })",
-            "unsupported overload of `Object.assign`",
+            "`Object.assign` isn't supported in compiled TypeScript",
             "build time only",
+        ),
+        // Where a built-in doesn't exist at all, the error doesn't blame the arguments.
+        (
+            "const parsed = Date.parse('2024-01-01');",
+            "parsed",
+            "`Date.parse` isn't supported while the config is evaluated",
+            "it works in compiled TypeScript and in installed JavaScript at run time: text: string",
+        ),
+        (
+            "",
+            "'a'.normalize()",
+            "`string.normalize` isn't supported in compiled TypeScript",
+            "unimplemented native methods are refused",
+        ),
+        (
+            "",
+            "Date.parse('2024-01-01', 1)",
+            "unsupported overload of `Date.parse` (2 arguments)",
+            "accepted contract: text: string",
         ),
     ] {
         std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, mutation}} from 'spacepress';\n{declarations}\nconst __probe = mutation({{}}, ()=>{handler}); export {{ __probe as probe }}; export default defineConfig({{ name:'namespaces' }});")).unwrap();

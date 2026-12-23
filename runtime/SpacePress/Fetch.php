@@ -273,7 +273,7 @@ final class Fetch {
 	 *
 	 * @param array<string, string> $headers
 	 */
-	private static function extract_body( mixed $body, array &$headers, int $max_bytes ): ?string {
+	public static function extract_body( mixed $body, array &$headers, int $max_bytes ): ?string {
 		if ( null === $body || JsUndefined::Value === $body ) {
 			return null;
 		}

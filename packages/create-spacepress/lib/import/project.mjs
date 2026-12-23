@@ -1,0 +1,197 @@
+// The source project on disk: its files, its import aliases and what each module imports.
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
+import { withoutServerBranches } from './constant.mjs';
+import { hosts, uses } from './scope.mjs';
+import { stripFlow } from './types.mjs';
+import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
+
+const IGNORED = new Set(['.spacepress-import-backup', '.spacepress-import-kept', 'node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
+// Build output at the root. The same names are ordinary route folders further down.
+const BUILT = new Set(['dist', 'build', 'out', 'coverage']);
+const SCRIPT = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts'];
+
+function jsonc(text) {
+  // Comments and trailing commas, outside strings only.
+  return JSON.parse(text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, string) => string ?? '').replace(/("(?:\\.|[^"\\])*")|,(\s*[}\]])/g, (_, string, close) => string ?? close));
+}
+
+const isFolder = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
+
+/** A package.json, which may start with a byte order mark. */
+export const manifestAt = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
+export class Project {
+  constructor(root) {
+    this.root = resolve(root);
+    this.cache = new Map();
+    this.renames = new Map();
+    if (!existsSync(join(this.root, 'package.json'))) throw new ImportError(`${this.root} has no package.json. Run this in the app's own folder.`);
+    this.manifest = JSON.parse(this.read('package.json').replace(/^\uFEFF/, ''));
+    this.files = [];
+    this.links = [];
+    const scan = (dir) => {
+      for (const entry of readdirSync(join(this.root, dir), { withFileTypes: true })) {
+        const file = posix.join(dir, entry.name);
+        if (entry.isDirectory()) { if (!IGNORED.has(entry.name) && !(dir === '' && BUILT.has(entry.name))) scan(file); } else if (entry.isFile()) this.files.push(file);
+        // Code behind a link would otherwise be left out without a word, a middleware file included.
+        else if (entry.isSymbolicLink() && !IGNORED.has(entry.name) && !file.split('/').some((part) => part.startsWith('.')) && (/\.([cm]?[jt]sx?|css|s[ac]ss|less|json)$/.test(file) || /^(src\/)?(app|pages)\//.test(file) || isFolder(join(this.root, file)))) this.links.push(file);
+      }
+    };
+    scan('');
+    this.files.sort();
+    this.known = new Set(this.files);
+    this.aliases = this.readAliases();
+  }
+  read(file) { return readFileSync(join(this.root, file), 'utf8'); }
+  json(file) { try { return jsonc(this.read(file)); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); } }
+  has(file) { return this.known.has(file); }
+  dependency(name) { return this.manifest.dependencies?.[name] ?? this.manifest.devDependencies?.[name]; }
+
+  readAliases() {
+    const file = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(this.root, name)));
+    if (!file) return [];
+    let config;
+    try { config = jsonc(this.read(file)); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); }
+    const base = config.compilerOptions?.baseUrl ?? '.';
+    this.base = config.compilerOptions?.baseUrl && posix.normalize(base);
+    return Object.entries(config.compilerOptions?.paths ?? {}).flatMap(([pattern, targets]) =>
+      targets.map((target) => ({ pattern, target: posix.normalize(posix.join(base, target)) })))
+      .sort((a, b) => b.pattern.length - a.pattern.length);
+  }
+
+  /** The project file `specifier` names, or null for a package. Throws for a missing local file. */
+  resolve(from, specifier) {
+    const [bare] = specifier.split('?');
+    const candidates = bare.startsWith('.') ? [posix.join(posix.dirname(from), bare)]
+      : this.aliases.flatMap(({ pattern, target }) => {
+        if (!pattern.includes('*')) return pattern === bare ? [target] : [];
+        const [before, after] = pattern.split('*');
+        return bare.startsWith(before) && bare.endsWith(after) ? [target.replace('*', bare.slice(before.length, bare.length - after.length))] : [];
+      });
+    if (!bare.startsWith('.') && this.base) candidates.push(posix.join(this.base, bare));
+    for (const candidate of candidates) {
+      const stem = candidate.replace(/\.[cm]?jsx?$/, '');
+      const found = [candidate, ...SCRIPT.map((ext) => candidate + ext), ...SCRIPT.map((ext) => stem + ext), ...SCRIPT.map((ext) => `${candidate}/index${ext}`), `${candidate}.d.ts`].find((file) => this.has(file));
+      if (found) return found;
+    }
+    if (/(^|\/)routeTree\.gen(\.ts)?$/.test(bare)) throw new ImportError(`${from}: can't find "${specifier}", which TanStack writes. Run \`npm run ${this.manifest.scripts?.['generate-routes'] ? 'generate-routes' : 'dev'}\` once, then import again`);
+    if (bare.startsWith('.')) throw new ImportError(`${from}: can't find "${specifier}"`);
+    return null;
+  }
+
+  /** The project file a string names from `file`, as an import, an alias or a path from the root. */
+  locate(file, text) {
+    if (this.has(posix.normalize(text))) return posix.normalize(text);
+    try { return this.resolve(file, text); } catch { return null; }
+  }
+
+  module(file) {
+    if (!this.cache.has(file)) this.cache.set(file, this.inspect(file));
+    return this.cache.get(file);
+  }
+
+  /** The module as a browser runs it, without the branches only a server takes. */
+  browserModule(file) {
+    const key = `browser:${file}`;
+    if (!this.cache.has(key)) { const module = this.module(file); const text = withoutServerBranches(this, file); this.cache.set(key, text === module.text ? module : this.inspect(file, text)); }
+    return this.cache.get(key);
+  }
+
+  /** Finds a name's declaration in `file`, following imports between the project's own modules. */
+  scope(file, strict = false, own = true) {
+    return (name) => {
+      const module = this.module(file);
+      module.declared ??= declarations(module.program);
+      if (module.declared.has(name)) {
+        const node = module.declared.get(name);
+        // Another file could change an object it imports. A prop fixed at build time can't risk that.
+        if (strict && !own && /^(Object|Array|New)Expression$/.test(node?.type ?? '')) return undefined;
+        // next/font returns class names. The importer gives the same names to the CSS it writes.
+        const font = node?.type === 'CallExpression' && module.imports.some((item) => /^(next\/font|geist\/font)/.test(item.source) && item.node?.specifiers?.some((specifier) => specifier.local.name === node.callee.name));
+        return { node: font ? { type: 'FontValue', value: fontClasses(name, Boolean(property(node.arguments[0], 'variable'))) } : node, scope: this.scope(file, strict, own) };
+      }
+      for (const item of module.imports) for (const specifier of item.node?.type === 'ImportDeclaration' && item.target && isScript(item.target) ? item.node.specifiers : []) {
+        if (specifier.local.name === name && specifier.type === 'ImportSpecifier') return this.scope(item.target, strict, false)(specifier.imported.name ?? specifier.imported.value);
+      }
+      return undefined;
+    };
+  }
+
+  /** `scope`, minus names that the code around `node` declares for itself. */
+  scopeAt(file, node, strict = false) {
+    const module = this.module(file);
+    module.locals ??= localNames(module.program);
+    const local = module.locals.find((item) => item.start <= node.start && item.end >= node.end)?.names;
+    const outer = this.scope(file, strict);
+    return (name) => local?.has(name) ? undefined : outer(name);
+  }
+
+  /** The app's build gives the package `from` as `to`. */
+  rename(from, to) { this.renames.set(from, to); this.cache.clear(); }
+
+  inspect(file, text = stripFlow(this.read(file), file)) {
+    let program = parseModule(text, file);
+    const scoped = () => {
+      try { uses(program); } catch (error) {
+        if (!/^Duplicate declaration/.test(error.message)) throw new ImportError(`${file}: ${error instanceof RangeError ? 'this file nests code too deeply to read. Split its longest expression' : error.message}`);
+        throw new ImportError(`${file}: ${/"(.*)"/.exec(error.message)?.[1] ?? 'a name'} is both imported and declared in this file. Rename one, or mark the import with \`type\``);
+      }
+    };
+    scoped();
+    if (this.renames.size) {
+      const edits = new Edits(text);
+      const own = hosts(program, /^require$/);
+      walk(program, (node) => {
+        const from = /^(Import|Export)\w*Declaration$|^ImportExpression$/.test(node.type) ? node.source : node.type === 'CallExpression' && (node.callee.type === 'Import' || own.has(node.callee)) ? node.arguments[0] : undefined;
+        if (from?.type === 'StringLiteral' && this.renames.has(from.value)) edits.replace(from.start, from.end, JSON.stringify(this.renames.get(from.value)));
+      });
+      if (edits.list.length) { text = edits.render(); program = parseModule(text, file); scoped(); }
+    }
+    this.getters ??= this.files.some((name) => isScript(name) && /\bget\s+[\w$[#"']+[^\n]*\(\s*\)|__defineGetter__|defineProperty|new Proxy/.test(this.read(name)));
+    program.getters = this.getters;
+    this.converters ??= this.files.some((name) => isScript(name) && /\b(toString|valueOf|toJSON)\s*(\(\s*\)\s*(:\s*\w+\s*)?\{|[:=][^=])|\[\s*Symbol\.\w+\s*\]/.test(this.read(name)));
+    program.converters = this.converters;
+    const imports = [];
+    let hooks = false;
+    let handlers = false;
+    const unknown = [];
+    let jsx = false;
+    let context = false;
+    for (const node of program.body) {
+      if (node.type === 'ImportDeclaration' || (/^Export(Named|All)Declaration$/.test(node.type) && node.source)) {
+        const typeOnly = node.importKind === 'type' || node.exportKind === 'type'
+          || (node.specifiers?.length > 0 && node.specifiers.every((item) => item.importKind === 'type'));
+        const target = this.resolve(file, node.source.value);
+        imports.push({ node, source: node.source.value, target, typeOnly: typeOnly || Boolean(target?.endsWith('.d.ts')), names: (node.specifiers ?? []).filter((item) => item.importKind !== 'type').map((item) =>
+          item.type === 'ImportDefaultSpecifier' ? 'default' : item.type === 'ImportNamespaceSpecifier' ? '*' : (item.imported ?? item.local)?.name ?? (item.imported ?? item.local)?.value) });
+      }
+    }
+    walk(program, (node) => {
+      if (node.type === 'JSXElement') {
+        jsx = true;
+        if (/^[a-z]/.test(node.openingElement.name.name ?? '') && node.openingElement.attributes.some((item) => /^on[A-Z]/.test(item.name?.name ?? ''))) handlers = true;
+        if (attribute(node, 'ref')) handlers = true;
+      } else if (node.type === 'JSXFragment') jsx = true;
+      else if (node.type === 'CallExpression' && node.callee.type !== 'Import') {
+        const name = node.callee.name ?? (node.callee.object?.name === 'React' ? node.callee.property.name : '');
+        if (/^use[A-Z]/.test(name ?? '')) hooks = true;
+        if (name === 'createContext') context = true;
+      } else if (node.type === 'ImportExpression' || (node.type === 'CallExpression' && node.callee.type === 'Import')) {
+        const source = node.source ?? node.arguments?.[0];
+        const text = source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.type === 'StringLiteral' ? source.value : undefined;
+        if (text !== undefined) imports.push({ dynamic: source, source: text, target: this.resolve(file, text), typeOnly: false, names: ['*'] }); else unknown.push(node);
+      } else if (node.type === 'ClassDeclaration' && /Component$/.test(node.superClass?.name ?? node.superClass?.property?.name ?? '')) hooks = true;
+    });
+    const directives = program.directives.map((item) => item.value.value);
+    return { file, text, program, imports, jsx, context, loadsAny: unknown.length > 0, unknown, interactive: hooks || handlers, client: directives.includes('use client'), action: directives.includes('use server') };
+  }
+}
+
+export const slug = (text) => text.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
+export const fontClasses = (name, variable) => ({ className: `font-${slug(name)}`, variable: variable ? `font-${slug(name)}-variable` : '' });
+export const isScript = (file) => SCRIPT.some((ext) => file.endsWith(ext));
+export const isStyle = (file) => /\.(css|scss|sass|less)$/.test(file);
+export function relativeImport(from, to) {
+  const path = posix.relative(posix.dirname(from), to.replace(/\.[cm]?[jt]sx?$/, ''));
+  return path.startsWith('.') ? path : `./${path}`;
+}

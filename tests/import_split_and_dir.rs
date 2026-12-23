@@ -14,7 +14,7 @@ fn write(dir: &Path, rel: &str, content: &str) {
 fn compile_err(dir: &Path) -> String {
     let diags = match loader::load_all(&dir.join("spacepress.config.ts")) {
         Err(diags) => diags,
-        Ok(program) => pipeline::build(dir, &program, || Ok(pipeline::Previous::none()), |_| None)
+        Ok(program) => pipeline::build(dir, &program, || Ok(pipeline::Previous::none()))
             .err()
             .expect("expected compilation to fail"),
     };
@@ -49,7 +49,7 @@ fn cli_ok(args: &[&str]) -> String {
 fn compile_ok(dir: &Path) -> pipeline::Built {
     let entry = dir.join("spacepress.config.ts");
     let program = loader::load(&entry).expect("program should load");
-    pipeline::build(dir, &program, || Ok(pipeline::Previous::none()), |_| None).expect("program should compile")
+    pipeline::build(dir, &program, || Ok(pipeline::Previous::none())).expect("program should compile")
 }
 
 #[test]

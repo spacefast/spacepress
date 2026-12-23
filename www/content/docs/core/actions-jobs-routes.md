@@ -294,18 +294,28 @@ For an ordinary upload, use `client.files.attachments.upload(file)`, also from
 a [static page or PWA](/docs/integrations/astro-and-clients#static-pages-and-pwas). If a
 separate uploader needs to send bytes without a WordPress session, give it
 a signed PUT URL. A signed-in site member with a role and the bucket's
-`create` permission requests the URL. This example uses a same-origin
-WordPress REST nonce and the default API namespace.
+`create` permission requests the URL. On the site's own pages, the generated
+client's `sessionFetch` sends that request as the signed-in member. This
+example uses the default API namespace.
 
 ```ts
-async function requestUpload(file: File, nonce: string) {
+import { createSession, sessionFetch } from "./sp/_generated/client";
+
+const session = createSession({
+  me: () => "/wp-json/spacepress/v1/me",
+  error: (status, code, detail) => new Error(detail),
+});
+if (!session) throw new Error("Open this page on the site itself");
+const memberFetch = sessionFetch(session);
+
+async function requestUpload(file: File) {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   const sha256 = Array.from(new Uint8Array(digest), byte =>
     byte.toString(16).padStart(2, "0")
   ).join("");
-  const response = await fetch("/wp-json/spacepress/v1/files/attachments/upload", {
+  const response = await memberFetch("/wp-json/spacepress/v1/files/attachments/upload", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-WP-Nonce": nonce },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ filename: file.name, size: file.size, sha256 }),
   });
   if (!response.ok) throw new Error(`Upload request failed (${response.status})`);

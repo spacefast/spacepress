@@ -58,7 +58,8 @@ final class JsTransformStream {
 			),
 			new JsObject( array( 'highWaterMark' => 0 ) )
 		);
-		$controller     = new JsObject(
+		$controller     = JsObject::tagged(
+			'TransformStreamDefaultController',
 			array(
 				'enqueue'   => $enqueue,
 				'error'     => function ( mixed $reason = JsUndefined::Value ) {

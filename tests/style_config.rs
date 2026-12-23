@@ -253,7 +253,7 @@ fn source_overrides_build_a_project_without_copying_it() {
         ],
     )
     .unwrap_or_else(|d| panic!("{d:?}"));
-    let built = spacepress::pipeline::build(root, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None)
+    let built = spacepress::pipeline::build(root, &program, || Ok(spacepress::pipeline::Previous::none()))
         .unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(built.schema.name, "overlaid");
     assert_eq!(built.schema.meta.as_ref().unwrap().title.as_deref(), Some("Overlaid"));
@@ -300,7 +300,7 @@ fn source_overrides_resolve_through_a_symlinked_checkout() {
         )],
     )
     .unwrap_or_else(|d| panic!("{d:?}"));
-    let built = spacepress::pipeline::build(&root, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None)
+    let built = spacepress::pipeline::build(&root, &program, || Ok(spacepress::pipeline::Previous::none()))
         .unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(built.schema.name, "linked");
     assert!(
@@ -355,7 +355,7 @@ fn source_overrides_take_a_relative_entry() {
         )],
     )
     .unwrap_or_else(|d| panic!("{d:?}"));
-    let built = spacepress::pipeline::build(&root, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None)
+    let built = spacepress::pipeline::build(&root, &program, || Ok(spacepress::pipeline::Previous::none()))
         .unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(
         built.schema.meta.as_ref().unwrap().favicon,

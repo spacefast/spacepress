@@ -25,7 +25,7 @@ final class JsAsyncGenerator {
 	public function __construct( private readonly \Generator $generator ) {}
 
 	public static function function( \Closure $body ): \Closure {
-		return static fn ( mixed ...$args ): self => new self( $body( ...$args ) );
+		return static fn ( mixed ...$args ): JsAsyncGenerator => new self( $body( ...$args ) );
 	}
 
 	public function call( string $method, array $args ): JsPromise {

@@ -102,11 +102,55 @@ export function ownKeys() {
   };
 }
 
+var toStringOf = Object.prototype.toString;
+const local = (toStringOf) => toStringOf.call("own");
+
 export function tags() {
   const values = [/x/, [], {}, null, undefined, "s", 1, true, new Map(), new Set(), new Date(0), () => 1, new Error("e"), Symbol("t")];
   // safe-regex2's check, exactly: Object.prototype.toString.call(x) === '[object RegExp]'
   const isRegExp = (x) => Object.prototype.toString.call(x) === "[object RegExp]";
-  return { tags: values.map((v) => Object.prototype.toString.call(v)), isRegExp: [isRegExp(/a/), isRegExp("a"), isRegExp({})] };
+  return { tags: values.map((v) => Object.prototype.toString.call(v)), isRegExp: [isRegExp(/a/), isRegExp("a"), isRegExp({})], kept: values.map((v) => toStringOf.call(v)), tagged: [{ [Symbol.toStringTag]: "Zed" }, { [Symbol.toStringTag]: 1 }].map((v) => [toStringOf.call(v), String(v)]), local: local({ call: (v) => v }), encoded: ["é &", 1.5, true, null, undefined, [1, "/"], { toString: () => "a b" }].map((v) => encodeURIComponent(v)), decoded: ["%20", 5].map((v) => decodeURIComponent(v)) };
+}
+
+class Methods {
+  async later() { await 1; }
+  *each() { yield 1; }
+  static async made() { return 1; }
+}
+async function later() { await 1; }
+async function now() { return 1; }
+function* each() { yield 1; }
+async function* eachLater() { yield 1; }
+/** One of every kind of built-in value the runtime makes, by name. */
+export function builtInTags() {
+  const seen = {};
+  const readable = new ReadableStream({ start(controller) { seen.readableController = controller; } });
+  const writable = new WritableStream({ start(controller) { seen.writableController = controller; } });
+  const transform = new TransformStream({ start(controller) { seen.transformController = controller; } });
+  const abort = new AbortController();
+  const form = new FormData();
+  const url = new URL("https://a.test/?q=1");
+  const timer = setTimeout(() => {}, 0);
+  clearTimeout(timer);
+  let clone;
+  try { structuredClone(() => 1); } catch (error) { clone = error; }
+  const bytes = new Uint8Array(2);
+  Object.assign(seen, {
+    readable, writable, transform, transformReadable: transform.readable, tee: readable.tee()[0], reader: new ReadableStream().getReader(), writer: writable.getWriter(), values: new ReadableStream().values(),
+    promise: Promise.resolve(1), all: Promise.all([]), bigint: 1n, generator: each(), asyncGenerator: eachLater(), result: each().next(),
+    later, now, each, eachLater, arrow: () => 1, asyncArrow: async () => { await 1; }, method: { m() { return 1; } }.m, classMethod: new Methods().later, classGenerator: new Methods().each, staticMethod: Methods.made, class: Methods, instance: new Methods(),
+    map: new Map(), set: new Set(), weakMap: new WeakMap(), weakSet: new WeakSet(), mapKeys: new Map().keys(), setValues: new Set().values(), arrayEntries: [].entries(), date: new Date(0), regexp: /x/, symbol: Symbol("s"),
+    error: new Error("e"), typeError: new TypeError("e"), clone, reason: AbortSignal.abort().reason,
+    abort, signal: abort.signal, abortSignal: AbortSignal, math: Math, number: new Intl.NumberFormat("en"), dates: new Intl.DateTimeFormat("en"), collator: new Intl.Collator("en"),
+    url, query: url.searchParams, queryKeys: url.searchParams.keys(), form, formKeys: form.keys(), headers: new Headers(), response: new Response("a"), empty: new Response(null).body,
+    buffer: bytes.buffer, bytes, view: new DataView(bytes.buffer), floats: new Float64Array(1), encoder: new TextEncoder(), decoder: new TextDecoder(), blob: new Blob(["a"]), file: new File(["a"], "a.txt"), crypto: globalThis.crypto, timer,
+    args: (function (value) { return arguments; })(1),
+  });
+  const text = ["readable", "writable", "transform", "promise", "generator", "asyncGenerator", "reader", "response", "headers", "blob", "abort"];
+  // A stream's parts inherit the tag from their class.
+  const parts = [seen.reader, seen.writer, seen.readableController, seen.writableController, seen.transformController];
+  const inherited = parts.map((part) => [Object.hasOwn(part, Symbol.toStringTag), Symbol.toStringTag in part, part[Symbol.toStringTag], Object.keys({ ...part }).includes("Symbol(Symbol.toStringTag)")]);
+  return { inherited, tags: Object.keys(seen).map((name) => [name, toStringOf.call(seen[name])]), text: text.map((name) => String(seen[name])) };
 }
 
 class PrototypeBase {}

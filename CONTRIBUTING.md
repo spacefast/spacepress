@@ -286,7 +286,7 @@ See [Installation & Setup](www/content/docs/getting-started/installation.md) for
 | `src/compile.rs`, `src/types.rs` | typed TS → PHP compiler |
 | `src/migrate.rs` | snapshots and migration planning |
 | `src/schema_php.rs` | `schema.php` and `sp/_generated/db.d.ts` |
-| `src/client.rs` | `sp/_generated/client/types.ts` and `schema.ts` |
+| `src/client.rs`, `build.rs` | the typed client in `sp/_generated/client/`, made from `runtime/client/` |
 | `src/openapi.rs`, `src/json_schema.rs` | `sp/_generated/openapi.json`, with the JSON Schemas the Abilities publish |
 | `src/wp_plugins/` | plugin acquisition, checksums and the lock |
 | `src/sync/` | the `spacepress sync` CLI |

@@ -1,6 +1,5 @@
-// The WordPress login a browser client belongs to. `spacepress build` copies this file next to
-// `index.ts`; it has no dependencies, so another client of the same REST API can use it too
-// (`createSession` with `sessionFetch`). Do not edit the copy.
+// The WordPress login a browser client belongs to. Part of the client; another client of the same REST
+// API can use `createSession` with `sessionFetch` from it.
 //
 // The browser sends its login cookie with every request, so a request runs as whoever is signed in
 // when it arrives. A session names the account it started with on each request, and the server
@@ -58,7 +57,7 @@ export interface SpacePressSession {
   renew(): Promise<boolean>;
 }
 
-/** The data a page prints, or null. */
+/** @internal The data a page prints, or null. */
 export function pageData(): SpacePressSessionData | null {
   // The script element WordPress prints, by tag and type as well as id: post content may carry an
   // element with the same id (kses allows `id`), which getElementById would find first.
@@ -238,7 +237,7 @@ export function createSession(options: SpacePressSessionOptions): SpacePressSess
   return session;
 }
 
-/** Whether WordPress refused the request's nonce. The app API puts core's error code in a header. */
+/** @internal Whether WordPress refused the request's nonce. The app API puts core's error code in a header. */
 export function nonceExpired(res: Response, body: unknown): boolean {
   return res.status === 403 && (
     (body as { code?: unknown } | null | undefined)?.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce"

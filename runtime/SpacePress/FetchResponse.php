@@ -11,7 +11,6 @@ namespace SpacePress;
 final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	public readonly bool $ok;
-	private readonly bool $decoded_transport;
 	private bool $used = false;
 	private ?string $raw_body;
 	private ?JsReadableStream $stream;
@@ -23,12 +22,10 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		public readonly bool $redirected,
 		public readonly FetchHeaders $headers,
 		string|JsReadableStream|null $body = null,
-		?bool $decoded_transport = null,
 	) {
-		$this->ok                = $status >= 200 && $status <= 299;
-		$this->raw_body          = is_string( $body ) ? $body : null;
-		$this->stream            = $body instanceof JsReadableStream ? $body : null;
-		$this->decoded_transport = $decoded_transport ?? ( '' !== $url );
+		$this->ok       = $status >= 200 && $status <= 299;
+		$this->raw_body = is_string( $body ) ? $body : null;
+		$this->stream   = $body instanceof JsReadableStream ? $body : null;
 	}
 
 	public function body(): ?JsReadableStream {
@@ -51,6 +48,7 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 				new JsObject( array( 'highWaterMark' => 0 ) )
 			);
 			$this->stream->disturbed = true;
+			$this->stream->getReader();
 			return $this->stream;
 		}
 		$bytes        = $this->raw_body;
@@ -96,24 +94,18 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			static function () use ( $stream ): string {
 				$reader = $stream->getReader();
 				$out    = '';
-				try {
-					while ( true ) {
-						$result = JsJobs::await( Js::dynamicCallMethod( $reader, 'read', new JsArray() ) );
-						if ( Js::truthy( Js::dynamicGet( $result, 'done' ) ) ) {
-							break;
-						}
-						$chunk = Js::dynamicGet( $result, 'value' );
-						$out  .= match ( true ) {
-							is_string( $chunk ) => $chunk,
-							$chunk instanceof JsArrayBuffer => $chunk->bytes,
-							$chunk instanceof JsTypedArray, $chunk instanceof JsDataView => $chunk->bytes(),
-							default => Js::str( $chunk ),
-						};
+				// The reader is never released: a body that was read stays locked.
+				while ( true ) {
+					$result = JsJobs::await( Js::dynamicCallMethod( $reader, 'read', new JsArray() ) );
+					if ( Js::truthy( Js::dynamicGet( $result, 'done' ) ) ) {
+						return $out;
 					}
-				} finally {
-					Js::dynamicCallMethod( $reader, 'releaseLock', new JsArray() );
+					$chunk = Js::dynamicGet( $result, 'value' );
+					if ( ! $chunk instanceof JsTypedArray || 'Uint8Array' !== $chunk->kind ) {
+						throw new JsError( 'Received non-Uint8Array chunk', 'TypeError' );
+					}
+					$out .= $chunk->bytes();
 				}
-				return $out;
 			}
 		);
 	}
@@ -157,6 +149,7 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	/** Older compilers passed an empty string for both null and empty bodies and no media type. */
 	public static function from( mixed $body = null, mixed $init = null, ?string $type = null ): self {
+		$media       = $type;
 		$status      = 200;
 		$status_text = '';
 		$raw_headers = JsUndefined::Value;
@@ -195,6 +188,17 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			$body = Js::jsonStringify( JsBinary::refuseWire( $body, 'Response.json' ) ) ?? throw new JsError( 'Response.json value is not JSON serializable', 'TypeError' );
 		} elseif ( JsUndefined::Value === $body ) {
 			$body = null;
+		} elseif ( $body instanceof JsReadableStream ) {
+			if ( $body->disturbed || $body->locked() ) {
+				throw new JsError( 'Response body object should not be disturbed or locked', 'TypeError' );
+			}
+			$media = null;
+		} elseif ( $body instanceof JsUrlSearchParams || $body instanceof JsFormData || JsBinary::is( $body ) ) {
+			$sent  = array();
+			$body  = Fetch::extract_body( $body, $sent, PHP_INT_MAX );
+			$media = $sent['content-type'] ?? null;
+		} elseif ( null !== $body && ! is_string( $body ) ) {
+			$body = Js::str( $body );
 		}
 		if ( $status < 200 || $status > 599 ) {
 			throw new JsError( 'Response status must be between 200 and 599', 'RangeError' );
@@ -209,8 +213,8 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			}
 			$body = null;
 		}
-		if ( null !== $body && null !== $type && ( JsUndefined::Value === $raw_headers || ! $headers->has( 'content-type' ) ) ) {
-			$headers->set( 'content-type', $type );
+		if ( null !== $body && null !== $media && ( JsUndefined::Value === $raw_headers || ! $headers->has( 'content-type' ) ) ) {
+			$headers->set( 'content-type', $media );
 		}
 
 		return new self( $status, $status_text, '', false, $headers, $body );
@@ -222,16 +226,9 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			? $this->raw_body ?? ''
 			: (string) JsJobs::await( $this->read_bytes() );
 
-		$headers = $this->headers->sorted();
-		if ( $this->decoded_transport ) {
-			// cURL decodes compressed responses (CURLOPT_ENCODING => ''), so wire content-encoding
-			// and content-length headers no longer describe the decoded body forwarded to clients.
-			unset( $headers['content-encoding'], $headers['content-length'] );
-		}
-
 		return array(
 			'status'  => $this->status,
-			'headers' => $headers,
+			'headers' => $this->headers->for_route(),
 			'body'    => $body,
 		);
 	}

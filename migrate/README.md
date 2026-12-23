@@ -9,6 +9,8 @@ target/debug/spacepress-migrate --help
 
 Use the same command to choose a source and generate a candidate. Add `--dry-run` to check the conversion without creating output.
 
+For a Next.js or TanStack Start app, use `npx create-spacepress@latest --import`, available from the next release after 1.0.1. It lives in [`packages/create-spacepress/lib/import`](../packages/create-spacepress/lib/import).
+
 | Source | Command | What it creates |
 | --- | --- | --- |
 | Astro | `spacepress-migrate --from astro app <project> --out <new-dir>` | A SpacePress project with static content, PHP-compiled Astro pages and components, Markdown pages, collections and assets. The report lists files to port by hand. |

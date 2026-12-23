@@ -91,16 +91,11 @@ fn build_program(
     generated: &std::collections::BTreeSet<PathBuf>,
     frozen: bool,
 ) -> Result<Built, Vec<Diag>> {
-    let mut built = pipeline::build(
-        project,
-        program,
-        || {
-            let mut previous = read_previous(project, &program.layout)?;
-            previous.frozen = frozen;
-            Ok(previous)
-        },
-        crate::client::embedded_file,
-    )?;
+    let mut built = pipeline::build(project, program, || {
+        let mut previous = read_previous(project, &program.layout)?;
+        previous.frozen = frozen;
+        Ok(previous)
+    })?;
     built.lint_warnings.retain(|w| !generated.contains(&w.path));
     Ok(built)
 }
@@ -351,9 +346,9 @@ fn emit_browser_modules(project: &Path, built: &Built) -> std::io::Result<()> {
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
     }
-    // Git no longer removes these optional modules when switching to a branch without a store.
+    // Git doesn't remove generated files when an app loses its store.
     if built.schema.store.is_none() {
-        for (name, _) in crate::client::COMMERCE_FILES {
+        for (name, _) in crate::client::CART_FILES {
             if let Err(e) = std::fs::remove_file(client_dir.join(name))
                 && e.kind() != std::io::ErrorKind::NotFound
             {

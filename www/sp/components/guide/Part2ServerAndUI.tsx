@@ -71,8 +71,8 @@ export async function GET(_request: RouteRequest, { db }: RouteCtx): Promise<Rou
 }`;
 
 const CLIENT_HOOKS_CODE = `import * as React from "react";
-import { createClient } from "./sp/_generated/client/index.ts";
-import { createHooks } from "./sp/_generated/client/react.ts";
+import { createClient } from "./sp/_generated/client";
+import { createHooks } from "./sp/_generated/client/react";
 
 const client = createClient({ url: "https://cms.example.com/wp-json" });
 const { useQuery } = createHooks(React);

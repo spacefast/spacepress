@@ -6,6 +6,8 @@ namespace SpacePress;
 trait JsDynamic {
 
 	private static ?\WeakMap $function_properties = null;
+	/** The compiled method behind each function value {@see receiverFunction()} makes. */
+	private static ?\WeakMap $receiver_methods = null;
 
 	public static function set_function_properties( \Closure $callback, array $properties ): void {
 		self::$function_properties            ??= new \WeakMap();
@@ -678,6 +680,12 @@ trait JsDynamic {
 	}
 
 	public static function dynamicObjectTag( mixed $value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $value instanceof JsObject ) {
+			$own = self::symbolGet( $value, JsSymbol::wellKnown( 'toStringTag' ) );
+			if ( is_string( $own ) ) {
+				return '[object ' . $own . ']';
+			}
+		}
 		$tag = match ( true ) {
 			JsUndefined::Value === $value => 'Undefined', null === $value => 'Null',
 			is_bool( $value ) => 'Boolean', is_int( $value ), is_float( $value ) => 'Number', is_string( $value ) => 'String',
@@ -686,20 +694,41 @@ trait JsDynamic {
 			$value instanceof JsIntl => 'Intl.' . $value->kind,
 			$value instanceof JsIterator => $value->tag,
 			$value instanceof JsAbortSignal => 'AbortSignal', $value instanceof JsAbortController => 'AbortController',
-			$value instanceof JsTimeout => 'Timeout',
 			$value instanceof JsUrl => 'URL', $value instanceof JsUrlSearchParams => 'URLSearchParams',
 			$value instanceof JsFormData => 'FormData', $value instanceof FetchResponse => 'Response', $value instanceof FetchHeaders => 'Headers',
 			$value instanceof JsWeakMap => 'WeakMap', $value instanceof JsWeakSet => 'WeakSet', $value instanceof JsSymbol => 'Symbol',
-			$value instanceof JsNamespace => $value->name,
-			$value instanceof Node\Module => 'Module',
+			// AbortSignal's static methods live on its constructor.
+			$value instanceof JsNamespace => 'AbortSignal' === $value->name ? 'Function' : $value->name,
+			$value instanceof JsBigInt => 'BigInt', $value instanceof JsPromise => 'Promise',
+			$value instanceof JsGenerator => 'Generator', $value instanceof JsAsyncGenerator => 'AsyncGenerator',
+			$value instanceof JsReadableStream => 'ReadableStream', $value instanceof JsWritableStream => 'WritableStream',
+			$value instanceof JsTransformStream => 'TransformStream',
+			$value instanceof Node\Module => 'webcrypto' === $value->name ? 'Crypto' : 'Module',
 			$value instanceof Node\Subtle => 'SubtleCrypto',
 			$value instanceof Node\CryptoKey => 'CryptoKey',
 			$value instanceof Node\KeyObject => 'KeyObject',
 			is_object( $value ) && JsBinary::is( $value ) => JsBinary::tag( $value ),
-			$value instanceof JsError, $value instanceof JsObject && $value->class?->builtinRoot() !== null => 'Error',
-			$value instanceof \Closure, $value instanceof JsClass, $value instanceof JsConstructor, $value instanceof Node\Ctor => 'Function', default => 'Object',
+			$value instanceof JsError => $value->is_dom_exception() ? 'DOMException' : 'Error',
+			$value instanceof JsObject && $value->class?->builtinRoot() !== null => 'Error',
+			$value instanceof \Closure => self::function_tag( $value ),
+			$value instanceof JsClass, $value instanceof JsConstructor, $value instanceof Node\Ctor => 'Function', default => 'Object',
 		};
 		return '[object ' . $tag . ']';
+	}
+
+	/** Async and generator functions are told apart by what the compiler says their wrapper returns. */
+	private static function function_tag( \Closure $callback ): string {
+		$function = new \ReflectionFunction( self::$receiver_methods[ $callback ] ?? $callback );
+		$scope    = $function->getClosureScopeClass()?->name;
+		if ( ! str_starts_with( $function->getName(), 'SpacePressApp\\' ) && ! in_array( $scope, array( JsJobs::class, JsGenerator::class, JsAsyncGenerator::class ), true ) ) {
+			return 'Function';
+		}
+		return match ( (string) $function->getReturnType() ) {
+			JsPromise::class => 'AsyncFunction',
+			JsGenerator::class => 'GeneratorFunction',
+			JsAsyncGenerator::class => 'AsyncGeneratorFunction',
+			default => 'Function',
+		};
 	}
 
 	/**
@@ -730,10 +759,13 @@ trait JsDynamic {
 	 * call/apply, it receives that receiver.
 	 */
 	public static function receiverFunction( \Closure $method ): \Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return self::dynamicMethodFunction(
+		$function                            = self::dynamicMethodFunction(
 			static fn ( ...$args ) => $method( JsUndefined::Value, ...$args ),
 			static fn ( $thisArg, JsArray $args ) => $method( $thisArg, ...$args->a ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		);
+		self::$receiver_methods            ??= new \WeakMap();
+		self::$receiver_methods[ $function ] = $method;
+		return $function;
 	}
 
 	/** `value.key` for a method in $names: a function calling it on $value; undefined for any other key. */

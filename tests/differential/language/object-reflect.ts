@@ -6,6 +6,7 @@
 import { defineConfig, mutation } from "spacepress";
 import {
   assigns as assignsImpl,
+  builtInTags as builtInTagsImpl,
   editNestedFrozen,
   freeze,
   freezes as freezesImpl,
@@ -43,5 +44,7 @@ export const ownKeys = run(() => ownKeysImpl());
 export const prototypes = run(() => prototypesImpl());
 
 export const tags = run(() => tagsImpl());
+
+export const builtInTags = run(() => builtInTagsImpl());
 
 export default defineConfig({ name: "language-object-reflect" });

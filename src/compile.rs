@@ -2209,18 +2209,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 &parameter_docs,
                 if f.is_generator { "\\Generator" } else { "mixed" },
             );
+            let returns = match (f.is_async, f.is_generator) {
+                (true, true) => "\\SpacePress\\JsAsyncGenerator",
+                (false, true) => "\\SpacePress\\JsGenerator",
+                _ => "\\SpacePress\\JsPromise",
+            };
             let wrapper_docs = php_function_doc(
                 "Start the compiled asynchronous or generator callback.",
                 " * @param mixed ...$args Arguments forwarded to the callback.\n",
-                match (f.is_async, f.is_generator) {
-                    (true, true) => "\\SpacePress\\JsAsyncGenerator",
-                    (false, true) => "\\SpacePress\\JsGenerator",
-                    _ => "\\SpacePress\\JsPromise",
-                },
+                returns,
             );
             let _ = writeln!(
                 self.output,
-                "{body_docs}function {body_name}({params_php}) {{\n{body}}}\n\n{wrapper_docs}function {name}(mixed ...$args) {{\n\treturn {wrapper};\n}}\n"
+                "{body_docs}function {body_name}({params_php}) {{\n{body}}}\n\n{wrapper_docs}function {name}(mixed ...$args): {returns} {{\n\treturn {wrapper};\n}}\n"
             );
         } else {
             let _ = writeln!(self.output, "{docs}function {name}({params_php}) {{\n{body}}}\n");
@@ -3738,6 +3739,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             "{p}{php} = \\SpacePress\\Js::dynamicRest({src}, [{}]);",
                             keys.join(", ")
                         );
+                    }
+                    return Ok(());
+                }
+                if let Ty::Host(h) = &t {
+                    if let Some((_, span)) = rest {
+                        return Err(self.host_rest(h, *span));
+                    }
+                    let object = Out::atom(src.clone(), t.clone());
+                    for (key, p2) in props {
+                        let field = self.host_property(h, &object, key, p2.span())?;
+                        let types = BindingTypes {
+                            read: field.ty.clone(),
+                            constraint: field.ty,
+                        };
+                        self.bind_pattern_types(p2, &field.php, types, mutable, out, indent)?;
                     }
                     return Ok(());
                 }
@@ -7088,6 +7104,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 let object = self.tmp_var();
                 steps.push(format!("{object} = \\SpacePress\\Js::requirePresent({src})"));
+                if let Ty::Host(h) = ty.non_null() {
+                    if let Some(r) = rest {
+                        return Err(self.host_rest(&h, r.span()));
+                    }
+                    let object = Out::atom(object, ty.non_null());
+                    for (key, p) in props {
+                        let PropKey::Static(key) = key else {
+                            return err(p.span(), format!("a computed key can't read a {}", h.name()));
+                        };
+                        let field = self.host_property(&h, &object, key, p.span())?;
+                        let read = self.tmp_var();
+                        let pending = format!("{read} = {}", field.php);
+                        self.assign_pattern_steps(p, &read, Some(pending), &field.ty, steps)?;
+                    }
+                    return Ok(());
+                }
                 let mut keys = Vec::new();
                 let mut literal_keys: Vec<Option<String>> = Vec::new();
                 for (key, p) in props {
@@ -9938,6 +9970,26 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && matches!(self.resolve(name, obj.span), Ok(Resolved::Global("Object")))
     }
 
+    /// `Object.prototype.toString` or `{}.toString`, written out or kept in a module constant, as
+    /// packages do to read a value's tag. A request can't write to a `var` that holds a function.
+    fn is_object_to_string(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Member { obj, prop, .. } => {
+                prop == "toString"
+                    && (matches!(&obj.kind, ExprKind::Object(props) if props.is_empty())
+                        || self.is_object_prototype(obj))
+            }
+            ExprKind::Ident(name) => matches!(
+                self.resolve(name, e.span),
+                Ok(Resolved::Value(
+                    Value::Builtin(Builtin::ObjectPrototypeMethod("toString")),
+                    _
+                ))
+            ),
+            _ => false,
+        }
+    }
+
     /// `f?.(args)` and `o.m?.(args)` in imported JavaScript: the callee is read once (with its
     /// receiver bound for a member), and when it is null or undefined the call is skipped, its
     /// arguments are not evaluated, and the value is undefined. Typed code keeps the refusal.
@@ -10096,12 +10148,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         if let ExprKind::Member { obj, prop, .. } = &callee.kind
             && prop == "call"
-            && let ExprKind::Member {
-                obj: prototype, prop, ..
-            } = &obj.kind
-            && prop == "toString"
-            && (matches!(&prototype.kind, ExprKind::Object(props) if props.is_empty())
-                || self.is_object_prototype(prototype))
+            && self.is_object_to_string(obj)
         {
             self.arg(args, 0, span, "a receiver")?;
             let argv = self.plain_args(args)?;
@@ -11306,6 +11353,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
             ("Boolean", Some(v)) => Out::new(self.truthy(v), Ty::Bool),
+            ("encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent", Some(v))
+                if v.ty == Ty::Dynamic =>
+            {
+                Out::atom(
+                    format!("\\SpacePress\\Js::{g}(\\SpacePress\\Js::str({}))", v.php),
+                    Ty::Str,
+                )
+            }
             ("encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent", Some(v)) => {
                 Out::atom(format!("\\SpacePress\\Js::{g}({})", v.php), Ty::Str).checked_str(v, span)?
             }
@@ -16209,8 +16264,7 @@ mod php_layout_tests {
         for name in ["pantry", "kitchen-sink", "blog"] {
             let project = root.join("examples").join(name);
             let program = crate::loader::load(&project.join("spacepress.config.ts")).unwrap();
-            let built =
-                crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).unwrap();
+            let built = crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none())).unwrap();
             assert_eq!(crate::php_layout::format(&built.functions_php), built.functions_php);
             if name == "blog" {
                 assert!(built.functions_php.contains("@return bool|array"));
@@ -16250,13 +16304,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
         )
         .unwrap();
         let program = crate::loader::load(&entry).unwrap();
-        let built = crate::pipeline::build(
-            project.path(),
-            &program,
-            || Ok(crate::pipeline::Previous::none()),
-            |_| None,
-        )
-        .unwrap();
+        let built = crate::pipeline::build(project.path(), &program, || Ok(crate::pipeline::Previous::none())).unwrap();
         assert!(built.functions_php.contains("callback at `function action__probe(.ts:"));
         assert!(built.functions_php.contains("\nfunction action__probe__root("));
         assert_eq!(built.functions_php.matches("\nfunction action__probe(").count(), 1);
@@ -16267,8 +16315,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
     fn native_projections_emit_direct_php_and_preserve_fallbacks() {
         let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/language");
         let program = crate::loader::load(&project.join("native-projections.ts")).unwrap();
-        let built =
-            crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).unwrap();
+        let built = crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none())).unwrap();
         let body = |name: &str| {
             built
                 .functions_php
@@ -16302,8 +16349,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
     fn source_names_and_fallthrough_contracts_survive_php_spelling() {
         let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/language");
         let program = crate::loader::load(&project.join("php-names.ts")).unwrap();
-        let built =
-            crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).unwrap();
+        let built = crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none())).unwrap();
         let body = |name: &str| {
             built
                 .functions_php

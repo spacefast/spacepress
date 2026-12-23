@@ -16,6 +16,13 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	/** @var ?list<int|string> Sorted names, invalidated when names are added or removed. */
 	private ?array $ordered_names = null;
 
+	/**
+	 * What fetch() received in the headers that describe the body before it was decoded, until the app sets its own.
+	 *
+	 * @var array<string, string>
+	 */
+	private array $wire = array();
+
 	/** Generated PHP can use null for omitted headers. Explicit JavaScript null is invalid. */
 	public static function construct( mixed $init = JsUndefined::Value ): self {
 		if ( null === $init ) {
@@ -30,6 +37,7 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		}
 		if ( $init instanceof self ) {
 			$this->values = $init->values;
+			$this->wire   = $init->wire;
 			return;
 		}
 		if ( $init instanceof JsMap ) {
@@ -66,6 +74,7 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	public static function received( array $values ): self {
 		$headers         = new self( immutable: true );
 		$headers->values = $values;
+		$headers->wire   = array_intersect_key( $values, array_flip( array( 'content-encoding', 'content-length' ) ) );
 
 		return $headers;
 	}
@@ -86,6 +95,7 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			$this->ordered_names = null;
 		}
 		$this->values[ $name ] = $value;
+		unset( $this->wire[ $name ] );
 	}
 
 	public function append( mixed $name, mixed $value ): void {
@@ -102,7 +112,7 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		$this->guard();
 		$name = self::name( $name );
 		if ( isset( $this->values[ $name ] ) ) {
-			unset( $this->values[ $name ] );
+			unset( $this->values[ $name ], $this->wire[ $name ] );
 			$this->ordered_names = null;
 		}
 	}
@@ -126,6 +136,21 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	public function sorted(): array {
 		$values = $this->values;
 		ksort( $values, SORT_STRING );
+
+		return $values;
+	}
+
+	/** The headers a route sends with the decoded body. Of a received value the app appended to, only its own part is true. */
+	public function for_route(): array {
+		$values = $this->sorted();
+		foreach ( $this->wire as $name => $received ) {
+			$own = substr( $values[ $name ], strlen( $received ) + strlen( ', ' ) );
+			if ( '' === $own ) {
+				unset( $values[ $name ] );
+			} else {
+				$values[ $name ] = $own;
+			}
+		}
 
 		return $values;
 	}

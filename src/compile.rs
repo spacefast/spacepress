@@ -9001,10 +9001,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if compiled_attrs.len() != jsx.attrs.len() {
             return None;
         }
-        // `children` as a prop is content, which `Html::element` places.
-        if compiled_attrs.iter().any(|a| a.name == "children") {
-            return None;
-        }
         let mut attrs = Vec::with_capacity(compiled_attrs.len());
         for a in compiled_attrs {
             let val = match &a.expr.kind {

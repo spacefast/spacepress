@@ -3828,6 +3828,34 @@ fn schema_builders_refuse_discarded_arguments_at_the_call_site() {
 }
 
 #[test]
+fn configuration_refuses_collection_methods_it_cannot_run() {
+    for (expression, message) in [
+        ("new Set([1]).union(new Set([2]))", "`set.union` isn't supported"),
+        (
+            "new Set([1]).add(2)",
+            "`set.add` isn't supported while the config is evaluated",
+        ),
+        (
+            "new Map([[1, 2]]).set(1, 3)",
+            "`map.set` isn't supported while the config is evaluated",
+        ),
+        (
+            "new Map([[1, 2]]).get()",
+            "unsupported overload of `map.get` (0 arguments)",
+        ),
+        ("new Set([env('TOKEN')]).has('x')", "env() is only allowed"),
+        ("new Map([['x', 1]]).get(env('TOKEN'))", "env() is only allowed"),
+    ] {
+        let report = refused(format!(
+            "import {{defineConfig, env, mutation}} from 'spacepress';\nconst folded = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});"
+        ));
+        let diagnostic = &report["diagnostics"][0];
+        assert!(diagnostic["message"].as_str().unwrap().contains(message), "{report}");
+        assert_eq!(diagnostic["location"]["line"], 2, "{report}");
+    }
+}
+
+#[test]
 fn configuration_refuses_calls_that_lose_an_extracted_method_receiver() {
     for source in [
         "const trim=' x '.trim; const result=trim();",
@@ -3900,6 +3928,8 @@ fn unknown_configuration_builtin_properties_are_located_refusals() {
         "typeof /x/.global",
         "typeof [1, 2]['01']",
         "typeof [1, 2]['+1']",
+        "typeof new Set([1]).notReal",
+        "typeof new Map([[1, 2]]).notReal",
     ] {
         let report = refused(format!(
             "import {{defineConfig, mutation}} from 'spacepress';\nconst folded={expression};\nconst __probe = mutation({{}}, ()=>folded); export {{ __probe as probe }}; export default defineConfig({{}});"

@@ -321,7 +321,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             .to_string_lossy()
             .replace('\\', "/");
         let place = if c.nested() {
-            match check_draft_folder(&below, &c.format, &front).and_then(|()| tree_place(&below, &c.format)) {
+            match tree_place(&below, &c.format) {
                 Ok((slug, parent)) => {
                     let slug_col = c.slug_col();
                     if let Some(key) = [slug_col, "parent"].into_iter().find(|k| front.contains_key(*k)) {
@@ -400,20 +400,11 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     for (uid, parent) in parents {
         let value = match parent {
             None => Value::Null,
-            // Every folder above needs its page: one that was refused holds back everything below it.
-            Some(p) => match Path::new(&p)
-                .ancestors()
-                .skip(1)
-                .filter(|folder| !folder.as_os_str().is_empty())
-                .map(|folder| format!("{}/index.{}", folder.display(), c.format))
-                .find(|index| !by_path.contains_key(index))
-            {
-                None => Value::String(by_path[&p].clone()),
-                Some(missing) => {
+            Some(p) => match by_path.get(&p) {
+                Some(parent_uid) => Value::String(parent_uid.clone()),
+                None => {
                     let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
-                    report.fail(format!(
-                        "{rel}: its folder has no {missing}, the page the folder stands for"
-                    ));
+                    report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
                     clean = false;
                     read.shift_remove(&uid);
                     continue;
@@ -437,6 +428,39 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
         })
         .collect();
     (out, clean)
+}
+
+/// Whether every folder named by a uid, with pages in it, still stands for that draft. Checked before
+/// anything is read or written: the pages below a refused folder have no parent to be compared with.
+fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
+    let mut folders = std::collections::BTreeSet::new();
+    let mut pending = vec![c.dir.clone()];
+    while let Some(dir) = pending.pop() {
+        // A directory that can't be read is reported by `read_files`.
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                pending.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some(c.format.as_str()) {
+                let above = path.ancestors().skip(1).take_while(|folder| *folder != c.dir);
+                folders.extend(above.map(Path::to_path_buf));
+            }
+        }
+    }
+    let mut hold = true;
+    for folder in folders {
+        let index = folder.join(format!("index.{}", c.format));
+        let front = match std::fs::read_to_string(&index).ok().map(|text| c.parse(&text)) {
+            Some(Ok((front, _))) => front,
+            // Reported by `read_files`, unless the folder is a draft's.
+            Some(Err(_)) | None => Map::new(),
+        };
+        if let Err(message) = check_draft_folder(&index, &front) {
+            report.fail(format!("{}: {message}", report.rel(&index)));
+            hold = false;
+        }
+    }
+    hold
 }
 
 /// The file for a record, its fields in the collection's order.
@@ -1250,6 +1274,9 @@ fn collection(
     // A later pass: exactly these uids, each with the record planned earlier and the digest it expects.
     only: Option<&IndexMap<String, Deferred>>,
 ) -> Result<(), String> {
+    if c.nested() && !draft_folders_hold(c, report) {
+        return Ok(());
+    }
     let (files, clean) = read_files(c, report, options.check || options.adopt);
     let mut remote = pull(client, c).map_err(|p| report.problem(&c.name, &p))?;
     if let Shape::File(name) = &c.shape {
@@ -2078,6 +2105,9 @@ pub fn resolve(
         .to_string();
     let mut bases = Bases::load(project)?;
     for c in collections(&schema, project, only)? {
+        if c.nested() && !draft_folders_hold(&c, report) {
+            continue;
+        }
         let (files, _) = read_files(&c, report, true);
         let remote = pull(client, &c).map_err(|p| report.problem("site", &p))?;
         let in_files = files.get(uid);

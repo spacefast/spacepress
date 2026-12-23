@@ -2476,6 +2476,12 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
         Some(serde_json::json!({ "title": "Deeper", "slug": "deeper", "status": "published", "parent": below["id"] })),
     );
     assert_eq!(s, 201, "{deeper}");
+    let (s, old) = site.call(
+        "POST",
+        "/docs",
+        Some(serde_json::json!({ "title": "Old", "slug": "old", "status": "published", "parent": below["id"] })),
+    );
+    assert_eq!(s, 201, "{old}");
     ok(&sync(&project, &site, &["--only", "docs"]));
     let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
     assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
@@ -2483,10 +2489,15 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     let index = dir.join(folder).join("index.md");
     let kept = std::fs::read_to_string(&index).unwrap();
     let before = site.rows("docs");
-    // An edit two levels down waits too: its folder's page is held back with the draft.
+    // Nothing below the folder is touched either: an edit, a new file and a page trashed on the site wait.
     let deeper = dir.join(folder).join("below/deeper.md");
     let published = std::fs::read_to_string(&deeper).unwrap();
     std::fs::write(&deeper, published.replacen("status: published", "status: draft", 1)).unwrap();
+    let new = dir.join(folder).join("below/new.md");
+    std::fs::write(&new, "---\ntitle: New\n---\nNew.\n").unwrap();
+    let (s, _) = site.call("DELETE", &format!("/docs/{}", old["data"]["id"]), None);
+    assert!(s < 300, "{s}");
+    let before: Vec<_> = before.into_iter().filter(|r| r["slug"] != "old").collect();
     for (changed, message) in [
         (
             kept.replacen("uid: zr_", "was: zr_", 1),
@@ -2517,6 +2528,15 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     }
     std::fs::write(&index, kept).unwrap();
     std::fs::write(&deeper, published).unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "---\ntitle: New\n---\nNew.\n");
+    std::fs::remove_file(&new).unwrap();
+    ok(&sync(&project, &site, &["--only", "docs"]));
+    assert_eq!(site.post_status(&old["data"]["id"]), "trash");
+    assert!(!dir.join(folder).join("below/old.md").exists());
+    // A folder left without pages stands for nothing.
+    let left = dir.join("zr_00000000000000000000");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(left.join(".DS_Store"), "").unwrap();
     // WordPress statuses the collection has no name for are pulled as drafts: an edit keeps them.
     let id = &draft["data"]["id"];
     for status in ["pending", "private"] {

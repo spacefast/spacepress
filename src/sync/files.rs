@@ -262,12 +262,12 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
 
 /// Refuses a folder named by a uid unless its index file is that record, still a draft. Read as any
 /// other page, it would replace the record, or take a published page's slug away.
-pub fn check_draft_folder(rel: &str, format: &str, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
-    let index = format!("index.{format}");
-    let Some(folder) = std::path::Path::new(rel)
+pub fn check_draft_folder(file: &std::path::Path, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let index = file.file_name().unwrap_or_default().to_string_lossy();
+    let Some(folder) = file
         .parent()
         .and_then(|folder| folder.file_name()?.to_str())
-        .filter(|folder| rel.ends_with(&format!("/{index}")) && crate::sync::uid::valid(folder))
+        .filter(|folder| index.starts_with("index.") && crate::sync::uid::valid(folder))
     else {
         return Ok(());
     };

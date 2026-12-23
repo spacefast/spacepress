@@ -254,24 +254,25 @@ final class Sign implements Dispatch {
 		if ( self::PSS_PADDING !== $padding ) {
 			throw KeyObject::unsupported( 'Unsupported RSA signature padding' );
 		}
-		if ( PHP_VERSION_ID < 80500 ) {
-			throw KeyObject::unsupported( 'RSA-PSS signatures require PHP 8.5 or later' );
-		}
-		if ( null === $salt_length || self::PSS_SALTLEN_AUTO === $salt_length ) {
+		$is_private = 'private' === $key->type;
+		$automatic  = null === $salt_length || self::PSS_SALTLEN_AUTO === $salt_length;
+		if ( $automatic && ! $is_private ) {
+			// Verification finds the salt's length in the signature.
 			return array( $key->nativeKey(), $padding );
 		}
-		if ( self::PSS_SALTLEN_DIGEST === $salt_length ) {
+		if ( $automatic || self::PSS_SALTLEN_DIGEST === $salt_length ) {
 			if ( ! in_array( $digest, hash_algos(), true ) ) {
 				throw KeyObject::unsupported( 'Unsupported RSA-PSS digest' );
 			}
-			$salt_length = strlen( hash( $digest, '', true ) );
+			$size = strlen( hash( $digest, '', true ) );
+			// Node signs with the longest salt the key has room for. OpenSSL's own default stops at the digest's length.
+			$salt_length = $automatic ? $key->pss_salt_limit( $size ) : $size;
 		}
 		if ( $salt_length < 0 ) {
 			throw KeyObject::unsupported( 'Invalid RSA-PSS salt length' );
 		}
-		$is_private = 'private' === $key->type;
-		$pem        = Asn1::pem( Asn1::rsa_pss( $key->der(), $is_private, $digest, $salt_length ), $is_private ? 'PRIVATE KEY' : 'PUBLIC KEY' );
-		$native     = $is_private ? @openssl_pkey_get_private( $pem ) : @openssl_pkey_get_public( $pem );
+		$pem    = Asn1::pem( Asn1::rsa_pss( $key->der(), $is_private, $digest, $salt_length ), $is_private ? 'PRIVATE KEY' : 'PUBLIC KEY' );
+		$native = $is_private ? @openssl_pkey_get_private( $pem ) : @openssl_pkey_get_public( $pem );
 		if ( false === $native ) {
 			throw KeyObject::unsupported( 'OpenSSL could not apply the RSA-PSS key parameters' );
 		}
@@ -291,9 +292,6 @@ final class Sign implements Dispatch {
 		}
 		$digest = JsUndefined::Value === $hash ? 'sha1' : strtolower( $hash );
 		if ( self::OAEP_PADDING === $padding && 'sha1' !== $digest ) {
-			if ( PHP_VERSION_ID < 80500 ) {
-				throw KeyObject::unsupported( 'RSA-OAEP with a digest other than SHA-1 requires PHP 8.5 or later' );
-			}
 			if ( ! in_array( $digest, array_map( 'strtolower', openssl_get_md_methods( true ) ), true ) ) {
 				throw JsError::node( 'Invalid digest used', 'Error', 'ERR_OSSL_EVP_INVALID_DIGEST' );
 			}

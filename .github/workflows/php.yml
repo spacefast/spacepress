@@ -58,30 +58,11 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      - name: Ensure PHP 8.3 extensions
-        run: |
-          set -euo pipefail
-          need=()
-          if ! command -v php8.3 >/dev/null 2>&1; then
-            need+=(php8.3-cli)
-          fi
-          mods=$(php8.3 -m 2>/dev/null || true)
-          for ext in intl pdo_sqlite mbstring gd curl zip xml; do
-            if ! grep -qi "^${ext}$" <<<"$mods"; then
-              case "$ext" in
-                pdo_sqlite) need+=(php8.3-sqlite3) ;;
-                *) need+=("php8.3-${ext}") ;;
-              esac
-            fi
-          done
-          if [ "${#need[@]}" -gt 0 ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "${need[@]}"
-          fi
-          if [ "$(readlink -f "$(command -v php)")" != "$(readlink -f /usr/bin/php8.3)" ]; then
-            sudo update-alternatives --set php /usr/bin/php8.3
-          fi
-          php --version
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: intl, pdo_sqlite, sqlite3, mbstring, gd, curl, zip, xml
+          coverage: none
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tests/wp/cache/*.zip

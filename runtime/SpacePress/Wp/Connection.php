@@ -738,8 +738,8 @@ final class Connection {
 	}
 
 	private function alter_sqlite( \PDO $dbh, \PDO $raw, string $literal, string $sql ): array {
-		// The transaction is opened through the driver, which tracks it itself before PHP 8.4; the
-		// check and the pragma go to SQLite directly.
+		// The transaction is opened through the driver, which tracks it; the check and the
+		// pragma go to SQLite directly.
 		$raw->exec( 'PRAGMA foreign_keys = OFF' );
 		try {
 			$dbh->query( 'START TRANSACTION' );
@@ -894,7 +894,7 @@ final class Connection {
 			return;
 		}
 		self::$prepared[ $pdo ] = true;
-		// PHP 8.4 moved the SQLite extensions onto Pdo\Sqlite, and 8.5 deprecates them on PDO; the plugin
+		// The SQLite extensions live on Pdo\Sqlite and are deprecated on PDO; the plugin
 		// still constructs a plain PDO, whose only way to add functions is the deprecated pair (silenced).
 		$native = $pdo instanceof \Pdo\Sqlite;
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve registration through the deprecated API for legacy PDO connections.

@@ -31,7 +31,7 @@ export function inputFor(name) {
   }
 }
 
-export function check(name, input, expected, actual, phpVersion) {
+export function check(name, input, expected, actual) {
   switch (name) {
     case "rsaCross":
       assert.equal(actual.oracleSignatureValid, true);
@@ -50,10 +50,6 @@ export function check(name, input, expected, actual, phpVersion) {
       }
       break;
     case "pssCross":
-      if (phpVersion < 80500) {
-        assert.deepEqual(actual, unsupported);
-        break;
-      }
       for (const [index, saltLength] of [0, 17, 32, 222].entries()) {
         const options = { ...pss, key: rsaPublic, saltLength };
         const signature = from64(actual.signatures[index]);
@@ -66,12 +62,8 @@ export function check(name, input, expected, actual, phpVersion) {
     case "oaepCross":
       assert.equal(actual[0], note);
       assert.equal(privateDecrypt(rsaPrivate, from64(actual[1])).toString(), note);
-      if (phpVersion < 80500) {
-        assert.deepEqual(actual[2], unsupported);
-      } else {
-        assert.equal(actual[2][0], note);
-        assert.equal(privateDecrypt({ key: rsaPrivate, oaepHash: "sha256" }, from64(actual[2][1])).toString(), note);
-      }
+      assert.equal(actual[2][0], note);
+      assert.equal(privateDecrypt({ key: rsaPrivate, oaepHash: "sha256" }, from64(actual[2][1])).toString(), note);
       break;
     default:
       assert.deepEqual(actual, expected);

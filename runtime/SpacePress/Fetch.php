@@ -992,9 +992,9 @@ final class Fetch {
 	/**
 	 * Pins `$curl` to the checked address before it connects. When an option can't be set, the
 	 * handle is pointed at an address nothing listens on and limited to connecting, so no request
-	 * byte leaves. Where cURL offers a pre-request hook (PHP 8.4+), the connected address is
-	 * checked again there, and a mismatch aborts before the request is sent. On older PHP without
-	 * `CURLOPT_PREREQFUNCTION`, connection reuse is disabled so a pooled socket from an earlier
+	 * byte leaves. Where cURL offers a pre-request hook (7.80+), the connected address is
+	 * checked again there, and a mismatch aborts before the request is sent. On an older cURL, such
+	 * as Red Hat Enterprise Linux 9's, `CURLOPT_PREREQFUNCTION` isn't defined and connection reuse is disabled so a pooled socket from an earlier
 	 * call with a different host/IP policy is never reused without verifying its peer IP.
 	 *
 	 * @param null|callable(\CurlHandle, int, mixed): bool $setopt     `curl_setopt` unless a test replaces it.

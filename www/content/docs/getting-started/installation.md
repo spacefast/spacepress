@@ -34,7 +34,7 @@ For a specific release, use the [versioned create command](/quick-start). To put
 npm run dev
 ```
 
-On the first run, stay online while npm downloads the [WordPress Studio](https://wordpress.studio/) CLI and Studio sets up WordPress and PHP 8.4. SpacePress activates the compiled plugins on a local SQLite site.
+On the first run, stay online while npm downloads the [WordPress Studio](https://wordpress.studio/) CLI and Studio sets up WordPress and PHP 8.5. SpacePress activates the compiled plugins on a local SQLite site.
 </Step>
 
 <Step title="Try the form and edit a page">
@@ -100,7 +100,7 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 
 ## Upgrade an existing app
 
-SpacePress 1.0.1 supports WordPress 7.1. Newer app plugins and standalone SpacePress Identity [require WordPress 7.2 or later](/docs/operations/deploy-self-hosted#server-requirements). If your site runs 7.1, upgrade WordPress before replacing the plugins or pushing the new build. For self-hosted SQLite sites, check that PHP is 64-bit and upgrade SQLite Database Integration to 3.2.1 or later first.
+SpacePress 1.0.1 supports WordPress 7.1 and PHP 8.2. Newer app plugins and standalone SpacePress Identity [require WordPress 7.2 and PHP 8.5 or later](/docs/operations/deploy-self-hosted#server-requirements). If your site runs an older version of either, upgrade it before replacing the plugins or pushing the new build. For self-hosted SQLite sites, check that PHP is 64-bit and upgrade SQLite Database Integration to 3.2.1 or later first.
 
 Start from a clean branch. In a project created with npm, update the local CLI and regenerate the files your editor and agents use.
 

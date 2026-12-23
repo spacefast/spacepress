@@ -4,7 +4,7 @@
  * Description: Accounts, verified emails, passkeys, MFA and an OpenID Connect issuer for WordPress.
  * Version: 1.0.1
  * Requires at least: 7.2
- * Requires PHP: 8.2
+ * Requires PHP: 8.5
  * License: GPL-2.0-or-later
  * Text Domain: spacepress-identity
  */

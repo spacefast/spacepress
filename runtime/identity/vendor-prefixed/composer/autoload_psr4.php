@@ -10,8 +10,6 @@ return array(
     'SpacePress\\Identity\\Vendor\\Webmozart\\Assert\\' => array($vendorDir . '/webmozart/assert/src'),
     'SpacePress\\Identity\\Vendor\\Webauthn\\' => array($vendorDir . '/web-auth/webauthn-lib/src'),
     'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Uuid\\' => array($vendorDir . '/symfony/polyfill-uuid'),
-    'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php84\\' => array($vendorDir . '/symfony/polyfill-php84'),
-    'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Php83\\' => array($vendorDir . '/symfony/polyfill-php83'),
     'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Mbstring\\' => array($vendorDir . '/symfony/polyfill-mbstring'),
     'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Intl\\Normalizer\\' => array($vendorDir . '/symfony/polyfill-intl-normalizer'),
     'SpacePress\\Identity\\Vendor\\Symfony\\Polyfill\\Intl\\Grapheme\\' => array($vendorDir . '/symfony/polyfill-intl-grapheme'),

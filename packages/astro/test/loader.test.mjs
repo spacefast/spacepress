@@ -1,5 +1,5 @@
 // @spacepress/astro against a real SpacePress site: test/fixture built with `spacepress build` and served on
-// WordPress-on-SQLite (tests/php/wp.php serve). Needs PHP 8.2+ with pdo_sqlite, the `spacepress` binary
+// WordPress-on-SQLite (tests/php/wp.php serve). Needs PHP 8.5+ with pdo_sqlite, the `spacepress` binary
 // (SP_BIN, default target/debug/spacepress) and `npm ci` here. The Astro build at the end needs the
 // Node version Astro requires (22.23.4+).
 //

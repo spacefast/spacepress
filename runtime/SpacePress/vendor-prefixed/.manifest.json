@@ -1,5 +1,5 @@
 {
-    "lock": "cf7a8cae2f83a33f6214d0ff891dcc46d75d4d1c7e4cb85cd7f279d4e2f21864",
+    "lock": "5248f6a89345f19b78dce90b3329368e67912efe4874dedf1b3ec5b32dc616bc",
     "strauss": "0.31.1",
-    "php": "8.2"
+    "php": "8.5"
 }

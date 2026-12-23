@@ -16,6 +16,8 @@ const NO_SITE = 'No dev site is running for this project.';
 // The supported floor (src/platform.rs WORDPRESS). Studio's version picker only offers current releases,
 // so the floor resolves to the stable update WordPress offers from it; setup.php also runs Platform::problems().
 const WORDPRESS_VERSION = '7.2';
+// The PHP every site runs: the floor (src/platform.rs PHP).
+const PHP_VERSION = '8.5';
 const SQLITE_VERSION = '3.2.1';
 const SQLITE_SHA256 = '931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798';
 const modulePath = await realpath(fileURLToPath(import.meta.url));
@@ -914,7 +916,7 @@ async function exportSite(content, seed) {
   }
   try {
     // Studio selects and registers the port under its config lock, just before startup.
-    await run(['create', '--name', `SpacePress export ${randomUUID().slice(0, 8)}`, '--wp', await wordpressVersion(), '--php', '8.4', '--file-access', 'site-directory',
+    await run(['create', '--name', `SpacePress export ${randomUUID().slice(0, 8)}`, '--wp', await wordpressVersion(), '--php', PHP_VERSION, '--file-access', 'site-directory',
       '--admin-username', 'admin', '--admin-password', randomUUID(), '--skip-browser', '--skip-log-details'],
       { capture: true, timeout: 600000 });
     created = true;
@@ -1240,7 +1242,7 @@ async function main() {
       if (await exists(managed.owner.site) && (await readdir(managed.owner.site)).length) {
         throw new Error('A previous Studio creation was interrupted. Inspect .sp/dev/wordpress; SpacePress will not adopt or delete it automatically.');
       }
-      await runStudio(['create', '--name', `SpacePress ${project.split(sep).at(-1)}`, '--wp', await wordpressVersion(), '--php', '8.4', '--file-access', 'site-directory',
+      await runStudio(['create', '--name', `SpacePress ${project.split(sep).at(-1)}`, '--wp', await wordpressVersion(), '--php', PHP_VERSION, '--file-access', 'site-directory',
         '--admin-username', 'admin', '--admin-password', 'spacepress-test-admin', '--skip-browser', '--skip-log-details'],
         { timeout: 600000, env: { ...studioEnv, STUDIO_BASE_PORT: proxied ? String(publicPort === 65535 ? 8881 : publicPort + 1) : requestedPort } });
       siteStarted = true;
@@ -1249,7 +1251,10 @@ async function main() {
       await atomicJson(managed.marker, managed.owner);
     } else {
       // Studio start also succeeds when the site was already running.
-      leaveRunning = (await readStatus()).isOnline;
+      const previous = await readStatus();
+      leaveRunning = previous.isOnline;
+      // A site an earlier SpacePress created runs PHP 8.4.
+      if (previous.phpVersion && previous.phpVersion.localeCompare(PHP_VERSION, 'en', { numeric: true }) < 0) await runStudio(['set', '--php', PHP_VERSION]);
       await runStudio(['start', '--skip-browser', '--skip-log-details']);
       siteStarted = true;
     }

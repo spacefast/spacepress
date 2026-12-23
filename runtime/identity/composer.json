@@ -4,7 +4,7 @@
   "type": "library",
   "license": "GPL-2.0-or-later",
   "require": {
-    "php": ">=8.2",
+    "php": ">=8.5",
     "ext-openssl": "*",
     "ext-sodium": "*",
     "firebase/php-jwt": "^7.1",
@@ -12,11 +12,13 @@
     "web-auth/webauthn-lib": "^5.3"
   },
   "replace": {
-    "symfony/polyfill-php81": "*"
+    "symfony/polyfill-php81": "*",
+    "symfony/polyfill-php83": "*",
+    "symfony/polyfill-php84": "*"
   },
   "config": {
     "platform": {
-      "php": "8.2.30"
+      "php": "8.5.0"
     },
     "sort-packages": true
   },

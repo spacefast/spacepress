@@ -109,7 +109,7 @@ Use `staged promote notes 42 --cancel` to cancel the schedule and keep the stage
 
 ### Inspect a build offline
 
-With PHP 8.2 or newer, SQLite3 and ZipArchive available to the PHP CLI, inspect the compiled directory locally. Add `--baseline` with a previous build of the same app to check migration history.
+With PHP 8.5 or newer, SQLite3 and ZipArchive available to the PHP CLI, inspect the compiled directory locally. Add `--baseline` with a previous build of the same app to check migration history.
 
 ```bash
 npx spacepress deploy inspect --artifact sp/dist/wp-content

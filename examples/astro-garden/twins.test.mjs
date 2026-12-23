@@ -5,7 +5,7 @@
 // list, the same plant pages, the same text. Then an editor's change shows on both, the Astro
 // side after a rebuild that pulls only the changed plant.
 //
-// Needs the `spacepress` binary (SP_BIN, default target/debug/spacepress), PHP 8.2+ with pdo_sqlite, Node
+// Needs the `spacepress` binary (SP_BIN, default target/debug/spacepress), PHP 8.5+ with pdo_sqlite, Node
 // 22.23.4+ (Astro 7.4), `npm ci` here and in tests/differential/client, and Chromium's headless
 // shell (npx --prefix tests/differential/client playwright-core install chromium-headless-shell).
 // Set CHROMIUM to use a different installed browser executable.

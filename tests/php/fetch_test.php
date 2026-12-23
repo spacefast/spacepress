@@ -336,7 +336,7 @@ eq(
 );
 if ( defined( 'CURLOPT_PREREQFUNCTION' ) ) {
 	eq(
-		'on PHP 8.4+, Fetch::pin uses CURLOPT_PREREQFUNCTION and preserves connection reuse',
+		'with cURL 7.80+, Fetch::pin uses CURLOPT_PREREQFUNCTION and preserves connection reuse',
 		array(
 			isset( $options[ CURLOPT_PREREQFUNCTION ] ),
 			isset( $options[ CURLOPT_FRESH_CONNECT ] ),
@@ -347,7 +347,7 @@ if ( defined( 'CURLOPT_PREREQFUNCTION' ) ) {
 }
 [$pinned_legacy, , $legacy_options] = $attempt( null, 'spacepress-pin-legacy.invalid', false );
 eq(
-	'without CURLOPT_PREREQFUNCTION (PHP < 8.4), Fetch::pin disables connection pooling while keeping HTTPS working',
+	'without CURLOPT_PREREQFUNCTION (cURL < 7.80), Fetch::pin disables connection pooling while keeping HTTPS working',
 	array(
 		$pinned_legacy,
 		$legacy_options[ CURLOPT_FRESH_CONNECT ] ?? null,
@@ -360,9 +360,9 @@ eq(
 /** A curl_setopt that fails for $failed and sets every other option. */
 $failing_on                  = static fn ( int $failed ): \Closure => static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === $failed ? false : curl_setopt( $c, $option, $value );
 [$pinned_fresh, $sent_fresh] = $attempt( $failing_on( CURLOPT_FRESH_CONNECT ), 'localhost', false );
-eq( 'when CURLOPT_FRESH_CONNECT fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_fresh, $accepted(), $sent_fresh ), array( false, 0, 0 ) );
+eq( 'when CURLOPT_FRESH_CONNECT fails on cURL < 7.80, pin fails closed with zero bytes sent', array( $pinned_fresh, $accepted(), $sent_fresh ), array( false, 0, 0 ) );
 [$pinned_reuse, $sent_reuse] = $attempt( $failing_on( CURLOPT_FORBID_REUSE ), 'localhost', false );
-eq( 'when CURLOPT_FORBID_REUSE fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_reuse, $accepted(), $sent_reuse ), array( false, 0, 0 ) );
+eq( 'when CURLOPT_FORBID_REUSE fails on cURL < 7.80, pin fails closed with zero bytes sent', array( $pinned_reuse, $accepted(), $sent_reuse ), array( false, 0, 0 ) );
 [$pinned, $sent] = $attempt( $failing_on( CURLOPT_RESOLVE ) );
 eq( 'when the pin can\'t be set, the handle never reaches the target and sends no request', array( $pinned, $accepted(), $sent ), array( false, 0, 0 ) );
 fclose( $server );

@@ -5,7 +5,7 @@ the suites, and where things live. The [README](README.md) is the front page.
 
 ## Toolchain
 
-Rust 1.100 (`rust-toolchain` pins it), 64-bit PHP 8.2+ with `pdo_sqlite` (SQLite 3.37.0+), `mbstring`,
+Rust 1.100 (`rust-toolchain` pins it), 64-bit PHP 8.5+ with `pdo_sqlite` (SQLite 3.37.0+), `mbstring`,
 `gd`, `fileinfo`, `curl` and `zip` (the PHP suites boot WordPress in-process on
 the SQLite Database Integration plugin; `spacepress build` also lints with `php -l`
 when a host PHP executable is available),
@@ -15,7 +15,7 @@ Node 22.18+, npm, and TypeScript 5.9
 
 `spacepress dev` uses pinned WordPress Studio CLI 2.7.0 through npm and needs no
 Docker or host PHP. It selects the stable WordPress update offered from the 7.2 floor,
-then pins that version for the site with PHP 8.4. SpacePress updates Studio's
+then pins that version for the site with PHP 8.5. SpacePress updates Studio's
 bundled SQLite Database Integration 3.2.0 to 3.2.1 on its dev and export sites.
 The host PHP requirements above are for the PHP suites.
 The reference WordPress/MariaDB suites and the separate

@@ -34,6 +34,13 @@ if (isset($_SERVER['HTTP_X_SP_TEST_SEED_FAILURE'])) {
 add_action('sp_app_live_rendered', static function (): void {
     update_option('test_live_renders', (int) get_option('test_live_renders', 0) + 1, false);
 });
+// Another request drafts a Page while this one's install check publishes the ones before it.
+add_action('transition_post_status', static function (): void {
+    $title = get_option('test_draft_meanwhile');
+    if ($title && delete_option('test_draft_meanwhile')) {
+        $GLOBALS['wpdb']->update($GLOBALS['wpdb']->posts, array('post_status' => 'draft'), array('post_title' => $title, 'post_type' => 'page'));
+    }
+});
 PHP,
 		),
 	)
@@ -441,10 +448,12 @@ $out['layout edits']['draft file, shown']     = $status( 'Notice draft' );
 $out['layout edits']['editor private, shown'] = $status( 'Notice kept' );
 $say();
 $out['layout edits']['draft file, hidden'] = $status( 'Notice draft' );
+update_option( 'test_draft_meanwhile', 'Notice draft', false );
 $say( 'open' );
 // The install check an editor's own request makes asks for a signed-out visitor all the same.
 $answer( '/about/', $editor );
 $out['layout edits']['checked by an editor'] = $status( 'Who doc', false );
+$out['layout edits']['drafted meanwhile']    = $status( 'Notice draft', false );
 $out['layout edits']['guarded']              = $status( 'Turn doc' );
 
 // The second build changes the kept page's text, and trades the guard for a layout that fails.
@@ -461,6 +470,20 @@ $out['layout edits']['no longer a draft, fails']   = $status( 'Notice soon' );
 $say( 'open' );
 $out['layout edits']['guard gone, layout shows'] = $status( 'Turn doc' );
 $out['layout edits']['no longer a draft, shown'] = $status( 'Notice soon' );
+
+// Two items below one layout, which hides one of them by its param.
+wp_set_current_user( 1 );
+\SpacePress\db()->insert(
+	'notes',
+	array(
+		'title'  => 'Hidden',
+		'slug'   => 'hidden',
+		'status' => 'published',
+	)
+);
+wp_set_current_user( 0 );
+$export                  = (string) file_get_contents( "$url/markdown-export.json" );
+$out['layout by params'] = array( str_contains( $export, 'notes\/one' ) || str_contains( $export, 'notes/one' ), str_contains( $export, 'notes\/hidden' ) || str_contains( $export, 'notes/hidden' ), $answer( '/notes/one.md' )[0], $answer( '/notes/hidden.md' )[0] );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

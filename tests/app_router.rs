@@ -5521,6 +5521,8 @@ fn live_regions_answer_page_reads() {
             "editor private, shown": ["private", 404, 404, false, false],
             "editor private, new version": ["private", 500, 500, false, false],
             "checked by an editor": ["private", 404, 404, false, false],
+            // The install check had decided to publish it.
+            "drafted meanwhile": ["draft", 404, 404, false, false],
             "guarded": ["private", 302, 404, false, false],
             "guard gone, layout fails": ["private", 500, 500, false, false],
             "guard gone, layout shows": ["publish", 200, 200, true, false],
@@ -5528,6 +5530,7 @@ fn live_regions_answer_page_reads() {
             "no longer a draft, shown": ["publish", 200, 200, true, false],
         })
     );
+    assert_eq!(take("layout by params"), serde_json::json!([true, false, 200, 404]));
     assert_eq!(
         seen,
         serde_json::json!({

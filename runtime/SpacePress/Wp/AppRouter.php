@@ -1589,8 +1589,8 @@ final class AppRouter {
 			return true;
 		}
 		$layouts = implode( '|', $route['layouts'] );
-		// Only a layout below a dynamic folder has params to answer by.
-		$key = $layouts . ( str_contains( $layouts, '[' ) ? wp_json_encode( $match['params'] ) : '' );
+		// Every layout gets the page's params, also one above the dynamic folder.
+		$key = $layouts . wp_json_encode( $match['params'] );
 		if ( ! array_key_exists( $key, $this->withheld ) ) {
 			$mark = '<!--' . bin2hex( random_bytes( 16 ) ) . '-->';
 			try {

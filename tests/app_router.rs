@@ -7031,10 +7031,16 @@ export default function Story() {
 
 /// `spacepress doctor --site <url> --links` on a served SpacePress site: every link and `#anchor` the docs
 /// pages make, from Markdown content, TSX and WordPress, is followed; the broken ones are reported
-/// with the page they are on.
+/// with the page they are on. The crawl starts at `/`, which the docs fixture leaves to WordPress: with a
+/// root layout and no front page that is a 404, so this site has a `page.tsx` there.
 #[test]
 fn doctor_finds_broken_links_and_anchors_on_a_site() {
     let project = fixture("docs-kind", "links");
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function Home() { return <a href=\"/docs/introduction\">Read the docs</a>; }\n",
+    )
+    .unwrap();
     // A doc whose links are good, broken, or point at a heading that isn't there.
     std::fs::write(
         project.join("content/docs/links.md"),

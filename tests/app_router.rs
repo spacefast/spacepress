@@ -10255,7 +10255,7 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             ),
             (
                 "sp/schema.ts",
-                "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\n",
+                "import { collection, extend, f } from \"spacepress\";\n// A filter without its value: nobody reads these, and other lists still answer.\nexport const memos = collection({ title: f.text() }, { title: \"title\", access: { read: ({ user }) => { const ids: number[] = user ? [] : []; return { author: ids[0]! }; } } });\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\n",
             ),
             (
                 "sp/app/layout.tsx",
@@ -10319,6 +10319,7 @@ fn native_wordpress_pages_render_inside_react_layouts() {
                 "month",
                 "search",
                 "embedding",
+                "elsewhere",
                 "comments",
                 "own page",
                 "embed page",
@@ -10362,6 +10363,7 @@ fn native_wordpress_pages_render_inside_react_layouts() {
                     "archives": reads,
                     "beside": [if reads { "Hidden by app" } else { "Open entry" }],
                     "comments": i32::from(reads),
+                    "oembed": reads,
                 }),
                 "{app} {who}: {lists}"
             );

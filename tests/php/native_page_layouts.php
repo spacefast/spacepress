@@ -72,6 +72,7 @@ add_shortcode('queries', static function (): string {
         'archives' => str_contains(wp_get_archives(['type' => 'postbypost', 'echo' => 0]), 'Hidden by app'),
         'beside' => $titles([get_adjacent_post(false, '', true)]),
         'comments' => count(get_comments(['post_id' => $hidden])),
+        'oembed' => str_contains((string) wp_oembed_get(get_permalink($hidden)), 'Hidden by app'),
     ])) . '</pre>';
 });
 add_action('wp_footer', static function (): void {
@@ -283,7 +284,8 @@ if ( isset( $plugin->schema->collections()['posts']['access']['read'] ) ) {
 	$latest = '<!-- wp:latest-posts {"postsToShow":50,"displayPostContent":true,"displayPostContentRadio":"full_post"} /-->';
 	$loop   = '<!-- wp:query {"queryId":1,"query":{"perPage":50,"postType":"post","inherit":false}} --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- wp:post-content /--><!-- /wp:post-template --></div><!-- /wp:query -->';
 	$embed  = "<!-- wp:embed {\"url\":\"" . get_permalink( $hidden ) . "\"} --><figure class=\"wp-block-embed\"><div class=\"wp-block-embed__wrapper\">\n" . get_permalink( $hidden ) . "\n</div></figure><!-- /wp:embed -->";
-	foreach ( array( 'Latest' => $latest, 'Loop' => $loop, 'Embedding' => $embed, 'Said' => '<!-- wp:latest-comments /-->' ) as $title => $content ) {
+	$other = str_replace( '://', '://www.', $embed ); // WordPress takes this for the same address.
+	foreach ( array( 'Embedding elsewhere' => $other, 'Latest' => $latest, 'Loop' => $loop, 'Embedding' => $embed, 'Said' => '<!-- wp:latest-comments /-->' ) as $title => $content ) {
 		$publish( $title, array( 'post_content' => $content ) );
 	}
 	// A post that lists the others, so the list is also in its own feed entry.
@@ -292,11 +294,13 @@ if ( isset( $plugin->schema->collections()['posts']['access']['read'] ) ) {
 	if ( $GLOBALS['wp_object_cache'] instanceof SP_Test_Object_Cache ) {
 		$GLOBALS['wp_object_cache']->save();
 	}
-	foreach ( array( 'visitor' => '', 'reader' => $login( 'reader' ), 'writer' => $login( 'writer' ), 'chief' => $login( 'chief' ) ) as $who => $with ) {
+	// The editor first: what WordPress stores for them must not reach the others.
+	foreach ( array( 'chief' => $login( 'chief' ), 'visitor' => '', 'reader' => $login( 'reader' ), 'writer' => $login( 'writer' ) ) as $who => $with ) {
 		foreach ( array(
 			'latest'     => '/latest/',
 			'loop'       => '/loop/',
 			'embedding'  => '/embedding/',
+			'elsewhere'  => '/embedding-elsewhere/',
 			'comments'   => '/said/',
 			'search'     => '/?s=app',
 			'category'   => '/category/news/',

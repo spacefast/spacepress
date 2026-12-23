@@ -177,18 +177,27 @@ Choose a rule for each operation you need to change.
 
 The `read` rule of a collection, and of WordPress's own posts and pages, also covers the lists WordPress makes while it renders a page for a visitor:
 
-- blocks such as Latest Posts, Query Loop, Page List and Latest Comments
+- blocks such as Latest Posts, Query Loop, Page List, Breadcrumbs and Latest Comments
 - archives, search results, sticky posts and previous and next links
 - `WP_Query`, `get_posts()`, `get_pages()`, `get_comments()` and `wp_get_archives()` in a theme or plugin
 - embeds of a post from the same site, a post's `/embed/` page and its oEmbed answer
 
 Each visitor sees the records the rule lets them read, and counts and page numbers match. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
 
-The rule doesn't filter lists in wp-admin's own code, scheduled jobs, WP-CLI, or plugin code that runs before WordPress has parsed the request. wp-admin's post lists and the REST API have their own checks. These can still name a hidden record on a page:
+A page below a hidden parent page is left out of `get_pages()` lists too, because WordPress builds those from the top page down.
+
+When the rule is a function, archives and other pages your theme renders stay out of shared caches. Pages in `sp/app/` and WordPress pages inside its layout can still be shared, and a write to a record the rule looks at purges them.
+
+This filter doesn't apply in wp-admin, scheduled jobs, WP-CLI, or plugin code that runs before WordPress has parsed the request. wp-admin's post lists, SpacePress's API and WordPress's REST routes for posts and collections check the rule themselves. WordPress's REST routes for pages and for search don't, so set a page to private if it must stay out of those.
+
+These can also show that a hidden record exists, or name it:
 
 - SQL that a plugin writes itself, and code that loads one post by its ID with `get_post()`
 - a classic menu item that links to the record, which shows its title
-- the number of posts WordPress stores with a category or tag
+- the days marked in the Calendar block
+- post counts, such as those of a category, tag or author
+
+WooCommerce lists its products itself. A `read` rule on `products` doesn't change the shop's own lists.
 
 ### Queries inside access rules
 

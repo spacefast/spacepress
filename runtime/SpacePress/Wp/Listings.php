@@ -6,6 +6,7 @@ namespace SpacePress\Wp;
 
 use SpacePress\Access;
 use SpacePress\HttpError;
+use SpacePress\Render\Cache;
 use SpacePress\Render\Reads;
 use SpacePress\Seam;
 use SpacePress\Sql;
@@ -27,7 +28,8 @@ use SpacePress\Viewer;
  * - How: a condition in the query's SQL, so counts and pages are right and no post is asked about on
  *   its own. WordPress keys its query caches by that SQL, so one visitor's list is never another's.
  * - A page whose list depends on the rows themselves is recorded as listing the kind, so a write to
- *   any of them purges it ({@see Reads}).
+ *   any of them purges it ({@see Reads}). Nothing records what a theme's page read, so there a rule
+ *   that is a function keeps the answer out of shared caches ({@see unrecorded()}).
  * - SQL a plugin writes itself is the plugin's own, like the totals WordPress stores with a term.
  *
  * A build in which anyone may read every kind registers nothing.
@@ -45,6 +47,12 @@ final class Listings {
 	private static bool $answering = false;
 	/** A query of this class's own, or of a rule being asked: it sees every row. */
 	private static bool $trusted = false;
+	/** This answer asked a function rule, and no render recorded what it read. */
+	private static bool $unrecorded = false;
+	/** The theme renders this request: AppRouter::claim() left it alone. */
+	private static bool $themed = false;
+	/** WP_Embed asks for an embed next, which it stores for every visitor ({@see embed()}). */
+	private static bool $storing = false;
 	/** @var array<string, string> compiled conditions by kind, table alias and filter */
 	private static array $compiled = array();
 
@@ -73,7 +81,9 @@ final class Listings {
 		add_action(
 			'shutdown',
 			static function (): void {
-				self::$answering = false;
+				self::$answering  = false;
+				self::$unrecorded = false;
+				self::$themed     = false;
 			},
 			PHP_INT_MIN,
 			0
@@ -90,6 +100,16 @@ final class Listings {
 		add_filter( 'comments_clauses', array( self::class, 'comment_clauses' ), PHP_INT_MAX );
 		add_filter( 'is_post_embeddable', array( self::class, 'embeddable' ), PHP_INT_MAX, 2 );
 		add_filter( 'embed_oembed_html', array( self::class, 'embed' ), PHP_INT_MAX, 2 );
+		add_filter(
+			'embed_oembed_discover',
+			static function ( mixed $discover ): mixed {
+				self::$storing = true;
+				return $discover;
+			},
+			PHP_INT_MAX
+		);
+		add_filter( 'pre_oembed_result', array( self::class, 'oembed' ), PHP_INT_MAX, 2 );
+		add_filter( 'block_core_breadcrumbs_items', array( self::class, 'breadcrumbs' ), PHP_INT_MAX );
 		// After AppRouter::claim() (1): what is left is a post the theme renders at its own address.
 		add_action( 'template_redirect', array( self::class, 'own_page' ), 2 );
 		// Nor does a redirect from an address without a post name one the visitor may not read.
@@ -150,37 +170,58 @@ final class Listings {
 				$viewer = self::viewer();
 				$sql    = '';
 				foreach ( $kinds as $type => $kind ) {
-					$allowed = null === $viewer ? false : self::allowed( $kind, $viewer );
-					if ( is_array( $allowed ) ) {
-						self::depends( $kind, $allowed );
-						$sql .= self::compiled( $kind, $type, $allowed, $alias );
-					} elseif ( ! $allowed ) {
-						$sql .= $wpdb->prepare( ' AND %i.post_type <> %s', $alias, $type );
-					}
+					$sql .= ( null === $viewer ? null : self::allowed( $kind, $type, $viewer, $alias ) )
+						?? $wpdb->prepare( ' AND %i.post_type <> %s', $alias, $type );
 				}
 				if ( str_contains( $sql, 'SELECT' ) ) {
 					// The filter reads other tables: a change there must not find the list cached.
 					$sql .= $wpdb->prepare( ' AND %s <> %s', md5( implode( ' ', array_map( wp_cache_get_last_changed( ... ), array( self::ROWS, 'users', 'terms' ) ) ) ), '' );
 				}
 
-				return $sql;
+				// wpdb writes a `%` as a token that is new in each request, which the caches would take for new SQL.
+				return $wpdb->remove_placeholder_escape( $sql );
 			}
 		);
 	}
 
-	/** The read rule's answer for the visitor: every row, none, or the filter it returned. */
-	private static function allowed( string $kind, Viewer $viewer ): bool|array {
+	/** SQL for the rows of a kind its read rule lets the visitor read: empty for every row, null for none. */
+	private static function allowed( string $kind, string $type, Viewer $viewer, string $alias ): ?string {
 		$plugin = Plugin::instance();
 		$spec   = $plugin->schema->collection( $kind );
 		$rule   = Access::collectionRules( $spec )['read'];
-		if ( ! Access::isShorthand( $rule ) && null !== $plugin->unavailable() ) {
-			return false; // While storage is behind this build, a function rule can't be asked.
+		if ( self::computed( $kind ) ) {
+			if ( null !== $plugin->unavailable() ) {
+				return null; // While storage is behind this build, a function rule can't be asked.
+			}
+			self::unrecorded();
 		}
 		try {
 			// Asked for each list, not remembered here: what the rule reads is also this page's to record.
-			return $plugin->db()->current( static fn (): bool|array => Access::evaluate( $rule, $viewer, 'read', null, $spec['columns'], $kind ) );
+			$allowed = $plugin->db()->current( static fn (): bool|array => Access::evaluate( $rule, $viewer, 'read', null, $spec['columns'], $kind ) );
+			if ( ! is_array( $allowed ) ) {
+				return $allowed ? '' : null;
+			}
+			self::depends( $kind, $allowed );
+
+			return self::compiled( $kind, $type, $allowed, $alias );
 		} catch ( HttpError ) {
-			return false;
+			return null; // As CoreAccess: a filter that doesn't compile denies.
+		}
+	}
+
+	/** Whether the kind's read rule is a function. */
+	private static function computed( string $kind ): bool {
+		return ! Access::isShorthand( Access::collectionRules( Plugin::instance()->schema->collection( $kind ) )['read'] );
+	}
+
+	/** This answer depends on a function rule. A page render records what that read; nothing does for a theme's page. */
+	private static function unrecorded(): void {
+		if ( Reads::recording() ) {
+			return;
+		}
+		self::$unrecorded = true;
+		if ( self::$themed ) {
+			Cache::guard( Cache::PRIVATE, false );
 		}
 	}
 
@@ -214,13 +255,15 @@ final class Listings {
 
 	/** The condition for one WP_Query. */
 	private static function of( \WP_Query $query ): string {
+		$types = array_values( array_filter( (array) $query->get( 'post_type' ), is_string( ... ) ) );
+		$any   = in_array( 'any', $types, true );
 		// The one post an address names is decided where its page is: AppRouter::claim(), own_page().
-		if ( $query->is_main_query() && $query->is_singular() ) {
+		// A name asked for in several post types can find several.
+		if ( $query->is_main_query() && $query->is_singular() && count( $types ) < 2 && ! $any ) {
 			return '';
 		}
-		$types = array_values( array_filter( (array) $query->get( 'post_type' ), is_string( ... ) ) );
 
-		return self::condition( $GLOBALS['wpdb']->posts, array() === $types || in_array( 'any', $types, true ) || in_array( '', $types, true ) ? null : $types );
+		return self::condition( $GLOBALS['wpdb']->posts, $any || array() === $types || in_array( '', $types, true ) ? null : $types );
 	}
 
 	/** `posts_clauses_request`, last. */
@@ -247,16 +290,27 @@ final class Listings {
 		if ( '' === $sql ) {
 			return $posts;
 		}
-		if ( is_array( $posts ) ) {
-			return self::readable( $posts, $sql );
+		if ( $query->get( 'suppress_filters' ) ) {
+			// WordPress stores whatever is listed under this SQL, also a list a plugin found.
+			$request = self::insert( (string) $query->request, $sql );
+			if ( null === $request ) {
+				$query->set( 'cache_results', false );
+				$posts ??= array(); // Not SQL this can narrow: list nothing rather than everything.
+			} else {
+				$query->request = $request;
+			}
 		}
-		$request = self::insert( (string) $query->request, $sql );
-		if ( null === $request ) {
-			return array(); // Not SQL this can narrow: list nothing rather than everything.
+		if ( ! is_array( $posts ) || array() === $posts ) {
+			return $posts;
 		}
-		$query->request = $request;
+		$kept = self::readable( $posts, $sql );
+		// The total is the plugin's: only what this page of it lost is known.
+		$query->found_posts = max( count( $kept ), (int) $query->found_posts - ( count( $posts ) - count( $kept ) ) );
+		if ( (int) $query->get( 'posts_per_page' ) > 0 ) {
+			$query->max_num_pages = (int) ceil( $query->found_posts / (int) $query->get( 'posts_per_page' ) );
+		}
 
-		return $posts;
+		return $kept;
 	}
 
 	/** `posts_request_ids`: a plugin can make WordPress build the query again, for its ids alone. */
@@ -306,7 +360,7 @@ final class Listings {
 		$sql = is_array( $clauses ) ? self::condition( 'sp_on' ) : '';
 		if ( '' !== $sql ) {
 			$where            = trim( (string) ( $clauses['where'] ?? '' ) );
-			$clauses['where'] = ( '' === $where ? '' : "($where) AND " ) . "({$wpdb->comments}.comment_post_ID = 0 OR EXISTS (SELECT 1 FROM {$wpdb->posts} sp_on WHERE sp_on.ID = {$wpdb->comments}.comment_post_ID{$sql}))";
+			$clauses['where'] = ( '' === $where ? '' : "($where) AND " ) . "(EXISTS (SELECT 1 FROM {$wpdb->posts} sp_on WHERE sp_on.ID = {$wpdb->comments}.comment_post_ID{$sql}) OR NOT EXISTS (SELECT 1 FROM {$wpdb->posts} sp_post WHERE sp_post.ID = {$wpdb->comments}.comment_post_ID))";
 		}
 
 		return $clauses;
@@ -317,8 +371,7 @@ final class Listings {
 			return true;
 		}
 		$viewer = self::viewer();
-		$plugin = Plugin::instance();
-		if ( null !== $plugin->unavailable() && ! Access::isShorthand( Access::collectionRules( $plugin->schema->collection( self::$kinds[ $post->post_type ] ) )['read'] ) ) {
+		if ( null !== Plugin::instance()->unavailable() && self::computed( self::$kinds[ $post->post_type ] ) ) {
 			return false; // As in allowed().
 		}
 
@@ -344,37 +397,79 @@ final class Listings {
 		return $embeddable && $post instanceof \WP_Post && ! doing_filter( 'pre_oembed_result' ) ? self::admits( $post ) : $embeddable;
 	}
 
-	/** `embed_oembed_html`: an embed of a post of this site is a plain link to whoever may not read it. */
-	public static function embed( mixed $html, mixed $url = '' ): mixed {
-		global $wp_embed;
-		if ( ! is_string( $url ) || wp_parse_url( $url, PHP_URL_HOST ) !== wp_parse_url( home_url(), PHP_URL_HOST ) ) {
-			return $html;
-		}
-		$id   = self::named( $url );
-		$kind = self::$kinds[ (string) get_post_type( $id ?: null ) ] ?? null; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- 0 is no post.
-		if ( 0 === $id || null === $kind ) {
-			return $html;
+	/** Whether an address is that of a post the visitor may not read. The page then depends on the kind's rule. */
+	private static function conceals( mixed $url ): bool {
+		$id   = is_string( $url ) ? self::named( $url ) : 0;
+		$kind = $id > 0 ? self::$kinds[ (string) get_post_type( $id ) ] ?? null : null;
+		if ( null === $kind ) {
+			return false;
 		}
 		Reads::listed( $kind );
+		if ( self::computed( $kind ) ) {
+			self::unrecorded();
+		}
 
-		return self::hides( $id ) ? $wp_embed->maybe_make_link( $url ) : $html;
+		return self::hides( $id );
+	}
+
+	/** `embed_oembed_html`: an embed of a post of this site is a plain link to whoever may not read it. */
+	public static function embed( mixed $html, mixed $url = '' ): mixed {
+		return self::conceals( $url ) ? $GLOBALS['wp_embed']->maybe_make_link( $url ) : $html;
+	}
+
+	/** `pre_oembed_result`: code that asks for an embed itself (`wp_oembed_get()`) gets none of such a post. */
+	public static function oembed( mixed $html, mixed $url = '' ): mixed {
+		$storing       = self::$storing;
+		self::$storing = false;
+
+		return ! $storing && is_string( $html ) && self::conceals( $url ) ? false : $html;
+	}
+
+	/** `block_core_breadcrumbs_items`: a page's parents, without the ones the visitor may not read. */
+	public static function breadcrumbs( mixed $items ): mixed {
+		return is_array( $items ) ? array_values( array_filter( $items, static fn ( mixed $item ): bool => ! is_array( $item ) || ! self::conceals( $item['url'] ?? null ) ) ) : $items;
 	}
 
 	/** `template_redirect`: a post the visitor may not read is the theme's 404, and no redirect names it. */
 	public static function own_page(): void {
-		global $wp_query, $post;
-		$shown = is_singular() && ! is_feed() ? get_queried_object() : null;
-		if ( ! $shown instanceof \WP_Post || self::admits( $shown ) ) {
+		self::$themed = true;
+		$shown        = is_singular() && ! is_feed() ? get_queried_object() : null;
+		$kind         = $shown instanceof \WP_Post ? self::$kinds[ $shown->post_type ] ?? null : null;
+		if ( null !== $kind && self::computed( $kind ) ) {
+			self::$unrecorded = true;
+		}
+		// A feed's own query is Feeds' to decide about.
+		if ( self::$unrecorded && ! is_feed() ) {
+			Cache::guard( Cache::PRIVATE, false );
+		}
+		if ( ! $shown instanceof \WP_Post ) {
 			return;
 		}
-		$wp_query->set_404();
-		$wp_query->posts      = array();
-		$wp_query->post       = null;
-		$wp_query->post_count = 0;
-		$post                 = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress set it to the post this address names.
+		if ( self::admits( $shown ) ) {
+			// An import can leave several posts with one name, and the theme's loop shows them all.
+			global $wp_query;
+			if ( count( $wp_query->posts ) > 1 ) {
+				$wp_query->posts      = array_values( array_filter( $wp_query->posts, static fn ( mixed $post ): bool => ! $post instanceof \WP_Post || self::admits( $post ) ) );
+				$wp_query->post_count = count( $wp_query->posts );
+			}
+			return;
+		}
+		self::withdraw();
 		remove_action( 'template_redirect', 'redirect_canonical' );
 		remove_action( 'template_redirect', 'wp_old_slug_redirect' );
 		status_header( 404 );
 		nocache_headers();
+	}
+
+	/** The main query found a post the visitor may not read: nothing that prints the 404 can name it. */
+	public static function withdraw(): void {
+		global $wp_query, $post;
+		$wp_query->set_404();
+		$wp_query->posts             = array();
+		$wp_query->post              = null;
+		$wp_query->post_count        = 0;
+		$wp_query->queried_object    = null;
+		$wp_query->queried_object_id = 0;
+		$post                        = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress set it to the post this address names.
 	}
 }

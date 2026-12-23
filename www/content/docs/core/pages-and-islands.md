@@ -70,7 +70,7 @@ read the same records, such as the REST API.
    the page's Markdown copy, `<Live>` regions and `/llms.txt`.
 2. **The data.** Give the collection a `read`
    [access rule](/docs/core/queries-and-access#declarative-access-rules). It applies
-   to the API, to your pages, to a post's own address and to
+   to SpacePress's API, to your pages, to a post's own address and to
    [WordPress's own lists](/docs/core/queries-and-access#wordpresss-own-lists), such as
    Latest Posts, archives and search.
 

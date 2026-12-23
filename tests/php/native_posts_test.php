@@ -787,4 +787,42 @@ $target    = array_values( array_filter( (array) ( $page['records'] ?? array() )
 );
 check( 'an author can\'t trash another author\'s post through sync', 404 === $sx && get_post_status( $hello ) === 'publish', array( $sx, $px, get_post_status( $hello ) ) );
 
+// Without sp/app/ the theme renders these addresses, under the same rule.
+$wp->actAs( null );
+$both = array( 'post_status' => 'publish', 'post_name' => 'same-name' );
+$open      = wp_insert_post( $both + array( 'post_type' => 'post', 'post_title' => 'Open entry' ) );
+$concealed = wp_insert_post( $both + array( 'post_type' => 'page', 'post_title' => 'Open page' ) );
+$wpdb->update( $wpdb->posts, array( 'post_title' => 'Hidden by app', 'post_type' => 'post' ), array( 'ID' => $concealed ) );
+clean_post_cache( $concealed );
+wp_insert_post( $both + array( 'post_type' => 'sp_notes', 'post_title' => 'Note of that name' ) );
+putenv( 'SP_WP_THEMES=1' );
+file_put_contents( WPMU_PLUGIN_DIR . '/print-loop.php', <<<'PHP'
+<?php
+// What the query found, before a redirect goes to one post's address.
+isset( $_GET['name'] ) && add_action( 'template_redirect', static function (): void {
+	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $GLOBALS['wp_query']->posts, 'post_title' ), null ) );
+	exit;
+}, -10 );
+add_filter( 'template_include', static function (): string {
+	$titles = array();
+	while ( have_posts() ) {
+		the_post();
+		$titles[] = get_the_title();
+	}
+	echo 'SEEN' . wp_json_encode( array( $titles, get_queried_object()->post_title ?? null ) );
+	exit;
+} );
+PHP );
+$wp->startServer();
+$see = static function ( string $path ) use ( $wp ): array {
+	$answer = wpHttp( $wp->url() . $path );
+
+	return array( $answer['status'], preg_match( '/SEEN(.*)/', $answer['body'], $m ) ? json_decode( $m[1], true ) : null, str_contains( $answer['headers']['cache-control'][0] ?? '', 'private' ) );
+};
+eq( 'the theme shows a post the rule allows, and shares no page the rule decided', $see( (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ), array( 200, array( array( 'Open entry' ), 'Open entry' ), true ) );
+eq( 'the theme\'s 404 for a hidden post doesn\'t name it', $see( "/?p=$concealed" ), array( 404, array( array(), null ), true ) );
+$titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
+sort( $titles );
+eq( 'a name asked for in several post types finds only what the rule allows', $titles, array( 'Note of that name', 'Open entry' ) );
+
 finish( 'native posts' );

@@ -699,6 +699,7 @@ final class AppRouter {
 			$post   = get_queried_object();
 			$viewer = CoreAccess::viewer();
 			if ( $post instanceof \WP_Post && ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) || MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) ) {
+				Listings::withdraw();
 				$this->notFound();
 			}
 			return;
@@ -741,6 +742,7 @@ final class AppRouter {
 				}
 				$viewer = CoreAccess::viewer();
 				if ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) ) {
+					Listings::withdraw();
 					$this->notFound();
 				}
 				// Core normally canonicalizes these requests later on template_redirect.

@@ -155,9 +155,13 @@ export default function Studio() {
 
 SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading`, `description`, `ctaHref` and `ctaLabel`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode. If you click text that is set in code, the sidebar says so.
 
+Text in the component files that a page imports can be edited too, including text in a lib file such as `const COPY = { en: { title: "Hours" }, es: { title: "Horario" } }`. You can change the text the page shows you. Text in a branch that you don't see, such as another language or a note for staff, is left out until you open a page that shows it. Files that start with `"use client"` stay in code.
+
+If only one page uses a component file, its text is saved with that page. If several pages use it, the file is **Shared content**: a change shows on all of them. **Save** then lists it by name, such as *Closing banner*, beside the page. Clear its checkbox to save the page and keep the shared change for later. Shared content has its own revision history.
+
 If someone else saves the page while you have it open, your save is refused and your changes stay in the tab. Copy them, reload the page and apply them again.
 
-Add `export const editable = false` to the page to opt out. Editing requires a server-rendered page with a fixed, unguarded path. Dynamic routes, browser-only pages, explicit `prerender = true` and static exports stay outside this flow. Eligible pages render on request so a save can take effect without rebuilding.
+Add `export const editable = false` to the page, or to a component file, to opt out. Editing requires a server-rendered page with a fixed, unguarded path. Dynamic routes, browser-only pages, explicit `prerender = true` and static exports stay outside this flow. Eligible pages render on request so a save can take effect without rebuilding.
 
 ### Edit a block document
 

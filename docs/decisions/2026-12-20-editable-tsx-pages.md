@@ -11,3 +11,15 @@ An eligible page gives up automatic immutable prerendering. It can still use the
 Source identity is the digest of the page file with line endings normalized. The runtime applies overrides only to their source version. Installing a build with the edits records which save it incorporated so a later copy change cannot revive that save as a conflict. An incompatible build serves its own defaults and preserves pending edits for review.
 
 WordPress exports values and a base digest. The CLI derives byte ranges by parsing the local file, changes just the literals, then parses the result again to verify every field. It writes changes only against the matching base or a previous pull from that base. Even a change to an unrelated class can require review. This conservative rule prevents an edit from silently moving to another heading after a refactor.
+
+## Text in component files
+
+The file owns its text, not the route. The same literal can render on two routes, so an override belongs to the file and has one value everywhere. Each edited file has one autoloaded option, which keeps a public render free of a query per file. Its source digest covers only that file, so a code change holds the edits of that file and leaves the others live.
+
+The compiler reads every branch of a component. It follows an object of texts to its literals through the object itself, because one expression such as `t.title` can show several languages. The function call graph then says which pages can show each field.
+
+That list is not what an editor may see. A branch can hold text for staff. For each request the runtime renders the page as that editor, once plain and once with marks. A field counts only if its mark and its text are both in the output and the page is otherwise unchanged. Defaults of component fields never enter the block registry, which every editor loads.
+
+A file that several views can show is a private "Shared content" record with its own revisions. Gutenberg saves it as a separate entity, so its save panel names the record and lets an editor leave it out. A record read by ID, in a list, through its revisions or by search returns no text. Only a request that names a page returns text, and only what that page shows the reader. The revision token names the fields the reader received and is bound to them, so a save cannot name another field.
+
+Text of a file that one page uses stays with that page. Its document keeps those values in the post excerpt. The previous runtime neither reads nor changes the excerpt, so its documents and keys stay valid after a rollback.

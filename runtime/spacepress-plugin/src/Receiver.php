@@ -836,6 +836,12 @@ final class Receiver {
 				}
 				Site::checkCommerce( $manifest, true );
 				$root = (string) Site::root();
+				// A stored tree is named by its digest: a file lost or changed since is found before the switch.
+				foreach ( array( 'app', 'runtime' ) as $kind ) {
+					if ( Trees::digest( "$root/$kind/{$manifest[ $kind ]}" ) !== $manifest[ $kind ] ) {
+						throw new \RuntimeException( "The stored $kind files of this build are damaged. Push the project again." );
+					}
+				}
 				Trees::mirror_build( $root, Site::assets(), $manifest );
 				$canSyncPublic = class_exists( \SpacePress\Wp\PublicFiles::class ) && class_exists( \SpacePress\Schema::class ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( $canSyncPublic && ! method_exists( \SpacePress\Wp\PublicFiles::class, 'syncSymlinksForDir' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -855,7 +861,12 @@ final class Receiver {
 				Site::makeLive( $build, $manifest, 'rollback' );
 				if ( null !== $schema ) {
 					$assetsPublic = Site::appPlugin( Site::assets(), $manifest ) . '/public';
-					\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $appDir, $assetsPublic, $schema );
+					try {
+						\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $appDir, $assetsPublic, $schema );
+					} catch ( \Throwable $error ) {
+						// The build is live, so this is no error.
+						error_log( '[spacepress] the next request links the root files: ' . $error->getMessage() );
+					}
 				}
 				// phpcs:enable WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 			}

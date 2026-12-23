@@ -47,7 +47,7 @@ final class Listings {
 	private static bool $answering = false;
 	/** A query of this class's own, or of a rule being asked: it sees every row. */
 	private static bool $trusted = false;
-	/** This answer asked a function rule, and no render recorded what it read. */
+	/** This answer asked a function rule, and no render recorded what that read. */
 	private static bool $unrecorded = false;
 	/** The theme renders this request: AppRouter::claim() left it alone. */
 	private static bool $themed = false;
@@ -92,6 +92,7 @@ final class Listings {
 		add_filter( 'posts_clauses_request', array( self::class, 'clauses' ), PHP_INT_MAX, 2 );
 		add_filter( 'posts_pre_query', array( self::class, 'request' ), PHP_INT_MAX, 2 );
 		add_filter( 'posts_request_ids', array( self::class, 'ids_request' ), PHP_INT_MAX, 2 );
+		add_filter( 'the_posts', array( self::class, 'namesakes' ), PHP_INT_MAX, 2 );
 		$adjacent = static fn ( mixed $where ): mixed => is_string( $where ) ? $where . self::condition( 'p' ) : $where;
 		add_filter( 'get_previous_post_where', $adjacent, PHP_INT_MAX );
 		add_filter( 'get_next_post_where', $adjacent, PHP_INT_MAX );
@@ -295,13 +296,29 @@ final class Listings {
 			return $posts;
 		}
 		$kept = self::readable( $posts, $sql );
-		// The total is the plugin's: only what this page of it lost is known.
-		$query->found_posts = max( count( $kept ), (int) $query->found_posts - ( count( $posts ) - count( $kept ) ) );
-		if ( (int) $query->get( 'posts_per_page' ) > 0 ) {
-			$query->max_num_pages = (int) ceil( $query->found_posts / (int) $query->get( 'posts_per_page' ) );
+		$lost = count( $posts ) - count( $kept );
+		if ( $lost > 0 && (int) $query->found_posts > 0 ) {
+			// The total is the plugin's: only what this page of it lost is known.
+			$query->found_posts = max( count( $kept ), (int) $query->found_posts - $lost );
+			if ( (int) $query->get( 'posts_per_page' ) > 0 ) {
+				$query->max_num_pages = (int) ceil( $query->found_posts / (int) $query->get( 'posts_per_page' ) );
+			}
 		}
 
 		return $kept;
+	}
+
+	/**
+	 * `the_posts`, last: an import can leave several posts with one name, and an address finds them all.
+	 * It is that of the first one the visitor may read. When there is none, the page's 404 says so.
+	 */
+	public static function namesakes( mixed $posts, mixed $query = null ): mixed {
+		if ( ! is_array( $posts ) || count( $posts ) < 2 || ! $query instanceof \WP_Query || ! $query->is_main_query() || ! $query->is_singular() || ! self::rendering() ) {
+			return $posts;
+		}
+		$kept = array_values( array_filter( $posts, static fn ( mixed $post ): bool => ! $post instanceof \WP_Post || self::admits( $post ) ) );
+
+		return array() === $kept ? array_slice( $posts, 0, 1 ) : $kept;
 	}
 
 	/** `posts_request_ids`: a plugin can make WordPress build the query again, for its ids alone. */
@@ -423,26 +440,23 @@ final class Listings {
 
 	/** `template_redirect`: a post the visitor may not read is the theme's 404, and no redirect names it. */
 	public static function own_page(): void {
-		self::$themed = true;
-		$shown        = is_singular() && ! is_feed() ? get_queried_object() : null;
-		$kind         = $shown instanceof \WP_Post ? self::$kinds[ $shown->post_type ] ?? null : null;
-		if ( null !== $kind && self::computed( $kind ) ) {
-			self::$unrecorded = true;
-		}
-		// A feed's own query is Feeds' to decide about.
-		if ( self::$unrecorded && ! is_feed() ) {
-			Cache::guard( Cache::PRIVATE, false );
-		}
-		if ( ! $shown instanceof \WP_Post ) {
+		if ( is_robots() || is_favicon() || is_trackback() ) {
 			return;
 		}
-		if ( self::admits( $shown ) ) {
-			// An import can leave several posts with one name, and the theme's loop shows them all.
-			global $wp_query;
-			if ( count( $wp_query->posts ) > 1 ) {
-				$wp_query->posts      = array_values( array_filter( $wp_query->posts, static fn ( mixed $post ): bool => ! $post instanceof \WP_Post || self::admits( $post ) ) );
-				$wp_query->post_count = count( $wp_query->posts );
+		$shown = is_singular() && ! is_feed() ? get_queried_object() : null;
+		$kind  = $shown instanceof \WP_Post ? self::$kinds[ $shown->post_type ] ?? null : null;
+		// A feed's own query is Feeds' to decide about, and so are its caches.
+		if ( ! is_feed() && array_any( self::$kinds, self::computed( ... ) ) ) {
+			self::$themed = true;
+			if ( self::$unrecorded || ( null !== $kind && self::computed( $kind ) ) ) {
+				Cache::guard( Cache::PRIVATE, false );
+			} else {
+				// Held until the theme is done: a list anywhere in the page can still make it private,
+				// and opening this later would put it inside a buffer of the theme's.
+				Cache::guard( null, null, true );
 			}
+		}
+		if ( ! $shown instanceof \WP_Post || self::admits( $shown ) ) {
 			return;
 		}
 		self::withdraw();

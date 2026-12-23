@@ -792,7 +792,9 @@ $wp->actAs( null );
 $both = array( 'post_status' => 'publish', 'post_name' => 'same-name' );
 $open      = wp_insert_post( $both + array( 'post_type' => 'post', 'post_title' => 'Open entry' ) );
 $concealed = wp_insert_post( $both + array( 'post_type' => 'page', 'post_title' => 'Open page' ) );
-$wpdb->update( $wpdb->posts, array( 'post_title' => 'Hidden by app', 'post_type' => 'post' ), array( 'ID' => $concealed ) );
+// The newer of two posts with one name, as an import can leave them: the address finds it first.
+$wpdb->update( $wpdb->posts, array( 'post_title' => 'Hidden by app', 'post_type' => 'post', 'post_date' => '2030-01-01 00:00:00' ), array( 'ID' => $concealed ) );
+wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Lister', 'post_name' => 'lister', 'post_content' => 'Before [buffered] after' ) );
 clean_post_cache( $concealed );
 wp_insert_post( $both + array( 'post_type' => 'sp_notes', 'post_title' => 'Note of that name' ) );
 putenv( 'SP_WP_THEMES=1' );
@@ -803,7 +805,17 @@ isset( $_GET['name'] ) && add_action( 'template_redirect', static function (): v
 	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $GLOBALS['wp_query']->posts, 'post_title' ), null ) );
 	exit;
 }, -10 );
+add_shortcode( 'buffered', static function (): string {
+	ob_start();
+	echo count( get_posts( array( 'name' => 'same-name' ) ) );
+	return '[' . ob_get_clean() . ']';
+} );
 add_filter( 'template_include', static function (): string {
+	if ( is_page( 'lister' ) ) {
+		echo "Printed first\n"; // The list comes after the page has begun.
+		echo 'SEEN' . wp_json_encode( trim( wp_strip_all_tags( apply_filters( 'the_content', get_post()->post_content ) ) ) );
+		exit;
+	}
 	$titles = array();
 	while ( have_posts() ) {
 		the_post();
@@ -821,6 +833,8 @@ $see = static function ( string $path ) use ( $wp ): array {
 };
 eq( 'the theme shows a post the rule allows, and shares no page the rule decided', $see( (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ), array( 200, array( array( 'Open entry' ), 'Open entry' ), true ) );
 eq( 'the theme\'s 404 for a hidden post doesn\'t name it', $see( "/?p=$concealed" ), array( 404, array( array(), null ), true ) );
+eq( 'a list inside a shortcode\'s own buffer stays in its place, and the page is not shared', $see( '/lister/' ), array( 200, 'Before [1] after', true ) );
+eq( 'robots.txt depends on no rule', $see( '/?robots=1' ), array( 200, null, false ) );
 $titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
 sort( $titles );
 eq( 'a name asked for in several post types finds only what the rule allows', $titles, array( 'Note of that name', 'Open entry' ) );

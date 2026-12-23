@@ -1,7 +1,7 @@
 ---
 name: spacepress-markdown-sync
 description: "Use when setting up or troubleshooting two-way Markdown and Git sync in a SpacePress project: configuring sync globs on collections, syncing with spacepress sync, handling UIDs and 3-way merge conflicts, or enabling GitHub sync workflows."
-compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.5+). Requires the `spacepress` CLI and Node.js 22+."
+compatibility: "Targets SpacePress 1.1 (WordPress 7.2+, PHP 8.5+). Requires the `spacepress` CLI and Node.js 22+."
 ---
 
 # Configure two-way Markdown and Git sync
@@ -35,6 +35,8 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.5+). Requires the 
    ```
 
 2. Keep front matter schema-valid and avoid raw HTML comments (`<!-- ... -->`) inside Markdown bodies. Each synced record keeps an immutable `uid` so renames and slug changes stay linked — never reuse a deleted record's `uid` for a brand-new file.
+
+   In a `**` folder tree, folder and file names set the slugs, and a subfolder's `index.md` stands for that folder. Sync may rename files, so list the folder again after a sync.
 
 3. Check sync state and perform a 3-way merge:
 

@@ -18,7 +18,7 @@ export const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
 // acknowledgement by ~6-10 minutes (observed on v0.3.3-rc.1), so allow 15 minutes.
 const DEFAULT_VERIFY_ATTEMPTS = 60;
 const DEFAULT_VERIFY_DELAY_MS = 15_000;
-const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
+const PROBE_TIMEOUT_MS = 30_000;
 
 export function releasePackages() {
   return [
@@ -116,19 +116,15 @@ function combinedOutput(result) {
   return [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
 }
 
-export function isAlreadyPublishedConflict(output) {
+function isAlreadyPublishedConflict(output) {
   return /\bEPUBLISHCONFLICT\b|cannot publish over (?:the )?previously published versions?/i.test(output);
 }
 
-export function isPublished(name, version, {
-  runCommand = defaultRunCommand,
-  registry = DEFAULT_REGISTRY,
-  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
-} = {}) {
+function isPublished(name, version, { runCommand, registry }) {
   const result = runCommand(
     'npm',
     ['view', `${name}@${version}`, 'version', '--json', '--registry', registry],
-    { timeout: timeoutMs },
+    { timeout: PROBE_TIMEOUT_MS },
   );
   if (result.status !== 0) {
     if (result.error) {
@@ -149,30 +145,16 @@ export function isPublished(name, version, {
   return parsed === version;
 }
 
-async function verifyPublished(names, version, {
-  runCommand,
-  registry,
-  attempts = DEFAULT_VERIFY_ATTEMPTS,
-  delayMs = DEFAULT_VERIFY_DELAY_MS,
-  wait = delay,
-  log,
-}) {
-  let missing = [...names];
+async function verifyPublished(names, version, { runCommand, registry, attempts, delayMs, wait, log }) {
+  let missing = names;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const stillMissing = [];
-    for (const name of missing) {
-      if (!isPublished(name, version, { runCommand, registry })) {
-        stillMissing.push(name);
-      }
-    }
-    if (stillMissing.length === 0) return;
+    missing = missing.filter((name) => !isPublished(name, version, { runCommand, registry }));
+    if (missing.length === 0) return;
+    const waiting = missing.map((name) => `${name}@${version}`).join(', ');
     if (attempt === attempts) {
-      throw new Error(
-        `npm publish verification timed out; missing ${stillMissing.map((name) => `${name}@${version}`).join(', ')}`,
-      );
+      throw new Error(`npm publish verification timed out; missing ${waiting}`);
     }
-    log(`Waiting for npm registry to serve ${stillMissing.map((name) => `${name}@${version}`).join(', ')} (${attempt}/${attempts})...`);
-    missing = stillMissing;
+    log(`Waiting for npm registry to serve ${waiting} (${attempt}/${attempts})...`);
     await wait(delayMs);
   }
 }

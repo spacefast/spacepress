@@ -6572,6 +6572,69 @@ fn one_write_announces_its_purges_once() {
     );
 }
 
+/// A relation filter returns none of the related rows, but a write to one of them changes its answer,
+/// so the write purges the page: with the filter inline, in a variable, or on a route whose URLs only
+/// the read index knows.
+#[test]
+fn a_relation_filter_purges_its_page_when_the_related_row_changes() {
+    let project = std::env::temp_dir().join(format!("spacepress-relation-purges-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&project);
+    let page = |rows: &str| {
+        format!(
+            "import type {{ PageProps }} from \"./$types\";\nexport default async function Page({{ db }}: PageProps) {{\n  {rows}\n  return <ul>{{rows.map((r) => <li key={{r.id}}>{{r.name}}</li>)}}</ul>;\n}}\n"
+        )
+    };
+    let inline = page("const rows = await db.books.list({ where: { writer: { active: true } } });");
+    let variable = page("const where = { writer: { active: true } };\n  const rows = await db.books.list({ where });");
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig, f, query, table } from "spacepress";
+export const authors = table({ name: f.text(), active: f.boolean() }, { access: { read: "anyone" } });
+export const books = table({ name: f.text(), writer: f.ref(authors).optional() }, { access: { read: "anyone" } });
+export const pick = query({ access: "anyone" }, async ({ db }, { mode }: { mode: string }) => {
+  const rows = await db.books.list({ where: { name: mode } });
+  return rows.map((row) => row.name);
+});
+export default defineConfig({ name: "relation-purges" });
+"#,
+            ),
+            ("sp/app/inline/page.tsx", &inline),
+            ("sp/app/variable/page.tsx", &variable),
+            ("sp/app/shelf/[slug]/page.tsx", &inline),
+        ],
+    );
+    build(&project);
+    let pages = ["/inline/", "/variable/", "/shelf/a/"];
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/relation_purges.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .arg(serde_json::json!(pages).to_string())
+        .arg(serde_json::json!([{ "mode": "Emma" }]).to_string())
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert_eq!(seen["answers"], serde_json::json!([[200, ["Emma"]]]), "{seen}");
+    for path in pages {
+        assert_eq!(seen["pages"][path], serde_json::json!([200, true]), "{path}: {seen}");
+        assert!(
+            seen["purged"].as_array().unwrap().contains(&path.into()),
+            "{path}: {seen}"
+        );
+    }
+}
+
 #[test]
 fn check_reports_page_cache_plans_from_compiled_calls() {
     let project = fixture("page-caching", "check");

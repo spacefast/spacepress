@@ -59,7 +59,7 @@ If your host sets `DISALLOW_FILE_MODS` or deploys immutable plugin directories v
 npx spacepress build
 ```
 
-Deploy every generated plugin from `sp/dist/wp-content/plugins/` into your WordPress `wp-content/plugins/` directory: the platform plugins (`action-scheduler`, `secure-custom-fields`, `two-factor`, `mcp-adapter`), any plugins you pinned, then `spacepress-runtime`, `spacepress-identity`, `spacepress-app-<name>` and `spacepress-admin`. Activate the app before SpacePress Admin. The example uses an app named `my-app` with the default plugins. Adjust the commands to match the directories in your build.
+Deploy every generated plugin from `sp/dist/wp-content/plugins/` into your WordPress `wp-content/plugins/` directory: the platform plugins (`action-scheduler`, `secure-custom-fields`, `two-factor`, `mcp-adapter`), any plugins you pinned, then `spacepress-runtime`, `spacepress-identity`, `spacepress-app-<name>` and `spacepress-admin`. When you upgrade a live site, copy `spacepress-runtime` before the app. When you go back to an older release, copy the app first. An older runtime can't run an app built for a newer release, so the wrong order takes the app offline until both are in place. Activate the app before SpacePress Admin. The example uses an app named `my-app` with the default plugins. Adjust the commands to match the directories in your build.
 
 Copy the entire generated app plugin as a unit. On larger apps the compiler
 splits PHP into shared and route-specific files for OPcache. Keep

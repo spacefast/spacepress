@@ -552,25 +552,128 @@ register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island
 
 // Every entry in a build shares one observer, including when a router region reuses
 // the same element for a different island.
-const reactRootsSource = `import { createElement, useLayoutEffect, useRef } from "react";
+const reactRootsSource = `import { Component, createElement, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
 const components = new Map();
 const roots = new WeakMap();
+const waiting = new Set();
+// Islands that came with a navigation rather than with the document.
+const arrived = new WeakSet();
 const selector = "[data-sp-react-island]";
 
-function ServerSlot({ html, slot }) {
+const none = [];
+let guestCount = 0;
+
+// An island among another island's server children renders through that island's slot. It is then
+// inside whatever the outer component puts around its children, so React contexts reach it.
+function Guest({ guest, tree }) {
+  const { el } = guest;
+  const [ready, setReady] = useState(guest.taken);
+  // React runs these again when a Suspense boundary shows its children once more. The server's HTML
+  // is only there the first time.
+  useLayoutEffect(() => {
+    if (guest.taken) return;
+    guest.taken = true;
+    guest.typed = readFields(el);
+    el.replaceChildren();
+    setReady(true);
+  }, [guest, el]);
+  useLayoutEffect(() => { if (ready && guest.typed) { writeFields(el, guest.typed); guest.typed = null; } }, [ready, guest, el]);
+  return ready ? createPortal(createElement(GuestBoundary, { tree }), el) : null;
+}
+
+// Each island used to be its own root. One that throws must still leave the others on the page, and
+// gets another try when its props change.
+class GuestBoundary extends Component {
+  constructor(props) { super(props); this.state = { failed: false, tree: props.tree }; }
+  static getDerivedStateFromProps({ tree }, state) { return tree === state.tree ? null : { failed: false, tree }; }
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
+  render() { return this.state.failed ? null : this.props.tree; }
+}
+
+// What a visitor typed into the server's HTML before the script ran.
+const fieldsOf = (el) => [...el.querySelectorAll("input, textarea, select")];
+function readFields(el) {
+  const fields = fieldsOf(el);
+  const active = fields.indexOf(document.activeElement);
+  const changed = fields.map((field) => field.type === "checkbox" || field.type === "radio" ? field.checked !== field.defaultChecked && { checked: field.checked }
+    : field.localName === "select" ? [...field.options].some((option) => option.selected !== option.defaultSelected) && { options: [...field.options].map((option) => [option.value, option.selected]) }
+    : field.type !== "file" && field.value !== field.defaultValue && { value: field.value });
+  if (active < 0 && !changed.some(Boolean)) return null;
+  let range;
+  try { range = active < 0 ? undefined : [fields[active].selectionStart, fields[active].selectionEnd]; } catch { /* not a text field */ }
+  return { shape: fields.map((field) => field.localName + field.type).join(), changed, active, range };
+}
+function writeFields(el, { shape, changed, active, range }) {
+  const fields = fieldsOf(el);
+  if (fields.map((field) => field.localName + field.type).join() !== shape) return;
+  changed.forEach((was, i) => {
+    const field = fields[i];
+    if (!was) return;
+    if ("checked" in was) { if (field.checked !== was.checked) field.click(); return; }
+    if (was.options) {
+      const options = [...field.options];
+      if (options.length !== was.options.length || options.some((option, at) => option.value !== was.options[at][0])) return;
+      options.forEach((option, at) => { if (field.multiple || was.options[at][1]) option.selected = was.options[at][1]; });
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    // Through the prototype, so React sees the change and tells the component.
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, was.value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  if (active >= 0) {
+    fields[active].focus({ preventScroll: true });
+    try { if (range && range[0] !== null) fields[active].setSelectionRange(...range); } catch { /* not a text field */ }
+  }
+}
+
+function guestRoot(host, el) {
+  const guest = { el, key: "sp-" + ++guestCount, taken: false, typed: null };
+  const set = (guests) => { host.guests = guests; for (const run of host.listeners) run(); };
+  return {
+    render(tree) {
+      const item = { guest, tree };
+      set(host.guests.some((one) => one.guest === guest) ? host.guests.map((one) => one.guest === guest ? item : one) : [...host.guests, item]);
+    },
+    unmount() { set(host.guests.filter((one) => one.guest !== guest)); },
+  };
+}
+
+function ServerSlot({ html, slot, host }) {
+  const guests = useSyncExternalStore(host.subscribe, () => host.guests, () => none);
+  // A component can place its children twice. The server's HTML is in one place only, and so are the
+  // islands in it. An effect keeps its claim while a Suspense boundary hides this.
+  const [me] = useState(() => ({}));
+  const owner = useSyncExternalStore(host.subscribe, () => host.owner, () => null);
+  useEffect(() => {
+    if (!host.owner) { host.owner = me; for (const run of [...host.listeners]) run(); }
+  }, [host, me, owner]);
+  useEffect(() => () => { if (host.owner === me) { host.owner = null; for (const run of [...host.listeners]) run(); } }, [host, me]);
+  return createElement(Fragment, null, createElement(SlotContent, { html, slot }),
+    owner === me ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree })) : null);
+}
+
+function SlotContent({ html, slot }) {
   const ref = useRef(null);
+  // React writes the HTML again for each new object, which would replace the islands in it.
+  const [first] = useState({ __html: html });
   useLayoutEffect(() => {
     if (slot && ref.current && slot.parentNode !== ref.current) ref.current.replaceChildren(slot);
   });
+  // Moving the server's children drops the focus a visitor already put in them.
+  const [focused] = useState(() => slot?.contains(document.activeElement) ? document.activeElement : null);
+  useLayoutEffect(() => { if (focused?.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true }); }, [focused]);
   if (slot) {
     // WordPress can keep editing the original slot across history navigation.
     return createElement("sp-slot-host", { style: { display: "contents" }, ref });
   }
   return createElement("sp-slot", {
     style: { display: "contents" },
-    dangerouslySetInnerHTML: { __html: html },
+    dangerouslySetInnerHTML: first,
     suppressHydrationWarning: true,
   });
 }
@@ -582,7 +685,44 @@ function findOwnSlot(el) {
   return null;
 }
 
+// The nearest island whose server children hold this one.
+function hostOf(el) {
+  let at = el.parentElement?.closest(selector);
+  while (at && at.dataset.spHasChildren !== "1") at = at.parentElement?.closest(selector);
+  return at;
+}
+
+// Answers the outer island's state once it is mounted, null to render alone, or undefined to wait.
+// An outer island that loads later keeps its policy. The ones inside it don't wait for it.
+function findHost(el) {
+  const at = hostOf(el);
+  if (!at) return null;
+  const host = roots.get(at);
+  if (host?.root) return host;
+  if (at.dataset.spLoading) return null;
+  if (!host) return settled && !expected(at) ? null : undefined;
+  if (host.policy && host.policy !== "eager") return null;
+  render(at, host);
+  return host.root ? host : settled ? null : undefined;
+}
+
+// After a navigation the outer island's script is still on its way. The ones inside give it a moment.
+const WAIT = 3000;
+const since = new WeakMap();
+function expected(at) {
+  if (at.dataset.spReactIsland && components.has(at.dataset.spReactIsland)) return true;
+  if (!arrived.has(at)) return false;
+  if (!since.has(at)) { since.set(at, Date.now()); setTimeout(retry, WAIT + 10); }
+  return Date.now() - since.get(at) < WAIT;
+}
+
 function render(el, state) {
+  if (!state.root) {
+    const host = findHost(el);
+    if (host === undefined) { waiting.add(el); return; }
+    waiting.delete(el);
+    state.host = host;
+  }
   const { spProps, spHasChildren, spSsr } = el.dataset;
   // The router can add new server children beside a retained React root,
   // even when the props are unchanged. Only React decides where they appear.
@@ -592,28 +732,37 @@ function render(el, state) {
   if (spHasChildren === "1") {
     if (incoming) {
       if (state.root) incoming.remove();
-      state.slot = createElement(ServerSlot, { slot: incoming });
+      state.slot = createElement(ServerSlot, { slot: incoming, host: state });
     } else if (spSsr === "1") {
       const slot = findOwnSlot(el);
-      if (slot || !state.slot) state.slot = createElement(ServerSlot, { html: slot?.innerHTML ?? "" });
+      if (slot || !state.slot) state.slot = createElement(ServerSlot, state.host && slot ? { slot, host: state } : { html: slot?.innerHTML ?? "", host: state });
     } else if (!state.slot) {
       // A closed drawer or a portal might not have a slot under this host.
-      state.slot = createElement(ServerSlot, { slot: document.createElement("sp-slot") });
+      state.slot = createElement(ServerSlot, { slot: document.createElement("sp-slot"), host: state });
     }
     props.children = state.slot;
   } else {
     state.slot = undefined;
   }
   const tree = createElement(state.island.component, props);
-  if (!state.root && spSsr === "1") {
+  if (!state.root && spSsr === "1" && !state.host) {
     state.root = hydrateRoot(el, tree);
   } else {
-    state.root ??= createRoot(el);
+    state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
     state.root.render(tree);
   }
   state.props = spProps;
   state.children = spHasChildren;
   el.dataset.spHydrated = "1";
+  retry();
+}
+
+function retry() {
+  for (const el of [...waiting]) {
+    waiting.delete(el);
+    const state = roots.get(el);
+    if (state && !state.root && el.isConnected) render(el, state);
+  }
 }
 
 function scheduleNode(el, policy, mount) {
@@ -664,7 +813,8 @@ function update(el) {
     delete el.dataset.spHydrated;
   }
   if (!island) return;
-  const state = { island, policy };
+  const listeners = new Set();
+  const state = { island, policy, guests: none, owner: null, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
   roots.set(el, state);
   el.dataset.spScheduled = "1";
   state.cancel = scheduleNode(el, policy, () => {
@@ -692,6 +842,7 @@ function observe() {
       if (change.type === "attributes") affected.add(change.target);
       for (const node of change.removedNodes) collect(node);
       for (const node of change.addedNodes) {
+        if (settled && node.nodeType === 1) for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) arrived.add(el);
         collect(node);
         if (node.localName === "sp-slot" && roots.has(change.target)) affected.add(change.target);
       }
@@ -715,7 +866,11 @@ export function register(namespace, component, loading) {
   for (const el of document.querySelectorAll(selector)) {
     if (el.dataset.spReactIsland === namespace) update(el);
   }
+  retry();
 }
+// Module scripts run before DOMContentLoaded, so an outer island missing by then has no script.
+let settled = typeof document === "undefined" || document.readyState === "complete";
+if (!settled) document.addEventListener("DOMContentLoaded", () => setTimeout(() => { settled = true; retry(); }), { once: true });
 `;
 
 function reactBlockEditorSource(island, source) {
@@ -794,6 +949,9 @@ async function renderStaticSsr(root, islands) {
     configFile: false,
     logLevel: 'silent',
     publicDir: false,
+    // The same variables as the bundle, or the HTML would differ from what the browser draws.
+    mode: 'production',
+    envPrefix: 'PUBLIC_',
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' } },
     // The SSR plugin below resolves React to Node's instance in the project.
@@ -822,6 +980,8 @@ async function renderStaticSsr(root, islands) {
     ],
     server: { middlewareMode: true, hmr: false, watch: null },
   });
+  // Vite has read the .env files by now, with the shell's own values filled in.
+  const restore = hidePrivateVariables();
   try {
     // Islands load concurrently on the one server; the map keeps the islands' order.
     const renders = await Promise.all(withSsr.map(async (island) => {
@@ -855,9 +1015,23 @@ async function renderStaticSsr(root, islands) {
       if (Object.keys(rendered).length > 0) ssrByNamespace.set(namespace, rendered);
     }
   } finally {
+    restore();
     await server.close();
   }
   return ssrByNamespace;
+}
+
+let islandBuilds = Promise.resolve();
+
+// Visitors get the HTML of a drawn island, so one that reads a private variable must find it empty, as
+// it does in the browser. What stays is public or belongs to the system.
+const drawable = /^(PUBLIC_.*|NODE_ENV|LC_.*|LANG|TZ)$/;
+// Windows writes these in any case, such as Path.
+const system = new RegExp('^(PATH|HOME|USERPROFILE|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR)$', process.platform === 'win32' ? 'i' : '');
+function hidePrivateVariables() {
+  const hidden = Object.entries(process.env).filter(([name]) => !drawable.test(name) && !system.test(name));
+  for (const [name] of hidden) delete process.env[name];
+  return () => { for (const [name, value] of hidden) process.env[name] ??= value; };
 }
 
 // Creates public/ and <dir>/_generated/ and holds the build lock for public/<directory> while `use` runs.
@@ -943,6 +1117,20 @@ async function publishStaged({ appDir, publicDir, generated, directory, metadata
   }
 }
 
+// Page code always finds `window`, so a branch for when there is none is server code: the build leaves it
+// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and Vite
+// builds workers without these plugins.
+function browserOnly() {
+  return {
+    name: 'spacepress:browser-only',
+    enforce: 'post',
+    transform: {
+      filter: { code: /typeof\s*\(?\s*window|process\s*\.\s*browser/ },
+      handler: (code, id) => /^\0?[^?]*\.css|[?&]raw\b/.test(id) ? null : transformWithOxc(code, 'module.js', { define: { 'typeof window': '"object"', 'process.browser': 'true' } }),
+    },
+  };
+}
+
 // One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
 async function viteBuild({ root, output, inputs, plugins, logLevel }) {
   await build({
@@ -952,7 +1140,7 @@ async function viteBuild({ root, output, inputs, plugins, logLevel }) {
     base: './',
     publicDir: false,
     envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins],
+    plugins: [tailwind(), ...plugins, browserOnly()],
     oxc: { jsx: { runtime: 'automatic' } },
     resolve: frontendResolve(root),
     build: {
@@ -1025,16 +1213,14 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
 
       const result = {};
       if (!inputs.length) return { result, immutableFiles: [] };
-      // Build-time SSR reads only the island sources, so it runs beside the bundle build. Both
-      // settle before this returns, so the SSR server is closed whichever one fails.
-      const [built, rendered] = await Promise.allSettled([
-        viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel }),
-        renderStaticSsr(root, islands),
+      // Drawing takes private variables out of process.env, which a bundle build may need. So the two
+      // take turns, and so do builds that run at once.
+      const turn = islandBuilds.then(async () => [
+        await viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel }),
+        await renderStaticSsr(root, islands),
       ]);
-      if (built.status === 'rejected') throw built.reason;
-      if (rendered.status === 'rejected') throw rendered.reason;
-      const manifest = built.value;
-      const ssrByNamespace = rendered.value;
+      islandBuilds = turn.catch(() => {});
+      const [manifest, ssrByNamespace] = await turn;
       await mkdir(path.join(output, 'entrypoints'));
       const metadata = await Promise.all(islands.map((island) => {
         const info = islandEntries.get(island.namespace);

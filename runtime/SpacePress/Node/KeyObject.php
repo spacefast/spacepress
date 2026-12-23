@@ -164,7 +164,7 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( ! $input instanceof JsObject ) {
 			throw self::argument( 'options', 'an object' );
 		}
-		if ( 'private' === $this->type && JsUndefined::Value !== self::option( $input, 'cipher' ) ) {
+		if ( 'private' === $this->type && ( JsUndefined::Value !== self::option( $input, 'cipher' ) || JsUndefined::Value !== self::option( $input, 'passphrase' ) ) ) {
 			throw self::unsupported( 'Encrypted private key exports are unsupported' );
 		}
 		$format = self::option( $input, 'format' );

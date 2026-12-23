@@ -217,3 +217,15 @@ export function encryptedKeys(input) {
     ];
   });
 }
+
+export function exportPassphrase() {
+  const refused = (key, options) => {
+    try { key.export(options); return false; } catch { return true; }
+  };
+  const privateKey = createPrivateKey(rsaPrivate);
+  return [
+    refused(privateKey, { ...pem("pkcs8"), passphrase: "secret" }), refused(privateKey, { ...jwk, passphrase: "secret" }),
+    refused(privateKey, { ...pem("pkcs8"), cipher: undefined, passphrase: undefined }),
+    refused(createPublicKey(rsaPublic), { ...pem("spki"), passphrase: "secret" }),
+  ];
+}

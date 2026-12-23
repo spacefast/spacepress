@@ -656,11 +656,6 @@ pub struct Taxonomy {
     pub on: Vec<String>,
 }
 
-/// A taxonomy's WordPress name: `sp_<storage name>`.
-pub fn taxonomy_name(table: &str) -> String {
-    format!("sp_{table}")
-}
-
 impl Collection {
     /// An SQL table whose writes go through the table controller.
     pub fn has_table(&self) -> bool {

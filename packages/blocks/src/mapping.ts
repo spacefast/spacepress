@@ -193,19 +193,13 @@ class Mapper {
     });
   }
 
-  private unmappable(node: ElementNode, message: string, hint: string): BlockNode[] {
-    this.diagnostics.push({ code: "unmappable_element", severity: "error", message, hint, loc: node.loc });
+  private unmappable(at: { loc?: SourceLocation }, message: string, hint: string): BlockNode[] {
+    this.diagnostics.push({ code: "unmappable_element", severity: "error", message, hint, loc: at.loc });
     return [];
   }
 
   private badValue(node: ElementNode, name: string, expected: string): void {
-    this.diagnostics.push({
-      code: "unmappable_element",
-      severity: "error",
-      message: `<${node.tag}> has a "${name}" prop that is not ${expected}.`,
-      hint: `Give "${name}" ${expected}, or remove it.`,
-      loc: node.loc,
-    });
+    this.unmappable(node, `<${node.tag}> has a "${name}" prop that is not ${expected}.`, `Give "${name}" ${expected}, or remove it.`);
   }
 
   /** A prop that is text in HTML: a string or a number, nothing when absent, refused when anything else. */
@@ -240,7 +234,7 @@ class Mapper {
   /** Two spellings of one attribute; an element has one place for it, so the second is not merged or dropped. */
   private spelledTwice(node: ElementNode, html: string, jsx: string): void {
     if (node.props[html] === undefined || node.props[jsx] === undefined) return;
-    this.diagnostics.push({ code: "unmappable_element", severity: "error", message: `<${node.tag}> has both "${html}" and "${jsx}"; they are one attribute.`, hint: "Keep one of them.", loc: node.loc });
+    this.unmappable(node, `<${node.tag}> has both "${html}" and "${jsx}"; they are one attribute.`, "Keep one of them.");
   }
 
   /** The block attributes every mapped tag carries when the author asked for them. */
@@ -263,13 +257,7 @@ class Mapper {
   private props(node: ElementNode, known: readonly string[]): void {
     for (const name of Object.keys(node.props)) {
       if (name === "style" || known.includes(name)) continue;
-      this.diagnostics.push({
-        code: "unmappable_element",
-        severity: "error",
-        message: `<${node.tag}> has a "${name}" prop that its block cannot hold.`,
-        hint: "Remove it, or use a block component and set the block's own attribute.",
-        loc: node.loc,
-      });
+      this.unmappable(node, `<${node.tag}> has a "${name}" prop that its block cannot hold.`, "Remove it, or use a block component and set the block's own attribute.");
     }
   }
 
@@ -353,7 +341,7 @@ class Mapper {
   private checkInline(nodes: readonly ContentNode[]): void {
     for (const child of nodes) {
       if (child.kind === "block") {
-        this.diagnostics.push({ code: "unmappable_element", severity: "error", message: `${child.blockName} sits inside rich text, where a block cannot go.`, hint: "Put it on its own, as a direct child of the file or of a block.", loc: child.loc });
+        this.unmappable(child, `${child.blockName} sits inside rich text, where a block cannot go.`, "Put it on its own, as a direct child of the file or of a block.");
         continue;
       }
       if (!isElement(child)) continue;
@@ -367,7 +355,7 @@ class Mapper {
         this.badValue(child, name, "a string, a number or a boolean");
       }
       if (!isInlineTag(child.tag)) {
-        this.diagnostics.push({ code: "unmappable_element", severity: "error", message: `<${child.tag}> sits inside rich text, where only phrasing tags (a, strong, em, code, span, …) can go.`, hint: "Move it out of the paragraph, or use a phrasing tag.", loc: child.loc });
+        this.unmappable(child, `<${child.tag}> sits inside rich text, where only phrasing tags (a, strong, em, code, span, …) can go.`, "Move it out of the paragraph, or use a phrasing tag.");
         continue;
       }
       if (VOID_TAGS.has(child.tag)) {
@@ -391,13 +379,11 @@ class Mapper {
       if (child.kind === "block") nested.push(...this.blocks([child]));
       else if (isElement(child) && !isInlineTag(child.tag)) nested.push(...this.element(child));
       else if (nested.length > 0 && !(child.kind === "text" && child.text.trim() === "")) {
-        this.diagnostics.push({
-          code: "unmappable_element",
-          severity: "error",
-          message: `${child.kind === "text" ? "Text" : `<${child.tag}>`} after a nested list in a <li> has nowhere to go: an item's text comes before its nested list.`,
-          hint: "Move it before the nested list, or into its own item.",
-          loc: child.kind === "text" ? node.loc : child.loc,
-        });
+        this.unmappable(
+          child.kind === "text" ? node : child,
+          `${child.kind === "text" ? "Text" : `<${child.tag}>`} after a nested list in a <li> has nowhere to go: an item's text comes before its nested list.`,
+          "Move it before the nested list, or into its own item.",
+        );
       } else text.push(child);
     }
     this.checkInline(text);
@@ -452,8 +438,8 @@ class Mapper {
     for (const child of parent.children) {
       if (allowed.has(child)) continue;
       if (child.kind === "text" && child.text.trim() === "") continue;
-      const message = child.kind === "element" ? `<${child.tag}> inside a <${parent.tag}> has nowhere to go: ${what}.` : child.kind === "block" ? `${child.blockName} inside a <${parent.tag}> has nowhere to go: ${what}.` : `Text inside a <${parent.tag}> has nowhere to go: ${what}.`;
-      this.diagnostics.push({ code: "unmappable_element", severity: "error", message, hint, loc: child.kind === "text" ? parent.loc : child.loc });
+      const name = child.kind === "element" ? `<${child.tag}>` : child.kind === "block" ? child.blockName : "Text";
+      this.unmappable(child.kind === "text" ? parent : child, `${name} inside a <${parent.tag}> has nowhere to go: ${what}.`, hint);
     }
   }
 
@@ -468,7 +454,7 @@ class Mapper {
     for (const key of Object.keys(own)) {
       if (!Object.hasOwn(attrs, key)) continue;
       const prop = key === "anchor" ? "id" : "class";
-      this.diagnostics.push({ code: "unmappable_element", severity: "error", message: `Both the <figure> and its <img> have a "${prop}"; the image block has one place for it.`, hint: `Keep the "${prop}" on one of them.`, loc: image.loc });
+      this.unmappable(image, `Both the <figure> and its <img> have a "${prop}"; the image block has one place for it.`, `Keep the "${prop}" on one of them.`);
     }
     const imageAttrs = { ...this.image(image), ...own, ...attrs };
     const [caption] = elementChildren(node, "figcaption");

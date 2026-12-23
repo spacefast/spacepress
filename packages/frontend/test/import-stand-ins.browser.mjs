@@ -34,7 +34,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
         return <>{Object.entries(links).map(([id, props]) => <NextLink key={id} id={id} {...props as any}>{id}</NextLink>)}
           <NextLink id="stopped" href="/next" onClick={(event) => event.preventDefault()}>stopped</NextLink>
           <button id="push" onClick={() => router.push("/pushed")}>push</button>
-          <button id="listen" onClick={() => { for (const name of ["routeChangeStart", "routeChangeComplete"]) pages.events.on(name, (url: string, { shallow }: any) => (window as any).heard.push([name, url, shallow])); }}>listen</button>
+          <button id="listen" onClick={() => { for (const name of ["routeChangeStart", "routeChangeComplete"]) pages.events.on(name, (url: string, { shallow }: any) => (window as any).heard.push([name, url, shallow])); pages.events.on("routeChangeError", (error: any, url: string) => (window as any).heard.push(["routeChangeError", url, error.cancelled])); }}>listen</button>
           <NextLink id="top" href="#">top</NextLink>
           <button id="shallow" onClick={() => pages.push("/?tab=1", undefined, { shallow: true })}>shallow</button>
           <button id="dynamic" onClick={() => pages.push({ pathname: "/users/[id]", query: { id: 7 } })}>dynamic</button>
@@ -78,11 +78,13 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   await page.evaluate(() => { window.heard = []; });
   await click('listen');
   await click('as');
+  // The move asked for earlier in this test ends here.
+  await page.evaluate(() => { window.heard = window.heard.filter(([, url]) => url !== '/users/7'); });
   await click('push');
   await page.evaluate(() => { for (const asked of ['/post/7', '/pushed']) document.dispatchEvent(new CustomEvent('sp:navigated', { detail: { asked: `http://site.test${asked}` } })); });
   await click('shallow');
   assert.deepEqual(await page.evaluate(() => window.heard), [
-    ['routeChangeStart', '/post/7', false], ['routeChangeStart', '/pushed', false], ['routeChangeComplete', '/pushed', false],
+    ['routeChangeStart', '/post/7', false], ['routeChangeError', '/post/7', true], ['routeChangeStart', '/pushed', false], ['routeChangeComplete', '/pushed', false],
     ['routeChangeStart', '/?tab=1', true], ['routeChangeComplete', '/?tab=1', true],
   ]);
 

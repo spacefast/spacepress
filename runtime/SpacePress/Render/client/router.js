@@ -234,15 +234,27 @@ new MutationObserver((changes) => {
 let shown = pagePath(window.location.href);
 const core = store("core/router");
 let moved = false;
+// The ones a script had turned off itself, such as a theme's, stay off.
+let off = new Set();
+watch(() => {
+  if (core.state.navigating) off = new Set([...added].filter(({ sheet }) => sheet?.disabled));
+});
+const restoreStyles = () => {
+  for (const node of added) if (node.sheet && node.isConnected && !off.has(node)) node.sheet.disabled = false;
+};
 watch(() => {
   const { url } = core.state;
   // The first value is the server's own spelling of this page's address.
   if (moved && url) shown = pagePath(url);
   moved = true;
-  for (const { sheet, isConnected } of added) if (sheet && isConnected) sheet.disabled = false;
+  restoreStyles();
 });
+let pops = 0;
+// `<Link>` navigations that are still loading: WordPress's router has to see Back to give them up.
+let loading = 0;
 window.addEventListener("popstate", (event) => {
-  if (event.state?.spShown === undefined || event.state.spShown !== shown) return;
+  pops++;
+  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;
   event.stopImmediatePropagation();
   document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href } }));
 }, { capture: true });
@@ -255,13 +267,13 @@ window.addEventListener("popstate", (event) => {
 const visit = async ({ href, replace = false, scroll = true }) => {
   const navigation = ++forms.navigations;
   const ticket = forms.ticket;
-  const from = pagePath(window.location.href);
   const latest = () => forms.navigations === navigation && forms.ticket === ticket;
-  // Back while the page loads wins over it.
-  const current = () => latest() && pagePath(window.location.href) === from;
+  // Back or Forward while the page loads wins over it. An address the app itself changes doesn't.
+  const left = pops;
+  const current = () => latest() && pops === left;
   const load = () => (replace ? window.location.replace(href) : window.location.assign(href));
-  // WordPress's own files answer without asking the app (signing out is one), and a file isn't a page.
-  if (/\/wp-[^/]*(\/|$)|\.[^/]*$/.test(new URL(href).pathname)) return load();
+  // WordPress's own files answer without asking the app. Signing out is one.
+  if (/\/wp-(admin|json|content|includes)(\/|$)|\.php$/.test(new URL(href).pathname)) return load();
   try {
     const response = await fetch(href, { credentials: "same-origin", headers: { Accept: "text/html", "X-SP-Navigate": "1" } });
     const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
@@ -317,11 +329,14 @@ store("sp/router", {
       const ticket = forms.ticket;
       const { actions } = yield import("@wordpress/interactivity-router");
       const href = ref.href;
+      loading++;
       try {
         yield actions.navigate(href);
       } catch {
         // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
         // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
+      } finally {
+        loading--;
       }
       document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
       if (forms.navigations === navigation && forms.ticket === ticket && window.location.href === href) settleScroll(href);
@@ -466,6 +481,7 @@ store("sp/router", {
           replace: pagePath(href) === from,
           screenReaderAnnouncement: false,
         });
+        restoreStyles();
         document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
         // A form whose action succeeded starts over, as it does when the browser loads the page
         // without this script (Forms::outcome marks the form).

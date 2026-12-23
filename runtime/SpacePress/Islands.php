@@ -187,9 +187,12 @@ final class Islands {
 		}
 		$effective_loading = $loading ?? ( is_string( $spec['loading'] ?? null ) ? $spec['loading'] : null );
 
+		// Pages with `islandRouter` islands show each other in place, so one with other props starts again, as
+		// on a page of its own: the router's edits to a list React drew could leave items in the wrong place.
+		$key   = $raw_props['key'] ?? ( true === ( $spec['router'] ?? null ) ? $props_json : null );
 		$attrs = array(
 			'data-sp-react-island' => $namespace,
-			'data-wp-key'          => self::routerKey( $namespace, null, $raw_props['key'] ?? null ),
+			'data-wp-key'          => self::routerKey( $namespace, null, $key ),
 			'data-sp-props'        => $props_json,
 		);
 		if ( $has_children ) {
@@ -221,7 +224,7 @@ final class Islands {
 
 			if ( $use_ssr ) {
 				$attrs['data-sp-ssr'] = '1';
-				$attrs['data-wp-key'] = self::routerKey( $namespace, $ssr_html, $raw_props['key'] ?? null );
+				$attrs['data-wp-key'] = self::routerKey( $namespace, $ssr_html, $key );
 				// The WordPress router removes comments from the page. React finds its way without the ones
 				// between two texts, but not without the ones around a Suspense boundary.
 				if ( str_contains( str_replace( '<!-- -->', '', $ssr_html ), '<!--' ) ) {

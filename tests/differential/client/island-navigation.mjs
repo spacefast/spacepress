@@ -74,11 +74,13 @@ try {
   await starts("#count");
   await page.click("#count");
   await shows("#count", "first 1");
-  // The same island with other props keeps its state.
+  // The same island with other props starts again, and shows its own items.
   const color = () => page.$eval("#count", (button) => getComputedStyle(button).color);
   out.colors = [await color()];
   await page.click("#go-two");
-  await shows("#count", "second 1");
+  await shows("#count", "second 0");
+  await starts("#count");
+  out.items = await page.$$eval("#items li", (all) => all.map((item) => item.textContent));
   // A stylesheet a script added still applies on the next page.
   out.colors.push(await color());
   // Back between addresses the island itself added stays in the document.
@@ -88,9 +90,10 @@ try {
   await at("/alone/two?tab=1");
   await page.goBack();
   await at("/alone/two");
-  await shows("#count", "second 1");
+  await shows("#count", "second 0");
   await page.goBack();
-  await shows("#count", "first 1");
+  await shows("#count", "first 0");
+  await starts("#count");
   await page.click("#go-words");
   await shows("h1", "Words");
   out.alone = await page.evaluate(() => window.mark);

@@ -79,7 +79,7 @@ function resetsMargin({ project, browserStyles }) {
     // Only whole rules at the top: one inside @media or another rule doesn't always apply to the body.
     for (const { 0: mark, index } of css.matchAll(/[{};]/g)) {
       if (mark === '{' && depth++ === 0) { selector = css.slice(from, index); from = index + 1; } else if (mark === '}' && --depth === 0) {
-        if (selector.split(',').some((one) => /^(\*|:where\((\*|body)\))$/.test(one.trim())) && /(^|[;\s])margin(-[a-z-]+)?\s*:/.test(css.slice(from, index))) return true;
+        if (selector.split(',').some((one) => /^(\*|:where\((\*|body)\))$/.test(one.trim())) && /(^|[;\s])margin(-block|-inline)?\s*:/.test(css.slice(from, index))) return true;
         from = index + 1;
       } else if (mark === ';' && !depth) from = index + 1;
     }

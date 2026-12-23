@@ -12,7 +12,10 @@ const events = {
   off: (name: string, run: (...args: any[]) => void) => { listeners.get(name)?.delete(run); },
   emit: (name: string, ...args: unknown[]) => { for (const run of listeners.get(name) ?? []) run(...args); },
 };
-moves.add((what, url) => events.emit(what === "start" ? "routeChangeStart" : "routeChangeComplete", url, { shallow: false }));
+moves.add((what, url) => {
+  if (what === "cancel") events.emit("routeChangeError", Object.assign(new Error("Route Cancelled"), { cancelled: true }), url, { shallow: false });
+  else events.emit(what === "start" ? "routeChangeStart" : "routeChangeComplete", url, { shallow: false });
+});
 const changed = new Set<() => void>();
 const listen = (run: () => void) => {
   const update = () => { run(); };

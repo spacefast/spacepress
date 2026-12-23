@@ -591,6 +591,13 @@ final class AppRouter {
 			return $parse;
 		}
 		$path = $this->path( false );
+		// client/router.js asks for an address that may not be a page. Nothing else answers it here, since that
+		// could do something: the browser asks for that address itself, once.
+		if ( 'GET' === ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) && isset( $_SERVER['HTTP_X_SP_NAVIGATE'] ) && ( null === $path || null === $this->templateFor( $path ) ) ) {
+			nocache_headers();
+			status_header( 204 );
+			exit;
+		}
 		if ( isset( $this->app['imageRevision'] ) && null !== $path && str_starts_with( $path, '/__sp/og/' ) ) {
 			$this->image( $path );
 		}
@@ -603,13 +610,6 @@ final class AppRouter {
 		$match  = $this->match_path( $path );
 		if ( null === $match ) {
 			return $parse;
-		}
-		// client/router.js asks for an address that may not be a page. It gets no answer from a handler, which
-		// could do something: the browser asks for that address itself, once.
-		if ( 'GET' === $method && isset( $_SERVER['HTTP_X_SP_NAVIGATE'] ) && null === ( $match['route']['page'] ?? null ) ) {
-			nocache_headers();
-			status_header( 204 );
-			exit;
 		}
 		$route   = $match['route'];
 		$file    = $this->file( $route['handler'] ?? $route['page'] ?? null );

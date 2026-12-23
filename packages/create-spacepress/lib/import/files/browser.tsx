@@ -19,10 +19,11 @@ export function useSearchParams() {
   return useMemo(() => new URLSearchParams(search), [search]);
 }
 type Move = { replace?: boolean; scroll?: boolean };
-/** Told when a move to another page starts, and when that page is shown. */
-export const moves = new Set<(what: "start" | "complete", address: string) => void>();
-const tell = (what: "start" | "complete", url: URL) => { for (const run of moves) run(what, url.pathname + url.search + url.hash); };
-let latest = 0;
+/** Told when a move to another page starts, when that page is shown, and when another move or Back came first. */
+type Step = "start" | "complete" | "cancel";
+export const moves = new Set<(what: Step, address: string) => void>();
+const tell = (what: Step, url: URL) => { for (const run of moves) run(what, url.pathname + url.search + url.hash); };
+let cancel: (() => void) | undefined;
 /** The Pages Router's: shows `href` at another address, when that is the page already open. */
 export const mask: { open?: (href: string, as: string, move: Move) => boolean } = {};
 /** SpacePress's router takes this event and shows the page. Without it, or for another site, the browser loads it. */
@@ -31,14 +32,14 @@ export function navigate(href: string, { replace = false, scroll = true }: Move 
   const here = window.location;
   const inPage = url.href.includes("#") && url.pathname === here.pathname && url.search === here.search;
   if (!inPage && url.origin === here.origin) {
-    const mine = ++latest;
+    cancel?.();
+    const end = (what: Step) => { document.removeEventListener("sp:navigated", shown); window.removeEventListener("popstate", left); cancel = undefined; tell(what, url); };
+    const shown = (event: Event) => { if ((event as CustomEvent).detail?.asked === url.href) end("complete"); };
+    const left = () => end("cancel");
+    cancel = left;
     tell("start", url);
-    const shown = (event: Event) => {
-      const done = (event as CustomEvent).detail?.asked === url.href;
-      if (mine !== latest || done) document.removeEventListener("sp:navigated", shown);
-      if (mine === latest && done) tell("complete", url);
-    };
     document.addEventListener("sp:navigated", shown);
+    window.addEventListener("popstate", left);
     if (!document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: url.href, replace, scroll } }))) return;
   }
   if (replace) here.replace(url); else here.assign(url);

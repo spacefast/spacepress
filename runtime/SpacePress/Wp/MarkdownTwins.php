@@ -299,7 +299,7 @@ final class MarkdownTwins {
 		$pages   = array();
 		foreach ( $slice as $post ) {
 			$url = (string) get_permalink( $post );
-			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post->post_type ) ) {
+			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post ) ) {
 				continue;
 			}
 			$markdown = '' === $post->post_password ? self::post( $post ) : '# ' . self::plain( $post->post_title ) . "\n\nThis content is password protected.\n";
@@ -533,11 +533,11 @@ final class MarkdownTwins {
 	/** @return array{int, string} the status and twin of the main query */
 	private static function document(): array {
 		$kind = self::kind();
-		if ( null === $kind ) {
+		$post = get_queried_object();
+		if ( null === $kind || self::guarded( self::html_url(), 'singular' === $kind ? $post : null ) ) {
 			return array( 404, "# Not found\n\nNothing is published at this address.\n" );
 		}
 		if ( 'singular' === $kind ) {
-			$post = get_queried_object();
 			assert( $post instanceof \WP_Post );
 
 			return array( 200, self::post( $post ) );
@@ -622,7 +622,7 @@ final class MarkdownTwins {
 			return null;
 		}
 		$url = (string) get_permalink( $post );
-		if ( self::guarded( $url, $post->post_type ) ) {
+		if ( self::guarded( $url, $post ) ) {
 			return null;
 		}
 		$line = '- ' . self::link( self::plain( $post->post_title ) ?: '(untitled)', self::twin( $url ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -710,11 +710,13 @@ final class MarkdownTwins {
 	}
 
 	/** Whether an app guard covers this WordPress URL, including kind items listed by /llms.txt. */
-	private static function guarded( string $url, string $postType = '' ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	private static function guarded( string $url, ?\WP_Post $post = null ): bool {
 		$router = AppRouter::instance();
 		$path   = self::relative( (string) wp_parse_url( $url, PHP_URL_PATH ) );
-		return null !== $router && ( '/' !== $path || ! AppRouter::wordPressHomeQuery( $url ) ) && $router->guarded( $path, $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return null !== $router && ( '/' !== $path || ! AppRouter::wordPressHomeQuery( $url ) )
+			&& ( $router->guarded( $path, $post?->post_type ?? '' ) || $router->withheld( $path, $post ) );
 	}
+
 
 	/**
 	 * Batch-check anonymous read visibility for SpacePress posts in one `findMany` per collection,

@@ -1546,6 +1546,54 @@ final class AppRouter {
 		return null === $postType || ! $this->root_kind( $route ) || $this->kind_type( $route ) === $postType; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
+	/** @var array<string, bool> {@see withheld()}, once per request */
+	private array $withheld = array();
+
+	/**
+	 * Whether the layouts around an address keep a signed-out visitor from its content: a guard
+	 * refuses them, or a layout redirects or leaves its children out. The layouts are the app page's
+	 * or, for a post no app page serves, the ones WordPress's own pages get ({@see claim()}).
+	 */
+	public function withheld( string $path, ?\WP_Post $post ): bool {
+		if ( $this->reserved( $path ) ) {
+			return false;
+		}
+		$match = $this->match_path( $path );
+		if ( null === ( $match['route']['page'] ?? null )
+			|| ( $this->root_kind( $match['route'] ) && $this->kind_type( $match['route'] ) !== $post?->post_type ) ) {
+			if ( null === $post ) {
+				return false;
+			}
+			$match = array(
+				'route'  => $this->native_page_route( $post ),
+				'params' => array(),
+			);
+		}
+		$route  = $match['route'];
+		$viewer = new Viewer( null );
+		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
+			return true;
+		}
+		$layouts = implode( '|', $route['layouts'] );
+		// Only a layout below a dynamic folder has params to answer by.
+		$key = $layouts . ( str_contains( $layouts, '[' ) ? wp_json_encode( $match['params'] ) : '' );
+		if ( ! isset( $this->withheld[ $key ] ) ) {
+			$mark = '<!--' . bin2hex( random_bytes( 16 ) ) . '-->';
+			try {
+				$this->plugin->app();
+				$props = self::page_props( $match['params'], $viewer );
+				$html  = Seam::asViewer( $viewer, fn (): string => Html::child( $this->wrap_layouts( Html::raw( $mark ), $this->layouts( $route ), $props ) ) );
+			} catch ( Halt | \SpacePress\HttpError ) {
+				$html = '';
+			} catch ( \Throwable $error ) {
+				error_log( 'SpacePress layouts at ' . $path . ' failed: ' . $error::class . ': ' . $error->getMessage() );
+				$html = '';
+			}
+			$this->withheld[ $key ] = ! str_contains( $html, $mark );
+		}
+		return $this->withheld[ $key ];
+	}
+
 	/** @return ?array{route: array, params: array} */
 	private function twin_route( string $url ): ?array {
 		$path = MarkdownTwins::relative( (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' ) );
@@ -1605,7 +1653,7 @@ final class AppRouter {
 							return ! $this->root_item_queried( $route ) ? array( 'wordpress' => true ) : null;
 						}
 					}
-					// The page alone: its layouts add navigation and chrome, which a twin leaves out.
+					// Its layouts decide whether it shows; the navigation they add stays out of a twin.
 					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props, false ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 				},
 				$reads,
@@ -1620,8 +1668,9 @@ final class AppRouter {
 				return null;
 			}
 			[$head, $body] = $rendered;
-		} catch ( Halt $halt ) {
-			return null === $halt->location ? array( 404, "# Not found\n\nNothing is published at this address.\n" ) : null;
+		} catch ( Halt ) {
+			// A redirect too: WordPress's own twin would show an item the visitor is sent away from.
+			return array( 404, "# Not found\n\nNothing is published at this address.\n" );
 		} catch ( \Throwable $error ) {
 			error_log( 'SpacePress page twin ' . ( $route['id'] ?? '?' ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
 			return array( 500, "# Something went wrong\n" );
@@ -1672,15 +1721,15 @@ final class AppRouter {
 		try {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
-				function () use ( $page, $layouts, $match, $viewer ): void {
+				function () use ( $page, $layouts, $match, $viewer ): string {
 					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
-					Seam::asViewer(
+					return Seam::asViewer(
 						$viewer,
-						function () use ( $page, $layouts, $props, $match ): void {
-							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => $this->render_region( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() );
+						function () use ( $page, $layouts, $props, $match ): string {
+							return \SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() )[1];
 						}
 					);
 				}
@@ -1811,7 +1860,9 @@ final class AppRouter {
 	}
 
 	/**
-	 * The page inside its layouts, innermost first, and the merged head.
+	 * The page inside its layouts, innermost first, and the merged head. Without `$wrap`, only the
+	 * page's own part of that: its layouts still run, since one can redirect or leave the page out,
+	 * and a page they leave out is not found.
 	 *
 	 * @param list<array<string, mixed>> $layouts
 	 * @return array{0: array<string, mixed>, 1: string}
@@ -1824,8 +1875,7 @@ final class AppRouter {
 		$shaped = \SpacePress\Render\ContentImages::active( true );
 		try {
 			$metadata = array();
-			// A twin is the page alone: its heading is the page's own title, not a layout's template.
-			foreach ( $wrap ? array( ...$layouts, $page ) : array( $page ) as $file ) {
+			foreach ( array( ...$layouts, $page ) as $file ) {
 				$meta = $file['metadata'] ?? null;
 				if ( is_array( $meta ) && isset( $meta['fn'] ) ) {
 					\SpacePress\App::ensureFunction( (string) $meta['fn'] );
@@ -1844,11 +1894,18 @@ final class AppRouter {
 				$fn   = '\\SpacePressApp\\' . $page['component'];
 				$html = Html::component( $fn( ... ), $props );
 			}
-			if ( $wrap ) {
-				$html = $this->wrap_layouts( $html, $layouts, $props );
+			$mark = $wrap ? '' : '<!--' . bin2hex( random_bytes( 16 ) ) . '-->';
+			if ( ! $wrap ) {
+				// Its heading is the page's own title, not a layout's template.
+				$metadata = array( is_array( $meta ) ? $meta : array() );
+				$html     = Html::children( Html::raw( $mark ), $html, Html::raw( $mark ) );
 			}
+			$html = $this->wrap_layouts( $html, $layouts, $props );
 			// Rendering runs every component now, so their reads happen inside the visitor binding.
 			$body = Html::child( $html );
+			if ( ! $wrap ) {
+				$body = explode( $mark, $body )[1] ?? throw Halt::notFoundSignal();
+			}
 			$head = self::head( $metadata );
 			if ( isset( $page['imagePath'] ) ) {
 				self::image_metadata( $head, $metadata, $page['imagePath'] );
@@ -1974,42 +2031,6 @@ final class AppRouter {
 		$props = self::page_props( $params, $viewer );
 		$slot  = Html::raw( '<div data-sp-page-slot></div>' );
 		return Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( $slot, $this->layouts( $route ), $props ) ) );
-	}
-
-	/**
-	 * Targeted render for a single `<Live>` region: skips page/layout metadata and avoids wrapping
-	 * layouts unless the targeted region itself lives inside a layout.
-	 *
-	 * @param list<array<string, mixed>> $layouts
-	 */
-	private function render_region( array $page, array $layouts, JsObject $props ): void {
-		Navigation::reset();
-		\SpacePress\Render\Forms::reset();
-		\SpacePress\App::ensureFunction( (string) $page['component'] );
-		$fn   = '\\SpacePressApp\\' . $page['component'];
-		$html = Html::component( $fn( ... ), $props );
-		Html::child( $html );
-		if ( \SpacePress\Render\Live::captured_found() || array() === $layouts ) {
-			return;
-		}
-		foreach ( array_reverse( $layouts ) as $layout ) {
-			if ( ( $layout['chrome'] ?? true ) === false ) {
-				continue;
-			}
-			$layout_props = new JsObject(
-				array(
-					'params'   => $props->p['params'],
-					'user'     => $props->p['user'] ?? null,
-					'children' => Html::raw( '' ),
-				)
-			);
-			\SpacePress\App::ensureFunction( (string) $layout['component'] );
-			$layout_fn    = '\\SpacePressApp\\' . $layout['component'];
-			Html::child( Html::component( $layout_fn( ... ), $layout_props ) );
-			if ( \SpacePress\Render\Live::captured_found() ) {
-				return;
-			}
-		}
 	}
 
 	/**

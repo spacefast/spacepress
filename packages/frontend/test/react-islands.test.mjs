@@ -297,24 +297,54 @@ test('an island drawn during the build reads what the browser would, and no priv
   assert.equal(process.env.ISLAND_HOST, 'api.example.test');
 });
 
-async function cssModuleName(t, project) {
+async function cssModuleName(t, { name, title, css = 'text-lg', theme = '' }) {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.css-modules-', import.meta.url)));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, 'sp/components'), { recursive: true });
-  await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: project, private: true, type: 'module' }));
-  await writeFile(path.join(root, 'sp/theme.css'), '@import "tailwindcss";');
-  await writeFile(path.join(root, 'sp/components/note.module.css'), '@reference "../theme.css";\n.note {\n  @apply text-lg leading-relaxed;\n}\n');
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({ name, private: true, type: 'module' }));
+  if (title) await writeFile(path.join(root, 'spacepress.config.ts'), `import { defineConfig } from "spacepress";\nexport default defineConfig({ name: "${title}" });\n`);
+  await writeFile(path.join(root, 'sp/theme.css'), `@import "tailwindcss";${theme}`);
+  await writeFile(path.join(root, 'sp/components/note.module.css'), `@reference "../theme.css";\n.note {\n  @apply ${css} leading-relaxed;\n}\n`);
   await writeFile(path.join(root, 'sp/components/Note.tsx'), 'import styles from "./note.module.css";\nexport function Note() { return <p className={styles.note}>Hi</p>; }');
   const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-note', namespace: 'demo/Note', source: 'sp/components/Note.tsx', exportName: 'Note', ssrCases: [{ key: 'plain', props: {}, hasChildren: false }] }] });
-  const [, name] = /<p class="([^"]+)">Hi<\/p>/.exec(manifest['demo/Note'].ssr.plain);
+  const [, drawn] = /<p class="([^"]+)">Hi<\/p>/.exec(manifest['demo/Note'].ssr.plain);
   const built = path.join(root, 'public/spacepress-islands');
   const sheets = (await readdir(built, { recursive: true })).filter((file) => file.endsWith('.css'));
-  const css = (await Promise.all(sheets.map((file) => readFile(path.join(built, file), 'utf8')))).join('\n');
-  assert.ok(css.includes(`.${name}{`), `${name} isn't in ${css.slice(0, 200)}`);
-  return name;
+  const text = (await Promise.all(sheets.map((file) => readFile(path.join(built, file), 'utf8')))).join('\n');
+  assert.ok(text.includes(`.${drawn}{`), `${drawn} isn't in ${text.slice(0, 200)}`);
+  return drawn;
 }
 
 test('the HTML drawn at build time uses the class names of the built stylesheet', async (t) => {
-  const names = [await cssModuleName(t, 'garden'), await cssModuleName(t, 'bakery')];
-  assert.notEqual(names[0], names[1], 'two apps on one site keep their styles apart');
+  const garden = { name: 'site', title: 'garden' };
+  const name = await cssModuleName(t, garden);
+  assert.equal(await cssModuleName(t, garden), name, 'another checkout of the project gets the same names');
+  // Two apps on one site: other names, or other styles under the same names.
+  assert.notEqual(await cssModuleName(t, { name: 'site', title: 'bakery' }), name);
+  assert.notEqual(await cssModuleName(t, { ...garden, css: 'text-sm' }), name);
+  // Neither app has a name of its own, and only the theme behind `@apply` differs.
+  assert.notEqual(await cssModuleName(t, { name: 'site' }), await cssModuleName(t, { name: 'site', theme: ' @theme { --text-lg: 3rem; }' }));
+});
+
+test('an island that a broken package file keeps out of the HTML is named', async (t) => {
+  const said = [];
+  t.mock.method(console, 'warn', (...parts) => said.push(parts.join(' ')));
+  for (const broken of ['import { gone } from "parts"; export const text = gone;', 'import "not-installed"; export const text = 1;', 'export const text = ;']) {
+    const root = await mkdtemp(fileURLToPath(new URL('../test/.broken-', import.meta.url)));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const file = async (name, content) => { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); };
+    await file('package.json', '{"name":"broken","private":true,"type":"module"}');
+    for (const [name, code] of [['kit', 'export { image } from "./image.js"; export { text } from "./text.js";'], ['parts', 'export const other = 1;']]) { await file(`node_modules/${name}/package.json`, `{"name":"${name}","type":"module","main":"index.js","sideEffects":false}`); await file(`node_modules/${name}/index.js`, code); }
+    await file('node_modules/kit/image.js', 'export const image = "kit-image";');
+    await file('node_modules/kit/text.js', broken);
+    await file('sp/components/Kit.tsx', 'import { image } from "kit";\nexport function Kit() { return <p>{image}</p>; }');
+    // One that needs a browser is no mistake.
+    await file('sp/components/Wide.tsx', 'const width = window.innerWidth;\nexport function Wide() { return <p>{width}</p>; }');
+    const island = (name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'plain', props: {}, hasChildren: false }] });
+    said.length = 0;
+    const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [island('Kit'), island('Wide')] });
+    assert.equal(manifest['demo/Kit'].ssr, undefined);
+    assert.equal(said.length, 1, `${broken}: ${said.join('\n')}`);
+    assert.match(said[0], /sp\/components\/Kit\.tsx isn't in the HTML until its JavaScript runs/);
+  }
 });

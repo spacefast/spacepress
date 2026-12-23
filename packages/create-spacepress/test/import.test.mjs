@@ -380,8 +380,8 @@ test('variants of the same mistakes are refused too', async (t) => {
     assert.ok(!state.remove.includes('lib/schema.ts'), file);
   }
   const directory = await app(t, { 'app/page.tsx': page });
-  await writeFile(join(directory, 'package.json'), JSON.stringify({ scripts: { dev: 'next dev & node worker.js', build: 'next build | tee log' }, dependencies: { next: '16.0.0', react: '19.0.0' } }));
-  assert.deepEqual(JSON.parse(plan(directory).files.get('package.json')).scripts, { dev: 'spacepress dev & node worker.js', build: 'spacepress build | tee log', check: 'spacepress check' });
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ scripts: { dev: 'next dev & tsc --watch', build: 'next build | tee log' }, dependencies: { next: '16.0.0', react: '19.0.0' } }));
+  assert.deepEqual(JSON.parse(plan(directory).files.get('package.json')).scripts, { dev: 'spacepress dev & tsc --watch', build: 'spacepress build | tee log', check: 'spacepress check' });
 });
 
 test('names and settings SpacePress reads differently are refused or noted', async (t) => {
@@ -1282,98 +1282,17 @@ test('every way to read a public Vite variable is renamed or refused', async (t)
   for (const [value, before] of [['env.VITE_A', 'const env = import.meta.env;'], ['m.env.VITE_A', 'const m = import.meta;'], ['VITE_A', 'const { VITE_A } = import.meta.env;']]) assert.match((await route(value, before)).reasons, /read each environment variable by its own name/, before);
 });
 
-test('a server that only starts Next.js is left out, and one that does more is refused', async (t) => {
-  const site = { 'next.config.js': 'module.exports = {};', 'app/page.tsx': page };
-  const manifest = (scripts, more = {}) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, ...more });
-  const scripts = { dev: 'node server.js', build: 'next build', start: 'cross-env NODE_ENV=production node server.js' };
-  const plain = 'const { createServer } = require("node:http"); const { parse } = require("url"); const next = require("next"); const dev = process.env.NODE_ENV !== "production"; const app = next({ dev }); const handle = app.getRequestHandler(); app.prepare().then(() => { createServer((req, res) => { const url = parse(req.url, true); handle(req, res, url); }).listen(process.env.PORT || 3000, (err) => { console.log("ready", err); }); });';
-  const state = plan(await app(t, { ...site, 'package.json': manifest(scripts, { main: 'server.js' }), 'server.js': plain }));
-  assert.deepEqual(state.blocks, []);
-  assert.ok(state.remove.includes('server.js'));
-  const made = JSON.parse(state.files.get('package.json'));
-  assert.deepEqual([made.main, made.scripts], [undefined, { dev: 'spacepress dev', build: 'spacepress build', check: 'spacepress check' }]);
-
-  // The same server in TypeScript, run by nodemon and compiled by its own tsconfig.
-  const typed = 'import { createServer } from "http"; import next from "next"; const app = next({ dev: true }); const handle = app.getRequestHandler(); app.prepare().then(() => { createServer((req, res) => { handle(req, res); }).listen(3000); });';
-  const compiled = { 'package.json': manifest({ dev: 'nodemon', build: 'next build && tsc --project tsconfig.server.json', start: 'node dist/server.js' }), 'server.ts': typed, 'tsconfig.server.json': '{ "include": ["server.ts"] }', 'nodemon.json': '{ "exec": "ts-node --project tsconfig.server.json server.ts" }' };
-  const nodemon = plan(await app(t, { ...site, ...compiled }));
-  assert.deepEqual(nodemon.blocks, []);
-  assert.deepEqual(nodemon.remove.filter((file) => /server|nodemon/.test(file)).sort(), ['nodemon.json', 'server.ts', 'tsconfig.server.json']);
-  assert.deepEqual(JSON.parse(nodemon.files.get('package.json')).scripts, { dev: 'spacepress dev', build: 'spacepress build', check: 'spacepress check' });
-
-  for (const code of [
-    plain.replace('handle(req, res, url);', 'if (!req.headers.cookie) { res.end("no"); return; } handle(req, res, url);'),
-    plain.replace('handle(req, res, url);', 'if (req.headers.cookie) handle(req, res, url);'),
-    plain.replace('handle(req, res, url);', 'req.url = "/public"; handle(req, res, url);'),
-    plain.replace('handle(req, res, url);', 'app.render(req, res, "/other", url.query);'),
-    plain.replace('handle(req, res, url);', 'res.setHeader("X-Frame-Options", "DENY"); handle(req, res, url);'),
-    plain.replace('handle(req, res, url);', 'handle(req, res, { ...url, pathname: "/" });'),
-    plain.replace('handle(req, res, url);', ''),
-    plain.replace('parse(req.url, true)', 'parse("/fixed", true)'),
-    plain.replace('.listen(process.env.PORT || 3000,', '.listen(3000, "127.0.0.1",'),
-    plain.replace('next({ dev })', 'next({ dev, dir: "./other" })'),
-    plain.replace('next({ dev })', 'next({ dev, conf: { basePath: "/x" } })'),
-    plain.replace('next({ dev })', 'next(options)'),
-    plain.replace('require("node:http")', 'require("./http")'),
-    plain.replace('const dev =', 'require("./guard"); const dev ='),
-    plain.replace('const dev =', 'if (!process.env.LICENSE) throw new Error("no"); const dev ='),
-    plain.replace('const { createServer } = require("node:http");', 'const { createSecureServer } = require("node:http2"); const createServer = (fn) => createSecureServer({ requestCert: true }, fn);'),
-    'const { createSecureServer } = require("node:http2"); const next = require("next"); const app = next({}); const handle = app.getRequestHandler(); app.prepare().then(() => { createSecureServer({ requestCert: true }, handle).listen(3000); });',
-  ]) await refuses(t, { ...site, 'package.json': manifest(scripts), 'server.js': code }, /server\.js this file starts the app's own server/);
-  // What starts it may load a check first.
-  const own = /server\.[jt]s this file starts the app's own server/;
-  const guard = 'node -r ./guard.js server.js';
-  for (const files of [
-    { 'package.json': manifest({ ...scripts, start: guard }) },
-    { 'package.json': manifest({ ...scripts, start: 'node -r ./guard server' }) },
-    { 'package.json': manifest({ ...scripts, start: 'node .' }, { main: 'server.js' }) },
-    { 'package.json': manifest({ ...scripts, start: 'sh start.sh' }), 'start.sh': guard },
-    { 'package.json': manifest({ ...scripts, start: 'nodemon' }, { nodemonConfig: { exec: guard } }) },
-    { 'nodemon.json': '{ "execMap": { "js": "node -r ./guard.js" } }' },
-    { 'nodemon.json': '{ "exec": "node -r ./guard.js" }' },
-    { 'nodemon.json': '{ "env": { "GUARD": "1" } }' },
-    { Dockerfile: 'CMD ["node", "-r", "./guard.js", "server.js"]' },
-    { Procfile: `web: ${guard}` },
-    { '.npmrc': 'node-options=--require ./guard.js' },
-    { 'server.js': plain.replace('process.env.PORT || 3000', '"/run/guarded.sock"') },
-    { 'server.js': plain.replace('const dev =', 'const port = "/run/guarded.sock"; const dev =').replace('process.env.PORT || 3000', 'port') },
-  ]) await refuses(t, { ...site, 'package.json': manifest(scripts), 'server.js': plain, 'guard.js': '', ...files }, own);
-  for (const files of [
-    { 'nodemon.json': '{ "exec": "ts-node -r ./guard.ts server.ts" }' },
-    { 'tsconfig.server.json': '{ "include": ["server.ts"], "ts-node": { "require": ["./guard.ts"] } }' },
-    { 'package.json': manifest({ dev: 'nodemon', build: 'next build', start: 'node build/server.js' }) },
-  ]) await refuses(t, { ...site, ...compiled, 'guard.ts': '', ...files }, own);
-  // Beside another config, Next.js would read that one.
-  await refuses(t, { ...site, 'package.json': manifest({ dev: 'node src/server.js', build: 'cd src && next build' }), 'src/server.js': plain.replace('next({ dev })', 'next({ dev, dir: __dirname })'), 'src/next.config.js': 'module.exports = { async headers() { return []; } };' }, /src\/server\.js this file starts the app's own server/);
-});
-
 test('the config Next.js reads is the one that is checked', async (t) => {
   const manifest = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
   const rules = 'module.exports = { async headers() { return []; } };';
   // A linter that is given `.next src` doesn't run Next.js there.
-  for (const lint of ['eslint --ignore-pattern .next src', 'eslint -c next src/', 'eslint --plugin @next/next src'])
+  for (const lint of ['next lint --dir src', 'next lint src', 'eslint --ignore-pattern .next src', 'eslint -c next src/', 'eslint --plugin @next/next src'])
     await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build', lint }), 'next.config.js': rules, 'app/page.tsx': page }, /next\.config\.js next\.config `headers` changes/);
   await refuses(t, { 'package.json': manifest({ build: 'cd src && next build' }), 'src/next.config.js': rules, 'app/page.tsx': page }, /src\/next\.config\.js can't tell whether Next\.js reads this config/);
   await refuses(t, { 'package.json': manifest({ dev: 'next dev src', build: 'next build --webpack src' }), 'next.config.js': rules, 'src/next.config.js': '', 'app/page.tsx': page }, /next\.config\.js Next\.js runs in src\/ here/);
+  // A public/ folder Next.js never served would become public.
+  await refuses(t, { 'package.json': manifest({ dev: 'next dev src', build: 'next build src' }), 'public/list.csv': 'x', 'app/page.tsx': page }, /public\/list\.csv Next\.js runs in src\/ here/);
   await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build src' }), 'app/page.tsx': page }, /some scripts run Next\.js in src\//);
-});
-
-test('Firebase rules that only forward to Next.js go with it', async (t) => {
-  const fn = 'const { https } = require("firebase-functions"); const { default: next } = require("next"); const server = next({ dev: false, conf: { distDir: require("./src/next.config.js").distDir } }); const handle = server.getRequestHandler(); exports.site = https.onRequest((req, res) => { return server.prepare().then(() => handle(req, res)); });';
-  const hosting = { public: 'public', ignore: ['firebase.json', '**/.*'], rewrites: [{ source: '**', function: 'site' }] };
-  const files = (rules = { hosting }, more = {}) => ({ 'package.json': JSON.stringify({ name: 'demo', main: 'fn.js', scripts: { dev: 'next src/', build: 'next build src/', start: 'next start src/' }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } }), 'fn.js': fn, 'firebase.json': JSON.stringify(rules), 'src/next.config.js': 'module.exports = { distDir: "../.next" };', 'src/app/page.tsx': page, 'src/app/layout.tsx': layout, ...more });
-  const clean = async (own) => { const at = await app(t, own); await rm(join(at, 'app'), { recursive: true, force: true }); return plan(at); };
-  const state = await clean(files());
-  assert.deepEqual(state.blocks, []);
-  assert.ok(['fn.js', 'firebase.json', 'src/next.config.js'].every((file) => state.remove.includes(file)));
-  assert.equal(JSON.parse(state.files.get('package.json')).scripts.dev, 'spacepress dev');
-  for (const rules of [
-    { hosting: { ...hosting, headers: [{ source: '**', headers: [] }] } }, { hosting: { ...hosting, redirects: [] } }, { hosting, firestore: { rules: 'x' } }, { hosting: { ...hosting, ignore: ['secret.pdf'] } },
-    { hosting: { ...hosting, rewrites: [{ source: '/admin/**', function: 'guard' }, ...hosting.rewrites] } }, { hosting: { ...hosting, rewrites: [{ source: '**', function: 'other' }] } }, { hosting: [hosting] },
-  ]) assert.match(reasons(await clean(files(rules))), /firebase\.json this runs or sets rules at your current host/);
-  // Next.js reads these in the folder it runs in.
-  assert.match(reasons(await clean(files(undefined, { 'src/next.config.js': 'module.exports = { async headers() { return []; } };' }))), /`headers` changes how requests are answered/);
-  assert.match(reasons(await clean(files(undefined, { 'src/public/robots.txt': 'User-agent: *\nDisallow: /' }))), /src\/public\/robots\.txt Next\.js runs in src\/ here/);
 });
 
 test('an imported MDX file becomes a component with the elements it compiles to', async (t) => {
@@ -1395,6 +1314,12 @@ test('an imported MDX file becomes a component with the elements it compiles to'
     [{ 'next.config.js': config('()', 'experimental: { mdxRs: { mdxType: "gfm" } }') }, /config changes how Markdown is compiled/],
     [{ 'app/note.mdx': 'import { Gate } from "./gate";\n\n<Gate>Words</Gate>\n' }, /imports code, renders components/],
     [{ 'mdx-components.tsx': 'export const useMDXComponents = (all: any) => all;', 'src/mdx-components.tsx': heading }, /src\/mdx-components\.tsx replaces the elements/],
+    // An indented fence can close a sample, so what follows it runs.
+    [{ 'app/note.mdx': '# Members\n\n```sh\nnpm test\n  ```\n\nexport default function Members({ children }) { return <Gate>{children}</Gate>; }\n\n```sh\nnpm test\n```\n' }, /note\.mdx this MDX file imports code/],
+    [{ 'app/page.tsx': page, 'app/a/page.mdx': '# Members\n\n```sh\nnpm test\n  ```\n\nexport default function Members({ children }) { return <Gate>{children}</Gate>; }\n\n```sh\nnpm test\n```\n' }, /a\/page\.mdx this MDX page imports code/],
+    [{ 'app/note.mdx': '# A note\n\n```sh\nnpm test\n' + '   ```\n\nimport "./track.js";\n\n```sh\nx\n```\n' }, /note\.mdx this MDX file imports code/],
+    [{ 'mdx-components.tsx': 'if (!process.env.LICENSE) throw new Error("no"); export function useMDXComponents() { return {}; }' }, /mdx-components\.tsx runs code when it loads/],
+    [{ 'mdx-components.tsx': 'import "./guard"; export function useMDXComponents() { return {}; }', 'guard.ts': 'throw new Error("no");' }, /mdx-components\.tsx runs code when it loads/],
     [{ 'app/note.mdx': '# {process.env.KEY}\n' }, /imports code, renders components/],
     [{ 'app/page.tsx': 'import Note from "./note.mdx"; const Big = (props: any) => <h1 className="big">{props.children}</h1>; export default function Page() { return <Note components={{ h1: Big }} />; }' }, /render <Note \/> without props/],
     [{ 'app/wrap.tsx': 'export function Wrap({ of: Of }: any) { return <Of components={{}} />; }', 'app/page.tsx': 'import Note from "./note.mdx"; import { Wrap } from "./wrap"; export default function Page() { return <Wrap of={Note} />; }' }, /render <Note \/> without props/],
@@ -1414,6 +1339,18 @@ test('TanStack\'s default template keeps its theme script and loses only the dev
   await refuses(t, files(own('', '<ScriptOnce>{location.href}</ScriptOnce>')), /write this script as one fixed text/, start);
   await refuses(t, files(own('', '<HeadContent /><ScriptOnce>{THEME}</ScriptOnce>')), /in metadata it would run first/, start);
   await refuses(t, files(own('').replace('head: () => ({ meta: [{ title: "Start" }], scripts: [{ src: "/later.js" }] })', 'loader: async () => ({ list: [] }), head: ({ loaderData }) => ({ scripts: loaderData.list })')), /head tags depend on the request/, start);
+  // The same names under aliases, and from a second import.
+  const renamed = (text, name, alias) => text.replace(`${name},`, `${name} as ${alias},`).replaceAll(`<${name}`, `<${alias}`).replaceAll(`</${name}`, `</${alias}`);
+  await refuses(t, files(renamed(own('', '<HeadContent /><ScriptOnce>{THEME}</ScriptOnce>'), 'HeadContent', 'RouteHead')), /in metadata it would run first/, start);
+  for (const text of [renamed(own(''), 'ScriptOnce', 'Once'), own('').replace('ScriptOnce, ', '').replace('import { TanStackDevtools }', 'import { ScriptOnce } from "@tanstack/react-router"; import { TanStackDevtools }')]) {
+    const other = plan(await app(t, files(text), start));
+    assert.deepEqual(other.blocks, []);
+    assert.match(other.files.get('sp/app/layout.tsx'), /classList\.add\('dark'\)/);
+  }
+  await refuses(t, files(own('<Again />', '').replace('const THEME', 'const Again = ScriptOnce; const THEME')), /ScriptOnce from @tanstack\/react-router has no automatic/, start);
+  await refuses(t, files(own('<Tools.TanStackDevtools />').replace('import { TanStackDevtools }', 'import * as Tools')), /\* as Tools from @tanstack\/react-devtools can only be left out/, start);
+  await refuses(t, files(own('<Panel />').replace('const THEME', 'const Panel = TanStackDevtools; const THEME')), /TanStackDevtools from @tanstack\/react-devtools can only be left out/, start);
+  await refuses(t, files(own('<TanStackRouterDevtoolsInProd />').replace('{ TanStackRouterDevtoolsPanel }', '{ TanStackRouterDevtoolsInProd }')), /TanStackRouterDevtoolsInProd from .* can only be left out/, start);
   await refuses(t, files(own('<ScriptOnce>{THEME}</ScriptOnce>')), /ScriptOnce from @tanstack\/react-router has no automatic/, start);
 });
 
@@ -1429,4 +1366,86 @@ test('Tailwind stays installed only for the plugins that load it', async (t) => 
     assert.deepEqual(state.blocks, []);
     assert.equal(JSON.parse(state.files.get('package.json')).devDependencies.tailwindcss, expected);
   }
+});
+
+test('a site that starts in any way but the framework\'s own command is refused', async (t) => {
+  const manifest = (scripts, more = {}) => JSON.stringify({ name: 'demo', scripts: { dev: 'next dev', build: 'next build', start: 'next start', ...scripts }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, ...more });
+  const plain = 'const next = require("next"); const app = next({}); const handle = app.getRequestHandler(); app.prepare().then(() => { require("http").createServer((req, res) => handle(req, res)).listen(3000); });';
+  const base = { 'package.json': manifest(), 'app/page.tsx': page, 'guard.js': 'require("http");' };
+  const command = /isn't a start command the importer knows/;
+  const options = /gives Node\.js options or a shell for every command/;
+  const cases = [
+    // Commands
+    ...['node server.cjs', 'node server.cts', 'node .', 'node -r ./guard.js .', 'node build/server.js', 'nodemon', 'nodemon server.js', 'pm2 start server.js', 'sh start.sh', 'sh -c "node -r ./guard.js server.js"', './start.sh', 'next start & node guard.js', 'next build; node -r ./guard.js server.js', 'next start || node guard.js',
+      'NODE_OPTIONS=\'-r ./guard.js\' next start', 'NODE_OPTIONS="--import ./guard.mjs" next start', 'cross-env NODE_OPTIONS=--require=./guard.js next start', 'node -r ./guard.js node_modules/.bin/next start', 'node --import ./guard.mjs ./node_modules/next/dist/bin/next start', 'npm run guard && next start', 'PORT=$(node guard.js) next start', 'next start other',
+    ].map((start) => [{ 'package.json': manifest({ start, guard: 'node guard.js' }) }, command]),
+    [{ 'package.json': manifest({ dev: 'node guard.js & next dev' }) }, /the "dev" script runs/],
+    [{ 'package.json': manifest({ 'start:prod': 'next build; node -r ./guard.js server.js' }) }, /the "start:prod" script runs/],
+    [{ 'package.json': manifest({ prestart: 'node guard.js' }) }, /the "prestart" script runs/],
+    [{ 'package.json': manifest({ deploy: 'node -r ./guard.js .' }) }, /the "deploy" script runs/],
+    [{ 'package.json': manifest({ live: 'NODE_OPTIONS=-r=./guard.js next start' }) }, /the "live" script runs/],
+    [{ 'package.json': manifest({}, { apps: [{ script: 'server.js', node_args: '-r ./guard.js' }] }) }, /`apps` tells PM2/],
+    // Files that start it
+    [{ Dockerfile: 'FROM node\nCMD ["node", "-r", "./guard.js", "."]' }, command],
+    [{ Dockerfile: 'FROM node AS base\nENTRYPOINT ["node","-r","./guard.js"]\nFROM base\nCMD ["server"]' }, command],
+    [{ Dockerfile: 'FROM node\nCMD node \\\n  -r ./guard.js server.js' }, command],
+    [{ Dockerfile: 'FROM node\nENV NODE_OPTIONS="--require ./guard.js"\nCMD ["npm", "start"]' }, options],
+    [{ 'build/Dockerfile': 'FROM node\nCMD ["node", "guard.js"]' }, /build\/Dockerfile it runs/],
+    [{ Procfile: 'web: node -r ./guard.js .' }, command],
+    [{ Makefile: 'run:\n\t@node -r ./guard.js .\n' }, command],
+    [{ 'scripts/up.sh': '#!/bin/sh\nexec node -r ./guard.js server.js\n' }, command],
+    [{ 'k8s/web.yaml': 'spec:\n  containers:\n    - name: web\n      command: ["node"]\n      args: ["-r", "./guard.js", "."]\n' }, command],
+    [{ 'k8s/web.yaml': 'spec:\n  containers:\n    - name: web\n      args:\n        - --require\n        - ./guard.js\n        - .\n' }, command],
+    [{ 'compose.yml': 'services:\n  web:\n    entrypoint: node\n    command: -r ./guard.js .\n' }, command],
+    [{ 'fly.toml': '[processes]\n  web = "node -r ./guard.js ."\n' }, command],
+    [{ 'web.service': '[Service]\nExecStart=/usr/bin/node -r ./guard.js .\n' }, command],
+    [{ 'railway.json': '{"deploy":{"startCommand":"node -r ./guard.js ."}}' }, command],
+    [{ 'ecosystem.config.js': 'module.exports = { apps: [{ script: "." }] };' }, /tells a process manager/],
+    // Settings that load more code
+    [{ '.npmrc': 'node-options=--require ./guard.js' }, options],
+    [{ '.npmrc': 'script-shell=./guard.sh' }, options],
+    [{ 'pnpm-workspace.yaml': 'nodeOptions: \'--require ./guard.js\'' }, options],
+    [{ '.env.production': 'NODE_OPTIONS=--require ./guard.js' }, options],
+    [{ '.envrc': 'export NODE_OPTIONS="-r ./guard.js"' }, options],
+    [{ 'package.json': manifest({}, { pnpm: { nodeOptions: '-r ./guard.js' } }) }, options],
+    // The framework started by the app's own code
+    ...['server.js', 'server.cjs', 'server.cts', 'bin/www.cjs'].map((name) => [{ [name]: plain }, /this file starts the app's own server/]),
+  ];
+  for (const [files, expected] of cases) await refuses(t, { ...base, ...files }, expected);
+
+  for (const files of [
+    { 'package.json': manifest({ dev: 'next dev -p 4000 --turbopack', start: 'cross-env NODE_ENV=production PORT=80 next start -H 0.0.0.0', predev: 'prisma generate' }) },
+    { 'package.json': manifest({ dev: 'concurrently "npm:dev:*"', 'dev:web': 'next dev', 'dev:db': 'docker compose up -d', lint: 'eslint .', seed: 'node seed.js' }) },
+    { 'package.json': manifest({ start: 'npm run serve', serve: 'node .next/standalone/server.js' }) },
+    { Dockerfile: 'FROM node AS build\nRUN npm run build\nFROM node\nCOPY --from=build /app/.next/standalone ./\nCMD ["node", "server.js"]', 'compose.yml': 'services:\n  web:\n    build: .\n  db:\n    image: postgres\n    command: ["postgres", "-c", "log_statement=all"]\n' },
+    { '.env': 'NEXT_PUBLIC_NAME=x\n# NODE_OPTIONS=-r ./x.js\n', 'scripts/lint.sh': 'node scripts/lint.js\n' },
+  ]) assert.deepEqual(plan(await app(t, { ...base, ...files })).blocks, [], JSON.stringify(files));
+});
+
+test('login rules in a server config are refused, and one without them is named in the report', async (t) => {
+  const files = (more) => ({ 'app/page.tsx': page, ...more });
+  for (const more of [
+    { 'docker/nginx/default.conf': 'server { location / { auth_basic "Members"; auth_basic_user_file /etc/nginx/.htpasswd; proxy_pass http://web; } }' },
+    { 'docker/nginx/default.conf': 'server { allow 10.0.0.0/8; deny all; }' },
+    { 'deploy/Caddyfile': 'example.com {\n  basic_auth {\n    ada HASH\n  }\n  reverse_proxy web:3000\n}' },
+    { 'deploy/Caddyfile': 'example.com {\n  forward_auth authelia:9091 {\n  }\n}' },
+    { 'app.yaml': 'handlers:\n- url: /admin\n  script: auto\n  login: admin\n' },
+    { 'conf/httpd.conf': 'Require valid-user' },
+  ]) await refuses(t, files(more), /this has rules about who may visit the site/);
+  await refuses(t, files({ 'compose.yml': 'services:\n  web:\n    labels:\n      - traefik.http.middlewares.gate.basicauth.users=ada:HASH\n' }), /puts a login or an address check in front of the site/);
+  const state = plan(await app(t, files({ 'docker/nginx/default.conf': 'server { add_header X-Frame-Options DENY; proxy_pass http://web; }', 'compose.yml': 'services:\n  db:\n    image: postgres\n    environment:\n      POSTGRES_PASSWORD: x\n' })));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /docker\/nginx\/default\.conf the importer didn't read this file/);
+});
+
+test('a rejected MDX conversion keeps the compiler\'s own reason', async (t) => {
+  const files = { 'node_modules/@mdx-js/mdx/package.json': '{ "main": "index.js" }', 'node_modules/@mdx-js/mdx/index.js': 'exports.compileSync = () => \'function _createMdxContent(props) { return <><iframe src="https://example.com" /></>; } export default function MDXContent(props = {}) { return <_createMdxContent {...props} />; }\';',
+    'next.config.js': 'const withMDX = require("@next/mdx")(); module.exports = withMDX({ pageExtensions: ["tsx", "mdx"] });', 'app/note.mdx': '# A note\n\n<iframe src="https://example.com"></iframe>\n', 'app/page.tsx': 'import Note from "./note.mdx"; export default function Page() { return <Note />; }' };
+  const directory = await app(t, files);
+  const bin = join(directory, 'compiler');
+  await writeFile(bin, '#!/bin/sh\necho \'{"diagnostics":[{"severity":"error","message":"SpacePress components don\\u0027t draw iframes","location":{"file":"sp/components/app/note.tsx","line":2}}]}\'\nexit 1\n', { mode: 0o755 });
+  const answer = await exec(process.execPath, [command, '--import', directory, '--dry-run', '--json'], { env: { ...process.env, SP_BIN: bin } }).catch((error) => error);
+  const report = JSON.parse(answer.stdout);
+  assert.deepEqual(report.problems.map(({ at }) => at), ['app/note.mdx']);
+  assert.match(report.problems[0].reason, /don't draw iframes/);
 });

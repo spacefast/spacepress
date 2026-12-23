@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
 import { hosts, uses } from './scope.mjs';
+import { deploys } from './starts.mjs';
 import { stripFlow } from './types.mjs';
 import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
 
@@ -29,12 +30,15 @@ export class Project {
     this.manifest = JSON.parse(this.read('package.json').replace(/^\uFEFF/, ''));
     this.files = [];
     this.links = [];
+    /** Files about hosting in folders that otherwise hold build output. */
+    this.aside = [];
+    const look = (dir) => { for (const entry of readdirSync(join(this.root, dir), { withFileTypes: true })) { const file = posix.join(dir, entry.name); if (entry.isDirectory()) { if (entry.name !== 'node_modules') look(file); } else if (deploys(file) && !isScript(file)) this.aside.push(file); } };
     const scan = (dir) => {
       for (const entry of readdirSync(join(this.root, dir), { withFileTypes: true })) {
         const file = posix.join(dir, entry.name);
-        if (entry.isDirectory()) { if (!IGNORED.has(entry.name) && !(dir === '' && BUILT.has(entry.name))) scan(file); } else if (entry.isFile()) this.files.push(file);
+        if (entry.isDirectory()) { if (dir === '' && BUILT.has(entry.name)) look(file); else if (!IGNORED.has(entry.name)) scan(file); } else if (entry.isFile()) this.files.push(file);
         // Code behind a link would otherwise be left out without a word, a middleware file included.
-        else if (entry.isSymbolicLink() && !IGNORED.has(entry.name) && !file.split('/').some((part) => part.startsWith('.')) && (/\.([cm]?[jt]sx?|css|s[ac]ss|less|json)$/.test(file) || /^(src\/)?(app|pages)\//.test(file) || isFolder(join(this.root, file)))) this.links.push(file);
+        else if (entry.isSymbolicLink() && !IGNORED.has(entry.name) && !file.split('/').some((part) => part.startsWith('.')) && (deploys(file) || /\.([cm]?[jt]sx?|css|s[ac]ss|less|json)$/.test(file) || /^(src\/)?(app|pages)\//.test(file) || isFolder(join(this.root, file)))) this.links.push(file);
       }
     };
     scan('');

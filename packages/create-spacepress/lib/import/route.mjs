@@ -26,10 +26,10 @@ export function stripDocument(plan, api, file) {
         if (child.type !== 'JSXElement' && child.type !== 'JSXText' && !/^(JSXEmptyExpression|StringLiteral)$/.test(child.expression?.type)) { api.block(child, 'the importer can\'t read this part of <head>. Write its tags in the layout\'s metadata'); continue; }
         if (child.type !== 'JSXElement' || api.headTags?.has(tagName(child))) continue;
         // `<ScriptOnce>` runs its text once, before the page is drawn. So does an inline script in metadata.
-        if (api.once?.name === tagName(child)) {
+        if (api.once?.names.has(tagName(child))) {
           const parts = child.children.filter((part) => part.type !== 'JSXText' || part.value.trim());
           const code = parts.length === 1 ? parts[0].type === 'JSXText' ? parts[0].value.trim() : evaluate(parts[0].expression, plan.project.scopeAt(file, child)) : undefined;
-          if (node.children.slice(0, node.children.indexOf(child)).some((part) => part.type === 'JSXElement' && api.headTags?.has(tagName(part)))) { api.block(child, 'this script runs after the tags from head(), and in metadata it would run first. Move it above <HeadContent />'); continue; }
+          if (node.children.slice(0, node.children.indexOf(child)).some((part) => part.type === 'JSXElement' && /^[A-Z]/.test(tagName(part)) && !api.once.names.has(tagName(part)))) { api.block(child, 'this script runs after the tags from head() or another component, and in metadata it would run first. Move it above them'); continue; }
           if (typeof code === 'string' && !child.openingElement.attributes.length) api.once.scripts.push(code); else api.block(child, 'write this script as one fixed text');
           continue;
         }

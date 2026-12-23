@@ -4,64 +4,16 @@ import { posix } from 'node:path';
 import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
 import { sameRobots } from './robots.mjs';
-import { onlyForwards, onlyStarts } from './own-server.mjs';
 import { isType } from './scope.mjs';
 import { atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
+import { commands, startCommands } from './starts.mjs';
 
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
-
-/** Whether a file starts the framework itself, as a custom server or a host's function does. */
-export function startsFramework(project, file) {
-  if (!isScript(file) || /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec|config)\./.test(file)) return false;
-  let imports;
-  try { ({ imports } = project.module(file)); } catch { return false; }
-  return imports.some((item) => !item.typeOnly && !item.target && /^(next$|next\/dist\/|vinxi|nitro|@tanstack\/react-start\/server)/.test(item.source)) || /\brequire\(\s*["']next["']/.test(project.read(file));
-}
-const ENV = '(?:(?:npx |cross-env |(?:NODE_ENV|PORT)=\\w+ )*)';
-const TOOL = '(?:(?:--project|-[Pp]) (?:\\./)?tsconfig[\\w.-]*\\.json )?';
-/**
- * Leaves out a server that only starts Next.js, with the settings of the tools that ran it. Anything
- * around it can load more code first, so every command and setting has to be one of a few known ones.
- */
-function plainServers(plan) {
-  const { project } = plan;
-  // In another folder, Next.js could read another config.
-  const found = plan.framework === 'Next.js' ? project.files.filter((file) => !file.includes('/') && startsFramework(project, file) && onlyStarts(project.module(file).program)) : [];
-  if (!found.length) return;
-  const escaped = (name) => name.replace(/[^\w/]/g, '\\$&');
-  const own = found.map(escaped).join('|');
-  const stems = found.map((name) => escaped(name.replace(/\.\w+$/, ''))).join('|');
-  const runs = new RegExp(`^${ENV}(?:(?:node|nodemon|ts-node|tsx) ${TOOL}(?:\\./)?(?:${own})|node (?:\\./)?dist/(?:${stems})\\.js|nodemon)$`);
-  const compiles = new RegExp(`^${ENV}tsc ${TOOL.replace(/\?$/, '').replace(' )', ')')}$`);
-  const plain = (text) => text.split('&&').map((part) => part.trim().replace(/\s+/g, ' ')).every((part) => runs.test(part) || compiles.test(part) || new RegExp(`^${ENV}next( |$)`).test(part));
-  const concerns = (text) => new RegExp(`(^|[\\s/"'])(${own}|(${stems})(?=["'\\s]|$)|nodemon|ts-node)|\\bdist/(${stems})\\b`).test(text);
-  const odd = Object.entries(project.manifest.scripts ?? {}).some(([name, text]) => (/^(dev|start)$/.test(name) || concerns(text)) && !plain(text)) || project.manifest.nodemonConfig || project.manifest['ts-node'];
-  const settings = [];
-  const strange = project.files.some((file) => {
-    if (found.includes(file) || /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|\.gitignore|\.env[\w.]*)$|\.(mdx?|txt|map|css|s[ac]ss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp[34]|webm|zip)$/i.test(file)) return false;
-    if (/^nodemon\.json$/.test(file)) { const { exec, ...rest } = project.json(file); settings.push(file); return (exec !== undefined && !(typeof exec === 'string' && plain(exec) && !/&&/.test(exec))) || Object.keys(rest).some((key) => !/^(watch|ext|\$schema)$/.test(key)); }
-    if (/(^|\/)tsconfig[\w.-]*\.json$/.test(file)) {
-      const { include, files, ...rest } = project.json(file);
-      const list = [include ?? [], files ?? []].flat().map((name) => String(name).replace(/^\.\//, ''));
-      if (list.length && list.every((name) => found.includes(name))) settings.push(file);
-      return Boolean(rest['ts-node']);
-    }
-    if (/^nodemon|^\.nodemon|^\.mocharc/.test(file)) return true;
-    const text = project.read(file);
-    // `CMD ["node", "-r", "./guard.js", "server.js"]`, a shell script or a process manager's file.
-    return /node[-_]options/i.test(text) || new RegExp(`(^|[\\s/"'\`])(${own})(?![\\w.])|\\bdist/(${stems})\\b|\\bnode\\b[^\\n]*[\\s"'/](${stems})(?![\\w-])`, 'm').test(isScript(file) ? text.replace(/^\s*import\b[^\n]*/gm, '') : text);
-  });
-  if (odd || strange) return;
-  for (const file of found) { plan.servers.add(file); plan.note(file, 'left out: it only started Next.js and passed every request on. WordPress serves the site now'); }
-  for (const file of settings) { plan.servers.add(file); plan.note(file, 'left out: it only told a tool how to run that server'); }
-  for (const file of plan.servers) plan.moved.add(file);
-}
 
 /** Host config stays in the project, but its rules stop applying. */
 export function hostRules(plan) {
   const { project } = plan;
-  plainServers(plan);
   if (project.has('vercel.json')) {
     let keys;
     try { keys = Object.keys(JSON.parse(project.read('vercel.json'))).filter((key) => !VERCEL.has(key)); } catch { keys = ['contents']; }
@@ -70,11 +22,11 @@ export function hostRules(plan) {
   // An nginx file that only serves static files and compresses them sets no rule a visitor could notice.
   const PLAIN = new Set(['worker_processes', 'worker_connections', 'pid', 'events', 'http', 'server', 'include', 'default_type', 'access_log', 'error_log', 'sendfile', 'tcp_nopush', 'tcp_nodelay', 'keepalive_timeout', 'types', 'gzip', 'gzip_types', 'gzip_min_length', 'gzip_vary', 'gzip_proxied', 'gzip_comp_level', 'listen', 'server_name', 'root', 'index', 'location', 'try_files', 'error_page', 'internal', 'expires', 'client_body_temp_path', 'proxy_temp_path', 'fastcgi_temp_path', 'uwsgi_temp_path', 'scgi_temp_path']);
   const plainNginx = (file) => /(^|\/)nginx\.conf$/.test(file) && project.read(file).replace(/#[^\n]*/g, '').replace(/rewrite \^\/\(\.\+\)\/\$ \/\$1\.html break;|add_header Cache-Control [^;]*;/g, '').split(/[;{}]/).every((part) => !part.trim() || PLAIN.has(part.trim().split(/\s+/)[0]));
+  startCommands(plan, plainNginx);
   // public/ is served, except for addresses WordPress answers itself.
   if (project.has('public/robots.txt')) sameRobots(plan, 'public/robots.txt');
   for (const file of ['public/sitemap.xml', 'public/llms.txt']) if (project.has(file)) plan.note(file, `no longer served: WordPress answers /${file.slice('public/'.length)} itself. Check its version before you launch`);
   for (const file of project.files) {
-    if (file === 'firebase.json' && onlyForwards(project.json(file)) && [...plan.servers].some((name) => new RegExp(`\\bexports\\.${project.json(file).hosting.rewrites[0].function.replace(/\W/g, '\\$&')}\\s*=`).test(project.read(name)))) { plan.moved.add(file); plan.note(file, 'left out: it only sent every address to the function that ran Next.js. Scripts that call the firebase command no longer have a site to deploy'); continue; }
     if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. It only served the exported files'); continue; }
     if (/^(functions|netlify|api|edge-functions)\/.+\.[cm]?[jt]sx?$|^(public\/)?(_worker\.js(\/.*)?|_routes\.json|\.htaccess|web\.config)$|^(staticwebapp\.config\.json|firebase\.json|nginx\.conf|Caddyfile|amplify\.yml|customHttp\.yml)$/.test(file)) plan.block(file, 'this runs or sets rules at your current host, and won\'t apply to a WordPress site. Move what it does into the app, then remove it');
     if (/^wrangler\.(toml|jsonc?)$/.test(file)) { const main = /["']?main["']?\s*[=:]\s*["']([^"']+)["']/.exec(project.read(file))?.[1]; if (main && !main.startsWith('@tanstack/')) plan.block(file, `it starts ${main}, which handles every request. Move what that does into the app, then remove it`); }
@@ -260,13 +212,13 @@ export function nextConfig(plan) {
   const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
   babelConfig(plan);
   // `next build src/` runs in src/, and reads its settings there.
-  const commands = Object.values(plan.project.manifest.scripts ?? {}).flatMap((text) => text.split(/&&|\|\||[;|&]/)).map((part) => part.trim().split(/\s+/)).map((words) => words.slice(words.findIndex((word) => !/^(npx|cross-env|\w+=\S*)$/.test(word)))).filter(([tool]) => tool === 'next');
-  const inside = commands.filter((words) => words.slice(1).some((word) => /^(\.\/)?src\/?$/.test(word)));
+  const runs = Object.values(plan.project.manifest.scripts ?? {}).flatMap(commands).map((words) => words.slice(words.findIndex((word) => !/^(npx|cross-env|\w+=.*)$/.test(word)))).filter(([tool, verb]) => tool === 'next' && (!verb || /^(dev|build|start|-.*|(\.\/)?src\/?)$/.test(verb)));
+  const inside = runs.filter((words) => words.some((word) => /^(\.\/)?src\/?$/.test(word)));
   const under = inside.length > 0;
-  if (under && inside.length < commands.length) plan.block('package.json', 'some scripts run Next.js in src/ and others in the project\'s own folder. Use one of them');
+  if (under && inside.length < runs.length) plan.block('package.json', 'some scripts run Next.js in src/ and others in the project\'s own folder. Use one of them');
   const { files } = plan.project;
   for (const name of files) {
-    if (under && /^(app|pages)\/|^next\.config\.\w+$/.test(name)) plan.block(name, 'Next.js runs in src/ here, so it never read this. Move it, or run Next.js from the project\'s own folder');
+    if (under && /^(app|pages|public)\/|^next\.config\.\w+$/.test(name)) plan.block(name, 'Next.js runs in src/ here, so it never read or served this. Move it, or run Next.js from the project\'s own folder');
     else if (under && /^src\/(public\/|\.babelrc|babel\.config\.|\.env|vercel\.json|[jt]sconfig\.json)/.test(name)) plan.block(name, 'Next.js runs in src/ here, and reads this file there. Move it to the project\'s own folder, and run Next.js from there');
     else if (!under && /^src\/next\.config\.\w+$/.test(name)) plan.block(name, 'can\'t tell whether Next.js reads this config. Move it to the project\'s own folder, or delete it');
   }

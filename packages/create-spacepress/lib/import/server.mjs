@@ -19,6 +19,8 @@ import { fontClasses, isScript, isStyle, manifestAt, relativeImport, slug } from
 const PRODUCTION = '("production" as string)';
 /** Panels for developers, which TanStack's own build takes out of the site. */
 const DEVTOOLS = /^@tanstack\/(react-devtools|react-router-devtools)$/;
+/** Not the `InProd` ones, which are meant for visitors. */
+const PANELS = new Set(['TanStackDevtools', 'TanStackRouterDevtools', 'TanStackRouterDevtoolsPanel']);
 const TYPES = new Set(['ReactNode', 'ReactElement', 'PropsWithChildren']);
 const WITH_CHILDREN = '\ntype PropsWithChildren<P = {}> = P & { children?: ReactNode };';
 const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: number; height?: number; sizes?: string; priority?: boolean; loading?: "lazy" | "eager"; className?: string };';
@@ -336,6 +338,9 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     }
     if (target) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
     if (DEVTOOLS.test(spec)) {
+      if (item.typeOnly) { edits.remove(node); continue; }
+      const odd = specifiers.find((part) => part.importKind !== 'type' && !PANELS.has(part.imported?.name) || uses(program).found.some((use) => use.name === part.local.name && !use.type && !/^JSX(Opening|Closing)Element$/.test(use.parent.type)));
+      if (odd) { block(node, `${odd.imported?.name ?? `* as ${odd.local.name}`} from ${spec} can only be left out when it is one of the usual developer panels, drawn straight in the markup. Remove it, or render it in a "use client" component`); edits.remove(node); continue; }
       for (const part of specifiers) (names.empty ??= new Set()).add(part.local.name);
       plan.note(where(node), `${specifiers.map((part) => part.local.name).join(', ')} left out: this panel is for developing with TanStack's own tools, which no longer run`);
       edits.remove(node);
@@ -391,6 +396,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
 
   /** SpacePress has no PropsWithChildren of its own. */
   function withChildren() { types.add('ReactNode'); if (!head.includes(WITH_CHILDREN)) head.push(WITH_CHILDREN); }
+  /** Whether every use of ScriptOnce became a script in the metadata. */
+  function onceMoved() { const found = uses(program).found.filter((use) => api.once.names.has(use.name) && !use.type); return found.every((use) => /^JSX(Opening|Closing)Element$/.test(use.parent.type)) && found.filter((use) => use.parent.type === 'JSXOpeningElement').length === api.once.scripts.length; }
   function frameworkImport(node, spec, specifiers, typeOnly) {
     edits.remove(node);
     if (typeOnly || spec === 'next' || spec === 'server-only') return;
@@ -406,7 +413,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       else if (['next/navigation:notFound', 'next/navigation:redirect', 'next/navigation:permanentRedirect', '@tanstack/react-router:notFound', '@tanstack/react-router:redirect'].includes(`${spec}:${name}`)) names[name] = local;
       else if (/^next\/font\/(google|local)$/.test(spec) || /^geist\/font/.test(spec)) (names.fonts ??= new Map()).set(local, spec.startsWith('geist') ? { geist: local } : { family: name === 'default' ? null : name.replaceAll('_', ' ') });
       else if (['HeadContent', 'Scripts', 'ScrollRestoration', 'TanStackRouterDevtools', 'TanStackRouterDevtoolsPanel'].includes(name)) (names.empty ??= new Set()).add(local);
-      else if (local === api.once?.name && api.once.scripts.length === uses(program).found.filter((use) => use.name === local && use.parent.type === 'JSXOpeningElement').length) continue;
+      else if (api.once?.names.has(local) && onceMoved()) continue;
       else if (['createFileRoute', 'createRootRoute', 'createRootRouteWithContext', 'createServerFn'].includes(name)) names[name] = local;
       else block(node, `${name ?? spec} from ${spec} has no automatic SpacePress equivalent${spec === 'next/headers' ? '. A page reads the visitor from its `user` prop, and a route handler reads request.headers' : ''}`);
     }

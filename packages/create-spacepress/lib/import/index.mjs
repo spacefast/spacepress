@@ -1,5 +1,6 @@
 // `create-spacepress --import`: turns a Next.js or TanStack Start app into a SpacePress app.
-// Everything is planned and compiled in a temporary copy. The project changes only if that works.
+// Everything is planned and compiled in a temporary copy. The project changes only if that works. Planning runs the
+// app's own Sass and MDX packages, so an import, or a dry run, trusts them as the app's build does.
 import { execFile, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, rmSync } from 'node:fs';
@@ -10,7 +11,6 @@ import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
-import { startsFramework } from './hosting.mjs';
 import { isNext, planNext } from './next.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { Project, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
@@ -27,7 +27,7 @@ export function plan(root, forced = new Set(), version = undefined, unchecked = 
   const notes = new Map();
   const state = {
     project, forced, version, unchecked, react, native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
-    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), servers: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
+    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
@@ -114,7 +114,6 @@ function output(state) {
   // The build brings Tailwind 4. A config that imports Tailwind's types keeps a matching copy.
   if (state.tailwind3) for (const key of ['dependencies', 'devDependencies']) if (manifest[key]?.tailwindcss) manifest[key].tailwindcss = '^4';
   manifest.scripts = scripts(state, manifest.scripts ?? {});
-  if (state.servers.has(manifest.main?.replace(/^\.\//, ''))) delete manifest.main;
   manifest.imports = { ...manifest.imports, '#sp/*': './sp/_generated/*' };
   if (react) manifest.dependencies = { ...manifest.dependencies, react: project.dependency('react'), 'react-dom': project.dependency('react-dom') ?? project.dependency('react') };
   const major = /\d+/.exec(project.dependency('react') ?? '')?.[0] ?? '19';
@@ -191,7 +190,7 @@ function removable(state) {
   const keep = (from, target) => { if (target !== 'next-env.d.ts' && remove.delete(target)) { state.note(target, `kept, because ${from} still uses it. The site uses the copy in sp/`); queue.push(target); } };
   // A moved browser file still runs from its new place, and reads what it always read.
   const queue = project.files.filter((file) => !remove.has(file) || state.browser.has(file));
-  for (const [name, command] of Object.entries(project.manifest.scripts ?? {})) for (const word of command.split(/[\s"'=]+/)) if (remove.has(word.replace(/^\.\//, '')) && !state.servers.has(word.replace(/^\.\//, '')) && !/^(next|vite|app|nitro|postcss|tsr)\.config\./.test(word)) keep(`the "${name}" script`, word.replace(/^\.\//, ''));
+  for (const [name, command] of Object.entries(project.manifest.scripts ?? {})) for (const word of command.split(/[\s"'=]+/)) if (remove.has(word.replace(/^\.\//, '')) && !/^(next|vite|app|nitro|postcss|tsr)\.config\./.test(word)) keep(`the "${name}" script`, word.replace(/^\.\//, ''));
   while (queue.length) {
     const file = queue.pop();
     for (const target of mentions(state, file)) keep(file, target);
@@ -217,13 +216,18 @@ function named({ project }, file, candidates) {
 }
 
 /** A server or script of the app's own that starts the framework stops working without it. */
+const OWN_SERVER = 'this file starts the app\'s own server, and may check requests. Move what it does into the app, then delete it';
 function customServers(state) {
   const { project } = state;
   const removed = new Set(state.remove);
-  for (const file of project.files) if (!removed.has(file) && !state.browser.has(file) && startsFramework(project, file)) state.block(file, 'this file starts the app\'s own server, and may check requests. Move what it does into the app, then delete it');
-  const start = project.manifest.scripts?.start ?? '';
-  const own = start.split(/\s+/).map((word) => word.replace(/^\.\//, '')).find((word) => project.has(word) && isScript(word) && !state.servers.has(word));
-  if (own) state.block(own, `the "start" script runs this file. Move what it does into the app, then delete it`);
+  for (const file of project.files) {
+    // Node's own CommonJS files aren't part of the app's code, so only their text is read.
+    if (/\.c[jt]s$/.test(file) && !/\.config\./.test(file) && /(\brequire\(\s*|\bfrom\s+)["'`](next|vinxi|nitro)["'`]/.test(project.read(file))) state.block(file, OWN_SERVER);
+    if (removed.has(file) || state.browser.has(file) || !isScript(file) || /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec|config)\./.test(file)) continue;
+    let imports;
+    try { ({ imports } = project.module(file)); } catch { continue; }
+    if (imports.some((item) => !item.typeOnly && !item.target && /^(next$|next\/dist\/|vinxi|nitro|@tanstack\/react-start\/server)/.test(item.source)) || (/\brequire\(\s*["']next["']/.test(project.read(file)))) state.block(file, OWN_SERVER);
+  }
 }
 
 function packagesInUse(state) {
@@ -241,8 +245,6 @@ function packagesInUse(state) {
 function scripts(state, before) {
   const after = {};
   const changed = [];
-  /** Whether a command runs a server the import leaves out, or compiles it. */
-  const runsServer = (part) => part.split(/\s+/).some((word) => state.servers.has(word.replace(/^\.\//, ''))) || (/^\s*nodemon\s*$/.test(part) && state.servers.has('nodemon.json'));
   for (const [name, command] of Object.entries(before)) {
     const kept = [];
     let last = '';
@@ -250,14 +252,13 @@ function scripts(state, before) {
       if (/^\s*(&&|\|\||;|\||&)\s*$/.test(part)) { last = part; continue; }
       const found = /^((?:[A-Z_]\w*=\S+\s+|cross-env\s+|(?:npx|pnpm|bunx|yarn)\s+(?:exec\s+)?)*)(next|vite|vinxi|tsr|tsc|node)(?=\s|$)\s*(.*)$/.exec(part.trim());
       let now = part;
-      if (runsServer(part)) now = /(^|\s)tsc\s/.test(part) || !/^dev/.test(name) ? null : 'spacepress dev';
-      else if (found) {
+      if (found) {
         const [, , tool, rest] = found;
         const [verb] = rest.split(/\s+/);
         if (tool === 'tsc') now = /--noEmit\b/.test(rest) ? 'spacepress check' : part;
         else if (tool === 'node') now = /^(--\S+\s+)*(\.\/)?(\.output|\.next|dist)\/server/.test(rest) || /^(--\S+\s+)*(\.\/)?server\.js/.test(rest) && !state.project.has('server.js') ? null : part;
         else if (tool === 'tsr') now = null;
-        else now = !verb || verb.startsWith('-') || verb === 'dev' || /^(\.\/)?src\/?$/.test(verb) ? 'spacepress dev' : verb === 'build' ? 'spacepress build' : null;
+        else now = !verb || verb.startsWith('-') || verb === 'dev' ? 'spacepress dev' : verb === 'build' ? 'spacepress build' : null;
       }
       if (now === null) continue;
       if (kept.length) kept.push(last);
@@ -412,10 +413,11 @@ async function check(root, bin, scratch, version) {
  */
 function canRunInBrowser(state, file, out) {
   const { project } = state;
+  if (!state.isomorphic || !isScript(file)) return false;
   const module = project.module(file);
   // Next.js server files never reach the browser, so none may start to. TanStack Start sends its
   // components there already.
-  if (!state.isomorphic || !module.jsx || module.client) return false;
+  if (!module.jsx || module.client) return false;
   if (out.startsWith('sp/app/') && !out.endsWith('/page.tsx')) return false;
   const seen = new Set();
   const safe = (name) => {
@@ -444,7 +446,8 @@ const run = (command, args, cwd) => new Promise((done, fail) => { const child = 
 export const usage = `Import a Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
-  --dry-run       Report what would change and write nothing
+  --dry-run       Report what would change and write nothing. It still runs the
+                  app's own Sass and MDX compilers, which the plan needs
   --no-install    Skip your package manager's install, which runs package scripts as usual
   --allow-dirty   Import with uncommitted changes
   --json          Print the report as JSON

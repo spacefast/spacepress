@@ -5,9 +5,29 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { claim } from './claim.mjs';
 import { Edits, evaluate, isFunction, parseModule, tagName, unwrap, walk } from './ast.mjs';
+import { isType, liveNames } from './scope.mjs';
+import { atLoad } from './serverjs.mjs';
 
+/**
+ * MDX text without its code samples. Where a sample ends decides what runs, so only plain ones are taken out:
+ * fences at the start of a line that open and close cleanly, and code between single backticks on one line.
+ */
+function prose(body) {
+  const kept = [];
+  let open;
+  for (const row of body.split(/\r?\n/)) {
+    const [, before, fence, after] = /^([\s>*+\-\d.)]*)(`{3,}|~{3,})(.*)$/.exec(row) ?? [];
+    if (!open) {
+      if (fence && (before || (fence[0] === '`' && after.includes('`')))) return body;
+      if (fence) open = fence; else kept.push(row);
+    } else if (fence && fence[0] === open[0] && fence.length >= open.length && !after.trim()) { if (before) return body; open = undefined; }
+  }
+  if (open) return body;
+  const text = kept.join('\n');
+  return kept.some((row) => /\\`|``/.test(row) || (row.split('`').length - 1) % 2) ? text : text.replace(/`[^`\n]*`/g, '');
+}
 /** Whether MDX text imports code, renders components or works something out. */
-export const mdxRuns = (body) => { const prose = body.replace(/^(`{3,}|~{3,})[\s\S]*?^\1/gm, '').replace(/`[^`\n]*`/g, ''); return /^(import|export)\s/m.test(prose) || /<[A-Z]/.test(prose) || /\{/.test(prose); };
+export const mdxRuns = (body) => { const text = prose(body); return /^(import|export)\s/m.test(text) || /<[A-Z]/.test(text) || /\{/.test(text); };
 
 const NEXT = `const own = require('node:module').createRequire(process.argv[1] + '/package.json');
 let text = ''; process.stdin.on('data', (part) => { text += part; }).on('end', async () => {
@@ -32,12 +52,19 @@ function plainElements(project, file) {
   return Boolean(made) && typeof made === 'object' && !Object.keys(made).length;
 }
 
+/** Whether a file does more when it loads than declare functions and fixed values. */
+function runsOnLoad({ program, imports }) {
+  const live = liveNames(program);
+  return atLoad(program).length > 0 || imports.some((item) => !item.typeOnly && (item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some((part) => part.importKind !== 'type' && live.has(part.local.name))));
+}
 /** Why Markdown would lose its look, when the app's mdx-components file gives it elements of its own. */
 export function replacesElements({ project, moved }) {
   // With two of them, which one counts depends on the bundler.
   const custom = project.files.filter((name) => /^(src\/)?mdx-components\.[jt]sx?$/.test(name));
   const own = custom.find((name) => !plainElements(project, name));
   if (own) return `${own} replaces the elements in this file. Turn it into a component`;
+  const busy = custom.find((name) => runsOnLoad(project.module(name)));
+  if (busy) return `${busy} runs code when it loads, and may be a check. Move that into the pages it protects`;
   for (const name of custom) moved.add(name);
   return undefined;
 }
@@ -57,6 +84,7 @@ export function mdxComponent(plan, file) {
   try {
     const code = compile(project, text, plan.mdx.rust);
     const { body } = parseModule(code, 'content.jsx');
+    if (body.some((item) => !isType(item) && !(item.type === 'ImportDeclaration' && /^(@mdx-js\/react|next-mdx-import-source-file|react(\/.*)?)$/.test(item.source.value)) && !['_createMdxContent', 'MDXContent'].includes(item.id?.name ?? item.declaration?.id?.name ?? item.declaration?.name))) return refuse('this MDX file imports or exports code. Turn it into a component');
     const view = unwrap(body.find((item) => item.id?.name === '_createMdxContent')?.body.body.at(-1)?.argument);
     const edits = new Edits(code);
     let plain = /^JSX(Element|Fragment)$/.test(view?.type ?? '');

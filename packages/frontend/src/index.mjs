@@ -93,21 +93,39 @@ function frontendResolve(root, { react = true } = {}) {
 }
 
 // Vite hashes a CSS module's compiled text, which Tailwind writes differently for the build and for the
-// HTML drawn ahead of it. The class names come from the file's place instead, so both agree. Another app
-// on the site can have a file of the same name, and a .vue file can hold several modules.
+// HTML drawn ahead of it. The class names come from what is written instead: the module and the files it
+// names, its place, and the app's config. They are the same on every machine, and two apps on one site
+// share a name only when they share the styles too.
 function cssModules(root) {
-  let app = path.basename(root);
-  try { app = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).name ?? app; } catch { /* the folder's name will do */ }
+  const read = (file) => { try { return readFileSync(file, 'utf8').replace(/\r\n/g, '\n'); } catch { return ''; } };
+  // `@reference "../theme.css"` changes what `@apply` means, as an import or a Tailwind config does.
+  const written = (file, seen = new Set()) => {
+    if (seen.has(file)) return '';
+    seen.add(file);
+    const text = read(file);
+    const near = [...text.matchAll(/(?:@(?:reference|import|config|plugin|use|forward)|from)\s+["'](\.[^"']+)["']/g)].map(([, name]) => path.resolve(path.dirname(file), name));
+    return [text, ...near.flatMap((name) => [name, `${name}.css`, `${name}.scss`, path.join(path.dirname(name), `_${path.basename(name)}.scss`)]).filter((name) => existsSync(name)).map((name) => written(name, seen))].join('\n');
+  };
+  let project;
+  try { project = JSON.parse(read(path.join(root, 'package.json'))).name; } catch { /* it has none */ }
+  // It names the app, and WordPress keeps each one in a folder of that name, so two on a site differ here.
+  const config = read(path.join(root, 'spacepress.config.ts'));
   return {
     modules: {
       generateScopedName(name, id) {
         const [file, query = ''] = id.split('?');
-        const place = [app, normalizePath(path.relative(root, file)), /(?:^|&)index=(\d+)/.exec(query)?.[1]].join('\n');
-        return `_${name}_${createHash('sha256').update(place).digest('hex').slice(0, 8)}`;
+        const own = normalizePath(path.relative(root, file));
+        // A package can be installed anywhere, and the build's own files sit in a cache folder.
+        const place = /.*(?:^|\/)node_modules\/(.*)/.exec(normalizePath(file))?.[1] ?? (own.startsWith('../') || path.isAbsolute(own) ? path.basename(file) : own);
+        // A .vue file can hold several modules.
+        const parts = [config, project, place, /(?:^|&)index=(\d+)/.exec(query)?.[1], written(file)];
+        return `_${name}_${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8)}`;
       },
     },
   };
 }
+/** Whether a module couldn't be read or found, and didn't only fail while it ran, as one that needs a window does. */
+const unreadable = (error) => error?.name === 'SyntaxError' || /^(MODULE_NOT_FOUND|ERR_(\w*MODULE\w*|UNSUPPORTED\w*|PACKAGE\w*|UNKNOWN_FILE\w*|INVALID_PACKAGE\w*|LOAD_URL))/.test(error?.code ?? '') || Boolean(error?.plugin ?? error?.pluginCode) || /^(Failed to (load|resolve|parse)|Cannot find (module|package))|does not provide an export named/.test(error?.message ?? '');
 
 async function statIfPresent(file, inspect = lstat) {
   try {
@@ -1032,7 +1050,7 @@ async function renderStaticSsr(root, islands) {
         }
       } catch (error) {
         // Node reads a whole package, where the browser build skips the files a page doesn't use.
-        if (/does not provide an export named/.test(error?.message ?? '')) console.warn(`${island.source} isn't in the HTML until its JavaScript runs, because a package it imports is broken: ${error.message.split('\n')[0]}`);
+        if (unreadable(error)) console.warn(`${island.source} isn't in the HTML until its JavaScript runs, because Node.js can't load a file it imports: ${error.message.split('\n')[0]}`);
         // Module isn't SSR-safe in Node; fall back to client mount cleanly.
       }
       return [island.namespace, rendered];

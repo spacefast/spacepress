@@ -152,9 +152,9 @@ function convert(plan, file, { dir, root = false, layout = false }) {
     api.used = shake(module, headFn && [...usedInHead].some((name) => name === 'loaderData') ? [...roots, headFn] : roots, edits, api.dropped, { except: statement, refuse: api.block });
     edits.replace(statement.start, statement.end, '');
     api.dropped.delete(statement);
-    api.headTags = new Set(['HeadContent']);
-    const once = module.imports.find((item) => item.source === '@tanstack/react-router' && !item.target)?.node?.specifiers?.find((part) => part.imported?.name === 'ScriptOnce');
-    if (once) api.once = { name: once.local.name, scripts: [] };
+    const locals = (wanted) => new Set(module.imports.filter((item) => item.source === '@tanstack/react-router' && !item.target).flatMap((item) => item.node?.specifiers ?? []).filter((part) => (part.imported?.name ?? part.imported?.value) === wanted).map((part) => part.local.name));
+    api.headTags = locals('HeadContent');
+    api.once = { names: locals('ScriptOnce'), scripts: [] };
     const lines = [];
     const args = [];
     const data = [];
@@ -227,7 +227,7 @@ function convert(plan, file, { dir, root = false, layout = false }) {
     plan.tails.set(target, api);
 
     function metadata() {
-      const first = (api.once?.scripts ?? []).map((children) => ({ children }));
+      const first = api.once.scripts.map((children) => ({ children }));
       if (!headNode) return first.length ? source(tanstackMetadata(plan, { scripts: first }, file, () => false)) : undefined;
       if (!headFn) { plan.block(file, 'write head() as one returned object'); return undefined; }
       const value = evaluate(headFn, project.scopeAt(file, headNode), (node) => edits.render(node.start, node.end));

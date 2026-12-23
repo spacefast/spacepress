@@ -61,7 +61,7 @@ The importer moves App Router and TanStack pages, layouts, loaders and API route
 
 Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails or you stop the import, your files are put back. To undo a finished import, run `npx create-spacepress@latest --undo-import`. It stops if you've edited the converted files since. Files a build or a later install wrote move to `.spacepress-import-kept/`, in case some are yours. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
 
-Add `--dry-run` to see the report without changing anything. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
+Add `--dry-run` to see the report without changing your project. A dry run isn't free of side effects: like an import, it runs your app's own Sass and MDX packages to compile those files, so use it on code you trust. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
 
 | In your app | In SpacePress |
 |---|---|
@@ -74,13 +74,14 @@ Add `--dry-run` to see the report without changing anything. WordPress serves it
 | `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
 | `next/font` | Bundled fonts in `spacepress.config.ts` |
 | Fixed `redirects` and `rewrites` between your own pages | Pages under `sp/app/` |
-| TanStack's `ScriptOnce` in `<head>` | An inline script in `metadata`. TanStack's developer panels are left out |
+| TanStack's `ScriptOnce` in `<head>` | An inline script in `metadata`. TanStack's developer panels are left out, except the `InProd` ones, which are refused |
 | Tailwind, CSS, CSS modules and Sass | Stylesheets. Tailwind 3 becomes Tailwind 4 and keeps your config. Sass that server code imports becomes the CSS it compiles to |
 
 These need your changes before the import can run:
 
-- **Most servers of your own.** The importer leaves out a `server.js` in the project's folder that only starts Next.js and passes each request on, when `package.json` starts it with a plain command such as `node server.js`. A `firebase.json` that only forwards to it goes too. It refuses a server that does anything else, and one that a Dockerfile, a shell script or extra Node options start.
-- **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements.
+- **A site that doesn't start with the framework's own command.** The importer refuses a server of your own, Node options such as `-r ./guard.js` or `NODE_OPTIONS`, and any other start command it doesn't know. It looks in `package.json`, Dockerfiles, Compose files, shell scripts and similar files, because what runs before Next.js may check visitors.
+- **Login rules in an nginx, Caddy or `app.yaml` file.** Use `export const access` instead. The report names files like these that the importer didn't read.
+- **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements or runs code when it loads.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).

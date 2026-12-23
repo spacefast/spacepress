@@ -1274,7 +1274,7 @@ final class AppRouter {
 		if ( null !== $moved ) {
 			// Purges only emit canonical URLs: share non-canonical trailing-slash redirects only when
 			// the render read no dynamic DB/global state (so unpublishing an item never leaves a cached 301).
-			$static    = null === $native && ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === EditableTsx::without_text( $also ?? array() );
+			$static    = ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === EditableTsx::without_text( $also ?? array() );
 			$shareable = $static && $this->shareable_redirect( $route, $viewer, $raw_uri, $moved );
 			self::send_filtered_redirect( $moved, 301, true, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
@@ -1288,9 +1288,7 @@ final class AppRouter {
 		$anonymous = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
 			&& ! \SpacePress\Render\Cache::visitorPrivate()
 			&& \SpacePress\Render\Cache::shareable( $uri, $declared );
-		// A shortcode or block in a native page can ask page caches to leave it alone.
-		$guarded = array() !== $guards || 'request-private' === ( $plan['class'] ?? null )
-			|| ( null !== $native && defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE );
+		$guarded   = array() !== $guards || 'request-private' === ( $plan['class'] ?? null );
 		if ( 404 === $status && $shareable_miss ) {
 			// Shareable 404s use a short edge TTL and skip the read index; document() cancels Batcache.
 			$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1331,6 +1329,7 @@ final class AppRouter {
 	private function shareable_redirect( array $route, Viewer $viewer, string $raw_uri, string $location ): bool {
 		$plan = $route['plan'] ?? array();
 		return ! $this->rewritten_miss
+			&& ! str_starts_with( (string) $route['id'], 'native-page:' )
 			&& array() === $route['guards']
 			&& 'request-private' !== ( $plan['class'] ?? null )
 			&& null === $viewer->user

@@ -51,6 +51,9 @@ add_shortcode('uncached', static function (): string {
     defined('DONOTCACHEPAGE') || define('DONOTCACHEPAGE', true);
     return 'Yours alone.';
 });
+add_action('wp_footer', static function (): void {
+    is_page('late-cart') && define('DONOTCACHEPAGE', true);
+});
 PHP,
 		),
 	)
@@ -105,6 +108,14 @@ wp_insert_post(
 		'post_name'    => 'cart-like',
 		'post_status'  => 'publish',
 		'post_content' => '[uncached]',
+	)
+);
+wp_insert_post(
+	array(
+		'post_type'   => 'page',
+		'post_title'  => 'Late cart',
+		'post_name'   => 'late-cart',
+		'post_status' => 'publish',
 	)
 );
 wp_insert_post(
@@ -172,6 +183,7 @@ echo json_encode(
 		'native_slug'           => $summary( fetch_page( "$url/legal-notice/" ) ),
 		'native_other_query'    => fetch_page( "$url/legal-notice/?sort=new" )['cache'],
 		'native_opted_out'      => fetch_page( "$url/cart-like/" )['cache'],
+		'native_opted_out_late' => fetch_page( "$url/late-cart/" )['cache'],
 		'native_viewer_cookie'  => fetch_page( "$url/legal-notice/", 'comment_author_x=Ada' )['cache'],
 		'native_id'             => $summary( fetch_page( "$url/?page_id=$custom_id" ) ),
 		'protected'             => $summary( fetch_page( "$url/private-preview/" ) ),

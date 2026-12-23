@@ -338,10 +338,11 @@ final class Cache {
 	/**
 	 * Whether code asked for no caching: a `Cache-Control` already set (`nocache_headers()` in a page, a
 	 * shortcode or a plugin, PHP's `session_start()`) says `private`, `no-store` or `no-cache`. It only
-	 * ever makes a response private; a `public` or `max-age` set there changes nothing.
+	 * ever makes a response private; a `public` or `max-age` set there changes nothing. So does
+	 * `DONOTCACHEPAGE`, which plugins define to keep page caches off a page.
 	 */
 	public static function asked(): bool {
-		return self::$asked || self::noted( self::sent( 'Cache-Control' ) );
+		return self::$asked || ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) || self::noted( self::sent( 'Cache-Control' ) );
 	}
 
 	/** Remembers a policy that asks for no caching, unless it is one nobody asked for. */

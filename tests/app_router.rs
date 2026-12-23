@@ -10226,10 +10226,10 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     for file in ["spacepress.config.ts", "sp/app/layout.tsx"] {
         std::fs::copy(root_app.join(file), layout_only.join(file)).unwrap();
     }
-    // This layout asks WordPress who is signed in, so no page inside it is shared.
+    // This layout's metadata asks WordPress who is signed in, so no page inside it is shared.
     std::fs::write(
         layout_only.join("sp/app/layout.tsx"),
-        "import type { LayoutProps } from \"spacepress/app\";\nimport { is_user_logged_in } from \"spacepress/server/wp\";\nexport default function Root({ children }: LayoutProps) {\n  return <div className=\"app-shell\"><header>ROOT-CHROME {is_user_logged_in() ? \"Hello\" : \"Sign in\"}</header><main>{children}</main></div>;\n}\n",
+        "import type { LayoutProps } from \"spacepress/app\";\nimport { is_user_logged_in } from \"spacepress/server/wp\";\nexport function metadata() {\n  return { description: is_user_logged_in() ? \"Hello\" : \"Sign in\" };\n}\nexport default function Root({ children }: LayoutProps) {\n  return <div className=\"app-shell\"><header>ROOT-CHROME</header><main>{children}</main></div>;\n}\n",
     )
     .unwrap();
     build(&layout_only);
@@ -10318,6 +10318,7 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             &app["native_other_query"],
             &app["native_viewer_cookie"],
             &app["native_opted_out"],
+            &app["native_opted_out_late"],
         ] {
             assert_eq!(other, private, "{kind}: {app}");
         }

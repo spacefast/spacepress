@@ -140,7 +140,13 @@ pub(super) fn build(
     }
     if let Some(layout) = &mut app.page_layout {
         let files: Vec<_> = layout.layouts.iter().filter_map(|path| app.files.get(path)).collect();
-        let pending = files.iter().filter_map(|file| file.component.as_deref()).collect();
+        let pending = files
+            .iter()
+            .flat_map(|file| {
+                let metadata = file.metadata.as_ref().and_then(|meta| meta["fn"].as_str());
+                file.component.as_deref().into_iter().chain(metadata)
+            })
+            .collect();
         let (dependencies, reads_private, _) = analyze(
             pending,
             Vec::new(),

@@ -197,6 +197,16 @@ PHP
 			sort( $activeFiles );
 			$pdo = new PDO( "sqlite:$dir/content/database/wp.sqlite", null, null, array( PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION ) );
 			$pdo->beginTransaction();
+			// The installer writes the site's address into its starter pages and every guid: move those too,
+			// so that the copy is what an install at this address would be.
+			$installed = $pdo->query( "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'" )->fetchColumn();
+			$stmt      = $pdo->prepare( 'UPDATE wp_posts SET post_content = replace( post_content, :from, :to ), guid = replace( guid, :from, :to )' );
+			$stmt->execute(
+				array(
+					'from' => "$installed/",
+					'to'   => $site->url() . '/',
+				)
+			);
 			$stmt = $pdo->prepare( 'UPDATE wp_options SET option_value = ? WHERE option_name = ?' );
 			$stmt->execute( array( $site->url(), 'siteurl' ) );
 			$stmt->execute( array( $site->url(), 'home' ) );

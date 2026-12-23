@@ -170,8 +170,9 @@ final class ResumableUpload {
 		$same     = ( null !== $digest || isset( $meta['same'] ) ) && $row['digest'] === $digest && $row['size'] === $size && self::live( $row );
 		$received = $same ? $row['received'] : 0;
 		self::require_room( $target, $row, $received, $size - $received );
-		if ( ! $same ) {
-			self::unlink( $id );
+		if ( ! $same && ! self::unlink( $id ) ) {
+			// Starting over would make the row forget the bytes that are still there.
+			throw self::unwritable();
 		}
 		$row = self::save( $id, $spec, $size, $received, $digest ) + $row;
 		Storage::connection()->afterCommit( static fn () => self::sweep() );

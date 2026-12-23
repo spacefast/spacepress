@@ -539,7 +539,9 @@ foreach ( array( 0500, 0000 ) as $mode ) {
 	chmod( $directory, $mode );
 	$answer = upload_send( 'DELETE', upload_url( 'files/docs', $cancelled ), $alice + array( 'Tus-Resumable' => '1.0.0' ) )['status'];
 	ResumableUpload::sweep();
+	$again = $brief( upload_begin( 'files/docs', $expired, $text, $alice ) );
 	chmod( $directory, 0700 );
+	eq( 'the same upload cannot start over them', array( $again, (int) $wp->scalar( 'SELECT received FROM {prefix}sp__uploads WHERE id = ?', array( $row( $expired ) ) ) ), array( array( 503, 'uploads_unavailable' ), 16 ) );
 	eq( sprintf( 'with mode %04o the parts stay for now', $mode ), array( $answer, array_map( $here, $both ) ), array( 204, array( true, true ) ) );
 	foreach ( $both as $one ) {
 		eq( 'but nobody continues them', array( upload_send( 'GET', upload_url( 'files/docs', $one ), $alice )['status'], $brief( upload_part( 'files/docs', $one, 16, substr( $text, 16 ), $alice ) ) ), array( 404, array( 404, 'upload_not_found' ) ) );

@@ -377,6 +377,31 @@ final class CoreAccess {
 		}
 	}
 
+	/**
+	 * Whether the kind's read rule lets the viewer see a post WordPress resolved for its own address.
+	 * Only the rule: WordPress has checked who may see a draft, and whoever shows the post asks for
+	 * its password.
+	 */
+	public static function admits( \WP_Post $post, Viewer $viewer ): bool {
+		$kind = self::collection( $post->post_type );
+		if ( null === $kind ) {
+			return true;
+		}
+		$rule = Access::collectionRules( self::schema()->collection( $kind ) )['read'];
+		if ( Access::isShorthand( $rule ) ) {
+			$allowed = Access::evaluate( $rule, $viewer, 'read', null, null, $kind );
+			if ( is_bool( $allowed ) ) {
+				return $allowed;
+			}
+		}
+		$read  = static fn (): bool => self::covers( $kind, 'read', $post->ID, $viewer );
+		$store = Plugin::instance()?->db()->store();
+
+		return '' !== $post->post_password && $store instanceof CompositeStore
+			? $store->posts->withReadPassword( $kind, $viewer, $post->post_password, $read )
+			: $read();
+	}
+
 	/** A rule that threw while being checked denies every row for the rest of the request. */
 	private static function deny( string $key ): false {
 		self::$scope[ $key ] = false;

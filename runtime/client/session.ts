@@ -260,21 +260,22 @@ export function sessionFetch(session: SpacePressSession, send: typeof fetch = (i
   return (async (input: Parameters<typeof fetch>[0], given: RequestInit = {}) => {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const request = input instanceof Request ? input : null;
-    const address = request ?? String(input);
+    const address = request?.url ?? String(input);
     const init = { ...given, body: bodyNow(given.body) };
     const headers = new Headers(init.headers ?? request?.headers);
-    const url = onPageOrigin(request?.url ?? String(input));
+    const url = onPageOrigin(address);
     const elsewhere = () => url === null || (session.root !== undefined && !within(url, onPageOrigin(session.root)));
-    if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(input, given);
+    if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(request ?? address, given);
+    const kept = request?.clone();
     const method = (init.method ?? request?.method ?? "GET").toUpperCase();
     // WordPress runs a GET as the method these name.
     const overridden = headers.has("x-http-method-override") || url?.searchParams.has("_method") === true;
     await session.ready(overridden || (method !== "GET" && method !== "HEAD"), init.signal ?? request?.signal);
-    if (elsewhere()) return send(address, init); // a static page learns its root with the answer
+    if (elsewhere()) return send(kept ?? address, { ...init, headers }); // a static page learns its root with the answer
     const attempt = () => {
       if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
       if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
-      return send(request?.clone() ?? address, { ...init, headers, credentials: "same-origin" });
+      return send(kept?.clone() ?? address, { ...init, headers, credentials: "same-origin" });
     };
     let res = await attempt();
     const sent = headers.get("x-wp-nonce");

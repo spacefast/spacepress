@@ -180,23 +180,27 @@ function bodyNow(body) {
 function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, init)) {
     return async (input, given = {})=>{
         const request = input instanceof Request ? input : null;
-        const address = request ?? String(input);
+        const address = request?.url ?? String(input);
         const init = {
             ...given,
             body: bodyNow(given.body)
         };
         const headers = new Headers(init.headers ?? request?.headers);
-        const url = onPageOrigin(request?.url ?? String(input));
+        const url = onPageOrigin(address);
         const elsewhere = ()=>url === null || session.root !== undefined && !within(url, onPageOrigin(session.root));
-        if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(input, given);
+        if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(request ?? address, given);
+        const kept = request?.clone();
         const method = (init.method ?? request?.method ?? "GET").toUpperCase();
         const overridden = headers.has("x-http-method-override") || url?.searchParams.has("_method") === true;
         await session.ready(overridden || method !== "GET" && method !== "HEAD", init.signal ?? request?.signal);
-        if (elsewhere()) return send(address, init);
+        if (elsewhere()) return send(kept ?? address, {
+            ...init,
+            headers
+        });
         const attempt = ()=>{
             if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
             if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
-            return send(request?.clone() ?? address, {
+            return send(kept?.clone() ?? address, {
                 ...init,
                 headers,
                 credentials: "same-origin"

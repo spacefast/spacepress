@@ -2823,6 +2823,38 @@ test("while the account is asked for, a request can be cancelled alone and its i
   });
 });
 
+test("what a caller does to its request while the account is asked for changes nothing that is sent", async () => {
+  const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
+  // The request is the session's own, or turns out to be for another API of this origin.
+  for (const [path, user] of [["/wp-json/x", "7"], ["/other-app/x", null]] as const) {
+    const answer = Promise.withResolvers<Response>();
+    await onStaticPage(() => answer.promise, async (sent) => {
+      const bodies: string[] = [];
+      const send = sessionFetch(createSession({ error: (_status: number, _code: string, detail: string) => new Error(detail) }), (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        bodies.push(`${request.headers.get("x-tag")} ${request.headers.get("x-spacepress-user")} ${await request.text()}`);
+        return new Response("");
+      }) as typeof fetch);
+      const headers = new Headers({ "x-tag": "first" });
+      const request = new Request(`${HERE}${path}`, { method: "POST", body: "read by its caller", headers });
+      const both = [send(`${HERE}${path}`, { method: "POST", body: "text", headers }), send(request)];
+      headers.set("x-tag", "second");
+      await request.text();
+      answer.resolve(Response.json({ ...signedIn, root: "/wp-json/" }));
+      await Promise.all(both);
+      assert.deepEqual(bodies.sort(), [`first ${user} read by its caller`, `first ${user} text`]);
+      assert.equal(sent.length, 1);
+    });
+  }
+  // The address that is checked is the one that is sent, whatever the object says next.
+  let reads = 0;
+  const shifty = { toString: () => (reads++ === 0 ? "https://other.test/x" : `${HERE}/wp-json/x`) };
+  await onStaticPage(() => Response.json({ ...signedIn, root: "/wp-json/" }), async (sent) => {
+    await sessionFetch(createSession({ error: () => new Error("refused") }))(shifty as unknown as URL, { method: "POST" });
+    assert.deepEqual(sent.map((s) => [s.path, new Headers(s.init.headers).get("x-wp-nonce")]), [["https://other.test/x", null]]);
+  });
+});
+
 test("a GET that WordPress runs as another method needs the account first", async () => {
   const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
   for (const [path, headers] of [["/wp-json/x", {}], ["/wp-json/x?_method=DELETE", {}], ["/wp-json/x", { "X-HTTP-Method-Override": "DELETE" }]] as const) {

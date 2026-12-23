@@ -574,4 +574,23 @@ describe("@spacepress/admin-ui client & transports", () => {
     await expect(new SpacepressAdminClient({ transport }).completeOrder(7)).rejects.toThrow("unavailable");
     expect(paths).toHaveLength(1);
   });
+
+  test("a product list reads SpacePress's API for its price and stock, even with a core posts route", async () => {
+    const paths: string[] = [];
+    const { transport } = mockTransport(({ path }) => {
+      paths.push(path.split("?")[0]);
+      return { status: 200, headers: {}, body: { data: [{ id: 1, name: "Mug", price: "24.00", status: "draft" }] } };
+    });
+    const products: Collection = {
+      name: "products", label: "Products", primaryKey: "id", title: "name", commerce: "product",
+      columns: columns({ name: { type: "text" }, price: { type: "text" } }), access: { read: "anyone" },
+    };
+    const native = { products: { path: "/wp/v2/product", postType: "product", terms: {} } };
+    const list = await new SpacepressAdminClient({ transport, native }).list(products, { page: 1, perPage: 20 });
+    expect(list.rows[0]).toMatchObject({ price: "24.00", status: "draft" });
+    expect(paths).toEqual(["/spacepress/v1/products"]);
+    // Recent activity sorts by the date a product changed, which only core's posts API has.
+    await new SpacepressAdminClient({ transport, native }).list(products, { page: 1, perPage: 5, orderBy: "_modified" }).catch(() => undefined);
+    expect(paths[1]).toBe("/wp/v2/product");
+  });
 });

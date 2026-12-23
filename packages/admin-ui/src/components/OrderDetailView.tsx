@@ -13,7 +13,7 @@ import {
   isNonZeroMoney,
   statusIntent,
 } from "./commerce.js";
-import { useAdminClient } from "./context.js";
+import { useAdminClient, useAsyncLoad } from "./context.js";
 import { AlertNotice } from "./ui.js";
 
 type OrderDetailViewProps = {
@@ -101,7 +101,10 @@ export function OrderDetailView({
   const orderId = Number(current[c.primaryKey] ?? id);
   const status = text(current.status) ?? "";
   const currency = text(current.currency);
+  const shippable = useAsyncLoad(() => client.canCompleteOrders(), [client]);
   const canMarkShipped =
+    shippable.kind === "ready" &&
+    shippable.value &&
     status === "processing" &&
     client.role === "admin" &&
     Number.isSafeInteger(orderId) &&

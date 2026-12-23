@@ -345,7 +345,7 @@ export function collectionListOptions(
   const search = canSearch ? query.search ?? "" : "";
   const statuses = ["all", ...client.listStatuses(c)];
   const statusFilter = query.status && statuses.includes(query.status) ? query.status : "all";
-  const isNative = Boolean(client.nativeConfig(c.name));
+  const isNative = client.listsNatively(c);
   const orderBy = query.orderBy && isSortableColumn(c, query.orderBy, isNative, client.role)
     ? query.orderBy
     : c.primaryKey;
@@ -595,7 +595,7 @@ export function CollectionListView({
   const statusFilter = status ?? "all";
   const statuses = ["all", ...client.listStatuses(c)];
   const singular = singularLabel(c);
-  const isNative = Boolean(client.nativeConfig(c.name));
+  const isNative = client.listsNatively(c);
   const canCreate = client.canCreate(c);
   const canEdit =
     allowed(c.access.update, client.role) || client.contributorId(c) !== undefined;

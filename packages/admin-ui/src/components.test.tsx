@@ -2367,6 +2367,10 @@ describe("@spacepress/admin-ui components", () => {
       billing: { type: "json" }, lines: { type: "json" }, total: { type: "text" }, createdAt: { type: "timestamp" },
     }),
   };
+  const STOCKED_SHOP = {
+    name: "shop", globals: {},
+    collections: { products: { name: "products", commerce: "product", primaryKey: "id", access: { read: "anyone" }, columns: { stockQuantity: { type: "integer" } } } },
+  };
   const ORDER: Row = {
     id: 42, status: "processing", currency: "EUR", createdAt: "2026-05-01T10:00:00Z",
     subtotal: "30.00", shippingTotal: "5.00", discountTotal: "0.00", taxTotal: "0", total: "35.00",
@@ -2402,7 +2406,7 @@ describe("@spacepress/admin-ui components", () => {
         status = "completed";
         return { status: 200, headers: {}, body: {} };
       }
-      if (req.path === "/spacepress/v1") return { status: 200, headers: {}, body: { name: "shop", collections: {}, globals: {} } };
+      if (req.path === "/spacepress/v1") return { status: 200, headers: {}, body: STOCKED_SHOP };
       return { status: 200, headers: {}, body: { data: { ...ORDER, status } } };
     }, { role });
     render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
@@ -2413,12 +2417,11 @@ describe("@spacepress/admin-ui components", () => {
     expect(within(screen.getByRole("region", { name: "Refunds" })).getByText(/Chipped/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "maya@example.test" })).toBeTruthy();
     expect(document.querySelector("form")).toBeNull();
-    const ship = screen.queryByRole("button", { name: "Mark as shipped" });
     if (role !== "admin") {
-      expect(ship).toBeNull();
+      expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
       return;
     }
-    await userEvent.click(ship!);
+    await userEvent.click(await screen.findByRole("button", { name: "Mark as shipped" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Mail server down");
     fail = false;
     await userEvent.click(screen.getByRole("button", { name: "Mark as shipped" }));
@@ -2444,7 +2447,7 @@ describe("@spacepress/admin-ui components", () => {
         status = "cancelled";
         return { status: 409, headers: {}, body: { message: "Only processing orders can be marked shipped." } };
       }
-      if (req.path === "/spacepress/v1") return { status: 200, headers: {}, body: { name: "shop", collections: {}, globals: {} } };
+      if (req.path === "/spacepress/v1") return { status: 200, headers: {}, body: STOCKED_SHOP };
       return { status: 200, headers: {}, body: { data: { ...ORDER, status } } };
     });
     render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
@@ -2480,5 +2483,20 @@ describe("@spacepress/admin-ui components", () => {
     await user.click(await screen.findByRole("button", { name: "Copy" }));
     expect(await screen.findByText("Couldn’t copy. Select the UID instead.")).toBeTruthy();
     write.mockRestore();
+  });
+
+  test("a store that doesn't track stock has no complete-order ability, so no ship button", async () => {
+    const schema = { ...STOCKED_SHOP, collections: { products: { ...STOCKED_SHOP.collections.products, columns: {} } } };
+    let described = 0;
+    const client = makeClient((req) => {
+      if (req.path !== "/spacepress/v1") return { status: 200, headers: {}, body: { data: ORDER } };
+      described += 1;
+      return { status: 200, headers: {}, body: schema };
+    });
+    render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
+    await screen.findByRole("region", { name: "Items" });
+    await waitFor(() => expect(described).toBe(1));
+    await act(async () => { await client.canCompleteOrders(); });
+    expect(screen.queryByRole("button", { name: "Mark as shipped" })).toBeNull();
   });
 });

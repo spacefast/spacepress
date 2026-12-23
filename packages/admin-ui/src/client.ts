@@ -238,6 +238,11 @@ export class SpacepressAdminClient {
       : statuses;
   }
 
+  /** Whether the collection's list reads core's posts API, which has no price, stock or SKU for a product. */
+  listsNatively(c: Collection): boolean {
+    return Boolean(this.nativeConfig(c.name)) && c.commerce !== "product";
+  }
+
   nativeConfig(collection: string): NativeCollectionTransport | undefined {
     return this.nativeMap[collection];
   }
@@ -425,6 +430,14 @@ export class SpacepressAdminClient {
     return this.resolvePublicHref(link);
   }
 
+  /** SpacePress registers `complete-order` only for a store whose products track stock. */
+  async canCompleteOrders(): Promise<boolean> {
+    const { collections } = await this.schema();
+    return Object.values(collections).some(
+      (c) => c.commerce === "product" && Object.hasOwn(c.columns, "stockQuantity"),
+    );
+  }
+
   async completeOrder(id: number): Promise<void> {
     if (!Number.isSafeInteger(id) || id < 1) {
       throw new Error("Invalid order ID.");
@@ -511,7 +524,9 @@ export class SpacepressAdminClient {
     const filter = opts.status && opts.status !== "all" && (author === undefined || statuses.includes(opts.status))
       ? opts.status
       : undefined;
-    const isNative = Boolean(this.nativeConfig(c.name));
+    // Only core knows when a product last changed, so a list in that order still reads it.
+    const isNative =
+      this.listsNatively(c) || (opts.orderBy === "_modified" && Boolean(this.nativeConfig(c.name)));
     if (isNative) {
       q.set("context", "view");
       if (author !== undefined) q.set("author", String(author));
@@ -555,7 +570,7 @@ export class SpacepressAdminClient {
     try {
       result = await this.requestRaw({
         signal,
-        path: this.targetPath(c.name, `?${q}`),
+        path: isNative ? this.targetPath(c.name, `?${q}`) : `${this.facadePath(c)}?${q}`,
         ...(isNative ? { needsHeaders: true } : {}),
       });
     } catch (error) {

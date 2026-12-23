@@ -1188,15 +1188,15 @@ impl Builder<'_> {
         let version = header("Tus-Resumable", true, "`1.0.0`.");
         let upload = path_param(
             "uploadId",
-            "The random id the upload was begun with.",
-            json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{22,64}$" }),
+            "The upload's address: the `id` the site answered when it began, also in `Location`.",
+            json!({ "type": "string", "pattern": "^[a-f0-9]{64}$" }),
         );
         let state = || {
             envelope(
-                "Where the upload stands. `file` is the stored file once every byte arrived, else null.",
+                "Where the upload stands.",
                 json!({
-                    "type": "object", "required": ["offset", "size", "file"],
-                    "properties": { "offset": integer(), "size": integer(), "file": { "anyOf": [file, { "type": "null" }] } }
+                    "type": "object", "required": ["id", "offset", "size"],
+                    "properties": { "id": { "type": "string" }, "offset": integer(), "size": integer(), "file": { "description": "The stored file, for a request that carries the upload's secret; null while it is unfinished.", "anyOf": [file, { "type": "null" }] } }
                 }),
             )
         };
@@ -1221,12 +1221,12 @@ impl Builder<'_> {
             )
             .errors(&[404]),
         );
-        self.paths.add(&path, "post", Op::new(tag, format!("{id}.beginUpload"), "Begin or continue an upload in parts", "Creates a tus 1.0 upload, or answers where the one with the same `uploadId` stands. It belongs to the account that begins it and expires 24 hours after its last part.")
+        self.paths.add(&path, "post", Op::new(tag, format!("{id}.beginUpload"), "Begin or continue an upload in parts", "Creates a tus 1.0 upload, or answers where the one with the same `uploadId` stands, with the file once it is stored. It belongs to the account that begins it and expires 24 hours after its last part, or an hour after it began without one.")
             .rule(rule)
             .params([
                 version.clone(),
                 header("Upload-Length", true, "The file's size in bytes."),
-                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, 22 to 64 random characters; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue."),
+                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue."),
             ])
             .ok(201, state())
             .errors(&[404, 409, 410, 412, 413, 422, 429, 503]));
@@ -1237,20 +1237,21 @@ impl Builder<'_> {
                 tag,
                 format!("{id}.uploadState"),
                 "Read an upload's offset",
-                "Where an upload stands. HEAD answers the same in `Upload-Offset` and `Upload-Length`.",
+                "Where an upload stands, without its file. HEAD answers the same in `Upload-Offset` and `Upload-Length`.",
             )
             .rule(rule)
             .params([upload.clone()])
             .ok(200, state())
             .errors(&[404, 409, 410, 413, 422]),
         );
-        self.paths.add(&one, "patch", Op::new(tag, format!("{id}.uploadPart"), "Send the next part", "Appends one part. A part before the last answers 204 with the new `Upload-Offset`; the last one stores the file and answers it. POST with `X-HTTP-Method-Override: PATCH` does the same.")
+        self.paths.add(&one, "patch", Op::new(tag, format!("{id}.uploadPart"), "Send the next part", "Appends one part. A part before the last answers 204 with the new `Upload-Offset`; the last one stores the file. With the `uploadId` in `Idempotency-Key` it answers the file; without it, begin the upload again to get it. POST with `X-HTTP-Method-Override: PATCH` does the same.")
             .rule(rule)
             .params([
                 version.clone(),
                 upload.clone(),
                 header("Upload-Offset", true, "Where this part begins: the offset the site has."),
                 header("Upload-Checksum", false, "`sha256 ` and the part's base64 SHA-256 digest."),
+                upload_key(),
             ])
             .body(json!({ "required": true, "content": { "application/offset+octet-stream": { "schema": { "type": "string", "format": "binary" } } } }))
             .ok(200, state())
@@ -1263,9 +1264,9 @@ impl Builder<'_> {
                 tag,
                 format!("{id}.cancelUpload"),
                 "Forget an unfinished upload",
-                "Removes the parts of an unfinished upload. A stored file stays.",
+                "Removes the parts of an unfinished upload. A stored file stays. An upload begun with an account needs that account; one begun signed out needs none.",
             )
-            .unauthenticated()
+            .rule(&Access::anyone())
             .params([version, upload])
             .ok(204, json!({ "description": "Forgotten." }))
             .errors(&[404, 409, 412]),

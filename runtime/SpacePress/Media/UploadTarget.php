@@ -15,8 +15,12 @@ interface UploadTarget {
 	/** The API route uploads are sent to, without the leading slash: `files/decks`, `media`. */
 	public function name(): string;
 
-	/** Refuse a viewer who may not add this file, or a size or name that will not be accepted. Runs on every step. */
-	public function check( int $size, array $spec, Viewer $viewer ): void;
+	/**
+	 * Refuse a viewer who may not add this file, or a size or name that will not be accepted. Runs on every step.
+	 *
+	 * @param ?int $size null for a file that is stored already: no limit applies to it any more
+	 */
+	public function check( ?int $size, array $spec, Viewer $viewer ): void;
 
 	/**
 	 * Refuse the bytes when the quota has no room for them.

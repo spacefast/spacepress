@@ -21,19 +21,22 @@ use function SpacePress\db;
  *
  *   GET        …/tus        → { chunkBytes }: the largest part this site takes
  *   POST       …/tus        → 201: begins an upload, or answers where the same one stands
- *   GET/HEAD   …/tus/{id}   → its offset, and the stored file once it is finished
+ *   GET/HEAD   …/tus/{id}   → its offset
  *   PATCH      …/tus/{id}   → 204 with the new offset; the last part stores the file and answers it
  *   DELETE     …/tus/{id}   → 204: forgets an unfinished upload
  *
- * The caller names the upload with a random id. Its row in `sp__uploads` belongs to one account and is
- * locked for each write, so one worker at a time appends, and the last part, the stored file and the
- * finished mark commit together. The bytes wait in the private files directory.
+ * The caller names the upload with a random secret, sent in a header. The {id} in its address is a hash of
+ * that, because addresses are logged: it takes parts, but only the secret gets the stored file back. The row
+ * in `sp__uploads` belongs to one account and is locked for each write, so one worker at a time appends, and
+ * the last part, the stored file and the finished mark commit together. The bytes wait in the private files directory.
  */
 final class ResumableUpload {
 
 	private const VERSION = '1.0.0';
 	/** Unfinished parts are removed this long after their last write. */
 	private const PART_TTL = 86_400;
+	/** An upload that was begun and sent no byte. */
+	private const EMPTY_TTL = 3_600;
 	/** A finished upload answers a repeated request this long, like {@see \SpacePress\Jobs\Receipts}. */
 	private const DONE_TTL       = 604_800;
 	private const CHUNK          = 8_388_608;
@@ -46,7 +49,7 @@ final class ResumableUpload {
 		\SpacePress\SystemTables::register(
 			'__sp_uploads',
 			array(
-				'CREATE TABLE IF NOT EXISTS `{prefix}sp__uploads` (`id` CHAR(64) NOT NULL, `app` VARCHAR(191) NOT NULL, `target` CHAR(64) NOT NULL, `userId` BIGINT UNSIGNED NOT NULL, `visitor` CHAR(64) NOT NULL, `spec` TEXT NOT NULL, `size` BIGINT NOT NULL, `received` BIGINT NOT NULL, `digest` CHAR(64) NULL, `resultId` BIGINT UNSIGNED NULL, `writtenAt` BIGINT NOT NULL, PRIMARY KEY (`id`), KEY `written` (`writtenAt`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
+				'CREATE TABLE IF NOT EXISTS `{prefix}sp__uploads` (`id` CHAR(64) NOT NULL, `app` VARCHAR(191) NOT NULL, `target` CHAR(64) NOT NULL, `userId` BIGINT UNSIGNED NOT NULL, `visitor` CHAR(64) NOT NULL, `open` TINYINT NOT NULL, `spec` TEXT NOT NULL, `size` BIGINT NOT NULL, `received` BIGINT NOT NULL, `digest` CHAR(64) NULL, `resultId` BIGINT UNSIGNED NULL, `expiresAt` BIGINT NOT NULL, PRIMARY KEY (`id`), KEY `expires` (`expiresAt`), KEY `unfinished` (`resultId`, `expiresAt`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
 			)
 		);
 	}
@@ -65,8 +68,8 @@ final class ResumableUpload {
 			return 'POST' === $method ? self::create( $target, $viewer, $headers ) : Response::json( array( 'chunkBytes' => self::chunk_bytes() ), 200, self::NO_STORE );
 		}
 		\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'PATCH', 'DELETE' ) );
-		$id  = self::row_id( $target, $rest[0] );
-		$row = self::row( $id, $viewer, in_array( $method, array( 'PATCH', 'DELETE' ), true ) );
+		$id  = $rest[0];
+		$row = self::row( $target, $id, $viewer, in_array( $method, array( 'PATCH', 'DELETE' ), true ) );
 		if ( null === $row ) {
 			throw self::missing();
 		}
@@ -77,16 +80,19 @@ final class ResumableUpload {
 
 			return Response::raw( '', 204, self::NO_STORE + self::tus() );
 		}
-		$target->check( $row['size'], $row['spec'], $viewer );
+		$target->check( null === $row['resultId'] ? $row['size'] : null, $row['spec'], $viewer );
 		if ( null === $row['resultId'] && 'PATCH' === $method ) {
 			return self::append( $target, $row, $body, $viewer, $headers );
 		}
-		// The last part again, after its answer was lost: the client then asks where the upload stands.
+		// The last part again, after its answer was lost: the client then begins again, and gets the file.
 		if ( 'PATCH' === $method && self::offset( $headers ) !== $row['size'] ) {
 			throw self::moved( $row['size'] );
 		}
+		if ( null === $row['resultId'] && ! self::live( $row ) ) {
+			throw self::missing();
+		}
 
-		return self::state( $target, $row, 200 );
+		return self::state( $row, 200 );
 	}
 
 	/**
@@ -103,7 +109,7 @@ final class ResumableUpload {
 				$id                = self::row_id( $target, $upload_id );
 				$row               = self::claim( $target, $id, $viewer );
 				if ( null !== $row['resultId'] ) {
-					$target->check( $size, $spec, $viewer );
+					$target->check( null, $spec, $viewer );
 
 					return self::finished( $target, $row, $size, $digest );
 				}
@@ -111,6 +117,7 @@ final class ResumableUpload {
 				self::save( $id, $spec, $size, $size, $digest, $stored );
 				// Parts of the same upload that an earlier attempt sent.
 				Storage::connection()->afterCommit( static fn () => self::unlink( $id ) );
+				Storage::connection()->afterCommit( static fn () => self::sweep() );
 
 				return $target->stored( $stored ) ?? throw self::gone();
 			}
@@ -138,12 +145,10 @@ final class ResumableUpload {
 		$spec = array( 'filename' => $meta['filename'] ?? 'upload' ) + array_intersect_key( $meta, array_flip( array( 'key', 'alt' ) ) );
 		$id   = self::row_id( $target, $name );
 		$row  = self::claim( $target, $id, $viewer );
-		$target->check( $size, $spec, $viewer );
-		$headers = array( 'Location' => Facade::url( '/' . implode( '/', array_map( 'rawurlencode', explode( '/', $target->name() ) ) ) . '/tus/' . $name ) );
+		$target->check( null === $row['resultId'] ? $size : null, $spec, $viewer );
+		$headers = array( 'Location' => Facade::url( '/' . implode( '/', array_map( 'rawurlencode', explode( '/', $target->name() ) ) ) . '/tus/' . $id ) );
 		if ( null !== $row['resultId'] ) {
-			self::finished( $target, $row, $size, $digest );
-
-			return self::state( $target, $row, 201, $headers );
+			return self::state( $row, 201, array( 'file' => self::finished( $target, $row, $size, $digest ) ), $headers );
 		}
 		// Only a digest proves that these are the bytes the parts came from, unless the client says it sent those itself.
 		$same     = ( null !== $digest || isset( $meta['same'] ) ) && $row['digest'] === $digest && $row['size'] === $size && self::live( $row );
@@ -153,12 +158,9 @@ final class ResumableUpload {
 			self::unlink( $id );
 		}
 		$row = self::save( $id, $spec, $size, $received, $digest ) + $row;
-		if ( 0 === $size ) {
-			$row = self::finish( $target, $row, $viewer );
-		}
 		Storage::connection()->afterCommit( static fn () => self::sweep() );
 
-		return self::state( $target, $row, 201, $headers );
+		return self::state( $row, 201, array( 'file' => 0 === $size ? self::finish( $target, $row, $viewer ) : null ), $headers );
 	}
 
 	private static function append( UploadTarget $target, array $row, string $body, Viewer $viewer, array $headers ): Response {
@@ -186,7 +188,11 @@ final class ResumableUpload {
 		$row = self::save( $row['id'], $row['spec'], $row['size'], $offset + $length, $row['digest'] ) + $row;
 		try {
 			if ( $row['received'] === $row['size'] ) {
-				return self::state( $target, self::finish( $target, $row, $viewer ), 200 );
+				$file = self::finish( $target, $row, $viewer );
+				$key  = self::key( $headers );
+
+				// Without the secret the caller begins again to get the file, as after a lost answer.
+				return self::state( $row, 200, null !== $key && self::row_id( $target, $key ) === $row['id'] ? array( 'file' => $file ) : array() );
 			}
 			if ( 0 === $offset && $length > 0 ) {
 				$target->start( $path );
@@ -202,10 +208,11 @@ final class ResumableUpload {
 		return Response::raw( '', 204, self::NO_STORE + self::tus( $row ) );
 	}
 
-	/** Every byte is here: check them, store the file and remember which one it became. */
+	/** Every byte is here: check them, store the file, remember which one it became, and answer it. */
 	private static function finish( UploadTarget $target, array $row, Viewer $viewer ): array {
 		$path = self::path( $row['id'] );
 		if ( 0 === $row['size'] ) {
+			Storage::connection()->onRollback( static fn () => self::unlink( $row['id'] ) );
 			self::write( $path, 0, '' );
 		}
 		[$digest, $sha256] = self::digests( $path );
@@ -216,19 +223,19 @@ final class ResumableUpload {
 		$source = $path . '.commit';
 		@unlink( $source );
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A filesystem without hard links is an ordinary miss.
-		if ( ! function_exists( 'link' ) || ! @link( $path, $source ) ) {
-			$source = $path;
+		if ( ! ( function_exists( 'link' ) && @link( $path, $source ) ) && ! ( @copy( $path, $source ) && filesize( $source ) === $row['size'] ) ) {
+			@unlink( $source );
+			throw self::unwritable();
 		}
 		try {
 			$stored = $target->store( $source, $row['size'], $sha256, $row['spec'], $viewer );
 		} finally {
-			if ( $source !== $path ) {
-				@unlink( $source );
-			}
+			@unlink( $source );
 		}
 		Storage::connection()->afterCommit( static fn () => self::unlink( $row['id'] ) );
+		self::save( $row['id'], $row['spec'], $row['size'], $row['size'], $digest, $stored );
 
-		return self::save( $row['id'], $row['spec'], $row['size'], $row['size'], $digest, $stored ) + $row;
+		return $target->stored( $stored ) ?? throw self::gone();
 	}
 
 	/** A repeated request for a finished upload is answered only for the same file. */
@@ -240,18 +247,14 @@ final class ResumableUpload {
 		return $target->stored( $row['resultId'] ) ?? throw self::gone();
 	}
 
-	private static function state( UploadTarget $target, array $row, int $status, array $headers = array() ): Response {
-		$file = null === $row['resultId'] ? null : ( $target->stored( $row['resultId'] ) ?? throw self::gone() );
-		if ( null === $file && ! self::live( $row ) ) {
-			throw self::missing();
-		}
-
+	/** @param array{file?: ?array} $more the stored file, for a request that proves whose upload it is */
+	private static function state( array $row, int $status, array $more = array(), array $headers = array() ): Response {
 		return Response::json(
 			array(
+				'id'     => $row['id'],
 				'offset' => $row['received'],
 				'size'   => $row['size'],
-				'file'   => $file,
-			),
+			) + $more,
 			$status,
 			$headers + self::NO_STORE + self::tus( $row )
 		);
@@ -266,7 +269,7 @@ final class ResumableUpload {
 				'Upload-Length' => (string) $row['size'],
 			);
 			if ( null === $row['resultId'] ) {
-				$headers['Upload-Expires'] = gmdate( 'D, d M Y H:i:s \G\M\T', $row['writtenAt'] + self::PART_TTL );
+				$headers['Upload-Expires'] = gmdate( 'D, d M Y H:i:s \G\M\T', $row['expiresAt'] );
 			}
 		}
 
@@ -285,19 +288,15 @@ final class ResumableUpload {
 		return $db->run( str_replace( '{uploads}', self::table( $db ), $sql ), $params );
 	}
 
-	/** The site keeps a hash: a copy of its database holds no usable upload id. */
+	/** The upload's address and key: neither a log nor a copy of the database gives the secret away. */
 	private static function row_id( UploadTarget $target, string $upload_id ): string {
-		if ( ! self::valid( $upload_id ) ) {
-			throw self::missing();
-		}
-
 		return hash( 'sha256', (string) json_encode( array( get_current_blog_id(), db()->schema()->name(), $target->name(), $upload_id ), JSON_THROW_ON_ERROR ) );
 	}
 
 	/** The upload, locked for this transaction when asked. Another account never sees or continues it. */
-	private static function row( string $id, Viewer $viewer, bool $lock ): ?array {
+	private static function row( UploadTarget $target, string $id, Viewer $viewer, bool $lock ): ?array {
 		$row = self::run( 'SELECT * FROM {uploads} WHERE `id` = ?' . ( $lock ? ' FOR UPDATE' : '' ), array( $id ) )[0] ?? null;
-		if ( null === $row ) {
+		if ( null === $row || self::target_id( $target->name() ) !== $row['target'] || db()->schema()->name() !== $row['app'] ) {
 			return null;
 		}
 		if ( self::user( $viewer ) !== (int) $row['userId'] ) {
@@ -311,8 +310,9 @@ final class ResumableUpload {
 			'received'  => (int) $row['received'],
 			'digest'    => $row['digest'],
 			'resultId'  => null === $row['resultId'] ? null : (int) $row['resultId'],
-			'writtenAt' => (int) $row['writtenAt'],
+			'expiresAt' => (int) $row['expiresAt'],
 			'visitor'   => (string) $row['visitor'],
+			'open'      => (bool) $row['open'],
 		);
 	}
 
@@ -324,19 +324,19 @@ final class ResumableUpload {
 	private static function claim( UploadTarget $target, string $id, Viewer $viewer ): array {
 		// An upsert takes the exclusive lock at once: INSERT IGNORE then FOR UPDATE can deadlock two workers.
 		self::run(
-			'INSERT INTO {uploads} (`id`, `app`, `target`, `userId`, `visitor`, `spec`, `size`, `received`, `writtenAt`) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?) ON DUPLICATE KEY UPDATE `id` = VALUES(`id`)',
-			array( $id, db()->schema()->name(), self::target_id( $target->name() ), self::user( $viewer ), self::visitor( $viewer ), '{}', self::now() )
+			'INSERT INTO {uploads} (`id`, `app`, `target`, `userId`, `visitor`, `open`, `spec`, `size`, `received`, `expiresAt`) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?) ON DUPLICATE KEY UPDATE `id` = VALUES(`id`)',
+			array( $id, db()->schema()->name(), self::target_id( $target->name() ), self::user( $viewer ), self::visitor( $viewer ), (int) self::open( $viewer ), '{}', self::now() + self::EMPTY_TTL )
 		);
 
-		return self::row( $id, $viewer, true ) ?? throw new \RuntimeException( 'The upload was not recorded' );
+		return self::row( $target, $id, $viewer, true ) ?? throw new \RuntimeException( 'The upload was not recorded' );
 	}
 
-	/** @return array{spec: array, size: int, received: int, digest: ?string, resultId: ?int, writtenAt: int} */
+	/** @return array{spec: array, size: int, received: int, digest: ?string, resultId: ?int, expiresAt: int} */
 	private static function save( string $id, array $spec, int $size, int $received, ?string $digest, ?int $result = null ): array {
-		$now = self::now();
+		$expires = self::now() + ( null !== $result ? self::DONE_TTL : ( $received > 0 ? self::PART_TTL : self::EMPTY_TTL ) );
 		self::run(
-			'UPDATE {uploads} SET `spec` = ?, `size` = ?, `received` = ?, `digest` = ?, `resultId` = ?, `writtenAt` = ? WHERE `id` = ?',
-			array( json_encode( $spec, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE ), $size, $received, $digest, $result, $now, $id )
+			'UPDATE {uploads} SET `spec` = ?, `size` = ?, `received` = ?, `digest` = ?, `resultId` = ?, `expiresAt` = ? WHERE `id` = ?',
+			array( json_encode( $spec, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE ), $size, $received, $digest, $result, $expires, $id )
 		);
 
 		return array(
@@ -345,7 +345,7 @@ final class ResumableUpload {
 			'received'  => $received,
 			'digest'    => $digest,
 			'resultId'  => $result,
-			'writtenAt' => $now,
+			'expiresAt' => $expires,
 		);
 	}
 
@@ -364,19 +364,31 @@ final class ResumableUpload {
 		return hash_hmac( 'sha256', 0 !== $user ? "user:$user" : 'address:' . ( $_SERVER['REMOTE_ADDR'] ?? 'local' ), Files::storage()->secret() );
 	}
 
-	/** Limits what unfinished uploads take together: the visitor's, the site's, and the bucket's quota. */
+	/** Whether anyone could be this viewer: signed out, or a guest, which a site hands out for the asking. */
+	private static function open( Viewer $viewer ): bool {
+		return 'guest' === ( $viewer->user['role'] ?? 'guest' );
+	}
+
+	/**
+	 * Limits what unfinished uploads take together: the visitor's, the site's, and the bucket's quota. A plain
+	 * read, so parts that arrive at the same moment can pass it together. What is stored never exceeds a
+	 * quota: {@see Files::upload()} checks that under the quota lock.
+	 */
 	private static function require_room( UploadTarget $target, array $row, int $received, int $more ): void {
 		$other = self::run(
-			'SELECT COALESCE(SUM(`received`), 0) AS site, COALESCE(SUM(CASE WHEN `visitor` = ? THEN `received` ELSE 0 END), 0) AS own, COALESCE(SUM(CASE WHEN `visitor` = ? THEN 1 ELSE 0 END), 0) AS n,'
+			'SELECT COALESCE(SUM(`received`), 0) AS site, COALESCE(SUM(CASE WHEN `open` = 1 THEN `received` ELSE 0 END), 0) AS open, COALESCE(SUM(CASE WHEN `visitor` = ? THEN `received` ELSE 0 END), 0) AS own, COALESCE(SUM(CASE WHEN `visitor` = ? AND `received` > 0 THEN 1 ELSE 0 END), 0) AS n,'
 			. ' COALESCE(SUM(CASE WHEN `app` = ? AND `target` = ? THEN `received` ELSE 0 END), 0) AS target, COALESCE(SUM(CASE WHEN `app` = ? AND `target` <> ? THEN `received` ELSE 0 END), 0) AS files'
-			. ' FROM {uploads} WHERE `resultId` IS NULL AND `writtenAt` >= ? AND `id` <> ?',
-			array( $row['visitor'], $row['visitor'], db()->schema()->name(), self::target_id( $target->name() ), db()->schema()->name(), self::target_id( 'media' ), self::now() - self::PART_TTL, $row['id'] )
+			. ' FROM {uploads} WHERE `resultId` IS NULL AND `expiresAt` >= ? AND `id` <> ?',
+			array( $row['visitor'], $row['visitor'], db()->schema()->name(), self::target_id( $target->name() ), db()->schema()->name(), self::target_id( 'media' ), self::now(), $row['id'] )
 		)[0];
 		$mine  = $received + $more;
 		$limit = (int) apply_filters( 'sp_uploads_partial_bytes', self::SITE_BYTES );
+		$half  = intdiv( $limit, 2 );
+		$open  = (int) $other['open'];
 		foreach ( array(
 			array( (int) $other['own'], intdiv( $limit, 4 ) ),
-			array( (int) $other['site'], $limit ),
+			// Whatever visitors without an account of their own have sent, people with one keep half the room.
+			$row['open'] ? array( $open, $half ) : array( (int) $other['site'] - $open + min( $open, $half ), $limit ),
 		) as [$used, $most] ) {
 			// One upload alone may be larger than the limit.
 			if ( $used > 0 && $used + $mine > $most ) {
@@ -389,22 +401,26 @@ final class ResumableUpload {
 		$target->room( (int) $other['target'] + $mine, (int) $other['files'] + $mine );
 	}
 
-	/** Remove parts nobody wrote to for a day, and the records of uploads finished a week ago. Stored files stay. */
-	public static function sweep(): void {
-		$parts = self::now() - self::PART_TTL;
-		$done  = self::now() - self::DONE_TTL;
-		$where = '((`resultId` IS NULL AND `writtenAt` < ?) OR (`resultId` IS NOT NULL AND `writtenAt` < ?))';
+	/** Remove expired uploads, those that still have parts first. Every upload does this, so it keeps up with them. Stored files stay. */
+	public static function sweep( int $most = 50 ): void {
+		// While the parts' directory is unavailable, a row that has parts is all that still knows of them.
+		$where = '`expiresAt` < ?' . ( null === WpFiles::parts_root() ? ' AND (`received` = 0 OR `resultId` IS NOT NULL)' : '' );
 		try {
-			foreach ( self::run( "SELECT `id` FROM {uploads} WHERE $where ORDER BY `writtenAt` LIMIT 50", array( $parts, $done ) ) as $old ) {
-				db()->transaction(
-					static function () use ( $old, $where, $parts, $done ): void {
-						// Again under the row's lock: its upload may have continued meanwhile.
-						if ( self::run( "SELECT `id` FROM {uploads} WHERE `id` = ? AND $where FOR UPDATE", array( $old['id'], $parts, $done ) ) !== array() ) {
-							self::forget( $old['id'] );
-						}
-					}
-				);
+			$ids = array_column( self::run( "SELECT `id` FROM {uploads} WHERE $where ORDER BY (`resultId` IS NOT NULL), `expiresAt` LIMIT $most", array( self::now() ) ), 'id' );
+			if ( array() === $ids ) {
+				return;
 			}
+			db()->transaction(
+				static function () use ( $ids, $where ): void {
+					$in = static fn ( array $some ): string => implode( ', ', array_fill( 0, count( $some ), '?' ) );
+					// Again under the rows' locks: an upload may have continued meanwhile.
+					$old = array_column( self::run( 'SELECT `id` FROM {uploads} WHERE `id` IN (' . $in( $ids ) . ") AND $where FOR UPDATE", array( ...$ids, self::now() ) ), 'id' );
+					if ( array() !== $old ) {
+						array_map( self::unlink( ... ), $old );
+						self::run( 'DELETE FROM {uploads} WHERE `id` IN (' . $in( $old ) . ')', $old );
+					}
+				}
+			);
 		} catch ( \Throwable $e ) {
 			error_log( '[spacepress] Could not remove expired uploads: ' . $e->getMessage() );
 		}
@@ -415,9 +431,9 @@ final class ResumableUpload {
 		self::run( 'DELETE FROM {uploads} WHERE `id` = ?', array( $id ) );
 	}
 
-	/** Whether an unfinished upload can continue: written to within a day, and its bytes are still here. */
+	/** Whether an unfinished upload can continue: it has not expired, and its bytes are still here. */
 	private static function live( array $row ): bool {
-		if ( $row['writtenAt'] < self::now() - self::PART_TTL ) {
+		if ( $row['expiresAt'] < self::now() ) {
 			return false;
 		}
 		$path = self::path( $row['id'] );
@@ -432,10 +448,15 @@ final class ResumableUpload {
 		return WpFiles::parts_root() . '/.uploads/' . $id;
 	}
 
+	/** The parts, and the link a worker killed while storing them left. */
 	private static function unlink( string $id ): void {
-		$path = self::path( $id );
-		if ( is_file( $path ) ) {
-			@unlink( $path );
+		if ( null === WpFiles::parts_root() ) {
+			return;
+		}
+		foreach ( array( self::path( $id ), self::path( $id ) . '.commit' ) as $path ) {
+			if ( is_file( $path ) ) {
+				@unlink( $path );
+			}
 		}
 	}
 

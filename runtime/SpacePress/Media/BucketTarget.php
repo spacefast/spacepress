@@ -20,9 +20,9 @@ final class BucketTarget implements UploadTarget {
 		return 'files/' . $this->bucket_name;
 	}
 
-	public function check( int $size, array $spec, Viewer $viewer ): void {
+	public function check( ?int $size, array $spec, Viewer $viewer ): void {
 		Files::require( $this->bucket, $this->bucket_name, 'create', $viewer, null );
-		if ( $size > $this->bucket['maxBytes'] ) {
+		if ( null !== $size && $size > $this->bucket['maxBytes'] ) {
 			throw new HttpError( 413, 'payload_too_large', "Files in $this->bucket_name are limited to {$this->bucket['maxBytes']} bytes", '/size' );
 		}
 		if ( isset( $spec['key'] ) ) {

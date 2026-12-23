@@ -144,7 +144,7 @@ export declare function sendFile(send: UploadSend, file: Blob, options?: UploadO
 export interface MediaClient {
   list(query?: { mime?: string; search?: string; limit?: number; offset?: number }): Promise<unknown[]>;
   get(id: number): Promise<unknown>;
-  upload(file: Blob, options?: UploadOptions & { alt?: string }): Promise<unknown>;
+  upload(file: Blob, options?: UploadOptions & { alt?: string; title?: string }): Promise<unknown>;
   delete(id: number): Promise<{ deleted: true; id: number }>;
 }
 

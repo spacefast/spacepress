@@ -12,7 +12,8 @@ and five minutes. So the runtime answers a subset of [tus 1.0](https://tus.io/pr
 ## Which path a file takes
 
 - Up to 1 MiB: the multipart request, as before, now with an `Idempotency-Key`. If its answer is lost,
-  the client asks the tus route about the same key: it gets the stored file, or sends the bytes there.
+  the client asks the tus route about the same key: it gets the stored file, or sends the bytes there. An answer
+  that names no stored file (a login page of a public network, an empty 200) counts as lost.
 - Larger: tus. The client first asks `GET …/tus`. An older site answers 404 and gets the
   multipart request before any byte was sent. The question uses no new header, so another origin's
   preflight passes on an older site too. An older site ignores the key, so there a lost answer stays an error.
@@ -30,14 +31,18 @@ so progress moves once per part.
 ## One owner, one file
 
 The caller's random `uploadId` names the upload, so it exists before the first answer arrives and can be
-stored beside the file. The site keeps only its hash. A row in `sp__uploads` holds the account, size
+stored beside the file. It is a secret: with it, someone signed out gets the stored file back. So it travels
+in a header, never in an address, which servers log. The site keeps only its hash, and that hash is the
+upload's address: it takes parts and says where the upload stands, but never answers the file. A row in `sp__uploads` holds the account, size
 and received bytes; its row lock (SQLite: the write transaction) lets one worker write at a time, and
 the part, the stored file and the finished mark commit together. A failed commit costs one part. A row
 instead of `flock()` also works when PHP runs on several machines with shared files.
 
 Every step runs as the visitor, with the same session check as any other request. There is no
 separate grant that could expire during a long upload. Another account gets 409 `session_changed`.
-Someone signed out is known only by the `uploadId`, which must be 22 to 64 random characters.
+Someone signed out is known only by the `uploadId`, which must be 22 to 64 random characters. When such a
+visitor becomes a guest meanwhile, the client finishes the upload signed out, as it was begun. The site never
+hands an upload from one account to another, so nobody can take one over.
 
 The bucket's rule, size and quota are checked at the start, on every part and at the commit. The type is
 read from the bytes, as before: images, audio, video and PDF are refused after the first part, anything
@@ -45,11 +50,20 @@ else at the end, because a part of a JSON or Office file does not show its type.
 
 ## Unfinished parts
 
-They live in the private files directory, never in a public path. Their bytes count towards the
-bucket's quota while an upload grows. One visitor has at most 500 unfinished uploads and 2.5 GiB, one site
-10 GiB (`sp_uploads_partial_bytes`); a single upload is always allowed. After 24 hours without a write
-the next upload or the existing hourly maintenance removes them. Stored files are never removed. The record
-of a finished upload lasts seven days, like other receipts.
+They live in the private files directory, never in a public path. One visitor has at most 500 unfinished
+uploads and 2.5 GiB, one site 10 GiB (`sp_uploads_partial_bytes`); a single upload is always allowed.
+Visitors without an account of their own, guests included, share half of the site's room, so they cannot take
+the rest from people who have one. When there is no room and nothing was sent, the client sends the file as
+one request.
+
+What is stored never exceeds a quota: the commit checks it under the quota lock, for every kind of upload.
+Unfinished parts count towards it only approximately, to refuse early what would not fit later. Parts that
+arrive at the same moment can pass that check together, and a whole file may take the room they hoped for.
+Reserving it instead would let an abandoned upload block a bucket for a day.
+
+An upload expires 24 hours after its last part, or an hour after it began when none came. Every upload and the
+existing hourly maintenance remove expired ones, those with bytes first. Stored files are never removed. The
+record of a finished upload lasts seven days, like other receipts.
 
 A site with S3 uploads and no private local directory (`sp_private_dir`) does not offer tus and keeps the
 multipart request.
@@ -62,3 +76,10 @@ SHA-256 digests, which the browser computes without holding the file. The site c
 starts over when the same `uploadId` arrives with other bytes, so a file edited between two visits is never
 mixed. The cost is reading the file once before the first part. Without `crypto.subtle` (plain HTTP) an
 upload continues after a drop but not after a reload.
+
+## Known costs
+
+- The last part holds the upload's row while the site hashes and copies the file: 0.97 s for 300 MB. On SQLite,
+  which previews use, other writes wait that long.
+- A bucket's `maxBytes` is now the real limit. Before, PHP's `upload_max_filesize` (2 MB by default) often
+  applied first, also for signed-out visitors where the bucket lets anyone upload.

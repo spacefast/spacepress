@@ -5777,6 +5777,10 @@ fn the_openapi_document_describes_what_the_api_answers() {
         }
     }
 
+    // Cancelling checks whose upload it is, so the document lets a caller send credentials.
+    let cancel = &document["paths"]["/media/tus/{uploadId}"]["delete"];
+    assert!(cancel["security"].as_array().unwrap().len() > 1, "{cancel}");
+
     // Running twice writes the same OpenAPI document.
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
@@ -6691,7 +6695,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     ] {
         let tus = ("Tus-Resumable", "1.0.0");
         let id = "an-upload-id-nobody-guesses";
-        let one = format!("{route}/tus/{id}");
         let size = bytes.len().to_string();
         let meta = format!(
             "filename {},uploadId {}",
@@ -6704,7 +6707,9 @@ fn the_openapi_document_describes_what_the_api_answers() {
             ("Upload-Metadata", meta.as_str()),
         ];
         check("GET", &format!("{route}/tus"), None, &[], b"", 200);
-        check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        let begun = check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        let one = format!("{route}/tus/{}", begun["data"]["id"].as_str().unwrap());
+        check("DELETE", &one, None, &[tus], b"", 409);
         check("DELETE", &one, Some("author"), &[tus], b"", 204);
         check("GET", &one, Some("author"), &[], b"", 404);
         check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
@@ -6715,6 +6720,7 @@ fn the_openapi_document_describes_what_the_api_answers() {
                 tus,
                 ("Content-Type", "application/offset+octet-stream"),
                 ("Upload-Offset", offset),
+                ("Idempotency-Key", id),
             ]
         };
         check("PATCH", &one, Some("author"), &part("0"), &bytes[..9], 204);

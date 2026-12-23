@@ -257,6 +257,8 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "URLSearchParams",
     "FormData",
     "Uint8Array",
+    "ArrayBuffer",
+    "AbortSignal",
     "Headers",
     "Request",
     "RequestInit",
@@ -1287,7 +1289,11 @@ void check;
             })
             .collect();
         assert_eq!(declared.len(), 4, "{declared:?}");
-        for name in declared {
+        // The browser's own types their declarations name.
+        for name in declared
+            .into_iter()
+            .chain(["ArrayBuffer", "AbortSignal", "FormData", "Blob"])
+        {
             assert!(reserved_type_name(name), "{name}");
         }
     }

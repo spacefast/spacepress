@@ -8,7 +8,8 @@ const ATTEMPTS = 8;
 const TIMEOUT_MS = 180_000;
 export function uploadRequests(url, send = (input, init)=>globalThis.fetch(input, init)) {
     return async ({ path, method, headers, body, signal })=>{
-        const res = await send(url + path, {
+        const address = url.replace(/^(?:[^?#]*\?(?:[^#]*&)?rest_route=[^&#]*|[^?#]*)/, (route)=>route + path);
+        const res = await send(address, {
             method,
             headers: {
                 accept: "application/json",
@@ -30,10 +31,15 @@ export function uploadRequests(url, send = (input, init)=>globalThis.fetch(input
     };
 }
 const statusOf = (e)=>{
-    const status = e?.status;
-    return typeof status === "number" ? status : 0;
+    const { status, cause } = e ?? {};
+    if (typeof status === "number" && status !== 0) return status;
+    return typeof cause === "object" && cause !== null && "status" in cause && typeof cause.status === "number" ? cause.status : 0;
 };
 const codeOf = (e)=>e?.code;
+const unusable = (message)=>Object.assign(new Error(message), {
+        status: 0,
+        code: "network"
+    });
 function passing(e) {
     const status = statusOf(e);
     return [
@@ -56,6 +62,7 @@ export async function sendFile(send, file, options = {}, fields = {}) {
             total
         });
     const stored = (result)=>{
+        if (result?.id === undefined) throw unusable("The answer to the upload names no stored file");
         progress(total);
         return result;
     };
@@ -97,7 +104,7 @@ export async function sendFile(send, file, options = {}, fields = {}) {
                     method: "GET",
                     signal: limited
                 }));
-            limit = typeof answer?.chunkBytes === "number" ? answer.chunkBytes : 0;
+            limit = Number.isSafeInteger(answer?.chunkBytes) ? answer?.chunkBytes : 0;
         } catch (e) {
             if (codeOf(e) === "session_changed") throw e;
             if (passing(e)) await failed(e);
@@ -123,8 +130,10 @@ export async function sendFile(send, file, options = {}, fields = {}) {
         "tus-resumable": "1.0.0"
     };
     let part = Math.min(WHOLE, limit);
+    let address;
+    let misses = 0;
     let refusedSize = 0;
-    let begun = false;
+    let reached = 0;
     let restarts = 0;
     let offset;
     let patch = true;
@@ -140,7 +149,7 @@ export async function sendFile(send, file, options = {}, fields = {}) {
                 const headers = {
                     ...tus,
                     "upload-length": String(total),
-                    "upload-metadata": metadata(begun ? {
+                    "upload-metadata": metadata(address !== undefined ? {
                         same: "1"
                     } : {})
                 };
@@ -150,53 +159,65 @@ export async function sendFile(send, file, options = {}, fields = {}) {
                         headers,
                         signal: limited
                     }));
-                begun = true;
+                if (typeof state?.id !== "string") throw unusable("The site did not say where the upload is");
+                address = state.id;
+                if (typeof state.offset === "number" && state.offset > reached) {
+                    reached = state.offset;
+                    failures = 0;
+                }
             } else {
                 const headers = {
                     ...tus,
                     "content-type": "application/offset+octet-stream",
-                    "upload-offset": String(offset)
+                    "upload-offset": String(offset),
+                    "idempotency-key": id
                 };
                 if (checksum !== undefined) headers["upload-checksum"] = `sha256 ${checksum}`;
                 if (!patch) headers["x-http-method-override"] = "PATCH";
                 state = await timed(signal, (limited)=>send({
-                        path: `/tus/${id}`,
+                        path: `/tus/${address}`,
                         method: patch ? "PATCH" : "POST",
                         headers,
                         body: bytes,
                         signal: limited
                     }));
                 through = true;
-                failures = 0;
+                misses = 0;
                 if (bytes.byteLength >= refusedSize) refusedSize = 0;
                 state ??= {
-                    offset: offset + bytes.byteLength,
-                    file: null
+                    offset: offset + bytes.byteLength
                 };
                 const took = Date.now() - started;
                 if (took < 4_000) part = Math.min(part * 2, limit);
                 else if (took > 15_000) part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
             }
             if (state?.file) return stored(state.file);
-            if (typeof state?.offset !== "number") throw new Error("The site did not say where the upload stands");
+            if (typeof state?.offset !== "number" || state.offset >= total) throw unusable("The site did not say where the upload stands");
             offset = state.offset;
             progress(offset);
         } catch (e) {
             if (signal?.aborted) throw signal.reason;
             offset = undefined;
+            if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
+                progress(0);
+                return stored(await whole().catch((refusal)=>{
+                    throw statusOf(refusal) === 413 ? e : refusal;
+                }));
+            }
             if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
             if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {
                 const size = part;
-                part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
-                if (statusOf(e) === 413 || refusedSize === size) limit = part;
-                refusedSize = size;
+                const refused = statusOf(e) === 413;
+                if (refused || ++misses > 1) part = Math.max(size / 2, Math.min(SMALLEST_PART, limit));
+                if (refused || misses === 2 && refusedSize === size) limit = part;
+                if (misses === 2) refusedSize = size;
                 if (!through) {
                     patch = !patch;
                     if ([
                         403,
                         405,
                         501
-                    ].includes(statusOf(e)) && codeOf(e) === "http_error" && !patch) continue;
+                    ].includes(statusOf(e)) && (codeOf(e) === "http_error" || codeOf(e) === "network") && !patch) continue;
                 }
             }
             await failed(e);
@@ -204,6 +225,7 @@ export async function sendFile(send, file, options = {}, fields = {}) {
     }
 }
 async function timed(signal, run) {
+    signal?.throwIfAborted();
     const limited = new AbortController();
     const stop = ()=>limited.abort(signal?.reason);
     const timer = setTimeout(()=>limited.abort(new DOMException("The site did not answer in time", "TimeoutError")), TIMEOUT_MS);
@@ -616,7 +638,12 @@ export function createClient(SCHEMA, options = {}) {
                 parsed: text === "" ? undefined : JSON.parse(text)
             };
         } catch  {
-            throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+            const error = networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+            throw res.ok ? error : Object.assign(error, {
+                cause: {
+                    status: res.status
+                }
+            });
         }
     }
     let sessionRequest = null;
@@ -2247,19 +2274,41 @@ export function createClient(SCHEMA, options = {}) {
                 })
         };
     }
-    const upload = (route, file, opts, fields)=>{
+    const upload = async (route, file, given, fields)=>{
+        const opts = {
+            ...given
+        };
         const from = currentSid();
-        const anonymous = !held();
-        return sendFile(async ({ path, method, headers, body, signal })=>{
-            if (currentSid() !== from && !(anonymous && currentSid() === guestSid && guestFromSid === from)) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
-            const answer = await request(method, route + path, {
-                headers,
-                form: body,
-                signal,
-                raw: true
-            });
-            return answer?.data;
-        }, file, opts, fields);
+        let visitor = !held();
+        if (unasked) await askSession();
+        const guest = ()=>currentSid() === guestSid && guestFromSid === from;
+        const send = async ({ path, method, headers, body, signal })=>{
+            if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+            const answer = ()=>request(method, route + path, {
+                    headers,
+                    form: body,
+                    signal,
+                    raw: true,
+                    anonymous: visitor
+                }).then((a)=>a?.data);
+            try {
+                return await answer();
+            } catch (e) {
+                if (!authOpts.guests || hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+                if (!visitor && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+                    visitor = true;
+                    return answer();
+                }
+                if (!visitor || !bearerExpired(e)) throw e;
+                if (!held()) await startGuest(from).catch(()=>undefined);
+                if (!guest()) throw e;
+                visitor = false;
+                return answer();
+            }
+        };
+        return sendFile(send, file, opts, fields).catch((e)=>{
+            throw e instanceof Error && !(e instanceof SpacePressError) && e.code === "network" ? networkError(e.message) : e;
+        });
     };
     const client = {
         media: {

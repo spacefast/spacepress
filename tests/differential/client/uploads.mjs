@@ -68,6 +68,13 @@ try {
   const resumedFrom = parts[0];
   const small = await upload("small.txt", 1000);
 
+  // An island's upload, whose click loads the client first.
+  await page.goto(url);
+  await page.getByRole("button", { name: "Attach" }).click();
+  await page.getByRole("button", { name: /Attach .+/ }).waitFor();
+  const island = (await page.getByRole("button").textContent()).trim();
+  await open();
+
   // Another login replaces the one the page started with.
   const login = async () => {
     const other = await context.newPage();
@@ -92,8 +99,8 @@ try {
   const switched = await switching;
   await page.unroute("**/clips/tus/*");
 
-  const files = (await stored()).map((f) => ({ name: f.filename, size: Number(f.size), intact: f.sha256 === digest(Number(f.size)) }));
-  process.stdout.write(JSON.stringify({ dropped, answerLost, lost, stopped, resumed, resumedFrom, small, member, switched, files }));
+  const files = (await stored()).map((f) => ({ name: f.filename, size: Number(f.size), intact: f.sha256 === digest(Number(f.size)) })).filter((f) => f.name !== "as-called.txt");
+  process.stdout.write(JSON.stringify({ dropped, answerLost, lost, stopped, resumed, resumedFrom, small, island, member, switched, files }));
 } finally {
   await browser.close();
 }

@@ -1,3 +1,5 @@
+import { Attach } from "../components/Attach";
+
 export default function Home() {
-  return <main>Uploads</main>;
+  return <main><Attach /></main>;
 }

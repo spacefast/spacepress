@@ -149,7 +149,7 @@ final class ActionSchedulerQueue {
 				$plugin = Runtime::plugin();
 				if ( null !== $plugin && $plugin->unavailable() === null && $plugin->app() !== null ) {
 					Runner::maintain();
-					\SpacePress\Media\ResumableUpload::sweep();
+					\SpacePress\Media\ResumableUpload::sweep( 1000 );
 				}
 			}
 		);

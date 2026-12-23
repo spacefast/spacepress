@@ -1532,10 +1532,17 @@ final class Facade {
 		$swap     = static function ( array $file ) use ( $path, $filename ): array {
 			@unlink( $file['tmp_name'] );
 
-			return array(
-				'tmp_name' => $path,
-				'name'     => $filename,
-			) + $file;
+			// A visitor's upload, so what a site checks uploads with sees it, as it sees a multipart one.
+			return apply_filters(
+				'wp_handle_upload_prefilter',
+				array(
+					'tmp_name' => $path,
+					'name'     => $filename,
+					'type'     => (string) wp_check_filetype( $filename )['type'],
+					'size'     => (int) filesize( $path ),
+					'error'    => UPLOAD_ERR_OK,
+				)
+			);
 		};
 		$response = Hooks::with( 'wp_handle_sideload_prefilter', $swap, PHP_INT_MIN, 1, static fn () => self::run( $request ) );
 		if ( 500 === $response->get_status() && 'rest_upload_sideload_error' === ( $response->get_data()['code'] ?? null ) ) {

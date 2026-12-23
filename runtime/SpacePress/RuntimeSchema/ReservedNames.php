@@ -36,6 +36,8 @@ final class ReservedNames {
 		'URLSearchParams',
 		'FormData',
 		'Uint8Array',
+		'ArrayBuffer',
+		'AbortSignal',
 		'Headers',
 		'Request',
 		'RequestInit',

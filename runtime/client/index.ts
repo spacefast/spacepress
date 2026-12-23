@@ -14,7 +14,7 @@
 import { SCHEMA } from "./schema.ts";
 import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
 import { sendFile } from "./uploads.ts";
-import type { SpacePressUploadOptions } from "./uploads.ts";
+import type { SpacePressUploadOptions, SpacePressUploadSend } from "./uploads.ts";
 
 export type * from "./types.ts";
 export { SCHEMA };
@@ -942,7 +942,9 @@ export function createClient(options: ClientOptions = {}): Client {
     try {
       return { res, parsed: text === "" ? undefined : JSON.parse(text) };
     } catch {
-      throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      const error = networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      // Something in front of the site answered: what it refused is in the status alone.
+      throw res.ok ? error : Object.assign(error, { cause: { status: res.status } });
     }
   }
 
@@ -2491,15 +2493,37 @@ export function createClient(options: ClientOptions = {}): Client {
   }
 
   /** An upload to one of SpacePress's REST routes (abilities carry no files), all of it as the visitor who began it. */
-  const upload = (route: string, file: Blob, opts: SpacePressUploadOptions, fields?: Record<string, string>) => {
+  const upload = async (route: string, file: Blob, given: SpacePressUploadOptions, fields?: Record<string, string>) => {
+    const opts = { ...given };
     const from = currentSid();
-    const anonymous = !held();
-    return sendFile(async ({ path, method, headers, body, signal }) => {
-      // The guest an anonymous visitor's first write started is still that visitor.
-      if (currentSid() !== from && !(anonymous && currentSid() === guestSid && guestFromSid === from)) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
-      const answer = await request<{ data?: unknown } | null>(method, route + path, { headers, form: body, signal, raw: true });
-      return answer?.data;
-    }, file, opts, fields);
+    /** Someone signed out stays that until the end, also when another write makes them a guest meanwhile. */
+    let visitor = !held();
+    // Whose session this is comes before the upload: not knowing it is no dropped connection.
+    if (unasked) await askSession();
+    const guest = () => currentSid() === guestSid && guestFromSid === from;
+    const send: SpacePressUploadSend = async ({ path, method, headers, body, signal }) => {
+      if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+      const answer = () => request<{ data?: unknown } | null>(method, route + path, { headers, form: body, signal, raw: true, anonymous: visitor }).then((a) => a?.data);
+      try {
+        return await answer();
+      } catch (e) {
+        if (!authOpts.guests || hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+        if (!visitor && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+          // Begun in an earlier call, before this visitor became a guest: it is finished as it was begun.
+          visitor = true;
+          return answer();
+        }
+        if (!visitor || !bearerExpired(e)) throw e;
+        // The bucket takes nobody signed out, so nothing was begun: the whole upload is the guest's.
+        if (!held()) await startGuest(from).catch(() => undefined);
+        if (!guest()) throw e;
+        visitor = false;
+        return answer();
+      }
+    };
+    return sendFile(send, file, opts, fields).catch((e: unknown) => {
+      throw e instanceof Error && !(e instanceof SpacePressError) && (e as { code?: unknown }).code === "network" ? networkError(e.message) : e;
+    });
   };
 
   const client: Json = {

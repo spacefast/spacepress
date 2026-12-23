@@ -46,7 +46,7 @@ const MIB = 1_048_576;
 /** Up to here a file is one request. Also the first part's size: nginx's default limit for a request body. */
 const WHOLE = MIB;
 const SMALLEST_PART = MIB / 4;
-/** Failures in a row, without a part getting through, before the upload rejects (about 90 seconds). */
+/** Failures in a row, without the site getting further, before the upload rejects. The waits between them add up to about 90 seconds. */
 const ATTEMPTS = 8;
 /** A phone that changes networks can leave a request waiting for an answer that never comes. */
 const TIMEOUT_MS = 180_000;
@@ -54,8 +54,9 @@ const TIMEOUT_MS = 180_000;
 /** `SpacePressUploadSend` over a `fetch` of the caller's own: `url` is the bucket's or the media library's route. */
 export function uploadRequests(url: string, send: typeof fetch = (input, init) => globalThis.fetch(input, init)): SpacePressUploadSend {
   return async ({ path, method, headers, body, signal }) => {
-    // A site without pretty permalinks has the route in the query (`/?rest_route=/…`).
-    const res = await send(url + path, { method, headers: { accept: "application/json", ...headers }, body, signal });
+    // The route ends before the query, or inside it on a site without pretty permalinks (`/?rest_route=/…&lang=fr`).
+    const address = url.replace(/^(?:[^?#]*\?(?:[^#]*&)?rest_route=[^&#]*|[^?#]*)/, (route) => route + path);
+    const res = await send(address, { method, headers: { accept: "application/json", ...headers }, body, signal });
     const text = await res.text();
     let answer: { data?: unknown; code?: unknown; detail?: unknown; message?: unknown } | undefined;
     try {
@@ -71,11 +72,15 @@ export function uploadRequests(url: string, send: typeof fetch = (input, init) =
   };
 }
 
+/** The answer's status; from `cause` when an error for an unreadable answer keeps it there. */
 const statusOf = (e: unknown): number => {
-  const status = (e as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : 0;
+  const { status, cause } = (e ?? {}) as { status?: unknown; cause?: unknown };
+  if (typeof status === "number" && status !== 0) return status;
+  return typeof cause === "object" && cause !== null && "status" in cause && typeof cause.status === "number" ? cause.status : 0;
 };
 const codeOf = (e: unknown): unknown => (e as { code?: unknown } | null)?.code;
+/** An answer that can't be the site's own: as good as none. */
+const unusable = (message: string) => Object.assign(new Error(message), { status: 0, code: "network" });
 
 /** Whether the same request may succeed later: no answer, a server error, or a refusal of one part. */
 function passing(e: unknown): boolean {
@@ -97,6 +102,7 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
   const total = file.size;
   const progress = (loaded: number) => onProgress?.({ loaded, total });
   const stored = (result: unknown): unknown => {
+    if ((result as { id?: unknown } | null | undefined)?.id === undefined) throw unusable("The answer to the upload names no stored file");
     progress(total);
     return result;
   };
@@ -130,7 +136,7 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
   while (limit === undefined) {
     try {
       const answer = (await timed(signal, (limited) => send({ path: "/tus", method: "GET", signal: limited }))) as { chunkBytes?: unknown } | null | undefined;
-      limit = typeof answer?.chunkBytes === "number" ? answer.chunkBytes : 0;
+      limit = Number.isSafeInteger(answer?.chunkBytes) ? (answer?.chunkBytes as number) : 0;
     } catch (e) {
       if (codeOf(e) === "session_changed") throw e;
       if (passing(e)) await failed(e);
@@ -148,9 +154,13 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
     .map(([name, value]) => `${name} ${base64(new TextEncoder().encode(value))}`).join(",");
   const tus = { "tus-resumable": "1.0.0" };
   let part = Math.min(WHOLE, limit);
-  /** The last part size that failed: twice in a row means a proxy's limit, not the connection. */
+  /** The upload's address, which the site gives when it begins. The `uploadId` itself never goes into a URL. */
+  let address: string | undefined;
+  /** Parts lost in a row, and the last size lost twice in a row that has not got through since. */
+  let misses = 0;
   let refusedSize = 0;
-  let begun = false;
+  /** The furthest the site said it is. */
+  let reached = 0;
   let restarts = 0;
   let offset: number | undefined;
   /** Some hosts block PATCH. Until a part got through, each failure tries the other way in. */
@@ -162,42 +172,57 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
     const checksum = bytes && globalThis.crypto?.subtle ? base64(await sha256(bytes)) : undefined;
     const started = Date.now();
     try {
-      let state: { offset: number; file: unknown } | undefined;
+      let state: { id?: unknown; offset?: unknown; file?: unknown } | null | undefined;
       if (offset === undefined || bytes === undefined) {
         // Begins the upload, or says where it stands. `same`: this call sent the earlier parts, from this very file.
-        const headers = { ...tus, "upload-length": String(total), "upload-metadata": metadata(begun ? { same: "1" } : {}) };
+        const headers = { ...tus, "upload-length": String(total), "upload-metadata": metadata(address !== undefined ? { same: "1" } : {}) };
         state = (await timed(signal, (limited) => send({ path: "/tus", method: "POST", headers, signal: limited }))) as typeof state;
-        begun = true;
+        if (typeof state?.id !== "string") throw unusable("The site did not say where the upload is");
+        address = state.id;
+        if (typeof state.offset === "number" && state.offset > reached) {
+          reached = state.offset;
+          failures = 0;
+        }
       } else {
-        const headers: Record<string, string> = { ...tus, "content-type": "application/offset+octet-stream", "upload-offset": String(offset) };
+        const headers: Record<string, string> = { ...tus, "content-type": "application/offset+octet-stream", "upload-offset": String(offset), "idempotency-key": id };
         if (checksum !== undefined) headers["upload-checksum"] = `sha256 ${checksum}`;
         if (!patch) headers["x-http-method-override"] = "PATCH";
         state = (await timed(signal, (limited) =>
-          send({ path: `/tus/${id}`, method: patch ? "PATCH" : "POST", headers, body: bytes, signal: limited }))) as typeof state;
+          send({ path: `/tus/${address}`, method: patch ? "PATCH" : "POST", headers, body: bytes, signal: limited }))) as typeof state;
         through = true;
-        failures = 0;
+        misses = 0;
         if (bytes.byteLength >= refusedSize) refusedSize = 0;
-        state ??= { offset: offset + bytes.byteLength, file: null };
+        state ??= { offset: offset + bytes.byteLength };
         const took = Date.now() - started;
         if (took < 4_000) part = Math.min(part * 2, limit);
         else if (took > 15_000) part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
       }
       if (state?.file) return stored(state.file);
-      if (typeof state?.offset !== "number") throw new Error("The site did not say where the upload stands");
+      // Every byte without a file: the answer with the file was not for us. Ask again.
+      if (typeof state?.offset !== "number" || state.offset >= total) throw unusable("The site did not say where the upload stands");
       offset = state.offset;
       progress(offset);
     } catch (e) {
       if (signal?.aborted) throw signal.reason;
       offset = undefined;
+      if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
+        // No room for parts, and none sent: as one request, unless the server can't take that much at once.
+        progress(0);
+        return stored(await whole().catch((refusal) => {
+          throw statusOf(refusal) === 413 ? e : refusal;
+        }));
+      }
       if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
       if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {
         const size = part;
-        part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
-        if (statusOf(e) === 413 || refusedSize === size) limit = part;
-        refusedSize = size;
+        const refused = statusOf(e) === 413;
+        // One drop says nothing about the size. Two in a row do, and the same size again is a limit on the way.
+        if (refused || ++misses > 1) part = Math.max(size / 2, Math.min(SMALLEST_PART, limit));
+        if (refused || (misses === 2 && refusedSize === size)) limit = part;
+        if (misses === 2) refusedSize = size;
         if (!through) {
           patch = !patch;
-          if ([403, 405, 501].includes(statusOf(e)) && codeOf(e) === "http_error" && !patch) continue;
+          if ([403, 405, 501].includes(statusOf(e)) && (codeOf(e) === "http_error" || codeOf(e) === "network") && !patch) continue;
         }
       }
       await failed(e);
@@ -207,6 +232,7 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
 
 /** Runs one request with a time limit beside the caller's signal. */
 async function timed<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
   const limited = new AbortController();
   const stop = () => limited.abort(signal?.reason);
   const timer = setTimeout(() => limited.abort(new DOMException("The site did not answer in time", "TimeoutError")), TIMEOUT_MS);

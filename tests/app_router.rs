@@ -12254,6 +12254,7 @@ fn uploads_continue_in_the_browser() {
     assert_eq!(seen["resumed"], done("reload.txt", 5 * mib, None), "{seen}");
     assert_eq!(seen["resumedFrom"], mib, "{seen}");
     assert_eq!(seen["small"], done("small.txt", 1000, None), "{seen}");
+    assert_eq!(seen["island"], "Attach as-called.txt", "{seen}");
     assert_eq!(seen["member"], done("member.txt", 2 * mib, Some(1)), "{seen}");
     assert_eq!(
         (

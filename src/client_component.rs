@@ -1594,7 +1594,7 @@ impl Analysis {
             }
             if !self.file_uploads.is_empty() {
                 out.push_str(if self.lazy_client() {
-                    "const __spUpload = async (bucket, file, opts) => (await __spClient()).files[bucket].upload(file, opts);\n"
+                    "const __spUpload = async (bucket, file, given) => {\n  const opts = { ...given };\n  return (await __spClient()).files[bucket].upload(file, opts);\n};\n"
                 } else {
                     "const __spUpload = (bucket, file, opts) => __spClient().files[bucket].upload(file, opts);\n"
                 });

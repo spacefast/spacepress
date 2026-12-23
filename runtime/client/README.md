@@ -94,12 +94,13 @@ const saved = await client.files.attachments.upload(file, {
 
 - `loaded` counts the bytes the site has. It moves once per part, from 256 KiB to 8 MiB each. A file up to 1 MiB
   is one request.
-- After a failure the client waits and tries again, for about 90 seconds without progress. Then the call
+- After a failure the client waits and tries again, up to eight times without progress. The waits add up to about
+  90 seconds; a request that gets no answer at all takes up to three minutes more each time. Then the call
   rejects. The same call with the same `uploadId` and file continues, also after a page reload, or returns the
   file when it was already stored. The site keeps unfinished parts for 24 hours, and the
   `uploadId` of a stored file for seven days.
 - An upload belongs to the account that began it. Another account gets 409 `session_changed`.
-  Someone signed out is known only by the `uploadId`, so keep it secret.
+  Someone signed out is known only by the `uploadId`, so keep it secret: it also gives the stored file back.
 - Continuing after a reload needs HTTPS, where the browser can check that the file is the same.
 - An older site gets the whole file in one request.
 

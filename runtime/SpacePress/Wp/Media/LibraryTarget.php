@@ -17,7 +17,7 @@ final class LibraryTarget implements UploadTarget {
 		return 'media';
 	}
 
-	public function check( int $size, array $spec, Viewer $viewer ): void {
+	public function check( ?int $size, array $spec, Viewer $viewer ): void {
 		Access::require( Access::MEDIA['create'], $viewer, 'create', null, 'upload media' );
 		$type = wp_check_filetype( sanitize_file_name( $spec['filename'] ) )['type'];
 		Facade::require_media_upload( $type ? $type : null );
@@ -26,7 +26,7 @@ final class LibraryTarget implements UploadTarget {
 		}
 		// The limit WordPress shows its users; on a network it includes the site's remaining space.
 		$limit = wp_max_upload_size();
-		if ( $size > $limit ) {
+		if ( null !== $size && $size > $limit ) {
 			throw new HttpError( 413, 'payload_too_large', "This site takes media files of at most $limit bytes", '/size' );
 		}
 	}

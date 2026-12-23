@@ -1,0 +1,121 @@
+// Run after cargo build and installing the admin's Playwright Chromium.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { compiler, expect, root, serveApp, signIn } from './serve-app.mjs';
+
+test('edit text of a shared component beside the page and sync it into its file', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'sp-component-text-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const app = join(temp, 'project');
+  await cp(join(root, 'tests/fixtures/component-text'), app, { recursive: true });
+  // The PHP suite uses the same app without SpacePress Admin.
+  await writeFile(join(app, 'spacepress.config.ts'), 'import { defineConfig } from "spacepress";\nexport default defineConfig({ name: "words" });\n');
+  const { url, users, browser } = await serveApp(t, app,
+    "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
+  const context = await browser.newContext({ viewport: { width: 1360, height: 910 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(url + '/');
+  await signIn(page, 'admin');
+  await page.locator('#wp-submit').click();
+
+  const host = page.frameLocator('iframe[title="Edit page"]');
+  const canvas = host.frameLocator('iframe[name="editor-canvas"]');
+  const button = (name) => host.getByRole('button', { name, exact: true });
+  const edit = async (field, value) => {
+    await field.click();
+    await field.fill(value);
+    await field.press('Enter');
+    await expect(field).toHaveText(value);
+  };
+  const written = (type) => page.waitForResponse((res) => res.request().method() === 'POST' && new RegExp(`/${type}/\\d+(\\?|$)`).test(res.url()));
+  const visitor = await browser.newPage();
+  const shows = async (path, text) => {
+    await visitor.goto(url + path);
+    await expect(visitor.locator('main')).toContainText(text);
+  };
+  await page.locator('sp-dev-bar [data-edit]').click();
+  const closing = canvas.locator('aside h2[data-sp-edit]');
+  await expect(closing).toHaveText('Closing words', { timeout: 40000 });
+  await expect(canvas.locator('h1[data-sp-edit]')).toHaveText('Title one');
+
+  // One undo history, and a panel that names what else the change touches.
+  await edit(closing, 'Closing typed');
+  await button('Undo').click();
+  await expect(closing).toHaveText('Closing words');
+  await button('Redo').click();
+  await expect(closing).toHaveText('Closing typed');
+  await button('Save').first().click();
+  const panel = host.locator('.entities-saved-states__panel');
+  await expect(panel.getByRole('button', { name: 'Shared content', exact: true })).toBeVisible();
+  await expect(panel.getByRole('checkbox', { name: 'Closing banner', exact: true })).toBeChecked();
+  if (process.env.SP_COMPONENT_SHOT) await page.screenshot({ path: process.env.SP_COMPONENT_SHOT, animations: 'disabled' });
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await shows('/', 'Closing words');
+
+  // A copy opened before the save is refused, and says so.
+  const other = await context.newPage();
+  await other.goto(url + '/story/');
+  await other.locator('sp-dev-bar [data-edit]').click();
+  const otherHost = other.frameLocator('iframe[title="Edit page"]');
+  const otherCanvas = otherHost.frameLocator('iframe[name="editor-canvas"]');
+  const late = otherCanvas.locator('aside h2[data-sp-edit]');
+  await expect(late).toHaveText('Closing words', { timeout: 40000 });
+
+  await button('Save').first().click();
+  let saved = written('sp-tsx-text');
+  await panel.locator('.entities-saved-states__save-button').click();
+  assert.equal((await saved).status(), 200);
+  await shows('/', 'Closing typed');
+  await shows('/story/', 'Closing typed');
+  // The next save starts from the answer of this one.
+  await edit(closing, 'Closing again');
+  await button('Save').first().click();
+  saved = written('sp-tsx-text');
+  await panel.locator('.entities-saved-states__save-button').click();
+  assert.equal((await saved).status(), 200);
+  await shows('/story/', 'Closing again');
+
+  await late.click();
+  await late.fill('Closing late');
+  await late.press('Enter');
+  await otherHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+  const refused = other.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-text\/\d+/.test(res.url()));
+  await otherHost.locator('.entities-saved-states__save-button').click();
+  assert.equal((await refused).status(), 409);
+  await expect(otherHost.getByText('Closing banner has changed.', { exact: false }).first()).toBeVisible();
+  await expect(late).toHaveText('Closing late');
+  await shows('/story/', 'Closing again');
+  await other.close({ runBeforeUnload: false });
+
+  // Text only one page shows is saved with the page, without another entry.
+  const story = await context.newPage();
+  await story.goto(url + '/story/');
+  await story.locator('sp-dev-bar [data-edit]').click();
+  const storyHost = story.frameLocator('iframe[title="Edit page"]');
+  const title = storyHost.frameLocator('iframe[name="editor-canvas"]').locator('h1[data-sp-edit]');
+  await expect(title).toHaveText('Story words', { timeout: 40000 });
+  await title.click();
+  await title.fill('Story typed');
+  await title.press('Enter');
+  const own = story.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-pages\/\d+(\?|$)/.test(res.url()));
+  await storyHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+  assert.equal((await own).status(), 200);
+  await expect(storyHost.locator('.entities-saved-states__panel')).toHaveCount(0);
+  await shows('/story/', 'Story typed');
+
+  const file = (name) => readFile(join(app, 'sp/components', name), 'utf8');
+  const before = await file('closing-banner.tsx');
+  execFileSync(compiler, ['sync', app, '--site', url, '--no-commit', '--json'], {
+    cwd: root, env: { ...process.env, SP_APP_PASSWORD: users.admin.appPassword },
+  });
+  assert.equal(await file('closing-banner.tsx'), before.replace('Closing words', 'Closing again'));
+  assert.match(await file('story.tsx'), /<h1>Story typed<\/h1>/);
+  assert.deepEqual(errors, []);
+});

@@ -8166,3 +8166,55 @@ export default async function Home({ db }: PageProps) {
     let stderr = check_fails(ro_page.path());
     assert!(stderr.contains("read-only `db`"), "{stderr}");
 }
+
+/// `SP_RUNTIME_DIR` naming a runtime of another series: no command that
+/// writes a runtime writes anything, and what the last build wrote stays.
+#[test]
+fn a_runtime_of_another_series_is_refused_before_anything_is_written() {
+    let work = tempfile::tempdir().unwrap();
+    let at = |name: &str| work.path().join(name).display().to_string();
+    let config = |fields: &str| {
+        let source = format!(
+            "import {{ defineConfig, table, f }} from \"spacepress\";\nexport const notes = table({{ {fields} }});\nexport default defineConfig({{ name: \"mixed\" }});\n"
+        );
+        std::fs::write(work.path().join("mixed/spacepress.config.ts"), source).unwrap();
+    };
+    std::fs::create_dir(at("mixed")).unwrap();
+    config("title: f.text()");
+    for args in [
+        vec!["build", &at("mixed")],
+        vec!["sources", &at("mixed"), "--out", &at("sources")],
+    ] {
+        let out = first().args(&args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    common::copy_tree(
+        &root().join("runtime"),
+        &work.path().join("runtime"),
+        &["apps", "node_modules", "vendor"],
+    );
+    let schema = work.path().join("runtime/SpacePress/Schema.php");
+    let text = std::fs::read_to_string(&schema).unwrap();
+    std::fs::write(&schema, text.replacen("= '1.", "= '0.", 1)).unwrap();
+
+    // A new column, so a build that went on would write a migration before it reached the plugins.
+    config("title: f.text(), body: f.text().optional()");
+    let before = snapshot(work.path());
+    for args in [
+        vec!["build", &at("mixed")],
+        vec!["compile-to-store", &at("sources"), &at("store"), &at("sources")],
+        vec!["compile-sources", &at("sources"), &at("compiled"), &at("sources")],
+    ] {
+        let out = first()
+            .args(&args)
+            .env("SP_RUNTIME_DIR", at("runtime"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("and this compiler is SpacePress"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(snapshot(work.path()) == before, "a refused command wrote something");
+}

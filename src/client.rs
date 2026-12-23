@@ -1008,7 +1008,14 @@ pub fn files(
     }
     // The copied runtime half of the client is MIT; its notice travels with it. `react.ts` is the
     // optional hooks entry point: it imports no React, so it type-checks in a project without one.
-    for f in ["index.ts", "session.ts", "react.ts", "README.md", "LICENSE"] {
+    for f in [
+        "index.ts",
+        "session.ts",
+        "uploads.ts",
+        "react.ts",
+        "README.md",
+        "LICENSE",
+    ] {
         if let Some(bytes) = runtime(&format!("client/{f}")) {
             let mut text = String::from_utf8_lossy(bytes).replace("{{name}}", &schema.name);
             if f == "index.ts" && schema.store.is_some() {
@@ -1043,6 +1050,7 @@ const CLIENT_SESSION: &[u8] = include_bytes!("../runtime/client/session.ts");
 const CLIENT_REACT: &[u8] = include_bytes!("../runtime/client/react.ts");
 const CLIENT_README: &[u8] = include_bytes!("../runtime/client/README.md");
 const CLIENT_LICENSE: &[u8] = include_bytes!("../runtime/client/LICENSE");
+const CLIENT_UPLOADS: &[u8] = include_bytes!("../runtime/client/uploads.ts");
 const COMMERCE_RUNTIME: &str = include_str!("../runtime/client/commerce.ts");
 const CART_STORE_RUNTIME: &str = include_str!("../runtime/client/cart-store.ts");
 const CART_REACT_RUNTIME: &str = include_str!("../runtime/client/cart-react.ts");
@@ -1061,6 +1069,7 @@ pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
         "client/react.ts" => Some(CLIENT_REACT),
         "client/README.md" => Some(CLIENT_README),
         "client/LICENSE" => Some(CLIENT_LICENSE),
+        "client/uploads.ts" => Some(CLIENT_UPLOADS),
         _ => None,
     }
 }
@@ -1203,21 +1212,31 @@ mod tests {
 
     #[test]
     #[cfg(feature = "host")]
-    fn an_apps_types_keep_the_names_the_session_module_uses() {
-        let declared: Vec<&str> = std::str::from_utf8(CLIENT_SESSION)
-            .unwrap()
-            .lines()
-            .filter_map(|line| line.strip_prefix("export interface ")?.split(' ').next())
-            .collect();
-        assert_eq!(declared.len(), 3, "{declared:?}");
-        for name in declared {
-            // A published app or a site's stored definitions may have a kind of this name.
-            assert!(!reserved_type_name(name), "{name}");
-            let alone = |line: &str| line.starts_with(&format!("interface {name} "));
-            assert!(
-                !CLIENT_RUNTIME_BODY.lines().any(alone),
-                "{name} shares the one-file client"
-            );
+    fn an_apps_types_keep_the_names_the_clients_modules_use() {
+        for (module, count) in [(CLIENT_SESSION, 3), (CLIENT_UPLOADS, 4)] {
+            let declared: Vec<&str> = std::str::from_utf8(module)
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("export interface ")
+                        .or_else(|| line.strip_prefix("export type "))?
+                        .split(' ')
+                        .next()
+                })
+                .collect();
+            assert_eq!(declared.len(), count, "{declared:?}");
+            for name in declared {
+                // A published app or a site's stored definitions may have a kind of this name.
+                assert!(!reserved_type_name(name), "{name}");
+                let alone = |line: &str| {
+                    let line = line.strip_prefix("export ").unwrap_or(line);
+                    line.starts_with(&format!("interface {name} ")) || line.starts_with(&format!("type {name} "))
+                };
+                assert!(
+                    !CLIENT_RUNTIME_BODY.lines().any(alone),
+                    "{name} shares the one-file client"
+                );
+            }
         }
     }
 

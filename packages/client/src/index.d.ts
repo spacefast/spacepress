@@ -123,16 +123,46 @@ export interface AuthClient {
   onChange(listener: (session: Session | null) => void): () => void;
 }
 
+/** How an upload is sent. It continues after a dropped connection and stores the file once. */
+export interface UploadOptions {
+  /** Default: the `File`'s own name. */
+  filename?: string;
+  /** Names this upload: 22 to 64 random letters, digits, `-` or `_`. The same call with the same id continues it later, also after a page reload. */
+  uploadId?: string;
+  /** Stops the upload; the promise rejects with the signal's reason. */
+  signal?: AbortSignal;
+  /** Bytes the site has so far. Moves once per part. */
+  onProgress?: (progress: { loaded: number; total: number }) => void;
+}
+
+export interface UploadRequest {
+  /** Below the bucket's or the media library's route: `""`, `/tus` or `/tus/<id>`. */
+  path: string;
+  method: string;
+  headers?: Record<string, string>;
+  body?: FormData | ArrayBuffer;
+  signal?: AbortSignal;
+}
+
+/** Sends one request, resolves to its `data`, and rejects a refused one with an error that has `status` and `code`. */
+export type UploadSend = (request: UploadRequest) => Promise<unknown>;
+
+/** An `UploadSend` over a `fetch` of your own; `url` is the bucket's or the media library's REST route. */
+export declare function uploadRequests(url: string, send?: typeof fetch): UploadSend;
+
+/** The upload `client.files.<bucket>.upload()` makes, for a client of your own. `fields` are extra text fields (`alt`). */
+export declare function sendFile(send: UploadSend, file: Blob, options?: UploadOptions, fields?: Record<string, string>): Promise<unknown>;
+
 export interface MediaClient {
   /** `mime`: a type (`image/png`), or every type of a family (`image/*`). */
   list(query?: { mime?: string; search?: string; limit?: number; offset?: number }): Promise<unknown[]>;
   get(id: number): Promise<unknown>;
-  upload(file: Blob, options?: { filename?: string; alt?: string; title?: string }): Promise<unknown>;
+  upload(file: Blob, options?: UploadOptions & { alt?: string; title?: string }): Promise<unknown>;
   delete(id: number): Promise<{ deleted: true; id: number }>;
 }
 
 export interface FileBucketClient {
-  upload(file: Blob, options?: { filename?: string }): Promise<{
+  upload(file: Blob, options?: UploadOptions): Promise<{
     id: number;
     bucket: string;
     filename: string;

@@ -416,11 +416,65 @@ test('staged is callable and carries the declared members', async () => {
 });
 
 test('media.list filters by mime, and an upload carries its title', async () => {
-  const { client, calls } = recorded(() => []);
+  const { client, calls } = recorded(({ method }) => (method === 'POST' ? { id: 1 } : []));
   await client.media.list({ mime: 'image/png', limit: 5 });
   await client.media.list({ mime: 'image/*' });
   await client.media.upload(new Blob(['x']), { filename: 'a.png', title: 'A cat' });
   assert.deepEqual(calls[0].query, { limit: '5', mime_type: 'image/png' });
   assert.deepEqual(calls[1].query, { media_type: 'image' });
   assert.equal(calls[2].input.get('title'), 'A cat');
+});
+
+test('a large upload keeps its title, reports progress, goes on after a dropped part, and belongs to the page\'s account', async (t) => {
+  const page = { root: '/wp-json/', api: '/spacepress/v1', session: '/wp-admin/admin-ajax.php?action=spacepress_client' };
+  const saved = ['document', 'location'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  const define = (name, value) => Object.defineProperty(globalThis, name, { configurable: true, value });
+  define('document', { visibilityState: 'visible', querySelector: () => ({ textContent: JSON.stringify(page) }) });
+  define('location', { href: 'https://demo.test/', search: '' });
+  t.after(() => { for (const [name, d] of saved) d ? Object.defineProperty(globalThis, name, d) : delete globalThis[name]; });
+  t.mock.method(Math, 'random', () => 0);
+  const file = new Blob([new Uint8Array(1_500_000)]);
+  /** One site: whose session it answers, and an upload that loses its second part once. */
+  const site = (session) => {
+    const seen = [];
+    let got = 0;
+    let dropped = false;
+    const answer = (data, status = 200) => json({ data }, status);
+    const client = createClient(SCHEMA, {
+      wordpress: true,
+      fetch: async (url, init = {}) => {
+        const { pathname } = new URL(url, 'https://demo.test');
+        const headers = Object.fromEntries(new Headers(init.headers));
+        const method = init.method ?? 'GET';
+        seen.push({ call: `${method} ${pathname.replace('/wp-json/spacepress/v1', '')}`, headers });
+        if (pathname.endsWith('admin-ajax.php')) return session();
+        if (method === 'GET') return answer({ chunkBytes: 1_048_576 });
+        if (method === 'POST') return answer({ id: 'a1', offset: got, size: file.size }, 201);
+        if (got > 0 && !dropped) {
+          dropped = true;
+          throw new TypeError('connection lost');
+        }
+        assert.equal(Number(headers['upload-offset']), got);
+        got += init.body.byteLength;
+        return answer({ id: 'a1', offset: got, size: file.size, ...(got === file.size ? { file: { id: 9 } } : {}) });
+      },
+    });
+    return { client, seen };
+  };
+
+  const own = site(() => json({ ...page, user: 7 }));
+  const progress = [];
+  const media = await own.client.media.upload(file, { filename: 'cat.png', title: 'A café cat', alt: 'Asleep', onProgress: ({ loaded }) => progress.push(loaded) });
+  assert.deepEqual(media, { id: 9 });
+  assert.deepEqual(own.seen.map((s) => s.call), [
+    'GET /wp-admin/admin-ajax.php', 'GET /media/tus', 'POST /media/tus', 'PATCH /media/tus/a1', 'PATCH /media/tus/a1', 'POST /media/tus', 'PATCH /media/tus/a1',
+  ]);
+  assert.deepEqual(progress, [0, 1_048_576, 1_048_576, 1_500_000]);
+  const metadata = Object.fromEntries(own.seen[2].headers['upload-metadata'].split(',').map((pair) => pair.split(' ')).map(([name, value]) => [name, Buffer.from(value, 'base64').toString()]));
+  assert.deepEqual([metadata.filename, metadata.title, metadata.alt], ['cat.png', 'A café cat', 'Asleep']);
+  assert.deepEqual(new Set(own.seen.slice(1).map((s) => s.headers['x-spacepress-user'])), new Set(['7']), 'every request names the account');
+
+  const other = site(() => json({ code: 'session_changed' }, 409));
+  await assert.rejects(other.client.media.upload(file, { title: 'No' }), (e) => e.status === 409 && e.code === 'session_changed');
+  assert.deepEqual(other.seen.map((s) => s.call), ['GET /wp-admin/admin-ajax.php'], 'nothing is sent as the newer login');
 });

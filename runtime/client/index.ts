@@ -15,6 +15,8 @@ import { SCHEMA } from "./schema.ts";
 import { createSession, nonceExpired, pageData } from "./session.ts";
 import type { SpacePressSessionData } from "./session.ts";
 import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
+import { sendFile } from "./uploads.ts";
+import type { SpacePressUploadOptions, SpacePressUploadSend } from "./uploads.ts";
 
 export type * from "./types.ts";
 export { SCHEMA };
@@ -265,16 +267,19 @@ export interface MediaQuery {
 export interface MediaClient {
   list(q?: MediaQuery): Promise<Media[]>;
   get(id: number): Promise<Media>;
-  /** `multipart/form-data` with fields `file`, `alt` and `title`. */
-  upload(file: Blob, opts?: { alt?: string; filename?: string; title?: string }): Promise<Media>;
+  /** Continues after a dropped connection and stores the file once. `opts` can report progress, stop it and name it for later. */
+  upload(file: Blob, opts?: { alt?: string; title?: string } & SpacePressUploadOptions): Promise<Media>;
   /** Editors only. A new `focal` point (0..1 from the top-left) regenerates every `cover` size. */
   update(id: number, patch: { alt?: string | null; focal?: { x: number; y: number } | null }): Promise<Media>;
   delete(id: number): Promise<Media>;
 }
 
 export interface FileBucketClient {
-  /** `multipart/form-data` field `file`; the bucket's `accept`, `maxBytes` and `create` rule apply. */
-  upload(file: Blob, opts?: { filename?: string }): Promise<PrivateFile>;
+  /**
+   * The bucket's `accept`, `maxBytes` and `create` rule apply. Continues after a dropped connection and
+   * stores the file once. `opts` can report progress, stop it and name it for later.
+   */
+  upload(file: Blob, opts?: SpacePressUploadOptions): Promise<PrivateFile>;
   /** The row with a fresh `url`: a signed download link valid for 5 minutes. */
   get(id: number): Promise<PrivateFile>;
   delete(id: number): Promise<PrivateFile>;
@@ -805,7 +810,9 @@ interface Annotations {
 interface Send {
   query?: URLSearchParams;
   json?: unknown;
-  form?: FormData;
+  /** A body sent as it is. */
+  form?: FormData | ArrayBuffer;
+  headers?: Record<string, string>;
   signal?: AbortSignal;
   /** A read whose answer names the account: a cached page asks for its own first, as before a write. */
   account?: boolean;
@@ -988,7 +995,9 @@ export function createClient(options: ClientOptions = {}): Client {
     try {
       return { res, parsed: text === "" ? undefined : JSON.parse(text) };
     } catch {
-      throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      const error = networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      // Something in front of the site answered: what it refused is in the status alone.
+      throw res.ok ? error : Object.assign(error, { cause: { status: res.status } });
     }
   }
 
@@ -1020,7 +1029,7 @@ export function createClient(options: ClientOptions = {}): Client {
     const nonce = sendNonce ? currentNonce() : undefined;
     if (nonce !== undefined) headers["x-wp-nonce"] = nonce;
     if (typeof body === "string") headers["content-type"] = "application/json";
-    for (const [k, v] of Object.entries(options.headers ?? {})) headers[k.toLowerCase()] = v;
+    for (const [k, v] of Object.entries({ ...send.headers, ...options.headers })) headers[k.toLowerCase()] = v;
 
     if (session?.data?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(session.data.user);
 
@@ -2613,12 +2622,39 @@ export function createClient(options: ClientOptions = {}): Client {
     };
   }
 
-  /** A multipart upload to one of SpacePress's REST routes (abilities carry no files). */
-  const upload = (route: string, file: Blob, fields: Record<string, string>, filename?: string) => {
-    const form = new FormData();
-    form.append("file", file, filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload"));
-    for (const [k, v] of Object.entries(fields)) form.append(k, v);
-    return request("POST", route, { form });
+  /** An upload to one of SpacePress's REST routes (abilities carry no files), all of it as the visitor who began it. */
+  const upload = async (route: string, file: Blob, given: SpacePressUploadOptions, fields?: Record<string, string>) => {
+    const opts = { ...given };
+    const from = currentSid();
+    /** Someone signed out stays that until the end, also when another write makes them a guest meanwhile. */
+    let visitor = !held();
+    const anonymous = visitor;
+    // Whose session this is comes before the upload: not knowing it is no dropped connection.
+    if (session && !held() && !hasAuthHeader) await session.ready(true, opts.signal);
+    const guest = () => anonymous && currentSid() === guestSid && guestFromSid === from;
+    const send: SpacePressUploadSend = async ({ path, method, headers, body, signal }) => {
+      if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+      const answer = () => request<{ data?: unknown } | null>(method, route + path, { headers, form: body, signal, raw: true, anonymous: visitor }).then((a) => a?.data);
+      try {
+        return await answer();
+      } catch (e) {
+        if (hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+        if (!visitor && currentSid() === from && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+          // Begun in an earlier call, before this visitor became a guest: it is finished as it was begun.
+          visitor = true;
+          return answer();
+        }
+        if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
+        // The bucket takes nobody signed out, so nothing was begun: the whole upload is the guest's.
+        if (!held()) await startGuest(from).catch(() => undefined);
+        if (!guest()) throw e;
+        visitor = false;
+        return answer();
+      }
+    };
+    return sendFile(send, file, opts, fields).catch((e: unknown) => {
+      throw e instanceof Error && !(e instanceof SpacePressError) && (e as { code?: unknown }).code === "network" ? networkError(e.message) : e;
+    });
   };
 
   const client: Json = {
@@ -2636,8 +2672,8 @@ export function createClient(options: ClientOptions = {}): Client {
         return family === undefined && mime !== "" ? rows.filter((row) => row.mime === mime) : rows;
       },
       get: (id: number) => request("GET", `${API}/media/${seg(id)}`),
-      upload: (file: Blob, { alt, filename, title }: { alt?: string; filename?: string; title?: string } = {}) =>
-        upload(`${API}/media`, file, { ...(alt !== undefined ? { alt } : {}), ...(title !== undefined ? { title } : {}) }, filename),
+      upload: (file: Blob, opts: { alt?: string; title?: string } & SpacePressUploadOptions = {}) =>
+        upload(`${API}/media`, file, opts, { ...(opts.alt !== undefined ? { alt: opts.alt } : {}), ...(opts.title !== undefined ? { title: opts.title } : {}) }),
       update: (id: number, patch: unknown) => request("PATCH", `${API}/media/${seg(id)}`, { json: patch }),
       delete: (id: number) => request("DELETE", `${API}/media/${seg(id)}`),
     },
@@ -2645,7 +2681,7 @@ export function createClient(options: ClientOptions = {}): Client {
       SCHEMA.buckets.map((bucket: string) => [
         bucket,
         {
-          upload: (file: Blob, opts: { filename?: string } = {}) => upload(`${API}/files/${seg(bucket)}`, file, {}, opts.filename),
+          upload: (file: Blob, opts: SpacePressUploadOptions = {}) => upload(`${API}/files/${seg(bucket)}`, file, opts),
           get: (id: number) => request("GET", `${API}/files/${seg(bucket)}/${seg(id)}`),
           delete: (id: number) => request("DELETE", `${API}/files/${seg(bucket)}/${seg(id)}`),
         },

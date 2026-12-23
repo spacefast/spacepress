@@ -55,6 +55,7 @@ async function load(schemaTs: string): Promise<unknown> {
   for (const file of ["index.ts", "session.ts"]) copyFileSync(join(dirname(fileURLToPath(import.meta.url)), file), join(dir, file));
   writeFileSync(join(dir, "schema.ts"), schemaTs);
   writeFileSync(join(dir, "types.ts"), TYPES_TS);
+  copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "uploads.ts"), join(dir, "uploads.ts"));
   return import(pathToFileURL(join(dir, "index.ts")).href);
 }
 
@@ -424,6 +425,370 @@ test("files.<bucket> upload/get/delete hit SpacePress's /files/<bucket> REST rou
   assert.deepEqual([last().method, last().path], ["GET", "/wp-json/spacepress/v1/files/decks/4"]);
   await first.files.decks.delete(4);
   assert.deepEqual([last().method, last().path], ["DELETE", "/wp-json/spacepress/v1/files/decks/4"]);
+});
+
+/**
+ * A site that takes uploads in parts, as `SpacePress\Media\ResumableUpload` does. `fault` sees each request
+ * before the site (`"in"`) and before its answer leaves (`"out"`), and may throw a dropped connection or answer
+ * in the site's place.
+ */
+function uploadSite(options: { chunkBytes?: unknown; older?: boolean; members?: boolean; fault?: (request: { method: string; path: string; bytes: number }, when: "in" | "out") => Response | void } = {}) {
+  const files: { id: number; bytes: Buffer; filename: string }[] = [];
+  const uploads = new Map<string, { parts: Buffer; size: number; digest?: string; filename: string; owner: string | null; file?: (typeof files)[number] }>();
+  const sent: { method: string; path: string; bytes: number }[] = [];
+  const refuse = (status: number, code: string) => Response.json({ type: "about:blank", title: code, status, code, detail: code }, { status });
+  const store = (bytes: Buffer, filename: string) => files[files.push({ id: files.length + 1, bytes, filename }) - 1];
+  const address = (uploadId: string) => createHash("sha256").update(uploadId).digest("hex");
+  const site = async (method: string, path: string, headers: Headers, body: RequestInit["body"]): Promise<Response> => {
+    const owner = headers.get("authorization");
+    if (options.members && method !== "GET" && owner === null) return refuse(401, "unauthenticated");
+    if (path === "" && method === "POST") {
+      const file = (body as FormData).get("file") as File;
+      const secret = options.older ? null : headers.get("idempotency-key");
+      const key = secret === null ? null : address(secret);
+      const known = key === null ? undefined : uploads.get(key)?.file;
+      const stored = known ?? store(Buffer.from(await file.arrayBuffer()), file.name);
+      if (key !== null) uploads.set(key, { parts: stored.bytes, size: file.size, filename: file.name, owner, file: stored });
+      return Response.json({ data: { id: stored.id } }, { status: 201 });
+    }
+    if (options.older) return refuse(404, "not_found");
+    if (path === "/tus" && method === "GET") return Response.json({ data: { chunkBytes: "chunkBytes" in options ? options.chunkBytes : 8 * MIB } });
+    assert.equal(headers.get("tus-resumable"), "1.0.0");
+    if (path === "/tus" && method === "POST") {
+      const meta = Object.fromEntries((headers.get("upload-metadata") ?? "").split(",").map((pair) => pair.split(" ")).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]));
+      const size = Number(headers.get("upload-length"));
+      const id = address(meta.uploadId);
+      let upload = uploads.get(id);
+      if (upload && upload.owner !== owner) return refuse(409, "session_changed");
+      if (!upload?.file && (upload?.digest !== meta.digest || upload?.size !== size)) upload = undefined;
+      upload ??= { parts: Buffer.alloc(0), size, digest: meta.digest, filename: meta.filename, owner };
+      uploads.set(id, upload);
+      return Response.json({ data: { id, offset: upload.parts.length, size, file: upload.file ? { id: upload.file.id } : null } }, { status: 201 });
+    }
+    const upload = uploads.get(path.slice("/tus/".length));
+    if ((headers.get("x-http-method-override") ?? method) !== "PATCH" || !upload) return refuse(404, "upload_not_found");
+    if (upload.owner !== owner) return refuse(409, "session_changed");
+    if (owner === null && address(headers.get("idempotency-key") ?? "") !== path.slice("/tus/".length)) return refuse(403, "forbidden");
+    const bytes = Buffer.from(body as ArrayBuffer);
+    if (Number(headers.get("upload-offset")) !== upload.parts.length) return refuse(409, "upload_offset_mismatch");
+    assert.equal(headers.get("upload-checksum"), `sha256 ${createHash("sha256").update(bytes).digest("base64")}`);
+    upload.parts = Buffer.concat([upload.parts, bytes]);
+    if (upload.parts.length < upload.size) return new Response(null, { status: 204 });
+    upload.file = store(upload.parts, upload.filename);
+    return Response.json({ data: { offset: upload.size, size: upload.size, ...(address(headers.get("idempotency-key") ?? "") === path.slice("/tus/".length) ? { file: { id: upload.file.id } } : {}) } });
+  };
+  const fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    init.signal?.throwIfAborted();
+    const body = init.body;
+    const request = { method: init.method ?? "GET", path: String(input).split("/files/decks")[1], bytes: body instanceof ArrayBuffer ? body.byteLength : body instanceof FormData ? (body.get("file") as File).size : 0 };
+    sent.push(request);
+    const early = options.fault?.(request, "in");
+    if (early) return early;
+    const answer = await site(request.method, request.path, new Headers(init.headers), body);
+    return options.fault?.(request, "out") ?? answer;
+  };
+  return { files, uploads, sent, fetch, parts: () => sent.filter((s) => s.path.startsWith("/tus/")) };
+}
+const MIB = 1_048_576;
+/** Bytes that differ at every offset a part could begin at. */
+const pattern = (size: number) => Buffer.from(Uint8Array.from({ length: size }, (_, i) => (i * 31 + (i >> 8) * 17 + (i >> 16)) & 255));
+const dropped = () => { throw new TypeError("fetch failed"); };
+
+/** The browser reports it is online again at once, so a retry waits for nothing. */
+async function online(run: () => Promise<void>): Promise<void> {
+  const target = globalThis as Record<string, unknown>;
+  const saved = [target.addEventListener, target.removeEventListener];
+  target.addEventListener = (type: string, listener: () => void) => void (type === "online" && queueMicrotask(listener));
+  target.removeEventListener = () => {};
+  try {
+    await run();
+  } finally {
+    [target.addEventListener, target.removeEventListener] = saved;
+  }
+}
+
+test("a large upload goes in growing parts, reports progress and is stored once", async () => {
+  const site = uploadSite({ chunkBytes: 2 * MIB });
+  const bytes = pattern(5 * MIB + 7);
+  const seenProgress: number[] = [];
+  const row = await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new File([bytes], "clip.mov"), { onProgress: (p: { loaded: number; total: number }) => (assert.equal(p.total, bytes.length), seenProgress.push(p.loaded)) });
+  assert.deepEqual(row, { id: 1 });
+  assert.deepEqual([site.files.length, site.files[0].filename, site.files[0].bytes.equals(bytes)], [1, "clip.mov", true]);
+  assert.deepEqual(site.parts().map((s) => s.bytes), [MIB, 2 * MIB, 2 * MIB, 7]);
+  assert.deepEqual(seenProgress, [0, MIB, 3 * MIB, 5 * MIB, bytes.length]);
+});
+
+test("an upload continues after a dropped part and after a lost last answer, and is stored once", async () => {
+  await online(async () => {
+    const faults = ["part lost on the way in", "last answer lost"];
+    const site = uploadSite({
+      chunkBytes: MIB,
+      fault: ({ path }, when) => {
+        if (!path.startsWith("/tus/")) return;
+        if (when === "in" && site.parts().length === 2 && faults[0]) { faults[0] = ""; dropped(); }
+        if (when === "out" && site.files.length === 1 && faults[1]) { faults[1] = ""; dropped(); }
+      },
+    });
+    const bytes = pattern(3 * MIB);
+    assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes])), { id: 1 });
+    assert.deepEqual([faults, site.files.length, site.files[0].bytes.equals(bytes)], [["", ""], 1, true]);
+    assert.ok(site.parts().reduce((sum, s) => sum + s.bytes, 0) <= 4 * MIB, "only the dropped part was sent again");
+  });
+});
+
+test("a small upload whose answer is lost is stored once, and an older site is not asked twice", async () => {
+  await online(async () => {
+    for (const older of [false, true]) {
+      const site = uploadSite({ older, fault: ({ path, method }, when) => (path === "" && method === "POST" && when === "out" ? dropped() : undefined) });
+      const out = await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob(["hello"])).catch((e: unknown) => e);
+      assert.equal(site.files.length, 1);
+      assert.equal(site.sent.filter((s) => s.path === "").length, 1);
+      if (older) assert.deepEqual([out.status, out.code], [0, "network"]);
+      else assert.deepEqual(out, { id: 1 });
+    }
+  });
+});
+
+test("an older site gets a large file as one request, after a question without bytes", async () => {
+  const site = uploadSite({ older: true });
+  const bytes = pattern(2 * MIB);
+  assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new File([bytes], "a.bin")), { id: 1 });
+  assert.deepEqual(site.sent, [{ method: "GET", path: "/tus", bytes: 0 }, { method: "POST", path: "", bytes: bytes.length }]);
+  assert.ok(site.files[0].bytes.equals(bytes));
+});
+
+test("a host that blocks PATCH, or takes only small requests, still gets the file", async () => {
+  await online(async () => {
+    const page = (status: number) => new Response("<html>refused by the web server</html>", { status, headers: { "content-type": "text/html" } });
+    for (const blocked of [() => page(405), dropped]) {
+      const site = uploadSite({ fault: ({ method }, when) => (when === "in" && method === "PATCH" ? blocked() : undefined) });
+      const bytes = pattern(3 * MIB);
+      await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]));
+      assert.deepEqual([site.files.length, site.files[0].bytes.equals(bytes), site.sent.filter((s) => s.method === "PATCH").length], [1, true, 1]);
+    }
+    // A server may say so, or drop what is too large.
+    for (const [refuse, most] of [[() => page(413), 1], [dropped, 4]] as const) {
+      const site = uploadSite({ fault: ({ bytes }, when) => (when === "in" && bytes > MIB / 2 ? refuse() : undefined) });
+      const bytes = pattern(8 * MIB);
+      await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]));
+      assert.deepEqual([site.files.length, site.files[0].bytes.equals(bytes)], [1, true]);
+      assert.equal(site.parts().filter((s) => s.bytes > MIB / 2).length, most, "it does not grow back into the limit");
+    }
+  });
+});
+
+test("a stopped upload continues later under its uploadId, unless the file changed", async () => {
+  const site = uploadSite({ chunkBytes: MIB });
+  const bytes = pattern(3 * MIB);
+  const stopAt = async (uploadId: string) => {
+    const stop = new AbortController();
+    const reason = new Error("the visitor left");
+    const upload = mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]), { uploadId, signal: stop.signal, onProgress: (p: { loaded: number }) => p.loaded === MIB && stop.abort(reason) });
+    assert.equal(await upload.catch((e: unknown) => e), reason);
+  };
+  const same = crypto.randomUUID();
+  await stopAt(same);
+  site.sent.length = 0;
+  // Another client, as after a page reload.
+  assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]), { uploadId: same }), { id: 1 });
+  assert.equal(site.parts().reduce((sum, s) => sum + s.bytes, 0), 2 * MIB, "only what the site did not have");
+  assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]), { uploadId: same }), { id: 1 }, "a finished one answers its file");
+
+  const changed = crypto.randomUUID();
+  await stopAt(changed);
+  const edited = Buffer.from(bytes);
+  edited[5] ^= 1;
+  await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([edited]), { uploadId: changed });
+  assert.deepEqual([site.files.length, site.files[1].bytes.equals(edited)], [2, true]);
+  const early = await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob(["x"]), { uploadId: "1" }).catch((e: unknown) => e);
+  assert.ok(early instanceof TypeError);
+});
+
+test("an upload stops when another account signs in, and when the site refuses it", async () => {
+  const user = (n: number) => json(200, { data: { accessToken: `za_${n}`, refreshToken: `zr_${n}`, expiresIn: 900, user: { id: n, name: "x", role: "guest" } } });
+  let guests = 0;
+  const site = uploadSite({ chunkBytes: MIB });
+  const client = mod.createClient({ url, auth: {}, fetch: (input: string, init: RequestInit) => (String(input).endsWith("/auth/guest") ? Promise.resolve(user(++guests)) : site.fetch(input, init)) });
+  await client.auth.guest();
+  let other: Promise<unknown> | undefined;
+  const error = await client.files.decks.upload(new Blob([pattern(4 * MIB)]), { onProgress: (p: { loaded: number }) => { if (p.loaded === MIB) other = client.auth.guest(); } }).catch((e: unknown) => e);
+  await other;
+  assert.deepEqual([error.status, error.code, site.files.length], [409, "session_changed", 0]);
+
+  const refusing = uploadSite({ fault: ({ path }, when) => (when === "in" && path.startsWith("/tus/") ? json(422, { status: 422, code: "invalid_input", detail: "decks accepts application/pdf" }) : undefined) });
+  const refusal = await mod.createClient({ url, fetch: refusing.fetch }).files.decks.upload(new Blob([pattern(2 * MIB)])).catch((e: unknown) => e);
+  assert.deepEqual([refusal instanceof mod.SpacePressError, refusal.status, refusing.parts().length], [true, 422, 1]);
+});
+
+test("an answer that names no stored file is a lost answer, never a saved file", async () => {
+  await online(async () => {
+    for (const body of ["", "{}", '{"data":{}}', '{"data":null}']) {
+      const portal = async () => new Response(body, { status: 200 });
+      for (const size of [10, 2 * MIB]) {
+        const loaded: number[] = [];
+        const error = await mod.createClient({ url, fetch: portal }).files.decks.upload(new Blob([pattern(size)]), { onProgress: (p: { loaded: number }) => loaded.push(p.loaded) }).catch((e: unknown) => e);
+        assert.deepEqual([error instanceof mod.SpacePressError, error.status, error.code], [true, 0, "network"], `${JSON.stringify(body)} for ${size} bytes`);
+        assert.ok(loaded.every((n) => n < size), "never complete");
+      }
+    }
+    // The same answer once, from something between the client and the site.
+    let once = 1;
+    const site = uploadSite({ fault: ({ path, method }, when) => (when === "out" && method === "POST" && path === "" && once-- > 0 ? new Response("{}") : undefined) });
+    assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob(["hello"])), { id: 1 });
+    assert.equal(site.files.length, 1);
+  });
+});
+
+test("an upload begun signed out stays the visitor's when another write makes them a guest", async () => {
+  const issued = json(200, { data: { accessToken: "za_g", refreshToken: "zr_g", expiresIn: 900, user: { id: 9, name: "g", role: "guest" } } });
+  const guests = (site: ReturnType<typeof uploadSite>, role = "guest", auth: Record<string, unknown> = { guests: true }) => mod.createClient({ url, auth, fetch: async (input: string, init: RequestInit) => {
+    if (String(input).endsWith("/auth/guest")) return issued.clone();
+    if (String(input).endsWith("/me")) return Response.json({ data: { id: 9, name: "g", role } });
+    if (String(input).endsWith("/media/1")) return new Headers(init.headers).get("authorization") ? Response.json({ data: { id: 1 } }) : denied();
+    return site.fetch(input, init);
+  } });
+  const open = uploadSite({ chunkBytes: MIB });
+  const client = guests(open);
+  let other: Promise<unknown> | undefined;
+  assert.deepEqual(await client.files.decks.upload(new Blob([pattern(4 * MIB)]), { onProgress: (p: { loaded: number }) => { if (p.loaded === MIB) other = client.media.update(1, { alt: "x" }); } }), { id: 1 });
+  await other;
+  assert.equal(client.auth.session()?.accessToken, "za_g", "the other write did start a guest");
+  assert.deepEqual([...open.uploads.values()].map((u) => u.owner), [null]);
+
+  // Also in a later call, when the visitor is a guest from the start.
+  const later = uploadSite({ chunkBytes: MIB });
+  const uploadId = crypto.randomUUID();
+  const stop = new AbortController();
+  await assert.rejects(guests(later).files.decks.upload(new Blob([pattern(3 * MIB)]), { uploadId, signal: stop.signal, onProgress: (p: { loaded: number }) => p.loaded === MIB && stop.abort(new Error("left")) }));
+  const back = guests(later);
+  await back.auth.guest();
+  assert.deepEqual(await back.files.decks.upload(new Blob([pattern(3 * MIB)]), { uploadId }), { id: 1 });
+  assert.deepEqual([...later.uploads.values()].map((u) => u.owner), [null]);
+  // Also without the option that starts guests by itself.
+  const asked = uploadSite({ chunkBytes: MIB });
+  const early = new AbortController();
+  await assert.rejects(guests(asked, "guest", {}).files.decks.upload(new Blob([pattern(3 * MIB)]), { uploadId, signal: early.signal, onProgress: (p: { loaded: number }) => p.loaded === MIB && early.abort(new Error("left")) }));
+  const explicit = guests(asked, "guest", {});
+  await explicit.auth.guest();
+  assert.deepEqual(await explicit.files.decks.upload(new Blob([pattern(3 * MIB)]), { uploadId }), { id: 1 });
+  // Someone who signed in to an account of their own does not finish it.
+  const member = uploadSite({ chunkBytes: MIB });
+  const half = new AbortController();
+  await assert.rejects(guests(member).files.decks.upload(new Blob([pattern(3 * MIB)]), { uploadId, signal: half.signal, onProgress: (p: { loaded: number }) => p.loaded === MIB && half.abort(new Error("left")) }));
+  const signedInNow = guests(member, "author");
+  await signedInNow.auth.guest();
+  const refusal = await signedInNow.files.decks.upload(new Blob([pattern(3 * MIB)]), { uploadId }).catch((e: unknown) => e);
+  assert.deepEqual([refusal.status, refusal.code, member.files.length], [409, "session_changed", 0]);
+
+  // A bucket that takes nobody signed out: the upload is the guest's from its first byte.
+  for (const size of [10, 3 * MIB]) {
+    const members = uploadSite({ chunkBytes: MIB, members: true });
+    assert.deepEqual(await guests(members).files.decks.upload(new Blob([pattern(size)])), { id: 1 });
+    assert.deepEqual([...members.uploads.values()].map((u) => u.owner), ["Bearer za_g"]);
+  }
+});
+
+test("a site too busy for another upload in parts gets the file as one request", async () => {
+  const busy = () => json(429, { status: 429, code: "too_many_uploads", detail: "busy" });
+  const site = uploadSite({ fault: ({ path, method }, when) => (when === "in" && path === "/tus" && method === "POST" ? busy() : undefined) });
+  assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([pattern(2 * MIB)])), { id: 1 });
+  assert.deepEqual(site.sent.map((s) => `${s.method} ${s.path}`), ["GET /tus", "POST /tus", "POST "]);
+  // Where the whole file can't go through either, the site's own answer says why.
+  for (const [answer, code] of [
+    [() => new Response("too large", { status: 413 }), "too_many_uploads"],
+    [() => json(413, { status: 413, code: "payload_too_large", detail: "larger than this server accepts" }), "too_many_uploads"],
+    [dropped, "too_many_uploads"],
+    [() => json(422, { status: 422, code: "invalid_input", detail: "wrong type" }), "invalid_input"],
+  ] as const) {
+    const small = uploadSite({ fault: ({ path, method }, when) => (when !== "in" || method !== "POST" ? undefined : path === "/tus" ? busy() : answer()) });
+    const error = await mod.createClient({ url, fetch: small.fetch }).files.decks.upload(new Blob([pattern(2 * MIB)])).catch((e: unknown) => e);
+    assert.equal(error.code, code);
+  }
+});
+
+test("one request in place of parts, whose answer is lost, is asked about and not reported as refused", async () => {
+  await online(async () => {
+    const room = [json(429, { status: 429, code: "too_many_uploads", detail: "busy" })];
+    // Lost after the site stored the file, or before the site had it.
+    for (const lost of ["out", "in"]) {
+      let drops = 1;
+      const refusals = [...room];
+      const site = uploadSite({ fault: ({ path, method }, when) => {
+        if (when === "in" && path === "/tus" && method === "POST") return refusals.pop()?.clone();
+        return when === lost && path === "" && drops-- > 0 ? dropped() : undefined;
+      } });
+      const bytes = pattern(2 * MIB);
+      const seen: number[] = [];
+      assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]), { onProgress: (p: { loaded: number }) => seen.push(p.loaded) }), { id: 1 });
+      assert.deepEqual([site.files.length, site.files[0].bytes.equals(bytes), seen.at(-1)], [1, true, 2 * MIB], lost);
+      assert.equal(site.sent.filter((s) => s.path === "").length, 1, "the whole file goes out once");
+    }
+  });
+});
+
+test("an odd part size ends, and scattered drops do not shrink the parts for good", async () => {
+  await online(async () => {
+    for (const chunkBytes of [0.5, Number.NaN, 0, -5, "8"]) {
+      const site = uploadSite({ chunkBytes });
+      await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([pattern(MIB + 9)]));
+      assert.deepEqual(site.sent.map((s) => s.path), ["/tus", ""], `${chunkBytes}`);
+    }
+    let n = 0;
+    const site = uploadSite({ fault: ({ path }, when) => (when === "in" && path.startsWith("/tus/") && n++ % 2 === 0 ? dropped() : undefined) });
+    const bytes = pattern(40 * MIB);
+    await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes]));
+    assert.ok(site.files[0].bytes.equals(bytes));
+    assert.ok(site.sent.length < 50, `${site.sent.length} requests`);
+  });
+});
+
+test("an upload stopped by its first progress report sends nothing", async () => {
+  for (const size of [10, 2 * MIB]) {
+    const site = uploadSite({ older: true });
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    const upload = mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([pattern(size)]), { signal: stop.signal, onProgress: () => stop.abort(reason) });
+    assert.equal(await upload.catch((e: unknown) => e), reason);
+    assert.deepEqual(site.files, []);
+  }
+});
+
+test("an upload keeps the options it was called with while the client asks whose session it is", async () => {
+  let name = "";
+  await onStaticPage(() => Response.json(signedIn), async () => {
+    const options = { filename: "as-called.txt" };
+    const upload = mod.createClient().files.decks.upload(new Blob(["x"]), options);
+    options.filename = "changed-later.txt";
+    await upload;
+  }, (_path, init) => {
+    name = ((init.body as FormData).get("file") as File).name;
+    return Response.json({ data: { id: 1 } });
+  });
+  assert.equal(name, "as-called.txt");
+});
+
+test("an upload sends nothing when it can't learn whose session it is", async () => {
+  await onStaticPage(() => Promise.reject(new TypeError("offline")), async (sent) => {
+    const error = await mod.createClient().files.decks.upload(new Blob(["x"])).catch((e: unknown) => e);
+    assert.deepEqual([error.status, sent.map((s) => s.path)], [0, [SESSION]]);
+  });
+});
+
+test("another SDK uploads with its own fetch", async () => {
+  await online(async () => {
+    let drops = 1;
+    const site = uploadSite({ chunkBytes: MIB, fault: ({ path }, when) => (when === "out" && path.startsWith("/tus/") && drops-- > 0 ? dropped() : undefined) });
+    const bytes = pattern(2 * MIB);
+    const { sendFile, uploadRequests } = await import("./uploads.ts");
+    const send = uploadRequests("https://site.test/?rest_route=/spacepress/v1/files/decks", site.fetch as typeof fetch);
+    const asked: string[] = [];
+    for (const route of ["https://site.test/?rest_route=/v1/files/decks&lang=fr", "https://site.test/?lang=fr&rest_route=/v1/files/decks#x", "https://site.test/wp-json/v1/files/decks?lang=fr", "/wp-json/v1/files/decks"]) {
+      await uploadRequests(route, (async (address: string) => (asked.push(address), Response.json({ data: 1 }))) as typeof fetch)({ path: "/tus", method: "GET" });
+    }
+    assert.deepEqual(asked, ["https://site.test/?rest_route=/v1/files/decks/tus&lang=fr", "https://site.test/?lang=fr&rest_route=/v1/files/decks/tus#x", "https://site.test/wp-json/v1/files/decks/tus?lang=fr", "/wp-json/v1/files/decks/tus"]);
+    assert.deepEqual(await sendFile(send, new Blob([bytes]), { filename: "a.bin" }), { id: 1 });
+    assert.deepEqual([site.files.length, site.files[0].bytes.equals(bytes)], [1, true]);
+  });
 });
 
 test("default base URL is WordPress's REST root on the page's origin", async () => {
@@ -2531,7 +2896,7 @@ test("on a static page the client asks WordPress for its session once, before th
     const before = uniques.size;
     await mod.createClient().schema();
     assert.equal(uniques.size, before + 1, "each client asks at a URL of its own");
-  }, (path) => (path.includes("/wp-abilities/") ? new Response("null") : new Response('{"data":null}')));
+  }, (path) => (path.includes("/wp-abilities/") ? new Response("null") : new Response('{"data":{"id":1}}')));
 });
 
 test("a static page's upload is refused when the login changed since the client's first request", async () => {
@@ -2605,7 +2970,7 @@ async function onCachedPage(data: Record<string, unknown>, session: () => Promis
   const ages: number[] = [];
   await onWordPressPage(() => onStaticPage(() => assert.fail("not a static page"), (sent) => run(sent, ages), (path) => {
     const age = /^\/sub\/wp-admin\/admin-ajax\.php\?action=spacepress_client&age=([\d.]+)$/.exec(path)?.[1];
-    if (age === undefined) return Response.json(path.includes("/posts-list/") ? { rows: [] } : path.includes("/wp-abilities/") ? null : { data: path.endsWith("/_live") ? { results: [{ changed: true, data: 0, token: "t" }], revisions: {} } : null });
+    if (age === undefined) return Response.json(path.includes("/posts-list/") ? { rows: [] } : path.includes("/wp-abilities/") ? null : { data: path.endsWith("/_live") ? { results: [{ changed: true, data: 0, token: "t" }], revisions: {} } : path.endsWith("/files/decks") ? { id: 1 } : null });
     ages.push(Number(age));
     return session() as Response;
   }), [], data);
@@ -2717,7 +3082,7 @@ test("where WordPress doesn't answer the question, the API says whose session it
       await upload();
       assert.deepEqual(sent.map((s) => s.path.split("/").at(-1)), [SESSION.split("/").at(-1), "me", "decks", "decks", "decks"]);
       assert.deepEqual(sent.slice(2).map((s) => [header(s.init, "x-spacepress-user"), header(s.init, "x-wp-nonce")]), Array(3).fill(["7", undefined]), "it never takes over the next login");
-    }, (path) => Response.json({ data: path.endsWith("/me") ? account && { id: account } : null }));
+    }, (path) => Response.json({ data: path.endsWith("/me") ? account && { id: account } : { id: 1 } }));
     // Not a SpacePress API that has accounts: nothing to keep to, and still no nonce.
     await onStaticPage(answer, async (sent) => {
       await mod.createClient({ url: `${HERE}/wp-json` }).actions.approveComment({ id: 1 });
@@ -2759,7 +3124,7 @@ test("a page's own origin is what `fetch` uses: in a `blob:` worker, a `srcdoc` 
         for (const key of ["location", "document", "origin"] as const) Object.defineProperty(globalThis, key, { configurable: true, value: (scope as Record<string, unknown>)[key] });
         globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
           sent.push({ url: input.replace(/[?&]_=[\w-]+$/, ""), init });
-          return Response.json(input.includes("admin-ajax.php") ? { ...signedIn, root: `${new URL(url, HERE).pathname.replace("//", "/")}/` } : { data: null });
+          return Response.json(input.includes("admin-ajax.php") ? { ...signedIn, root: `${new URL(url, HERE).pathname.replace("//", "/")}/` } : { data: { id: 1 } });
         }) as typeof fetch;
         await mod.createClient({ url }).files.decks.upload(new Blob(["x"]));
       });

@@ -5,7 +5,7 @@
 //
 //   node packages/client/scripts/sync.mjs [--check]
 //
-// Run it after every change to runtime/client/index.ts or session.ts. `--check` writes nothing and
+// Run it after every change to runtime/client/{index,session,uploads}.ts. `--check` writes nothing and
 // fails when the committed file is stale. It needs the Node version in .node-version: Node 26 can't
 // transform types.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -40,6 +40,9 @@ export function createClient(SCHEMA: any, options: ClientOptions = {}): Client {
     throw new TypeError("createClient(schema, options?) requires a SpacePress SCHEMA descriptor (or use bind(SCHEMA))");
   }`,
 );
+
+// One module: what index.ts imports from uploads.ts is its own there.
+source = readFileSync(join(repo, "runtime/client/uploads.ts"), "utf8") + "\n" + source.replace(/^import .* from "\.\/uploads\.ts";\n/gm, "");
 
 // Thread SCHEMA into dependencies(...) calls inside createClient.
 source = source

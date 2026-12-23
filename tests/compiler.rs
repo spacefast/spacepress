@@ -3916,6 +3916,68 @@ fn locales_are_turned_off() {
     assert!(stderr.contains("locales are turned off for now"), "{stderr}");
 }
 
+/// An app may have a kind named like a type of the client's upload code, or like a browser type that code
+/// names. Its generated type keeps the name, in the one-file client too, and the uploads still type-check.
+#[test]
+fn kinds_named_like_the_clients_upload_types_keep_their_types() {
+    let fields = "{ title: f.text().default(\"\"), note: f.text().optional() }";
+    let short = ["ArrayBuffer", "AbortSignal"];
+    let all = [
+        "ArrayBuffer",
+        "AbortSignal",
+        "SpacePressUploadOptions",
+        "SpacePressUploadProgress",
+        "SpacePressUploadRequest",
+        "SpacePressUploadSend",
+    ];
+    // A collection's name has at most 17 characters, and a table's type is the singular of its name.
+    for (kind, suffix, names) in [
+        ("collection", "s", &short[..]),
+        ("table", "s", &all[..]),
+        ("global", "", &all[..]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"names\" });\n",
+        )
+        .unwrap();
+        let names: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| suffix.is_empty() || !name.ends_with('s'))
+            .collect();
+        let mut server = format!(
+            "import {{ {kind}, files, f }} from \"spacepress\";\nexport const clips = files({{ accept: [\"text/plain\"], maxBytes: 1000 }});\n"
+        );
+        for name in &names {
+            let key = format!("{}{}{suffix}", name[..1].to_lowercase(), &name[1..]);
+            server += &format!("export const {key} = {kind}({fields});\n");
+        }
+        std::fs::write(tmp.path().join("sp/server.ts"), server).unwrap();
+        let out = first().arg("build").arg(tmp.path()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        for (client, uploads) in [("client.js", "client.js"), ("index.ts", "uploads.ts")] {
+            let mut using = format!(
+                "import {{ createClient }} from \"./sp/_generated/client/{client}\";\nimport {{ sendFile }} from \"./sp/_generated/client/{uploads}\";\nimport type {{ {} }} from \"./sp/_generated/client/{client}\";\n",
+                names.join(", ")
+            );
+            for (i, name) in names.iter().enumerate() {
+                using += &format!("export const note{i} = (row: {name}): string | null => row.note;\n");
+            }
+            using += "const file = new Blob([\"x\"]);\nconst stop = new AbortController();\nexport const upload = createClient().files.clips.upload(file, { signal: stop.signal, onProgress: ({ loaded, total }) => void (loaded / total) });\nexport const own = sendFile(async ({ path, method, headers, body, signal }) => (await fetch(path, { method, headers, body, signal })).json(), file, { signal: stop.signal });\n";
+            let using_path = tmp.path().join(format!("use-{}.ts", client.split('.').next().unwrap()));
+            std::fs::write(&using_path, using).unwrap();
+            tsc_client(
+                &using_path,
+                true,
+                &format!("a {kind} named like a client type, in {client}"),
+            );
+        }
+    }
+}
+
 /// §7.3: the generated client types localized collections; translation ids follow the primary key.
 #[test]
 fn localized_generated_client_types() {
@@ -5777,6 +5839,10 @@ fn the_openapi_document_describes_what_the_api_answers() {
         }
     }
 
+    // Cancelling checks whose upload it is, so the document lets a caller send credentials.
+    let cancel = &document["paths"]["/media/tus/{uploadId}"]["delete"];
+    assert!(cancel["security"].as_array().unwrap().len() > 1, "{cancel}");
+
     // Running twice writes the same OpenAPI document.
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
@@ -5924,7 +5990,7 @@ fn the_openapi_document_describes_what_the_api_answers() {
                 described,
             ),
         };
-        if method == "HEAD" {
+        if method == "HEAD" || status == 204 {
             assert!(text.is_empty() && described.get("content").is_none());
             return Value::Null;
         }
@@ -6681,6 +6747,59 @@ fn the_openapi_document_describes_what_the_api_answers() {
         b"",
         200,
     );
+
+    // An upload in parts, to a bucket and to the media library.
+    let text = b"slides in two parts".as_slice();
+    let logo = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();
+    for (route, name, bytes) in [
+        ("/files/decks", "parts.txt", text),
+        ("/media", "parts.png", logo.as_slice()),
+    ] {
+        let tus = ("Tus-Resumable", "1.0.0");
+        let id = "an-upload-id-nobody-guesses";
+        let size = bytes.len().to_string();
+        let meta = format!(
+            "filename {},uploadId {}",
+            base64(name.as_bytes()),
+            base64(id.as_bytes())
+        );
+        let begin = [
+            tus,
+            ("Upload-Length", size.as_str()),
+            ("Upload-Metadata", meta.as_str()),
+        ];
+        check("GET", &format!("{route}/tus"), None, &[], b"", 200);
+        let begun = check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        let one = format!("{route}/tus/{}", begun["data"]["id"].as_str().unwrap());
+        check("DELETE", &one, None, &[tus, ("Idempotency-Key", id)], b"", 409);
+        check("DELETE", &one, Some("author"), &[tus], b"", 204);
+        check("GET", &one, Some("author"), &[], b"", 404);
+        check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        check("GET", &one, Some("author"), &[], b"", 200);
+        check("GET", &one, Some("editor"), &[], b"", 409);
+        let part = |offset| {
+            [
+                tus,
+                ("Content-Type", "application/offset+octet-stream"),
+                ("Upload-Offset", offset),
+                ("Idempotency-Key", id),
+            ]
+        };
+        check("PATCH", &one, Some("author"), &part("0"), &bytes[..9], 204);
+        check("PATCH", &one, Some("author"), &part("0"), &bytes[..9], 409);
+        let done = check("PATCH", &one, Some("author"), &part("9"), &bytes[9..], 200);
+        assert_eq!(done["data"]["file"]["filename"], name, "{done}");
+        if route == "/media" {
+            check(
+                "DELETE",
+                &format!("/media/{}", done["data"]["file"]["id"]),
+                Some("editor"),
+                &[],
+                b"",
+                200,
+            );
+        }
+    }
 
     // Media: the library's rows, uploads and edits.
     let png = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();

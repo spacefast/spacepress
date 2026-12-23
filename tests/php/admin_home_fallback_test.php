@@ -62,6 +62,25 @@ $create_page = array( 'path' => '/types/page/new', 'label' => 'New Page' );
 check( 'Home lets an editor create the first page', in_array( $create_page, $bootstrap['homeActions'], true ) );
 $site->actAs( 'author' );
 check( 'a post author cannot create pages from Home', ! in_array( '/types/page/new', array_column( sp_admin_home_data( $sp_admin_menu )['homeActions'], 'path' ), true ) );
+// WordPress reads a signed-in viewer's saved preferences on every page, which builds their Home layout.
+$lookups = static function ( callable $fn ): array {
+	$seen  = array();
+	$watch = static function ( string $sql ) use ( &$seen ): string {
+		if ( str_contains( $sql, "post_type = 'post'" ) ) {
+			$seen[] = $sql;
+		}
+		return $sql;
+	};
+	add_filter( 'query', $watch );
+	$fn();
+	remove_filter( 'query', $watch );
+	return $seen;
+};
+$viewed = static fn () => get_user_meta( get_current_user_id(), $GLOBALS['wpdb']->get_blog_prefix() . 'persisted_preferences', true );
+foreach ( array( 'subscriber', 'author' ) as $role ) {
+	$site->actAs( $role );
+	eq( "a page viewed by a signed-in $role does not look for posts", $lookups( $viewed ), array() );
+}
 wp_set_current_user( 1 );
 wp_insert_post( array( 'post_type' => 'page', 'post_title' => 'Studio', 'post_status' => 'draft' ) );
 $post_id = wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'News', 'post_status' => 'publish' ) );
@@ -72,6 +91,23 @@ sp_admin_register_menu_items();
 $with_page = sp_admin_get_admin_menu_items();
 check( 'an authored post adds Posts to the sidebar', in_array( '/types/post/list', array_column( $with_page, 'to' ), true ) );
 check( 'saving a draft adds Pages to the sidebar', in_array( '/types/page', array_column( $with_page, 'to' ), true ) );
+$menu = static function (): array {
+	$GLOBALS['sp_admin_menu_items'] = array();
+	sp_admin_register_menu_items();
+	return array_column( sp_admin_get_admin_menu_items(), 'to' );
+};
+$ids  = static fn (): array => array_column( \SpacePress\Wp\Editing::describe()['destinations'], 'id' );
+wp_trash_post( $post_id );
+check( 'trashing the last authored post takes Posts away', ! in_array( '/types/post/list', $menu(), true ) && ! in_array( 'post', $ids(), true ), $ids() );
+wp_untrash_post( $post_id );
+check( 'restoring it brings Posts back', in_array( '/types/post/list', $menu(), true ) && in_array( 'post', $ids(), true ), $ids() );
+$site->actAs( 'author' );
+check( 'an author sees Posts too', in_array( 'post', $ids(), true ), $ids() );
+$site->actAs( 'subscriber' );
+check( 'a subscriber does not', ! in_array( 'post', $ids(), true ), $ids() );
+wp_set_current_user( 1 );
+wp_delete_post( $post_id, true );
+check( 'deleting it takes Posts away again', ! in_array( '/types/post/list', $menu(), true ) && ! in_array( 'post', $ids(), true ), $ids() );
 eq( 'Home still has a single page shortcut', array_count_values( array_column( sp_admin_home_data( $with_page )['homeActions'], 'path' ) )['/types/page/new'] ?? 0, 1 );
 $doc  = new DOMDocument();
 $doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET );

@@ -13,6 +13,7 @@ import { useMediaQuery, useMergeRefs, useRefEffect, usePrevious } from '@wordpre
 import '../media-modal';
 import './content-fields-panel';
 import './field-binding-revision';
+import './block-fields';
 import { LayoutImage } from './layout-images';
 import { PageNavigation, usePageCanvas } from './page-canvas';
 import { InteractExit, useCanvasMode } from './canvas-mode';
@@ -20,6 +21,7 @@ import './style.scss';
 import { useNavigateToEntity } from './use-navigate-to-entity';
 import useIconLabelsPreference from './use-icon-labels-preference';
 import { useRedirectOnSave } from './use-redirect-on-save';
+import { useStaleSaveNotice } from './use-stale-save-notice';
 
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs */
 const { Editor, FullscreenMode, BackButton, PreferencesModal } =
@@ -109,6 +111,7 @@ function SiteEditor( {
 	const editLink = requestedEditLink ?? entityEditorPath(postType, postId);
 	useIconLabelsPreference();
 	useRedirectOnSave( postType, postId, entityEditorPath );
+	useStaleSaveNotice( postType, postId );
 	const navigate = useNavigate();
 	const iframeBodyRef = useRef< HTMLElement >();
 	const inertRef = useRefEffect(
@@ -190,7 +193,7 @@ function SiteEditor( {
 		return null;
 	}
 	return (
-		<div ref={ revisionsRef } className="spacepress-admin-site-editor" data-fixed-page={ canvas.fixed || undefined }>
+		<div ref={ revisionsRef } className="spacepress-admin-site-editor" data-fixed-page={ canvas.fixed || undefined } data-editor-mode={ canvas.mode }>
 			<Editor
 				postType={ postType }
 				postId={ postId }

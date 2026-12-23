@@ -42,9 +42,12 @@ add an interactive island.
 
 Export `const search = { page: f.integer().default(1) }` to parse a typed
 query parameter. Use `PageProps<typeof search>` to infer the parsed values.
-A missing optional search value becomes `null`. Search fields accept scalar
-columns and literal defaults. Validate values in the page. The router rejects
-fields with `.validate()` or a default callback.
+A name you declare is your page's, even one WordPress also uses, such as
+`?tag=` or `?page=` on the front page. If the address also has a WordPress name
+you don't declare, such as `?feed=`, WordPress answers it. `?rest_route=` is
+always WordPress's. A missing optional search value becomes `null`. Search
+fields accept scalar columns and literal defaults. Validate values in the page.
+The router rejects fields with `.validate()` or a default callback.
 Use `export const access = "authenticated"` to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
@@ -636,6 +639,8 @@ export function Attach() {
 ```
 
 An `onDrop` handler can read `event.dataTransfer.files` too. The bucket's `create` rule decides who may upload.
+
+A third argument takes `filename`, `onProgress`, `signal` and `uploadId`. The upload [continues after a dropped connection](/docs/core/actions-jobs-routes#continue-an-interrupted-upload).
 
 ### Browser code in handlers and effects
 

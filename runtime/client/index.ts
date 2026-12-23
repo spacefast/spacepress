@@ -12,7 +12,11 @@
 // page it asks WordPress for them.
 
 import { SCHEMA } from "./schema.ts";
+import { createSession, nonceExpired, pageData } from "./session.ts";
+import type { SpacePressSessionData } from "./session.ts";
 import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
+import { sendFile } from "./uploads.ts";
+import type { SpacePressUploadOptions, SpacePressUploadSend } from "./uploads.ts";
 
 export type * from "./types.ts";
 export { SCHEMA };
@@ -246,16 +250,19 @@ export interface MediaQuery {
 export interface MediaClient {
   list(q?: MediaQuery): Promise<Media[]>;
   get(id: number): Promise<Media>;
-  /** `multipart/form-data` with fields `file` and `alt`. */
-  upload(file: Blob, opts?: { alt?: string; filename?: string }): Promise<Media>;
+  /** Continues after a dropped connection and stores the file once. `opts` can report progress, stop it and name it for later. */
+  upload(file: Blob, opts?: { alt?: string } & SpacePressUploadOptions): Promise<Media>;
   /** Editors only. A new `focal` point (0..1 from the top-left) regenerates every `cover` size. */
   update(id: number, patch: { alt?: string | null; focal?: { x: number; y: number } | null }): Promise<Media>;
   delete(id: number): Promise<Media>;
 }
 
 export interface FileBucketClient {
-  /** `multipart/form-data` field `file`; the bucket's `accept`, `maxBytes` and `create` rule apply. */
-  upload(file: Blob, opts?: { filename?: string }): Promise<PrivateFile>;
+  /**
+   * The bucket's `accept`, `maxBytes` and `create` rule apply. Continues after a dropped connection and
+   * stores the file once. `opts` can report progress, stop it and name it for later.
+   */
+  upload(file: Blob, opts?: SpacePressUploadOptions): Promise<PrivateFile>;
   /** The row with a fresh `url`: a signed download link valid for 5 minutes. */
   get(id: number): Promise<PrivateFile>;
   delete(id: number): Promise<PrivateFile>;
@@ -721,39 +728,10 @@ function restUrl(root: string, route: string, query?: string): string {
 }
 
 /**
- * What a SpacePress page prints for the client (`SpacePress\Islands::clientData`): the REST root as a
- * path on the site, the app API's namespace, and a signed-in visitor's REST nonce. A signed-out page
- * (cached, prebuilt, exported) has no nonce. Read once per client.
- */
-interface PageData {
-  root?: string;
-  api?: string;
-  sse?: boolean;
-  nonce?: string;
-  nonceEndpoint?: string;
-  /** Proof that the nonce belongs to the WordPress login session that rendered the page. */
-  nonceSession?: string;
-  /** The account the client keeps to (0: a static page opened signed out); the server refuses its requests as any other. */
-  user?: number;
-}
-function pageData(): PageData | null {
-  // The script element WordPress prints, by tag and type as well as id: post content may carry an
-  // element with the same id (kses allows `id`), which getElementById would find first.
-  const doc = (globalThis as { document?: { querySelector(selector: string): { textContent: string | null } | null } }).document;
-  return parseObject(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent) as PageData | null;
-}
-
-/** Where a page that prints no data asks for it (`SpacePress\Islands::client_session`). */
-const CLIENT_SESSION = "/wp-admin/admin-ajax.php?action=spacepress_client";
-
-/**
  * A route of the app API is written `app:/me` until it is sent: a static page learns the API's
  * namespace with its first request.
  */
 const API = "app:";
-
-/** `url` as no cache or service worker has stored it: an earlier answer may be another account's. */
-const unstored = (url: string) => `${url}${url.includes("?") ? "&" : "?"}_=${randomString(9)}`;
 
 /** How core's run route takes an ability: GET when readonly, DELETE when destructive and idempotent, else POST. */
 interface Annotations {
@@ -769,8 +747,12 @@ interface Annotations {
 interface Send {
   query?: URLSearchParams;
   json?: unknown;
-  form?: FormData;
+  /** A body sent as it is. */
+  form?: FormData | ArrayBuffer;
+  headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** A read whose answer names the account: a cached page asks for its own first, as before a write. */
+  account?: boolean;
   /** Optional per-request capture of piggybacked `X-SpacePress-Revisions` headers. */
   onRevisions?: (revs: Record<string, number>) => void;
   /** Token and guest endpoints: no held Bearer, no refresh or guest retry. */
@@ -850,29 +832,40 @@ function authError(status: number, code: string, detail: string): SpacePressErro
 const refreshes = new Map<string, Promise<boolean>>();
 
 export function createClient(options: ClientOptions = {}): Client {
-  // Where the client calls: `url` when given; else the REST root and API namespace a SpacePress page
-  // prints for it (whatever credential the client brings: `auth`, `headers`).
-  const usesSite = options.wordpress !== false && options.url === undefined;
-  // The page's own REST nonce only for a client that brings no credential of its own;
-  // `wordpress: true` asks for it explicitly.
-  const cookie = usesSite && (options.wordpress === true || (options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined));
   const givenApi = options.api === undefined ? undefined : "/" + options.api.replace(/^\/+|\/+$/g, "");
   const given = givenApi !== undefined && options.url !== undefined ? { root: options.url, api: givenApi } : null;
   let { root, api } = given ?? endpoints(options.url ?? "/wp-json");
-  let site: PageData | null = null;
-  let nonce = options.nonce;
-  let pageNonce = false;
-  function useSite(data: PageData | null): void {
-    site = data;
+  // The browser's WordPress login, for a client that brings no credential of its own (`wordpress: true`
+  // asks for it explicitly) and calls the page's own origin. Null for every other client.
+  const session = options.wordpress === true || (options.wordpress !== false && options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined)
+    ? createSession({
+        root: options.url === undefined ? undefined : root,
+        me: () => restUrl(root, `${api}/me`),
+        fetch: (input, init) => doFetch(input, init),
+        error: (status, code, detail, cause) => (status !== 0 ? authError(status, code, detail) : cause === undefined ? networkError(detail) : failure(detail, cause)),
+        onData: (data) => {
+          asked = true;
+          useSite(data);
+          // An event stream opened before the account was known is opened again as that account.
+          if (sseRestart !== null) syncTransport();
+          else connect();
+        },
+      })
+    : null;
+  /** Nothing is sent, and no event stream opened, before WordPress was asked whose session this is. */
+  let asked = session === null || session.data !== null;
+  /** Without `url`, the client calls the REST root and API namespace the page or WordPress names. */
+  function useSite(data: SpacePressSessionData | null): void {
+    if (options.url !== undefined) return;
     if (typeof data?.root === "string" && data.root !== "") root = data.root;
     if (givenApi !== undefined) api = givenApi;
     else if (typeof data?.api === "string" && data.api.startsWith("/")) api = data.api;
-    if (cookie) nonce ??= data?.nonce;
-    pageNonce = cookie && nonce !== undefined && nonce === data?.nonce;
   }
-  useSite(usesSite ? pageData() : null);
-  /** A static page: nothing is sent before WordPress has said whose session this is. */
-  let unasked = cookie && site === null;
+  // A client with its own credential still reads where the page's API is.
+  const site = session?.data ?? (options.wordpress === false || options.url !== undefined ? null : pageData());
+  useSite(site);
+  const pageNonce = () => (options.nonce === undefined || options.nonce === site?.nonce ? session?.nonce : undefined);
+  const currentNonce = () => pageNonce() ?? options.nonce;
   const hasAuthHeader = Object.keys(options.headers ?? {}).some((k) => k.toLowerCase() === "authorization");
   // Session storage is keyed as before the client ran abilities: by `url`, else the default API URL.
   const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
@@ -935,39 +928,14 @@ export function createClient(options: ClientOptions = {}): Client {
     try {
       return { res, parsed: text === "" ? undefined : JSON.parse(text) };
     } catch {
-      throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      const error = networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      // Something in front of the site answered: what it refused is in the status alone.
+      throw res.ok ? error : Object.assign(error, { cause: { status: res.status } });
     }
   }
 
-  let sessionRequest: Promise<void> | null = null;
-  /**
-   * Asks WordPress for what a rendered page prints, once per client. A server that has no such answer
-   * (an exported site, an older runtime) leaves the client a visitor. Anything else (offline, a
-   * service worker's fallback page, an access gate) fails the request, which is never sent as a
-   * visitor's instead, and the next request asks again.
-   */
-  function askSession(): Promise<void> {
-    return (sessionRequest ??= (async () => {
-      let res: Response;
-      let text: string;
-      try {
-        res = await doFetch(unstored(CLIENT_SESSION), { credentials: "same-origin", mode: "same-origin", cache: "no-store", redirect: "manual" });
-        text = await res.text();
-      } catch (e) {
-        throw failure("WordPress session", e);
-      }
-      const data = res.ok ? (parseObject(text) as PageData | null) : null;
-      if (typeof data?.root === "string") useSite(data);
-      else if (![400, 404, 405].includes(res.status)) throw networkError(`WordPress session: unexpected answer (HTTP ${res.status})`);
-      unasked = false;
-      connect();
-    })().finally(() => {
-      sessionRequest = null;
-    }));
-  }
-
   /** A held Bearer authenticates on its own. An explicit nonce is sent as given. */
-  const sendsNonce = (tokens: Held | null) => nonce !== undefined && (options.nonce !== undefined || !tokens);
+  const sendsNonce = (tokens: Held | null) => currentNonce() !== undefined && (options.nonce !== undefined || !tokens);
   /** `unauthenticated` from the app API; Identity's own `invalid_token` from any other REST route (core's ability run route), for a Bearer that has expired. */
   const bearerExpired = (error: SpacePressError) => error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token");
   /** Refresh the Bearer a request sent, only while the session that sent it is still the current one. */
@@ -983,41 +951,38 @@ export function createClient(options: ClientOptions = {}): Client {
   async function exchange(method: string, route: string, send: Send, retried: boolean, early?: (res: Response) => boolean) {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-    if (unasked) await askSession();
+    // A `_live` POST is a read.
+    if (session && !session.known) await session.ready((send.account || (method !== "GET" && route !== `${API}/_live`)) && !send.anonymous && !held() && !hasAuthHeader, send.signal);
     const path = appRoute(route);
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = send.anonymous ? null : held();
     const started = currentSid();
     if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
     const sendNonce = sendsNonce(tokens);
-    if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
+    const nonce = sendNonce ? currentNonce() : undefined;
+    if (nonce !== undefined) headers["x-wp-nonce"] = nonce;
     if (typeof body === "string") headers["content-type"] = "application/json";
-    for (const [k, v] of Object.entries(options.headers ?? {})) headers[k.toLowerCase()] = v;
+    for (const [k, v] of Object.entries({ ...send.headers, ...options.headers })) headers[k.toLowerCase()] = v;
 
-    if (cookie && site?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(site.user);
+    if (session?.data?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(session.data.user);
 
     const init: RequestInit = { method, headers, body, ...(send.signal ? { signal: send.signal } : {}) };
     if (sendNonce) init.credentials = "same-origin";
     else if (tokens) init.credentials = "omit";
-    const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
+    else if (session && !headers.authorization) init.credentials = session.credentials;
+    const sentPageNonce = nonce !== undefined && pageNonce() === nonce && headers["x-wp-nonce"] === nonce;
     const address = restUrl(root, path, send.query?.toString());
     const label = `${method} ${path}`;
     let { res, parsed } = await call(address, init, label, early);
-    // The app API puts WordPress's nonce error code in a header.
-    const expired = res.status === 403 && (
-      (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce") || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce"
-    );
-    if (expired && sentPageNonce && !retried && currentSid() === started) {
-      const fresh = await freshNonce();
-      if (fresh !== null && currentSid() === started) {
-        nonce = fresh;
-        headers["x-wp-nonce"] = fresh;
+    if (session && sentPageNonce && !retried && currentSid() === started && nonceExpired(res, parsed)) {
+      if ((await session.renew()) && currentSid() === started) {
+        headers["x-wp-nonce"] = session.nonce as string;
         ({ res, parsed } = await call(address, init, label, early));
         retried = true;
       }
     }
     const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
-    if (renewed) nonce = renewed;
+    if (session && renewed) session.nonce = renewed;
     // Only a 401 for the Bearer this client holds is ours to repair, and only for the identity
     // that sent it: after a sign-in or sign-out in between, the request fails as it was sent.
     const bearer = tokens !== null && headers.authorization === `Bearer ${tokens.accessToken}` ? tokens : null;
@@ -1052,27 +1017,6 @@ export function createClient(options: ClientOptions = {}): Client {
       }
     }
     throw error;
-  }
-
-  /** The server issues a fresh nonce only while the page's WordPress login session is active. */
-  async function freshNonce(): Promise<string | null> {
-    const endpoint = site?.nonceEndpoint;
-    const session = site?.nonceSession;
-    if (typeof endpoint !== "string" || typeof session !== "string") return null;
-    try {
-      const res = await doFetch(unstored(endpoint), {
-        credentials: "same-origin",
-        mode: "same-origin",
-        cache: "no-store",
-        headers: { "x-spacepress-rest-session": session },
-      });
-      if (res.status === 409) throw authError(409, "session_changed", "The WordPress login session changed. Reload the page.");
-      const text = res.ok ? (await res.text()).trim() : "";
-      return /^[a-z0-9]{10}$/i.test(text) ? text : null;
-    } catch (error) {
-      if (error instanceof SpacePressError) throw error;
-      return null;
-    }
   }
 
   /** A route's answer: an ability's own output, or SpacePress's `{ data }` envelope. */
@@ -1289,7 +1233,7 @@ export function createClient(options: ClientOptions = {}): Client {
     // An app built before `<app>/me` was the signed-in user may have its own `me` action; its
     // `auth.me()` reads the app API's `/me` instead.
     // The app API's `/me`: the user with their member row's fields on it, as before abilities.
-    me: () => request<User | null>("GET", `${API}/me`),
+    me: () => request<User | null>("GET", `${API}/me`, { account: true }),
     async signOut(opts = {}) {
       const current = held();
       const from = currentSid();
@@ -1361,14 +1305,14 @@ export function createClient(options: ClientOptions = {}): Client {
   let sseReconnects = 0;
   let sseRestart: (() => void) | null = null;
   const sseWanted = (): boolean =>
-    !unasked &&
+    asked &&
     !sseDisabled &&
     !held() &&
     !hasAuthHeader &&
     rtOpts.transport === undefined &&
     !registry().transport &&
     typeof EventSourceCtor === "function" &&
-    (rtOpts.sse === true || (rtOpts.sse !== false && site?.sse === true));
+    (rtOpts.sse === true || (rtOpts.sse !== false && (session?.data ?? site)?.sse === true));
   const createSseTransport = (): RealtimeTransport => ({
     connect(deliverNotice, setStatus) {
       let source: EventSourceLike | null = null;
@@ -1405,6 +1349,7 @@ export function createClient(options: ClientOptions = {}): Client {
         const topicsParam = names.map((t) => `${t}:${map[t] ?? 0}`).join(",");
         const params = new URLSearchParams({ topics: topicsParam });
         const sendCreds = sendsNonce(held());
+        const nonce = currentNonce();
         if (sendCreds && nonce !== undefined) params.set("_wpnonce", nonce);
         const url = restUrl(root, appRoute(`${API}/_events`), params.toString());
         source = new EventSourceCtor(url, sendCreds ? { withCredentials: true } : undefined);
@@ -2483,12 +2428,39 @@ export function createClient(options: ClientOptions = {}): Client {
     };
   }
 
-  /** A multipart upload to one of SpacePress's REST routes (abilities carry no files). */
-  const upload = (route: string, file: Blob, fields: Record<string, string>, filename?: string) => {
-    const form = new FormData();
-    form.append("file", file, filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload"));
-    for (const [k, v] of Object.entries(fields)) form.append(k, v);
-    return request("POST", route, { form });
+  /** An upload to one of SpacePress's REST routes (abilities carry no files), all of it as the visitor who began it. */
+  const upload = async (route: string, file: Blob, given: SpacePressUploadOptions, fields?: Record<string, string>) => {
+    const opts = { ...given };
+    const from = currentSid();
+    /** Someone signed out stays that until the end, also when another write makes them a guest meanwhile. */
+    let visitor = !held();
+    const anonymous = visitor;
+    // Whose session this is comes before the upload: not knowing it is no dropped connection.
+    if (session && !held() && !hasAuthHeader) await session.ready(true, opts.signal);
+    const guest = () => anonymous && currentSid() === guestSid && guestFromSid === from;
+    const send: SpacePressUploadSend = async ({ path, method, headers, body, signal }) => {
+      if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+      const answer = () => request<{ data?: unknown } | null>(method, route + path, { headers, form: body, signal, raw: true, anonymous: visitor }).then((a) => a?.data);
+      try {
+        return await answer();
+      } catch (e) {
+        if (hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+        if (!visitor && currentSid() === from && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+          // Begun in an earlier call, before this visitor became a guest: it is finished as it was begun.
+          visitor = true;
+          return answer();
+        }
+        if (!visitor || !authOpts.guests || !bearerExpired(e)) throw e;
+        // The bucket takes nobody signed out, so nothing was begun: the whole upload is the guest's.
+        if (!held()) await startGuest(from).catch(() => undefined);
+        if (!guest()) throw e;
+        visitor = false;
+        return answer();
+      }
+    };
+    return sendFile(send, file, opts, fields).catch((e: unknown) => {
+      throw e instanceof Error && !(e instanceof SpacePressError) && (e as { code?: unknown }).code === "network" ? networkError(e.message) : e;
+    });
   };
 
   const client: Json = {
@@ -2497,7 +2469,7 @@ export function createClient(options: ClientOptions = {}): Client {
     media: {
       list: (q?: Json) => request("GET", `${API}/media`, { query: listParams(q) }),
       get: (id: number) => request("GET", `${API}/media/${seg(id)}`),
-      upload: (file: Blob, opts: { alt?: string; filename?: string } = {}) => upload(`${API}/media`, file, opts.alt !== undefined ? { alt: opts.alt } : {}, opts.filename),
+      upload: (file: Blob, opts: { alt?: string } & SpacePressUploadOptions = {}) => upload(`${API}/media`, file, opts, opts.alt !== undefined ? { alt: opts.alt } : {}),
       update: (id: number, patch: unknown) => request("PATCH", `${API}/media/${seg(id)}`, { json: patch }),
       delete: (id: number) => request("DELETE", `${API}/media/${seg(id)}`),
     },
@@ -2505,7 +2477,7 @@ export function createClient(options: ClientOptions = {}): Client {
       SCHEMA.buckets.map((bucket: string) => [
         bucket,
         {
-          upload: (file: Blob, opts: { filename?: string } = {}) => upload(`${API}/files/${seg(bucket)}`, file, {}, opts.filename),
+          upload: (file: Blob, opts: SpacePressUploadOptions = {}) => upload(`${API}/files/${seg(bucket)}`, file, opts),
           get: (id: number) => request("GET", `${API}/files/${seg(bucket)}/${seg(id)}`),
           delete: (id: number) => request("DELETE", `${API}/files/${seg(bucket)}/${seg(id)}`),
         },

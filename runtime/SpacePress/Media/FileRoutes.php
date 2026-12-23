@@ -14,6 +14,7 @@ use SpacePress\Viewer;
  *   POST   /files/{bucket}                 multipart `file` → 201 row with a signed url
  *   POST   /files/{bucket}/upload          authenticated upload specification → signed PUT URL
  *   PUT    /files/{bucket}/upload?grant=&sig=   exact raw bytes → idempotent file receipt
+ *   *      /files/{bucket}/tus[/{uploadId}] an upload in parts that continues after a drop ({@see ResumableUpload})
  *   GET    /files/{bucket}/{id}            → row with a fresh signed url (bucket read rule)
  *   DELETE /files/{bucket}/{id}            → row (bucket delete rule); file columns holding it are nulled
  *   GET/HEAD /files/{bucket}/{id}/download?exp=&sig=   streams the bytes; the signature is the only grant
@@ -21,9 +22,9 @@ use SpacePress\Viewer;
 final class FileRoutes {
 
 	/** @return array{int, mixed}|Response */
-	public static function dispatch( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form ): array|Response {
+	public static function dispatch( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form, array $headers = array() ): array|Response {
 		$n      = count( $segments );
-		$bucket = $segments[1] ?? '';
+		$bucket = (string) ( $segments[1] ?? '' );
 		if ( $n < 2 || $n > 4 || ! isset( Files::buckets()[ $bucket ] ) ) {
 			throw HttpError::notFound( $n < 2 ? 'No such files route' : "Unknown file bucket '$bucket'" );
 		}
@@ -31,8 +32,17 @@ final class FileRoutes {
 			App::allow( $method, array( 'POST' ) );
 			[$tmp, $filename] = Files::uploaded( $files );
 			$key              = is_string( $form['key'] ?? null ) && '' !== $form['key'] ? $form['key'] : null;
+			$upload_id        = ResumableUpload::key( $headers );
+			if ( null !== $upload_id ) {
+				$spec = array( 'filename' => $filename ) + ( null === $key ? array() : array( 'key' => $key ) );
+
+				return array( 201, ResumableUpload::once( new BucketTarget( $bucket ), $upload_id, $tmp, $spec, $viewer ) );
+			}
 
 			return array( 201, Files::upload( $bucket, $tmp, $filename, $viewer, key: $key ) );
+		}
+		if ( 'tus' === $segments[2] ) {
+			return ResumableUpload::dispatch( new BucketTarget( $bucket ), $method, array_slice( $segments, 3 ), $body, $viewer, $headers );
 		}
 		if ( 3 === $n && 'upload' === $segments[2] ) {
 			App::allow( $method, array( 'POST', 'PUT' ) );

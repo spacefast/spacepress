@@ -9,9 +9,15 @@ $header-height: variables.$header-height;
 	position: relative;
 }
 
-// A TSX page has one locked block and no insertion points.
-.spacepress-admin-site-editor[data-fixed-page] .editor-document-tools__inserter-toggle {
+// Content mode locks the layout, so the inserter has nothing to offer.
+.spacepress-admin-site-editor[data-editor-mode="content"] .editor-document-tools__inserter-toggle {
 	display: none !important; // Override Gutenberg’s button display in all toolbar states.
+}
+
+// Its card and toolbar only repeat the page's name and a lock nobody can open.
+.spacepress-admin-site-editor[data-fixed-page] {
+	.block-editor-block-inspector > .block-editor-block-card,
+	.block-editor-block-contextual-toolbar { display: none; }
 }
 
 .spacepress-admin-site-editor .interface-interface-skeleton {

@@ -62,6 +62,10 @@ add_filter('sp_ability_operations', static function (array $ops, string $app): a
     $ops[] = ['name' => "$app/plugin-hidden", 'op' => 'action', 'agents' => false, 'spacepress' => [], 'label' => 'Hidden', 'description' => 'A plugin operation',
         'input' => ['type' => 'object', 'default' => []], 'output' => [], 'annotations' => ['readonly' => true, 'idempotent' => true],
         'rule' => [['role' => 'anyone'], 'read', 'x'], 'run' => static fn (): int => 1];
+    // `client: true` gives a hidden operation a run route, but a later one can't open an earlier one of the same name.
+    $hidden = $ops[array_key_last($ops)];
+    $ops[] = ['name' => "$app/plugin-client", 'client' => true] + $hidden;
+    $ops[] = ['name' => "$app/plugin-hidden", 'client' => true, 'run' => static fn (): int => 2] + $hidden;
     return $ops;
 }, 10, 2);
 // A host that signs people in itself, with no WordPress login cookie.
@@ -296,6 +300,7 @@ eq( 'the run route in another case is the same run route, and answers private', 
 // it gets no run route (the mu-plugin above registers `blog/plugin-hidden`).
 eq( 'a plugin\'s hidden operation is not served at the run route', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/plugin-hidden/run' ) )->get_status(), 404 );
 eq( 'it is registered all the same', wp_has_ability( 'blog/plugin-hidden' ), true );
+eq( 'a plugin\'s hidden operation marked for the client is served there', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/plugin-client/run' ) )->get_status(), 200 );
 // An Identity session cookie (where the host turns it on) signs in a run of the app's own operations,
 // as on the app API; another plugin's run route, or a feature's hidden operation, stays out.
 eq(
@@ -423,5 +428,20 @@ eq( 'nor does signing out', $me( $session ), array( 409, 'session_changed' ) );
 eq( 'a page opened signed out does not become the next person\'s', $me( array_merge( $host( 'editor' ), array( 'X-SpacePress-User: 0' ) ) ), array( 409, 'session_changed' ) );
 eq( 'an application password is its own account, whatever the page\'s', $me( array_merge( $session, array( 'Authorization: Basic ' . base64_encode( $wp->appPassword( 'admin' ) ) ) ) ), array( 200, $wp->userId( 'admin' ) ) );
 eq( 'a request that names no account is unaffected', $me( $host( 'admin' ) ), array( 200, $wp->userId( 'admin' ) ) );
+
+// A cached page asks with its age before its first write. SpacePress can't tell when a host's own sign-in
+// began, so one that replaced another before that write is taken for the page's; from then on it is held to it.
+$http = curl_init( admin_url( 'admin-ajax.php?action=spacepress_client&age=60' ) );
+curl_setopt_array(
+	$http,
+	array(
+		CURLOPT_HTTPHEADER     => $host( 'admin' ),
+		CURLOPT_RETURNTRANSFER => true,
+		CURLOPT_TIMEOUT        => 10,
+	)
+);
+$named = json_decode( (string) curl_exec( $http ), true )['user'] ?? null;
+eq( 'a cached page is told the account the host signs in now, whenever that began', array( curl_getinfo( $http, CURLINFO_RESPONSE_CODE ), $named ), array( 200, $wp->userId( 'admin' ) ) );
+eq( 'and its later writes are held to that account', $me( array_merge( $host( 'editor' ), array( 'X-SpacePress-User: ' . $named ) ) ), array( 409, 'session_changed' ) );
 
 finish( 'abilities' );

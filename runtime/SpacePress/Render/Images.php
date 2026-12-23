@@ -99,7 +99,7 @@ final class Images {
 		} catch ( \Throwable $error ) {
 			error_log( 'SpacePress image failed: ' . $error::class );
 		}
-		Cache::send( Cache::PRIVATE );
+		Cache::guard( Cache::PRIVATE, false );
 		header( 'X-Content-Type-Options: nosniff' );
 		if ( null === $bytes ) {
 			status_header( $status );

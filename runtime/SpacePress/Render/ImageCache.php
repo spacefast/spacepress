@@ -151,7 +151,7 @@ final class ImageCache {
 		$db   = $store->db;
 		$slot = self::slot( $image );
 		$dir  = self::directory();
-		if ( null === $dir || strlen( $image ) > 2046 || ! Cache::shareable( $image, array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
+		if ( null === $dir || Cache::asked() || strlen( $image ) > 2046 || ! Cache::shareable( $image, array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
 			$before = self::versions( $db, $slot );
 			$bytes  = $generate();
 			return self::versions( $db, $slot ) === $before ? $bytes : null;
@@ -175,7 +175,8 @@ final class ImageCache {
 					if ( null === $bytes ) {
 						return null;
 					}
-					$recorded = self::record( $file, $image, $reads, $also );
+					// A template that asked for no caching is drawn for this request alone.
+					$recorded = ! Cache::asked() && self::record( $file, $image, $reads, $also );
 					$current  = self::versions( $db, $slot );
 					if ( $before !== $current[0] ) {
 						return null;

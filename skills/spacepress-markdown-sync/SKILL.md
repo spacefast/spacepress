@@ -36,7 +36,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.5+). Requires the 
 
 2. Keep front matter schema-valid and avoid raw HTML comments (`<!-- ... -->`) inside Markdown bodies. Each synced record keeps an immutable `uid` so renames and slug changes stay linked — never reuse a deleted record's `uid` for a brand-new file.
 
-   In a `**` folder tree, a file's path sets its record's slug, and an `index.md` takes its folder's name. With a flat glob such as `content/posts/*.md`, sync renames files after their records' slugs; either way a record without a usable slug is named `<uid>.md`, so list the folder again after a sync.
+   In a `**` folder tree, folder and file names set the slugs, and a subfolder's `index.md` stands for that folder. Sync may rename files, so list the folder again after a sync.
 
 3. Check sync state and perform a 3-way merge:
 

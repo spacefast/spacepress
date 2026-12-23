@@ -178,7 +178,7 @@
 					} else if (live) {
 						shown.current = key;
 						// Undo can bring back the same HTML over text the browser has changed.
-						setState((s) => ({ html, error: false, renders: s.renders + 1 }));
+						setState((s) => ({ html, key, error: false, renders: s.renders + 1 }));
 					}
 				}, failed);
 			}, state.html === null ? 0 : 300);
@@ -314,12 +314,14 @@
 			const update = (path, value) =>
 				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? inline.cleared(fields, path, spec.required) : value, spec.required));
 
-			// The sidebar and Undo can move the item a popover belongs to.
-			const before = useRef(attributes);
+			// The props the canvas shows, then each change since. An island shows a change at once.
+			const changes = useRef([props]);
 			useLayoutEffect(() => {
-				const old = before.current;
-				before.current = attributes;
-				const stay = (current) => (current && movedItem(current.path, fields, old, attributes) ? null : current);
+				const old = changes.current.at(-1);
+				const undone = JSON.stringify(changes.current[0]) === JSON.stringify(props);
+				changes.current = adapter || undone ? [props] : [...changes.current, props];
+				// The sidebar and Undo can move the item a popover belongs to.
+				const stay = (current) => (current && movedItem(current.path, fields, old, props) ? null : current);
 				setLink(stay);
 				setItem(stay);
 			}, [attributes]);
@@ -339,6 +341,7 @@
 				if (adapter || !node || preview.html === null) {
 					return;
 				}
+				changes.current = changes.current.slice(changes.current.findLastIndex((entry) => JSON.stringify(entry) === preview.key));
 				// Annotated in an inert template first, so no marked URL is ever fetched.
 				const template = node.ownerDocument.createElement('template');
 				template.innerHTML = preview.html;
@@ -468,6 +471,12 @@
 				const path = text?.dataset.spEdit || picture?.dataset.spEditMedia || url?.dataset.spEditUrl;
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
+				// The canvas still shows the item where it was, so this path is another item's by now.
+				if ((path || itemPath) && changes.current.some((now, i) => i && movedItem(path || itemPath, fields, changes.current[i - 1], now))) {
+					setLink(null);
+					setItem(null);
+					return;
+				}
 				const chosen = path || itemPath || target.closest('[data-sp-edit-source]')?.dataset.spEditSource;
 				// On a React page, other text is set in the code, or is a field the preview could not mark.
 				const shown = spec.editableTsx ? Array.from(target.childNodes, (node) => (node.nodeType === 3 ? node.nodeValue : '')).join('').trim() : '';

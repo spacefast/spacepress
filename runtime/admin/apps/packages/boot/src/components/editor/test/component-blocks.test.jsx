@@ -476,6 +476,54 @@ describe( 'links and fixed text on a React page', () => {
 			expect( document.querySelector( '.sp-inline-item' ) ).toBeNull();
 		} );
 
+		it( 'edits nothing in an item that moved until the canvas shows where it went', async () => {
+			const first = () => document.querySelector( 'li a' );
+			const click = () => act( async () => { fireEvent.click( first() ); } );
+			const closed = () => {
+				expect( first() ).not.toHaveAttribute( 'contenteditable' );
+				expect( screen.queryByRole( 'button', { name: 'Edit link' } ) ).toBeNull();
+				expect( document.querySelector( '.sp-inline-item' ) ).toBeNull();
+			};
+			fireEvent.blur( first() );
+			await settle();
+			const server = apiFetch.getMockImplementation();
+			apiFetch.mockRejectedValue( new Error( 'offline' ) );
+			set( [ tiers[ 1 ], tiers[ 0 ] ] );
+			await click();
+			closed();
+			// A preview that fails leaves the old canvas in place.
+			await settle();
+			expect( first() ).toHaveTextContent( 'Solo' );
+			await click();
+			closed();
+			apiFetch.mockImplementation( server );
+			fireEvent.click( screen.getByRole( 'button', { name: 'Retry preview' } ) );
+			await settle();
+			expect( first() ).toHaveTextContent( 'Team' );
+			await click();
+			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Team' );
+		} );
+
+		it( 'edits an item again once Undo puts it back where the canvas shows it', async () => {
+			fireEvent.blur( document.querySelector( 'li a' ) );
+			await settle();
+			set( [ tiers[ 1 ], tiers[ 0 ] ] );
+			set( tiers );
+			await settle();
+			await act( async () => { fireEvent.click( document.querySelector( 'li a' ) ); } );
+			expect( screen.getByLabelText( 'Text' ) ).toHaveValue( 'Solo' );
+		} );
+
+		it( 'edits one item after another without waiting for the canvas', async () => {
+			apiFetch.mockRejectedValue( new Error( 'offline' ) );
+			for ( const [ i, value ] of [ [ 0, 'One' ], [ 1, 'Two' ], [ 0, 'Uno' ] ] ) {
+				await act( async () => { fireEvent.click( document.querySelectorAll( 'li a' )[ i ] ); } );
+				fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value } } );
+				expect( screen.getByLabelText( 'Text' ) ).toHaveValue( value );
+			}
+			await settle();
+		} );
+
 		it( 'keeps the link open while its own item changes', async () => {
 			fireEvent.change( screen.getByLabelText( 'Text' ), { target: { value: 'One' } } );
 			await settle();

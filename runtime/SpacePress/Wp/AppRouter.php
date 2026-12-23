@@ -1924,8 +1924,9 @@ final class AppRouter {
 	}
 
 	/**
-	 * Whether this viewer may open the page at this path, and only its code can change it. A page
-	 * with a parameter in its path shows data, and may have nothing at this path.
+	 * Whether the guards let this viewer open the page at this path, and only its code can change
+	 * it. The page isn't rendered, so it may still turn out not to be found. A page with a
+	 * parameter in its path shows data, and may have nothing at this path.
 	 */
 	public function edited_in_code( string $path, Viewer $viewer ): bool {
 		$route = $this->link_page( $path );

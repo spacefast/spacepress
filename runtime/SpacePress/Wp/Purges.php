@@ -141,6 +141,7 @@ final class Purges {
 			if ( self::listening() && $term instanceof \WP_Term ) {
 				$planned = self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy );
 				self::add( $plugin, array( ...self::listings( self::term_urls( self::with_feed_parent( $term ), $taxonomy ) ), ...$planned ) );
+				self::add( $plugin, Sitemap::app_purges( $plugin ), false );
 				self::term_written( $plugin, $term );
 			}
 		};
@@ -149,7 +150,7 @@ final class Purges {
 			'created_term',
 			static function ( int $termId, int $ttId, string $taxonomy ) use ( $plugin ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( self::listening() ) {
-					self::add( $plugin, self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy ), false );
+					self::add( $plugin, array( ...self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy ), ...Sitemap::app_purges( $plugin ) ), false );
 					$created = get_term( $termId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					// A term taking a feed address also changes the ancestor's page and feed
 					// link. term_urls() includes the ancestors of a hierarchical term.

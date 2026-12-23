@@ -424,16 +424,9 @@ final class Prebuilt {
 				}
 				continue;
 			}
-			$fn = $app['files'][ $route['page'] ]['staticParams'] ?? null;
-			if ( ! is_string( $fn ) ) {
-				continue;
-			}
-			\SpacePress\App::ensureFunction( $fn );
-			$callable = '\\SpacePressApp\\' . $fn;
-			$list     = Seam::asViewer( $anonymous, static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
-			foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
+			foreach ( self::static_paths( $plugin, $route ) as [$path] ) {
 				$urls[] = array(
-					'path'  => self::fill( $pattern, is_array( $params ) ? $params : array(), (string) $route['page'], $i ),
+					'path'  => $path,
 					'route' => (string) $route['id'],
 				);
 			}
@@ -542,6 +535,30 @@ final class Prebuilt {
 				$out[] = array( $path, $old );
 			}
 		} while ( count( $rows ) === 500 );
+		return $out;
+	}
+
+	/**
+	 * The URLs a dynamic page's `staticParams` lists, as a signed-out visitor, each with its parameters.
+	 *
+	 * @param array<string, mixed> $route
+	 * @return list<array{string, array<string, mixed>}>
+	 */
+	public static function static_paths( Plugin $plugin, array $route ): array {
+		$fn = $plugin->schema->app()['files'][ $route['page'] ]['staticParams'] ?? null;
+		if ( ! is_string( $fn ) ) {
+			return array();
+		}
+		$plugin->app();
+		\SpacePress\App::ensureFunction( $fn );
+		$callable = '\\SpacePressApp\\' . $fn;
+		$list     = Seam::asViewer( new Viewer( null ), static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
+		$out      = array();
+		foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
+			$params = is_array( $params ) ? $params : array();
+			$out[]  = array( self::fill( (string) $route['pattern'], $params, (string) $route['page'], $i ), $params );
+		}
+
 		return $out;
 	}
 

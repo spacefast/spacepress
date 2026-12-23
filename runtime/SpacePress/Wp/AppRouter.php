@@ -1457,6 +1457,33 @@ final class AppRouter {
 	}
 
 	/**
+	 * The head of the page a signed-out visitor gets at a path, by rendering it: null when the path is
+	 * reserved, guarded or another route's, and when the page answers notFound(), a redirect or an error.
+	 *
+	 * @param array<string, mixed> $route the route expected to answer
+	 * @return ?array<string, mixed>
+	 */
+	public function visitor_head( array $route, string $path ): ?array {
+		$match = $this->twin_route( home_url( $path ) );
+		if ( null === $match || $match['route']['id'] !== $route['id'] ) {
+			return null;
+		}
+		// What a shortcode echoes belongs to the page, not to the sitemap that asks.
+		$level = ob_get_level();
+		ob_start();
+		try {
+			return Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) );
+		} catch ( \Throwable ) {
+			return null;
+		} finally {
+			// PHP refuses to remove a buffer opened as not removable: stop there instead of trying forever.
+			while ( ob_get_level() > $level && ( ob_get_status()['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE ) ) {
+				ob_end_clean();
+			}
+		}
+	}
+
+	/**
 	 * Whether a URL is a `sp/app/` page anyone may see, so whether it has a Markdown twin: a
 	 * page route (not a handler), without a page or layout guard.
 	 */
@@ -2018,6 +2045,7 @@ final class AppRouter {
 			'lang'       => static fn ( mixed $v ): bool => is_string( $v ),
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
+			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && self::is_date( $v ),
 			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
 			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
@@ -2033,6 +2061,16 @@ final class AppRouter {
 			}
 		}
 		return null;
+	}
+
+	/** A day or an ISO timestamp with its zone, as a `timestamp()` field takes one. */
+	private static function is_date( string $value ): bool {
+		try {
+			\SpacePress\Schema::normalize( array( 'type' => 'timestamp' ), $value, 'modified', '/modified' );
+			return true;
+		} catch ( \SpacePress\HttpError ) {
+			return false;
+		}
 	}
 
 	/** Plain JSON data, as the compiler accepts for a literal `jsonLd`: no functions, dates or cycles. */

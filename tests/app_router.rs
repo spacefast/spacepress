@@ -458,7 +458,10 @@ fn app_router_serves_pages_on_wordpress() {
             "comment": [500, false], "close": [500, false], "both": [500, false],
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
-            "ogImage": [500, false], "inherited": true,
+            "ogImage": [500, false], "lang": [500, false], "inherited": true,
+            "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
+            "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
+            "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
             "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
         })
     );
@@ -1947,6 +1950,7 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         ),
         ("{ robots: { noarchive: true } }", "`metadata.robots` must be"),
         ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
+        ("{ lang: [\"en\", \"es\"] }", "`metadata.lang` must be a string"),
         ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
         (
             "{ scripts: [\"//evil.example/a.js\"] }",

@@ -2009,6 +2009,7 @@ final class AppRouter {
 		);
 		$checks  = array(
 			'ogImage'    => static fn ( mixed $v ): bool => is_string( $v ),
+			'lang'       => static fn ( mixed $v ): bool => is_string( $v ),
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
 			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
@@ -2830,13 +2831,54 @@ final class AppRouter {
 		}
 	}
 
+	/** The languages written right to left when their tag names no script. */
+	private const RTL_LANGUAGES = array( 'acm', 'acq', 'afb', 'ajp', 'apc', 'ar', 'arb', 'arc', 'ars', 'ary', 'arz', 'ayn', 'azb', 'bal', 'bcc', 'bgn', 'ckb', 'dv', 'fa', 'glk', 'haz', 'he', 'iw', 'ks', 'lah', 'lrc', 'luz', 'mzn', 'nqo', 'pbt', 'pbu', 'pes', 'pnb', 'prs', 'ps', 'rhg', 'sd', 'sdh', 'skr', 'syr', 'ug', 'ur', 'uzs', 'yi' );
+	/** Regions that change the script a language is written in, and whether that one is right to left. */
+	private const RTL_REGIONS = array(
+		'az-iq' => true,
+		'az-ir' => true,
+		'ku-iq' => true,
+		'ku-ir' => true,
+		'pa-pk' => true,
+		'sd-in' => false,
+		'uz-af' => true,
+	);
+
+	/**
+	 * Whether a language tag is written right to left. WordPress knows this only for the locale it
+	 * runs in. A script in the tag decides (`az-Arab`), then a region (`pa-PK`), then the language.
+	 */
+	private static function right_to_left( string $tag ): bool {
+		$parts  = explode( '-', strtolower( str_replace( '_', '-', $tag ) ) );
+		$region = null;
+		foreach ( array_slice( $parts, 1 ) as $part ) {
+			if ( 1 === strlen( $part ) ) {
+				break; // An extension follows: `ar-EG-u-nu-latn` is Arabic with Latin digits.
+			}
+			if ( 1 === preg_match( '/\A[a-z]{4}\z/', $part ) ) {
+				return in_array( $part, array( 'adlm', 'arab', 'aran', 'hebr', 'mand', 'nkoo', 'rohg', 'samr', 'syrc', 'thaa' ), true );
+			}
+			$region ??= 2 === strlen( $part ) ? $part : null;
+		}
+		return self::RTL_REGIONS[ "$parts[0]-$region" ] ?? in_array( $parts[0], self::RTL_LANGUAGES, true );
+	}
+
 	/**
 	 * Print the HTML document for a SpacePress page.
 	 *
 	 * @param array<string, mixed> $head
 	 */
 	private function plain( array $head, string $body, int $status ): never {
-		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
+		$lang = is_string( $head['lang'] ?? null ) && '' !== trim( $head['lang'] ) ? trim( $head['lang'] ) : null;
+		if ( null !== $lang ) {
+			add_filter(
+				'language_attributes',
+				static fn ( string $attributes ): string => trim( ( self::right_to_left( $lang ) ? 'dir="rtl" ' : '' ) . 'lang="' . esc_attr( $lang ) . '" ' . preg_replace( '/\b(?:dir|(?:xml:)?lang)="[^"]*"\s*/', '', $attributes ) ),
+				0
+			);
+		}
+		$attributes = get_language_attributes();
+		echo "<!DOCTYPE html>\n<html " . $attributes . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
 		// The enqueue phase wp_head would run first (priority 1), run now and once: what plugins set
@@ -2868,7 +2910,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region() . $body . Navigation::END . "\n";
+		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n";
 		wp_footer();
 		echo "</body>\n</html>\n";
 		$this->finishPage( $status );

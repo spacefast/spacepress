@@ -17,12 +17,7 @@ final class Storage {
 
 	/** @param list<int|float|string|null> $params @return list<array<string, mixed>> */
 	public static function run( string $sql, array $params = array() ): array {
-		$store = db()->store();
-		if ( ! $store instanceof \SpacePress\Wp\CompositeStore ) {
-			throw new \LogicException( 'SpacePress search needs the WordPress store' );
-		}
-
-		return $store->db->run( self::sql( $sql ), $params );
+		return self::connection()->run( self::sql( $sql ), $params );
 	}
 
 	/**
@@ -32,11 +27,13 @@ final class Storage {
 	 * @param list<int|float|string|null> $params
 	 */
 	public static function write( string $sql, array $params ): void {
+		self::connection()->run_shared( self::sql( $sql ), $params );
+	}
+
+	private static function connection(): \SpacePress\Wp\Connection {
 		$store = db()->store();
-		if ( ! $store instanceof \SpacePress\Wp\CompositeStore ) {
-			throw new \LogicException( 'SpacePress search needs the WordPress store' );
-		}
-		$store->db->run_shared( self::sql( $sql ), $params );
+
+		return $store instanceof \SpacePress\Wp\CompositeStore ? $store->db : throw new \LogicException( 'SpacePress search needs the WordPress store' );
 	}
 
 	private static function sql( string $sql ): string {

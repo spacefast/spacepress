@@ -2,6 +2,7 @@
 // (app/sp/lanes/media.ts) configures `card` (120x120 cover) and `wide` (200 wide, inside).
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { api, auth, core, harness, http, muPlugin, ok, problem, run, sql, wp, wpJson } from "./env.ts";
 import { SPLIT_PNG } from "./png.ts";
 
@@ -617,4 +618,38 @@ test("a media item reads on the API exactly as on core's media route: its parent
   assert.deepEqual(await both(drafted, "author"), [200, 200], "the draft's author reads it");
   const listed = await ok("GET", "/media" + `?${new URLSearchParams({ limit: "100" })}`);
   assert.ok(!listed.some((m: any) => m.id === drafted), "the anonymous list doesn't hold it either");
+});
+
+/** One request of an upload in parts (`runtime/SpacePress/Media/ResumableUpload.php`), as the author. */
+const part = (route: string, method: string, headers: Record<string, string>, body?: BodyInit) =>
+  fetch(`${api}/files/decks${route}`, { method, body, headers: { ...auth("author"), "tus-resumable": "1.0.0", ...headers } });
+
+test("on MariaDB, workers racing on one upload write each part once and store one file", async () => {
+  probe();
+  const bytes = pdf("x".repeat(60_000));
+  const id = crypto.randomUUID();
+  const count = () => Number(sql("SELECT COUNT(*) AS n FROM wp_sp__files WHERE bucket = 'decks'")[0].n);
+  const before = count();
+  const blocks = createHash("sha256").update(createHash("sha256").update(bytes).digest()).digest("hex");
+  const meta = Object.entries({ filename: "race.pdf", uploadId: id, digest: blocks }).map(([k, v]) => `${k} ${btoa(v)}`).join(",");
+  const begin = () => part("/tus", "POST", { "upload-length": String(bytes.length), "upload-metadata": meta });
+  const begun = await Promise.all([begin(), begin(), begin(), begin()]);
+  assert.deepEqual(begun.map((r) => r.status), [201, 201, 201, 201]);
+  const half = 30_000;
+  for (const [offset, piece, first] of [[0, bytes.slice(0, half), 204], [half, bytes.slice(half), 200]] as const) {
+    const answers = await Promise.all(Array.from({ length: 4 }, () =>
+      part(`/tus/${id}`, "PATCH", { "content-type": "application/offset+octet-stream", "upload-offset": String(offset) }, piece)));
+    assert.deepEqual(answers.map((r) => r.status).sort(), [first, 409, 409, 409].sort());
+  }
+  const row = (await (await begin()).json()).data.file;
+  assert.deepEqual([count() - before, row.size, row.sha256], [1, bytes.length, createHash("sha256").update(bytes).digest("hex")]);
+
+  const key = crypto.randomUUID();
+  const whole = await Promise.all(Array.from({ length: 4 }, async () => {
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type: "application/pdf" }), "whole.pdf");
+    const r = await part("", "POST", { "idempotency-key": key }, form);
+    return [r.status, (await r.json()).data?.id];
+  }));
+  assert.deepEqual([new Set(whole.map(([status]) => status)), new Set(whole.map(([, file]) => file)).size, count() - before], [new Set([201]), 1, 2]);
 });

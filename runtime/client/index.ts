@@ -2495,9 +2495,10 @@ export function createClient(options: ClientOptions = {}): Client {
   /** An upload to one of SpacePress's REST routes (abilities carry no files), all of it as the visitor who began it. */
   const upload = (route: string, file: Blob, opts: SpacePressUploadOptions, fields?: Record<string, string>) => {
     const from = currentSid();
+    const anonymous = !held();
     return sendFile(async ({ path, method, headers, body, signal }) => {
       // The guest an anonymous visitor's first write started is still that visitor.
-      if (currentSid() !== from && !(currentSid() === guestSid && guestFromSid === from)) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+      if (currentSid() !== from && !(anonymous && currentSid() === guestSid && guestFromSid === from)) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
       const answer = await request<{ data?: unknown } | null>(method, route + path, { headers, form: body, signal, raw: true });
       return answer?.data;
     }, file, opts, fields);

@@ -2248,8 +2248,9 @@ export function createClient(SCHEMA, options = {}) {
     }
     const upload = (route, file, opts, fields)=>{
         const from = currentSid();
+        const anonymous = !held();
         return sendFile(async ({ path, method, headers, body, signal })=>{
-            if (currentSid() !== from && !(currentSid() === guestSid && guestFromSid === from)) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+            if (currentSid() !== from && !(anonymous && currentSid() === guestSid && guestFromSid === from)) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
             const answer = await request(method, route + path, {
                 headers,
                 form: body,

@@ -1529,7 +1529,7 @@ final class Facade {
 		// Core takes a raw body as a string. It gets one byte, and the real file before it looks at it.
 		$request->set_body( '-' );
 		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => $alt ) );
-		$swap = static function ( array $file ) use ( $path, $filename ): array {
+		$swap     = static function ( array $file ) use ( $path, $filename ): array {
 			@unlink( $file['tmp_name'] );
 
 			return array(

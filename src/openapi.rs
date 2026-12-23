@@ -1167,6 +1167,96 @@ impl Builder<'_> {
         }
     }
 
+    /// Uploads that continue after a dropped connection (`runtime/SpacePress/Media/ResumableUpload.php`).
+    fn resumable(&mut self, tag: &str, base: &str, id: &str, rule: &Access, file: &Value) {
+        let header = |name: &str, required: bool, description: &str| json!({ "name": name, "in": "header", "required": required, "description": description, "schema": { "type": "string" } });
+        let integer = || json!({ "type": "integer", "minimum": 0 });
+        let version = header("Tus-Resumable", true, "`1.0.0`.");
+        let upload = path_param(
+            "uploadId",
+            "The random id the upload was begun with.",
+            json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{22,64}$" }),
+        );
+        let state = || {
+            envelope(
+                "Where the upload stands. `file` is the stored file once every byte arrived, else null.",
+                json!({
+                    "type": "object", "required": ["offset", "size", "file"],
+                    "properties": { "offset": integer(), "size": integer(), "file": { "anyOf": [file, { "type": "null" }] } }
+                }),
+            )
+        };
+        let path = format!("{base}/tus");
+        let one = format!("{path}/{{uploadId}}");
+        self.paths.add(
+            &path,
+            "get",
+            Op::new(
+                tag,
+                format!("{id}.uploadLimits"),
+                "Read the part size",
+                "The largest part this site takes. 404 means it takes only whole files.",
+            )
+            .unauthenticated()
+            .ok(
+                200,
+                envelope(
+                    "The limit.",
+                    json!({ "type": "object", "required": ["chunkBytes"], "properties": { "chunkBytes": integer() } }),
+                ),
+            )
+            .errors(&[404]),
+        );
+        self.paths.add(&path, "post", Op::new(tag, format!("{id}.beginUpload"), "Begin or continue an upload in parts", "Creates a tus 1.0 upload, or answers where the one with the same `uploadId` stands. It belongs to the account that begins it and expires 24 hours after its last part.")
+            .rule(rule)
+            .params([
+                version.clone(),
+                header("Upload-Length", true, "The file's size in bytes."),
+                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, 22 to 64 random characters; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue."),
+            ])
+            .ok(201, state())
+            .errors(&[404, 409, 410, 412, 413, 422, 429, 503]));
+        self.paths.add(
+            &one,
+            "get",
+            Op::new(
+                tag,
+                format!("{id}.uploadState"),
+                "Read an upload's offset",
+                "Where an upload stands. HEAD answers the same in `Upload-Offset` and `Upload-Length`.",
+            )
+            .rule(rule)
+            .params([upload.clone()])
+            .ok(200, state())
+            .errors(&[404, 409, 410, 413, 422]),
+        );
+        self.paths.add(&one, "patch", Op::new(tag, format!("{id}.uploadPart"), "Send the next part", "Appends one part. A part before the last answers 204 with the new `Upload-Offset`; the last one stores the file and answers it. POST with `X-HTTP-Method-Override: PATCH` does the same.")
+            .rule(rule)
+            .params([
+                version.clone(),
+                upload.clone(),
+                header("Upload-Offset", true, "Where this part begins: the offset the site has."),
+                header("Upload-Checksum", false, "`sha256 ` and the part's base64 SHA-256 digest."),
+            ])
+            .body(json!({ "required": true, "content": { "application/offset+octet-stream": { "schema": { "type": "string", "format": "binary" } } } }))
+            .ok(200, state())
+            .errors(&[404, 409, 410, 412, 413, 415, 429, 460, 503]));
+        self.paths.add(
+            &one,
+            "delete",
+            Op::new(
+                tag,
+                format!("{id}.cancelUpload"),
+                "Forget an unfinished upload",
+                "Removes the parts of an unfinished upload. A stored file stays.",
+            )
+            .unauthenticated()
+            .params([version, upload])
+            .ok(204, json!({ "description": "Forgotten." }))
+            .errors(&[404, 409, 412]),
+        );
+    }
+
     fn bucket(&mut self, name: &str, bucket: &FileBucket) {
         self.tag("Files", "Private files, by bucket.");
         let base = format!("/files/{}", crate::uri::encode_path_segment(name));
@@ -1188,7 +1278,7 @@ impl Builder<'_> {
                 format!("files.{name}.upload"),
                 format!("Upload to {name}"),
                 format!(
-                    "Stores one file of at most {} bytes in the `{name}` bucket.{accept}",
+                    "Stores one file of at most {} bytes in the `{name}` bucket.{accept} An `Idempotency-Key` of 22 to 64 random letters, digits, `-` or `_` stores it once, however often the request is sent.",
                     bucket.max_bytes
                 ),
             )
@@ -1244,6 +1334,7 @@ impl Builder<'_> {
             })))
             .errors(&[403, 409, 413, 503]),
         );
+        self.resumable("Files", &base, &format!("files.{name}"), create, &file);
         self.paths.add(
             &format!("{base}/{{id}}"),
             "get",
@@ -1491,7 +1582,7 @@ impl Builder<'_> {
                     "Media",
                     "media.upload",
                     "Upload media",
-                    "Uploads one file to the media library.",
+                    "Uploads one file to the media library. An `Idempotency-Key` of 22 to 64 random letters, digits, `-` or `_` stores it once, however often the request is sent.",
                 )
                 .rule(&author)
                 .body(upload(
@@ -1501,6 +1592,7 @@ impl Builder<'_> {
                 .ok(201, envelope("The new media item.", media.clone()))
                 .errors(&[413]),
             );
+            self.resumable("Media", "/media", "media", &author, &media);
             self.paths.add(
                 "/media/{id}",
                 "get",

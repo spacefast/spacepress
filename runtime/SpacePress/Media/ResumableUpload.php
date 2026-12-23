@@ -145,7 +145,7 @@ final class ResumableUpload {
 			return self::state( $target, $row, 201, $headers );
 		}
 		// Only a digest proves that these are the bytes the parts came from, unless the client says it sent those itself.
-		$same     = ( null !== $digest || isset( $meta['same'] ) ) && $digest === $row['digest'] && $size === $row['size'] && self::live( $row );
+		$same     = ( null !== $digest || isset( $meta['same'] ) ) && $row['digest'] === $digest && $row['size'] === $size && self::live( $row );
 		$received = $same ? $row['received'] : 0;
 		self::require_room( $target, $row, $received, $size - $received );
 		if ( ! $same ) {
@@ -214,6 +214,7 @@ final class ResumableUpload {
 		// Storing consumes its source. A link keeps the parts for another try when storing fails.
 		$source = $path . '.commit';
 		@unlink( $source );
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A filesystem without hard links is an ordinary miss.
 		if ( ! function_exists( 'link' ) || ! @link( $path, $source ) ) {
 			$source = $path;
 		}
@@ -298,7 +299,7 @@ final class ResumableUpload {
 		if ( null === $row ) {
 			return null;
 		}
-		if ( (int) $row['userId'] !== self::user( $viewer ) ) {
+		if ( self::user( $viewer ) !== (int) $row['userId'] ) {
 			throw new HttpError( 409, 'session_changed', 'This upload was begun by another account' );
 		}
 
@@ -444,6 +445,7 @@ final class ResumableUpload {
 			throw self::unwritable();
 		}
 		try {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The directory is private already; some filesystems keep no modes.
 			@chmod( $path, 0600 );
 			// A write whose transaction failed can have left bytes after the offset.
 			if ( ! ftruncate( $file, $offset ) || 0 !== fseek( $file, $offset ) || fwrite( $file, $bytes ) !== strlen( $bytes ) || ! fflush( $file ) ) {

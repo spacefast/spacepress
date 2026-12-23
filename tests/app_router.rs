@@ -5837,6 +5837,76 @@ fn client_components_hydrate_in_the_browser() {
     );
 }
 
+/// The generated client's uploads in Chromium (tests/differential/client/uploads.mjs): a file continues
+/// after the network drops, after a lost answer and after a page reload, each time stored once, and is never stored for
+/// another account.
+#[test]
+fn uploads_continue_in_the_browser() {
+    require_playwright();
+    let project = fixture("client-uploads", "browser");
+    build(&project);
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env("SP_SERVE_MU", root().join("tests/differential/client/uploads-mu.php"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/uploads.mjs"))
+        .arg(format!("{url}/"))
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mib = 1_048_576;
+    let done = |name: &str, size: u64, owner: Option<u64>| serde_json::json!({ "result": { "filename": name, "size": size, "owner": owner }, "rising": true, "last": size });
+    assert_eq!(seen["dropped"], done("tunnel.txt", 6 * mib + 5, None), "{seen}");
+    assert_eq!(seen["answerLost"], done("lost.txt", 2 * mib, None), "{seen}");
+    assert_eq!(seen["lost"], 1, "{seen}");
+    assert_eq!(seen["stopped"]["result"]["message"], "stopped", "{seen}");
+    assert_eq!(seen["resumed"], done("reload.txt", 5 * mib, None), "{seen}");
+    assert_eq!(seen["resumedFrom"], mib, "{seen}");
+    assert_eq!(seen["small"], done("small.txt", 1000, None), "{seen}");
+    assert_eq!(seen["member"], done("member.txt", 2 * mib, Some(1)), "{seen}");
+    assert_eq!(
+        (
+            &seen["switched"]["result"]["status"],
+            &seen["switched"]["result"]["code"]
+        ),
+        (&serde_json::json!(409), &serde_json::json!("session_changed")),
+        "{seen}"
+    );
+    let file = |name: &str, size: u64| serde_json::json!({ "name": name, "size": size, "intact": true });
+    assert_eq!(
+        seen["files"],
+        serde_json::json!([
+            file("tunnel.txt", 6 * mib + 5),
+            file("lost.txt", 2 * mib),
+            file("reload.txt", 5 * mib),
+            file("small.txt", 1000),
+            file("member.txt", 2 * mib),
+        ]),
+        "{seen}"
+    );
+}
+
 /// The generated client outside WordPress (tests/differential/client/outside.mjs): Node with an
 /// application password, and a visitor with no credential, against the site. Listing, paging and
 /// creating rows and running an action each go to core's ability run route

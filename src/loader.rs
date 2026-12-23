@@ -2558,14 +2558,22 @@ fn fence(
         Ok(rel) => (rel.display().to_string(), format!("{dir}/{}", rel.display())),
         Err(_) => (target.display().to_string(), format!("{dir}/")),
     };
+    // The config stays where it is: only what it exports can move.
+    let help = if target == root.join(crate::layout::CONFIG) {
+        format!(
+            "{shown} can import from {dir}/, not the other way around: move the export you need to a file in {dir}/, such as {dir}/schema.ts, and import it from there"
+        )
+    } else {
+        format!(
+            "SpacePress loads app code only from {dir}/: move {shown} to {destination} and import it from there, or install it as an npm package"
+        )
+    };
     Err(Diag::new(
         span,
         format!("{importer} imports \"{spec}\" ({shown}), which is outside {dir}/"),
     )
     .code(diag::Code::ImportFence)
-    .help(format!(
-        "SpacePress loads app code only from {dir}/: move {shown} to {destination} and import it from there, or install it as an npm package"
-    )))
+    .help(help))
 }
 
 /// Crisp migration diagnostics for removed/moved SpacePress import specifiers.
@@ -4042,6 +4050,25 @@ mod tests {
                 ("/p/spacepress-lib/b.ts", "export const b = 1;"),
             ]),
             ["sp/a.ts imports \"../spacepress-lib/b\" (spacepress-lib/b.ts), which is outside sp/"]
+        );
+        // The config can't move below sp/, so the help names what can.
+        let importing_config = load(&[
+            (
+                "/p/spacepress.config.ts",
+                "import { a } from './sp/a'; export default a;",
+            ),
+            (
+                "/p/sp/a.ts",
+                "import { b } from '../spacepress.config'; export const a = b;",
+            ),
+        ])
+        .err()
+        .expect("refused");
+        assert_eq!(
+            importing_config[0].help.as_deref(),
+            Some(
+                "spacepress.config.ts can import from sp/, not the other way around: move the export you need to a file in sp/, such as sp/schema.ts, and import it from there"
+            )
         );
     }
 

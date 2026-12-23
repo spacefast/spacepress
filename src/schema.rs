@@ -1394,6 +1394,8 @@ pub struct AppPageLayout {
     pub error: Option<String>,
     pub styles: Vec<String>,
     pub preloads: Vec<crate::assets::FontPreload>,
+    /// What these layouts read, once functions have names.
+    pub plan: Option<RoutePlan>,
 }
 
 #[derive(Debug, Clone)]

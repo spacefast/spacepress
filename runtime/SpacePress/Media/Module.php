@@ -18,6 +18,7 @@ final class Module {
 	public static function register(): void {
 		Extensions::route( 'media', self::dispatch( ... ) );
 		Files::register();
+		ResumableUpload::register();
 		if ( defined( 'ABSPATH' ) && function_exists( 'add_action' ) ) {
 			\SpacePress\Wp\Uploads::boot();
 			\SpacePress\Wp\WpMedia::boot();
@@ -26,8 +27,11 @@ final class Module {
 	}
 
 	/** @return array{int, mixed}|\SpacePress\Response */
-	public static function dispatch( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form ): array|\SpacePress\Response {
+	public static function dispatch( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form, array $headers = array() ): array|\SpacePress\Response {
 		$n = count( $segments );
+		if ( 'tus' === ( $segments[1] ?? null ) ) {
+			return ResumableUpload::dispatch( new \SpacePress\Wp\Media\LibraryTarget(), $method, array_slice( $segments, 2 ), $body, $viewer, $headers );
+		}
 		if ( $n >= 5 && 'file' === $segments[2] ) {
 			return \SpacePress\Wp\Uploads::dispatch( $method, $segments );
 		}
@@ -42,12 +46,13 @@ final class Module {
 				return array( 200, db()->mediaList( $opts ) );
 			}
 			[$tmp, $filename] = Files::uploaded( $files );
-			$alt = $form['alt'] ?? null;
-			if ( null !== $alt && ! is_string( $alt ) ) {
-				throw HttpError::invalidInput( 'alt must be a string', '/alt' );
+			foreach ( array( 'alt', 'title' ) as $name ) {
+				if ( isset( $form[ $name ] ) && ! is_string( $form[ $name ] ) ) {
+					throw HttpError::invalidInput( "$name must be a string", "/$name" );
+				}
 			}
 
-			return array( 201, db()->mediaUpload( $tmp, $filename, $alt, $viewer ) );
+			return array( 201, db()->mediaUpload( $tmp, $filename, $form['alt'] ?? null, $viewer, $form['title'] ?? null ) );
 		}
 		if ( 2 !== $n ) {
 			throw HttpError::notFound( 'No such media route' );

@@ -2292,24 +2292,13 @@ fn a_nested_build_keeps_its_own_recursive_types() {
     let inner = write("inner", "type N = null | { inner: N };");
     let build = |dir: &Path, nested: Option<&Path>| {
         let program = spacepress::loader::load(&dir.join("spacepress.config.ts")).unwrap();
-        let built = spacepress::pipeline::build(
-            dir,
-            &program,
-            || {
-                if let Some(other) = nested {
-                    let program = spacepress::loader::load(&other.join("spacepress.config.ts")).unwrap();
-                    spacepress::pipeline::build(
-                        other,
-                        &program,
-                        || Ok(spacepress::pipeline::Previous::none()),
-                        |_| None,
-                    )
-                    .unwrap();
-                }
-                Ok(spacepress::pipeline::Previous::none())
-            },
-            |_| None,
-        )
+        let built = spacepress::pipeline::build(dir, &program, || {
+            if let Some(other) = nested {
+                let program = spacepress::loader::load(&other.join("spacepress.config.ts")).unwrap();
+                spacepress::pipeline::build(other, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
+            }
+            Ok(spacepress::pipeline::Previous::none())
+        })
         .unwrap();
         let (_, types) = built.client_files.iter().find(|(k, _)| k == "types.ts").unwrap();
         (String::from_utf8(types.clone()).unwrap(), built.gen_ts)
@@ -3693,8 +3682,7 @@ export function LeakedCasts({ raw, maybe }: { raw: string; maybe: string | null 
     .unwrap();
     let out_dir = tmp.join("out");
     let program = spacepress::loader::load(&src.join("spacepress.config.ts")).unwrap();
-    let built =
-        spacepress::pipeline::build(&src, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None).unwrap();
+    let built = spacepress::pipeline::build(&src, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
     std::fs::create_dir_all(&out_dir).unwrap();
     let fn_php = out_dir.join("functions.php");
     std::fs::write(&fn_php, &built.functions_php).unwrap();
@@ -3914,6 +3902,463 @@ fn locales_are_turned_off() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("locales are turned off for now"), "{stderr}");
+}
+
+/// An app may name a kind after any type the client declares or uses, such as `hubs` for the client's
+/// internal `Hub`. The app's type keeps its name, and the client keeps its meaning. The names come from
+/// the client itself, so a type added to it is covered here without a change. The
+/// project has no TypeScript settings for the client's sake, and strict ones of its own.
+#[test]
+fn an_apps_types_never_clash_with_the_clients() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path();
+    std::fs::create_dir_all(project.join("sp")).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nimport { store } from \"spacepress/commerce\";\nexport const shop = store({ currency: \"EUR\", country: \"PL\" });\nexport default defineConfig({ name: \"names\" });\n",
+    )
+    .unwrap();
+    let generate = |kinds: &str| {
+        std::fs::write(
+            project.join("sp/server.ts"),
+            format!("import {{ files, f, global, table }} from \"spacepress\";\nexport const clips = files({{ accept: [\"text/plain\"], maxBytes: 1000 }});\n{kinds}"),
+        )
+        .unwrap();
+        let out = first().arg("generate").arg(project).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    generate("");
+    let client = project.join("sp/_generated/client");
+    let declarations = std::fs::read_to_string(client.join("client.d.ts")).unwrap();
+    // The types the client keeps to itself appear in no declaration, so its own modules name them.
+    let modules: String = ["uploads", "session", "index", "commerce", "cart-store", "cart-react"]
+        .iter()
+        .map(|name| std::fs::read_to_string(root().join(format!("runtime/client/{name}.ts"))).unwrap())
+        .collect();
+    let private = modules.lines().filter_map(|line| {
+        line.strip_prefix("type ")
+            .or_else(|| line.strip_prefix("interface "))?
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+    });
+    let mut names: Vec<&str> = declarations
+        .lines()
+        .filter(|line| {
+            !["*", "/*", "//"]
+                .iter()
+                .any(|comment| line.trim_start().starts_with(comment))
+        })
+        .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric() && c != '$'))
+        .filter(|word| {
+            word.starts_with(|c: char| c.is_ascii_uppercase()) && word.contains(|c: char| c.is_ascii_lowercase())
+        })
+        .chain(private)
+        .filter(|word| !word.contains('$') && !spacepress::client::RESERVED_TYPE_NAMES.contains(word))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    for known in ["Hub", "SignedIn", "AbortSignal", "WooCartState"] {
+        assert!(names.contains(&known), "{known} is not in {names:?}");
+    }
+    let mut kinds = String::new();
+    for name in &names {
+        let key = format!("{}{}", name[..1].to_lowercase(), &name[1..]);
+        // A table's type is the singular of its name, which these endings don't survive. A global's is its name.
+        kinds += &if name.ends_with('s') || name.ends_with("che") {
+            format!("export const {key} = global({{ note: f.text().optional() }});\n")
+        } else {
+            format!("export const {key}s = table({{ note: f.text().optional() }});\n")
+        };
+    }
+    generate(&kinds);
+    let types = std::fs::read_to_string(client.join("types.ts")).unwrap();
+    // Older compilers already gave an app's type another name for these.
+    let (own, renamed): (Vec<&str>, Vec<&str>) = names
+        .iter()
+        .partition(|name| types.contains(&format!("export interface {name} {{")));
+    assert!(
+        renamed
+            .iter()
+            .all(|name| *name == "PageOptions" || name.starts_with("Woo")),
+        "the compiler renamed {renamed:?}"
+    );
+    let mut using = String::from(
+        "import { createClient, createCartClient, sendFile, uploadRequests, SpacePressError } from \"./sp/_generated/client\";\nimport { createClient as fromJs } from \"./sp/_generated/client/client.js\";\nimport { createHooks, type ReactLike } from \"./sp/_generated/client/react\";\nimport { createCartHooks } from \"./sp/_generated/client/cart-react\";\nimport type * as FromTypes from \"./sp/_generated/client/types\";\n",
+    );
+    for (module, prefix) in [("client", "A"), ("client/client.js", "B")] {
+        let list: Vec<String> = own.iter().map(|name| format!("{name} as {prefix}{name}")).collect();
+        using += &format!(
+            "import type {{ {} }} from \"./sp/_generated/{module}\";\n",
+            list.join(", ")
+        );
+    }
+    for name in &own {
+        using += &format!(
+            "export const note{name} = (a: A{name}, b: B{name}, c: FromTypes.{name}): (string | null)[] => [a.note, b.note, c.note];\n"
+        );
+    }
+    using += r#"
+const file = new Blob(["x"]);
+const stop = new AbortController();
+const client = createClient();
+export const hubFromJs: Promise<string | null | undefined> = fromJs().hubs.list({ limit: 1 }).then((rows) => rows[0]?.note);
+export const upload: Promise<number> = client.files.clips.upload(file, { signal: stop.signal, onProgress: ({ loaded, total }) => void (loaded / total) }).then((saved) => saved.id);
+export const own = sendFile(uploadRequests("https://example.test/files"), file, { signal: stop.signal });
+export const stopListening: () => void = client.auth.onChange((session) => { const guest: boolean | undefined = session?.guest; void guest; });
+export const hub: Promise<string | null | undefined> = client.hubs.list({ limit: 1 }).then((rows) => rows[0]?.note);
+declare const react: ReactLike;
+export const useNote = () => createHooks(react).useQuery(client.hubs.list()).data?.[0]?.note satisfies string | null | undefined;
+export const useCount = (): number | undefined => createCartHooks(react, createCartClient()).useCartCount();
+export const status = (error: unknown): number => (error instanceof SpacePressError ? error.status : 0);
+// @ts-expect-error a row's note is not a number
+export const wrong: Promise<number> = client.hubs.list().then((rows) => rows[0]!.note);
+"#;
+    std::fs::write(project.join("use.ts"), using).unwrap();
+    std::fs::write(
+        project.join("tsconfig.json"),
+        serde_json::json!({
+            "compilerOptions": {
+                "strict": true, "noEmit": true, "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler",
+                "lib": ["ES2022", "DOM"], "types": [], "skipLibCheck": false,
+                "verbatimModuleSyntax": true, "noUnusedLocals": true, "noUnusedParameters": true, "noImplicitReturns": true,
+                "exactOptionalPropertyTypes": true, "noUncheckedIndexedAccess": true, "noPropertyAccessFromIndexSignature": true
+            },
+            "include": ["use.ts", "sp/_generated/client"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // The client's own TypeScript, against this app's types: nothing else checks it once it is joined.
+    let source = project.join("source");
+    std::fs::create_dir(&source).unwrap();
+    for name in [
+        "index",
+        "session",
+        "uploads",
+        "react",
+        "commerce",
+        "cart-store",
+        "cart-react",
+    ] {
+        let file = format!("{name}.ts");
+        std::fs::copy(root().join("runtime/client").join(&file), source.join(&file)).unwrap();
+    }
+    for file in ["types.ts", "schema.ts"] {
+        std::fs::copy(client.join(file), source.join(file)).unwrap();
+    }
+    std::fs::write(
+        source.join("all.ts"),
+        "import \"./index.ts\";\nimport \"./react.ts\";\nimport \"./cart-react.ts\";\n",
+    )
+    .unwrap();
+    tsc_client(&source.join("all.ts"), true, "the client's source");
+    let out = tsc()
+        .arg("--project")
+        .arg(project)
+        .output()
+        .expect("tsc (or TSC) must be installed to check generated clients");
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A project of one config and one `sp/server.ts`, generated. Returns its folder.
+fn client_project(store: bool, server: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
+    let shop = if store {
+        "import { store } from \"spacepress/commerce\";\nexport const shop = store({ currency: \"EUR\", country: \"PL\" });\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        format!(
+            "import {{ defineConfig }} from \"spacepress\";\n{shop}export default defineConfig({{ name: \"app\" }});\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("sp/server.ts"), server).unwrap();
+    let out = first().arg("generate").arg(tmp.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    tmp
+}
+
+/// WooCommerce's answer to every cart request: three items.
+const WOO: &str = r#"globalThis.fetch = async () => Response.json({ items: [], items_count: 3, needs_shipping: false, coupons: [],
+  totals: { total_items: "0", total_price: "0", total_shipping: "0", total_discount: "0", total_tax: "0", currency_code: "EUR", currency_minor_unit: 2 } }, { headers: { Nonce: "n" } });"#;
+
+/// Compiles `entry.ts` of `project` with `tsc`.
+fn compile_app(project: &Path, args: &[&str]) {
+    let out = tsc()
+        .current_dir(project)
+        .args(["--strict", "--target", "es2022", "--lib", "es2022,dom"])
+        .args(args)
+        .arg("entry.ts")
+        .output()
+        .expect("tsc (or TSC) must be installed to check generated clients");
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// What `file` of `project` prints in Node, on a site whose cart has three items.
+fn node_prints(project: &Path, file: &str) -> String {
+    std::fs::write(project.join("woo.cjs"), WOO).unwrap();
+    let out = Command::new("node")
+        .current_dir(project)
+        .args(["-r", "./woo.cjs", file])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{file}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// An app that uses every module of the client by its full name, and what it prints. In an app with a store
+/// they share one cart: who subscribes through one module sees a change made through another.
+fn client_app(store: bool) -> (String, &'static str) {
+    let mut app = String::from(
+        r#"import { createClient, SCHEMA, SpacePressError } from "./sp/_generated/client/index.ts";
+import { createHooks } from "./sp/_generated/client/react.ts";
+console.log(SCHEMA.app, typeof createClient({ url: "https://x.test/wp-json" }).hubs.list, typeof SpacePressError, typeof createHooks);
+"#,
+    );
+    if !store {
+        return (app, "app function function function");
+    }
+    app += r#"import { cart, WooStoreError } from "./sp/_generated/client/index.ts";
+import { cart as fromCommerce, wooDecimal, WooStoreError as OwnError } from "./sp/_generated/client/commerce.ts";
+import { createCartStore, type WooCartState } from "./sp/_generated/client/cart-store.ts";
+import { createCartHooks, type CartHooks } from "./sp/_generated/client/cart-react.ts";
+import { createCartHooks as fromReact } from "./sp/_generated/client/react.ts";
+const state = (): WooCartState => createCartStore().snapshot();
+const hooks: CartHooks = createCartHooks({ useSyncExternalStore: (_subscribe, snapshot) => snapshot() });
+let seen = 0;
+fromCommerce.subscribe((now) => { seen = now.itemsCount; });
+createCartStore().subscribe(() => {});
+void cart.add(42, 3).then(() => createCartStore().actions.refresh()).then(() => {
+  console.log(wooDecimal("123", 2), WooStoreError === OwnError, createCartHooks === fromReact, seen, state().cart?.itemsCount, hooks.useCartCount());
+});
+"#;
+    (app, "app function function function\n1.23 true true 3 3 3")
+}
+
+const HUBS: &str = "import { f, table } from \"spacepress\";\nexport const hubs = table({ note: f.text() });\n";
+const COMMONJS: [&str; 4] = ["--module", "commonjs", "--moduleResolution", "node"];
+const ESM: [&str; 4] = ["--module", "esnext", "--moduleResolution", "bundler"];
+const REWRITE: &str = "--rewriteRelativeImportExtensions";
+
+/// An app that `tsc` compiles to JavaScript runs in Node with the client `tsc` compiled beside it, and so do
+/// its sources.
+#[test]
+fn the_client_runs_in_an_app_compiled_by_tsc() {
+    for store in [false, true] {
+        let tmp = client_project(store, HUBS);
+        let project = tmp.path();
+        let (app, prints) = client_app(store);
+        for (kind, module) in [("commonjs", COMMONJS), ("module", ESM)] {
+            std::fs::write(project.join("entry.ts"), &app).unwrap();
+            std::fs::write(project.join("package.json"), format!("{{\"type\":\"{kind}\"}}")).unwrap();
+            let _ = std::fs::remove_dir_all(project.join("dist"));
+            compile_app(project, &[&module[..], &["--outDir", "dist", REWRITE]].concat());
+            assert_eq!(node_prints(project, "dist/entry.js"), prints, "{kind}, store {store}");
+        }
+        assert_eq!(node_prints(project, "entry.ts"), prints, "sources, store {store}");
+        // Without the setting: the whole client of an app without a store, and the cart's own module.
+        let (entry, prints) = if store {
+            (
+                "import { wooDecimal, cart } from \"./sp/_generated/client/commerce\";\nconsole.log(wooDecimal(\"123\", 2), typeof cart.add);\n".to_string(),
+                "1.23 function",
+            )
+        } else {
+            (app.replace("/index.ts\"", "\"").replace(".ts\"", "\""), prints)
+        };
+        std::fs::write(project.join("entry.ts"), entry).unwrap();
+        std::fs::write(project.join("package.json"), "{\"type\":\"commonjs\"}").unwrap();
+        for option in [None, Some("--allowJs")] {
+            let _ = std::fs::remove_dir_all(project.join("dist"));
+            let args: Vec<&str> = COMMONJS.into_iter().chain(["--outDir", "dist"]).chain(option).collect();
+            compile_app(project, &args);
+            assert_eq!(
+                node_prints(project, "dist/entry.js"),
+                prints,
+                "{option:?}, store {store}"
+            );
+        }
+    }
+}
+
+/// `tsc` without `outDir` writes its JavaScript beside the generated files. None of it is a file a build
+/// writes, so an incremental `tsc` that finds nothing to do leaves an app that runs.
+#[test]
+fn a_build_leaves_what_tsc_compiled_in_place() {
+    let tmp = client_project(true, HUBS);
+    let project = tmp.path();
+    let (app, prints) = client_app(true);
+    std::fs::write(project.join("entry.ts"), app).unwrap();
+    std::fs::write(project.join("package.json"), "{\"type\":\"commonjs\"}").unwrap();
+    let args = [
+        &COMMONJS[..],
+        &[REWRITE, "--incremental", "--tsBuildInfoFile", "app.tsbuildinfo"],
+    ]
+    .concat();
+    let generate = |server: &str| {
+        std::fs::write(project.join("sp/server.ts"), server).unwrap();
+        let out = first().arg("generate").arg(project).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    compile_app(project, &args);
+    assert_eq!(node_prints(project, "entry.js"), prints);
+    // A table comes and goes between two runs of `tsc`.
+    generate(&format!("{HUBS}export const extra = table({{ note: f.text() }});\n"));
+    generate(HUBS);
+    compile_app(project, &args);
+    assert_eq!(node_prints(project, "entry.js"), prints);
+    generate(&format!("{HUBS}export const extra = table({{ note: f.text() }});\n"));
+    compile_app(project, &args);
+    assert_eq!(node_prints(project, "entry.js"), prints);
+}
+
+/// `client.js` and `client.d.ts` are whole on their own: copied out they type-check and run, and an app
+/// that imports them where they are keeps the layout of its `tsc` output.
+#[test]
+fn client_js_and_its_declarations_need_no_other_file() {
+    for store in [false, true] {
+        let tmp = client_project(
+            store,
+            "import { f, table } from \"spacepress\";\ntype QueryΔ = { name: string; children: QueryΔ[] };\nexport const hubs = table({ note: f.text(), tree: f.json<QueryΔ>() });\n",
+        );
+        let project = tmp.path();
+        for dir in ["src", "copied/client"] {
+            std::fs::create_dir_all(project.join(dir)).unwrap();
+        }
+        for file in ["client.js", "client.d.ts"] {
+            std::fs::copy(
+                project.join("sp/_generated/client").join(file),
+                project.join("copied/client").join(file),
+            )
+            .unwrap();
+        }
+        std::fs::write(project.join("package.json"), "{\"type\":\"module\"}").unwrap();
+        let entry = |client: &str| {
+            let cart = if store {
+                format!(
+                    "import {{ createCartHooks }} from \"{client}\";\nvoid createCartHooks({{ useSyncExternalStore: (_subscribe, snapshot) => snapshot() }}).useCart;\n"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                r#"{cart}import {{ createClient, SCHEMA, type Collections, type Hub, type HubInsert, type Id, type SchemaDescriptor }} from "{client}";
+const app: "app" = SCHEMA.app;
+const kind: SchemaDescriptor["collections"]["hubs"]["path"] = "hubs";
+const insert: HubInsert = {{ note: "hi", tree: {{ name: "a", children: [] }} }};
+export const name = (hub: Hub, row: Collections["hubs"]["row"], id: Id<"hubs">): string[] => [hub.tree?.children[0]?.name ?? "", row.note ?? "", String(id)];
+// @ts-expect-error a descriptor is constant
+SCHEMA.app = "other";
+console.log(app, kind, insert.note, typeof createClient({{ url: "https://x.test/wp-json" }}).hubs.list);
+"#
+            )
+        };
+        std::fs::write(project.join("src/entry.ts"), entry("../sp/_generated/client/client.js")).unwrap();
+        std::fs::write(project.join("copied/entry.ts"), entry("./client/client.js")).unwrap();
+        let compile = |args: &[&str]| {
+            let out = tsc()
+                .current_dir(project)
+                .args([
+                    "--strict",
+                    "--target",
+                    "es2022",
+                    "--lib",
+                    "es2022,dom",
+                    "--module",
+                    "esnext",
+                    "--moduleResolution",
+                    "bundler",
+                ])
+                .args(args)
+                .output()
+                .expect("tsc (or TSC) must be installed to check generated clients");
+            assert!(
+                out.status.success(),
+                "store {store}: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+        compile(&["--outDir", "dist", "src/entry.ts"]);
+        compile(&["copied/entry.ts"]);
+        for file in ["dist/entry.js", "copied/entry.js"] {
+            let out = Command::new("node").arg(project.join(file)).output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "app hubs hi function",
+                "{file}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+/// Where an app and the client both have a type of one name, the client folder exports the app's, and the
+/// client's as `SpacePress$<name>`. The modules for the hooks and the cart export the client's own. A name
+/// of the app's that only begins like one of the client's (`QueryΔ`) takes nothing from it.
+#[test]
+fn a_type_the_app_shares_with_the_client_leaves_both_in_reach() {
+    let tmp = client_project(
+        true,
+        r#"import { f, global, table } from "spacepress";
+type QueryΔ = { name: string; children: QueryΔ[] };
+export const pages = table({ tree: f.json<QueryΔ>() });
+export const cartHooks = global({ note: f.text().optional() });
+export const signedIn = global({ note: f.text().optional() });
+export const wooCartState = global({ note: f.text().optional() });
+"#,
+    );
+    let using = tmp.path().join("use.ts");
+    std::fs::write(
+        &using,
+        r#"import { cart, createCartStore, createClient, type CartHooks as Own, type Query, type SignedIn, type SpacePress$SignedIn, type SpacePress$WooCartState, type WooCartState as OwnState } from "./sp/_generated/client";
+import type { Query as FromJs, SpacePress$CartHooks } from "./sp/_generated/client/client.js";
+import { createCartHooks, type CartHooks } from "./sp/_generated/client/cart-react";
+import type { CartHooks as FromReact } from "./sp/_generated/client/react";
+import type { WooCartState } from "./sp/_generated/client/cart-store";
+export const notes = (a: Own, b: SignedIn, c: OwnState): (string | null)[] => [a.note, b.note, c.note];
+export const hooks: CartHooks = createCartHooks({ useSyncExternalStore: (_subscribe, snapshot) => snapshot() });
+export const same: [FromReact, SpacePress$CartHooks] = [hooks, hooks];
+export const stale = (state: SpacePress$WooCartState): WooCartState["cart"] => state.cart;
+// @ts-expect-error a product's id is a number
+void cart.add("mug");
+// @ts-expect-error the first read has not answered yet
+export const items = createCartStore().snapshot().cart.items;
+// @ts-expect-error a count is a number
+export const count: string | undefined = hooks.useCartCount();
+export const stop = createClient().auth.onChange((session: SpacePress$SignedIn | null) => { const guest: boolean | undefined = session?.guest; void guest; });
+export const queries: [Query<number>, FromJs<number>] = [createClient().pages.count(), createClient().pages.count()];
+"#,
+    )
+    .unwrap();
+    let out = tsc()
+        .args([
+            "--strict",
+            "--noEmit",
+            "--target",
+            "ES2022",
+            "--module",
+            "ESNext",
+            "--moduleResolution",
+            "bundler",
+            "--lib",
+            "ES2022,DOM",
+        ])
+        .arg(&using)
+        .output()
+        .expect("tsc (or TSC) must be installed to check generated clients");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
 /// §7.3: the generated client types localized collections; translation ids follow the primary key.
@@ -5777,6 +6222,10 @@ fn the_openapi_document_describes_what_the_api_answers() {
         }
     }
 
+    // Cancelling checks whose upload it is, so the document lets a caller send credentials.
+    let cancel = &document["paths"]["/media/tus/{uploadId}"]["delete"];
+    assert!(cancel["security"].as_array().unwrap().len() > 1, "{cancel}");
+
     // Running twice writes the same OpenAPI document.
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
@@ -5924,7 +6373,7 @@ fn the_openapi_document_describes_what_the_api_answers() {
                 described,
             ),
         };
-        if method == "HEAD" {
+        if method == "HEAD" || status == 204 {
             assert!(text.is_empty() && described.get("content").is_none());
             return Value::Null;
         }
@@ -6682,6 +7131,59 @@ fn the_openapi_document_describes_what_the_api_answers() {
         200,
     );
 
+    // An upload in parts, to a bucket and to the media library.
+    let text = b"slides in two parts".as_slice();
+    let logo = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();
+    for (route, name, bytes) in [
+        ("/files/decks", "parts.txt", text),
+        ("/media", "parts.png", logo.as_slice()),
+    ] {
+        let tus = ("Tus-Resumable", "1.0.0");
+        let id = "an-upload-id-nobody-guesses";
+        let size = bytes.len().to_string();
+        let meta = format!(
+            "filename {},uploadId {}",
+            base64(name.as_bytes()),
+            base64(id.as_bytes())
+        );
+        let begin = [
+            tus,
+            ("Upload-Length", size.as_str()),
+            ("Upload-Metadata", meta.as_str()),
+        ];
+        check("GET", &format!("{route}/tus"), None, &[], b"", 200);
+        let begun = check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        let one = format!("{route}/tus/{}", begun["data"]["id"].as_str().unwrap());
+        check("DELETE", &one, None, &[tus, ("Idempotency-Key", id)], b"", 409);
+        check("DELETE", &one, Some("author"), &[tus], b"", 204);
+        check("GET", &one, Some("author"), &[], b"", 404);
+        check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        check("GET", &one, Some("author"), &[], b"", 200);
+        check("GET", &one, Some("editor"), &[], b"", 409);
+        let part = |offset| {
+            [
+                tus,
+                ("Content-Type", "application/offset+octet-stream"),
+                ("Upload-Offset", offset),
+                ("Idempotency-Key", id),
+            ]
+        };
+        check("PATCH", &one, Some("author"), &part("0"), &bytes[..9], 204);
+        check("PATCH", &one, Some("author"), &part("0"), &bytes[..9], 409);
+        let done = check("PATCH", &one, Some("author"), &part("9"), &bytes[9..], 200);
+        assert_eq!(done["data"]["file"]["filename"], name, "{done}");
+        if route == "/media" {
+            check(
+                "DELETE",
+                &format!("/media/{}", done["data"]["file"]["id"]),
+                Some("editor"),
+                &[],
+                b"",
+                200,
+            );
+        }
+    }
+
     // Media: the library's rows, uploads and edits.
     let png = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();
     let uploaded = check(
@@ -6708,6 +7210,27 @@ fn the_openapi_document_describes_what_the_api_answers() {
             .len(),
         1
     );
+    let mut titled =
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nCompany mark\r\n").into_bytes();
+    titled.extend(multipart("logo.png", "image/png", &png));
+    let titled = check(
+        "POST",
+        "/media",
+        Some("author"),
+        &[("Content-Type", &form)],
+        &titled,
+        201,
+    );
+    let found = check(
+        "GET",
+        "/media?search=Company&media_type=image&mime_type=image%2Fpng",
+        None,
+        &[],
+        b"",
+        200,
+    );
+    let found: Vec<&Value> = found["data"].as_array().unwrap().iter().map(|row| &row["id"]).collect();
+    assert_eq!(found, [&titled["data"]["id"]]);
     check("GET", &format!("/media/{media}"), None, &[], b"", 200);
     assert_eq!(
         check(

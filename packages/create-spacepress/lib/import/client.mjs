@@ -1,0 +1,246 @@
+// Browser code keeps running as React. Its framework imports point at one small file the project owns.
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { Edits, evaluate, line, source, unwrap, walk } from './ast.mjs';
+import { bundleFont } from './fonts.mjs';
+import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
+import { isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
+import { styledJsx } from './styled.mjs';
+import { convertStyle, usesTailwind3 } from './styles.mjs';
+import { hosts, isType, liveNames, uses } from './scope.mjs';
+import { HOSTS, hosted } from './serverjs.mjs';
+
+export const SHIM = 'src/spacepress/browser.tsx';
+/** A file the import adds to the project, kept as real source beside this one. */
+const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
+const NEXT = {
+  'next/link': { default: 'NextLink' },
+  'next/image': { default: 'NextImage' },
+  'next/navigation': { useRouter: 'useRouter', usePathname: 'usePathname', useSearchParams: 'useSearchParams', useParams: 'useParams', useServerInsertedHTML: 'useServerInsertedHTML', notFound: 'notFound', redirect: 'redirect' },
+  'next/dynamic': { default: 'dynamic' },
+};
+/** Types these packages export. The browser stand-ins declare the common ones. */
+const TYPES = new Set(['ImageProps', 'StaticImageData', 'ImageLoaderProps', 'LinkProps', 'NextPage', 'AppProps', 'NextPageContext', 'Metadata']);
+const TANSTACK = { '@tanstack/react-router': Object.fromEntries(['Link', 'useRouter', 'useNavigate', 'useLocation'].map((name) => [name, `Router${name[0].toUpperCase()}${name.slice(1)}`])) };
+export const FRAMEWORK = /^(next($|\/)|@next\/|geist\/font|server-only$|@tanstack\/(react-router|react-start|start-|router-|react-router-))/;
+
+export const SERVER_IMPORT = /^(node:|(fs|path|os|child_process|crypto|http|https|net|stream|zlib)(\/|$)|next\/(headers|cache|server)|server-only$|@tanstack\/react-start)/;
+
+/** A package that uses Next.js's own router or headers needs Next.js around it, which is gone. */
+function needsNext(plan, spec, refuse) {
+  const base = spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
+  plan.nextUsers ??= new Map();
+  if (!plan.nextUsers.has(base)) {
+    let found;
+    let left = 300;
+    const search = (dir) => { for (const item of readdirSync(dir, { withFileTypes: true })) { if (found || left-- < 0) return; const path = join(dir, item.name); if (item.isDirectory()) { if (item.name !== 'node_modules') search(path); } else if (/\.[cm]?js$/.test(item.name)) found = /(?:from\s*|require\()["'](next\/(?:navigation|router|headers|cache|server)(?:\.js)?)["']/.exec(readFileSync(path, 'utf8'))?.[1]; } };
+    // Only packages that say they work with Next.js, so ordinary ones aren't read.
+    try { const own = manifestAt(join(plan.project.root, 'node_modules', base)); if (own.peerDependencies?.next || own.dependencies?.next) search(join(plan.project.root, 'node_modules', base)); } catch { /* not installed: the bundle step says so */ }
+    plan.nextUsers.set(base, found);
+  }
+  if (plan.nextUsers.get(base)) refuse(`${base} uses ${plan.nextUsers.get(base)}, which only works inside Next.js. Use its plain React version, or replace it`);
+}
+
+/** Where a browser module ends up. SpacePress refuses a root pages/ folder, and JSX needs its own extension. */
+export function place(plan, file) {
+  if (plan.places.has(file)) return plan.places.get(file);
+  let to = file.replace(/^pages\//, 'src/pages/');
+  if (/\.js$/.test(file) && plan.project.module(file).jsx) to += 'x';
+  to = to.replace(/\.mdx$/, '.jsx');
+  if (to !== file && plan.project.has(to)) plan.block(to, `the import needs to move ${file} here. Rename this file first`);
+  plan.places.set(file, to);
+  return to;
+}
+/** `const inter = Inter({...})` becomes the class names the import writes CSS for. */
+function browserFonts(plan, file, module, edits, fonts, at) {
+  walk(module.program, (node) => {
+    if (node.type !== 'VariableDeclarator' || node.init?.type !== 'CallExpression' || !fonts.has(node.init.callee.name)) return;
+    const classes = bundleFont(plan, file, node, fonts.get(node.init.callee.name), (item) => evaluate(item, plan.project.scopeAt(file, item)), (item, reason) => plan.block(at(item), reason));
+    if (classes) edits.replace(node.init.start, node.init.end, source(classes));
+  });
+}
+
+/** The same for a stylesheet or image beside a moved page. */
+function placeAsset(plan, file) {
+  if (/\.(scss|sass)$/.test(file) && !/\.module\./.test(file) && /@(import|use|forward)\s+["']~/.test(plan.project.files.filter((name) => /\.s[ac]ss$/.test(name)).map((name) => plan.project.read(name)).join('\n'))) {
+    const to = file.replace(/^pages\//, 'src/pages/').replace(/\.\w+$/, '.css');
+    plan.files.set(to, convertStyle(plan, file, to));
+    plan.moved.add(file);
+    return to;
+  }
+  if (/\.css$/.test(file) && (usesTailwind3(plan.project.read(file)) || (/\.module\.css$/.test(file) && /@apply\b/.test(plan.project.read(file))))) {
+    const to = file.replace(/^pages\//, 'src/pages/');
+    plan.files.set(to, convertStyle(plan, file, to));
+    plan.moved.add(file);
+    return to;
+  }
+  if (isStyle(file) && /@import\s+["']tailwindcss["']/.test(plan.project.read(file))) plan.tailwind = true;
+  if (!file.startsWith('pages/')) return file;
+  const to = `src/${file}`;
+  plan.copies.set(to, file);
+  plan.moved.add(file);
+  return to;
+}
+
+/** A renamed file can sit beside its old copy, so its import says which one. */
+export const renamed = (from, to) => posix.basename(from) === posix.basename(to) ? '' : posix.extname(to);
+
+const ENV = 'read each environment variable by its own name in browser code, as in process.env.NAME';
+const isMember = (node) => /^(Optional)?MemberExpression$/.test(node?.type ?? '');
+/** The name a member is read by, or undefined when it is worked out. */
+const named = ({ computed, property }) => computed ? unwrap(property).type === 'StringLiteral' ? unwrap(property).value : undefined : property.name;
+
+/** Rewrites one browser module and queues the modules it imports. */
+export function browserModule(plan, file, { prepare } = {}) {
+  if (plan.browser.has(file)) return;
+  const { project } = plan;
+  const module = project.browserModule(file);
+  plan.browser.set(file, null);
+  const here = place(plan, file);
+  const edits = new Edits(module.text);
+  const dropped = new Set();
+  prepare?.(edits, module, dropped);
+  // A page's loader stays out whichever file asks for the page first.
+  if (!prepare) plan.withoutLoaders?.(file, edits, module, dropped);
+  const at = (node) => `${file}:${line(module.text, node.start)}`;
+  const used = liveNames(module.program, dropped);
+  const mentions = new Set(uses(module.program).found.filter((use) => use.type && !dropped.has(use.part) && !dropped.has(use.statement)).map((use) => use.name));
+  // An import nothing runs is a type, whether or not it says so.
+  const runs = (specifier) => specifier.importKind !== 'type' && used.has(specifier.local.name);
+  const live = (item) => !item.typeOnly && !dropped.has(item.node) && (item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some(runs));
+  const serverOnly = module.imports.find((item) => !item.target && live(item) && SERVER_IMPORT.test(item.source));
+  if (serverOnly) plan.block(at(serverOnly.dynamic ?? serverOnly.node), `browser code reaches this file, which uses ${serverOnly.source}`);
+  if (module.action) plan.block(at(module.program), 'browser code calls this "use server" module. Move each function into a mutation() in sp/server.ts and call it with useMutation(api.<name>)');
+  for (const item of module.imports) {
+    if (dropped.has(item.node)) continue;
+    const node = item.dynamic ?? item.node.source;
+    if (item.target) {
+      if (isScript(item.target) && !item.typeOnly && !live(item) && /\.[cm]?tsx?$/.test(file) && item.node?.type === 'ImportDeclaration') {
+        // TypeScript drops an import that nothing runs. Left in, a bundler could follow it.
+        if (item.node.specifiers.some((part) => mentions.has(part.local.name))) { if (item.node.importKind !== 'type') edits.replace(item.node.start, item.node.start + 'import'.length, 'import type'); } else { edits.remove(item.node); continue; }
+      } else if (isScript(item.target) && !item.typeOnly) browserModule(plan, item.target);
+      const target = isScript(item.target) ? item.typeOnly || !plan.browser.has(item.target) ? item.target : place(plan, item.target) : placeAsset(plan, item.target);
+      if (!item.source.startsWith('.') || here !== file || target !== item.target) edits.replace(node.start, node.end, JSON.stringify(isScript(target) ? relativeImport(here, target) + renamed(item.target, target) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));
+      continue;
+    }
+    if (!FRAMEWORK.test(item.source)) { if (live(item) && item.source !== 'next') needsNext(plan, item.source, (reason) => plan.block(at(node), reason)); continue; }
+    const spec = item.source.replace(/\.js$/, '');
+    if (/^(next\/font\/(google|local)|geist\/font.*)$/.test(spec) && item.node?.type === 'ImportDeclaration') {
+      const fonts = new Map(item.node.specifiers.map((part) => [part.local.name, spec.startsWith('geist') ? { geist: part.local.name } : { family: part.type === 'ImportDefaultSpecifier' ? null : part.imported.name.replaceAll('_', ' ') }]));
+      browserFonts(plan, file, module, edits, fonts, at);
+      edits.remove(item.node);
+      continue;
+    }
+    const table = { ...NEXT, ...PAGES, ...GOOGLE, ...TANSTACK }[spec];
+    const lines = new Map();
+    const missing = [];
+    if (item.source === 'tailwindcss/tailwind.css') missing.push(item.source);
+    for (const specifier of item.node?.specifiers ?? []) {
+      const name = specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.imported?.name;
+      const local = specifier.local.name;
+      if (table && Object.hasOwn(table, name) && specifier.importKind !== 'type') {
+        const from = PAGES[spec]?.[name] ? PAGES_SHIM : GOOGLE[spec] ? GOOGLE_SHIM : SHIM;
+        if (from === GOOGLE_SHIM) plan.googleShim = true;
+        if (from === PAGES_SHIM) plan.pagesShim = true;
+        (lines.get(from) ?? lines.set(from, []).get(from)).push(table[name] === local ? local : `${table[name]} as ${local}`);
+      } else if (runs(specifier)) missing.push(name ?? '*');
+      else if (TYPES.has(name)) (lines.get(SHIM) ?? lines.set(SHIM, []).get(SHIM)).push(`type ${name}${name === local ? '' : ` as ${local}`}`);
+    }
+    if (item.dynamic || item.node.type !== 'ImportDeclaration' || missing.length) {
+      plan.block(at(node), `browser code uses ${missing.join(', ') || 'an import'} from ${item.source}, which has no equivalent in a SpacePress island`);
+      continue;
+    }
+    if (lines.size) plan.shim = true;
+    const text = [...lines].map(([from, names]) => `import { ${names.join(', ')} } from ${JSON.stringify(relativeImport(here, from))};`).join('\n');
+    if (text) edits.replace(item.node.start, item.node.end, text); else edits.remove(item.node);
+  }
+  styledJsx(module.program, edits, (node, reason) => plan.block(at(node), reason));
+  const own = /process|\\u/.test(module.text) ? hosts(module.program) : new Set();
+  const isProcess = (raw) => { const node = unwrap(raw); return (own.has(node) && node.name === 'process') || (isMember(node) && named(node) === 'process' && own.has(unwrap(node.object))); };
+  const isEnv = (raw) => { const node = unwrap(raw); return isMember(node) && named(node) === 'env' && (isProcess(node.object) || unwrap(node.object).type === 'MetaProperty'); };
+  const isTypeof = (node) => node?.type === 'UnaryExpression' && node.operator === 'typeof';
+  const guards = [];
+  let onlyEnv = true;
+  if (own.size) walk(module.program, (node, ancestors) => {
+    if (dropped.has(node)) return false;
+    if (isTypeof(node) && isProcess(node.argument)) { guards.push(node); return false; }
+    if (unwrap(node) !== node || !isProcess(node)) return;
+    const holder = ancestors.find((item) => unwrap(item) !== node);
+    if (!isMember(holder) || named(holder) !== 'env') onlyEnv = false;
+  });
+  // The build has a `process` and the browser doesn't, so a check for it would draw one thing and then
+  // change it. Next.js gives browser code one with `env` in it, and Vite gives it none.
+  const { globals } = uses(module.program);
+  let needsNode;
+  let asks = false;
+  walk(module.program, (node) => {
+    if (dropped.has(node) || isType(node)) return false;
+    if (isTypeof(node)) asks = true;
+    if (node.type === 'Identifier' && globals.has(node.name) && /^(Buffer|setImmediate|clearImmediate|global|require|module|__dirname|__filename)$/.test(node.name) && needsNode?.name !== 'Buffer') needsNode = node;
+  });
+  if (needsNode?.name === 'Buffer' && !asks && plan.framework !== 'TanStack Start') plan.block(at(needsNode), 'Next.js gives browser code a Buffer, and SpacePress doesn\'t. Use btoa, atob, TextEncoder or the buffer package');
+  const says = plan.framework === 'TanStack Start' ? '"undefined"' : onlyEnv && !needsNode ? '"object"' : undefined;
+  if (says) for (const guard of guards) edits.replace(guard.start, guard.end, says);
+  /** `process.env && …` only asks whether it is there, and the build fills that in. */
+  const tested = (node, ancestors) => {
+    for (const [i, at] of ancestors.entries()) {
+      const from = i ? ancestors[i - 1] : node;
+      if (unwrap(at) !== at) continue;
+      if (at.type === 'LogicalExpression' && at.right === from) continue;
+      return (at.type === 'LogicalExpression' && at.operator === '&&') || (at.type === 'UnaryExpression' && /^(!|typeof)$/.test(at.operator)) || (/^(If|Conditional)/.test(at.type) && at.test === from);
+    }
+    return false;
+  };
+  walk(module.program, (node, ancestors) => {
+    const [parent] = ancestors;
+    if (dropped.has(node)) return false;
+    if (node.type === 'CallExpression' && node.callee.name === 'require') plan.block(at(node), 'browser code loads this with require(). Use import instead');
+    // `new Worker(new URL("../lib/w.js", import.meta.url))`
+    if (node.type === 'NewExpression' && node.callee.name === 'URL' && node.arguments[0]?.type === 'StringLiteral' && /^\.\.?\//.test(node.arguments[0].value) && node.arguments[1] && /^import\.meta\.url$/.test(module.text.slice(node.arguments[1].start, node.arguments[1].end))) {
+      const [first] = node.arguments;
+      const target = posix.join(posix.dirname(file), first.value);
+      if (!project.has(target)) { if (here !== file) edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), target)))); return false; }
+      if (isScript(target)) browserModule(plan, target);
+      edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), isScript(target) ? place(plan, target) : placeAsset(plan, target)))));
+      return false;
+    }
+    // An island is also drawn during the build, where every variable has its value.
+    if (unwrap(node) === node && isProcess(node)) {
+      const holder = ancestors.find((item, i) => unwrap(item) !== node);
+      const part = isMember(holder) && unwrap(holder.object) === node ? named(holder) : undefined;
+      if (isTypeof(holder)) return false;
+      if (part === undefined) { plan.block(at(node), ENV); return false; }
+      if (part !== 'env' && part !== 'browser' && !guards.length) { plan.block(at(node), `browsers have no process.${part}. Check for it with typeof process first`); return false; }
+    }
+    if (unwrap(node) === node && isEnv(node)) { if (!tested(node, ancestors)) plan.block(at(node), ENV); return false; }
+    if (node.type === 'MetaProperty' && node.meta.name === 'import' && !isMember(ancestors.find((item) => unwrap(item) !== node))) plan.block(at(node), ENV);
+    if (node.type === 'StringLiteral' && /^(Import|Export|ImportExpression|CallExpression)/.test(parent?.type ?? '') && (parent.source === node || parent.callee?.type === 'Import') && /^(node:)?process$/.test(node.value)) plan.block(at(node), ENV);
+    if (!isMember(node)) return;
+    // `views[typeof window]` keeps every view in the browser's download.
+    if (node.computed && /typeof\s+(window|document)\b/.test(module.text.slice(node.property.start, node.property.end))) plan.block(at(node), 'this picks code by whether it runs in a browser, so the server\'s code would be sent too. Write it as `if (typeof window === "undefined")`');
+    const read = isEnv(node.object) ? named(node) : undefined;
+    const vite = read !== undefined && !isProcess(unwrap(node.object).object);
+    // Vite's own: MODE, DEV, PROD, SSR and BASE_URL. It leaves out what isn't public.
+    if (vite && !read.startsWith('VITE_')) return false;
+    const variable = vite ? undefined : read;
+    const name = (vite ? /^VITE_(\w+)$/ : /^NEXT_PUBLIC_(\w+)$/).exec(read ?? '')?.[1];
+    if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(read));
+    if (name) { edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`); plan.env.add(`${read} → PUBLIC_${name}`); return false; }
+    if (variable === 'NODE_ENV') { edits.replace(node.start, node.end, 'process.env.NODE_ENV'); return false; }
+    if (variable !== undefined) {
+      // Next.js leaves a private variable empty in the browser. Its value must not start to travel.
+      plan.note(at(node), `browser code reads process.env.${variable}, which is private. It was already empty in the browser, and is now empty everywhere`);
+      edits.replace(node.start, node.end, '(undefined as string | undefined)'.slice(0, /\.tsx?$/.test(file) ? undefined : 0) || 'undefined');
+      return false;
+    }
+  });
+  const text = edits.render();
+  // This project also has SpacePress's JSX, so each React file says which one it uses.
+  const jsx = module.jsx && !/@jsx(ImportSource|Runtime)/.test(text) ? `/** @jsxImportSource ${plan.jsxSource ?? 'react'} */\n` : '';
+  plan.browser.set(file, `${plan.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${jsx}${text}`);
+  if (here !== file) plan.moved.add(file);
+}
+
+const withDot = (path) => path.startsWith('.') ? path : `./${path}`;
+
+export const shimSource = template('browser.tsx');

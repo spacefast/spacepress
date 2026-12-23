@@ -72,8 +72,6 @@ final class MarkdownTwins {
 		return $plugins;
 	}
 
-	// ================================================================ public API
-
 	/**
 	 * The twin of a URL or root-relative path: `/x/` and `/x` → `/x.md`, the home URL → `/index.md`,
 	 * scheme, host and query string kept. Purges use the same rule for each URL's `.md` twin.
@@ -301,7 +299,7 @@ final class MarkdownTwins {
 		$pages   = array();
 		foreach ( $slice as $post ) {
 			$url = (string) get_permalink( $post );
-			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post->post_type ) ) {
+			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post ) ) {
 				continue;
 			}
 			$markdown = '' === $post->post_password ? self::post( $post ) : '# ' . self::plain( $post->post_title ) . "\n\nThis content is password protected.\n";
@@ -340,8 +338,6 @@ final class MarkdownTwins {
 	public static function contentSignal(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return (string) apply_filters( 'sp_content_signal', self::CONTENT_SIGNAL );
 	}
-
-	// ================================================================ hooks
 
 	/** do_parse_request: `/llms.txt` answers here; a `.md` URI is parsed as its HTML URL. */
 	public static function parseRequest( bool $parse ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -411,15 +407,11 @@ final class MarkdownTwins {
 			}
 			// A `.md` URL's twin is shared like an anonymous page (it is rendered as one): what it
 			// read decides which writes purge it, as for the page (rendering.md §6.2). Recorded under
-			// the twin's own URL: the page's layouts read more than the twin, and keep their record.
+			// the twin's own URL, apart from the page's record.
 			// A twin URL that can't be recorded (a query parameter its page doesn't declare) can't be
-			// purged: Batcache, which keeps a response whatever its headers, is told to drop it.
-			if ( null !== $app && 200 === $status && ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) {
-				$headers['Cache-Control']                         = \SpacePress\Render\Cache::PRIVATE;
-				$headers[ \SpacePress\Render\Cache::EDGE_HEADER ] = 'no-cache';
-				if ( function_exists( 'batcache_cancel' ) ) {
-					batcache_cancel();
-				}
+			// purged, so no shared cache may keep it. Nor is one whose page asked for no caching recorded.
+			if ( null !== $app && 200 === $status && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
+				$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
 				// Nor a prebuilt twin file, which no write would know to rebuild.
 				\SpacePress\Render\Prebuilt::unrecorded();
 			}
@@ -538,16 +530,15 @@ final class MarkdownTwins {
 		printf( '<link rel="alternate" type="text/markdown" href="%s" />' . "\n", esc_url( self::twin( self::html_url() ) ) );
 	}
 
-	// ================================================================ documents
-
 	/** @return array{int, string} the status and twin of the main query */
 	private static function document(): array {
 		$kind = self::kind();
-		if ( null === $kind ) {
+		$post = get_queried_object();
+		// A post also answers at the home page's address (`/index.md?p=1`): its own decides.
+		if ( null === $kind || ( 'singular' === $kind ? self::guarded( (string) get_permalink( $post ), $post ) : self::guarded( self::html_url() ) ) ) {
 			return array( 404, "# Not found\n\nNothing is published at this address.\n" );
 		}
 		if ( 'singular' === $kind ) {
-			$post = get_queried_object();
 			assert( $post instanceof \WP_Post );
 
 			return array( 200, self::post( $post ) );
@@ -632,7 +623,7 @@ final class MarkdownTwins {
 			return null;
 		}
 		$url = (string) get_permalink( $post );
-		if ( self::guarded( $url, $post->post_type ) ) {
+		if ( self::guarded( $url, $post ) ) {
 			return null;
 		}
 		$line = '- ' . self::link( self::plain( $post->post_title ) ?: '(untitled)', self::twin( $url ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -685,8 +676,6 @@ final class MarkdownTwins {
 		return $page > 0 ? (string) get_permalink( $page ) : null;
 	}
 
-	// ================================================================ helpers
-
 	/**
 	 * HTML or stored text as one plain line: tags dropped, entities decoded, whitespace collapsed. A
 	 * `<` that would start a tag (one spelled `&lt;b&gt;` decodes to it) stays `&lt;`, so no HTML
@@ -721,11 +710,16 @@ final class MarkdownTwins {
 		return $headers;
 	}
 
-	/** Whether an app guard covers this WordPress URL, including kind items listed by /llms.txt. */
-	private static function guarded( string $url, string $postType = '' ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	/** Whether an app guard or layout keeps a signed-out visitor from this URL, or from `$post` at it. */
+	public static function guarded( string $url, ?\WP_Post $post = null ): bool {
 		$router = AppRouter::instance();
 		$path   = self::relative( (string) wp_parse_url( $url, PHP_URL_PATH ) );
-		return null !== $router && ( '/' !== $path || ! AppRouter::wordPressHomeQuery( $url ) ) && $router->guarded( $path, $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( null === $router ) {
+			return false;
+		}
+		// `/?p=1` is WordPress's, whatever page the app has at `/`.
+		$own = '/' !== $path || ! AppRouter::wordPressHomeQuery( $url );
+		return ( $own && $router->guarded( $path, $post?->post_type ?? '' ) ) || false !== $router->withheld( $own ? $path : null, $post );
 	}
 
 	/**
@@ -808,7 +802,8 @@ final class MarkdownTwins {
 			return $readable && KindUrls::published( $post );
 		}
 
-		return true;
+		// The router answers the installer's untouched sample page with a 404.
+		return null === AppRouter::instance() || ! Editing::untouched_starter_page( $post );
 	}
 
 	/**
@@ -892,7 +887,10 @@ final class MarkdownTwins {
 	/** @param array<string, string> $headers */
 	private static function emit( int $status, array $headers, string $body ): never {
 		status_header( $status );
-		if ( 200 === $status && ! str_starts_with( (string) ( $headers['Cache-Control'] ?? '' ), 'private' ) && ! headers_sent() ) {
+		$policy = $headers['Cache-Control'] ?? null;
+		unset( $headers['Cache-Control'] );
+		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : false );
+		if ( 200 === $status && null === $policy && ! headers_sent() ) {
 			header_remove( 'Expires' );
 		}
 		foreach ( $headers as $name => $value ) {

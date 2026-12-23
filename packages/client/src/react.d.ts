@@ -1,6 +1,8 @@
 // spacepress/react (and @spacepress/client/react): React hooks for external React frontends and
 // SpacePress "use client" components.
-import type { Query, SpacePressError } from "./index.d.ts";
+import type { Query, SpacePressError, UploadOptions } from "./index.d.ts";
+
+export type { UploadOptions };
 
 /** Typed descriptor returned by `api.<kind>.list(...)` / `api.<kind>.get(...)` from `#sp/api`. */
 export interface LiveQueryRef<T = unknown> {
@@ -195,5 +197,5 @@ export interface UploadedFile {
 export declare function uploadFile(
   bucket: BucketRef | string,
   file: Blob,
-  options?: { filename?: string },
+  options?: UploadOptions,
 ): Promise<UploadedFile>;

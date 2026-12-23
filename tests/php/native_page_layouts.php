@@ -100,6 +100,36 @@ $url = $site->url();
 require_once ABSPATH . WPINC . '/class-phpass.php';
 $cookie = static fn ( string $password ): string => 'wp-postpass_' . COOKIEHASH . '=' . rawurlencode( ( new PasswordHash( 8, true ) )->HashPassword( $password ) );
 
+// The installer's sample page: hidden while untouched, a page like any other once edited.
+$sample = static function () use ( $url ): array {
+	return array(
+		'page'    => fetch_page( "$url/sample-page/" )['status'],
+		'id'      => fetch_page( "$url/?page_id=2" )['status'],
+		'twin'    => fetch_page( "$url/sample-page.md" )['status'],
+		'sitemap' => str_contains( fetch_page( "$url/wp-sitemap-posts-page-1.xml" )['body'], '/sample-page/' ),
+		'listed'  => str_contains( fetch_page( "$url/wp-sitemap-posts-page-1.xml" )['body'], '/legal-notice/' ),
+	);
+};
+$sample_untouched = $sample();
+// Someone's own page, imported at #2 with the installer's title, slug and dates.
+$sample_text = get_post( 2 )->post_content;
+$wpdb->update( $wpdb->posts, array( 'post_content' => '<!-- wp:paragraph --><p>We bake bread in Ghent.</p><!-- /wp:paragraph -->' ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+$sample_imported = $sample();
+$wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+// Chosen as the posts page, it is the owner's.
+update_option( 'page_for_posts', 2 );
+$sample_chosen = $sample();
+delete_option( 'page_for_posts' );
+wp_update_post(
+	array(
+		'ID'           => 2,
+		'post_content' => 'Edited sample.',
+	)
+);
+$sample_edited = $sample();
+
 $summary = static function ( array $res ): array {
 	return $res + array(
 		'hasThemeParts' => str_contains( $res['body'], 'wp-block-template-part' ) || str_contains( $res['body'], 'wp-block-page-list' ),
@@ -120,6 +150,10 @@ echo json_encode(
 		'protected'             => $summary( fetch_page( "$url/private-preview/" ) ),
 		'wrong_password'        => $summary( fetch_page( "$url/private-preview/", $cookie( 'wrong' ) ) ),
 		'unlocked'              => $summary( fetch_page( "$url/private-preview/", $cookie( 'locked' ) ) ),
+		'sample_untouched'      => $sample_untouched,
+		'sample_imported'       => $sample_imported,
+		'sample_chosen'         => $sample_chosen['sitemap'],
+		'sample_edited'         => $sample_edited,
 		'missing'               => $summary( fetch_page( "$url/does-not-exist/" ) ),
 	),
 	JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT

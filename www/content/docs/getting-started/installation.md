@@ -34,7 +34,7 @@ For a specific release, use the [versioned create command](/quick-start). To put
 npm run dev
 ```
 
-On the first run, stay online while npm downloads the [WordPress Studio](https://wordpress.studio/) CLI and Studio sets up WordPress and PHP 8.4. SpacePress activates the compiled plugins on a local SQLite site.
+On the first run, stay online while npm downloads the [WordPress Studio](https://wordpress.studio/) CLI and Studio sets up WordPress and PHP 8.5. SpacePress activates the compiled plugins on a local SQLite site.
 </Step>
 
 <Step title="Try the form and edit a page">
@@ -47,6 +47,52 @@ Change the heading "Make this site yours." in `sp/app/page.tsx` and save. SpaceP
 Run `npm run status` in the project directory to check the site. Run `npm run stop` to stop it. Studio keeps the local data for your next session.
 </Step>
 </Steps>
+
+## Import a Next.js or TanStack Start app
+
+Run one command in the app's own folder. Start from a clean Git tree with its dependencies installed.
+
+```bash
+npx create-spacepress@latest --import
+npm run dev
+```
+
+The importer moves App Router and TanStack pages, layouts, loaders and API routes to `sp/`, where they compile to PHP. Pages Router pages stay React. Components that use React hooks or event handlers become [islands](/docs/core/pages-and-islands#react-islands-with-npm-packages). The importer compiles the result and bundles its browser code in a temporary copy first. If something can't be converted, it lists each file and reason and leaves your project as it was.
+
+Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails or you stop the import, your files are put back. To undo a finished import, run `npx create-spacepress@latest --undo-import`. It stops if you've edited the converted files since. Files a build or a later install wrote move to `.spacepress-import-kept/`, in case some are yours. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
+
+Add `--dry-run` to see the report without changing anything. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
+
+| In your app | In SpacePress |
+|---|---|
+| Next.js `page`, `layout`, `route`, `not-found`, `error` | The same files under `sp/app/` |
+| Next.js `pages/`, with `_app` and `_document` | A React island for each page under `src/pages/`, and its route under `sp/app/` |
+| `getStaticProps`, `getStaticPaths` | Node code in `data/`, run before each build |
+| `getServerSideProps`, `pages/api` | PHP, run for each request |
+| TanStack file routes, `loader`, `head`, server routes | Pages, layouts, `metadata` and `route.ts` under `sp/app/` |
+| `metadata`, `generateMetadata` | `metadata` |
+| `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
+| `next/font` | Bundled fonts in `spacepress.config.ts` |
+| Fixed `redirects` and `rewrites` between your own pages | Pages under `sp/app/` |
+| Tailwind, CSS, CSS modules and Sass | Stylesheets. Tailwind 3 becomes Tailwind 4 and keeps your config. Sass that server code imports becomes the CSS it compiles to |
+
+These need your changes before the import can run:
+
+- **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
+- **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
+- **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
+- **Values kept between requests.** Counters, caches and a client made on first use, such as `client ??= new Client()`. PHP starts fresh for each request. Make the client in the function that uses it, and keep counters in a table.
+- **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
+- **Build plugins.** Babel plugins that write code, such as Relay's or Linaria's, and Turbopack loaders. SpacePress runs neither. Babel steps that only remove types are fine, and so is a Turbopack alias that gives one package another's name.
+- **Parallel routes, `getInitialProps` and React 17 or older.** Change these in your app first.
+- **`ScriptOnce` and the devtools in TanStack's default template.** Its blank template (`--blank`) imports as it is. In the default one, move the theme script into a `.client.ts` file and remove the devtools from `__root.tsx`.
+
+React components reach the first HTML in two ways:
+
+- **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`.
+- **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs, and the report names each one.
+
+`getStaticProps` data stays as it was at the last build. `revalidate` no longer refreshes it, and an address `getStaticPaths` doesn't list answers 404.
 
 ## What the starter contains
 
@@ -100,7 +146,7 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 
 ## Upgrade an existing app
 
-SpacePress 1.0.1 supports WordPress 7.1. Newer app plugins and standalone SpacePress Identity [require WordPress 7.2 or later](/docs/operations/deploy-self-hosted#server-requirements). If your site runs 7.1, upgrade WordPress before replacing the plugins or pushing the new build. For self-hosted SQLite sites, check that PHP is 64-bit and upgrade SQLite Database Integration to 3.2.1 or later first.
+SpacePress 1.0.1 supports WordPress 7.1 and PHP 8.2. Newer app plugins and standalone SpacePress Identity [require WordPress 7.2 and PHP 8.5 or later](/docs/operations/deploy-self-hosted#server-requirements). If your site runs an older version of either, upgrade it before replacing the plugins or pushing the new build. For self-hosted SQLite sites, check that PHP is 64-bit and upgrade SQLite Database Integration to 3.2.1 or later first.
 
 Start from a clean branch. In a project created with npm, update the local CLI and regenerate the files your editor and agents use.
 

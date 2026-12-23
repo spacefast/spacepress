@@ -7,7 +7,7 @@ declare(strict_types=1);
  * tests/fixtures/live-regions, built by `spacepress build`, on WordPress with php -S. Every answer comes
  * from `POST /wp-json/spacepress/v1/_live` over HTTP, as the browser asks. Prints one JSON object.
  *
- *   SP_WP_THEMES=1 php tests/php/live_regions.php <wp-content dir>
+ *   SP_WP_THEMES=1 php tests/php/live_regions.php <wp-content dir> <second build's>
  */
 
 require __DIR__ . '/wp.php';
@@ -33,6 +33,26 @@ if (isset($_SERVER['HTTP_X_SP_TEST_SEED_FAILURE'])) {
 // Counts the page renders `_live` runs, to tell "not modified" by counter from by hash.
 add_action('sp_app_live_rendered', static function (): void {
     update_option('test_live_renders', (int) get_option('test_live_renders', 0) + 1, false);
+});
+// An editor sets a password on a Page while this request's install check asks its layout, which reads the signatures.
+add_action('init', static function (): void {
+    if (!get_option('test_password_meanwhile')) {
+        return;
+    }
+    \SpacePress\Extensions::onRead(static function (array $rows, string $collection): array {
+        $title = 'signatures' === $collection ? get_option('test_password_meanwhile') : false;
+        if ($title && delete_option('test_password_meanwhile')) {
+            $GLOBALS['wpdb']->update($GLOBALS['wpdb']->posts, array('post_password' => 'hunter'), array('post_title' => $title, 'post_type' => 'page'));
+        }
+        return $rows;
+    });
+}, 21);
+// Another request drafts a Page while this one's install check publishes the ones before it.
+add_action('transition_post_status', static function (): void {
+    $title = get_option('test_draft_meanwhile');
+    if ($title && delete_option('test_draft_meanwhile')) {
+        $GLOBALS['wpdb']->update($GLOBALS['wpdb']->posts, array('post_status' => 'draft'), array('post_title' => $title, 'post_type' => 'page'));
+    }
 });
 PHP,
 		),
@@ -170,6 +190,10 @@ $out['no reads'] = array(
 	$shape( $empty2 ),
 	'rendered' => $renders() - $was,
 );
+// A picture in the region has the attributes the page gave it, so the first poll finds no change.
+$pictured             = pageSeed( "$url/picture/", 'pictured' );
+[$region]             = post( $url, array( $page( '/picture', 'pictured' ) ) );
+$out['picture']       = array( $shape( post( $url, array( $page( $pictured['url'], 'pictured', $pictured['token'] ) ) )[0] ), str_contains( $region['data']['html'], 'data-sp-shape' ) );
 // Refusals: a guarded page answers its problem, never HTML; unknown regions, URLs that aren't pages,
 // hosts, and bad region ids are refused.
 $out['guarded anonymous'] = $shape( post( $url, array( $page( '/desk', 'count' ) ) )[0] );
@@ -311,6 +335,192 @@ $out['region endpoint']    = array(
 	'second'   => array( $frag_304, $frag_empty ),
 	'rendered' => $renders() - $was,
 );
+
+// A layout can redirect a visitor or leave its children out. No other address may then show what it
+// kept back, and a signed-in viewer still gets the pages.
+$answer = static function ( string $path, array $headers = array() ) use ( &$url ): array {
+	$ch = curl_init( $url . $path );
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 30,
+			CURLOPT_HTTPHEADER     => $headers,
+		)
+	);
+	$body = (string) curl_exec( $ch );
+
+	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), preg_match_all( '/MEMBERS (?:PAGE|REGION|DOC)|NOTICE [A-Z]+|your first post/', $body, $m ) ? array_values( array_unique( $m[0] ) ) : array() );
+};
+$out['layout keeps back'] = array();
+foreach ( array(
+	'/gate/redirect/',
+	'/gate/redirect.md',
+	'/gate/redirect/doc/',
+	'/gate/redirect/doc.md',
+	'/gate/swap/',
+	'/gate/swap.md',
+	'/gate/swap/doc/',
+	'/gate/swap/doc.md',
+	'/hello-world/',
+	'/hello-world.md',
+	'/index.md?p=1',
+	'/hello-world/embed/',
+	'/gate/meta/doc/',
+	'/gate/meta/doc.md',
+	'/llms.txt',
+	'/markdown-export.json',
+	'/wp-json/wp/v2/pages?per_page=100',
+	'/?s=MEMBERS',
+) as $path ) {
+	$out['layout keeps back'][ $path ] = $answer( $path );
+}
+foreach ( array( 'redirect', 'swap' ) as $gate ) {
+	$out['layout keeps back'][ "region $gate" ] = $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ) )[0] );
+	$out['layout lets in'][ $gate ]             = array( $answer( "/gate/$gate/", $editor ), $answer( "/gate/$gate/doc/", $editor ), $shape( post( $url, array( $page( "/gate/$gate/", 'members' ) ), $editor )[0] ) );
+}
+// Every page below /gate/ is kept back in this build, except the late one and the two at ask.
+$out['layout llms'] = 1 === preg_match( '#/gate/(?!late/|ask/)#', (string) file_get_contents( "$url/llms.txt" ) );
+
+// A layout whose answer changes with the site's data. Its pages' status in WordPress follows at each
+// install check, a layout that fails changes nothing, and a Page an editor made private stays so.
+$say    = static function ( string ...$names ): void {
+	wp_set_current_user( 1 );
+	foreach ( \SpacePress\db()->findMany( 'signatures', array(), null ) as $row ) {
+		\SpacePress\db()->delete( 'signatures', array( 'id' => $row['id'] ) );
+	}
+	foreach ( $names as $name ) {
+		\SpacePress\db()->insert( 'signatures', array( 'name' => $name ) );
+	}
+	wp_set_current_user( 0 );
+	\SpacePress\Wp\InstallMarker::forget();
+};
+$status = static function ( string $title, bool $check = true ) use ( $answer, &$url ): array {
+	global $wpdb;
+	$path = '/gate/' . strtolower( str_replace( ' ', '/', $title ) );
+	// This request makes the install check; the page itself is asked after it.
+	$about = $check ? file_get_contents( "$url/about/" ) : '';
+	return array(
+		$wpdb->get_var( $wpdb->prepare( "SELECT post_status FROM {$wpdb->posts} WHERE post_title = %s AND post_type = 'page'", $title ) ),
+		$answer( "$path/" )[0],
+		$answer( "$path.md" )[0],
+		str_contains( $answer( '/wp-json/wp/v2/pages?per_page=100&search=' . rawurlencode( "\"$title\"" ) )[1][0] ?? '', 'NOTICE' ),
+		str_contains( $about, 'counter' ) || str_contains( $about, 'Counter' ),
+	);
+};
+$out['layout changes'] = array( 'hidden' => $status( 'Notice doc' ) );
+$say( 'open' );
+$out['layout changes']['shown'] = $status( 'Notice doc' );
+$say();
+$out['layout changes']['hidden again'] = $status( 'Notice doc' );
+$say( 'open' );
+$out['layout changes']['shown again'] = $status( 'Notice doc' );
+$say( 'open', 'crash' );
+$out['layout changes']['failing'] = $status( 'Notice doc' );
+$say( 'open' );
+$out['layout changes']['recovered'] = $status( 'Notice doc' );
+$memo = (int) $wpdb->get_var( "SELECT ID FROM {$wpdb->posts} WHERE post_title = 'Notice memo' AND post_type = 'page'" );
+clean_post_cache( $memo );
+$site->actAs( 'chief' );
+wp_update_post(
+	array(
+		'ID'          => $memo,
+		'post_status' => 'private',
+	)
+);
+$site->actAs( null );
+$say();
+$out['layout changes']['editor private, hidden'] = $status( 'Notice memo' );
+$say( 'open' );
+$out['layout changes']['editor private, shown'] = $status( 'Notice memo' );
+
+// What an editor does to a Page its layouts hide, or are about to.
+$edit = static function ( string $title, array ...$changes ) use ( $site ): void {
+	global $wpdb;
+	$id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_title = %s AND post_type = 'page'", $title ) );
+	$site->actAs( 'chief' );
+	foreach ( $changes as $change ) {
+		wp_cache_flush();
+		wp_update_post( array( 'ID' => $id ) + $change );
+	}
+	$site->actAs( null );
+};
+$edit( 'Notice lock', array( 'post_password' => 'hunter' ) );
+$edit( 'Notice doc', array( 'post_status' => 'draft' ) );
+$say();
+$out['layout edits']['password, hidden'] = $status( 'Notice lock' );
+// Another request reads the Page before the hold commits, and caches the public row.
+$stale = static function ( string $to, string $from, \WP_Post $post ) use ( &$raced ): void {
+	if ( 'private' === $to && 'publish' === $from ) {
+		$row              = clone $post;
+		$row->post_status = 'publish';
+		wp_cache_set( $post->ID, $row, 'posts' );
+		$raced = $post->ID;
+	}
+};
+add_action( 'transition_post_status', $stale, PHP_INT_MAX, 3 );
+$edit( 'Notice doc', array( 'post_status' => 'publish' ) );
+remove_action( 'transition_post_status', $stale, PHP_INT_MAX );
+$out['layout edits']['cached while hiding']    = get_post_status( $raced );
+$out['layout edits']['published while hidden'] = $status( 'Notice doc', false );
+$edit( 'Notice draft', array( 'post_status' => 'publish' ) );
+$out['layout edits']['draft file published while hidden'] = $status( 'Notice draft', false );
+$edit( 'Notice kept', array( 'post_status' => 'draft' ), array( 'post_status' => 'private' ) );
+$say( 'open' );
+$out['layout edits']['password, shown']       = $status( 'Notice lock' );
+$out['layout edits']['password, locked']      = array( $answer( '/gate/notice/lock/' ), $answer( '/gate/notice/lock.md' ) );
+$out['layout edits']['published, shown']      = $status( 'Notice doc' );
+$out['layout edits']['draft file, shown']     = $status( 'Notice draft' );
+$out['layout edits']['editor private, shown'] = $status( 'Notice kept' );
+$say();
+$out['layout edits']['draft file, hidden'] = $status( 'Notice draft' );
+update_option( 'test_draft_meanwhile', 'Notice draft', false );
+$say( 'open' );
+// The install check an editor's own request makes asks for a signed-out visitor all the same.
+$answer( '/about/', $editor );
+$out['layout edits']['checked by an editor'] = $status( 'Who doc', false );
+$out['layout edits']['drafted meanwhile']    = $status( 'Notice draft', false );
+$out['layout edits']['guarded']              = $status( 'Turn doc' );
+
+// Two addresses below one layout, which hides one of them by its param, asked for in one request.
+$router                  = \SpacePress\Wp\AppRouter::instance();
+$out['layout by params'] = array( $router->withheld( '/notes/one', null ), $router->withheld( '/notes/hidden', null ) );
+
+// A Markdown copy rendered while a page is printed leaves the page's own scripts alone.
+\SpacePress\Islands::reset();
+$twin                      = $router->twin( home_url( '/gate/notice/doc/' ) );
+$out['layout in a copy'] = array( $twin[0] ?? null, \SpacePress\Islands::used() );
+
+// The layouts hide the pages after a seed, and WordPress refuses the write: the seed is not done.
+$say();
+$refuse = static fn (): bool => true;
+add_filter( 'wp_insert_post_empty_content', $refuse );
+try {
+	\SpacePress\Wp\ContentPages::seeded();
+	$out['layout after a seed'] = 'done';
+} catch ( \RuntimeException $error ) {
+	$out['layout after a seed'] = strtok( $error->getMessage(), ':' );
+}
+remove_filter( 'wp_insert_post_empty_content', $refuse );
+
+// The second build changes the kept page's text, and trades the guard for a layout that fails.
+$say( 'open', 'crash' );
+$app = (string) glob( $site->dir . '/content/plugins/spacepress-app-*' )[0];
+$site->stopServer();
+exec( 'rm -rf ' . escapeshellarg( $app ) );
+wpCopy( $argv[2] . '/plugins/' . basename( $app ), $app );
+$site->startServer();
+$url                                                 = $site->url();
+update_option( 'test_password_meanwhile', 'Late doc', false );
+update_option( 'test_sign', (int) $wpdb->get_var( "SELECT ID FROM {$wpdb->posts} WHERE post_title = 'Ask open' AND post_type = 'page'" ), false );
+$out['layout edits']['guard gone, layout fails']     = $status( 'Turn doc' );
+$out['layout edits']['editor private, new version'] = $status( 'Notice kept' );
+$out['layout edits']['hidden by a page stored after it'] = $status( 'Ask doc', false );
+$out['layout edits']['password set meanwhile']      = array( $status( 'Late doc' ), $wpdb->get_var( "SELECT post_password FROM {$wpdb->posts} WHERE post_title = 'Late doc' AND post_type = 'page'" ) );
+$out['layout edits']['no longer a draft, fails']   = $status( 'Notice soon' );
+$say( 'open' );
+$out['layout edits']['guard gone, layout shows'] = $status( 'Turn doc' );
+$out['layout edits']['no longer a draft, shown'] = $status( 'Notice soon' );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

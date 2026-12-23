@@ -12,6 +12,7 @@
 namespace SpacePress\Vendor\Symfony\Component\HttpClient\Response;
 
 use Amp\ByteStream\StreamException;
+use Amp\CancelledException;
 use Amp\DeferredCancellation;
 use Amp\DeferredFuture;
 use Amp\Future;
@@ -46,6 +47,7 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
 
     private static string $nextId = 'a';
 
+    private Canary $countCanary;
     private ?array $options;
     private \Closure $onProgress;
 
@@ -106,6 +108,14 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
         $multi->lastTimeout = null;
         $multi->openHandles[$id] = new DeferredFuture();
         ++$multi->responseCount;
+        // Decorators can call __destruct() before PHP does, so the count is decremented when the response is freed
+        $this->countCanary = new Canary(static function () use ($multi) {
+            // Clear the DNS cache when all requests completed
+            if (0 >= --$multi->responseCount) {
+                $multi->responseCount = 0;
+                $multi->dnsCache = [];
+            }
+        });
 
         $this->canary = new Canary(static function () use ($canceller, $multi, $id) {
             $canceller->cancel();
@@ -114,6 +124,10 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
         });
 
         EventLoop::queue(static function () use ($request, $multi, $id, &$info, &$headers, $canceller, &$options, $onProgress, &$handle, $logger, &$pauseExpiry) {
+            if (!isset($multi->openHandles[$id])) {
+                return;
+            }
+
             self::generateResponse($request, $multi, $id, $info, $headers, $canceller, $options, $onProgress, $handle, $logger, $pauseExpiry);
         });
     }
@@ -135,15 +149,7 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
 
     public function __destruct()
     {
-        try {
-            $this->doDestruct();
-        } finally {
-            // Clear the DNS cache when all requests completed
-            if (0 >= --$this->multi->responseCount) {
-                $this->multi->responseCount = 0;
-                $this->multi->dnsCache = [];
-            }
-        }
+        $this->doDestruct();
     }
 
     private static function schedule(self $response, array &$runningResponses): void
@@ -178,6 +184,9 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
                 }
             }
         }
+
+        // Set last, as an "on_progress" callback can stream other responses of the same client
+        $multi->streamingResponses = array_fill_keys(array_keys($responses ?? []), true);
     }
 
     /**
@@ -189,8 +198,11 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
         $id = EventLoop::delay($timeout, $delay->complete(...));
         $futures = [$delay->getFuture()];
 
-        foreach ($multi->openHandles as $deferred) {
-            $futures[] = $deferred->getFuture();
+        // Waiting on every open response would wake each concurrent stream on any activity of the client
+        foreach ($multi->streamingResponses as $responseId => $_) {
+            if (isset($multi->openHandles[$responseId])) {
+                $futures[] = $multi->openHandles[$responseId]->getFuture();
+            }
         }
 
         awaitFirst($futures);
@@ -208,6 +220,10 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
     private static function generateResponse(Request $request, AmpClientStateV5 $multi, string $id, array &$info, array &$headers, DeferredCancellation $canceller, array &$options, \Closure $onProgress, &$handle, ?LoggerInterface $logger, float &$pauseExpiry): void
     {
         $request->setInformationalResponseHandler(static function (Response $response) use ($multi, $id, &$info, &$headers) {
+            if (!isset($multi->openHandles[$id])) {
+                return;
+            }
+
             self::addResponseHeaders($response, $info, $headers);
             $multi->handlesActivity[$id][] = new InformationalChunk($response->getStatus(), $response->getHeaders());
             $multi->openHandles[$id]->complete();
@@ -222,6 +238,10 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
             }
 
             $options = null;
+
+            if (!isset($multi->openHandles[$id])) {
+                return;
+            }
 
             $multi->handlesActivity[$id][] = new FirstChunk();
 
@@ -239,10 +259,6 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
             $body = $response->getBody();
 
             while (true) {
-                if (!isset($multi->openHandles[$id])) {
-                    return;
-                }
-
                 $multi->openHandles[$id]->complete();
                 $multi->openHandles[$id] = new DeferredFuture();
 
@@ -250,7 +266,13 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
                     delay($pause, true, $canceller->getCancellation());
                 }
 
-                if (null === $data = $body->read()) {
+                $data = $body->read();
+
+                if (!isset($multi->openHandles[$id])) {
+                    return;
+                }
+
+                if (null === $data) {
                     break;
                 }
 
@@ -261,8 +283,10 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
             $multi->handlesActivity[$id][] = null;
             $multi->handlesActivity[$id][] = null;
         } catch (\Throwable $e) {
-            $multi->handlesActivity[$id][] = null;
-            $multi->handlesActivity[$id][] = $e;
+            if (isset($multi->openHandles[$id])) {
+                $multi->handlesActivity[$id][] = null;
+                $multi->handlesActivity[$id][] = $e;
+            }
         } finally {
             $info['download_content_length'] = $info['size_download'];
 
@@ -414,20 +438,31 @@ final class AmpResponseV5 implements ResponseInterface, StreamableInterface
                 }
             }
 
+            foreach (['authorization', 'cookie', 'range', 'proxy-authorization'] as $k) {
+                if ($pushedRequest->getHeaderArray($k) !== $request->getHeaderArray($k)) {
+                    continue 2;
+                }
+            }
+
             /** @var DeferredFuture $pushDeferred */
-            $id = $cancellation->subscribe(static fn ($e) => $pushDeferred->error($e));
+            $id = $cancellation->subscribe(static fn ($e) => $pushDeferred->isComplete() || $pushDeferred->error($e));
 
             try {
                 /** @var Future $pushedResponse */
                 $response = $pushedResponse->await($cancellation);
+            } catch (HttpException|CancelledException $e) {
+                if ($cancellation->isRequested()) {
+                    throw $e;
+                }
+
+                // The pushed response failed, for example because its parent stream was closed: send the request instead
+                $logger?->debug(\sprintf('Skipping failed pushed response: "%s"', $info['url']));
+                $pushDeferred->isComplete() || $pushDeferred->error(new CancelledException());
+                unset($multi->pushedResponses[$authority][$i]);
+
+                continue;
             } finally {
                 $cancellation->unsubscribe($id);
-            }
-
-            foreach (['authorization', 'cookie', 'range', 'proxy-authorization'] as $k) {
-                if ($response->getHeaderArray($k) !== $request->getHeaderArray($k)) {
-                    continue 2;
-                }
             }
 
             foreach ($response->getHeaderArray('vary') as $vary) {

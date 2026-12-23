@@ -137,7 +137,7 @@ final class Facade {
 			'rest_allowed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
 			&& self::cors_route( (string) $request->get_route() )
-			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match' ) ) : $headers,
+			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match', 'Tus-Resumable', 'Upload-Length', 'Upload-Offset', 'Upload-Metadata', 'Upload-Checksum', 'X-HTTP-Method-Override' ) ) : $headers,
 			10,
 			2
 		);
@@ -145,7 +145,7 @@ final class Facade {
 			'rest_exposed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
 			&& self::cors_route( (string) $request->get_route() )
-			? array_merge( $headers, array( SyncTransport::HEADER_REVISIONS, 'X-SpacePress-Live-Token', 'ETag' ) ) : $headers,
+			? array_merge( $headers, array( SyncTransport::HEADER_REVISIONS, 'X-SpacePress-Live-Token', 'ETag', 'Location', 'Tus-Resumable', 'Upload-Offset', 'Upload-Length', 'Upload-Expires' ) ) : $headers,
 			10,
 			2
 		);
@@ -205,7 +205,8 @@ final class Facade {
 			}
 		}
 		[$status, $headers, $body] = $answer;
-		status_header( $status );
+		// tus's own status: WordPress leaves the response a 200 for a status it has no name for.
+		status_header( $status, 460 === $status ? 'Checksum Mismatch' : '' );
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}
@@ -336,7 +337,7 @@ final class Facade {
 		if ( isset( $plugin->schema->globals()[ $name ] ) && count( $segments ) === 1 ) {
 			return self::global( $plugin, $method, $name, $body );
 		}
-		if ( \SpacePress\Extensions::routeHandler( $name ) !== null && ( 'media' !== $name || ( $segments[2] ?? null ) === 'file' ) ) {
+		if ( \SpacePress\Extensions::routeHandler( $name ) !== null && ( 'media' !== $name || 'tus' === ( $segments[1] ?? null ) || ( $segments[2] ?? null ) === 'file' ) ) {
 			// SpacePress's own features with no core route (sign-in, sync, private files and the
 			// streams of uploads kept off the web root): their one implementation, under the facade's
 			// prefix. Media rows themselves are the built-in kind, served by core's media route.
@@ -363,7 +364,7 @@ final class Facade {
 		if ( count( $segments ) === 1 ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'POST' ) );
 			if ( 'POST' === $method && 'media' === $kind['type'] ) {
-				return self::json( 201, array( 'data' => Kinds::row( $kind, self::upload( $base ) ) ) );
+				return self::json( 201, array( 'data' => self::upload( $kind ) ) );
 			}
 			self::gate( $kind, 'POST' === $method ? 'create' : 'list' );
 			if ( 'POST' === $method && 'comments' === $kind['type'] && \SpacePress\Render\Forms::posted() ) {
@@ -655,6 +656,33 @@ final class Facade {
 		return $next < $total ? \SpacePress\Db::offsetCursor( $next ) : null;
 	}
 
+	/**
+	 * {@see list()} with `status`, shorthand for a filter on `status`, ANDed with `where`. The caller's
+	 * `where` goes in as the text it is: encoding it again could make an invalid filter a valid one.
+	 * An error in it keeps the pointer it has without `status`.
+	 */
+	private static function list_with_status( array $kind, array $query ): array {
+		$where = $query['where'] ?? '{}';
+		// Both are checked before they are joined, so $where is one whole JSON value.
+		\SpacePress\App::listOptions(
+			array(
+				'where'  => $where,
+				'status' => $query['status'],
+			)
+		);
+		$where          = 'null' === trim( $where ) ? '{}' : $where; // no filter, as without `status`
+		$query['where'] = '{"AND":[' . $where . ',' . Js::jsonStringify( array( 'status' => $query['status'] ) ) . ']}';
+		unset( $query['status'] );
+		try {
+			return self::list( $kind, $query );
+		} catch ( HttpError $e ) {
+			if ( ! preg_match( '#^/where/AND/0(?=/|$)#D', (string) $e->pointer ) ) {
+				throw $e;
+			}
+			throw new HttpError( $e->status, $e->errorCode, $e->getMessage(), '/where' . substr( $e->pointer, strlen( '/where/AND/0' ) ), $e ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
+		}
+	}
+
 	/** A list: SpacePress's `where`/`orderBy`/`with`/`search`, `limit` and an opaque `cursor` (the next page). */
 	private static function list( array $kind, array $query ): array {
 		if ( ( $query['format'] ?? null ) === 'markdown' ) {
@@ -662,6 +690,9 @@ final class Facade {
 		}
 		[$limit, $offset] = self::paging( $query );
 		$paging           = array( 'per_page' => $limit ) + ( $offset > 0 ? array( 'offset' => $offset ) : array() );
+		if ( Kinds::first( $kind ) && isset( $query['status'] ) ) {
+			return self::list_with_status( $kind, $query );
+		}
 		if ( Kinds::first( $kind ) ) {
 			// `where` is always SpacePress's (an empty filter when none was given): SpacePress's pipeline picks the
 			// rows, so its read rule and draft visibility decide, not core's default status filter.
@@ -711,11 +742,6 @@ final class Facade {
 						'total'  => $total,
 					)
 				);
-			}
-			if ( isset( $query['status'] ) ) {
-				// `status` is shorthand for a filter on `status`, ANDed with `where`.
-				$where           = Js::decodeJson( (string) $params['where'] );
-				$params['where'] = (string) Js::jsonStringify( array( 'AND' => array( $where, array( 'status' => (string) $query['status'] ) ) ) );
 			}
 		} else {
 			// A WordPress kind: core's own filters (`search`, `post`, `parent`, `status`, ...), as core
@@ -901,8 +927,6 @@ final class Facade {
 	/** @var array<string, string> response headers of the last ability run the facade passes on */
 	private static array $passed = array();
 
-	// ================================================================ dispatch
-
 	/** One internal core dispatch as the current user: its data, or its `WP_Error` thrown as SpacePress's problem. */
 	private static function dispatch( string $method, string $route, array $params, mixed $body = null ): mixed {
 		return self::unwrap( self::run( self::request( $method, $route, $params, $body ) ) );
@@ -1014,8 +1038,6 @@ final class Facade {
 
 		return new HttpError( $status, $code, $error->get_error_message(), $pointer );
 	}
-
-	// ================================================================ request parsing
 
 	/**
 	 * The API path of this request ('' for the schema), or null when it isn't the API's. WordPress
@@ -1200,8 +1222,6 @@ final class Facade {
 
 		return preg_match( '/^\d{1,18}$/D', $raw ) ? (int) $raw : $raw;
 	}
-
-	// ================================================================ output
 
 	/**
 	 * The core context to ask for: `view`. Post kinds: PostsController carries the stored title and
@@ -1457,22 +1477,128 @@ final class Facade {
 	}
 
 	/**
-	 * `POST /media`: a multipart upload (`file`, optional `alt`) as core's `POST /wp/v2/media`, which
+	 * `POST /media`: a multipart upload (`file`, optional `alt` and `title`) as core's `POST /wp/v2/media`, which
 	 * keeps core's file validation, metadata and hooks, with SpacePress's media rules around it
-	 * ({@see Media\Rest}).
+	 * ({@see Media\Rest}). An `Idempotency-Key` stores the file once, however often it is sent.
 	 */
-	private static function upload( string $route ): mixed {
+	private static function upload( array $kind ): mixed {
 		// Core's own upload handling reports the other upload errors.
 		$file    = \SpacePress\Media\Files::upload_field( $_FILES );
-		$request = new \WP_REST_Request( 'POST', $route );
+		$request = new \WP_REST_Request( 'POST', $kind['route'] );
 		$request->set_file_params( array( 'file' => $file ) );
-		$alt = $_POST['alt'] ?? null;
-		if ( null !== $alt && ! is_string( $alt ) ) {
-			throw HttpError::invalidInput( 'alt must be a string', '/alt' );
+		$fields = array();
+		foreach ( array( 'alt', 'title' ) as $name ) {
+			$value = $_POST[ $name ] ?? null;
+			if ( null !== $value && ! is_string( $value ) ) {
+				throw HttpError::invalidInput( "$name must be a string", "/$name" );
+			}
+			$fields[ $name ] = null === $value ? null : wp_unslash( $value );
 		}
-		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => wp_unslash( $alt ) ) );
+		$request->set_body_params( self::media_params( $fields['alt'], $fields['title'] ) );
 
-		return self::unwrap( self::run( $request ) );
+		$row       = null;
+		$store     = static function () use ( $kind, $request, &$row ): int {
+			$row = Kinds::row( $kind, self::unwrap( self::run( $request ) ) );
+
+			return (int) $row['id'];
+		};
+		$upload_id = \SpacePress\Media\ResumableUpload::key( self::headers() );
+		$error     = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
+		if ( null === $upload_id || UPLOAD_ERR_OK !== $error ) {
+			$store();
+
+			return $row;
+		}
+
+		return \SpacePress\Media\ResumableUpload::once(
+			new Media\LibraryTarget(),
+			$upload_id,
+			(string) $file['tmp_name'],
+			array( 'filename' => (string) ( $file['name'] ?? 'file' ) ),
+			CoreAccess::requireViewer(),
+			$store
+		);
+	}
+
+	/** An upload's texts as core's parameters. The title is cleaned as WpMedia does it; without one, core takes the file's name. */
+	private static function media_params( ?string $alt, ?string $title ): array {
+		return ( null === $alt ? array() : array( 'alt_text' => $alt ) )
+			+ ( null === $title ? array() : array( 'title' => sanitize_text_field( $title ) ) );
+	}
+
+	/** Store a file that arrived in parts as `POST /media` stores one: through core's route, with its checks and hooks. */
+	public static function store_media( string $path, string $filename, ?string $alt, ?string $title ): int {
+		$kind    = self::media_kind();
+		$request = new \WP_REST_Request( 'POST', $kind['route'] );
+		$request->set_headers(
+			array(
+				'content-type'        => 'application/octet-stream',
+				'content-disposition' => 'attachment; filename="upload"',
+			)
+		);
+		// Core takes a raw body as a string. It gets one byte, and the real file before it looks at it.
+		$request->set_body( '-' );
+		$request->set_body_params( self::media_params( $alt, $title ) );
+		$hook     = 'wp_handle_sideload_prefilter';
+		$sideload = $GLOBALS['wp_filter'][ $hook ] ?? null;
+		$restore  = static function () use ( $hook, $sideload ): void {
+			remove_all_filters( $hook );
+			if ( null !== $sideload ) {
+				$GLOBALS['wp_filter'][ $hook ] = $sideload;
+			}
+		};
+		$swap     = static function ( array $file ) use ( $path, $filename, $restore ): array {
+			// Only for this file: a plugin may sideload one of its own while core stores it.
+			$restore();
+			@unlink( $file['tmp_name'] );
+
+			// A visitor's upload, so what a site checks uploads with sees it, as it sees a multipart one.
+			return apply_filters(
+				'wp_handle_upload_prefilter',
+				array(
+					'tmp_name' => $path,
+					'name'     => $filename,
+					'type'     => (string) wp_check_filetype( $filename )['type'],
+					'size'     => (int) filesize( $path ),
+					'error'    => UPLOAD_ERR_OK,
+				)
+			);
+		};
+		// A multipart upload never runs the sideload filter. A plugin on both would handle this file twice.
+		unset( $GLOBALS['wp_filter'][ $hook ] );
+		add_filter( $hook, $swap );
+		try {
+			$response = self::run( $request );
+		} finally {
+			$restore();
+		}
+		if ( 500 === $response->get_status() && 'rest_upload_sideload_error' === ( $response->get_data()['code'] ?? null ) ) {
+			throw HttpError::invalidInput( (string) $response->get_data()['message'], '/file' );
+		}
+
+		return (int) self::unwrap( $response )['id'];
+	}
+
+	/** One media item as `GET /media/{id}` answers the caller. */
+	public static function media( int $id ): ?array {
+		$kind = self::media_kind();
+
+		return Kinds::row( $kind, self::dispatch( 'GET', "{$kind['route']}/$id", self::context( $kind ) ) );
+	}
+
+	private static function media_kind(): array {
+		return Kinds::all( Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' ) )['media'];
+	}
+
+	/** Core's own check of who may add a media file, and of which image types the server can process. */
+	public static function require_media_upload( ?string $mime ): void {
+		$request = new \WP_REST_Request( 'POST', '/wp/v2/media' );
+		$request->set_file_params( array( 'file' => array( 'type' => $mime ) ) );
+		$allowed = get_post_type_object( 'attachment' )->get_rest_controller()->create_item_permissions_check( $request );
+		if ( true !== $allowed ) {
+			$error = is_wp_error( $allowed ) ? $allowed : new \WP_Error( 'rest_forbidden', __( 'Sorry, you are not allowed to do that.' ), array( 'status' => rest_authorization_required_code() ) );
+			throw self::from_wp_error( $error, rest_authorization_required_code() );
+		}
 	}
 
 	/** `GET`/`PATCH /settings` (spec §2.1): core's settings for admins; the index's public fields for others. */

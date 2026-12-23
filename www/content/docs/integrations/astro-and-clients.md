@@ -36,7 +36,7 @@ A query or mutation with `agents: false` stays off REST discovery and MCP, but t
 Run `npx spacepress generate` in the [starter project](/docs/getting-started/installation). Use the generated client from a server script or external frontend. Replace the example REST root with your WordPress site's URL followed by `/wp-json`.
 
 ```ts
-import { createClient, SpacePressError } from "./sp/_generated/client/index.ts";
+import { createClient, SpacePressError } from "./sp/_generated/client";
 
 const client = createClient({ url: "https://example.test/wp-json" });
 
@@ -52,7 +52,27 @@ try {
 }
 ```
 
-On a SpacePress page, `createClient()` reads the REST root, API namespace, and signed-in visitor's nonce from the page. Signed-out pages omit the nonce so they can be cached. For a custom API namespace, pass `api` along with `url`.
+The folder holds the whole client and your app's types, and needs no TypeScript settings. In Node, import `./sp/_generated/client/index.ts` by its full name.
+
+On a SpacePress page, `createClient()` finds the API and the signed-in visitor by itself. For a custom API namespace, pass `api` along with `url`.
+
+### Static pages and PWAs
+
+`createClient()` also works on a page WordPress doesn't render, such as a file in `public/` or a PWA's cached shell. Bundle `sp/_generated/client/client.js` with your page's script, or copy it into `public/`. Its first request asks WordPress who is signed in, so there is no nonce to handle.
+
+```js
+import { createClient } from "./client.js";
+
+const client = createClient();
+const user = await client.auth.me();
+await client.files.attachments.upload(photo);
+```
+
+A client keeps the login of its first request. If that login ends or another account signs in, its next request fails with `409` and the code `session_changed`, so an upload never lands in the wrong account. Create a new client to continue. Do the same after a visitor signs in. This also applies when you pass the site's own address as `url`.
+
+For work queued offline, store `user.id` with each item. Before sending an item, check that `client.auth.me()` on the same client returns that ID.
+
+The page's origin must send `/wp-json/` and `/wp-admin/admin-ajax.php` to WordPress, and a service worker must pass both through. A stored answer may belong to another account. If the page only makes public calls, use `createClient({ wordpress: false })`, which skips the sign-in check.
 
 For external sign-in, set `auth: { clientId, redirectUri }` to use SpacePress Identity. Keep application passwords in server-side code.
 
@@ -119,12 +139,12 @@ timer or resubscribe on every tab switch.
 
 **In SpacePress `"use client"` islands**, import `useLive`, `useMutation` and `uploadFile` from `"spacepress/react"` and pass them references from `"#sp/api"` (`sp/_generated/api`). Supported hooks compile to WordPress Interactivity API state. [React library imports](/docs/core/pages-and-islands#react-islands-with-npm-packages) can select a bundled React runtime. See [Pages, Layouts & Interactive Islands](/docs/core/pages-and-islands#use-client-interactive-islands).
 
-**In an external React app** (React 18+, or Preact through `preact/compat`), use the generated `client/react.ts`. You pass it your React, so the hooks use the React your app already bundles:
+**In an external React app** (React 18+, or Preact through `preact/compat`), use the generated `client/react`. You pass it your React, so the hooks use the React your app already bundles:
 
 ```ts
 import * as React from "react";
-import { createClient } from "./sp/_generated/client/index.ts";
-import { createHooks } from "./sp/_generated/client/react.ts";
+import { createClient } from "./sp/_generated/client";
+import { createHooks } from "./sp/_generated/client/react";
 
 export const client = createClient({ url: "https://example.test/wp-json" });
 export const { useQuery, useMutation } = createHooks(React);

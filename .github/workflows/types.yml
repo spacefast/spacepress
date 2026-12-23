@@ -7,6 +7,8 @@ on:
     paths:
       - 'types/**'
       - 'runtime/client/**'
+      - 'packages/client/**'
+      - 'packages/ui/**'
       - 'packages/cli/**'
       - 'packages/create-spacepress/**'
       - 'packages/astro/**'
@@ -27,6 +29,8 @@ on:
     paths:
       - 'types/**'
       - 'runtime/client/**'
+      - 'packages/client/**'
+      - 'packages/ui/**'
       - 'packages/cli/**'
       - 'packages/create-spacepress/**'
       - 'packages/astro/**'
@@ -72,8 +76,11 @@ jobs:
           p1=$!
           npm ci --prefix tests/host-types --ignore-scripts --no-audit --no-fund &
           p2=$!
+          npm ci --prefix packages/create-spacepress --ignore-scripts --no-audit --no-fund &
+          p3=$!
           wait "$p1"
           wait "$p2"
+          wait "$p3"
       - name: Run typechecks, catalog check, version check, and Node tests in parallel
         run: |
           set -euo pipefail
@@ -88,8 +95,11 @@ jobs:
           p3=$!
           node scripts/release/version.mjs >"$logdir/version.log" 2>&1 &
           p4=$!
+          node packages/client/scripts/sync.mjs --check >"$logdir/client-sync.log" 2>&1 &
+          p6=$!
           node --test --test-concurrency=2 \
             runtime/client/*.test.ts \
+            packages/client/test/*.test.mjs \
             tests/showcase/build-app.test.mjs \
             tests/showcase/rebuild-service.test.mjs \
             scripts/dev/studio.test.mjs \
@@ -99,7 +109,7 @@ jobs:
           p5=$!
 
           status=0
-          for pair in "host-types:$p1" "spacepress-types:$p2" "catalog:$p3" "version:$p4" "node-tests:$p5"; do
+          for pair in "host-types:$p1" "spacepress-types:$p2" "catalog:$p3" "version:$p4" "node-tests:$p5" "client-sync:$p6"; do
             name=${pair%%:*}
             pid=${pair##*:}
             if ! wait "$pid"; then

@@ -6,3 +6,7 @@ title: Using the kitchen
 ## Clean as you go
 
 Wash and put away your equipment before you leave.
+
+- Wipe down the counters.
+- Empty the compost.
+- Turn off the ovens.

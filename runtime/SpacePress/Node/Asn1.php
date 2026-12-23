@@ -21,6 +21,11 @@ final class Asn1 {
 		'sha512' => "\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03",
 	);
 
+	/** Whether {@see rsa_pss()} can name $digest: OpenSSL reads no others from a key's PSS parameters. */
+	public static function names_pss_digest( string $digest ): bool {
+		return isset( self::DIGEST_OIDS[ $digest ] );
+	}
+
 	public static function pem( string $der, string $label ): string {
 		return "-----BEGIN $label-----\n" . chunk_split( base64_encode( $der ), 64, "\n" ) . "-----END $label-----\n";
 	}

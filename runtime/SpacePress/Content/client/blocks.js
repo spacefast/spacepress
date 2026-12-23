@@ -14,8 +14,16 @@
 	const { createElement: el, Fragment, useEffect, useLayoutEffect, useRef, useState, createPortal } = wp.element;
 	const { BlockControls, InnerBlocks, InspectorControls, MediaUpload, MediaUploadCheck, useBlockProps } = wp.blockEditor;
 	const { BaseControl, Button, Notice, PanelBody, Popover, SelectControl, Spinner, TextControl, ToggleControl, ToolbarButton, ToolbarDropdownMenu, ToolbarGroup, __experimentalVStack: VStack } = wp.components;
-	const { select } = wp.data;
+	const { select, useSelect } = wp.data;
 	const { __ } = wp.i18n;
+
+	// Keep the revision from the last successful read or save even when Undo restores earlier blocks.
+	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
+		wp.hooks.addFilter('editor.preSavePost', 'spacepress/tsx-revision', (edits) => {
+			const post = select('core/editor')?.getCurrentPost();
+			return post?.type === 'sp_tsx_page' && post.id === edits.id ? { ...edits, _rev: post._rev } : edits;
+		});
+	}
 
 	// ------------------------------------------------------------------ sidebar fields
 
@@ -97,7 +105,7 @@
 
 	// A React preview and its server fallback edit the same props. Keep the
 	// toolbar and inspector in agreement about which choices can be cleared.
-	function settings(spec, attributes, setAttributes) {
+	function settings(spec, attributes, setAttributes, view) {
 		const fields = Object.entries(spec.fields || {});
 		if (!fields.length) {
 			return null;
@@ -126,11 +134,15 @@
 			}
 			return control(field, attributes[key], change, key, required);
 		});
+		// SpacePress Admin groups the fields by page section.
+		const grouped = wp.hooks.applyFilters('spacepress.blockFields', null, {
+			fields: spec.fields, sections: spec.sections, required: spec.required, values: attributes, createItem: inline.empty, ...view,
+		});
 		return el(
 			Fragment,
 			null,
 			toolbar.length ? el(BlockControls, null, el(ToolbarGroup, null, toolbar)) : null,
-			el(InspectorControls, null, el(PanelBody, { title: blockTitle(spec.tag) }, el(VStack, { spacing: 4 }, controls)))
+			el(InspectorControls, null, grouped ?? el(PanelBody, { title: blockTitle(spec.tag) }, el(VStack, { spacing: 4 }, controls)))
 		);
 	}
 
@@ -138,7 +150,7 @@
 
 	/** The rendered, marked preview of a block, refetched (debounced) when its attributes change. */
 	function usePreview(name, attributes, paused) {
-		const [state, setState] = useState({ html: null, error: false });
+		const [state, setState] = useState({ html: null, error: false, renders: 0 });
 		const [attempt, setAttempt] = useState(0);
 		const key = JSON.stringify(attributes);
 		useEffect(() => {
@@ -146,7 +158,7 @@
 				return undefined;
 			}
 			let live = true;
-			const failed = () => live && setState((s) => ({ html: s.html, error: true }));
+			const failed = () => live && setState((s) => ({ ...s, error: true }));
 			const timer = setTimeout(() => {
 				const postId = select('core/editor') && select('core/editor').getCurrentPostId ? select('core/editor').getCurrentPostId() : undefined;
 				wp.apiFetch({
@@ -158,7 +170,8 @@
 					if (typeof html !== 'string' || !html.trim()) {
 						failed();
 					} else if (live) {
-						setState({ html, error: false });
+						// Undo can bring back the same HTML over text the browser has changed.
+						setState((s) => ({ html, error: false, renders: s.renders + 1 }));
 					}
 				}, failed);
 			}, state.html === null ? 0 : 300);
@@ -170,7 +183,7 @@
 		return {
 			...state,
 			retry() {
-				setState((s) => ({ html: s.html, error: false }));
+				setState((s) => ({ ...s, error: false }));
 				setAttempt((n) => n + 1);
 			},
 		};
@@ -214,6 +227,7 @@
 			const [link, setLink] = useState(null);
 			const [item, setItem] = useState(null);
 			const [slot, setSlot] = useState(null);
+			const [active, setActive] = useState(null);
 			const media = useRef({ open: null, path: null });
 			// Gutenberg adds editor-only attributes such as __revisionDiffStatus. The REST
 			// renderer accepts only registered properties, even when comparing revisions.
@@ -242,7 +256,7 @@
 			const latest = useRef(attributes);
 			latest.current = attributes;
 			const update = (path, value) =>
-				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? (inline.cleared(fields, path) ?? value) : value));
+				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? inline.cleared(fields, path, spec.required) : value, spec.required));
 
 			// The preview's HTML is placed by hand, so React never re-renders over a prop being typed.
 			useLayoutEffect(() => {
@@ -263,7 +277,7 @@
 				setSlot(node.querySelector('[data-sp-children]'));
 				setItem((current) => (current && node.querySelector('[data-sp-edit-item="' + current.path + '"]') ? { path: current.path, anchor: node.querySelector('[data-sp-edit-item="' + current.path + '"]') } : null));
 				setLink((current) => (current && node.querySelector('[data-sp-edit-url="' + current.path + '"]') ? { path: current.path, anchor: node.querySelector('[data-sp-edit-url="' + current.path + '"]') } : null));
-			}, [preview.html]);
+			}, [preview.renders]);
 
 			function startText(target, pointer) {
 				const path = target.getAttribute('data-sp-edit');
@@ -349,6 +363,11 @@
 				const path = text?.dataset.spEdit || picture?.dataset.spEditMedia || url?.dataset.spEditUrl;
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
+				const chosen = path || itemPath || target.closest('[data-sp-edit-source]')?.dataset.spEditSource;
+				// On a React page, other text is set in the code, or is a field the preview could not mark.
+				const shown = spec.editableTsx ? Array.from(target.childNodes, (node) => (node.nodeType === 3 ? node.nodeValue : '')).join('').trim() : '';
+				const same = shown ? Object.keys(fields).filter((key) => latest.current[key] === shown) : [];
+				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : shown && !same.length ? { path: null } : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
 				setLink(url ? { path: url.dataset.spEditUrl, anchor: url } : null);
 				if (picture && media.current.open) {
@@ -377,6 +396,21 @@
 					(event.key !== 'Tab' && event.target.matches?.('input, textarea, select'))) event.preventDefault();
 			}
 
+			/** Brings the first element that shows one of these fields into view and marks it briefly. */
+			function onReveal(keys) {
+				const shown = (value) => value && keys.includes(value.split('.')[0]);
+				const target = Array.from(container.current.querySelectorAll('[data-sp-edit], [data-sp-edit-media], [data-sp-edit-url]'))
+					.find(({ dataset }) => shown(dataset.spEdit) || shown(dataset.spEditMedia) || shown(dataset.spEditUrl));
+				if (!target) return;
+				const still = target.ownerDocument.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches;
+				target.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+				target.setAttribute('data-sp-revealed', '');
+				setTimeout(() => target.removeAttribute('data-sp-revealed'), 1600);
+			}
+
+			// With the panel closed, as on a phone, links and list items are edited beside the element.
+			const panel = useSelect((read) => wp.hooks.hasFilter('spacepress.blockFields', 'spacepress/editor') &&
+				read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block', []);
 			const listPath = item && item.path.slice(0, item.path.lastIndexOf('.'));
 			const index = item ? Number(item.path.slice(item.path.lastIndexOf('.') + 1)) : -1;
 			const list = item ? inline.get(attributes, listPath) || [] : [];
@@ -389,7 +423,7 @@
 			return el(
 				Fragment,
 				null,
-				settings(spec, attributes, setAttributes),
+				settings(spec, attributes, setAttributes, { active, onChange: update, onReveal }),
 				el(MediaUploadCheck, null, el(MediaUpload, {
 					allowedTypes: ['image'],
 					// A picked image fills the prop and, when there is one and it is empty, its alt text.
@@ -434,14 +468,14 @@
 						: preview.html === null ? el(Spinner) : null,
 					spec.children ? (slot ? createPortal(el(InnerBlocks), slot) : adapter || (preview.html === null && !preview.error) ? null : el(InnerBlocks)) : null
 				),
-				isSelected && link && link.anchor && link.anchor.isConnected
+				!panel && isSelected && link && link.anchor && link.anchor.isConnected
 					? el(
 							Popover,
 							{ anchor: link.anchor, placement: 'bottom-start', onClose: () => setLink(null), focusOnMount: false, className: 'sp-inline-link' },
 							el('div', { style: { padding: 8, minWidth: 260 } }, el(TextControl, { label: __('Link'), type: 'url', value: inline.get(attributes, link.path) ?? '', onChange: (v) => update(link.path, v) }))
 						)
 					: null,
-				isSelected && item && item.anchor && item.anchor.isConnected && listField
+				!panel && isSelected && item && item.anchor && item.anchor.isConnected && listField
 					? el(
 							Popover,
 							{ anchor: item.anchor, placement: 'top-end', onClose: () => setItem(null), focusOnMount: false, className: 'sp-inline-item' },

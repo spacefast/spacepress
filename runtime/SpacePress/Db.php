@@ -212,8 +212,6 @@ final class Db {
 		return $out;
 	}
 
-	// ================================================================ reads
-
 	/**
 	 * Per-render read-query memoization (active only inside {@see withReadMemo()}, cleared immediately
 	 * on any write/rollback via {@see clearReadCache()}). Deduplicates identical `findMany`, `count`,
@@ -1327,8 +1325,6 @@ final class Db {
 
 		return array_map( static fn ( array $row ) => array_diff_key( $row, $drop ), $rows );
 	}
-
-	// ================================================================ writes
 
 	/**
 	 * @param ?callable(callable(): array): array $around per-row persistence continuation, after access checks
@@ -2504,34 +2500,27 @@ final class Db {
 		if ( '' === $base ) {
 			return null;
 		}
-		$pk    = $spec['primaryKey'];
-		$where = array( $slug_col => $base );
-		if ( null !== $self ) {
-			$where[ $pk ] = array( 'ne' => $self );
-		}
-		$opts = array(
-			'where'   => $where,
-			'columns' => array( $pk => true ),
-			'limit'   => 1,
-		);
-		if ( $this->select_decoded( $collection, $opts, '', null, prune: true ) === array() ) {
+		$pk     = $spec['primaryKey'];
+		$others = null === $self ? array() : array( $pk => array( 'ne' => $self ) );
+		$find   = function ( string|array $slug, array $columns, int $limit ) use ( $collection, $slug_col, $others ): array {
+			$opts = array(
+				'where'   => array( $slug_col => $slug ) + $others,
+				'columns' => $columns,
+				'limit'   => $limit,
+			);
+
+			return $this->select_decoded( $collection, $opts, '', null, prune: true );
+		};
+		if ( $find( $base, array( $pk => true ), 1 ) === array() ) {
 			return $base;
 		}
-		$prefix_cap   = 500;
-		$prefix_where = array( $slug_col => array( 'like' => $base . '-%' ) );
-		if ( null !== $self ) {
-			$prefix_where[ $pk ] = array( 'ne' => $self );
-		}
-		$prefix_opts = array(
-			'where'   => $prefix_where,
-			'columns' => array(
-				$pk       => true,
-				$slug_col => true,
-			),
-			'limit'   => $prefix_cap,
+		$prefix_cap = 500;
+		$columns    = array(
+			$pk       => true,
+			$slug_col => true,
 		);
-		$existing    = $this->select_decoded( $collection, $prefix_opts, '', null, prune: true );
-		$taken       = array();
+		$existing   = $find( array( 'like' => $base . '-%' ), $columns, $prefix_cap );
+		$taken      = array();
 		foreach ( $existing as $item ) {
 			if ( isset( $item[ $slug_col ] ) && is_string( $item[ $slug_col ] ) ) {
 				$taken[ strtolower( $item[ $slug_col ] ) ] = true;
@@ -2546,16 +2535,7 @@ final class Db {
 			if ( $exhaustive ) {
 				return $candidate;
 			}
-			$check_where = array( $slug_col => $candidate );
-			if ( null !== $self ) {
-				$check_where[ $pk ] = array( 'ne' => $self );
-			}
-			$check_opts = array(
-				'where'   => $check_where,
-				'columns' => array( $pk => true ),
-				'limit'   => 1,
-			);
-			if ( $this->select_decoded( $collection, $check_opts, '', null, prune: true ) === array() ) {
+			if ( $find( $candidate, array( $pk => true ), 1 ) === array() ) {
 				return $candidate;
 			}
 		}
@@ -3447,12 +3427,16 @@ final class Db {
 
 	// ================================================================ media (§4.6)
 
-	public function mediaUpload( string $tmpPath, string $filename, ?string $alt, ?Viewer $viewer = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+	public function mediaUpload( string $tmpPath, string $filename, ?string $alt, ?Viewer $viewer = null, ?string $title = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( null !== $viewer ) {
 			Access::require( Access::MEDIA['create'], $viewer, 'create', null, 'upload media' );
 		}
 
-		return $this->transaction( fn () => $this->media->upload( $tmpPath, $filename, $this->actor, $alt ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return $this->transaction(
+			fn () => null !== $title && $this->media instanceof Media\TitledMedia
+				? $this->media->upload_titled( $tmpPath, $filename, $this->actor, $alt, $title ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				: $this->media->upload( $tmpPath, $filename, $this->actor, $alt ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		);
 	}
 
 	public function mediaGet( int $id ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -3501,8 +3485,6 @@ final class Db {
 			}
 		);
 	}
-
-	// ================================================================ helpers
 
 	private static function key( mixed $v ): string {
 		return is_string( $v ) ? 's' . $v : 'n' . Js::str( $v );

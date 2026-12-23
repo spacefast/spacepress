@@ -163,6 +163,9 @@ pub struct Capture {
     /// Project sources a host with a browser bundler must build before publication.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub browser_imports: BTreeMap<String, String>,
+    /// The app's typed client (`sp/_generated/client/`), for a check that comes before the browser build.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub client: BTreeMap<String, String>,
 }
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
@@ -196,7 +199,6 @@ pub(crate) fn capture_for_host(
         &project,
         &program,
         || Ok(pipeline::Previous::none()),
-        |_| None,
         pipeline::BuildOptions { emit: false },
     )?;
     capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
@@ -286,14 +288,21 @@ fn capture_after_build(
     let mut public_files = Vec::new();
     capture_assets(&scoped, &project.join("public"), project, &mut public_files)?;
     public_files.sort();
-    let present = |file: &str| public_files.binary_search(&format!("public/{file}")).is_ok();
-    crate::assets::require_frontend_styles(program, present)?;
-    crate::assets::require_react_islands(&built.schema, present)?;
+    // Discovery comes before the browser build, so nothing it makes is there yet.
     if !discover_browser {
+        let present = |file: &str| public_files.binary_search(&format!("public/{file}")).is_ok();
+        crate::assets::require_frontend_styles(program, present)?;
+        crate::assets::require_react_islands(&built.schema, present)?;
         crate::assets::require_browser_imports(program, &built.schema, &scoped, &project.join("public"))?;
     }
+    let client = if discover_browser {
+        built.client_text()
+    } else {
+        BTreeMap::new()
+    };
     Ok(Capture {
         browser_imports: program.browser_imports.entries.clone(),
+        client,
         app,
         vendor,
         manifest,
@@ -888,7 +897,7 @@ pub(crate) fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
 }
 
 /// Epoch ms or ISO-8601 timestamp matching PHP `Schema::timestamp()` (four-digit UTC year `0000..=9999`).
-fn is_valid_timestamp(value: &serde_json::Value) -> bool {
+pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
     const MIN_MS: i64 = -62_167_219_200_000;
     const MAX_MS: i64 = 253_402_300_799_999;
     if let Some(n) = value.as_number() {
@@ -1444,8 +1453,20 @@ fn seed_field_problem(
             && c.ty != ColType::Attestation
             && (!c.derived || translations(c))
     };
+    // `Sync\Routes::seeds_modified`: a `seed:` file may date its item with WordPress's modified date.
+    let dates_modified = collection.seed_only && collection.editor && collection.commerce.is_none();
     let hooked = has_before_write_hook(collection);
     for (name, value) in fields {
+        if dates_modified && name == "updatedAt" && collection.columns.get(name).is_some_and(|c| c.system) {
+            if value.is_null() || is_valid_timestamp(value) {
+                continue;
+            }
+            return Some((
+                name.clone(),
+                "updatedAt must be an ISO-8601 timestamp or epoch milliseconds".into(),
+                None,
+            ));
+        }
         let Some(column) = collection.columns.get(name).filter(|c| writable(c)) else {
             // With `runtimeSchema` the site may have fields this build doesn't declare.
             if runtime_fields {
@@ -2303,12 +2324,9 @@ pub(crate) fn compile_tree(
             }
         }
     }
-    let built = pipeline::build(
-        Path::new(&name),
-        &program,
-        || pipeline::Previous::from_entries(prev_entries),
-        crate::client::embedded_file,
-    )
+    let built = pipeline::build(Path::new(&name), &program, || {
+        pipeline::Previous::from_entries(prev_entries)
+    })
     .map_err(|mut d| d.remove(0))?;
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {
         return Err(failure("hosted apps cannot install WordPress plugins"));
@@ -2829,12 +2847,9 @@ mod seed_check_tests {
         let entry = dir.path().join("spacepress.config.ts");
         std::fs::write(&entry, config).unwrap();
         let program = crate::loader::load(&entry).expect("load config");
-        let built = crate::pipeline::build(
-            std::path::Path::new("test"),
-            &program,
-            || crate::pipeline::Previous::from_entries(Vec::new()),
-            crate::client::embedded_file,
-        )
+        let built = crate::pipeline::build(std::path::Path::new("test"), &program, || {
+            crate::pipeline::Previous::from_entries(Vec::new())
+        })
         .expect("build schema");
         built.schema
     }
@@ -3075,6 +3090,64 @@ export default defineConfig({ name: "hooks", seed: true });
         .unwrap();
         super::seed_records(&crate::loader::Disk, root, &schema, true)
             .expect("beforeCreate hook carve-out preserves runtime normalization");
+    }
+
+    #[test]
+    fn seed_files_may_set_the_modified_date_and_synced_files_may_not() {
+        let check = |option: &str, updated: &str| {
+            let schema = build_schema(&format!(
+                r#"
+import {{ collection, defineConfig, f }} from "spacepress";
+
+export const guides = collection({{
+  title: f.text(),
+  body: f.richText().optional(),
+}}, {{ title: "title", content: "body", {option}: "content/guides/*.md" }});
+
+export default defineConfig({{ name: "dated", seed: true }});
+"#
+            ));
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("content/guides")).unwrap();
+            std::fs::write(
+                root.join("content/guides/a.md"),
+                format!("---\ntitle: A\nupdatedAt: {updated}\n---\nBody.\n"),
+            )
+            .unwrap();
+            super::seed_records(&crate::loader::Disk, root, &schema, true)
+                .map(|_| ())
+                .map_err(|e| crate::diag::render(&e, root))
+        };
+        check("seed", "2026-12-04").unwrap();
+        check("seed", "2026-12-04T09:30:00Z").unwrap();
+        let bad = check("seed", "last week").unwrap_err();
+        assert!(bad.contains("updatedAt must be an ISO-8601 timestamp"), "{bad}");
+        // WordPress's own posts, too.
+        let posts = build_schema(
+            r#"
+import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { seed: "content/blog/*.md" });
+export default defineConfig({ name: "dated", seed: true });
+"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content/blog")).unwrap();
+        std::fs::write(
+            dir.path().join("content/blog/a.md"),
+            "---\ntitle: A\nupdatedAt: 2026-12-04\n---\nBody.\n",
+        )
+        .unwrap();
+        super::seed_records(&crate::loader::Disk, dir.path(), &posts, true).unwrap();
+        let php = crate::schema_php::render(&posts);
+        let kind = &php[php.find("'posts' => [").unwrap()..];
+        assert!(
+            kind.contains("'seedOnly' => true") && kind.contains("'updatedAt' => ["),
+            "{kind}"
+        );
+        // A synced file is written back from the site, where every save sets the date.
+        let synced = check("sync", "2026-12-04").unwrap_err();
+        assert!(synced.contains("Unknown or generated field 'updatedAt'"), "{synced}");
     }
 
     #[test]

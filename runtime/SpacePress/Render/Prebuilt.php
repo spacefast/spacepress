@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Render;
 
 use SpacePress\HttpError;
-use SpacePress\Js;
 use SpacePress\Seam;
 use SpacePress\Viewer;
 use SpacePress\Wp\AppRouter;
@@ -41,8 +40,10 @@ final class Prebuilt {
 	public const REFUSED = 'X-SpacePress-Prerender-Refused';
 	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
-	public const ACTION     = 'sp_prebuild';
-	public const ROUTE      = 'prerender';
+	/** REFUSED's value for a prerender whose code asked for no caching (Cache::asked()). */
+	public const ASKED  = 'no-caching';
+	public const ACTION = 'sp_prebuild';
+	public const ROUTE  = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
 	public const BATCH = 50;
 	/**
@@ -321,8 +322,6 @@ final class Prebuilt {
 		return hash_final( $hash );
 	}
 
-	// ------------------------------------------------------------------ the prerender request
-
 	/**
 	 * The header value that proves a request comes from this site's own prebuild or `spacepress export`:
 	 * `<expiry>.<HMAC of path and expiry>`, valid for TOKEN_TTL.
@@ -361,10 +360,11 @@ final class Prebuilt {
 	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
 	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
 	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
+	 * The same for a render whose code asked for no caching, or that stopped before its end ($why).
 	 */
-	public static function unrecorded(): void {
+	public static function unrecorded( ?string $why = null ): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
-			self::refuse( self::UNRECORDED );
+			self::refuse( $why ?? ( Cache::asked() ? self::ASKED : self::UNRECORDED ) );
 		}
 	}
 
@@ -376,8 +376,6 @@ final class Prebuilt {
 			}
 		}
 	}
-
-	// ------------------------------------------------------------------ what to build
 
 	/**
 	 * Every URL to prebuild, as root-relative paths below the home URL, with the route that serves it;
@@ -429,16 +427,9 @@ final class Prebuilt {
 				}
 				continue;
 			}
-			$fn = $app['files'][ $route['page'] ]['staticParams'] ?? null;
-			if ( ! is_string( $fn ) ) {
-				continue;
-			}
-			\SpacePress\App::ensureFunction( $fn );
-			$callable = '\\SpacePressApp\\' . $fn;
-			$list     = Seam::asViewer( $anonymous, static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
-			foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
+			foreach ( self::static_paths( $plugin, $route ) as [$path] ) {
 				$urls[] = array(
-					'path'  => self::fill( $pattern, is_array( $params ) ? $params : array(), (string) $route['page'], $i ),
+					'path'  => $path,
 					'route' => (string) $route['id'],
 				);
 			}
@@ -547,6 +538,30 @@ final class Prebuilt {
 				$out[] = array( $path, $old );
 			}
 		} while ( count( $rows ) === 500 );
+		return $out;
+	}
+
+	/**
+	 * The URLs a dynamic page's `staticParams` lists, as a signed-out visitor, each with its parameters.
+	 *
+	 * @param array<string, mixed> $route
+	 * @return list<array{string, array<string, mixed>}>
+	 */
+	public static function static_paths( Plugin $plugin, array $route ): array {
+		$fn = $plugin->schema->app()['files'][ $route['page'] ]['staticParams'] ?? null;
+		if ( ! is_string( $fn ) ) {
+			return array();
+		}
+		$plugin->app();
+		\SpacePress\App::ensureFunction( $fn );
+		$callable = '\\SpacePressApp\\' . $fn;
+		$list     = Seam::asViewer( new Viewer( null ), static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
+		$out      = array();
+		foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
+			$params = is_array( $params ) ? $params : array();
+			$out[]  = array( self::fill( (string) $route['pattern'], $params, (string) $route['page'], $i ), $params );
+		}
+
 		return $out;
 	}
 
@@ -736,8 +751,6 @@ final class Prebuilt {
 			header( 'ETag: ' . $etag );
 			exit;
 		}
-		[$control] = Cache::policy( 200, true, false );
-		Cache::send( $control );
 		header( 'X-SpacePress-Prebuilt: 1' );
 		if ( $markdown ) {
 			header( 'Content-Type: ' . MarkdownTwins::CONTENT_TYPE );
@@ -751,6 +764,9 @@ final class Prebuilt {
 		if ( '' !== $signal ) {
 			header( 'Content-Signal: ' . $signal );
 		}
+		// After the filters above, which can ask for no caching.
+		[$control] = Cache::policy( 200, true, false );
+		Cache::send( $control );
 		header( 'ETag: ' . $etag );
 		header( 'Content-Length: ' . (string) $stat['size'] );
 		if ( ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) !== 'HEAD' ) {
@@ -881,6 +897,11 @@ final class Prebuilt {
 			\SpacePress\Wp\NginxStatic::purgePaths( array( $path ) );
 			if ( self::UNRECORDED === $refused ) {
 				error_log( "SpacePress: $path is prebuilt, but the page cache's read index could not record its render (an address longer than the index holds?), so no write would rebuild its file; it renders per request instead" );
+			} elseif ( self::ASKED === $refused ) {
+				// Marked as changed: a job that rendered the page before this one must not store it. Nothing is
+				// queued to rebuild it; the next build asks again.
+				self::invalidate( array( self::full( $path ) ) );
+				error_log( "SpacePress: $path is prebuilt, but its code asked for no caching; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
 				error_log( "SpacePress: $path is prebuilt, and its render called $refused; it renders per request instead" );
 			}
@@ -1012,15 +1033,19 @@ final class Prebuilt {
 	 * @param list<string> $paths root-relative paths with their query, as purges name them
 	 */
 	public static function stale( array $paths, ?callable $purge = null ): void {
-		$batch = self::invalidate( $paths );
+		$batch = array();
 		try {
-			if ( null !== $purge ) {
-				$purge( $paths );
-			}
+			$batch = self::invalidate( $paths );
 		} finally {
-			// A pending job can finish during the host purge and lose its new Nginx
-			// file. Only reuse jobs still waiting after the purge.
-			self::schedule( $batch );
+			try {
+				if ( null !== $purge ) {
+					$purge( $paths );
+				}
+			} finally {
+				// A pending job can finish during the host purge and lose its new Nginx
+				// file. Only reuse jobs still waiting after the purge.
+				self::schedule( $batch );
+			}
 		}
 	}
 

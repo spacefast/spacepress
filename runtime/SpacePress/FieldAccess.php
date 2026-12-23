@@ -73,8 +73,6 @@ final class FieldAccess {
 		}
 	}
 
-	// ================================================================ read
-
 	/** @param list<array> $rows */
 	public static function strip( array $rows, string $collection, ?Viewer $viewer ): array {
 		$columns = self::columns( $collection );
@@ -121,8 +119,6 @@ final class FieldAccess {
 
 		return self::allows( $rule, $viewer, 'read', $enclosing, $shape );
 	}
-
-	// ================================================================ query
 
 	public static function checkQuery( string $collection, array &$opts, ?Viewer $viewer, string $pointer ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer ) {
@@ -226,8 +222,6 @@ final class FieldAccess {
 		return false;
 	}
 
-	// ================================================================ propose
-
 	/**
 	 * Run `$fn` while marking field-write checks as a contributor proposal (so top-level
 	 * `propose` rules govern instead of `update` rules while read visibility still applies).
@@ -296,8 +290,6 @@ final class FieldAccess {
 		return self::allows( $rule, $viewer, 'propose', $ctx, $spec['columns'] ?? array() );
 	}
 
-	// ================================================================ write
-
 	/** $stored: an editor save supplies its persisted data separately from the input it must authorize. */
 	public static function checkWrite( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided, bool $stored = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer || 'delete' === $op ) {
@@ -340,7 +332,7 @@ final class FieldAccess {
 		}
 		$check_op = self::$proposing && 'update' === $op && isset( $def['access']['propose'] ) ? 'propose' : $op;
 		$rule     = $def['access'][ $check_op ] ?? null;
-		if ( null !== $rule && ! self::allows( $rule, $viewer, $check_op, $ctx, $shape ) && ! self::unchanged_visible( $def, $name, $value, $stored_in, $viewer, $page, $shape ) ) {
+		if ( null !== $rule && ! self::allows( $rule, $viewer, $check_op, $ctx, $shape ) && ! self::unchanged_visible( $name, $value, $stored_in, $viewer, $page, $shape ) ) {
 			throw self::denied( $viewer, $name, $ptr );
 		}
 
@@ -542,7 +534,7 @@ final class FieldAccess {
 	 * An update may resend a stored value unchanged when the viewer saw all of it: the field is
 	 * readable and stripping removes nothing inside it.
 	 */
-	private static function unchanged_visible( array $def, string $name, mixed $value, ?array $stored_in, Viewer $viewer, array &$page, array $shape ): bool {
+	private static function unchanged_visible( string $name, mixed $value, ?array $stored_in, Viewer $viewer, array &$page, array $shape ): bool {
 		if ( null === $stored_in || ! array_key_exists( $name, $stored_in ) || ! self::same( $value, $stored_in[ $name ] ) ) {
 			return false;
 		}
@@ -611,8 +603,6 @@ final class FieldAccess {
 
 		return $describe;
 	}
-
-	// ================================================================ helpers
 
 	/** The active app's columns; a store outside the booted app (no such collection) has no field rules here. */
 	private static function columns( string $collection ): array {

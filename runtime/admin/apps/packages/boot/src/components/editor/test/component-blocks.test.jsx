@@ -3,6 +3,7 @@ import { InnerBlocks, useBlockProps } from '@wordpress/block-editor';
 import * as blocks from '@wordpress/blocks';
 import * as components from '@wordpress/components';
 import * as element from '@wordpress/element';
+import * as hooks from '@wordpress/hooks';
 import * as i18n from '@wordpress/i18n';
 import * as url from '@wordpress/url';
 
@@ -23,7 +24,7 @@ const card = {
 
 beforeAll( () => {
 	window.wp = {
-		components, element, i18n, url, apiFetch,
+		components, element, hooks, i18n, url, apiFetch,
 		blocks,
 		blockEditor: {
 			InnerBlocks,
@@ -33,7 +34,7 @@ beforeAll( () => {
 			MediaUpload: () => null,
 			MediaUploadCheck: () => null,
 		},
-		data: { select: () => ( {} ) },
+		data: { select: () => ( {} ), useSelect: ( read ) => read( () => ( {} ) ) },
 	};
 	window.spContentBlocks = {
 		'demo/price-card': card,

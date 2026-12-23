@@ -27,7 +27,7 @@ foreach ( array( 'SpacePress', 'identity' ) as $name ) {
 	}
 	$manifest = json_decode( file_get_contents( $root . '/vendor-prefixed/.manifest.json' ), true, 512, JSON_THROW_ON_ERROR );
 	eq( $name . ' vendor lock is current', $manifest['lock'], hash_file( 'sha256', $root . '/composer.lock' ) );
-	eq( $name . ' vendor toolchain is pinned', array( $manifest['strauss'], $manifest['php'] ), array( '0.31.1', '8.2' ) );
+	eq( $name . ' vendor toolchain is pinned', array( $manifest['strauss'], $manifest['php'] ), array( '0.31.1', '8.5' ) );
 }
 // The identity screens' committed bundles must come from the committed sources (apps/build.mjs).
 $apps = __DIR__ . '/../../runtime/identity/apps';

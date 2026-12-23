@@ -41,11 +41,6 @@ final class Migrator {
 		return self::$providers;
 	}
 
-	/** Clear registered providers (for tests). */
-	public static function resetProviders(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		self::$providers = array();
-	}
-
 	/**
 	 * Asserts that a core forward-only schema statement contains no destructive DDL.
 	 * Strips comments, single-quoted string literals, and backtick identifiers before checking
@@ -87,39 +82,12 @@ final class Migrator {
 				continue;
 			}
 			if ( '\'' === $ch || '"' === $ch ) {
-				$quote = $ch;
-				++$i;
-				while ( $i < $len ) {
-					if ( '\\' === $sql[ $i ] && $i + 1 < $len ) {
-						$i += 2;
-						continue;
-					}
-					if ( $sql[ $i ] === $quote ) {
-						if ( $i + 1 < $len && $sql[ $i + 1 ] === $quote ) {
-							$i += 2;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$i    = Connection::skip_quoted( $sql, $i );
 				$out .= " '' ";
 				continue;
 			}
 			if ( '`' === $ch ) {
-				++$i;
-				while ( $i < $len ) {
-					if ( '`' === $sql[ $i ] ) {
-						if ( $i + 1 < $len && '`' === $sql[ $i + 1 ] ) {
-							$i += 2;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$i    = Connection::skip_quoted( $sql, $i );
 				$out .= ' `` ';
 				continue;
 			}
@@ -590,23 +558,7 @@ final class Migrator {
 		while ( $i < $len ) {
 			$ch = $sql[ $i ];
 			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
-				$quote = $ch;
-				++$i;
-				while ( $i < $len ) {
-					if ( '\\' === $sql[ $i ] && '`' !== $quote && $i + 1 < $len ) {
-						$i += 2;
-						continue;
-					}
-					if ( $sql[ $i ] === $quote ) {
-						if ( $i + 1 < $len && $sql[ $i + 1 ] === $quote ) {
-							$i += 2;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$i = Connection::skip_quoted( $sql, $i );
 				continue;
 			}
 			if ( '(' === $ch ) {
@@ -648,7 +600,7 @@ final class Migrator {
 	}
 
 	/** @param list<string> $want_cols */
-	private function index_matches( string $table, string $idx, bool $unique, array $want_cols, string $want_type = 'BTREE' ): bool {
+	private function index_matches( string $table, string $idx, bool $unique, array $want_cols ): bool {
 		$server_info = (string) $this->db->wpdb()->db_server_info();
 		$is_mariadb  = stripos( $server_info, 'mariadb' ) !== false;
 		$check_vis   = ! $this->db->sqlite() && ! $is_mariadb && version_compare( (string) $this->db->wpdb()->db_version(), '8.0', '>=' );
@@ -659,13 +611,12 @@ final class Migrator {
 		if ( array() === $rows || array_column( $rows, 'c' ) !== $want_cols ) {
 			return false;
 		}
-		$expected_type = strtoupper( $want_type );
 
 		return array() === array_filter(
 			$rows,
 			static fn ( array $r ): bool => ( (int) ! $unique !== (int) $r['u'] )
 				|| null !== $r['p']
-				|| strtoupper( (string) ( $r['it'] ?? '' ) ) !== $expected_type
+				|| strtoupper( (string) ( $r['it'] ?? '' ) ) !== 'BTREE'
 				|| ( $check_vis && 'YES' !== strtoupper( (string) ( $r['vis'] ?? 'YES' ) ) )
 		);
 	}
@@ -722,30 +673,9 @@ final class Migrator {
 		while ( $i < $len ) {
 			$ch = $body[ $i ];
 			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
-				$quote = $ch;
-				$cur  .= $ch;
-				++$i;
-				while ( $i < $len ) {
-					$c    = $body[ $i ];
-					$cur .= $c;
-					if ( '\\' === $c && '`' !== $quote && $i + 1 < $len ) {
-						++$i;
-						$cur .= $body[ $i ];
-						++$i;
-						continue;
-					}
-					if ( $c === $quote ) {
-						if ( $i + 1 < $len && $body[ $i + 1 ] === $quote ) {
-							++$i;
-							$cur .= $body[ $i ];
-							++$i;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$end  = Connection::skip_quoted( $body, $i );
+				$cur .= substr( $body, $i, $end - $i );
+				$i    = $end;
 				continue;
 			}
 			if ( '(' === $ch ) {
@@ -1414,6 +1344,7 @@ final class Migrator {
 			$prefix . 'sp__receipts',
 			$prefix . 'sp__files',
 			$prefix . 'sp__file_state',
+			$prefix . 'sp__uploads',
 			$prefix . 'sp__rates',
 			$prefix . 'sp__versions',
 			$prefix . 'sp__search',

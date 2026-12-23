@@ -867,7 +867,7 @@ fn malformed_ui_is_rejected_including_unknown_keys_nulls_and_fractional_widths()
 fn uri_vectors_agree_in_node_pure_evaluation_and_generated_php() {
     let values: Value = serde_json::from_str(include_str!("differential/uri-vectors.json")).unwrap();
     let node = Command::new("node").args(["--input-type=module", "-e",
-        "const values = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify(values.map(v => [encodeURI(v), encodeURIComponent(v)])));"
+        "const values = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify(values.map(v => [encodeURI(v), encodeURIComponent(v), decodeURI(encodeURIComponent(v)), decodeURIComponent(encodeURIComponent(v)), decodeURI(\"%3b%2F%25%c3%a9%20\" + encodeURI(v))])));"
     ]).arg(values.to_string()).output().unwrap();
     assert!(node.status.success());
     let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
@@ -875,9 +875,10 @@ fn uri_vectors_agree_in_node_pure_evaluation_and_generated_php() {
     std::fs::write(tmp.path().join("spacepress.config.ts"), format!(r#"
 import {{ collection, f, defineConfig, mutation }} from "spacepress";
 const values = {values};
-const encoded = values.map(value => [encodeURI(value), encodeURIComponent(value)]);
+const both = (value: string) => [encodeURI(value), encodeURIComponent(value), decodeURI(encodeURIComponent(value)), decodeURIComponent(encodeURIComponent(value)), decodeURI("%3b%2F%25%c3%a9%20" + encodeURI(value))];
+const encoded = values.map(value => both(value));
 const notes = collection({{ title: f.text(), result: f.json().default(encoded).optional() }}, {{ title: "title" }});
-export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => [encodeURI(value), encodeURIComponent(value)])); export {{ __encode as encode }}; export default defineConfig({{ name: "uri" }});
+export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => both(value))); export {{ __encode as encode }}; export default defineConfig({{ name: "uri" }});
 "#)).unwrap();
     let content = build_wp(tmp.path());
     let app = content.join("plugins/spacepress-app-uri/sp/app");
@@ -901,6 +902,21 @@ export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => [e
         &[&root().join("runtime/SpacePress/bootstrap.php")],
     );
     assert_eq!(invalid, "URIError");
+    let malformed = php(
+        r#"
+        require $argv[1];
+        $names = [];
+        foreach (["%", "%4", "%zz", "a%C3", "%C3é", "é%A9", "%C0%AF", "%ED%A0%80"] as $value) {
+            foreach (['decodeURI', 'decodeURIComponent'] as $name) {
+                try { \SpacePress\Js::$name($value); $names[] = $value; }
+                catch (\SpacePress\JsError $e) { $names[] = $e->jsName; }
+            }
+        }
+        echo json_encode(array_values(array_unique($names)));
+    "#,
+        &[&root().join("runtime/SpacePress/bootstrap.php")],
+    );
+    assert_eq!(malformed, json!(["URIError"]));
 }
 
 #[test]
@@ -1171,6 +1187,8 @@ fn uri_encoding_refuses_coercion_and_discarded_arguments() {
     for expression in [
         "encodeURI(42)",
         "encodeURIComponent()",
+        "decodeURIComponent()",
+        "decodeURI(42)",
         "encodeURI('a', 'b')",
         r"encodeURI('\uD800')",
     ] {
@@ -1628,11 +1646,11 @@ const cases = await import("./sp/" + source);
 const oracle = oracleName ? await import("./sp/" + oracleName) : null;
 if (compare) {
   const expected = JSON.parse(readFileSync("./expected.json"));
-  const { results, phpVersion } = JSON.parse(readFileSync("./actual.json"));
+  const { results } = JSON.parse(readFileSync("./actual.json"));
   assert.deepEqual(Object.keys(results).sort(), Object.keys(expected).sort());
   for (const [name, entry] of Object.entries(expected)) {
     try {
-      if (oracle) oracle.check(name, entry.input, entry.output, results[name], phpVersion);
+      if (oracle) oracle.check(name, entry.input, entry.output, results[name]);
       else assert.deepEqual(results[name], entry.output);
     } catch (error) {
       throw new Error(name + ": compiled behavior differs from Node", { cause: error });
@@ -1694,9 +1712,7 @@ if (compare) {
             try { $results[$name] = $fn(new \SpacePress\JsObject(), $input); }
             catch (\Throwable $e) { throw new \RuntimeException($name . ': ' . $e->getMessage(), 0, $e); }
         }
-        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsObject([
-            'results' => new \SpacePress\JsObject($results), 'phpVersion' => PHP_VERSION_ID,
-        ]));
+        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsObject(['results' => new \SpacePress\JsObject($results)]));
         "#,
         &[
             &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
@@ -2515,7 +2531,7 @@ fn host_globals_match_node_through_generated_php() {
             .env_remove("HOST_UNSET"),
     )["cases"]
         .clone();
-    assert_eq!(expected.as_object().unwrap().len(), 12, "{expected}");
+    assert_eq!(expected.as_object().unwrap().len(), 14, "{expected}");
     // Zero trims a process.env HMAC key (0.8's keyring rule); Node uses it as given.
     assert_eq!(expected["secrets"]["data"][0], false);
     expected["secrets"]["data"][0] = json!(true);
@@ -4726,13 +4742,7 @@ fn wordpress_own_abilities_match_the_registered_ones() {
     common::copy_tree(&root().join("tests/fixtures/abilities-own"), &project, &[]);
     let content = build_wp(&project);
     let program = spacepress::loader::load(&project.join("spacepress.config.ts")).unwrap();
-    let built = spacepress::pipeline::build(
-        &project,
-        &program,
-        || Ok(spacepress::pipeline::Previous::none()),
-        |_| None,
-    )
-    .unwrap();
+    let built = spacepress::pipeline::build(&project, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
     let compiled: Value = serde_json::to_value(spacepress::wordpress::abilities::own_inputs(&built.schema)).unwrap();
     let registered = wp_eval(
         &content,
@@ -5050,7 +5060,16 @@ fn language_constructs_match_node_through_generated_php() {
                 "{name}/{case}: compiled PHP differs from Node"
             );
         }
-        assert_eq!(php, node, "{name}: the PHP envelope is not byte-identical to Node's");
+        // Node's envelope ends with the oracle's `fixtures`, which only tests/compiler.rs passes to PHP.
+        // These apps export none; every byte before that member, case order included, is compared.
+        let envelope = node
+            .strip_suffix(r#","fixtures":{"fctxs":[]}}"#)
+            .unwrap_or_else(|| panic!("{name}: Node's envelope does not end with empty fixtures: {node}"));
+        assert_eq!(
+            php,
+            format!("{envelope}}}"),
+            "{name}: the PHP envelope is not byte-identical to Node's"
+        );
     }
 }
 
@@ -8403,12 +8422,9 @@ fn was_renames_only_what_a_table_stores() {
     let build = |config: &str, entries: Vec<(String, Value)>| -> Result<spacepress::pipeline::Built, String> {
         std::fs::write(tmp.path().join("spacepress.config.ts"), config).unwrap();
         let program = spacepress::loader::load(&tmp.path().join("spacepress.config.ts")).map_err(|d| d.message)?;
-        spacepress::pipeline::build(
-            tmp.path(),
-            &program,
-            || spacepress::pipeline::Previous::from_entries(entries.clone()),
-            |_| None,
-        )
+        spacepress::pipeline::build(tmp.path(), &program, || {
+            spacepress::pipeline::Previous::from_entries(entries.clone())
+        })
         .map_err(|ds| ds.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))
     };
     let refused = |config: &str| build(config, vec![]).err().unwrap_or_default();
@@ -8469,13 +8485,8 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
         let _ = std::fs::remove_dir_all(project.join(".sp"));
         let content = build_wp(&project);
         let program = spacepress::loader::load(&project.join("spacepress.config.ts")).unwrap();
-        let built = spacepress::pipeline::build(
-            &project,
-            &program,
-            || Ok(spacepress::pipeline::Previous::none()),
-            |_| None,
-        )
-        .unwrap();
+        let built =
+            spacepress::pipeline::build(&project, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
         let registered = wp_eval(
             &content,
             r#"

@@ -1581,13 +1581,6 @@ fn prebuilt(
                 return Err(Diag::new(at, format!("{path} exports `staticParams`, and it serves a kind's `url`"))
                     .help("a page that serves a kind's url is prebuilt for every published item of that kind; remove staticParams"));
             }
-            if !prerender {
-                return Err(
-                    Diag::new(at, format!("{path} exports `staticParams`, but it isn't prebuilt")).help(
-                        "add `export const prerender = true`, or remove staticParams to render the page per request",
-                    ),
-                );
-            }
         }
         if !prerender {
             continue;
@@ -1643,7 +1636,8 @@ fn prebuilt(
 /// `openGraph: { title, description, image, type }` and `twitter: { card }` strings; `links`, a
 /// list of `{ rel, href, type?, hreflang?, title?, sizes?, as?, crossorigin? }` for the head;
 /// `jsonLd`, JSON-LD documents; and `scripts`, script modules or classic scripts the page loads.
-const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow, maxImagePreview }, ogImage, openGraph, twitter, viewport, themeColor, links, jsonLd and scripts";
+const HELP: &str = "metadata takes title, description, lang, canonical, robots: { index, follow, maxImagePreview }, ogImage, openGraph, twitter, viewport, themeColor, links, jsonLd, scripts and modified";
+const MODIFIED_SHAPE: &str = "a date such as \"2026-12-04\" or \"2026-12-04T09:30:00Z\"";
 const OPEN_GRAPH: &[&str] = &[
     "title",
     "description",
@@ -1787,9 +1781,13 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             (_, Value::Undef) => continue,
             ("ogImage", Value::Null) => continue,
             ("ogImage", Value::Asset(file)) => asset_ref(file),
-            ("title" | "description" | "canonical" | "viewport" | "themeColor" | "ogImage", Value::Str(s)) => {
-                serde_json::Value::String(s.to_string())
+            ("modified", Value::Str(s)) if !crate::bundle::is_valid_timestamp(&serde_json::Value::from(&**s)) => {
+                return Err(bad(MODIFIED_SHAPE));
             }
+            (
+                "title" | "description" | "lang" | "canonical" | "viewport" | "themeColor" | "ogImage" | "modified",
+                Value::Str(s),
+            ) => serde_json::Value::String(s.to_string()),
             ("title", Value::Object(t)) => {
                 let t = t.borrow();
                 let get = |n: &str| match t.get(n) {
@@ -1870,8 +1868,11 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             ("openGraph", _) => return Err(bad(OPEN_GRAPH_SHAPE)),
             ("twitter", _) => return Err(bad(TWITTER_SHAPE)),
             ("links", _) => return Err(bad(LINK_SHAPE)),
-            ("title" | "description" | "canonical" | "viewport" | "themeColor", _) => return Err(bad("a string")),
+            ("title" | "description" | "lang" | "canonical" | "viewport" | "themeColor", _) => {
+                return Err(bad("a string"));
+            }
             ("robots", _) => return Err(bad(ROBOTS_SHAPE)),
+            ("modified", _) => return Err(bad(MODIFIED_SHAPE)),
             _ => {
                 return Err(Diag::new(span, format!("`metadata` has no field `{k}`")).help(HELP));
             }

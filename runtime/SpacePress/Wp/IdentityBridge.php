@@ -25,6 +25,52 @@ final class IdentityBridge implements Issuer {
 		return Runtime::identity() && did_action( 'sp_runtime_loaded' ) > 0;
 	}
 
+	/**
+	 * For a request WordPress signed nobody in on: the user Identity's session cookie signs in on the
+	 * app's REST API in this browser, or 0. An error when Identity can't read who it is, and null on
+	 * another hostname than the site's, where that cookie signs in reads but not writes.
+	 * `sp_session_changed` when that session began after `$opened` (epoch seconds): the page may have
+	 * been opened as someone else.
+	 */
+	public static function cookie_user( ?float $opened = null ): int|\WP_Error|null {
+		if ( ! self::available() ) {
+			return 0;
+		}
+		$error = \SpacePress\Identity\Plugin::authenticationError();
+		if ( 'storage_unavailable' === $error?->get_error_code() ) {
+			return $error;
+		}
+		try {
+			$session = \SpacePress\Identity\Plugin::$sessions->rest_cookie_session();
+			if ( null === $session ) {
+				return 0;
+			}
+			$host = preg_replace( '~^https?://~i', '', \SpacePress\Identity\Sessions::siteOrigin() );
+			if ( 0 !== strcasecmp( $host, (string) ( $_SERVER['HTTP_HOST'] ?? '' ) ) ) {
+				return null;
+			}
+
+			return null !== $opened && \SpacePress\Identity\Sessions::began( $session ) > $opened ? \SpacePress\Islands::session_changed() : (int) $session['wp_user_id'];
+		} catch ( \SpacePress\Identity\Failure $e ) {
+			return $e->wpError();
+		}
+	}
+
+	/** Whether Identity's session cookie can sign in on the app's REST API, where a page's render doesn't see it. */
+	public static function cookie_auth(): bool {
+		return self::available() && (bool) apply_filters( 'sp_identity_rest_cookie_auth', false );
+	}
+
+	/** Whether this request sent an Identity access token that failed, which the API answers itself. */
+	public static function bearer_failed(): bool {
+		return self::available() && null !== \SpacePress\Identity\Bearer::failure();
+	}
+
+	/** Whether an Identity access token authenticated this request. */
+	public static function bearer(): bool {
+		return self::available() && null !== \SpacePress\Identity\Bearer::token();
+	}
+
 	/** spacepress-identity hooks: shared transactions on $wpdb, the guest role, `wp spacepress identity` suspension. */
 	public static function hook( Plugin $plugin ): void {
 		if ( self::$hooked ) {
@@ -82,6 +128,8 @@ final class IdentityBridge implements Issuer {
 				$conn->afterCommit( $clear );
 			}
 		);
+		// Identity knows the app API by its default namespace; a host may name another.
+		add_filter( 'sp_identity_rest_cookie_route', static fn ( $allowed, $route ): bool => $allowed || null !== Facade::below( (string) $route ), 10, 2 );
 		// On SpacePress's API a failed Bearer is answered by WpAuth as a problem document; elsewhere identity's error stands.
 		add_filter( 'sp_identity_bearer_error', static fn ( $error ) => Facade::path() !== null ? null : $error );
 	}
@@ -118,8 +166,10 @@ final class IdentityBridge implements Issuer {
 			: untrailingslashit( home_url( '/identity' ) );
 
 		return array(
-			'issuer' => $issuer,
-			'guests' => $guests,
+			'issuer'    => $issuer,
+			'guests'    => $guests,
+			// The sign-in providers `auth.signIn({ provider })` may go straight to.
+			'providers' => class_exists( \SpacePress\Identity\Providers::class ) ? array_keys( \SpacePress\Identity\Providers::config() ) : array(),
 		);
 	}
 

@@ -83,7 +83,7 @@ These run as `wp spacepress <command>` on the project's dev site by default, or 
 - `migrate`, `seed`, `jobs`, `staged`, `publish-due`, `identity`, `abilities`, `run`, `action`, `find`, `insert`, `update`, `delete`, `git-dispatch` and `schema` manage the app's data and background work.
 - `danger` (`status`, `plan`, `drop-column`, `drop-table`, `purge-deleted`, `raw-sql`) is the CLI-only escape hatch for destructive cleanup. It works only when `spacepress.config.ts` lists `destructiveMigrations()` from `spacepress/danger` in `use`.
 
-`spacepress migrate` applies the project's pending database migrations, checked against live rows. To import an existing project from another stack, install the repository's standalone `migrate/` package and run `spacepress-migrate --from <source> <operation>`.
+`spacepress migrate` applies the project's pending database migrations, checked against live rows. To import a Next.js or TanStack Start app, run [`npx create-spacepress@latest --import`](/docs/getting-started/installation#import-a-nextjs-or-tanstack-start-app). To import from another stack, install the repository's standalone `migrate/` package and run `spacepress-migrate --from <source> <operation>`.
 
 ### Stage a change to a post
 
@@ -109,7 +109,7 @@ Use `staged promote notes 42 --cancel` to cancel the schedule and keep the stage
 
 ### Inspect a build offline
 
-With PHP 8.2 or newer, SQLite3 and ZipArchive available to the PHP CLI, inspect the compiled directory locally. Add `--baseline` with a previous build of the same app to check migration history.
+With PHP 8.5 or newer, SQLite3 and ZipArchive available to the PHP CLI, inspect the compiled directory locally. Add `--baseline` with a previous build of the same app to check migration history.
 
 ```bash
 npx spacepress deploy inspect --artifact sp/dist/wp-content

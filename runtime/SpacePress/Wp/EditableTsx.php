@@ -10,6 +10,9 @@ use SpacePress\Html;
 use SpacePress\HttpError;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
+use SpacePress\Render\Cache;
+use SpacePress\Render\Reads;
+use SpacePress\Render\Ui;
 use SpacePress\Sync\GitDispatch;
 
 /**
@@ -20,13 +23,14 @@ use SpacePress\Sync\GitDispatch;
 final class EditableTsx {
 
 	public const POST_TYPE   = 'sp_tsx_page';
+	private const REST_BASE  = 'sp-tsx-pages';
 	private const ROUTE_META = '_sp_tsx_route';
 	private const SOURCE     = '_spSource';
 
 	private static ?self $instance = null;
-	/** @var ?array{route: string, values: array} Only while rendering the matching editor block. */
+	/** @var ?array{blog: int, route: string, values: array} Only while rendering the matching editor block. */
 	private static ?array $preview = null;
-	/** @var array<string, array> */
+	/** @var array<int, array<string, array>> Overrides by blog and route. */
 	private array $values = array();
 
 	private function __construct( private readonly Plugin $plugin, private readonly array $pages ) {
@@ -44,7 +48,10 @@ final class EditableTsx {
 			add_action( 'init', array( self::class, 'install' ), 5 );
 		}
 		add_filter( 'map_meta_cap', array( $self, 'capabilities' ), 10, 4 );
-		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $self, 'validate_save' ) );
+		add_filter( 'rest_prepare_' . self::POST_TYPE, array( $self, 'prepare_edit' ), 10, 3 );
+		add_filter( 'rest_prepare_revision', array( $self, 'prepare_revision' ), 10, 3 );
+		add_filter( 'rest_dispatch_request', array( $self, 'dispatch_save' ), PHP_INT_MAX, 4 );
+		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $self, 'validate_save' ), 10, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 2 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
 	}
@@ -61,7 +68,7 @@ final class EditableTsx {
 				'show_ui'         => true,
 				'show_in_menu'    => false,
 				'show_in_rest'    => true,
-				'rest_base'       => 'sp-tsx-pages',
+				'rest_base'       => self::REST_BASE,
 				'capability_type' => 'page',
 				'capabilities'    => array( 'create_posts' => 'do_not_allow' ),
 				'map_meta_cap'    => true,
@@ -98,11 +105,14 @@ final class EditableTsx {
 	public static function blocks(): array {
 		$out = array();
 		foreach ( self::$instance?->pages ?? array() as $route => $page ) {
-			$attributes = array( self::SOURCE => array( 'type' => 'string' ) );
+			$attributes = array(
+				self::SOURCE => array( 'type' => 'string' ),
+				Rev::FIELD   => array( 'type' => 'string' ),
+			);
 			$fields     = $page['fields'];
 			foreach ( $fields as $key => $field ) {
 				$attributes[ $key ] = self::attribute( $field );
-				unset( $fields[ $key ]['default'] );
+				unset( $fields[ $key ]['default'], $fields[ $key ]['added'] );
 				if ( 'list' === $field['kind'] ) {
 					$fields[ $key ]['minItems'] = 1;
 				}
@@ -113,12 +123,20 @@ final class EditableTsx {
 				'editableTsx' => true,
 				'attributes'  => $attributes,
 				'fields'      => $fields,
+				'sections'    => $page['sections'] ?? array(),
 				'required'    => array_keys( $fields ),
 				'supports'    => array(
-					'html'     => false,
-					'inserter' => false,
-					'reusable' => false,
-					'multiple' => false,
+					'html'            => false,
+					'inserter'        => false,
+					'reusable'        => false,
+					'multiple'        => false,
+					// Each of these stores an attribute the page has no field for, and the save is refused.
+					'anchor'          => false,
+					'customClassName' => false,
+					'customCSS'       => false,
+					'lock'            => false,
+					'renaming'        => false,
+					'visibility'      => false,
 				),
 			);
 		}
@@ -149,39 +167,111 @@ final class EditableTsx {
 		$route  = $spec['route'];
 		$page   = self::$instance?->pages[ $route ] ?? null;
 		if ( null === $page || null === $router || null !== self::$preview || ! Blocks::marking()
-			|| ! $post instanceof \WP_Post || self::post_id( $route ) !== $post->ID || ! self::valid_attributes( $page, $attrs ) ) {
+			|| ! $post instanceof \WP_Post || self::post_id( $route ) !== $post->ID ) {
 			return '';
 		}
-		self::$preview = array(
-			'route'  => $route,
-			'values' => $attrs,
-		);
+		// The history also shows revisions saved before a field was found.
+		$attrs = self::complete( $page, $attrs );
+		if ( ! self::valid_attributes( $page, $attrs ) ) {
+			return '';
+		}
+		$fields = $page['fields'];
+		$known  = array_filter( $fields, static fn ( array $field ): bool => empty( $field['added'] ) );
+		if ( $known === $fields ) {
+			return self::render_with( $route, $attrs, $fields );
+		}
 		try {
-			return $router->render_tsx_preview( $route );
+			$html = self::render_with( $route, $attrs, $fields );
+			try {
+				$plain = self::render_with( $route, $attrs, $known );
+			} catch ( \Throwable ) {
+				return $html;
+			}
+			// A component can test a prop (`label === "sale"`), which a marked value never equals. Only
+			// the props recognized by their ending are likely to be one, so show those without marks.
+			return Blocks::unmark( $html ) === Blocks::unmark( $plain ) ? $html : $plain;
+		} catch ( \Throwable ) {
+			// It can also be a key (`ICONS[label]`). A failure of the page itself comes back below.
+			try {
+				return self::render_with( $route, $attrs, $known );
+			} catch ( \Throwable ) {
+				return self::render_with( $route, $attrs );
+			}
+		}
+	}
+
+	/** The page with these values. The fields in `$marks` carry their path for the editor. */
+	private static function render_with( string $route, array $values, array $marks = array() ): string {
+		self::$preview = array(
+			'blog'   => get_current_blog_id(),
+			'route'  => $route,
+			'values' => $values,
+			'marks'  => $marks,
+		);
+		// Two renders of the same values must give the same generated ids.
+		Ui::reset();
+		try {
+			return AppRouter::instance()->render_tsx_preview( $route );
 		} finally {
 			self::$preview = null;
 		}
 	}
 
+	/** Whether these values break a page that renders with the ones it has. */
+	private static function breaks_page( string $route, array $values, array $current ): bool {
+		$error = self::render_error( $route, $values );
+		// Try again first: the page can depend on a service that failed once.
+		if ( null === $error || null !== self::render_error( $route, $current ) || null === self::render_error( $route, $values ) ) {
+			return false;
+		}
+		error_log( '[spacepress] ' . $route . ' save refused, the page fails with its values: ' . $error::class );
+
+		return true;
+	}
+
+	private static function render_error( string $route, array $values ): ?\Throwable {
+		// Nothing a page or plugin prints may reach the save response.
+		ob_start();
+		try {
+			self::render_with( $route, $values );
+			return null;
+		} catch ( DbError $error ) {
+			// The database may have ended the save's transaction. Let the caller retry all of it.
+			if ( $error->is_transient() ) {
+				throw $error;
+			}
+			return $error;
+		} catch ( \Throwable $error ) {
+			return $error;
+		} finally {
+			ob_end_clean();
+		}
+	}
+
 	/** Compiled expressions use the original literal until an editor changes this source version. */
-	private static function value( string $route, string $key ): mixed {
+	private static function value( string $route, string $key, bool $displayed = false ): mixed {
 		$self = self::$instance;
 		if ( ! isset( $self->pages[ $route ] ) ) {
 			return null;
 		}
-		if ( ( self::$preview['route'] ?? null ) === $route ) {
-			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key );
+		$blog = get_current_blog_id();
+		if ( ( self::$preview['route'] ?? null ) === $route && self::$preview['blog'] === $blog ) {
+			$value = self::$preview['values'][ $key ];
+			$field = self::$preview['marks'][ $key ] ?? null;
+			return null === $field ? $value : Blocks::mark( $value, $field, $key, $displayed );
 		}
-		if ( ! isset( $self->values[ $route ] ) ) {
-			$entry                  = $self->entry( $route );
-			$self->values[ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
+		// Every read, an unedited page's and a memoized one too: the first edit changes this render.
+		Reads::option( $self->option( $route ) );
+		if ( ! isset( $self->values[ $blog ][ $route ] ) ) {
+			$entry                           = $self->entry( $route );
+			$self->values[ $blog ][ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
 		}
 
-		return $self->values[ $route ][ $key ] ?? null;
+		return $self->values[ $blog ][ $route ][ $key ] ?? null;
 	}
 
 	public static function text( string $route, string $key, string $literal, string $leading = '', string $trailing = '' ): string {
-		return $leading . ( self::value( $route, $key ) ?? $literal ) . $trailing;
+		return $leading . ( self::value( $route, $key, true ) ?? $literal ) . $trailing;
 	}
 
 	public static function attr( string $route, string $key, string $literal ): string {
@@ -189,9 +279,39 @@ final class EditableTsx {
 	}
 
 	public static function list( string $route, string $key, JsArray $literal ): JsArray {
-		$items = self::value( $route, $key );
+		// The compiler only accepts a list whose values go straight into JSX.
+		$items = self::value( $route, $key, true );
 
 		return null === $items ? $literal : new JsArray( array_map( static fn ( $item ) => is_array( $item ) ? new JsObject( $item ) : $item, $items ) );
+	}
+
+	/**
+	 * What a render read besides rows, without the edited text. Whether the redirect to a page's one
+	 * address may be shared goes by this: the text shown there is no part of that redirect.
+	 *
+	 * @param list<string> $also
+	 * @return list<string>
+	 */
+	public static function without_text( array $also ): array {
+		$text = null === self::$instance ? null : 'option:' . self::$instance->prefix();
+
+		return null === $text ? $also : array_values( array_filter( $also, static fn ( string $read ): bool => ! str_starts_with( $read, $text ) ) );
+	}
+
+	/**
+	 * What a render of $route at $uri read besides rows, for the read index: a save names the page's own
+	 * address itself, so its text needs no record there. Every other URL that shows the text does.
+	 *
+	 * @param list<string> $also
+	 * @return list<string>
+	 */
+	public static function recorded( array $also, string $route, string $uri ): array {
+		$page = self::$instance?->pages[ $route ] ?? null;
+		if ( null === $page || wp_parse_url( home_url( AppRouter::address( $page['path'] ) ), PHP_URL_PATH ) !== $uri ) {
+			return $also;
+		}
+
+		return array_values( array_diff( $also, array( 'option:' . self::$instance->option( $route ) ) ) );
 	}
 
 	public static function has_route( string $route ): bool {
@@ -232,7 +352,13 @@ final class EditableTsx {
 			return null;
 		}
 
-		return self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+		$id = self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+		if ( null !== $id ) {
+			$post = get_post( $id );
+			TsxEditorParser::open( $post, Rev::document( $post, $self->entry( $route )['save'] ) );
+		}
+
+		return $id;
 	}
 
 	private function open( string $route ): ?int {
@@ -262,7 +388,8 @@ final class EditableTsx {
 			'post_type'    => self::POST_TYPE,
 			'post_status'  => 'private',
 			'post_title'   => self::label( $page['path'] ),
-			'post_content' => get_comment_delimited_block_content( $page['block'], $attrs, '' ),
+			// protect_post() trims an existing document, and refuses one that lost a field.
+			'post_content' => $id ? get_comment_delimited_block_content( $page['block'], $attrs, '' ) : self::stored_content( $page, $attrs ),
 		);
 		$id   = wp_insert_post( wp_slash( $data ), true );
 		if ( is_wp_error( $id ) || ! $id ) {
@@ -275,21 +402,70 @@ final class EditableTsx {
 	}
 
 	/** Require one complete block, rejecting stale tabs as well as added or malformed fields. */
-	private static function document( array $page, string $content ): ?array {
-		$blocks = parse_blocks( trim( $content ) );
+	private static function document( array $page, string $content, ?array $stored = null ): ?array {
+		// Validate the bytes supplied by the writer, without decorating an opened copy.
+		$blocks = ( new \WP_Block_Parser() )->parse( trim( $content ) );
 		if ( 1 !== count( $blocks ) || $page['block'] !== $blocks[0]['blockName'] || '' !== $blocks[0]['innerHTML'] || $blocks[0]['innerBlocks'] ) {
 			return null;
 		}
 		$attrs = $blocks[0]['attrs'];
+		if ( ! is_array( $attrs ) ) {
+			return null;
+		}
+		$attrs = self::complete( $page, $attrs, $stored ?? array() );
 
-		return is_array( $attrs ) && self::valid_attributes( $page, $attrs ) ? $attrs : null;
+		return self::valid_attributes( $page, $attrs ) ? $attrs : null;
+	}
+
+	/**
+	 * A newer compiler can find more fields in the same source. A document stores such a field only
+	 * once an editor changes it, so the earlier build can still read the rest. Without it, the field
+	 * has its value in the code. A field the stored copy has is never filled in: the writer lost it.
+	 */
+	private static function complete( array $page, array $attrs, array $stored = array() ): array {
+		foreach ( array_diff_key( $page['fields'], $attrs, $stored ) as $key => $field ) {
+			if ( ! empty( $field['added'] ) ) {
+				$attrs[ $key ] = $field['default'];
+			}
+		}
+
+		return $attrs;
+	}
+
+	private static function stored_content( array $page, array $attrs ): string {
+		unset( $attrs[ Rev::FIELD ] );
+		foreach ( $page['fields'] as $key => $field ) {
+			if ( ! empty( $field['added'] ) && ( $attrs[ $key ] ?? null ) === $field['default'] ) {
+				unset( $attrs[ $key ] );
+			}
+		}
+
+		return get_comment_delimited_block_content( $page['block'], $attrs, '' );
+	}
+
+	/** Core restores a revision by writing its content back, which can predate a field. */
+	private static function is_revision_content( int $id, string $content ): bool {
+		foreach ( wp_get_post_revisions( $id ) as $revision ) {
+			if ( $revision->post_content === $content ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static function stored_attributes( int $id ): array {
+		return ( new \WP_Block_Parser() )->parse( get_post( $id )->post_content )[0]['attrs'] ?? array();
 	}
 
 	private static function valid_attributes( array $page, array $attrs ): bool {
 		if ( ( $attrs[ self::SOURCE ] ?? null ) !== $page['sourceHash'] ) {
 			return false;
 		}
-		unset( $attrs[ self::SOURCE ] );
+		if ( array_key_exists( Rev::FIELD, $attrs ) && ! is_string( $attrs[ Rev::FIELD ] ) ) {
+			return false;
+		}
+		unset( $attrs[ self::SOURCE ], $attrs[ Rev::FIELD ] );
 
 		return self::valid_object( $page['fields'], $attrs );
 	}
@@ -327,7 +503,80 @@ final class EditableTsx {
 		return is_string( $value ) && ( 'text' === $field['kind'] || Html::safeUrl( $value ) );
 	}
 
-	public function validate_save( object $prepared ): object {
+	/** Gutenberg needs the saved revision independent of the block attributes in its undo history. */
+	public function prepare_edit( \WP_REST_Response $response, \WP_Post $post, \WP_REST_Request $request ): \WP_REST_Response {
+		if ( 'edit' === $request['context'] && isset( $response->data['content']['raw'] ) ) {
+			$route = get_post_meta( $post->ID, self::ROUTE_META, true );
+			$entry = $this->entry( $route );
+			$page  = $this->pages[ $route ] ?? null;
+			$attrs = null === $page ? null : self::document( $page, $post->post_content );
+			if ( null !== $attrs && ( $entry['post'] ?? null ) === $post->ID ) {
+				$revision                         = Rev::document( $post, $entry['save'] );
+				$attrs[ Rev::FIELD ]              = $revision;
+				$response->data[ Rev::FIELD ]     = $revision;
+				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
+			}
+		}
+
+		return $response;
+	}
+
+	/** The history previews and restores a revision from this copy. Give it every field, as an opened document has. */
+	public function prepare_revision( \WP_REST_Response $response, \WP_Post $revision, \WP_REST_Request $request ): \WP_REST_Response {
+		$page = $this->pages[ get_post_meta( $revision->post_parent, self::ROUTE_META, true ) ] ?? null;
+		if ( 'edit' === $request['context'] && null !== $page && isset( $response->data['content']['raw'] ) ) {
+			$attrs = self::document( $page, $revision->post_content );
+			if ( null !== $attrs ) {
+				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
+			}
+		}
+
+		return $response;
+	}
+
+	/** After core checks permissions, hold the route's existing lease through validation and publication. */
+	public function dispatch_save( mixed $result, \WP_REST_Request $request, string $pattern, array $handler ): mixed {
+		if ( null !== $result || ! in_array( $request->get_method(), array( 'POST', 'PUT', 'PATCH' ), true )
+			|| ! preg_match( '#^/wp/v2/' . self::REST_BASE . '/\d+/?$#i', $request->get_route() ) ) {
+			return $result;
+		}
+		$id    = (int) $request['id'];
+		$route = get_post_meta( $id, self::ROUTE_META, true );
+		if ( ! is_string( $route ) || ! self::has_route( $route ) ) {
+			return $result;
+		}
+		$db   = $this->plugin->connection();
+		$save = static function () use ( $id, $request, $handler ) {
+			// The permission check may have cached the previous editor's copy.
+			wp_cache_delete( $id, 'posts' );
+			wp_cache_delete( 'alloptions', 'options' );
+			$response = $handler['callback']( $request );
+			// Core can refuse additional fields after it has already updated the post.
+			if ( is_wp_error( $response ) ) {
+				throw new HttpError( (int) ( $response->get_error_data()['status'] ?? 500 ), (string) $response->get_error_code(), $response->get_error_message() );
+			}
+
+			return $response;
+		};
+		try {
+			return Migrator::locked(
+				$db,
+				$this->option( $route ),
+				static fn () => $db->isolatingAfterCommit(
+					static function ( \Throwable $error ) use ( $id ): void {
+						error_log( '[spacepress] TSX page ' . $id . ' committed but a callback failed: ' . $error::class );
+					},
+					static fn () => $db->transaction( $save )
+				)
+			);
+		} catch ( LockBusy ) {
+			return new \WP_Error( 'sp_locked', __( 'Another save is in progress. Try again shortly.' ), array( 'status' => 409 ) );
+		} catch ( \Throwable $e ) {
+			return CoreAccess::problemError( $e );
+		}
+	}
+
+	public function validate_save( object $prepared, \WP_REST_Request $request ): object {
 		if ( is_wp_error( $prepared ) ) {
 			return $prepared;
 		}
@@ -336,9 +585,30 @@ final class EditableTsx {
 			|| 'private' !== ( $prepared->post_status ?? 'private' ) ) {
 			return new \WP_Error( 'source_conflict', __( 'Open the current page before saving.' ), array( 'status' => 409 ) );
 		}
-		if ( isset( $prepared->post_content ) && null === self::document( $this->pages[ $route ], $prepared->post_content ) ) {
+		if ( ! isset( $prepared->post_content ) ) {
+			return $prepared;
+		}
+		$page  = $this->pages[ $route ];
+		$attrs = self::document( $page, $prepared->post_content, self::stored_attributes( $prepared->ID ) );
+		// Undo can restore old block attributes. Gutenberg sends the saved revision separately.
+		$expected = $request->get_param( Rev::FIELD ) ?? ( $attrs[ Rev::FIELD ] ?? null );
+		// Core keeps private autosaves as per-user revisions, separate from the live post.
+		$autosave = 1 === preg_match( '#/autosaves/?$#i', $request->get_route() );
+		$stale    = ! $autosave
+			&& Rev::document( get_post( $prepared->ID ), $this->entry( $route )['save'] ) !== $expected;
+		// An older copy can also lack a field. Reloading is what helps there.
+		if ( $stale && ( null !== $attrs || null !== $expected ) ) {
+			return new \WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.' ), array( 'status' => 409 ) );
+		}
+		if ( null === $attrs ) {
 			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
 		}
+		if ( ! $autosave && self::breaks_page( $route, $attrs, self::complete( $page, self::stored_attributes( $prepared->ID ) ) ) ) {
+			return new \WP_Error( 'invalid_tsx_page', __( 'The page cannot be shown with these values. Undo your last change, then save again.' ), array( 'status' => 422 ) );
+		}
+		unset( $attrs[ Rev::FIELD ] );
+		// protect_post() needs every field, to tell one that was reverted from one that was lost.
+		$prepared->post_content = $autosave ? self::stored_content( $page, $attrs ) : get_comment_delimited_block_content( $page['block'], $attrs, '' );
 
 		return $prepared;
 	}
@@ -350,15 +620,39 @@ final class EditableTsx {
 		}
 		$data['post_status'] = 'private';
 		if ( ! empty( $postarr['ID'] ) ) {
-			$id    = (int) $postarr['ID'];
-			$route = get_post_meta( $id, self::ROUTE_META, true );
-			$page  = $this->pages[ $route ] ?? null;
-			if ( null === $page || null === self::document( $page, wp_unslash( $data['post_content'] ) ) ) {
-				$data['post_content'] = wp_slash( get_post( $id )->post_content );
+			$id       = (int) $postarr['ID'];
+			$route    = get_post_meta( $id, self::ROUTE_META, true );
+			$page     = $this->pages[ $route ] ?? null;
+			$content  = get_post( $id )->post_content;
+			$incoming = wp_unslash( $data['post_content'] );
+			$stored   = self::is_revision_content( $id, $incoming ) ? array() : self::stored_attributes( $id );
+			$attrs    = null === $page ? null : self::document( $page, $incoming, $stored );
+			if ( null === $attrs ) {
+				$data['post_content'] = wp_slash( $content );
+			} else {
+				$data['post_content'] = wp_slash( self::stored_content( $page, $attrs ) );
 			}
 			if ( null !== $page ) {
 				$data['post_title'] = wp_slash( self::label( $page['path'] ) );
 			}
+			// Core caches the new post before save_post and before any override filters run.
+			// Track the write even if a hook stops it before on_save() reaches store().
+			$blog = get_current_blog_id();
+			$this->plugin->connection()->onRollback(
+				function () use ( $blog, $id, $route ): void {
+					// Connection already cleared posts on the blog that rolled back.
+					if ( get_current_blog_id() === $blog ) {
+						return;
+					}
+					unset( $this->values[ $blog ][ $route ] );
+					try {
+						Runtime::on_blog( $blog, static fn () => clean_post_cache( $id ) );
+					} catch ( \Throwable $error ) {
+						// Keep the original save error and let the other rollback callbacks run.
+						error_log( '[spacepress] TSX page ' . $id . ' rolled back but cache cleanup failed: ' . $error::class );
+					}
+				}
+			);
 			wp_save_post_revision( $id );
 		}
 
@@ -386,13 +680,18 @@ final class EditableTsx {
 				$overrides[ $key ] = $attrs[ $key ];
 			}
 		}
-		if ( $overrides === $entry['overrides'] ) {
-			return;
+		// The same text saved again still purges: the last purge may not have reached the host.
+		if ( $overrides !== $entry['overrides'] ) {
+			$this->store( $route, $id, $overrides, $entry );
+			// The dispatch job and its Action Scheduler delivery must commit with the document.
+			GitDispatch::notify();
 		}
-		$this->store( $route, $id, $overrides );
+		// Purges collects URLs now and flushes them only after the transaction commits.
+		// The page's own address needs no record, and copies cached before text was recorded have none.
 		$url = home_url( $page['path'] );
 		Purges::announce( array( $url, trailingslashit( $url ) ) );
-		GitDispatch::notify();
+		Cache::pageWritten( $page['path'] );
+		Cache::optionWritten( $this->option( $route ) );
 	}
 
 	public static function can_export(): bool {
@@ -470,8 +769,12 @@ final class EditableTsx {
 			&& get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'];
 	}
 
+	private function prefix(): string {
+		return 'sp_' . $this->plugin->schema->name() . '_tsx_';
+	}
+
 	private function option( string $route ): string {
-		return 'sp_' . $this->plugin->schema->name() . '_tsx_' . hash( 'sha256', $route );
+		return $this->prefix() . hash( 'sha256', $route );
 	}
 
 	private function entry( string $route ): array {
@@ -481,18 +784,81 @@ final class EditableTsx {
 		return isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
 	}
 
-	private function store( string $route, int $id, array $overrides ): void {
-		unset( $this->values[ $route ] );
-		update_option(
-			$this->option( $route ),
-			array(
-				'post'       => $id,
-				'save'       => wp_generate_uuid4(),
-				'sourceHash' => $this->pages[ $route ]['sourceHash'],
-				'overrides'  => $overrides,
-			),
-			true
+	private function store( string $route, int $id, array $overrides, ?array $previous = null ): void {
+		unset( $this->values[ get_current_blog_id() ][ $route ] );
+		$key   = $this->option( $route );
+		$db    = $this->plugin->connection();
+		$entry = array(
+			'post'       => $id,
+			'save'       => wp_generate_uuid4(),
+			'sourceHash' => $this->pages[ $route ]['sourceHash'],
+			'overrides'  => $overrides,
 		);
+		$db->touchOption( $key );
+		$saved = null !== $previous && $db->inTransaction()
+			? $this->update_in_transaction( $route, $key, $previous, $entry )
+			: update_option( $key, $entry, true );
+		if ( ! $saved || $this->entry( $route ) !== $entry ) {
+			throw new HttpError( 500, 'tsx_save_failed', __( 'The page could not be saved. Try again.' ) );
+		}
+	}
+
+	/** update_option() would publish the pending override to other requests before commit. */
+	private function update_in_transaction( string $route, string $key, array $previous, array $entry ): bool {
+		$blog  = get_current_blog_id();
+		$value = apply_filters( "pre_update_option_{$key}", sanitize_option( $key, $entry ), $previous, $key );
+		if ( apply_filters( 'pre_update_option', $value, $key, $previous ) !== $entry ) {
+			return false;
+		}
+		do_action( 'update_option', $key, $previous, $entry );
+		$db        = $this->plugin->connection();
+		$wpdb      = $db->wpdb();
+		$committed = wp_load_alloptions()[ $key ];
+		// Even a cold cache rebuilt on this connection must only contain the committed copy.
+		$mask = static function ( array $options ) use ( $blog, $key, $committed ): array {
+			if ( get_current_blog_id() === $blog ) {
+				$options[ $key ] = $committed;
+			}
+
+			return $options;
+		};
+		// Earlier rollback hooks can read the option before this filter is removed.
+		$read   = static fn ( $value ) => get_current_blog_id() === $blog && $db->inTransaction() ? $entry : $value;
+		$evict  = static function () use ( $key ): void {
+			wp_cache_delete( $key, 'options' );
+			wp_cache_delete( 'alloptions', 'options' );
+		};
+		$finish = function ( bool $saved ) use ( $blog, $key, $route, $mask, $read, $evict ): void {
+			remove_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
+			remove_filter( "option_{$key}", $read, PHP_INT_MIN );
+			try {
+				if ( $saved ) {
+					Runtime::on_blog( $blog, $evict );
+				}
+			} finally {
+				unset( $this->values[ $blog ][ $route ] );
+			}
+		};
+		add_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
+		$db->onRollback( static fn () => $finish( false ) );
+		$db->afterCommit( static fn () => $finish( true ) );
+		$updated = $wpdb->update(
+			$wpdb->options,
+			array( 'option_value' => maybe_serialize( $entry ) ),
+			array(
+				'option_name'  => $key,
+				'option_value' => maybe_serialize( $previous ),
+			)
+		);
+		if ( 1 !== $updated ) {
+			return false;
+		}
+		// Only reads in this request, including the REST save response, see the pending revision.
+		add_filter( "option_{$key}", $read, PHP_INT_MIN );
+		do_action( "update_option_{$key}", $previous, $entry, $key );
+		do_action( 'updated_option', $key, $previous, $entry );
+
+		return true;
 	}
 
 	private static function label( string $path ): string {

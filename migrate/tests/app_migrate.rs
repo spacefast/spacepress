@@ -1144,10 +1144,10 @@ fn spacefast_content_only_root_adopts_native_posts_and_maps_realtime() {
             )
         })
         .collect();
-    // One error for the directory, located at its first file; nothing is carried as static.
+    // One error for the directory, located at its first post. 0.8 read no posts below it.
     assert_eq!(
         errors,
-        [("Z08_OMITTED_POSTS", "/content/posts", "content/posts/2026/later.html")],
+        [("Z08_OMITTED_POSTS", "/content/posts", "content/posts/hello.md")],
         "{refused:#}"
     );
     // A declared `collections.posts` turned off 0.8's structural default, so 0.8 only served the
@@ -1748,6 +1748,341 @@ fn static_pages_move_to_tsx_pages_and_interactive_ones_refuse() {
         reason.contains("live queries") && reason.contains("mutations") && reason.contains("docs/pages.md"),
         "{reason}"
     );
+}
+
+/// The pages' layout comes from the entry `runtime.client` names, as 0.8's build took it.
+#[test]
+fn the_pages_layout_comes_from_the_configured_client_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().join("site");
+    copy_tree(&fixture("site"), &site);
+    let layout = std::fs::read_to_string(site.join("client/index.tsx")).unwrap();
+    std::fs::create_dir(site.join("content")).unwrap();
+    std::fs::write(
+        site.join("content/main.tsx"),
+        layout.replace("class=\"site\"", "class=\"configured\""),
+    )
+    .unwrap();
+    std::fs::write(
+        site.join("sf.jsonc"),
+        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "./content/main.tsx" } }"#,
+    )
+    .unwrap();
+    let converted = |name: &str| {
+        let out = temp.path().join(name);
+        let (ok, report) = migrate(&site, &out, &["--space", "spc_migrate_test"]);
+        (ok, report, out)
+    };
+    let mapped = |report: &Value| -> Vec<String> {
+        let entries = report["entries"].as_array().unwrap().iter();
+        entries
+            .filter(|e| e["reason"] == "Layout becomes sp/app/layout.tsx")
+            .map(|e| e["pointer"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (ok, report, out) = converted("both");
+    assert!(ok, "{report:#}");
+    assert_eq!(mapped(&report), ["/content/main.tsx"], "{report:#}");
+    let written = std::fs::read_to_string(out.join("sp/app/layout.tsx")).unwrap();
+    assert!(written.contains("class=\"configured\""), "{written}");
+
+    // Without a second file, the configured entry is still the layout.
+    std::fs::remove_dir_all(site.join("client")).unwrap();
+    let (ok, report, out) = converted("configured");
+    assert!(ok, "{report:#}");
+    assert!(out.join("sp/app/layout.tsx").is_file());
+
+    // A layout that needs a port is refused at the file that holds it.
+    std::fs::write(
+        site.join("content/main.tsx"),
+        layout.replace("<nav>", "<nav onClick={() => {}}>"),
+    )
+    .unwrap();
+    let (ok, report, _) = converted("interactive");
+    assert!(!ok);
+    let error = &report["errors"][0];
+    assert_eq!(
+        (&error["pointer"], &error["file"]),
+        (&"/content/main.tsx".into(), &"content/main.tsx".into()),
+        "{report:#}"
+    );
+
+    // A configured entry that is a link isn't followed, wherever it is.
+    for entry in ["content/main.tsx", "client/index.tsx"] {
+        let _ = std::fs::remove_dir_all(site.join("content"));
+        let path = site.join(entry);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(temp.path().join("outside.tsx"), &layout).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("outside.tsx"), &path).unwrap();
+        std::fs::write(
+            site.join("sf.jsonc"),
+            format!(r#"{{ "runtime": {{ "kind": "zero", "server": "server/index.ts", "client": "{entry}" }} }}"#),
+        )
+        .unwrap();
+        let (ok, report, _) = converted("linked");
+        assert!(!ok, "{entry}");
+        let refused: Vec<_> = report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (&e["code"], &e["file"]))
+            .collect();
+        assert_eq!(refused, [(&"Z08_OMITTED_SYMLINK".into(), &entry.into())], "{report:#}");
+    }
+}
+
+/// Every file the importer reads is reached without a symbolic link, whatever part of its path is one
+/// and wherever it leads. The refusal names the link, once.
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_symlink_is_refused_before_it_is_read() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let copy = |name: &str, from: &str| {
+        let to = temp.path().join(name);
+        copy_tree(&fixture(from), &to);
+        to
+    };
+    let config = |site: &Path, server: &str, client: &str| {
+        let runtime = format!(r#"{{ "runtime": {{ "kind": "zero", "server": "{server}", "client": "{client}" }} }}"#);
+        std::fs::write(site.join("sf.jsonc"), runtime).unwrap();
+    };
+    let run = |site: &Path| {
+        let out = site.with_extension("out");
+        let flags = ["--space", "spc_migrate_test", "--zero-css", styles()];
+        let (ok, report) = migrate(site, &out, &flags);
+        assert_eq!(ok, out.exists(), "{report:#}");
+        (ok, report, out)
+    };
+    let refused = |site: &Path, link: &str| {
+        let (ok, report, _) = run(site);
+        assert!(!ok, "{link}: {report:#}");
+        let errors = report["errors"].as_array().unwrap().iter();
+        let errors: Vec<_> = errors.map(|e| (&e["code"], &e["pointer"], &e["file"])).collect();
+        let expected = (&"Z08_OMITTED_SYMLINK".into(), &format!("/{link}").into(), &link.into());
+        assert_eq!(errors, [expected], "{report:#}");
+        assert!(!report.to_string().contains("outside-text"), "{report:#}");
+    };
+    // `<site>/<link>` becomes a link to its own content, moved out of the project or elsewhere in it.
+    let replace = |site: &Path, link: &str, inside: bool| {
+        let to = if inside {
+            site.join("shared/moved")
+        } else {
+            site.with_extension("outside")
+        };
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(site.join(link), &to).unwrap();
+        symlink(&to, site.join(link)).unwrap();
+    };
+
+    // The client entry, as the pages' layout and as a client app.
+    for (from, entry) in [("site", "client/index.tsx"), ("client-elsewhere", "web/main.tsx")] {
+        let nested = |name: &str| {
+            let site = copy(&format!("{from}-{name}"), from);
+            std::fs::create_dir_all(site.join("client/folder/deep")).unwrap();
+            std::fs::rename(site.join(entry), site.join("client/folder/deep/index.tsx")).unwrap();
+            config(&site, "server/index.ts", "client/folder/deep/index.tsx");
+            site
+        };
+        let (ok, report, out) = run(&nested("plain"));
+        assert!(ok, "{report:#}");
+        assert!(
+            out.join("sp/app/layout.tsx").is_file() || out.join("public/app/client/folder/deep/index.js").is_file()
+        );
+        for link in [
+            "client",
+            "client/folder",
+            "client/folder/deep",
+            "client/folder/deep/index.tsx",
+        ] {
+            for inside in [false, true] {
+                let site = nested(&format!("{}-{inside}", link.replace(['/', '.'], "-")));
+                replace(&site, link, inside);
+                refused(&site, link);
+            }
+        }
+    }
+
+    // A module the client app imports, itself or its folder.
+    for link in ["client/lib", "client/lib/words.ts"] {
+        for inside in [false, true] {
+            let site = copy(
+                &format!("module-{}-{inside}", link.replace(['/', '.'], "-")),
+                "client-elsewhere",
+            );
+            std::fs::create_dir_all(site.join("client/lib")).unwrap();
+            std::fs::remove_dir_all(site.join("web")).unwrap();
+            std::fs::write(
+                site.join("client/lib/words.ts"),
+                "export const words = \"outside-text\";\n",
+            )
+            .unwrap();
+            std::fs::write(
+                site.join("client/index.tsx"),
+                "import { words } from \"./lib/words\";\nexport function App() { return <p>{words}</p>; }\n",
+            )
+            .unwrap();
+            config(&site, "server/index.ts", "client/index.tsx");
+            replace(&site, link, inside);
+            refused(&site, link);
+        }
+    }
+
+    // The server entry and its folder; the config and its folder.
+    for inside in [false, true] {
+        for link in ["server", "server/index.ts"] {
+            let site = copy(&format!("server-{}-{inside}", link.replace(['/', '.'], "-")), "site");
+            replace(&site, link, inside);
+            refused(&site, link);
+        }
+        for (file, link) in [
+            ("sf.jsonc", "sf.jsonc"),
+            (".sf/config.json", ".sf"),
+            (".sf/config.json", ".sf/config.json"),
+        ] {
+            let site = copy(
+                &format!("config-{}-{inside}", link.replace(['/', '.'], "-")),
+                "server-only",
+            );
+            let _ = std::fs::remove_file(site.join("sf.jsonc"));
+            std::fs::create_dir_all(site.join(file).parent().unwrap()).unwrap();
+            std::fs::write(site.join(file), r#"{ "name": "outside-text" }"#).unwrap();
+            replace(&site, link, inside);
+            refused(&site, link);
+        }
+    }
+
+    // A helper imported by a path that climbs out of the project, though a link outside leads back.
+    for (import, inside) in [("../shared/plans", true), ("../../alias/shared/plans", false)] {
+        let site = copy(&format!("climbs-{}", !inside), "site");
+        let server = std::fs::read_to_string(site.join("server/index.ts")).unwrap();
+        let server = format!("import {{ plans }} from \"{import}\";\n{server}");
+        std::fs::write(site.join("server/index.ts"), server).unwrap();
+        if !inside {
+            symlink(&site, temp.path().join("alias")).unwrap();
+        }
+        let (ok, report, _) = run(&site);
+        assert_eq!(ok, inside, "{report:#}");
+        assert_eq!(
+            report.to_string().contains("escapes the capsule"),
+            !inside,
+            "{report:#}"
+        );
+    }
+
+    // A helper a page imports: the page can't be converted either.
+    for link in ["shared", "shared/plans.ts"] {
+        let site = copy(&format!("page-{}", link.replace(['/', '.'], "-")), "site");
+        replace(&site, link, false);
+        let (ok, report, _) = run(&site);
+        assert!(!ok, "{report:#}");
+        let errors = report["errors"].as_array().unwrap().iter();
+        let errors: Vec<_> = errors.map(|e| (&e["code"], &e["file"])).collect();
+        let page = (&"Z08_OMITTED_PAGES".into(), &"pages/pricing.tsx".into());
+        assert_eq!(
+            errors,
+            [page, (&"Z08_OMITTED_SYMLINK".into(), &link.into())],
+            "{report:#}"
+        );
+    }
+}
+
+/// `content/` holds code and content side by side: a client entry there takes no public file with it.
+#[test]
+fn a_client_entry_in_content_leaves_the_content_beside_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().join("site");
+    copy_tree(&fixture("site"), &site);
+    std::fs::create_dir(site.join("content")).unwrap();
+    std::fs::rename(site.join("client/index.tsx"), site.join("content/main.tsx")).unwrap();
+    std::fs::remove_dir(site.join("client")).unwrap();
+    std::fs::write(
+        site.join("sf.jsonc"),
+        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "content/main.tsx" } }"#,
+    )
+    .unwrap();
+    std::fs::write(site.join("content/guide.md"), "# Guide\n").unwrap();
+    std::fs::write(site.join("content/helpers.ts"), "export const x = 1;\n").unwrap();
+    let out = temp.path().join("out");
+    let (ok, report) = migrate(&site, &out, &["--space", "spc_migrate_test"]);
+    assert!(ok, "{report:#}");
+    assert!(out.join("sp/app/layout.tsx").is_file());
+    // 0.8 served the guide at /content/guide.md, and never the code beside it.
+    assert_eq!(
+        std::fs::read_to_string(out.join("public/content/guide.md")).unwrap(),
+        "# Guide\n"
+    );
+    let mut carried: Vec<_> = std::fs::read_dir(out.join("public/content"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    carried.sort();
+    assert_eq!(carried, ["guide.md"], "{report:#}");
+
+    // 0.8 read the documents directly in content/posts/ as posts: a helper beside them was only code,
+    // and any other file only served.
+    std::fs::create_dir_all(site.join("content/posts/2026")).unwrap();
+    std::fs::write(site.join("content/posts/helpers.ts"), "export const x = 1;\n").unwrap();
+    std::fs::write(site.join("content/posts/notes.txt"), "Notes\n").unwrap();
+    std::fs::write(site.join("content/posts/2026/later.html"), "<p>Later</p>\n").unwrap();
+    let out = temp.path().join("helpers-out");
+    let (ok, report) = migrate(&site, &out, &["--space", "spc_migrate_test"]);
+    assert!(ok, "{report:#}");
+    let posts = out.join("public/content/posts");
+    assert!(posts.join("notes.txt").is_file() && posts.join("2026/later.html").is_file());
+    assert!(!posts.join("helpers.ts").exists());
+
+    // What can't be carried is still refused, native posts among it.
+    std::fs::write(site.join("content/posts/hello.md"), "# Hello\n").unwrap();
+    std::fs::write(site.join("content/logo.png"), [0x89, 0x50, 0xff]).unwrap();
+    let refused = |site: &Path, flags: &[&str]| -> Vec<(String, String)> {
+        let flags = [&["--space", "spc_migrate_test", "--dry-run"], flags].concat();
+        let (ok, report) = migrate(site, &temp.path().join("refused"), &flags);
+        assert!(!ok, "{report:#}");
+        let errors = report["errors"].as_array().unwrap().iter();
+        errors
+            .map(|e| (e["code"].as_str().unwrap().into(), e["file"].as_str().unwrap().into()))
+            .collect()
+    };
+    let expected = [
+        ("Z08_OMITTED_STATIC".to_string(), "content/logo.png".to_string()),
+        ("Z08_OMITTED_POSTS".to_string(), "content/posts/hello.md".to_string()),
+    ];
+    assert_eq!(refused(&site, &[]), expected);
+    // Every document 0.8 had a reader for, whatever the case of its extension.
+    std::fs::remove_file(site.join("content/posts/hello.md")).unwrap();
+    for post in ["a.markdown", "a.HTML", "a.htm", "a.blocks", "a.tsx"] {
+        let file = site.join("content/posts").join(post);
+        std::fs::write(&file, "Hello\n").unwrap();
+        let name = format!("content/posts/{post}");
+        assert_eq!(refused(&site, &[])[1], ("Z08_OMITTED_POSTS".to_string(), name));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    // The same for a client app without pages, whose own stylesheet travels once.
+    let app = temp.path().join("app");
+    copy_tree(&fixture("client-elsewhere"), &app);
+    std::fs::rename(app.join("web"), app.join("content")).unwrap();
+    std::fs::write(
+        app.join("sf.jsonc"),
+        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "content/main.tsx" } }"#,
+    )
+    .unwrap();
+    let entry = std::fs::read_to_string(app.join("content/main.tsx")).unwrap();
+    std::fs::write(app.join("content/main.tsx"), format!("import \"./app.css\";\n{entry}")).unwrap();
+    std::fs::write(app.join("content/app.css"), "p { color: red }\n").unwrap();
+    std::fs::write(app.join("content/guide.md"), "# Guide\n").unwrap();
+    let out = temp.path().join("app-out");
+    let (ok, report) = migrate(&app, &out, &["--space", "spc_migrate_test", "--zero-css", styles()]);
+    assert!(ok, "{report:#}");
+    assert!(out.join("public/content/guide.md").is_file(), "{report:#}");
+    assert_eq!(
+        std::fs::read_to_string(out.join("public/content/app.css")).unwrap(),
+        "p { color: red }\n"
+    );
+    std::fs::create_dir(app.join("content/posts")).unwrap();
+    std::fs::write(app.join("content/posts/hello.md"), "# Hello\n").unwrap();
+    assert_eq!(refused(&app, &["--zero-css", styles()]), expected[1..]);
 }
 
 #[test]
@@ -2396,6 +2731,20 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
         "{report:#}"
     );
     std::fs::remove_file(source.join("sf.jsonc")).unwrap();
+
+    // A published file behind a link isn't read to compare it, even when it is the same.
+    std::fs::rename(source.join("server"), temp.path().join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(temp.path().join("elsewhere"), source.join("server")).unwrap();
+    let (ok, report) = migrate_manifest(&manifest, Some(&source), &temp.path().join("linked"));
+    assert!(!ok);
+    let error = &report["errors"][0];
+    assert_eq!(
+        (&error["code"], &error["file"]),
+        (&"Z08_OMITTED_SYMLINK".into(), &"server".into()),
+        "{report:#}"
+    );
+    std::fs::remove_file(source.join("server")).unwrap();
+    std::fs::rename(temp.path().join("elsewhere"), source.join("server")).unwrap();
 
     // A later edit is not the published version.
     std::fs::write(source.join("server/index.ts"), "// edited\n").unwrap();

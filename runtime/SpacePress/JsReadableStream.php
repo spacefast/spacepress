@@ -65,7 +65,8 @@ final class JsReadableStream {
 		$this->source        = JsUndefined::Value === $source ? new JsObject() : $source;
 		$this->highWaterMark = self::high_water_mark( $this->source, $strategy, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-		$this->controller = new JsObject(
+		$this->controller = JsObject::tagged(
+			'ReadableStreamDefaultController',
 			array(
 				'enqueue' => fn ( mixed $chunk = JsUndefined::Value ) => $this->enqueue( $chunk ),
 				'close'   => fn () => $this->request_close(),
@@ -287,6 +288,10 @@ final class JsReadableStream {
 		return null !== $this->reader;
 	}
 
+	private static function locked_error(): JsError {
+		return JsError::node( 'Invalid state: ReadableStream is locked', 'TypeError', 'ERR_INVALID_STATE' );
+	}
+
 	private static function released(): JsPromise {
 		return JsPromise::rejected( new JsError( 'This reader has been released', 'TypeError' ) );
 	}
@@ -297,7 +302,7 @@ final class JsReadableStream {
 			throw new JsError( 'BYOB readers are not supported', 'TypeError' );
 		}
 		if ( null !== $this->reader ) {
-			throw new JsError( 'ReadableStream is locked to a reader', 'TypeError' ); }
+			throw self::locked_error(); }
 		$this->closed = new JsPromise();
 		if ( self::CLOSED === $this->state ) {
 			$this->closed->resolve( JsUndefined::Value ); }
@@ -305,7 +310,7 @@ final class JsReadableStream {
 			$this->closed->reject( $this->storedError ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$this->closed->then( null, null, false ); }
 		$closed       = $this->closed;
-		$reader       = new JsObject();
+		$reader       = JsObject::tagged( 'ReadableStreamDefaultReader' );
 		$reader->p    = array(
 			'read'        => fn () => $this->reader === $reader ? $this->read() : self::released(),
 			'cancel'      => fn ( mixed $reason = JsUndefined::Value ) => $this->reader === $reader ? $this->cancel( $reason ) : self::released(),
@@ -509,7 +514,7 @@ final class JsReadableStream {
 		$arg = static fn ( int $i ) => array_key_exists( $i, $args ) ? $args[ $i ] : JsUndefined::Value;
 		return match ( $method ) {
 			'getReader' => $this->getReader( $arg( 0 ) ),
-			'cancel' => $this->locked() ? JsPromise::rejected( new JsError( 'Cannot cancel a locked stream', 'TypeError' ) ) : $this->cancel( $arg( 0 ) ),
+			'cancel' => $this->locked() ? JsPromise::rejected( self::locked_error() ) : $this->cancel( $arg( 0 ) ),
 			'tee' => $this->tee(),
 			'pipeTo' => $this->pipeTo( $arg( 0 ), $arg( 1 ) ),
 			'pipeThrough' => $this->pipeThrough( $arg( 0 ), $arg( 1 ) ),

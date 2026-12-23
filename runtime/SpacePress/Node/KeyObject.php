@@ -295,6 +295,11 @@ final class KeyObject implements Dispatch, \Stringable {
 		);
 	}
 
+	/** The longest RSA-PSS salt this key can sign with a digest of $digest_size bytes (RFC 8017 §9.1.1). */
+	public function pss_salt_limit( int $digest_size ): int {
+		return (int) ceil( ( $this->details()['bits'] - 1 ) / 8 ) - $digest_size - 2;
+	}
+
 	public function ecSize(): int {
 		return (int) ceil( $this->details()['bits'] / 8 );
 	}

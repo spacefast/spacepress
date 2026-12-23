@@ -183,6 +183,8 @@ $signIn = static function ( string $name ) use ( $url, $prefix ): array {
 eq( 'the Spacefast provider starts with the path-form redirect URI under the prefix', $started, array( 302, true, "$url$prefix/callback/spacefast" ) );
 check( 'its callback at /__spacefast/auth/callback/spacefast signs the browser in and returns to the issuer', $finished === array( 302, "$url$prefix", true ), array( $finished, $debug, substr( $body, 0, 400 ) ) );
 
+[, , , $config] = visit( "$url/wp-json/spacepress/v1/auth/config", tempnam( sys_get_temp_dir(), 'sp-identity-jar' ) );
+eq( 'the app names the providers its client may start a sign-in with', array_intersect( array( 'spacefast', 'generic' ), json_decode( (string) $config, true )['data']['providers'] ?? array() ), array( 'spacefast', 'generic' ) );
 [$started, $finished, $body, $debug] = $signIn( 'generic' );
 eq( 'a generic provider keeps the query-form redirect URI, under the prefix', $started, array( 302, true, "$url$prefix/provider/callback?provider=generic" ) );
 check( 'its callback at /__spacefast/auth/provider/callback?provider=generic signs the browser in', $finished === array( 302, "$url$prefix", true ), array( $finished, $debug, substr( $body, 0, 400 ) ) );

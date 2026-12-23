@@ -1,5 +1,6 @@
-// SpacePress typed client runtime. `spacepress build` copies this file next to the generated `types.ts`
-// (interfaces) and `schema.ts` (the SCHEMA descriptor) in `sp/_generated/client/`. Do not edit the copy.
+// SpacePress typed client runtime. `build.rs` joins this file, `session.ts` and `uploads.ts` into the
+// `index.ts`, and the `client.js` with `client.d.ts`, that `spacepress build` writes beside the app's
+// `types.ts` (interfaces) and `schema.ts` (the SCHEMA descriptor) in `sp/_generated/client/`.
 //
 // No dependencies; `fetch`-based; erasable TypeScript only, so Node (type stripping), Bun, Deno and
 // bundlers run it as-is. A kind's list, get, create, update, delete, offset pagination and staged steps, an
@@ -8,10 +9,15 @@
 // (`/wp-json/spacepress/v1/…`) carry the rest: `count()`, keyset pages and subscriptions (`_live`), media,
 // revisions, soft-delete restore and purge, `auth.me()`, uploads, file streams, sign-in, the schema,
 // and every call on a kind that has no abilities (a taxonomy). On a WordPress page `createClient()` reads the site's REST root, the
-// app API's namespace and, for a signed-in visitor, the REST nonce the page prints for it.
+// app API's namespace and, for a signed-in visitor, the REST nonce the page prints for it; on a static
+// page it asks WordPress for them.
 
 import { SCHEMA } from "./schema.ts";
+import { createSession, nonceExpired, pageData } from "./session.ts";
+import type { SpacePressSessionData } from "./session.ts";
 import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
+import { sendFile } from "./uploads.ts";
+import type { SpacePressUploadOptions, SpacePressUploadSend } from "./uploads.ts";
 
 export type * from "./types.ts";
 export { SCHEMA };
@@ -151,8 +157,8 @@ export interface CollectionClient<K extends CollectionKey> {
    * since: a 409 `stale_revision`. While someone else has the row open in the editor the update is a
    * 409 `locked`; `takeover: true` takes over their edit lock.
    */
-  update(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions): Promise<Row<K>>;
-  delete(id: IdOf<K>, options?: WriteConditions): Promise<Row<K>>;
+  update(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions, conditions?: RevisionConditions): Promise<Row<K>>;
+  delete(id: IdOf<K>, options?: RevisionConditions): Promise<Row<K>>;
   /** Restores a soft-deleted row (and any cascade-deleted children sharing its deletion group). */
   restore(id: IdOf<K>): Promise<Row<K>>;
   /** Permanently removes the row from storage (default access `"system"`). */
@@ -180,7 +186,16 @@ export interface CollectionClient<K extends CollectionKey> {
    */
   stage(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions): Promise<StagedVersion<K>>;
   /** The staged version: the row as it would be once promoted. 404 when nothing is staged. */
-  staged(id: IdOf<K>): Promise<StagedVersion<K>>;
+  staged: {
+    (id: IdOf<K>): Promise<StagedVersion<K>>;
+    get(id: IdOf<K>): Promise<StagedVersion<K>>;
+    save(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions): Promise<StagedVersion<K>>;
+    diff(id: IdOf<K>): Promise<StagedComparison<K>>;
+    promote(id: IdOf<K>, options?: WriteConditions): Promise<Row<K>>;
+    discard(id: IdOf<K>, options?: WriteConditions): Promise<{ revision: number }>;
+    /** `previewLink`, whose `url` is the API's address when the kind has no public page. */
+    preview(id: IdOf<K>, options?: { ttl?: number }): Promise<StagedPreview & { url: string }>;
+  };
   /** The staged fields whose value differs from the live row, with both values. */
   compare(id: IdOf<K>): Promise<StagedComparison<K>>;
   /**
@@ -205,6 +220,11 @@ export interface CollectionClient<K extends CollectionKey> {
 export interface WriteConditions {
   _rev?: string;
   takeover?: boolean;
+}
+
+/** An update's or delete's conditions: `ifMatch` is another name for `_rev`, the token of the read. */
+export interface RevisionConditions extends WriteConditions {
+  ifMatch?: string;
 }
 
 export interface StagedVersion<K extends CollectionKey> {
@@ -240,21 +260,27 @@ export interface MediaQuery {
   orderBy?: Record<string, "asc" | "desc"> | string;
   limit?: number;
   offset?: number;
+  search?: string;
+  /** `image/png`, or every type of a family: `image/*`. */
+  mime?: string;
 }
 
 export interface MediaClient {
   list(q?: MediaQuery): Promise<Media[]>;
   get(id: number): Promise<Media>;
-  /** `multipart/form-data` with fields `file` and `alt`. */
-  upload(file: Blob, opts?: { alt?: string; filename?: string }): Promise<Media>;
+  /** Continues after a dropped connection and stores the file once. `opts` can report progress, stop it and name it for later. */
+  upload(file: Blob, opts?: { alt?: string; title?: string } & SpacePressUploadOptions): Promise<Media>;
   /** Editors only. A new `focal` point (0..1 from the top-left) regenerates every `cover` size. */
   update(id: number, patch: { alt?: string | null; focal?: { x: number; y: number } | null }): Promise<Media>;
   delete(id: number): Promise<Media>;
 }
 
 export interface FileBucketClient {
-  /** `multipart/form-data` field `file`; the bucket's `accept`, `maxBytes` and `create` rule apply. */
-  upload(file: Blob, opts?: { filename?: string }): Promise<PrivateFile>;
+  /**
+   * The bucket's `accept`, `maxBytes` and `create` rule apply. Continues after a dropped connection and
+   * stores the file once. `opts` can report progress, stop it and name it for later.
+   */
+  upload(file: Blob, opts?: SpacePressUploadOptions): Promise<PrivateFile>;
   /** The row with a fresh `url`: a signed download link valid for 5 minutes. */
   get(id: number): Promise<PrivateFile>;
   delete(id: number): Promise<PrivateFile>;
@@ -270,7 +296,7 @@ export type ActionsClient = {
 
 export type GlobalsClient = {
   [G in keyof Globals]: {
-    get(): Promise<Globals[G]["row"]>;
+    get(): Query<Globals[G]["row"]>;
     update(patch: Globals[G]["patch"]): Promise<Globals[G]["row"]>;
   };
 };
@@ -283,11 +309,25 @@ export interface Session {
   expiresAt: number;
 }
 
+/** Who is signed in, as `auth.onChange` reports it. */
+export interface SignedIn {
+  /** Null when the user could not be read, although the session was issued. */
+  user: User | null;
+  authenticated: true;
+  guest: boolean;
+  /** When the access token expires (ISO 8601); the client refreshes it. */
+  expiresAt: string;
+}
+
 export interface AuthClient {
-  /** Redirects to `<issuer>/authorize` (PKCE S256); the promise never settles. */
-  signIn(opts?: { returnTo?: string }): Promise<never>;
-  /** On the redirect URI: exchanges `?code` at `<issuer>/token`, keeps the tokens, returns the user. */
-  handleCallback(): Promise<User>;
+  /**
+   * Redirects to `<issuer>/authorize` (PKCE S256); the promise never settles. `provider` goes straight
+   * to one of the issuer's sign-in providers; one the site doesn't offer shows the issuer's own screen.
+   * `redirectUri` replaces the client's for this sign-in and must be registered like it.
+   */
+  signIn(opts?: { provider?: string; redirectUri?: string; returnTo?: string }): Promise<never>;
+  /** On the redirect URI: exchanges `?code` at `<issuer>/token`, keeps the tokens, returns the user. `url`: the address with the answer, when it isn't the page's. */
+  handleCallback(url?: string): Promise<User>;
   /** Starts a guest session (`role: "guest"`) and keeps its tokens. */
   guest(): Promise<User>;
   /** Sends the current guest to the issuer's screens to upgrade in place; never settles. */
@@ -298,6 +338,8 @@ export interface AuthClient {
   signOut(opts?: { returnTo?: string }): Promise<void>;
   /** The held tokens, for server-side callers that forward them; null when signed out. */
   session(): Session | null;
+  /** Calls `listener` after each sign-in, and with null after a sign-out. Returns a function that stops it. */
+  onChange(listener: (session: SignedIn | null) => void): () => void;
 }
 
 /** Reference to a query accepted by `client.cache` (a `Query`, an `api.<kind>.list(...)` ref, or a cache key). */
@@ -416,7 +458,8 @@ export interface ClientOptions {
    * Use what a WordPress page prints for the client (`wp-script-module-data-@spacepress/client`): its
    * REST root and the app API's namespace (unless `url` is given), and a signed-in visitor's REST
    * nonce (unless `fetch`, `headers`, `nonce` or `auth` brings another credential; `true` uses it
-   * anyway). Default: on; `false` ignores the page.
+   * anyway). A static page prints nothing: the client's first request asks WordPress for the same,
+   * at `/wp-admin/admin-ajax.php` on the page's origin. Default: on; `false` does neither.
    */
   wordpress?: boolean;
   /** WordPress cookie auth: the REST nonce; sent as `X-WP-Nonce` with `credentials: "same-origin"`. */
@@ -441,6 +484,10 @@ export interface AuthOptions {
   storage?: "memory" | "session";
   /** A write rejected as unauthenticated while signed out starts a guest session and is retried once. */
   guests?: boolean;
+  /** Another name for `guests`. */
+  autoGuest?: boolean;
+  /** What to ask the issuer for: `profile` and `email`, beside `openid`. Default: both. */
+  scopes?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +621,9 @@ function listParams(q: Json | undefined): URLSearchParams {
 type ReadCall =
   | { kind: string; op: "list" | "paginate" | "get" | "count"; args?: Json; id?: string | number }
   /** One `<Live>` region of a page (SpacePress's own pages only): `{ html, kinds }`. */
-  | { kind?: undefined; op: "page"; args: { url: string; region: string }; id?: undefined };
+  | { kind?: undefined; op: "page"; args: { url: string; region: string }; id?: undefined }
+  /** A readonly action or a global, by name. `_live` has no such read: the client runs its ability. */
+  | { kind?: undefined; op: "action" | "global"; id: string; args: Json };
 
 /** The client's query as that call's arguments: `status` folded into `where`, `orderBy` as an object. */
 function liveArgs(q: Json | undefined): Json {
@@ -662,6 +711,30 @@ function keysetError(q: Json): SpacePressError | undefined {
   if (q.limit !== undefined && !(Number.isInteger(q.limit) && (q.limit as number) >= 1)) return invalidQuery("limit must be a positive integer", "/limit");
 }
 
+/** A write refused before anything is sent. */
+function invalidInput(detail: string, pointer: string): SpacePressError {
+  return new SpacePressError({ type: "about:blank", title: "Invalid input", status: 422, code: "invalid_input", detail, pointer });
+}
+
+/**
+ * A write's conditions as input, `_rev` and `takeover`, from its options and an update's patch, which
+ * may name both. A condition that would not hold is refused here, never dropped: the write
+ * would overwrite what the caller meant to protect.
+ */
+function writeConditions(options: unknown, patch: unknown, hasRev: boolean): { _rev?: string; takeover?: true } {
+  const given = isObject(options) ? options : {};
+  const inPatch = isObject(patch) ? patch : {};
+  if (given.ifUnmodifiedSince !== undefined) {
+    throw invalidInput("ifUnmodifiedSince can't be checked: SpacePress compares revisions, not dates. Send the row's _rev as ifMatch", "/ifUnmodifiedSince");
+  }
+  const revs = new Set([inPatch._rev, given._rev, given.ifMatch].filter((rev) => rev !== undefined));
+  if (revs.size > 1) throw invalidInput("The write names two different revisions", "/ifMatch");
+  const [rev] = revs;
+  if (rev !== undefined && (typeof rev !== "string" || rev === "")) throw invalidInput("Send the _rev a read returned", "/ifMatch");
+  if (rev !== undefined && !hasRev) throw invalidInput("Rows of this kind have no _rev, so the write can't be conditional", "/ifMatch");
+  return { ...(rev !== undefined ? { _rev: rev } : {}), ...(inPatch.takeover || given.takeover ? { takeover: true } : {}) };
+}
+
 /** A page argument refused before anything is sent, as the app API refuses it. */
 function invalidQuery(detail: string, pointer: string): SpacePressError {
   return new SpacePressError({ type: "about:blank", title: "Invalid query", status: 400, code: "invalid_query", detail, pointer });
@@ -719,25 +792,10 @@ function restUrl(root: string, route: string, query?: string): string {
 }
 
 /**
- * What a SpacePress page prints for the client (`SpacePress\Islands::clientData`): the REST root as a
- * path on the site, the app API's namespace, and a signed-in visitor's REST nonce. A signed-out page
- * (cached, prebuilt, exported) has no nonce. Read once per client.
+ * A route of the app API is written `app:/me` until it is sent: a static page learns the API's
+ * namespace with its first request.
  */
-interface PageData {
-  root?: string;
-  api?: string;
-  sse?: boolean;
-  nonce?: string;
-  nonceEndpoint?: string;
-  /** Proof that the nonce belongs to the WordPress login session that rendered the page. */
-  nonceSession?: string;
-}
-function pageData(): PageData | null {
-  // The script element WordPress prints, by tag and type as well as id: post content may carry an
-  // element with the same id (kses allows `id`), which getElementById would find first.
-  const doc = (globalThis as { document?: { querySelector(selector: string): { textContent: string | null } | null } }).document;
-  return parseObject(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent) as PageData | null;
-}
+const API = "app:";
 
 /** How core's run route takes an ability: GET when readonly, DELETE when destructive and idempotent, else POST. */
 interface Annotations {
@@ -753,8 +811,12 @@ interface Annotations {
 interface Send {
   query?: URLSearchParams;
   json?: unknown;
-  form?: FormData;
+  /** A body sent as it is. */
+  form?: FormData | ArrayBuffer;
+  headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** A read whose answer names the account: a cached page asks for its own first, as before a write. */
+  account?: boolean;
   /** Optional per-request capture of piggybacked `X-SpacePress-Revisions` headers. */
   onRevisions?: (revs: Record<string, number>) => void;
   /** Token and guest endpoints: no held Bearer, no refresh or guest retry. */
@@ -812,6 +874,9 @@ const browser = () => globalThis as unknown as BrowserGlobals;
 
 const PKCE_KEY = "spacepress.auth.pkce";
 
+/** The scopes SpacePress Identity grants. */
+const SCOPES = ["openid", "profile", "email"];
+
 function base64url(bytes: Uint8Array): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
@@ -834,25 +899,46 @@ function authError(status: number, code: string, detail: string): SpacePressErro
 const refreshes = new Map<string, Promise<boolean>>();
 
 export function createClient(options: ClientOptions = {}): Client {
-  // Where the client calls: `url` when given; else, on a SpacePress page, the REST root and API
-  // namespace the page prints for it (whatever credential the client brings: `auth`, `headers`).
-  const site = options.wordpress === false || options.url !== undefined ? null : pageData();
-  const pageRoot = typeof site?.root === "string" && site.root !== "" ? site.root : null;
   const givenApi = options.api === undefined ? undefined : "/" + options.api.replace(/^\/+|\/+$/g, "");
   const given = givenApi !== undefined && options.url !== undefined ? { root: options.url, api: givenApi } : null;
-  const resolved = given ?? endpoints(options.url ?? "/wp-json");
-  const root = pageRoot ?? resolved.root;
-  const API = givenApi !== undefined ? givenApi : typeof site?.api === "string" && site.api.startsWith("/") ? site.api : resolved.api;
-  // The page's own REST nonce only for a client that brings no credential of its own;
-  // `wordpress: true` asks for it explicitly.
-  const cookie = site !== null && (options.wordpress === true || (options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined));
-  let nonce = options.nonce ?? (cookie ? site?.nonce : undefined);
-  const pageNonce = cookie && (options.nonce === undefined || (options.wordpress === true && options.nonce === site?.nonce));
+  let { root, api } = given ?? endpoints(options.url ?? "/wp-json");
+  // The browser's WordPress login, for a client that brings no credential of its own (`wordpress: true`
+  // asks for it explicitly) and calls the page's own origin. Null for every other client.
+  const session = options.wordpress === true || (options.wordpress !== false && options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined)
+    ? createSession({
+        root: options.url === undefined ? undefined : root,
+        me: () => restUrl(root, `${api}/me`),
+        fetch: (input, init) => doFetch(input, init),
+        error: (status, code, detail, cause) => (status !== 0 ? authError(status, code, detail) : cause === undefined ? networkError(detail) : failure(detail, cause)),
+        onData: (data) => {
+          asked = true;
+          useSite(data);
+          // An event stream opened before the account was known is opened again as that account.
+          if (sseRestart !== null) syncTransport();
+          else connect();
+        },
+      })
+    : null;
+  /** Nothing is sent, and no event stream opened, before WordPress was asked whose session this is. */
+  let asked = session === null || session.data !== null;
+  /** Without `url`, the client calls the REST root and API namespace the page or WordPress names. */
+  function useSite(data: SpacePressSessionData | null): void {
+    if (options.url !== undefined) return;
+    if (typeof data?.root === "string" && data.root !== "") root = data.root;
+    if (givenApi !== undefined) api = givenApi;
+    else if (typeof data?.api === "string" && data.api.startsWith("/")) api = data.api;
+  }
+  // A client with its own credential still reads where the page's API is.
+  const site = session?.data ?? (options.wordpress === false || options.url !== undefined ? null : pageData());
+  useSite(site);
+  const pageNonce = () => (options.nonce === undefined || options.nonce === site?.nonce ? session?.nonce : undefined);
+  const currentNonce = () => pageNonce() ?? options.nonce;
   const hasAuthHeader = Object.keys(options.headers ?? {}).some((k) => k.toLowerCase() === "authorization");
   // Session storage is keyed as before the client ran abilities: by `url`, else the default API URL.
   const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
   const app: string = SCHEMA.app;
   const authOpts = options.auth ?? {};
+  const guests = authOpts.guests ?? authOpts.autoGuest;
   const doFetch = (input: string, init: RequestInit) => (options.fetch ?? globalThis.fetch)(input, init);
 
   // Token storage: memory by default, sessionStorage on request. The record always exists once
@@ -910,59 +996,61 @@ export function createClient(options: ClientOptions = {}): Client {
     try {
       return { res, parsed: text === "" ? undefined : JSON.parse(text) };
     } catch {
-      throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      const error = networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+      // Something in front of the site answered: what it refused is in the status alone.
+      throw res.ok ? error : Object.assign(error, { cause: { status: res.status } });
     }
   }
 
   /** A held Bearer authenticates on its own. An explicit nonce is sent as given. */
-  const sendsNonce = (tokens: Held | null) => nonce !== undefined && (options.nonce !== undefined || !tokens);
+  const sendsNonce = (tokens: Held | null) => currentNonce() !== undefined && (options.nonce !== undefined || !tokens);
   /** `unauthenticated` from the app API; Identity's own `invalid_token` from any other REST route (core's ability run route), for a Bearer that has expired. */
   const bearerExpired = (error: SpacePressError) => error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token");
   /** Refresh the Bearer a request sent, only while the session that sent it is still the current one. */
   const refreshFor = async (tokens: Held, started: string) => currentSid() === started && (await renew(tokens)) && currentSid() === started;
+
+  const appRoute = (route: string) => (route.startsWith(API) ? api + route.slice(API.length) : route);
 
   /**
    * One exchange with the client's credentials: the held Bearer or the nonce, the caller's own
    * headers over them, and one retry with a fresh nonce when the page's own has expired. Core sends
    * a fresh nonce with every cookie-authenticated answer: it is kept for the next request.
    */
-  async function exchange(method: string, path: string, send: Send, retried: boolean, early?: (res: Response) => boolean) {
+  async function exchange(method: string, route: string, send: Send, retried: boolean, early?: (res: Response) => boolean) {
+    // Read before anything is awaited: the caller may change its input once the call returns.
+    const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
+    // A `_live` POST is a read.
+    if (session && !session.known) await session.ready((send.account || (method !== "GET" && route !== `${API}/_live`)) && !send.anonymous && !held() && !hasAuthHeader, send.signal);
+    const path = appRoute(route);
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = send.anonymous ? null : held();
     const started = currentSid();
     if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
     const sendNonce = sendsNonce(tokens);
-    if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
-    let body: string | FormData | undefined;
-    if (send.form) body = send.form;
-    else if (send.json !== undefined) {
-      headers["content-type"] = "application/json";
-      body = JSON.stringify(send.json);
-    }
-    for (const [k, v] of Object.entries(options.headers ?? {})) headers[k.toLowerCase()] = v;
+    const nonce = sendNonce ? currentNonce() : undefined;
+    if (nonce !== undefined) headers["x-wp-nonce"] = nonce;
+    if (typeof body === "string") headers["content-type"] = "application/json";
+    for (const [k, v] of Object.entries({ ...send.headers, ...options.headers })) headers[k.toLowerCase()] = v;
+
+    if (session?.data?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(session.data.user);
 
     const init: RequestInit = { method, headers, body, ...(send.signal ? { signal: send.signal } : {}) };
     if (sendNonce) init.credentials = "same-origin";
     else if (tokens) init.credentials = "omit";
-    const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
+    else if (session && !headers.authorization) init.credentials = session.credentials;
+    const sentPageNonce = nonce !== undefined && pageNonce() === nonce && headers["x-wp-nonce"] === nonce;
     const address = restUrl(root, path, send.query?.toString());
     const label = `${method} ${path}`;
     let { res, parsed } = await call(address, init, label, early);
-    // The app API puts WordPress's nonce error code in a header.
-    const expired = res.status === 403 && (
-      (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce") || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce"
-    );
-    if (expired && sentPageNonce && !retried && currentSid() === started) {
-      const fresh = await freshNonce();
-      if (fresh !== null && currentSid() === started) {
-        nonce = fresh;
-        headers["x-wp-nonce"] = fresh;
+    if (session && sentPageNonce && !retried && currentSid() === started && nonceExpired(res, parsed)) {
+      if ((await session.renew()) && currentSid() === started) {
+        headers["x-wp-nonce"] = session.nonce as string;
         ({ res, parsed } = await call(address, init, label, early));
         retried = true;
       }
     }
     const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
-    if (renewed) nonce = renewed;
+    if (session && renewed) session.nonce = renewed;
     // Only a 401 for the Bearer this client holds is ours to repair, and only for the identity
     // that sent it: after a sign-in or sign-out in between, the request fails as it was sent.
     const bearer = tokens !== null && headers.authorization === `Bearer ${tokens.accessToken}` ? tokens : null;
@@ -987,7 +1075,7 @@ export function createClient(options: ClientOptions = {}): Client {
     if (bearerExpired(error) && !send.anonymous && !answer.retried) {
       if (bearer) {
         if (await refreshFor(bearer, started)) return request<T>(method, path, send, true);
-      } else if (!tokens && authOpts.guests && method !== "GET" && !answer.authorized) {
+      } else if (!tokens && guests && method !== "GET" && !answer.authorized) {
         // An anonymous write becomes a guest's: the one it starts, or the one a concurrent first
         // write started from the same anonymous state. Never a user who signed in meanwhile.
         // Only the guest started from this request's own anonymous generation: one begun later
@@ -997,27 +1085,6 @@ export function createClient(options: ClientOptions = {}): Client {
       }
     }
     throw error;
-  }
-
-  /** The server issues a fresh nonce only while the page's WordPress login session is active. */
-  async function freshNonce(): Promise<string | null> {
-    const endpoint = site?.nonceEndpoint;
-    const session = site?.nonceSession;
-    if (typeof endpoint !== "string" || typeof session !== "string") return null;
-    try {
-      const res = await doFetch(endpoint, {
-        credentials: "same-origin",
-        mode: "same-origin",
-        cache: "no-store",
-        headers: { "x-spacepress-rest-session": session },
-      });
-      if (res.status === 409) throw authError(409, "session_changed", "The WordPress login session changed. Reload the page.");
-      const text = res.ok ? (await res.text()).trim() : "";
-      return /^[a-z0-9]{10}$/i.test(text) ? text : null;
-    } catch (error) {
-      if (error instanceof SpacePressError) throw error;
-      return null;
-    }
   }
 
   /** A route's answer: an ability's own output, or SpacePress's `{ data }` envelope. */
@@ -1034,12 +1101,12 @@ export function createClient(options: ClientOptions = {}): Client {
    * browser-side schema check refuses values the server accepts (a URL with `[]` or `|`), and its
    * GET encoding drops `null`, `[]` and `{}`.
    */
-  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void): Promise<T> {
+  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void, signal?: AbortSignal): Promise<T> {
     const full = `${app}/${name}`;
     const route = `/wp-abilities/v1/abilities/${full}/run`;
     const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
     if (method === "POST") return request<T>("POST", route, { json: { input }, raw: true, onRevisions });
-    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions });
+    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions, signal });
   }
 
   // One refresh at a time across every client on the same storage: refresh tokens rotate, and
@@ -1146,8 +1213,25 @@ export function createClient(options: ClientOptions = {}): Client {
     throw authError(res.status, code, typeof body.error_description === "string" ? body.error_description : `HTTP ${res.status}`);
   }
 
-  async function redirectToIssuer(returnTo: string | undefined, extra: Record<string, string>): Promise<never> {
-    const { clientId, redirectUri } = authOpts;
+  /**
+   * The scopes asked for, always with `openid`. The issuer refuses a sign-in that names one it doesn't
+   * know, so those are left out; when it knows none of them, the client asks for all, as by default.
+   */
+  function scope(): string {
+    const asked = authOpts.scopes ?? SCOPES;
+    const unknown = asked.filter((s) => !SCOPES.includes(s));
+    if (unknown.length > 0) console.warn(`SpacePress sign-in has no scope ${unknown.join(", ")}: only ${SCOPES.join(", ")}`);
+    return SCOPES.filter((s) => s === "openid" || asked.includes(s) || unknown.length === asked.length).join(" ");
+  }
+
+  /** Whether the site's issuer offers `provider`. An older site doesn't say: then its own screen asks. */
+  async function offers(provider: string): Promise<boolean> {
+    const config = await request<{ providers?: unknown }>("GET", `${API}/auth/config`, { anonymous: true }).catch(() => null);
+    return Array.isArray(config?.providers) && config.providers.includes(provider);
+  }
+
+  async function redirectToIssuer({ provider, redirectUri = authOpts.redirectUri, returnTo }: { provider?: string; redirectUri?: string; returnTo?: string }, extra: Record<string, string>): Promise<never> {
+    const { clientId } = authOpts;
     if (!clientId || !redirectUri) throw authError(400, "invalid_input", "auth.clientId and auth.redirectUri are required to sign in");
     const { sessionStorage, location } = browser();
     if (!sessionStorage || !location) throw authError(400, "not_supported", "Redirect sign-in needs a browser");
@@ -1158,26 +1242,28 @@ export function createClient(options: ClientOptions = {}): Client {
       response_type: "code",
       client_id: clientId,
       redirect_uri: redirectUri,
-      scope: "openid profile email",
+      scope: scope(),
       state,
       nonce,
       code_challenge: await s256(verifier),
       code_challenge_method: "S256",
       ...extra,
     });
-    const url = `${await issuer()}/authorize?${params}`;
-    sessionStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, nonce, ...(returnTo !== undefined ? { returnTo } : {}) }));
+    const authorize = `/authorize?${params}`;
+    const url = (await issuer()) + (provider !== undefined && (await offers(provider)) ? `/provider/start?${new URLSearchParams({ provider, return_to: authorize })}` : authorize);
+    sessionStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, nonce, redirectUri, ...(returnTo !== undefined ? { returnTo } : {}) }));
     location.assign(url);
     return new Promise<never>(() => {});
   }
 
   const auth: AuthClient = {
     signIn(opts = {}) {
-      return redirectToIssuer(opts.returnTo, {});
+      return redirectToIssuer(opts, {});
     },
-    async handleCallback() {
+    async handleCallback(url) {
       const { sessionStorage, location } = browser();
-      const params = new URLSearchParams(location?.search ?? "");
+      const given = typeof url === "string" ? new URLSearchParams(url.split("#")[0].split("?")[1] ?? "") : null;
+      const params = given?.has("state") ? given : new URLSearchParams(location?.search ?? "");
       let pkce: Json = {};
       try {
         pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
@@ -1198,7 +1284,7 @@ export function createClient(options: ClientOptions = {}): Client {
       const out = await issuerPost<OidcTokens>("/token", {
         grant_type: "authorization_code",
         code,
-        redirect_uri: authOpts.redirectUri ?? "",
+        redirect_uri: typeof pkce.redirectUri === "string" ? pkce.redirectUri : authOpts.redirectUri ?? "",
         client_id: clientId,
         code_verifier: pkce.verifier,
       });
@@ -1229,12 +1315,12 @@ export function createClient(options: ClientOptions = {}): Client {
       const current = held();
       if (!current) throw authError(401, "unauthenticated", "Only a guest session can be upgraded");
       const { handoff } = await issuerPost<{ handoff: string }>("/handoff", {}, current.accessToken);
-      return redirectToIssuer(undefined, { handoff });
+      return redirectToIssuer({}, { handoff });
     },
     // An app built before `<app>/me` was the signed-in user may have its own `me` action; its
     // `auth.me()` reads the app API's `/me` instead.
     // The app API's `/me`: the user with their member row's fields on it, as before abilities.
-    me: () => request<User | null>("GET", `${API}/me`),
+    me: () => request<User | null>("GET", `${API}/me`, { account: true }),
     async signOut(opts = {}) {
       const current = held();
       const from = currentSid();
@@ -1261,7 +1347,31 @@ export function createClient(options: ClientOptions = {}): Client {
       const current = held();
       return current ? { accessToken: current.accessToken, refreshToken: current.refreshToken, expiresAt: current.expiresAt } : null;
     },
+    onChange(listener) {
+      const entry = { listener };
+      sessionListeners.add(entry);
+      return () => void sessionListeners.delete(entry);
+    },
   };
+
+  const sessionListeners = new Set<{ listener: (session: SignedIn | null) => void }>();
+  let wasSignedIn = held() !== null;
+  /** After an identity change: tells `auth.onChange` who is signed in now. */
+  async function announceSession(): Promise<void> {
+    const tokens = held();
+    const sid = currentSid();
+    const signedOut = wasSignedIn && tokens === null;
+    wasSignedIn = tokens !== null;
+    if (sessionListeners.size === 0 || (tokens === null && !signedOut)) return;
+    let session: SignedIn | null = null;
+    if (tokens !== null) {
+      const user = await auth.me().catch(() => null);
+      // Someone else signed in or out meanwhile, and has been announced.
+      if (currentSid() !== sid) return;
+      session = { user, authenticated: true, guest: user?.role === "guest", expiresAt: new Date((held() ?? tokens).expiresAt).toISOString() };
+    }
+    for (const { listener } of [...sessionListeners]) guarded(() => listener(session));
+  }
 
   // One transport connection per client while anything is watched; polling while it is not live.
   const rtOpts = options.realtime ?? {};
@@ -1306,13 +1416,14 @@ export function createClient(options: ClientOptions = {}): Client {
   let sseReconnects = 0;
   let sseRestart: (() => void) | null = null;
   const sseWanted = (): boolean =>
+    asked &&
     !sseDisabled &&
     !held() &&
     !hasAuthHeader &&
     rtOpts.transport === undefined &&
     !registry().transport &&
     typeof EventSourceCtor === "function" &&
-    (rtOpts.sse === true || (rtOpts.sse !== false && site?.sse === true));
+    (rtOpts.sse === true || (rtOpts.sse !== false && (session?.data ?? site)?.sse === true));
   const createSseTransport = (): RealtimeTransport => ({
     connect(deliverNotice, setStatus) {
       let source: EventSourceLike | null = null;
@@ -1349,8 +1460,9 @@ export function createClient(options: ClientOptions = {}): Client {
         const topicsParam = names.map((t) => `${t}:${map[t] ?? 0}`).join(",");
         const params = new URLSearchParams({ topics: topicsParam });
         const sendCreds = sendsNonce(held());
+        const nonce = currentNonce();
         if (sendCreds && nonce !== undefined) params.set("_wpnonce", nonce);
-        const url = restUrl(root, `${API}/_events`, params.toString());
+        const url = restUrl(root, appRoute(`${API}/_events`), params.toString());
         source = new EventSourceCtor(url, sendCreds ? { withCredentials: true } : undefined);
         source.addEventListener("open", () => {
           if (closed) return;
@@ -1486,6 +1598,13 @@ export function createClient(options: ClientOptions = {}): Client {
     answered: number;
     /** `sent` when the last write through this client returned. */
     sentAtWrite: number;
+    /** Whether the subscribers were last told of a failure that is not the server's answer to this read. */
+    failed: boolean;
+    /** A read `_live` doesn't answer (an action, a global): what runs it. */
+    run?: (signal: AbortSignal) => Promise<unknown>;
+    /** Whether `run` is out, and when it was last sent (epoch ms). */
+    running: boolean;
+    ranAt: number;
   }
   const subscriptions = new Map<string, Subscription>();
   // Pending optimistic overlays per normalized query key, stored separately from confirmed data so
@@ -1587,6 +1706,7 @@ export function createClient(options: ClientOptions = {}): Client {
       s.error = undefined;
     }
     gap = bounds().min;
+    void announceSession();
   };
   const syncTransport = () => {
     if (subscriptions.size === 0) return;
@@ -1648,6 +1768,7 @@ export function createClient(options: ClientOptions = {}): Client {
   };
   /** Tells every subscriber of `s` about `error`, each in its own guarded call. */
   const fail = (s: Subscription, error: SpacePressError) => {
+    s.failed = error !== s.error;
     for (const to of [...s.subscribers]) guarded(() => to.onError?.(error));
   };
   const notFoundError = (kind?: string) =>
@@ -1675,7 +1796,8 @@ export function createClient(options: ClientOptions = {}): Client {
    * a new subscriber) don't restart it: `restart` is only for a changed interval or state.
    */
   const reschedule = (restart = false) => {
-    const every = live ? livePollMs : pollOpt === false ? false : gap;
+    // An action or a global has no cheap "not modified": alone, it waits the longest gap.
+    const every = live ? livePollMs : pollOpt === false ? false : [...subscriptions.values()].every((s) => s.run) ? bounds().max : gap;
     const off = subscriptions.size === 0 || every === false || hidden();
     if (off) {
       if (liveTimer !== null) clearTimeout(liveTimer);
@@ -1692,7 +1814,7 @@ export function createClient(options: ClientOptions = {}): Client {
     liveAt = due;
     liveTimer = setTimeout(() => {
       liveTimer = null;
-      markDue(() => true);
+      markDue((s) => !s.run || Date.now() - s.ranAt >= bounds().max * 0.8);
       void ask(true);
     }, due - Date.now());
   };
@@ -1766,7 +1888,8 @@ export function createClient(options: ClientOptions = {}): Client {
       // A read that stays refused reports it once, not on every poll.
       const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
       s.error = error;
-      if (!same) emit(s);
+      if (!same || s.failed) emit(s);
+      s.failed = false;
       return false;
     }
     // An answer with data (fresh, or "not modified" over what is held) holds every write committed
@@ -1798,12 +1921,43 @@ export function createClient(options: ClientOptions = {}): Client {
     const now = Date.now();
     if (changed || s.lastFullAt === 0 || now - s.lastFullAt >= SYNC_TRUST_MS) s.lastFullAt = now;
     if (s.has) touchCache(key, { descriptor: s.descriptor, deps: s.deps, data: s.data, token: s.token, sid: s.sid });
-    const recovered = s.error !== undefined;
+    const recovered = s.error !== undefined || s.failed;
     s.error = undefined;
+    s.failed = false;
     if (changed || dropped || recovered) emit(s);
     return changed;
   };
+  /** Asks an action or a global by running it. Apart from the batches, which a slow action must not hold up. */
+  async function runRead(key: string, s: Subscription): Promise<void> {
+    // One at a time, so an older answer never replaces a newer one: what comes due meanwhile runs after.
+    if (s.running) return;
+    s.running = true;
+    s.due = false;
+    s.ranAt = Date.now();
+    const number = (s.sent = ++sent);
+    const visitor = currentSid();
+    const controller = new AbortController();
+    inFlight.set(number, { controller, keys: new Set([key]) });
+    const current = () => subscriptions.get(key) === s && currentSid() === visitor && !controller.signal.aborted;
+    try {
+      const data = await s.run!(controller.signal);
+      if (current()) settle(key, s, { changed: !s.has || JSON.stringify(data) !== JSON.stringify(s.data), data }, number);
+    } catch (e) {
+      const error = asError(e);
+      if (!current()) return;
+      if (error.status >= 400 && error.status < 500) settle(key, s, { error: { ...error } }, number);
+      else fail(s, error);
+    } finally {
+      inFlight.delete(number);
+      s.running = false;
+      if (s.due && subscriptions.get(key) === s && !hidden()) void runRead(key, s);
+    }
+  }
   async function ask(fromTimer = false): Promise<void> {
+    if (!hidden()) {
+      syncIdentity();
+      for (const [key, s] of subscriptions) if (s.run && s.due) void runRead(key, s);
+    }
     if (asking) {
       askAgain = true;
       if (!fromTimer) nonTimerKick = true;
@@ -1821,7 +1975,7 @@ export function createClient(options: ClientOptions = {}): Client {
         }
         // Another client on the same storage signed in or out: this one's reads are the old visitor's.
         syncIdentity();
-        let due = [...subscriptions.entries()].filter(([, s]) => s.due);
+        let due = [...subscriptions.entries()].filter(([, s]) => s.due && !s.run);
         if (due.length === 0) break;
         let changed = false;
         let failed = false;
@@ -1873,6 +2027,13 @@ export function createClient(options: ClientOptions = {}): Client {
                       (s.due || anyDep(s, (d) => bumped.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])),
                   );
                   due = [...directDue, ...stillDue];
+                  // What is held is current again: it replaces the failure reported since.
+                  for (const entry of probeDue) {
+                    const [key, s] = entry;
+                    if (!s.failed || subscriptions.get(key) !== s || stillDue.includes(entry)) continue;
+                    s.failed = false;
+                    emit(s);
+                  }
                 } else if (probe.status === 404 || probe.status === 405) {
                   syncSupported = false;
                   due = [...directDue, ...probeDue];
@@ -1987,6 +2148,9 @@ export function createClient(options: ClientOptions = {}): Client {
       void ask();
     });
   };
+  /** Whether a write to `collection` (undefined: an action's, which may write anything) can change a read `_live` doesn't answer: any can change an action's answer, only its own a global's. */
+  const readsAgain = (s: Subscription, collection?: string) =>
+    s.descriptor.op === "action" || (s.descriptor.op === "global" && (collection === undefined || collection === `global:${s.descriptor.id}`));
   /** A write through this client: the reads of that collection (or server-returned bumped topics) are asked for at once. */
   const wrote = <T>(run: (onRevisions: (revs: Record<string, number>) => void) => Promise<T>, collection?: string): Promise<T> => {
     let capturedRevs: Record<string, number> | null = null;
@@ -2001,11 +2165,12 @@ export function createClient(options: ClientOptions = {}): Client {
           const set = new Set(bumped);
           markDue(
             (s) =>
+              readsAgain(s, collection) ||
               anyDep(s, (d) => set.has(d) || (collection === undefined && !topicRevisions.has(d))) ||
               (collection !== undefined && s.deps.has(collection)),
           );
         } else {
-          markDue((s) => collection === undefined || s.deps.has(collection));
+          markDue((s) => readsAgain(s, collection) || collection === undefined || s.deps.has(collection));
         }
         kick();
       }
@@ -2035,7 +2200,7 @@ export function createClient(options: ClientOptions = {}): Client {
   const restored = (event: unknown) => {
     if ((event as { persisted?: boolean } | null)?.persisted === true) shown();
   };
-  function subscribe(key: string, descriptor: ReadCall, deps: readonly string[], to: Subscriber, seed?: { token: string; data: unknown }): () => void {
+  function subscribe(key: string, descriptor: ReadCall, deps: readonly string[], to: Subscriber, seed?: { token: string; data: unknown }, run?: Subscription["run"]): () => void {
     syncIdentity();
     let s = subscriptions.get(key);
     if (!s) {
@@ -2058,6 +2223,10 @@ export function createClient(options: ClientOptions = {}): Client {
         sent: 0,
         answered: 0,
         sentAtWrite: 0,
+        failed: false,
+        run,
+        running: false,
+        ranAt: 0,
       };
       if (seed !== undefined) touchCache(key, { descriptor, deps: s.deps, data: seed.data, token: seed.token, sid: askedAs });
       subscriptions.set(key, s);
@@ -2075,7 +2244,7 @@ export function createClient(options: ClientOptions = {}): Client {
         };
         statusListeners.add(onStatus);
         const stop = realtime.subscribe(null, (notice) => {
-          markDue((sub) => notice === null || notice.changes.some((c) => sub.deps.has(c.collection)));
+          markDue((sub) => notice === null || readsAgain(sub, "") || notice.changes.some((c) => sub.deps.has(c.collection)));
           if (!hidden()) kick(); // a hidden tab asks when it is shown again
         });
         stopNotices = () => {
@@ -2287,12 +2456,14 @@ export function createClient(options: ClientOptions = {}): Client {
   /**
    * `refuse`: why this read can't be subscribed to (it can still be awaited). `keyed`: arguments
    * that tell two reads apart without being sent with the subscription (a paginate's `offset`).
+   * `own`: a subscription runs `run` again instead of asking `_live`. `started`: a request already out.
    */
-  function query<T>(descriptor: ReadCall, deps: readonly string[], run: () => Promise<T>, refuse?: string, keyed?: Json): Query<T> {
+  function query<T>(descriptor: ReadCall, deps: readonly string[], run: (signal?: AbortSignal) => Promise<T>, refuse?: string, keyed?: Json, own = false, started?: Promise<T>): Query<T> {
     // A page read is keyed apart from every kind read, whatever a kind is called.
     const key = stableStringify(descriptor.op === "page" ? ["page", descriptor.args.url, descriptor.args.region] : [descriptor.kind, descriptor.op, descriptor.id ?? null, descriptor.args ?? {}, ...(keyed ? [keyed] : [])]);
-    // Nothing is sent until the read is awaited or subscribed to.
-    let started: Promise<T> | undefined;
+    // Unless `started`, nothing is sent until the read is awaited or subscribed to. A hook may take a
+    // started read and never await it: its failure is the subscription's to report.
+    started?.catch(() => {});
     const promise = () => (started ??= run());
     const read: Omit<Query<T>, typeof Symbol.toStringTag> & {
       [Symbol.toStringTag]: string;
@@ -2306,7 +2477,7 @@ export function createClient(options: ClientOptions = {}): Client {
       [Symbol.toStringTag]: "Query",
       subscribe: (onData, onError, seed) => {
         if (refuse !== undefined) throw new TypeError(refuse);
-        return subscribe(key, descriptor, deps, { onData: onData as (data: unknown) => void, onError }, seed);
+        return subscribe(key, descriptor, deps, { onData: onData as (data: unknown) => void, onError }, seed, own ? run : undefined);
       },
       optimistic: (update) => optimistic(key, update as (current: unknown) => unknown),
       [QUERY_CACHE]: cache,
@@ -2314,6 +2485,12 @@ export function createClient(options: ClientOptions = {}): Client {
     };
     return read as Query<T>;
   }
+
+  /** A readonly ability of the app as a read. `now` runs it at once; else it runs when awaited or subscribed to. */
+  const abilityQuery = (op: "action" | "global", name: string, input: Json, abilityName: string, annotations: Annotations, now = false) => {
+    const run = (signal?: AbortSignal) => ability(abilityName, input, annotations, undefined, signal);
+    return query({ op, id: name, args: input }, [], run, undefined, undefined, true, now ? run() : undefined);
+  };
 
   /** A write's conditions (`_rev`, `takeover`) as ability input. */
   function conditions(options?: WriteConditions): Json {
@@ -2333,7 +2510,9 @@ export function createClient(options: ClientOptions = {}): Client {
   const destructive: Annotations = { destructive: true };
 
   function collection(key: CollectionKey) {
-    const desc: { path: string; ability?: string } = SCHEMA.collections[key];
+    const desc: { path: string; ability?: string; revisions?: boolean; rev?: boolean } = SCHEMA.collections[key];
+    // A schema generated before `rev` says only whether the kind keeps revisions.
+    const hasRev = desc.rev ?? desc.revisions !== false;
     // The kind's own REST routes, for what has no ability: soft-delete restore and purge, a revision
     // diff, and every operation of a kind without abilities (a taxonomy).
     const path = `${API}/${seg(desc.path)}`;
@@ -2375,6 +2554,17 @@ export function createClient(options: ClientOptions = {}): Client {
     };
     // A get reads only what it embeds and in which language.
     const getQuery = (q?: Json) => (q ? { with: q.with, locale: q.locale } : undefined);
+    const stage = (id: string | number, patch: unknown) => ability(op("stage"), patchInput(id, patch));
+    const staged = (id: string | number) => ability(op("staged-get"), { id }, readonly);
+    const compare = (id: string | number) => ability(op("staged-compare"), { id }, readonly);
+    const promote = (id: string | number, options?: { at?: string | null } & WriteConditions) =>
+      wrote((onRevisions) => ability(op("staged-promote"), { id, ...(options && "at" in options ? { at: options.at } : {}), ...conditions(options) }, {}, onRevisions), key);
+    const discard = (id: string | number, options?: WriteConditions) => ability(op("staged-discard"), { id, ...conditions(options) });
+    const previewLink = (id: string | number, options?: { ttl?: number }) => ability<StagedPreview>(op("staged-preview"), { id, ...(options?.ttl !== undefined ? { ttl: options.ttl } : {}) });
+    const preview = async (id: string | number, options?: { ttl?: number }) => {
+      const link = await previewLink(id, options);
+      return { ...link, url: link.url ?? link.api };
+    };
     return {
       list,
       paginate,
@@ -2390,10 +2580,17 @@ export function createClient(options: ClientOptions = {}): Client {
       },
       create: (data: unknown) =>
         wrote((onRevisions) => (kind === undefined ? request("POST", path, { json: data, onRevisions }) : ability(op("create"), isObject(data) ? data : {}, {}, onRevisions)), key),
-      update: (id: string | number, patch: unknown) =>
-        wrote((onRevisions) => (kind === undefined ? request("PATCH", one(id), { json: patch, onRevisions }) : ability(op("update"), patchInput(id, patch), {}, onRevisions)), key),
-      delete: (id: string | number, options?: WriteConditions) =>
-        wrote((onRevisions) => (kind === undefined ? request("DELETE", one(id), { onRevisions }) : ability(op("delete"), { id, ...conditions(options) }, destructive, onRevisions)), key),
+      update: async (id: string | number, patch: unknown, options?: RevisionConditions) => {
+        const only = writeConditions(options, patch, hasRev);
+        const { _rev, takeover, ...fields } = (isObject(patch) ? patch : {}) as Json;
+        return wrote((onRevisions) => (kind === undefined ? request("PATCH", one(id), { json: isObject(patch) ? { ...patch, ...only } : patch, onRevisions }) : ability(op("update"), { id, patch: fields, ...only }, {}, onRevisions)), key);
+      },
+      delete: async (id: string | number, options?: RevisionConditions) => {
+        const only = writeConditions(options, undefined, hasRev);
+        // A DELETE has no body: its conditions travel in the query.
+        const params = new URLSearchParams({ ...(only._rev !== undefined ? { _rev: only._rev } : {}), ...(only.takeover ? { takeover: "1" } : {}) });
+        return wrote((onRevisions) => (kind === undefined ? request("DELETE", one(id), { query: params, onRevisions }) : ability(op("delete"), { id, ...only }, destructive, onRevisions)), key);
+      },
       restore: (id: string | number) => wrote((onRevisions) => request("POST", `${one(id)}/restore`, { onRevisions }), key),
       purge: (id: string | number) => wrote((onRevisions) => request("DELETE", `${one(id)}/purge`, { onRevisions }), key),
       // Revisions on the app API's routes, which page them, guard a restore against another editor's
@@ -2417,31 +2614,67 @@ export function createClient(options: ClientOptions = {}): Client {
           request("GET", `${one(id)}/revisions/diff`, { query: new URLSearchParams({ from: String(from), to: String(to) }) }),
         restore: (id: string | number, rid: number) => wrote((onRevisions) => request("POST", `${one(id)}/revisions/${seg(rid)}/restore`, { onRevisions }), key),
       },
-      stage: (id: string | number, patch: unknown) => ability(op("stage"), patchInput(id, patch)),
-      staged: (id: string | number) => ability(op("staged-get"), { id }, readonly),
-      compare: (id: string | number) => ability(op("staged-compare"), { id }, readonly),
-      promote: (id: string | number, options?: { at?: string | null } & WriteConditions) =>
-        wrote((onRevisions) => ability(op("staged-promote"), { id, ...(options && "at" in options ? { at: options.at } : {}), ...conditions(options) }, {}, onRevisions), key),
-      discard: (id: string | number, options?: WriteConditions) => ability(op("staged-discard"), { id, ...conditions(options) }),
-      previewLink: (id: string | number, options?: { ttl?: number }) => ability(op("staged-preview"), { id, ...(options?.ttl !== undefined ? { ttl: options.ttl } : {}) }),
+      stage,
+      staged: Object.assign(staged, { get: staged, save: stage, diff: compare, promote, discard, preview }),
+      compare,
+      promote,
+      discard,
+      previewLink,
     };
   }
 
-  /** A multipart upload to one of SpacePress's REST routes (abilities carry no files). */
-  const upload = (route: string, file: Blob, fields: Record<string, string>, filename?: string) => {
-    const form = new FormData();
-    form.append("file", file, filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload"));
-    for (const [k, v] of Object.entries(fields)) form.append(k, v);
-    return request("POST", route, { form });
+  /** An upload to one of SpacePress's REST routes (abilities carry no files), all of it as the visitor who began it. */
+  const upload = async (route: string, file: Blob, given: SpacePressUploadOptions, fields?: Record<string, string>) => {
+    const opts = { ...given };
+    const from = currentSid();
+    /** Someone signed out stays that until the end, also when another write makes them a guest meanwhile. */
+    let visitor = !held();
+    const anonymous = visitor;
+    // Whose session this is comes before the upload: not knowing it is no dropped connection.
+    if (session && !held() && !hasAuthHeader) await session.ready(true, opts.signal);
+    const guest = () => anonymous && currentSid() === guestSid && guestFromSid === from;
+    const send: SpacePressUploadSend = async ({ path, method, headers, body, signal }) => {
+      if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+      const answer = () => request<{ data?: unknown } | null>(method, route + path, { headers, form: body, signal, raw: true, anonymous: visitor }).then((a) => a?.data);
+      try {
+        return await answer();
+      } catch (e) {
+        if (hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+        if (!visitor && currentSid() === from && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+          // Begun in an earlier call, before this visitor became a guest: it is finished as it was begun.
+          visitor = true;
+          return answer();
+        }
+        if (!visitor || !guests || !bearerExpired(e)) throw e;
+        // The bucket takes nobody signed out, so nothing was begun: the whole upload is the guest's.
+        if (!held()) await startGuest(from).catch(() => undefined);
+        if (!guest()) throw e;
+        visitor = false;
+        return answer();
+      }
+    };
+    return sendFile(send, file, opts, fields).catch((e: unknown) => {
+      throw e instanceof Error && !(e instanceof SpacePressError) && (e as { code?: unknown }).code === "network" ? networkError(e.message) : e;
+    });
   };
 
   const client: Json = {
     // Media on the app API's routes, which read each item as WordPress lets this viewer see it
     // (an attachment of a draft only for those who may read the draft).
     media: {
-      list: (q?: Json) => request("GET", `${API}/media`, { query: listParams(q) }),
+      list: async (q?: Json) => {
+        const query = listParams(q);
+        const mime = typeof q?.mime === "string" ? q.mime : "";
+        const family = /^(image|video|audio|text|application)(?:\/\*)?$/.exec(mime)?.[1];
+        if (family !== undefined) query.set("media_type", family);
+        else if (mime !== "") query.set("mime_type", mime);
+        const rows = await request<{ mime?: string }[]>("GET", `${API}/media`, { query });
+        // Core drops a type it doesn't accept uploads of from the filter, and answers every type.
+        return family === undefined && mime !== "" ? rows.filter((row) => row.mime === mime) : rows;
+      },
       get: (id: number) => request("GET", `${API}/media/${seg(id)}`),
-      upload: (file: Blob, opts: { alt?: string; filename?: string } = {}) => upload(`${API}/media`, file, opts.alt !== undefined ? { alt: opts.alt } : {}, opts.filename),
+      upload: (file: Blob, opts: { alt?: string; title?: string } & SpacePressUploadOptions = {}) =>
+        upload(`${API}/media`, file, opts, { ...(opts.alt !== undefined ? { alt: opts.alt } : {}), ...(opts.title !== undefined ? { title: opts.title } : {}) }),
       update: (id: number, patch: unknown) => request("PATCH", `${API}/media/${seg(id)}`, { json: patch }),
       delete: (id: number) => request("DELETE", `${API}/media/${seg(id)}`),
     },
@@ -2449,7 +2682,7 @@ export function createClient(options: ClientOptions = {}): Client {
       SCHEMA.buckets.map((bucket: string) => [
         bucket,
         {
-          upload: (file: Blob, opts: { filename?: string } = {}) => upload(`${API}/files/${seg(bucket)}`, file, {}, opts.filename),
+          upload: (file: Blob, opts: SpacePressUploadOptions = {}) => upload(`${API}/files/${seg(bucket)}`, file, opts),
           get: (id: number) => request("GET", `${API}/files/${seg(bucket)}/${seg(id)}`),
           delete: (id: number) => request("DELETE", `${API}/files/${seg(bucket)}/${seg(id)}`),
         },
@@ -2459,13 +2692,20 @@ export function createClient(options: ClientOptions = {}): Client {
       // An action may write any kind: every subscribed read is asked for once it returns.
       SCHEMA.actions.map((name: string) => {
         const meta: { ability: string } & Annotations = (SCHEMA.abilities.actions as Record<string, { ability: string } & Annotations>)[name];
-        return [name, (input?: unknown) => wrote((onRevisions) => ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions))];
+        const run = (input?: unknown) => wrote((onRevisions) => ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions));
+        // A query action is also a read, which `useLive(api.<name>(input))` subscribes to.
+        const read = (input?: unknown) => abilityQuery("action", name, isObject(input) ? input : {}, meta.ability, meta);
+        return [name, meta.readonly ? Object.assign(run, { [READ]: read }) : run];
       }),
     ),
     globals: Object.fromEntries(
       SCHEMA.globals.map((name: string) => {
         const k: string = (SCHEMA.abilities.globals as Record<string, string>)[name];
-        return [name, { get: () => ability(`global-${k}-get`, {}, readonly), update: (patch: unknown) => ability(`global-${k}-update`, isObject(patch) ? patch : {}) }];
+        const get = (now: boolean) => abilityQuery("global", name, {}, `global-${k}-get`, readonly, now);
+        return [name, {
+          get: Object.assign(() => get(true), { [READ]: () => get(false) }),
+          update: (patch: unknown) => wrote((onRevisions) => ability(`global-${k}-update`, isObject(patch) ? patch : {}, {}, onRevisions), `global:${name}`),
+        }];
       }),
     ),
     auth,
@@ -2484,6 +2724,8 @@ const pageReads = new WeakMap<object, (url: string, region: string, deps: readon
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
+/** On a function that asks at once (a query action, a global's `get`): the same read, not sent yet. A hook calls it on every render. */
+const READ = Symbol.for("sp/read");
 
 /**
  * @internal SpacePress's own `<Live>` regions only; not part of the client's API. One region of one of

@@ -442,6 +442,9 @@ if (defined('WP_CLI') && WP_CLI) {
   await command(['dev', 'stop', project], env);
   assert.deepEqual(await exit, [0, null]);
   assert.equal(JSON.parse(await command(['dev', 'status', project], env)).isOnline, false);
+  // A site an earlier SpacePress created runs PHP 8.4: starting it again moves it to the minimum.
+  await exec('npx', ['--yes', '--package', `wp-studio@${STUDIO_VERSION}`, '--', 'studio', 'config', 'set', '--path', site, '--php', '8.4', '--avoid-telemetry'], { timeout: 120000 });
+  assert.equal(JSON.parse(await command(['dev', 'status', project], env)).phpVersion, '8.4');
   // --detach: the command returns once the site is up, and a background process keeps rebuilding.
   const started = await command(['dev', project, '--detach'], env);
   assert.match(started, new RegExp(`Website:   ${base}/`));

@@ -5,7 +5,7 @@ the suites, and where things live. The [README](README.md) is the front page.
 
 ## Toolchain
 
-Rust 1.100 (`rust-toolchain` pins it), 64-bit PHP 8.2+ with `pdo_sqlite` (SQLite 3.37.0+), `mbstring`,
+Rust 1.100 (`rust-toolchain` pins it), 64-bit PHP 8.5+ with `pdo_sqlite` (SQLite 3.37.0+), `mbstring`,
 `gd`, `fileinfo`, `curl` and `zip` (the PHP suites boot WordPress in-process on
 the SQLite Database Integration plugin; `spacepress build` also lints with `php -l`
 when a host PHP executable is available),
@@ -15,7 +15,7 @@ Node 22.18+, npm, and TypeScript 5.9
 
 `spacepress dev` uses pinned WordPress Studio CLI 2.7.0 through npm and needs no
 Docker or host PHP. It selects the stable WordPress update offered from the 7.2 floor,
-then pins that version for the site with PHP 8.4. SpacePress updates Studio's
+then pins that version for the site with PHP 8.5. SpacePress updates Studio's
 bundled SQLite Database Integration 3.2.0 to 3.2.1 on its dev and export sites.
 The host PHP requirements above are for the PHP suites.
 The reference WordPress/MariaDB suites and the separate
@@ -286,7 +286,7 @@ See [Installation & Setup](www/content/docs/getting-started/installation.md) for
 | `src/compile.rs`, `src/types.rs` | typed TS → PHP compiler |
 | `src/migrate.rs` | snapshots and migration planning |
 | `src/schema_php.rs` | `schema.php` and `sp/_generated/db.d.ts` |
-| `src/client.rs` | `sp/_generated/client/types.ts` and `schema.ts` |
+| `src/client.rs`, `build.rs` | the typed client in `sp/_generated/client/`, made from `runtime/client/` |
 | `src/openapi.rs`, `src/json_schema.rs` | `sp/_generated/openapi.json`, with the JSON Schemas the Abilities publish |
 | `src/wp_plugins/` | plugin acquisition, checksums and the lock |
 | `src/sync/` | the `spacepress sync` CLI |

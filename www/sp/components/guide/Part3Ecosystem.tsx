@@ -140,7 +140,7 @@ export function Part3Ecosystem() {
         />
         <p>
           The <code>product()</code> declaration connects the catalog to Markdown files. WooCommerce handles
-          orders. For a cart in an external React app, import <code>createCartHooks</code> from the generated <code>sp/_generated/client/cart-react.ts</code> and pass in React. The resulting <code>useCartCount()</code> hook gives you the count for a cart link. See the <Link href="/docs/integrations/woocommerce">WooCommerce guide</Link>.
+          orders. For a cart in an external React app, import <code>createCartHooks</code> from the generated <code>sp/_generated/client/cart-react</code> and pass in React. The resulting <code>useCartCount()</code> hook gives you the count for a cart link. See the <Link href="/docs/integrations/woocommerce">WooCommerce guide</Link>.
         </p>
       </HandbookChapter>
 
@@ -245,7 +245,7 @@ export function Part3Ecosystem() {
         <p>
           Inspect <code>sp/dist/wp-content/plugins/</code> and review changes to migrations and lockfiles.
           Run <code>npx spacepress doctor</code> to check the build. For a self-hosted site, check the <Link href="/docs/operations/deploy-self-hosted">hosting requirements</Link>, including WordPress
-          7.2 or later and PHP 8.2 or later.
+          7.2 or later and PHP 8.5 or later.
         </p>
         <p>
           For a site with synced content, review editor changes separately. Replace the example URL

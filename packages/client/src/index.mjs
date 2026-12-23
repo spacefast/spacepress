@@ -1,6 +1,497 @@
 // Generated from runtime/client/index.ts by packages/client/scripts/sync.mjs.
 // @spacepress/client: zero-dependency fetch client supporting WordPress Abilities and SpacePress REST.
 
+const MIB = 1_048_576;
+const WHOLE = MIB;
+const SMALLEST_PART = MIB / 4;
+const ATTEMPTS = 8;
+const TIMEOUT_MS = 180_000;
+export function uploadRequests(url, send = (input, init)=>globalThis.fetch(input, init)) {
+    return async ({ path, method, headers, body, signal })=>{
+        const address = url.replace(/^(?:[^?#]*\?(?:[^#]*&)?rest_route=[^&#]*|[^?#]*)/, (route)=>route + path);
+        const res = await send(address, {
+            method,
+            headers: {
+                accept: "application/json",
+                ...headers
+            },
+            body,
+            signal
+        });
+        const text = await res.text();
+        let answer;
+        try {
+            answer = text === "" ? undefined : JSON.parse(text);
+        } catch  {}
+        if (res.ok && (text === "" || answer !== undefined)) return answer?.data;
+        throw Object.assign(new Error(String(answer?.detail ?? answer?.message ?? `HTTP ${res.status}`)), {
+            status: res.ok ? 0 : res.status,
+            code: typeof answer?.code === "string" ? answer.code : "http_error"
+        });
+    };
+}
+const statusOf = (e)=>{
+    const { status, cause } = e ?? {};
+    if (typeof status === "number" && status !== 0) return status;
+    return typeof cause === "object" && cause !== null && "status" in cause && typeof cause.status === "number" ? cause.status : 0;
+};
+const codeOf = (e)=>e?.code;
+const unusable = (message)=>Object.assign(new Error(message), {
+        status: 0,
+        code: "network"
+    });
+function passing(e) {
+    const status = statusOf(e);
+    return [
+        0,
+        408,
+        425,
+        429,
+        460
+    ].includes(status) || status >= 500 || codeOf(e) === "upload_offset_mismatch" || status === 413 && codeOf(e) !== "payload_too_large" && codeOf(e) !== "quota_exceeded";
+}
+export async function sendFile(send, file, options = {}, fields = {}) {
+    const { signal, onProgress } = options;
+    const id = options.uploadId ?? randomId();
+    if (!/^[\w-]{22,64}$/.test(id)) throw new TypeError("uploadId takes 22 to 64 random letters, digits, - or _: crypto.randomUUID()");
+    signal?.throwIfAborted();
+    const filename = options.filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload");
+    const total = file.size;
+    const progress = (loaded)=>onProgress?.({
+            loaded,
+            total
+        });
+    const stored = (result)=>{
+        if (result?.id === undefined) throw unusable("The answer to the upload names no stored file");
+        progress(total);
+        return result;
+    };
+    let failures = 0;
+    const failed = async (e)=>{
+        if (signal?.aborted) throw signal.reason;
+        if (!passing(e) || ++failures > ATTEMPTS) throw e;
+        await pause(Math.min(500 * 2 ** (failures - 1), 30_000) * (0.75 + Math.random() / 2), signal);
+    };
+    const whole = (limited = signal)=>{
+        const form = new FormData();
+        form.append("file", file, filename);
+        for (const [name, value] of Object.entries(fields))form.append(name, value);
+        return send({
+            path: "",
+            method: "POST",
+            headers: {
+                "idempotency-key": id
+            },
+            body: form,
+            signal: limited
+        });
+    };
+    let lost;
+    if (total <= WHOLE) {
+        progress(0);
+        try {
+            return stored(await timed(signal, whole));
+        } catch (e) {
+            if (signal?.aborted || !passing(e)) throw e;
+            lost = e;
+        }
+    }
+    let limit;
+    while(limit === undefined){
+        try {
+            const answer = await timed(signal, (limited)=>send({
+                    path: "/tus",
+                    method: "GET",
+                    signal: limited
+                }));
+            limit = Number.isSafeInteger(answer?.chunkBytes) ? answer?.chunkBytes : 0;
+        } catch (e) {
+            if (codeOf(e) === "session_changed") throw e;
+            if (passing(e)) await failed(e);
+            else limit = 0;
+        }
+    }
+    if (limit <= 0) {
+        if (lost !== undefined) throw lost;
+        progress(0);
+        return stored(await whole());
+    }
+    const digest = await digestOf(file, signal);
+    const metadata = (more)=>Object.entries({
+            filename,
+            uploadId: id,
+            ...digest === undefined ? {} : {
+                digest
+            },
+            ...fields,
+            ...more
+        }).map(([name, value])=>`${name} ${base64(new TextEncoder().encode(value))}`).join(",");
+    const tus = {
+        "tus-resumable": "1.0.0"
+    };
+    let part = Math.min(WHOLE, limit);
+    let address;
+    let misses = 0;
+    let refusedSize = 0;
+    let reached = 0;
+    let restarts = 0;
+    let offset;
+    let patch = true;
+    let through = false;
+    let sentWhole = false;
+    for(;;){
+        signal?.throwIfAborted();
+        const bytes = offset === undefined ? undefined : await file.slice(offset, offset + part).arrayBuffer();
+        const checksum = bytes && globalThis.crypto?.subtle ? base64(await sha256(bytes)) : undefined;
+        const started = Date.now();
+        try {
+            let state;
+            if (offset === undefined || bytes === undefined) {
+                const headers = {
+                    ...tus,
+                    "upload-length": String(total),
+                    "upload-metadata": metadata(address !== undefined ? {
+                        same: "1"
+                    } : {})
+                };
+                state = await timed(signal, (limited)=>send({
+                        path: "/tus",
+                        method: "POST",
+                        headers,
+                        signal: limited
+                    }));
+                if (typeof state?.id !== "string") throw unusable("The site did not say where the upload is");
+                address = state.id;
+                if (typeof state.offset === "number" && state.offset > reached) {
+                    reached = state.offset;
+                    failures = 0;
+                }
+            } else {
+                const headers = {
+                    ...tus,
+                    "content-type": "application/offset+octet-stream",
+                    "upload-offset": String(offset),
+                    "idempotency-key": id
+                };
+                if (checksum !== undefined) headers["upload-checksum"] = `sha256 ${checksum}`;
+                if (!patch) headers["x-http-method-override"] = "PATCH";
+                state = await timed(signal, (limited)=>send({
+                        path: `/tus/${address}`,
+                        method: patch ? "PATCH" : "POST",
+                        headers,
+                        body: bytes,
+                        signal: limited
+                    }));
+                through = true;
+                misses = 0;
+                if (bytes.byteLength >= refusedSize) refusedSize = 0;
+                state ??= {
+                    offset: offset + bytes.byteLength
+                };
+                const took = Date.now() - started;
+                if (took < 4_000) part = Math.min(part * 2, limit);
+                else if (took > 15_000) part = Math.max(part / 2, Math.min(SMALLEST_PART, limit));
+            }
+            if (state?.file) return stored(state.file);
+            if (typeof state?.offset !== "number" || state.offset >= total) throw unusable("The site did not say where the upload stands");
+            offset = state.offset;
+            progress(offset);
+        } catch (e) {
+            if (signal?.aborted) throw signal.reason;
+            offset = undefined;
+            if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
+                if (sentWhole) throw e;
+                sentWhole = true;
+                progress(0);
+                try {
+                    return stored(await whole());
+                } catch (refusal) {
+                    if (signal?.aborted) throw signal.reason;
+                    if (statusOf(refusal) === 413 && codeOf(refusal) !== "quota_exceeded") throw e;
+                    await failed(refusal);
+                    continue;
+                }
+            }
+            if ((codeOf(e) === "upload_not_found" || codeOf(e) === "file_digest_mismatch") && restarts++ < 2) continue;
+            if (bytes !== undefined && codeOf(e) !== "upload_offset_mismatch") {
+                const size = part;
+                const refused = statusOf(e) === 413;
+                if (refused || ++misses > 1) part = Math.max(size / 2, Math.min(SMALLEST_PART, limit));
+                if (refused || misses === 2 && refusedSize === size) limit = part;
+                if (misses === 2) refusedSize = size;
+                if (!through) {
+                    patch = !patch;
+                    if ([
+                        403,
+                        405,
+                        501
+                    ].includes(statusOf(e)) && (codeOf(e) === "http_error" || codeOf(e) === "network") && !patch) continue;
+                }
+            }
+            await failed(e);
+        }
+    }
+}
+async function timed(signal, run) {
+    signal?.throwIfAborted();
+    const limited = new AbortController();
+    const stop = ()=>limited.abort(signal?.reason);
+    const timer = setTimeout(()=>limited.abort(new DOMException("The site did not answer in time", "TimeoutError")), TIMEOUT_MS);
+    signal?.addEventListener("abort", stop, {
+        once: true
+    });
+    try {
+        return await run(limited.signal);
+    } finally{
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+    }
+}
+function pause(ms, signal) {
+    const target = globalThis;
+    return new Promise((resolve, reject)=>{
+        const done = ()=>{
+            clearTimeout(timer);
+            target.removeEventListener?.("online", done);
+            signal?.removeEventListener("abort", done);
+            if (signal?.aborted) reject(signal.reason);
+            else resolve();
+        };
+        const timer = setTimeout(done, ms);
+        target.addEventListener?.("online", done);
+        signal?.addEventListener("abort", done);
+    });
+}
+const sha256 = async (bytes)=>new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+async function digestOf(file, signal) {
+    if (!globalThis.crypto?.subtle) return undefined;
+    const digests = new Uint8Array(Math.ceil(file.size / MIB) * 32);
+    for(let block = 0; block * MIB < file.size; block++){
+        signal?.throwIfAborted();
+        digests.set(await sha256(await file.slice(block * MIB, (block + 1) * MIB).arrayBuffer()), block * 32);
+    }
+    return Array.from(await sha256(digests), (byte)=>byte.toString(16).padStart(2, "0")).join("");
+}
+function base64(bytes) {
+    return btoa(Array.from(bytes, (byte)=>String.fromCharCode(byte)).join(""));
+}
+const randomId = ()=>Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte)=>byte.toString(16).padStart(2, "0")).join("");
+function pageData() {
+    const doc = globalThis.document;
+    return sessionData(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent);
+}
+function sessionData(text) {
+    try {
+        const data = JSON.parse(text ?? "");
+        return typeof data === "object" && data !== null && !Array.isArray(data) ? data : null;
+    } catch  {
+        return null;
+    }
+}
+function onPageOrigin(url) {
+    const page = globalThis;
+    const href = page.location?.href;
+    if (url === undefined || href === undefined) return null;
+    try {
+        const origin = page.origin ?? new URL(href).origin;
+        const base = page.document?.baseURI ?? href;
+        const parsed = new URL(url, base.startsWith("blob:") ? origin : base);
+        parsed.pathname = parsed.pathname.replace(/\/{2,}/g, "/");
+        return parsed.origin !== "null" && parsed.origin === origin ? parsed : null;
+    } catch  {
+        return null;
+    }
+}
+function siteOf(root) {
+    const path = root.searchParams.has("rest_route") ? `${root.pathname}/` : root.pathname.replace(/\/+$/, "").replace(/[^/]*$/, "");
+    return path.replace(/[^/]+\.php\/+$/, "").replace(/\/+$/, "") + "/";
+}
+function within(url, root) {
+    if (root === null) return false;
+    if (url.searchParams.has("rest_route")) return siteOf(url) === siteOf(root);
+    const path = (u)=>`${u.pathname.replace(/\/index\.php(?=\/)/, "").replace(/\/+$/, "")}/`;
+    return !root.searchParams.has("rest_route") && path(url).startsWith(path(root));
+}
+const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${crypto.randomUUID?.() ?? String(Math.random()).slice(2)}`;
+let pageHasSession = false;
+function sessionAge() {
+    const clock = globalThis.performance;
+    const elapsed = ()=>Math.max(clock.now(), Date.now() - clock.timeOrigin);
+    const page = clock.getEntriesByType("navigation")[0];
+    const since = pageHasSession ? elapsed() : page?.fetchStart ?? elapsed();
+    pageHasSession = true;
+    return ()=>(Math.max(0, elapsed() - since) / 1000).toFixed(3);
+}
+const SAME_ORIGIN = {
+    credentials: "same-origin",
+    mode: "same-origin",
+    cache: "no-store"
+};
+function createSession(options) {
+    const named = onPageOrigin(options.root);
+    if (options.root !== undefined && named === null) return null;
+    const applies = (data)=>data !== null && (named === null || within(named, onPageOrigin(data.root))) ? data : null;
+    const send = options.fetch ?? ((input, init)=>globalThis.fetch(input, init));
+    const own = applies(pageData());
+    const at = named ?? onPageOrigin(own?.root);
+    const known = own !== null && (own.user !== undefined || own.nonce !== undefined || at === null);
+    const age = own !== null && !known ? sessionAge() : null;
+    const question = `${at?.origin ?? ""}${own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`}`;
+    let asking = null;
+    const unexpected = (status)=>options.error(0, "network_error", `WordPress session: unexpected answer (HTTP ${status})`);
+    async function get(url) {
+        try {
+            const res = await send(unstored(url), {
+                ...SAME_ORIGIN,
+                redirect: "manual"
+            });
+            const text = await res.text();
+            return {
+                status: res.status,
+                body: res.ok || res.status === 409 ? sessionData(text) : null
+            };
+        } catch (e) {
+            throw options.error(0, "network_error", "WordPress session", e);
+        }
+    }
+    async function ask() {
+        const { status, body } = await get(age === null ? question : `${question}&age=${age()}`);
+        if (status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
+        let data = null;
+        if (typeof body?.root === "string") data = applies(body);
+        else if (own?.session !== undefined || (at === null ? ![
+            400,
+            404,
+            405
+        ].includes(status) : [
+            408,
+            425,
+            429
+        ].includes(status) || status >= 500)) throw unexpected(status);
+        if (data === null) data = await whoami();
+        session.data = data ?? own;
+        session.nonce = session.data?.nonce;
+        session.known = true;
+        options.onData?.(session.data);
+    }
+    async function whoami() {
+        const { status, body } = await get(options.me());
+        if ([
+            400,
+            404,
+            405
+        ].includes(status)) return null;
+        if (body === null || !("data" in body)) throw unexpected(status);
+        return {
+            ...own,
+            root: options.root ?? own?.root ?? "/wp-json/",
+            user: body.data?.id ?? 0
+        };
+    }
+    const session = {
+        data: own,
+        get credentials () {
+            return session.known || session.data !== null ? "same-origin" : "omit";
+        },
+        get root () {
+            return options.root ?? session.data?.root;
+        },
+        known,
+        nonce: own?.nonce,
+        ready (write, signal) {
+            if (session.known || !write && session.data !== null) return Promise.resolve();
+            asking ??= ask().finally(()=>{
+                asking = null;
+            });
+            const answered = write || at === null ? asking : asking.catch(()=>undefined);
+            if (!signal) return answered;
+            return new Promise((resolve, reject)=>{
+                const abort = ()=>reject(signal.reason);
+                if (signal.aborted) abort();
+                signal.addEventListener("abort", abort, {
+                    once: true
+                });
+                answered.then(resolve, reject).finally(()=>signal.removeEventListener("abort", abort));
+            });
+        },
+        async renew () {
+            const { nonceEndpoint, nonceSession } = session.data ?? {};
+            if (typeof nonceEndpoint !== "string" || typeof nonceSession !== "string") return false;
+            let res;
+            let text;
+            try {
+                res = await send(unstored(nonceEndpoint), {
+                    ...SAME_ORIGIN,
+                    headers: {
+                        "x-spacepress-rest-session": nonceSession
+                    }
+                });
+                text = res.ok ? (await res.text()).trim() : "";
+            } catch  {
+                return false;
+            }
+            if (res.status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
+            if (!/^[a-z0-9]{10}$/i.test(text)) return false;
+            session.nonce = text;
+            return true;
+        }
+    };
+    return session;
+}
+function nonceExpired(res, body) {
+    return res.status === 403 && (body?.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
+}
+function bodyNow(body) {
+    if (body instanceof FormData) {
+        const copy = new FormData();
+        for (const [name, value] of body){
+            if (typeof value === "string") copy.append(name, value);
+            else copy.append(name, value, value.name);
+        }
+        return copy;
+    }
+    if (body instanceof URLSearchParams) return new URLSearchParams(body);
+    return body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new Blob([
+        body
+    ]) : body;
+}
+function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, init)) {
+    return async (input, given = {})=>{
+        const request = input instanceof Request ? input : null;
+        const address = request?.url ?? String(input);
+        const init = {
+            ...given,
+            body: bodyNow(given.body)
+        };
+        const headers = new Headers(init.headers ?? request?.headers);
+        const url = onPageOrigin(address);
+        const elsewhere = ()=>url === null || session.root !== undefined && !within(url, onPageOrigin(session.root));
+        if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(request ?? address, given);
+        const kept = request?.clone();
+        const method = (init.method ?? request?.method ?? "GET").toUpperCase();
+        const overridden = headers.has("x-http-method-override") || url?.searchParams.has("_method") === true;
+        await session.ready(overridden || method !== "GET" && method !== "HEAD", init.signal ?? request?.signal);
+        if (elsewhere()) return send(kept ?? address, {
+            ...init,
+            headers
+        });
+        const attempt = ()=>{
+            if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
+            if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
+            return send(kept?.clone() ?? address, {
+                ...init,
+                headers,
+                credentials: session.credentials
+            });
+        };
+        let res = await attempt();
+        const sent = headers.get("x-wp-nonce");
+        if (sent !== null && res.status === 403 && !(init.body instanceof ReadableStream) && nonceExpired(res, await res.clone().json().catch(()=>null)) && await session.renew()) res = await attempt();
+        const renewed = sent === null ? null : res.headers.get("x-wp-nonce");
+        if (renewed) session.nonce = renewed;
+        return res;
+    };
+}
 function registry() {
     const g = globalThis;
     return g.__spRealtime ??= {
@@ -41,7 +532,18 @@ function networkError(detail) {
         detail
     });
 }
+const failure = (label, e)=>networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+const asError = (e)=>e instanceof SpacePressError ? e : networkError(String(e));
 const isObject = (v)=>typeof v === "object" && v !== null && !Array.isArray(v);
+function parseObject(text) {
+    if (!text) return null;
+    try {
+        const v = JSON.parse(text);
+        return isObject(v) ? v : null;
+    } catch  {
+        return null;
+    }
+}
 function orderParam(order) {
     if (typeof order === "string") return order;
     if (!isObject(order)) return "";
@@ -121,7 +623,10 @@ function liveArgs(q) {
     if (typeof q.search === "string" && q.search !== "") args.search = q.search;
     if (typeof q.locale === "string") args.locale = q.locale;
     if (typeof q.deleted === "string") args.deleted = q.deleted;
-    if (isObject(q.with) && Object.keys(withJson(q.with)).length > 0) args.with = withJson(q.with);
+    if (isObject(q.with)) {
+        const w = withJson(q.with);
+        if (Object.keys(w).length > 0) args.with = w;
+    }
     return args;
 }
 function stableStringify(value, preserveOrder = false, inWhere = false) {
@@ -156,9 +661,9 @@ function inputQuery(input) {
     });
 }
 function encodeCursor(offset) {
-    return btoa(JSON.stringify({
+    return base64url(new TextEncoder().encode(JSON.stringify({
         offset
-    })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    })));
 }
 function decodeCursor(cursor) {
     try {
@@ -179,6 +684,40 @@ function keysetError(q) {
     }
     if (q.cursor != null && typeof q.cursor !== "string") return invalidQuery("cursor must be a string", "/cursor");
     if (q.limit !== undefined && !(Number.isInteger(q.limit) && q.limit >= 1)) return invalidQuery("limit must be a positive integer", "/limit");
+}
+function invalidInput(detail, pointer) {
+    return new SpacePressError({
+        type: "about:blank",
+        title: "Invalid input",
+        status: 422,
+        code: "invalid_input",
+        detail,
+        pointer
+    });
+}
+function writeConditions(options, patch, hasRev) {
+    const given = isObject(options) ? options : {};
+    const inPatch = isObject(patch) ? patch : {};
+    if (given.ifUnmodifiedSince !== undefined) {
+        throw invalidInput("ifUnmodifiedSince can't be checked: SpacePress compares revisions, not dates. Send the row's _rev as ifMatch", "/ifUnmodifiedSince");
+    }
+    const revs = new Set([
+        inPatch._rev,
+        given._rev,
+        given.ifMatch
+    ].filter((rev)=>rev !== undefined));
+    if (revs.size > 1) throw invalidInput("The write names two different revisions", "/ifMatch");
+    const [rev] = revs;
+    if (rev !== undefined && (typeof rev !== "string" || rev === "")) throw invalidInput("Send the _rev a read returned", "/ifMatch");
+    if (rev !== undefined && !hasRev) throw invalidInput("Rows of this kind have no _rev, so the write can't be conditional", "/ifMatch");
+    return {
+        ...rev !== undefined ? {
+            _rev: rev
+        } : {},
+        ...inPatch.takeover || given.takeover ? {
+            takeover: true
+        } : {}
+    };
 }
 function invalidQuery(detail, pointer) {
     return new SpacePressError({
@@ -239,19 +778,14 @@ function restUrl(root, route, query) {
     ].filter(Boolean).join("&");
     return path.replace(/\/+$/, "") + route + (suffix ? `?${suffix}` : "");
 }
-function pageData() {
-    const doc = globalThis.document;
-    const text = doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent;
-    if (!text) return null;
-    try {
-        const v = JSON.parse(text);
-        return isObject(v) ? v : null;
-    } catch  {
-        return null;
-    }
-}
+const API = "app:";
 const browser = ()=>globalThis;
 const PKCE_KEY = "spacepress.auth.pkce";
+const SCOPES = [
+    "openid",
+    "profile",
+    "email"
+];
 function base64url(bytes) {
     let bin = "";
     for (const b of bytes)bin += String.fromCharCode(b);
@@ -280,35 +814,46 @@ export function createClient(SCHEMA, options = {}) {
     if (!SCHEMA || typeof SCHEMA !== "object" || !SCHEMA.collections) {
         throw new TypeError("createClient(schema, options?) requires a SpacePress SCHEMA descriptor (or use bind(SCHEMA))");
     }
-    const site = options.wordpress === false || options.url !== undefined ? null : pageData();
-    const pageRoot = typeof site?.root === "string" && site.root !== "" ? site.root : null;
-    const given = options.api !== undefined && options.url !== undefined ? {
+    const givenApi = options.api === undefined ? undefined : "/" + options.api.replace(/^\/+|\/+$/g, "");
+    const given = givenApi !== undefined && options.url !== undefined ? {
         root: options.url,
-        api: "/" + options.api.replace(/^\/+|\/+$/g, "")
+        api: givenApi
     } : null;
-    const resolved = given ?? endpoints(options.url ?? "/wp-json");
-    const root = pageRoot ?? resolved.root;
-    const API = options.api !== undefined ? "/" + options.api.replace(/^\/+|\/+$/g, "") : typeof site?.api === "string" && site.api.startsWith("/") ? site.api : resolved.api;
-    const cookie = site !== null && (options.wordpress === true || options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined);
-    let nonce = options.nonce ?? (cookie ? site?.nonce : undefined);
-    const pageNonce = cookie && (options.nonce === undefined || options.wordpress === true && options.nonce === site?.nonce);
+    let { root, api } = given ?? endpoints(options.url ?? "/wp-json");
+    const session = options.wordpress === true || options.wordpress !== false && options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined ? createSession({
+        root: options.url === undefined ? undefined : root,
+        me: ()=>restUrl(root, `${api}/me`),
+        fetch: (input, init)=>doFetch(input, init),
+        error: (status, code, detail, cause)=>status !== 0 ? authError(status, code, detail) : cause === undefined ? networkError(detail) : failure(detail, cause),
+        onData: (data)=>{
+            asked = true;
+            useSite(data);
+            if (sseRestart !== null) syncTransport();
+            else connect();
+        }
+    }) : null;
+    let asked = session === null || session.data !== null;
+    function useSite(data) {
+        if (options.url !== undefined) return;
+        if (typeof data?.root === "string" && data.root !== "") root = data.root;
+        if (givenApi !== undefined) api = givenApi;
+        else if (typeof data?.api === "string" && data.api.startsWith("/")) api = data.api;
+    }
+    const site = session?.data ?? (options.wordpress === false || options.url !== undefined ? null : pageData());
+    useSite(site);
+    const pageNonce = ()=>options.nonce === undefined || options.nonce === site?.nonce ? session?.nonce : undefined;
+    const currentNonce = ()=>pageNonce() ?? options.nonce;
     const hasAuthHeader = Object.keys(options.headers ?? {}).some((k)=>k.toLowerCase() === "authorization");
     const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
     const app = SCHEMA.app;
     const authOpts = options.auth ?? {};
+    const guests = authOpts.guests ?? authOpts.autoGuest;
     const doFetch = (input, init)=>(options.fetch ?? globalThis.fetch)(input, init);
     const storageKey = `spacepress.auth:${base}`;
     let memory = {};
     function stored() {
         if (authOpts.storage !== "session") return memory;
-        const raw = browser().sessionStorage?.getItem(storageKey);
-        if (!raw) return {};
-        try {
-            const v = JSON.parse(raw);
-            return isObject(v) ? v : {};
-        } catch  {
-            return {};
-        }
+        return parseObject(browser().sessionStorage?.getItem(storageKey)) ?? {};
     }
     function store(next) {
         if (authOpts.storage !== "session") {
@@ -329,10 +874,9 @@ export function createClient(SCHEMA, options = {}) {
             ...next ?? {},
             sid: randomString(12)
         });
-        identityChanged?.();
+        identityChanged();
         return true;
     }
-    let identityChanged = null;
     function hold(next, sid) {
         store({
             ...next,
@@ -340,16 +884,19 @@ export function createClient(SCHEMA, options = {}) {
         });
     }
     const expiresAt = (expiresIn)=>Date.now() + expiresIn * 1000;
-    let onResponseRevisions = null;
-    async function call(url, init, label) {
+    async function call(url, init, label, early) {
         let res;
         let text;
         try {
             res = await doFetch(url, init);
+            if (early?.(res)) return {
+                res,
+                parsed: undefined
+            };
             text = await res.text();
         } catch (e) {
             if (init.signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
-            throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+            throw failure(label, e);
         }
         try {
             return {
@@ -357,26 +904,37 @@ export function createClient(SCHEMA, options = {}) {
                 parsed: text === "" ? undefined : JSON.parse(text)
             };
         } catch  {
-            throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+            const error = networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+            throw res.ok ? error : Object.assign(error, {
+                cause: {
+                    status: res.status
+                }
+            });
         }
     }
-    async function request(method, path, send = {}, retried = false) {
-        const qs = send.query?.toString();
+    const sendsNonce = (tokens)=>currentNonce() !== undefined && (options.nonce !== undefined || !tokens);
+    const bearerExpired = (error)=>error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token");
+    const refreshFor = async (tokens, started)=>currentSid() === started && await renew(tokens) && currentSid() === started;
+    const appRoute = (route)=>route.startsWith(API) ? api + route.slice(API.length) : route;
+    async function exchange(method, route, send, retried, early) {
+        const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
+        if (session && !session.known) await session.ready((send.account || method !== "GET" && route !== `${API}/_live`) && !send.anonymous && !held() && !hasAuthHeader, send.signal);
+        const path = appRoute(route);
         const headers = {
             accept: "application/json"
         };
         const tokens = send.anonymous ? null : held();
         const started = currentSid();
         if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
-        const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
-        if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
-        let body;
-        if (send.form) body = send.form;
-        else if (send.json !== undefined) {
-            headers["content-type"] = "application/json";
-            body = JSON.stringify(send.json);
-        }
-        for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
+        const sendNonce = sendsNonce(tokens);
+        const nonce = sendNonce ? currentNonce() : undefined;
+        if (nonce !== undefined) headers["x-wp-nonce"] = nonce;
+        if (typeof body === "string") headers["content-type"] = "application/json";
+        for (const [k, v] of Object.entries({
+            ...send.headers,
+            ...options.headers
+        }))headers[k.toLowerCase()] = v;
+        if (session?.data?.user !== undefined && !headers.authorization) headers["x-spacepress-user"] = String(session.data.user);
         const init = {
             method,
             headers,
@@ -387,61 +945,54 @@ export function createClient(SCHEMA, options = {}) {
         };
         if (sendNonce) init.credentials = "same-origin";
         else if (tokens) init.credentials = "omit";
-        const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
-        const address = restUrl(root, path, qs);
+        else if (session && !headers.authorization) init.credentials = session.credentials;
+        const sentPageNonce = nonce !== undefined && pageNonce() === nonce && headers["x-wp-nonce"] === nonce;
+        const address = restUrl(root, path, send.query?.toString());
         const label = `${method} ${path}`;
-        let { res, parsed } = await call(address, init, label);
-        const expired = res.status === 403 && (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
-        if (expired && sentPageNonce && !retried && currentSid() === started) {
-            const fresh = await freshNonce();
-            if (fresh !== null && currentSid() === started) {
-                nonce = fresh;
-                headers["x-wp-nonce"] = fresh;
-                ({ res, parsed } = await call(address, init, label));
+        let { res, parsed } = await call(address, init, label, early);
+        if (session && sentPageNonce && !retried && currentSid() === started && nonceExpired(res, parsed)) {
+            if (await session.renew() && currentSid() === started) {
+                headers["x-wp-nonce"] = session.nonce;
+                ({ res, parsed } = await call(address, init, label, early));
                 retried = true;
             }
         }
         const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
-        if (renewed) nonce = renewed;
+        if (session && renewed) session.nonce = renewed;
+        const bearer = tokens !== null && headers.authorization === `Bearer ${tokens.accessToken}` ? tokens : null;
+        return {
+            res,
+            parsed,
+            label,
+            tokens,
+            bearer,
+            started,
+            retried,
+            authorized: headers.authorization !== undefined
+        };
+    }
+    async function request(method, path, send = {}, retried = false) {
+        const answer = await exchange(method, path, send, retried);
+        const { res, parsed, label, tokens, bearer, started } = answer;
         if (res.ok) {
             const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions"));
             if (revs) {
-                onResponseRevisions?.(path, revs, send.onRevisions === undefined);
+                const isRead = path === `${API}/_live` || path === `${API}/_sync`;
+                applyTopicRevisions(revs, !isRead && send.onRevisions === undefined);
                 send.onRevisions?.(revs);
             }
             return unwrapped(parsed, send, label);
         }
         const error = toError(res, parsed);
-        if (error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token") && !send.anonymous && !retried) {
-            if (tokens && headers.authorization === `Bearer ${tokens.accessToken}`) {
-                if (currentSid() === started && await renew(tokens) && currentSid() === started) return request(method, path, send, true);
-            } else if (!tokens && authOpts.guests && method !== "GET" && headers.authorization === undefined) {
+        if (bearerExpired(error) && !send.anonymous && !answer.retried) {
+            if (bearer) {
+                if (await refreshFor(bearer, started)) return request(method, path, send, true);
+            } else if (!tokens && guests && method !== "GET" && !answer.authorized) {
                 if (!held()) await startGuest(started).catch(()=>undefined);
                 if (guestSid !== "" && currentSid() === guestSid && guestFromSid === started) return request(method, path, send, true);
             }
         }
         throw error;
-    }
-    async function freshNonce() {
-        const endpoint = site?.nonceEndpoint;
-        const session = site?.nonceSession;
-        if (typeof endpoint !== "string" || typeof session !== "string") return null;
-        try {
-            const res = await doFetch(endpoint, {
-                credentials: "same-origin",
-                mode: "same-origin",
-                cache: "no-store",
-                headers: {
-                    "x-spacepress-rest-session": session
-                }
-            });
-            if (res.status === 409) throw authError(409, "session_changed", "The WordPress login session changed. Reload the page.");
-            const text = res.ok ? (await res.text()).trim() : "";
-            return /^[a-z0-9]{10}$/i.test(text) ? text : null;
-        } catch (error) {
-            if (error instanceof SpacePressError) throw error;
-            return null;
-        }
     }
     function unwrapped(parsed, send, label) {
         if (send.raw) return parsed === undefined ? null : parsed;
@@ -451,7 +1002,7 @@ export function createClient(SCHEMA, options = {}) {
             cursor: parsed.cursor ?? null
         } : parsed.data;
     }
-    async function ability(name, input, annotations = {}, onRevisions) {
+    async function ability(name, input, annotations = {}, onRevisions, signal) {
         const full = `${app}/${name}`;
         const route = `/wp-abilities/v1/abilities/${full}/run`;
         const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
@@ -465,7 +1016,8 @@ export function createClient(SCHEMA, options = {}) {
         return request(method, route, {
             query: inputQuery(input),
             raw: true,
-            onRevisions
+            onRevisions,
+            signal
         });
     }
     function renew(sent) {
@@ -571,8 +1123,20 @@ export function createClient(SCHEMA, options = {}) {
         const code = typeof body.error === "string" ? body.error : "http_error";
         throw authError(res.status, code, typeof body.error_description === "string" ? body.error_description : `HTTP ${res.status}`);
     }
-    async function redirectToIssuer(returnTo, extra) {
-        const { clientId, redirectUri } = authOpts;
+    function scope() {
+        const asked = authOpts.scopes ?? SCOPES;
+        const unknown = asked.filter((s)=>!SCOPES.includes(s));
+        if (unknown.length > 0) console.warn(`SpacePress sign-in has no scope ${unknown.join(", ")}: only ${SCOPES.join(", ")}`);
+        return SCOPES.filter((s)=>s === "openid" || asked.includes(s) || unknown.length === asked.length).join(" ");
+    }
+    async function offers(provider) {
+        const config = await request("GET", `${API}/auth/config`, {
+            anonymous: true
+        }).catch(()=>null);
+        return Array.isArray(config?.providers) && config.providers.includes(provider);
+    }
+    async function redirectToIssuer({ provider, redirectUri = authOpts.redirectUri, returnTo }, extra) {
+        const { clientId } = authOpts;
         if (!clientId || !redirectUri) throw authError(400, "invalid_input", "auth.clientId and auth.redirectUri are required to sign in");
         const { sessionStorage, location } = browser();
         if (!sessionStorage || !location) throw authError(400, "not_supported", "Redirect sign-in needs a browser");
@@ -583,18 +1147,23 @@ export function createClient(SCHEMA, options = {}) {
             response_type: "code",
             client_id: clientId,
             redirect_uri: redirectUri,
-            scope: "openid profile email",
+            scope: scope(),
             state,
             nonce,
             code_challenge: await s256(verifier),
             code_challenge_method: "S256",
             ...extra
         });
-        const url = `${await issuer()}/authorize?${params}`;
+        const authorize = `/authorize?${params}`;
+        const url = await issuer() + (provider !== undefined && await offers(provider) ? `/provider/start?${new URLSearchParams({
+            provider,
+            return_to: authorize
+        })}` : authorize);
         sessionStorage.setItem(PKCE_KEY, JSON.stringify({
             verifier,
             state,
             nonce,
+            redirectUri,
             ...returnTo !== undefined ? {
                 returnTo
             } : {}
@@ -604,15 +1173,15 @@ export function createClient(SCHEMA, options = {}) {
     }
     const auth = {
         signIn (opts = {}) {
-            return redirectToIssuer(opts.returnTo, {});
+            return redirectToIssuer(opts, {});
         },
-        async handleCallback () {
+        async handleCallback (url) {
             const { sessionStorage, location } = browser();
-            const params = new URLSearchParams(location?.search ?? "");
+            const given = typeof url === "string" ? new URLSearchParams(url.split("#")[0].split("?")[1] ?? "") : null;
+            const params = given?.has("state") ? given : new URLSearchParams(location?.search ?? "");
             let pkce = {};
             try {
-                const v = JSON.parse(sessionStorage?.getItem(PKCE_KEY) ?? "null");
-                if (isObject(v)) pkce = v;
+                pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
             } catch  {}
             const state = params.get("state");
             if (typeof pkce.state !== "string" || typeof pkce.verifier !== "string" || state !== pkce.state) {
@@ -628,7 +1197,7 @@ export function createClient(SCHEMA, options = {}) {
             const out = await issuerPost("/token", {
                 grant_type: "authorization_code",
                 code,
-                redirect_uri: authOpts.redirectUri ?? "",
+                redirect_uri: typeof pkce.redirectUri === "string" ? pkce.redirectUri : authOpts.redirectUri ?? "",
                 client_id: clientId,
                 code_verifier: pkce.verifier
             });
@@ -659,11 +1228,13 @@ export function createClient(SCHEMA, options = {}) {
             const current = held();
             if (!current) throw authError(401, "unauthenticated", "Only a guest session can be upgraded");
             const { handoff } = await issuerPost("/handoff", {}, current.accessToken);
-            return redirectToIssuer(undefined, {
+            return redirectToIssuer({}, {
                 handoff
             });
         },
-        me: ()=>request("GET", `${API}/me`),
+        me: ()=>request("GET", `${API}/me`, {
+                account: true
+            }),
         async signOut (opts = {}) {
             const current = held();
             const from = currentSid();
@@ -696,8 +1267,38 @@ export function createClient(SCHEMA, options = {}) {
                 refreshToken: current.refreshToken,
                 expiresAt: current.expiresAt
             } : null;
+        },
+        onChange (listener) {
+            const entry = {
+                listener
+            };
+            sessionListeners.add(entry);
+            return ()=>void sessionListeners.delete(entry);
         }
     };
+    const sessionListeners = new Set();
+    let wasSignedIn = held() !== null;
+    async function announceSession() {
+        const tokens = held();
+        const sid = currentSid();
+        const signedOut = wasSignedIn && tokens === null;
+        wasSignedIn = tokens !== null;
+        if (sessionListeners.size === 0 || tokens === null && !signedOut) return;
+        let session = null;
+        if (tokens !== null) {
+            const user = await auth.me().catch(()=>null);
+            if (currentSid() !== sid) return;
+            session = {
+                user,
+                authenticated: true,
+                guest: user?.role === "guest",
+                expiresAt: new Date((held() ?? tokens).expiresAt).toISOString()
+            };
+        }
+        for (const { listener } of [
+            ...sessionListeners
+        ])guarded(()=>listener(session));
+    }
     const rtOpts = options.realtime ?? {};
     const pollOpt = rtOpts.pollMs;
     const pollMs = pollOpt === false ? false : typeof pollOpt === "number" ? pollOpt : pollOpt?.max ?? 30_000;
@@ -737,28 +1338,32 @@ export function createClient(SCHEMA, options = {}) {
     let sseDisabled = false;
     let sseReconnects = 0;
     let sseRestart = null;
-    let subscribedTopicsFn = ()=>({});
-    let applyTopicRevisionsFn = ()=>[];
-    const sseWanted = ()=>!sseDisabled && !held() && !hasAuthHeader && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && site?.sse === true);
+    const sseWanted = ()=>asked && !sseDisabled && !held() && !hasAuthHeader && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && (session?.data ?? site)?.sse === true);
     const createSseTransport = ()=>({
             connect (deliverNotice, setStatus) {
                 let source = null;
                 let closed = false;
                 let currentTopicNames = "";
+                const drop = ()=>{
+                    source?.close();
+                    source = null;
+                    currentTopicNames = "";
+                };
+                const frame = (data)=>{
+                    const payload = JSON.parse(data);
+                    if (isObject(payload?.revisions)) applyTopicRevisions(payload.revisions, false);
+                    return payload;
+                };
                 const open = ()=>{
                     if (closed || sseDisabled || typeof EventSourceCtor !== "function" || held() || hasAuthHeader) {
-                        source?.close();
-                        source = null;
-                        currentTopicNames = "";
+                        drop();
                         if (!closed) setStatus("down");
                         return;
                     }
-                    const map = subscribedTopicsFn();
+                    const map = subscribedTopics();
                     const names = Object.keys(map).sort();
                     if (names.length === 0 || names.length > MAX_SYNC_TOPICS) {
-                        source?.close();
-                        source = null;
-                        currentTopicNames = "";
+                        drop();
                         setStatus("down");
                         return;
                     }
@@ -770,9 +1375,10 @@ export function createClient(SCHEMA, options = {}) {
                     const params = new URLSearchParams({
                         topics: topicsParam
                     });
-                    const sendCreds = nonce !== undefined && (options.nonce !== undefined || !held());
+                    const sendCreds = sendsNonce(held());
+                    const nonce = currentNonce();
                     if (sendCreds && nonce !== undefined) params.set("_wpnonce", nonce);
-                    const url = restUrl(root, `${API}/_events`, params.toString());
+                    const url = restUrl(root, appRoute(`${API}/_events`), params.toString());
                     source = new EventSourceCtor(url, sendCreds ? {
                         withCredentials: true
                     } : undefined);
@@ -784,16 +1390,14 @@ export function createClient(SCHEMA, options = {}) {
                     source.addEventListener("ready", (ev)=>{
                         if (closed || typeof ev.data !== "string") return;
                         try {
-                            const payload = JSON.parse(ev.data);
-                            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions, false);
+                            frame(ev.data);
                         } catch  {}
                         setStatus("live");
                     });
                     source.addEventListener("invalidate", (ev)=>{
                         if (closed || typeof ev.data !== "string") return;
                         try {
-                            const payload = JSON.parse(ev.data);
-                            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions, false);
+                            const payload = frame(ev.data);
                             const changed = Array.isArray(payload?.changed) ? payload.changed.filter((c)=>typeof c === "string") : [];
                             if (changed.length > 0) {
                                 deliverNotice({
@@ -909,7 +1513,6 @@ export function createClient(SCHEMA, options = {}) {
         }
         return out;
     };
-    subscribedTopicsFn = subscribedTopics;
     const applyTopicRevisions = (revs, invalidateOnBump = true)=>{
         const bumped = [];
         for (const [topic, rev] of Object.entries(revs)){
@@ -921,22 +1524,21 @@ export function createClient(SCHEMA, options = {}) {
             }
         }
         if (invalidateOnBump && bumped.length > 0 && subscriptions.size > 0) {
-            const set = new Set(bumped);
-            markDue((s)=>[
-                    ...s.deps
-                ].some((d)=>set.has(d)));
+            markTopicsDue(bumped);
             if (!hidden()) kick();
         }
         return bumped;
     };
-    applyTopicRevisionsFn = applyTopicRevisions;
-    onResponseRevisions = (path, revs, invalidate)=>{
-        const isRead = path === `${API}/_live` || path === `${API}/_sync`;
-        applyTopicRevisions(revs, !isRead && invalidate);
-    };
     let serverWindow = {
         min: 2_000,
         max: 30_000
+    };
+    const adoptPoll = (poll)=>{
+        const { minMs, maxMs } = poll ?? {};
+        if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
+            min: minMs,
+            max: maxMs
+        };
     };
     const bounds = ()=>typeof pollOpt === "number" ? {
             min: pollOpt,
@@ -965,14 +1567,11 @@ export function createClient(SCHEMA, options = {}) {
             s.sid = askedAs;
             s.due = true;
             s.pendingRetry = false;
-            s.token = undefined;
-            s.has = false;
-            s.data = undefined;
+            unconfirm(s, true);
             s.error = undefined;
-            s.revisions.clear();
-            s.lastFullAt = 0;
         }
         gap = bounds().min;
+        void announceSession();
     };
     const syncTransport = ()=>{
         if (subscriptions.size === 0) return;
@@ -996,6 +1595,23 @@ export function createClient(SCHEMA, options = {}) {
     const markDue = (which)=>{
         for (const s of subscriptions.values())if (which(s)) s.due = true;
     };
+    const anyDep = (s, test)=>{
+        for (const d of s.deps)if (test(d)) return true;
+        return false;
+    };
+    const markTopicsDue = (topics)=>{
+        const set = new Set(topics);
+        markDue((s)=>anyDep(s, (d)=>set.has(d)));
+    };
+    const unconfirm = (s, dropData)=>{
+        s.token = undefined;
+        s.revisions.clear();
+        s.lastFullAt = 0;
+        if (dropData) {
+            s.has = false;
+            s.data = undefined;
+        }
+    };
     const guarded = (fn)=>{
         try {
             fn();
@@ -1006,6 +1622,7 @@ export function createClient(SCHEMA, options = {}) {
         }
     };
     const fail = (s, error)=>{
+        s.failed = error !== s.error;
         for (const to of [
             ...s.subscribers
         ])guarded(()=>to.onError?.(error));
@@ -1037,7 +1654,9 @@ export function createClient(SCHEMA, options = {}) {
         ])deliver(s, to);
     };
     const reschedule = (restart = false)=>{
-        const every = live ? livePollMs : pollOpt === false ? false : gap;
+        const every = live ? livePollMs : pollOpt === false ? false : [
+            ...subscriptions.values()
+        ].every((s)=>s.run) ? bounds().max : gap;
         const off = subscriptions.size === 0 || every === false || hidden();
         if (off) {
             if (liveTimer !== null) clearTimeout(liveTimer);
@@ -1051,44 +1670,19 @@ export function createClient(SCHEMA, options = {}) {
         liveAt = due;
         liveTimer = setTimeout(()=>{
             liveTimer = null;
-            markDue(()=>true);
+            markDue((s)=>!s.run || Date.now() - s.ranAt >= bounds().max * 0.8);
             void ask(true);
         }, due - Date.now());
     };
     async function syncProbeChunk(names, topicsMap, signal, retried = false) {
-        const topicsParam = names.map((t)=>`${t}:${topicsMap[t] ?? 0}`).join(",");
-        const headers = {
-            accept: "application/json"
-        };
-        const tokens = held();
-        const started = currentSid();
-        if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
-        const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
-        if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
-        for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
-        const init = {
-            method: "GET",
-            headers,
-            ...signal ? {
-                signal
-            } : {}
-        };
-        if (sendNonce) init.credentials = "same-origin";
-        else if (tokens) init.credentials = "omit";
-        const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
-        const address = restUrl(root, `${API}/_sync`, new URLSearchParams({
-            topics: topicsParam
-        }).toString());
-        const label = `GET ${API}/_sync`;
-        let res;
-        try {
-            res = await doFetch(address, init);
-        } catch (e) {
-            if (signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
-            throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
-        if (renewed) nonce = renewed;
+        const query = new URLSearchParams({
+            topics: names.map((t)=>`${t}:${topicsMap[t] ?? 0}`).join(",")
+        });
+        const answer = await exchange("GET", `${API}/_sync`, {
+            query,
+            signal
+        }, retried, (r)=>r.status === 304 || r.status === 404 || r.status === 405);
+        const { res, parsed, bearer, started } = answer;
         if (res.status === 304) {
             const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions")) ?? Object.fromEntries(names.map((t)=>[
                     t,
@@ -1108,30 +1702,9 @@ export function createClient(SCHEMA, options = {}) {
                 changed: names
             };
         }
-        let text;
-        try {
-            text = await res.text();
-        } catch (e) {
-            if (signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
-            throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        let parsed;
-        try {
-            parsed = text === "" ? undefined : JSON.parse(text);
-        } catch  {
-            throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
-        }
-        const expired = res.status === 403 && (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
-        if (expired && sentPageNonce && !retried && currentSid() === started) {
-            const fresh = await freshNonce();
-            if (fresh !== null && currentSid() === started) {
-                nonce = fresh;
-                return syncProbeChunk(names, topicsMap, signal, true);
-            }
-        }
         if (!res.ok) {
             const error = toError(res, parsed);
-            if (error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token") && !retried && tokens && headers.authorization === `Bearer ${tokens.accessToken}` && currentSid() === started && await renew(tokens) && currentSid() === started) {
+            if (bearerExpired(error) && !answer.retried && bearer && await refreshFor(bearer, started)) {
                 return syncProbeChunk(names, topicsMap, signal, true);
             }
             throw error;
@@ -1197,16 +1770,13 @@ export function createClient(SCHEMA, options = {}) {
         }
         s.pendingRetry = false;
         if (isObject(result.error)) {
-            s.token = undefined;
-            s.revisions.clear();
-            s.lastFullAt = 0;
-            const error = toError(new Response(null, {
-                status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500
-            }), result.error);
+            unconfirm(s, false);
+            const error = readError(result.error);
             if (error.status === 401 || error.status === 403 || error.status === 404) cacheEntries.delete(s.key);
             const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
             s.error = error;
-            if (!same) emit(s);
+            if (!same || s.failed) emit(s);
+            s.failed = false;
             return false;
         }
         s.answered = Math.max(s.answered, request);
@@ -1242,12 +1812,53 @@ export function createClient(SCHEMA, options = {}) {
             token: s.token,
             sid: s.sid
         });
-        const recovered = s.error !== undefined;
+        const recovered = s.error !== undefined || s.failed;
         s.error = undefined;
+        s.failed = false;
         if (changed || dropped || recovered) emit(s);
         return changed;
     };
+    async function runRead(key, s) {
+        if (s.running) return;
+        s.running = true;
+        s.due = false;
+        s.ranAt = Date.now();
+        const number = s.sent = ++sent;
+        const visitor = currentSid();
+        const controller = new AbortController();
+        inFlight.set(number, {
+            controller,
+            keys: new Set([
+                key
+            ])
+        });
+        const current = ()=>subscriptions.get(key) === s && currentSid() === visitor && !controller.signal.aborted;
+        try {
+            const data = await s.run(controller.signal);
+            if (current()) settle(key, s, {
+                changed: !s.has || JSON.stringify(data) !== JSON.stringify(s.data),
+                data
+            }, number);
+        } catch (e) {
+            const error = asError(e);
+            if (!current()) return;
+            if (error.status >= 400 && error.status < 500) settle(key, s, {
+                error: {
+                    ...error
+                }
+            }, number);
+            else fail(s, error);
+        } finally{
+            inFlight.delete(number);
+            s.running = false;
+            if (s.due && subscriptions.get(key) === s && !hidden()) void runRead(key, s);
+        }
+    }
     async function ask(fromTimer = false) {
+        if (!hidden()) {
+            syncIdentity();
+            for (const [key, s] of subscriptions)if (s.run && s.due) void runRead(key, s);
+        }
         if (asking) {
             askAgain = true;
             if (!fromTimer) nonTimerKick = true;
@@ -1257,6 +1868,7 @@ export function createClient(SCHEMA, options = {}) {
         let timerPass = fromTimer;
         try {
             do {
+                if (hidden()) return;
                 askAgain = false;
                 if (nonTimerKick) {
                     timerPass = false;
@@ -1265,7 +1877,7 @@ export function createClient(SCHEMA, options = {}) {
                 syncIdentity();
                 let due = [
                     ...subscriptions.entries()
-                ].filter(([, s])=>s.due);
+                ].filter(([, s])=>s.due && !s.run);
                 if (due.length === 0) break;
                 let changed = false;
                 let failed = false;
@@ -1275,9 +1887,7 @@ export function createClient(SCHEMA, options = {}) {
                     const directDue = [];
                     for (const entry of due){
                         const s = entry[1];
-                        const eligible = s.has && !s.pendingRetry && s.deps.size > 0 && s.lastFullAt > 0 && now - s.lastFullAt < SYNC_TRUST_MS && [
-                            ...s.deps
-                        ].every((d)=>s.revisions.has(d) && topicRevisions.get(d) === s.revisions.get(d));
+                        const eligible = s.has && !s.pendingRetry && s.deps.size > 0 && s.lastFullAt > 0 && now - s.lastFullAt < SYNC_TRUST_MS && !anyDep(s, (d)=>!s.revisions.has(d) || topicRevisions.get(d) !== s.revisions.get(d));
                         if (eligible) probeDue.push(entry);
                         else directDue.push(entry);
                     }
@@ -1300,33 +1910,25 @@ export function createClient(SCHEMA, options = {}) {
                                 due = [];
                                 askAgain = true;
                             } else {
-                                const { minMs, maxMs } = probe.poll ?? {};
-                                if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
-                                    min: minMs,
-                                    max: maxMs
-                                };
-                                if (probe.status === 304) {
-                                    const stale = probeDue.filter(([key, s])=>subscriptions.get(key) === s && (s.due || [
-                                            ...s.deps
-                                        ].some((d)=>s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])));
+                                adoptPoll(probe.poll);
+                                if (probe.status === 304 || probe.status === 200) {
+                                    const bumped = new Set(probe.status === 200 ? probe.changed : []);
+                                    const stillDue = probeDue.filter(([key, s])=>subscriptions.get(key) === s && (s.due || anyDep(s, (d)=>bumped.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])));
                                     due = [
                                         ...directDue,
-                                        ...stale
+                                        ...stillDue
                                     ];
+                                    for (const entry of probeDue){
+                                        const [key, s] = entry;
+                                        if (!s.failed || subscriptions.get(key) !== s || stillDue.includes(entry)) continue;
+                                        s.failed = false;
+                                        emit(s);
+                                    }
                                 } else if (probe.status === 404 || probe.status === 405) {
                                     syncSupported = false;
                                     due = [
                                         ...directDue,
                                         ...probeDue
-                                    ];
-                                } else if (probe.status === 200) {
-                                    const bumpedSet = new Set(probe.changed);
-                                    const changedSubs = probeDue.filter(([key, s])=>subscriptions.get(key) === s && (s.due || [
-                                            ...s.deps
-                                        ].some((d)=>bumpedSet.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])));
-                                    due = [
-                                        ...directDue,
-                                        ...changedSubs
                                     ];
                                 }
                             }
@@ -1340,7 +1942,7 @@ export function createClient(SCHEMA, options = {}) {
                                 ];
                             } else {
                                 failed = true;
-                                const error = e instanceof SpacePressError ? e : networkError(String(e));
+                                const error = asError(e);
                                 for (const [key, s] of probeDue)if (subscriptions.get(key) === s) fail(s, error);
                                 due = directDue;
                             }
@@ -1352,6 +1954,7 @@ export function createClient(SCHEMA, options = {}) {
                     }
                 }
                 for (const batch of batches(due)){
+                    if (hidden()) return;
                     const number = ++sent;
                     const visitor = currentSid();
                     const controller = new AbortController();
@@ -1376,11 +1979,7 @@ export function createClient(SCHEMA, options = {}) {
                         if (currentSid() !== visitor) continue;
                         const batchRevisions = isObject(out.revisions) ? out.revisions : undefined;
                         if (batchRevisions) applyTopicRevisions(batchRevisions, false);
-                        const { minMs, maxMs } = out.poll ?? {};
-                        if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
-                            min: minMs,
-                            max: maxMs
-                        };
+                        adoptPoll(out.poll);
                         batch.forEach(([key, s], j)=>{
                             if (subscriptions.get(key) !== s) return;
                             changed = settle(key, s, out.results?.[j], number, batchRevisions) || changed;
@@ -1388,17 +1987,13 @@ export function createClient(SCHEMA, options = {}) {
                     } catch (e) {
                         if (controller.signal.aborted || currentSid() !== visitor) continue;
                         failed = true;
-                        const error = e instanceof SpacePressError ? e : networkError(String(e));
+                        const error = asError(e);
                         const refused = error.status === 401 || error.status === 403;
                         for (const [key, s] of batch){
                             if (refused) cacheEntries.delete(key);
                             if (subscriptions.get(key) !== s) continue;
                             if (refused) {
-                                s.token = undefined;
-                                s.revisions.clear();
-                                s.lastFullAt = 0;
-                                s.has = false;
-                                s.data = undefined;
+                                unconfirm(s, true);
                                 s.error = error;
                             }
                             fail(s, error);
@@ -1446,6 +2041,7 @@ export function createClient(SCHEMA, options = {}) {
             void ask();
         });
     };
+    const readsAgain = (s, collection)=>s.descriptor.op === "action" || s.descriptor.op === "global" && (collection === undefined || collection === `global:${s.descriptor.id}`);
     const wrote = (run, collection)=>{
         let capturedRevs = null;
         return run((revs)=>{
@@ -1462,25 +2058,26 @@ export function createClient(SCHEMA, options = {}) {
                 const bumped = capturedRevs ? Object.keys(capturedRevs) : null;
                 if (bumped !== null && bumped.length > 0) {
                     const set = new Set(bumped);
-                    markDue((s)=>[
-                            ...s.deps
-                        ].some((d)=>set.has(d) || collection === undefined && !topicRevisions.has(d)) || collection !== undefined && s.deps.has(collection));
+                    markDue((s)=>readsAgain(s, collection) || anyDep(s, (d)=>set.has(d) || collection === undefined && !topicRevisions.has(d)) || collection !== undefined && s.deps.has(collection));
                 } else {
-                    markDue((s)=>collection === undefined || s.deps.has(collection));
+                    markDue((s)=>readsAgain(s, collection) || collection === undefined || s.deps.has(collection));
                 }
                 kick();
             }
             return result;
         });
     };
-    identityChanged = ()=>{
+    function identityChanged() {
         forget();
         if (subscriptions.size === 0) return;
         syncTransport();
         if (!hidden()) kick();
-    };
+    }
     const shown = ()=>{
-        if (hidden()) return reschedule(true);
+        if (hidden()) {
+            for (const { controller } of inFlight.values())controller.abort();
+            return reschedule(true);
+        }
         gap = bounds().min;
         markDue(()=>true);
         kick();
@@ -1488,7 +2085,7 @@ export function createClient(SCHEMA, options = {}) {
     const restored = (event)=>{
         if (event?.persisted === true) shown();
     };
-    function subscribe(key, descriptor, deps, to, seed) {
+    function subscribe(key, descriptor, deps, to, seed, run) {
         syncIdentity();
         let s = subscriptions.get(key);
         if (!s) {
@@ -1510,7 +2107,11 @@ export function createClient(SCHEMA, options = {}) {
                 subscribers: new Set(),
                 sent: 0,
                 answered: 0,
-                sentAtWrite: 0
+                sentAtWrite: 0,
+                failed: false,
+                run,
+                running: false,
+                ranAt: 0
             };
             if (seed !== undefined) touchCache(key, {
                 descriptor,
@@ -1531,7 +2132,7 @@ export function createClient(SCHEMA, options = {}) {
                 };
                 statusListeners.add(onStatus);
                 const stop = realtime.subscribe(null, (notice)=>{
-                    markDue((sub)=>notice === null || notice.changes.some((c)=>sub.deps.has(c.collection)));
+                    markDue((sub)=>notice === null || readsAgain(sub, "") || notice.changes.some((c)=>sub.deps.has(c.collection)));
                     if (!hidden()) kick();
                 });
                 stopNotices = ()=>{
@@ -1643,32 +2244,22 @@ export function createClient(SCHEMA, options = {}) {
     const readCachedState = (key, descriptor)=>{
         syncIdentity();
         const s = subscriptions.get(key);
-        if (s && s.sid === askedAs) {
-            if (s.error) return {
-                error: s.error
-            };
-            if (!s.has) return undefined;
-            const desc = descriptor ?? s.descriptor;
-            if (desc.op === "get" && s.data === null) return {
-                error: notFoundError(desc.kind)
-            };
-            return {
-                has: true,
-                data: effectiveData(s.data, key)
-            };
-        }
+        const live = s && s.sid === askedAs ? s : undefined;
+        if (live?.error) return {
+            error: live.error
+        };
+        if (live && !live.has) return undefined;
         const entry = cacheEntries.get(key);
-        if (entry && entry.sid === askedAs) {
-            const desc = descriptor ?? entry.descriptor;
-            if (desc.op === "get" && entry.data === null) return {
-                error: notFoundError(desc.kind)
-            };
-            return {
-                has: true,
-                data: effectiveData(entry.data, key)
-            };
-        }
-        return undefined;
+        const src = live ?? (entry && entry.sid === askedAs ? entry : undefined);
+        if (!src) return undefined;
+        const desc = descriptor ?? src.descriptor;
+        if (desc.op === "get" && src.data === null) return {
+            error: notFoundError(desc.kind)
+        };
+        return {
+            has: true,
+            data: effectiveData(src.data, key)
+        };
     };
     const cache = {
         get (target) {
@@ -1697,6 +2288,9 @@ export function createClient(SCHEMA, options = {}) {
         updateKind (kind, update) {
             syncIdentity();
             const handles = [];
+            const rollback = ()=>{
+                for(let i = handles.length - 1; i >= 0; i--)handles[i].rollback();
+            };
             const seen = new Set();
             try {
                 for (const [key, s] of subscriptions.entries()){
@@ -1711,28 +2305,23 @@ export function createClient(SCHEMA, options = {}) {
                     }
                 }
             } catch (e) {
-                for(let i = handles.length - 1; i >= 0; i--)handles[i].rollback();
+                rollback();
                 throw e;
             }
             return {
                 settle () {
                     for (const h of handles)h.settle();
                 },
-                rollback () {
-                    for(let i = handles.length - 1; i >= 0; i--)handles[i].rollback();
-                }
+                rollback
             };
         },
         invalidate (topics) {
             if (topics === undefined) {
                 markDue(()=>true);
             } else {
-                const set = new Set(typeof topics === "string" ? [
+                markTopicsDue(typeof topics === "string" ? [
                     topics
                 ] : topics);
-                markDue((s)=>[
-                        ...s.deps
-                    ].some((d)=>set.has(d)));
             }
             if (subscriptions.size > 0 && !hidden()) kick();
         },
@@ -1749,10 +2338,7 @@ export function createClient(SCHEMA, options = {}) {
             const target = topics ?? subscribedTopics();
             const out = await syncProbe(target);
             if (out.status === 200 && out.changed.length > 0 && subscriptions.size > 0) {
-                const set = new Set(out.changed);
-                markDue((s)=>[
-                        ...s.deps
-                    ].some((d)=>set.has(d)));
+                markTopicsDue(out.changed);
                 if (!hidden()) kick();
             }
             return {
@@ -1775,13 +2361,11 @@ export function createClient(SCHEMA, options = {}) {
             }
         });
         const result = out.results?.[0];
-        if (isObject(result) && isObject(result.error)) throw toError(new Response(null, {
-            status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500
-        }), result.error);
+        if (isObject(result) && isObject(result.error)) throw readError(result.error);
         if (!isObject(result) || !("data" in result)) throw networkError("POST /_live: the answer has no result");
         return result.data;
     }
-    function query(descriptor, deps, run, refuse, keyed) {
+    function query(descriptor, deps, run, refuse, keyed, own = false, started) {
         const key = stableStringify(descriptor.op === "page" ? [
             "page",
             descriptor.args.url,
@@ -1795,7 +2379,7 @@ export function createClient(SCHEMA, options = {}) {
                 keyed
             ] : []
         ]);
-        let started;
+        started?.catch(()=>{});
         const promise = ()=>started ??= run();
         const read = {
             key,
@@ -1808,7 +2392,7 @@ export function createClient(SCHEMA, options = {}) {
                 return subscribe(key, descriptor, deps, {
                     onData: onData,
                     onError
-                }, seed);
+                }, seed, own ? run : undefined);
             },
             optimistic: (update)=>optimistic(key, update),
             [QUERY_CACHE]: cache,
@@ -1816,6 +2400,14 @@ export function createClient(SCHEMA, options = {}) {
         };
         return read;
     }
+    const abilityQuery = (op, name, input, abilityName, annotations, now = false)=>{
+        const run = (signal)=>ability(abilityName, input, annotations, undefined, signal);
+        return query({
+            op,
+            id: name,
+            args: input
+        }, [], run, undefined, undefined, true, now ? run() : undefined);
+    };
     function conditions(options) {
         const out = {};
         if (options?._rev !== undefined) out._rev = options._rev;
@@ -1842,6 +2434,7 @@ export function createClient(SCHEMA, options = {}) {
     };
     function collection(key) {
         const desc = SCHEMA.collections[key];
+        const hasRev = desc.rev ?? desc.revisions !== false;
         const path = `${API}/${seg(desc.path)}`;
         const one = (id)=>`${path}/${seg(id)}`;
         const kind = desc.ability;
@@ -1904,31 +2497,59 @@ export function createClient(SCHEMA, options = {}) {
                 offset: q.offset
             } : undefined);
         };
-        const getOne = (id, q)=>kind === undefined ? request("GET", one(id), {
-                query: listParams(q ? {
-                    with: q.with,
-                    locale: q.locale
-                } : undefined)
-            }) : ability(op("get"), {
-                id,
-                ...liveArgs(q ? {
-                    with: q.with,
-                    locale: q.locale
-                } : undefined)
+        const getQuery = (q)=>q ? {
+                with: q.with,
+                locale: q.locale
+            } : undefined;
+        const stage = (id, patch)=>ability(op("stage"), patchInput(id, patch));
+        const staged = (id)=>ability(op("staged-get"), {
+                id
             }, readonly);
+        const compare = (id)=>ability(op("staged-compare"), {
+                id
+            }, readonly);
+        const promote = (id, options)=>wrote((onRevisions)=>ability(op("staged-promote"), {
+                    id,
+                    ...options && "at" in options ? {
+                        at: options.at
+                    } : {},
+                    ...conditions(options)
+                }, {}, onRevisions), key);
+        const discard = (id, options)=>ability(op("staged-discard"), {
+                id,
+                ...conditions(options)
+            });
+        const previewLink = (id, options)=>ability(op("staged-preview"), {
+                id,
+                ...options?.ttl !== undefined ? {
+                    ttl: options.ttl
+                } : {}
+            });
+        const preview = async (id, options)=>{
+            const link = await previewLink(id, options);
+            return {
+                ...link,
+                url: link.url ?? link.api
+            };
+        };
         return {
             list,
             paginate,
             watch: (q, onRows, onError)=>list(q).subscribe(onRows, onError),
-            get: (id, q)=>query({
+            get: (id, q)=>{
+                const args = liveArgs(getQuery(q));
+                return query({
                     kind: key,
                     op: "get",
                     id,
-                    args: liveArgs(q ? {
-                        with: q.with,
-                        locale: q.locale
-                    } : undefined)
-                }, reads(q), ()=>getOne(id, q)),
+                    args
+                }, reads(q), ()=>kind === undefined ? request("GET", one(id), {
+                        query: listParams(getQuery(q))
+                    }) : ability(op("get"), {
+                        id,
+                        ...args
+                    }, readonly));
+            },
             count: (q)=>{
                 const descriptor = {
                     kind: key,
@@ -1946,16 +2567,39 @@ export function createClient(SCHEMA, options = {}) {
                         json: data,
                         onRevisions
                     }) : ability(op("create"), isObject(data) ? data : {}, {}, onRevisions), key),
-            update: (id, patch)=>wrote((onRevisions)=>kind === undefined ? request("PATCH", one(id), {
-                        json: patch,
+            update: async (id, patch, options)=>{
+                const only = writeConditions(options, patch, hasRev);
+                const { _rev, takeover, ...fields } = isObject(patch) ? patch : {};
+                return wrote((onRevisions)=>kind === undefined ? request("PATCH", one(id), {
+                        json: isObject(patch) ? {
+                            ...patch,
+                            ...only
+                        } : patch,
                         onRevisions
-                    }) : ability(op("update"), patchInput(id, patch), {}, onRevisions), key),
-            delete: (id, options)=>wrote((onRevisions)=>kind === undefined ? request("DELETE", one(id), {
+                    }) : ability(op("update"), {
+                        id,
+                        patch: fields,
+                        ...only
+                    }, {}, onRevisions), key);
+            },
+            delete: async (id, options)=>{
+                const only = writeConditions(options, undefined, hasRev);
+                const params = new URLSearchParams({
+                    ...only._rev !== undefined ? {
+                        _rev: only._rev
+                    } : {},
+                    ...only.takeover ? {
+                        takeover: "1"
+                    } : {}
+                });
+                return wrote((onRevisions)=>kind === undefined ? request("DELETE", one(id), {
+                        query: params,
                         onRevisions
                     }) : ability(op("delete"), {
                         id,
-                        ...conditions(options)
-                    }, destructive, onRevisions), key),
+                        ...only
+                    }, destructive, onRevisions), key);
+            },
             restore: (id)=>wrote((onRevisions)=>request("POST", `${one(id)}/restore`, {
                         onRevisions
                     }), key),
@@ -1991,49 +2635,80 @@ export function createClient(SCHEMA, options = {}) {
                             onRevisions
                         }), key)
             },
-            stage: (id, patch)=>ability(op("stage"), patchInput(id, patch)),
-            staged: (id)=>ability(op("staged-get"), {
-                    id
-                }, readonly),
-            compare: (id)=>ability(op("staged-compare"), {
-                    id
-                }, readonly),
-            promote: (id, options)=>wrote((onRevisions)=>ability(op("staged-promote"), {
-                        id,
-                        ...options && "at" in options ? {
-                            at: options.at
-                        } : {},
-                        ...conditions(options)
-                    }, {}, onRevisions), key),
-            discard: (id, options)=>ability(op("staged-discard"), {
-                    id,
-                    ...conditions(options)
-                }),
-            previewLink: (id, options)=>ability(op("staged-preview"), {
-                    id,
-                    ...options?.ttl !== undefined ? {
-                        ttl: options.ttl
-                    } : {}
-                })
+            stage,
+            staged: Object.assign(staged, {
+                get: staged,
+                save: stage,
+                diff: compare,
+                promote,
+                discard,
+                preview
+            }),
+            compare,
+            promote,
+            discard,
+            previewLink
         };
     }
-    const upload = (route, file, fields, filename)=>{
-        const form = new FormData();
-        form.append("file", file, filename ?? ("name" in file && typeof file.name === "string" ? file.name : "upload"));
-        for (const [k, v] of Object.entries(fields))form.append(k, v);
-        return request("POST", route, {
-            form
+    const upload = async (route, file, given, fields)=>{
+        const opts = {
+            ...given
+        };
+        const from = currentSid();
+        let visitor = !held();
+        const anonymous = visitor;
+        if (session && !held() && !hasAuthHeader) await session.ready(true, opts.signal);
+        const guest = ()=>anonymous && currentSid() === guestSid && guestFromSid === from;
+        const send = async ({ path, method, headers, body, signal })=>{
+            if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
+            const answer = ()=>request(method, route + path, {
+                    headers,
+                    form: body,
+                    signal,
+                    raw: true,
+                    anonymous: visitor
+                }).then((a)=>a?.data);
+            try {
+                return await answer();
+            } catch (e) {
+                if (hasAuthHeader || !(e instanceof SpacePressError)) throw e;
+                if (!visitor && currentSid() === from && e.code === "session_changed" && (await auth.me())?.role === "guest") {
+                    visitor = true;
+                    return answer();
+                }
+                if (!visitor || !guests || !bearerExpired(e)) throw e;
+                if (!held()) await startGuest(from).catch(()=>undefined);
+                if (!guest()) throw e;
+                visitor = false;
+                return answer();
+            }
+        };
+        return sendFile(send, file, opts, fields).catch((e)=>{
+            throw e instanceof Error && !(e instanceof SpacePressError) && e.code === "network" ? networkError(e.message) : e;
         });
     };
     const client = {
         media: {
-            list: (q)=>request("GET", `${API}/media`, {
-                    query: listParams(q)
-                }),
+            list: async (q)=>{
+                const query = listParams(q);
+                const mime = typeof q?.mime === "string" ? q.mime : "";
+                const family = /^(image|video|audio|text|application)(?:\/\*)?$/.exec(mime)?.[1];
+                if (family !== undefined) query.set("media_type", family);
+                else if (mime !== "") query.set("mime_type", mime);
+                const rows = await request("GET", `${API}/media`, {
+                    query
+                });
+                return family === undefined && mime !== "" ? rows.filter((row)=>row.mime === mime) : rows;
+            },
             get: (id)=>request("GET", `${API}/media/${seg(id)}`),
-            upload: (file, opts = {})=>upload(`${API}/media`, file, opts.alt !== undefined ? {
-                    alt: opts.alt
-                } : {}, opts.filename),
+            upload: (file, opts = {})=>upload(`${API}/media`, file, opts, {
+                    ...opts.alt !== undefined ? {
+                        alt: opts.alt
+                    } : {},
+                    ...opts.title !== undefined ? {
+                        title: opts.title
+                    } : {}
+                }),
             update: (id, patch)=>request("PATCH", `${API}/media/${seg(id)}`, {
                     json: patch
                 }),
@@ -2042,25 +2717,32 @@ export function createClient(SCHEMA, options = {}) {
         files: Object.fromEntries(SCHEMA.buckets.map((bucket)=>[
                 bucket,
                 {
-                    upload: (file, opts = {})=>upload(`${API}/files/${seg(bucket)}`, file, {}, opts.filename),
+                    upload: (file, opts = {})=>upload(`${API}/files/${seg(bucket)}`, file, opts),
                     get: (id)=>request("GET", `${API}/files/${seg(bucket)}/${seg(id)}`),
                     delete: (id)=>request("DELETE", `${API}/files/${seg(bucket)}/${seg(id)}`)
                 }
             ])),
         actions: Object.fromEntries(SCHEMA.actions.map((name)=>{
             const meta = SCHEMA.abilities.actions[name];
+            const run = (input)=>wrote((onRevisions)=>ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions));
+            const read = (input)=>abilityQuery("action", name, isObject(input) ? input : {}, meta.ability, meta);
             return [
                 name,
-                (input)=>wrote((onRevisions)=>ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions))
+                meta.readonly ? Object.assign(run, {
+                    [READ]: read
+                }) : run
             ];
         })),
         globals: Object.fromEntries(SCHEMA.globals.map((name)=>{
             const k = SCHEMA.abilities.globals[name];
+            const get = (now)=>abilityQuery("global", name, {}, `global-${k}-get`, readonly, now);
             return [
                 name,
                 {
-                    get: ()=>ability(`global-${k}-get`, {}, readonly),
-                    update: (patch)=>ability(`global-${k}-update`, isObject(patch) ? patch : {})
+                    get: Object.assign(()=>get(true), {
+                        [READ]: ()=>get(false)
+                    }),
+                    update: (patch)=>wrote((onRevisions)=>ability(`global-${k}-update`, isObject(patch) ? patch : {}, {}, onRevisions), `global:${name}`)
                 }
             ];
         })),
@@ -2090,6 +2772,7 @@ const pageReads = new WeakMap();
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
+const READ = Symbol.for("sp/read");
 export function pageRead(client, url, region, deps) {
     const read = pageReads.get(client) ?? (()=>{
         throw new TypeError("pageRead() needs a client from createClient()");
@@ -2119,7 +2802,7 @@ function watchWith(hub, collections, read, onResult, onError) {
                     const value = await read();
                     if (!stopped) onResult(value);
                 } catch (e) {
-                    if (!stopped) onError?.(e instanceof SpacePressError ? e : networkError(String(e)));
+                    if (!stopped) onError?.(asError(e));
                 }
             }while (again && !stopped)
         } finally{
@@ -2210,6 +2893,11 @@ function wordPressError(wpCode, message, givenStatus, body, data) {
             pointer
         } : {}
     });
+}
+function readError(error) {
+    return toError(new Response(null, {
+        status: typeof error.status === "number" && error.status >= 400 ? error.status : 500
+    }), error);
 }
 function toError(res, body) {
     if (isObject(body) && typeof body.code === "string" && typeof body.detail !== "string" && typeof body.message === "string") {

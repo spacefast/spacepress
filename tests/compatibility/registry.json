@@ -354,7 +354,7 @@
       "id": "uri-encoding",
       "status": "supported",
       "evidence": "tests/compiler_contracts.rs",
-      "guidance": "encodeURI and encodeURIComponent accept one string in configuration and handlers. Component punctuation is preserved; whole-URI delimiters are preserved only by encodeURI. Values must be valid Unicode scalar strings.",
+      "guidance": "encodeURI and encodeURIComponent accept one string in configuration and handlers. Component punctuation is preserved; whole-URI delimiters are preserved only by encodeURI. Values must be valid Unicode scalar strings. decodeURI and decodeURIComponent reverse them; decodeURI keeps the escapes of whole-URI delimiters. A malformed escape throws URIError at runtime and fails the build in configuration.",
       "test": "uri_vectors_agree_in_node_pure_evaluation_and_generated_php"
     },
     {
@@ -776,7 +776,7 @@
       "status": "supported",
       "evidence": "tests/compiler_contracts.rs",
       "test": "host_globals_match_node_through_generated_php",
-      "guidance": "Handlers use the standard host forms, type-checked by @types/node: the global fetch(url, { method, headers, body, redirect }) with a Response (status, statusText, ok, url, redirected, bodyUsed, headers.get/has/forEach, text(), json()), Headers and URLSearchParams; process.env.NAME and process.env[\"NAME\"] (string | undefined); the Web Crypto global; and the Node built-in modules (see node-modules). They lower in src/compile/host.rs onto SpacePress\\Fetch (HTTPS-only egress policy), SpacePress\\Env, SpacePress\\Crypto and SpacePress\\Node\\Module."
+      "guidance": "Handlers use the standard host forms, type-checked by @types/node: the global fetch(url, { method, headers, body, redirect }) with a Response (status, statusText, ok, url, redirected, bodyUsed, headers.get/has/forEach, text(), json()), Headers and URLSearchParams; `const { status, headers } = response` reads those properties by name, without a `...rest`; process.env.NAME and process.env[\"NAME\"] (string | undefined); the Web Crypto global; and the Node built-in modules (see node-modules). They lower in src/compile/host.rs onto SpacePress\\Fetch (HTTPS-only egress policy), SpacePress\\Env, SpacePress\\Crypto and SpacePress\\Node\\Module."
     },
     {
       "id": "node-modules",
@@ -804,7 +804,7 @@
       "status": "supported",
       "evidence": "tests/compiler_contracts.rs",
       "test": "node_keys_match_node_through_generated_php",
-      "guidance": "KeyObject imports and exports RSA, P-256, P-384, and Ed25519 keys. RSA key generation supports up to 4096 bits and uses public exponent 65537. PHP 8.5 is required for RSA-PSS and OAEP digests other than SHA-1. OpenSSL 3.2 or later is required for PKCS#1 v1.5 private decryption. Encrypted PEMs and custom OAEP labels are unavailable."
+      "guidance": "KeyObject imports and exports RSA, P-256, P-384, and Ed25519 keys. RSA key generation supports up to 4096 bits and uses public exponent 65537. OpenSSL 3.2 or later is required for PKCS#1 v1.5 private decryption. Encrypted PEMs and custom OAEP labels are unavailable."
     },
     {
       "id": "node-crypto-ciphers",

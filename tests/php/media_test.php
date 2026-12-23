@@ -74,6 +74,48 @@ $upload = static fn ( string $file, string $name ) => $wp->call(
 );
 
 [$s, $img] = $upload( $png( 400, 200 ), 'wide.png' );
+[$s2, $titled] = $wp->call(
+	'POST',
+	'/media',
+	null,
+	'author',
+	files: array(
+		'file' => array(
+			'name'     => 'titled.png',
+			'tmp_name' => $png( 40, 20 ),
+			'error'    => UPLOAD_ERR_OK,
+		),
+	),
+	form: array(
+		'title' => " A <b>\"wide\"</b>\n one ",
+		'alt'   => 'Red and blue',
+	)
+);
+eq( 'an upload takes its title, as one line of plain text, and its alt', array( $s2, get_post( $titled['id'] )->post_title, $titled['alt'] ), array( 201, 'A "wide" one', 'Red and blue' ) );
+eq( 'without a title the file names the attachment', get_post( $img['id'] )->post_title, 'wide' );
+$untitled = new class() implements \SpacePress\Media {
+	public array $received = array();
+	public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null ): array {
+		$this->received = func_get_args();
+		return array( 'id' => 1 );
+	}
+	public function get( int $id ): ?array {
+		return null;
+	}
+	public function getMany( array $ids ): array {
+		return array();
+	}
+	public function list( array $opts ): array {
+		return array();
+	}
+	public function delete( int $id ): void {}
+	public function update( int $id, array $patch ): ?array {
+		return null;
+	}
+};
+$db       = \SpacePress\db();
+$row      = ( new \SpacePress\Db( $db->store(), $db->schema(), $untitled ) )->mediaUpload( '/tmp/a.png', 'a.png', 'Red', null, 'A title' );
+eq( 'a Media implementation that takes no title still stores the upload', array( $row, $untitled->received ), array( array( 'id' => 1 ), array( '/tmp/a.png', 'a.png', null, 'Red' ) ) );
 $base      = substr( $img['url'], 0, -4 );
 eq(
 	'upload returns every configured size; a size the original fits is the original',

@@ -115,7 +115,7 @@ Module results are checked JavaScript values. Use a scalar assertion such as `as
 
 For Bun-style binary operations, import `bytes` from `spacepress/server`. `bytes.xxHash32(input, seed?)` returns an unsigned 32-bit checksum and accepts an unsigned 32-bit integer seed. Use `bytes.deflateSync` and `bytes.inflateSync` for raw DEFLATE, or `bytes.gzipSync` and `bytes.gunzipSync` for gzip. They take a string, ArrayBuffer, or byte view and return a plain Uint8Array. Compression uses default settings, decompression reads one stream, and output is capped at 16 MiB. Use `node:zlib` for compression options and concatenated gzip members.
 
-RSA-PSS and OAEP digests other than SHA-1 require PHP 8.5. The compatibility reference lists the supported operations, input limits, and differences from Node. [Tested compiler compatibility](/docs/reference/language-support#node-modules)
+The compatibility reference lists the supported operations, input limits, and differences from Node. [Tested compiler compatibility](/docs/reference/language-support#node-modules)
 
 ## Background jobs
 
@@ -265,23 +265,57 @@ or file contents, verify the caller can read that file. Anyone holding
 the download URL can use it until it expires or the file is retired.
 </Warning>
 
-### Delegate one upload
+### Continue an interrupted upload
 
-For an ordinary upload, use `client.files.attachments.upload(file)`. If a
-separate uploader needs to send bytes without a WordPress session, give it
-a signed PUT URL. A signed-in site member with a role and the bucket's
-`create` permission requests the URL. This example uses a same-origin
-WordPress REST nonce and the default API namespace.
+`client.files.attachments.upload(file)` and `client.media.upload(file)` continue after a dropped connection from the bytes the site already has, and store the file once. Options report progress, stop the upload, and name it so that it can continue later:
 
 ```ts
-async function requestUpload(file: File, nonce: string) {
+const uploadId = crypto.randomUUID(); // keep it with the file
+const stop = new AbortController();
+
+const saved = await client.files.attachments.upload(file, {
+  uploadId,
+  signal: stop.signal,
+  onProgress: ({ loaded, total }) => showProgress(loaded / total),
+});
+```
+
+Call it again with the same `uploadId` and file to continue, also after a page reload. Over plain HTTP a new call sends the file from the start, because the browser can check that it is the same file only over HTTPS. If the file was already stored, you get that file back. Unfinished parts are kept for 24 hours after the last one arrived. Progress moves once per part.
+
+The bucket's `create` rule, `maxBytes` and quota apply when the upload starts, to every part, and when the file is stored. `maxBytes` is the real limit: it also applies where PHP's `upload_max_filesize` is lower. Set it with that in mind for a bucket that anyone may upload to. Media files keep the limit WordPress shows on its upload screen.
+
+An upload belongs to the account that began it: after another sign-in it fails with `409` and the code `session_changed`. A signed-out visitor is known only by the `uploadId`, so keep it secret and use a new one for each file.
+
+Unfinished uploads may take 10 GB of a site's disk together, and a quarter of that for one visitor. Visitors without an account of their own share half of it. A site plugin can change the total with the `sp_uploads_partial_bytes` filter.
+
+### Delegate one upload
+
+For an ordinary upload, use `client.files.attachments.upload(file)`, also from
+a [static page or PWA](/docs/integrations/astro-and-clients#static-pages-and-pwas). If a
+separate uploader needs to send bytes without a WordPress session, give it
+a signed PUT URL. A signed-in site member with a role and the bucket's
+`create` permission requests the URL. On the site's own pages, the generated
+client's `sessionFetch` sends that request as the signed-in member. This
+example uses the default API namespace.
+
+```ts
+import { createSession, sessionFetch } from "./sp/_generated/client";
+
+const session = createSession({
+  me: () => "/wp-json/spacepress/v1/me",
+  error: (status, code, detail) => new Error(detail),
+});
+if (!session) throw new Error("Open this page on the site itself");
+const memberFetch = sessionFetch(session);
+
+async function requestUpload(file: File) {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   const sha256 = Array.from(new Uint8Array(digest), byte =>
     byte.toString(16).padStart(2, "0")
   ).join("");
-  const response = await fetch("/wp-json/spacepress/v1/files/attachments/upload", {
+  const response = await memberFetch("/wp-json/spacepress/v1/files/attachments/upload", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-WP-Nonce": nonce },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ filename: file.name, size: file.size, sha256 }),
   });
   if (!response.ok) throw new Error(`Upload request failed (${response.status})`);

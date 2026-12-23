@@ -27,7 +27,12 @@ final class Operations {
 						'name'        => "$app/$name",
 						'op'          => 'action',
 						'agents'      => false,
-						'spacepress'  => array( 'store' => true ),
+						// The admin's order screen runs this one. Its own rule still asks for a store manager.
+						'client'      => 'complete-order' === $name,
+						'spacepress'  => array(
+							'store'  => true,
+							'orders' => 'complete-order' === $name,
+						),
 						'label'       => ucfirst( str_replace( '-', ' ', $name ) ),
 						'description' => 'Update a native WooCommerce record.',
 						'input'       => $shapes[ $name ]['input'],

@@ -136,21 +136,20 @@ function firstJobsTransactionCases( string $job, array $input ): array {
 		wp_cache_delete( $group, 'action_scheduler_groups' );
 	}
 
-	// 4. A crash right after COMMIT: no commit callback runs (the first one stands for the process dying).
-	$id = null;
-	try {
-		$db->transaction(
-			static function () use ( $enqueue, &$id ): void {
-				\SpacePress\Extensions::afterCommit( static fn () => throw new \RuntimeException( 'first test crash after commit' ) );
-				$id = $enqueue();
-			}
-		);
-	} catch ( \RuntimeException $e ) {
-		if ( $e->getMessage() !== 'first test crash after commit' ) {
-			throw $e;
+	// 4. A crash right after COMMIT, before any commit callback: what the first callback finds is what it leaves.
+	$id   = null;
+	$left = null;
+	$db->transaction(
+		static function () use ( $enqueue, $state, $actions, &$id, &$left ): void {
+			\SpacePress\Extensions::afterCommit(
+				static function () use ( $state, $actions, &$id, &$left ): void {
+					$left = array( $state( $id ), $actions( $id ) );
+				}
+			);
+			$id = $enqueue();
 		}
-	}
-	$out[] = array( 'a crash between commit and any commit callback loses no job: its action committed with it', array( $state( $id ), $actions( $id ) ), array( 'pending', array( "pending $group" ) ) );
+	);
+	$out[] = array( 'a crash between commit and any commit callback loses no job: its action committed with it', $left, array( 'pending', array( "pending $group" ) ) );
 
 	// Leave nothing queued: these jobs are the cases' own.
 	foreach ( $queued as $id ) {

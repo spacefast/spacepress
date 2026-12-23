@@ -307,7 +307,7 @@ fn sync_pass(project: &Path, client: &Client, flags: &Flags, options: &Options) 
     let mut report = Report::new(project);
     let mut schema = None;
     let result = match &flags.mode {
-        Mode::Resolve(uid) => apply::resolve(project, client, uid, &mut report),
+        Mode::Resolve(uid) => apply::resolve(project, client, uid, &flags.only, &mut report),
         _ => apply::schema(client, &mut report)
             .and_then(|s| apply::run_with_schema(project, client, options, &mut report, schema.insert(s))),
     };

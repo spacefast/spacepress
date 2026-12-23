@@ -259,6 +259,27 @@ $refund = wc_create_refund(
 check( 'Woo accepts the restocking refund', $refund instanceof WC_Order_Refund, $refund );
 eq( 'a restocking refund is logged as a return', array( wc_get_product( $id )->get_stock_quantity(), array_slice( $moves(), 3 ) ), array( 2, array( array( 'sale', -1.0, $refunded->get_id() ), array( 'return', 1.0, $refunded->get_id() ) ) ) );
 
+// The admin's order screen runs complete-order at core's run route. It stays out of discovery, and the stock step has no route.
+$runRoute = static function ( string $ability, array $input, ?string $as ) use ( $site ): int {
+	$site->actAs( $as );
+	$request = new WP_REST_Request( 'POST', "/wp-abilities/v1/abilities/drive-store/$ability/run" );
+	$request->set_header( 'Content-Type', 'application/json' );
+	$request->set_body( json_encode( array( 'input' => $input ) ) );
+	return rest_do_request( $request )->get_status();
+};
+$waiting = wc_create_order();
+$waiting->update_status( 'processing' );
+$waitingId = $waiting->get_id();
+$status    = static function () use ( $waitingId ): string {
+	clean_post_cache( $waitingId );
+	return wc_get_order( $waitingId )->get_status();
+};
+eq( 'a visitor cannot complete an order', array( $runRoute( 'complete-order', array( 'id' => $waitingId ), null ), $status() ), array( 401, 'processing' ) );
+eq( 'nor can an editor', array( $runRoute( 'complete-order', array( 'id' => $waitingId ), 'editor' ), $status() ), array( 403, 'processing' ) );
+eq( 'the store manager can', array( $runRoute( 'complete-order', array( 'id' => $waitingId ), 'admin' ), $status() ), array( 200, 'completed' ) );
+eq( 'and completing it again is safe', $runRoute( 'complete-order', array( 'id' => $waitingId ), 'admin' ), 200 );
+eq( 'the stock step still has no run route', $runRoute( 'increase-product-stock', array( 'id' => $id, 'quantity' => 1 ), 'admin' ), 404 );
+
 // The stock ability checks its own input: an action's abilities.call() skips core's REST argument check.
 $site->actAs( 'admin' );
 $increase = static function ( array $input ): array {
@@ -466,6 +487,7 @@ $scope(
 );
 eq( 'without the personal grant an agent is offered restocking, and no tool that reads or completes orders', $tools(), array( 200, array( 'drive-store-drives-list', 'drive-store-restock' ) ) );
 eq( 'the order tools it is not offered are refused when called', array( $run( 'pending-orders' )[0], $run( 'mark-shipped', array( 'order' => $orderId ) )[0], $list( 'orders-list' )[0] ), array( 403, 403, 403 ) );
+eq( 'nor can it complete an order through the admin\'s own ability', $run( 'complete-order', array( 'id' => $orderId ) )[0], 403 );
 eq( 'and what it is offered runs', $list( 'drives-list' )[0], 200 );
 // Every other place abilities are listed or described leaves out the same ones.
 eq( 'core\'s abilities list leaves them out too, and WooCommerce\'s own', $listed(), array( 200, $openAbilities, false ) );
@@ -483,6 +505,7 @@ $every = array( ...$openAbilities, ...$orderAbilities );
 sort( $every );
 eq( 'with the personal grant the order tools are offered', $tools(), array( 200, array( 'drive-store-drives-list', 'drive-store-mark-shipped', 'drive-store-orders-get', 'drive-store-orders-list', 'drive-store-pending-orders', 'drive-store-restock' ) ) );
 eq( 'and run', array( $run( 'pending-orders' )[0], $list( 'orders-list' )[0] ), array( 200, 200 ) );
+eq( 'and complete-order runs, to be refused here for the order\'s own status', array( $run( 'complete-order', array( 'id' => $orderId ) )[0], $run( 'complete-order', array( 'id' => $orderId ) )[1]['code'] ?? null ), array( 409, 'sp_order_not_processing' ) );
 eq( 'core\'s abilities list shows them, and still none of WooCommerce\'s own', $listed(), array( 200, $every, false ) );
 eq( 'each one is described', $described( $every ), array_fill_keys( $every, 200 ) );
 eq( 'discover-abilities shows them', $discovered(), array( false, $every, false ) );

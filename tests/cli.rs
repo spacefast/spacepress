@@ -474,6 +474,70 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
 }
 
 #[test]
+fn push_names_the_php_a_server_lacks_before_it_changes_anything() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config");
+    let project = work.path().join("project");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("spacepress.config.ts"), CONFIG).unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    std::fs::write(
+        config.join("sites.json"),
+        serde_json::json!({ "sites": { &site: {
+            "rest": format!("{site}/wp-json"), "user": "alice", "password": "abcd efgh ijkl mnop"
+        } } })
+        .to_string(),
+    )
+    .unwrap();
+    // An older plugin on PHP 8.4, whose own minimum the server still meets, with a build live.
+    let answer = serde_json::json!({
+        "protocol": 1, "plugin": "1.0.1", "pluginHash": "older", "php": "8.4.27", "wordpress": "7.2.1",
+        "server": [], "live": { "build": "b".repeat(64) }
+    })
+    .to_string();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            seen.lock().unwrap().push(lines.next().unwrap().unwrap());
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        }
+    });
+    for args in [&["push", "--site", &site][..], &["push", "--site", &site, "--dry-run"]] {
+        let out = first()
+            .args(args)
+            .current_dir(&project)
+            .env("SP_CONFIG_DIR", &config)
+            .env_remove("SP_APP_PASSWORD")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            text(&out.stderr),
+            format!(
+                "{site} can't run SpacePress: it needs PHP 8.5 (found 8.4.27). That is changed on the server, not by a deployment.\n"
+            )
+        );
+    }
+    assert_eq!(
+        *requests.lock().unwrap(),
+        ["GET /wp-json/spacepress-deploy/v1/site HTTP/1.1"; 2]
+    );
+}
+
+#[test]
 fn logout_revokes_remote_application_password_before_forgetting_local_credential() {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
@@ -736,7 +800,7 @@ export default defineConfig({ name: "quietwarn", seed: true });
 }
 
 /// `spacepress <site cmd> --site @lane` and `wp @lane spacepress <site cmd>` on one real WordPress: the same
-/// stdout, the same exit status. Needs PHP 8.2+ with pdo_sqlite and network for the pinned
+/// stdout, the same exit status. Needs PHP 8.5+ with pdo_sqlite and network for the pinned
 /// downloads (cached in tests/wp/cache), as tests/sync.rs does.
 #[test]
 fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
@@ -1528,6 +1592,147 @@ fn mcp_schema_reports_page_and_handler_guards() {
     }
     assert_eq!(route("/signed")["signed"], true);
     mcp.finish();
+}
+
+/// `check --fix --json` fixes the files first, so the document describes the project as it now is.
+#[test]
+fn check_fix_json_applies_the_fixes_before_it_reports() {
+    let project = tempfile::tempdir().unwrap();
+    let config = project.path().join("spacepress.config.ts");
+    let source = format!("{CONFIG}const about = \"Built on Wordpress\";\n");
+    let mistyped = "const probe = { a: \"x\" } satisfies { a: number };\n";
+    let check = |flags: &[&str]| {
+        let out = first().arg("check").arg(project.path()).args(flags).output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+        (out.status.code(), report)
+    };
+    std::fs::write(&config, &source).unwrap();
+    let (code, report) = check(&["--json"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), source);
+
+    for flags in [["--json", "--fix"], ["--fix", "--json"]] {
+        std::fs::write(&config, &source).unwrap();
+        let (code, report) = check(&flags);
+        assert_eq!(code, Some(0), "{report}");
+        assert!(report.get("warnings").is_none(), "{report}");
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            source.replace("Wordpress", "WordPress")
+        );
+    }
+
+    // What a fix can't repair is still reported, for the fixed text.
+    std::fs::write(&config, format!("{source}{mistyped}")).unwrap();
+    let (code, report) = check(&["--fix", "--json"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["typeDiagnostics"][0]["code"], "TS2322", "{report}");
+    assert!(report.get("warnings").is_none(), "{report}");
+    assert!(std::fs::read_to_string(&config).unwrap().contains("WordPress"));
+
+    // As without --json, a project that doesn't compile is reported and left as it is.
+    let broken = source.replace("title: f.text()", "title: nothing()");
+    std::fs::write(&config, &broken).unwrap();
+    let (code, report) = check(&["--fix", "--json"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
+}
+
+/// A fix that can't be written leaves its file whole, and the one JSON document names the file and
+/// the ones already changed.
+#[cfg(unix)]
+#[test]
+fn check_fix_reports_a_file_it_cannot_write_and_leaves_it_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = tempfile::tempdir().unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let (copy, config) = (
+        project.path().join("sp/copy.ts"),
+        project.path().join("spacepress.config.ts"),
+    );
+    std::fs::create_dir(project.path().join("sp")).unwrap();
+    let small = "export const about = \"Built on Wordpress\";\n";
+    // Over the 1 KiB a file may grow to below, as on a disk that fills up.
+    let large = format!(
+        "import {{ about }} from \"./sp/copy\";\n{CONFIG}export const lines = [about, \"Wordpress\"];\n// {}\n",
+        "x".repeat(4000)
+    );
+    let run = |flags: &str, limit: &str| {
+        let script = format!("trap '' XFSZ; ulimit -f {limit}; exec \"$0\" check \"$1\" --fix {flags}");
+        let mut command = Command::new("bash");
+        command.args(["-c", &script, env!("CARGO_BIN_EXE_spacepress")]);
+        command.arg(project.path()).output().unwrap()
+    };
+    let reset = || {
+        let _ = std::fs::remove_file(&copy);
+        std::fs::write(&copy, small).unwrap();
+        std::fs::write(&config, &large).unwrap();
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o664)).unwrap();
+    };
+    let fixed = small.replace("Wordpress", "WordPress");
+
+    for flags in ["--json", ""] {
+        reset();
+        let out = run(flags, "1");
+        assert_eq!(out.status.code(), Some(1), "{}{}", text(&out.stdout), text(&out.stderr));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), fixed);
+        assert_eq!(mode(&copy), 0o664);
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            large,
+            "the file is as it was"
+        );
+        let said = if flags.is_empty() {
+            assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+            text(&out.stderr)
+        } else {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+            assert_eq!(report["schema"], "spacepress-diagnostics", "{report}");
+            assert_eq!(report["ok"], false, "{report}");
+            let diagnostic = &report["diagnostics"][0];
+            format!("{} {}", diagnostic["message"], diagnostic["help"])
+        };
+        assert!(
+            said.contains("couldn't apply lint fixes: spacepress.config.ts: "),
+            "{said}"
+        );
+        assert!(said.contains("already changed: sp/copy.ts"), "{said}");
+    }
+
+    // A read-only file stays as its author set it.
+    reset();
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&copy).is_err() {
+        let out = run("--json", "unlimited");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!((out.status.code(), &report["ok"]), (Some(1), &false.into()), "{report}");
+        let message = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains("lint fixes: sp/copy.ts: "), "{report}");
+        assert!(
+            report["diagnostics"][0]["help"].is_null(),
+            "nothing was changed: {report}"
+        );
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), small);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), large);
+    }
+
+    // A linked file is fixed at its target: the link stays a link, and another hard link sees the fix.
+    reset();
+    std::fs::create_dir(project.path().join("sp/words")).unwrap();
+    let target = project.path().join("sp/words/copy.ts");
+    let other = project.path().join("sp/words/other.txt");
+    std::fs::rename(&copy, &target).unwrap();
+    std::fs::hard_link(&target, &other).unwrap();
+    std::os::unix::fs::symlink("words/copy.ts", &copy).unwrap();
+    let out = run("--json", "unlimited");
+    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(std::fs::symlink_metadata(&copy).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), fixed);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), fixed);
 }
 
 #[test]
@@ -2837,7 +3042,7 @@ fn add_names_its_modules_when_the_module_is_missing_or_unknown() {
 
 /// The example's access rules on a real WordPress, over HTTP: reading and writing tasks needs an
 /// account, anyone with one changes a task only while it is open, and an editor changes any.
-/// Needs PHP 8.2+ with pdo_sqlite, curl, and network for the pinned downloads (cached in
+/// Needs PHP 8.5+ with pdo_sqlite, curl, and network for the pinned downloads (cached in
 /// tests/wp/cache), as the site test above does.
 #[test]
 fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {

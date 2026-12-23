@@ -42,6 +42,9 @@ add_action( 'init', static function (): void {
 		add_filter( 'sp_image_cache_dir', static fn () => dirname( WP_CONTENT_DIR ) . '/other-host' );
 	}
 	add_filter( 'sp_image_allowed', static fn ( $allow, $page, $path ) => $allow && '/blog/notes/hello/' === $page && $image === $path && ! isset( $_SERVER['HTTP_X_PRIVATE'] ), 10, 3 );
+	if ( isset( $_SERVER['HTTP_X_ASKED'] ) ) {
+		nocache_headers();
+	}
 	Images::serve(
 		$image,
 		'/blog/notes/hello/',
@@ -65,6 +68,9 @@ add_action( 'init', static function (): void {
 						throw new \SpacePress\Wp\DbError( 'simulated database failure' );
 					}
 				};
+			}
+			if ( isset( $_SERVER['HTTP_X_ASKS'] ) ) {
+				nocache_headers();
 			}
 			if ( isset( $_SERVER['HTTP_X_REVOKE'] ) ) {
 				$_SERVER['HTTP_X_DENIED'] = '1';
@@ -231,6 +237,10 @@ eq( 'unrecorded bytes were not published', $fetch( '' )[0], 503 );
 eq( 'a failed read-index write cannot return a superseded render', $fetch( $white, array( 'X-Fail: record', 'X-Race: yes' ) )[0], 503 );
 eq( 'a generation that cannot be validated discards the render', $fetch( $white, array( 'X-Fail: generation' ) )[0], 503 );
 eq( 'build revision selects fresh bytes', $fetch( $white, array( 'X-Build: next' ) )[1], $white );
+eq( 'a template that asks for no caching is drawn', $fetch( $black, array( 'X-Build: asks', 'X-Asks: yes' ) )[1], $black );
+eq( 'and drawn again for the next request', $fetch( $white, array( 'X-Build: asks', 'X-Asks: yes' ) )[1], $white );
+eq( 'a request that asked first is drawn too', $fetch( $white, array( 'X-Asked: yes' ) )[1], $white );
+eq( 'and a purge stops it as any other', $fetch( $white, array( 'X-Asked: yes', 'X-Race: yes' ) )[0], 503 );
 eq( 'untracked inputs bypass the cache', $fetch( $black, array( 'X-Untracked: yes' ) ), $first );
 eq( 'untracked renders are never reused', $fetch( $white, array( 'X-Untracked: yes' ) )[1], $white );
 eq( 'truncated renderer output is rejected', $fetch( substr( $black, 0, -1 ) )[0], 503 );

@@ -67,7 +67,7 @@ final class RoutePages {
 			return;
 		}
 		$self = self::$instance = new self( $plugin, $routes ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		// After the app's post types (0) and its migrations (1), beside ContentPages (2). A managed
+		// After the app's post types (0) and its migrations (1). A managed
 		// build reconciles from initialize ({@see install()}); its edit protection below is registered
 		// on every request either way.
 		if ( Runtime::installs() ) {
@@ -110,8 +110,6 @@ final class RoutePages {
 		return ucfirst( str_replace( array( '-', '_' ), ' ', $last ) );
 	}
 
-	// ------------------------------------------------------------------ state
-
 	private function option(): string {
 		return 'sp_' . $this->plugin->schema->name() . '_route_pages';
 	}
@@ -145,8 +143,6 @@ final class RoutePages {
 
 		return is_string( $route ) && isset( $this->routes[ $route ] ) ? $route : null;
 	}
-
-	// ------------------------------------------------------------------ reconciling
 
 	/** Reconciles now, for a managed build's initialize; nothing without route Pages. */
 	public static function install(): void {
@@ -322,13 +318,13 @@ final class RoutePages {
 		}
 	}
 
-	/** A Page this app wrote for the route before the site lost its record of it. */
+	/** A Page this app wrote for the route before the site lost its record of it. The database may ignore capitals. */
 	private function adopt( string $id ): ?\WP_Post {
 		$found = get_posts(
 			array(
 				'post_type'              => 'page',
 				'post_status'            => array( 'publish', 'private', 'draft', 'pending', 'trash' ),
-				'numberposts'            => 1,
+				'numberposts'            => -1,
 				'orderby'                => 'ID',
 				'order'                  => 'ASC',
 				'suppress_filters'       => true,
@@ -347,7 +343,13 @@ final class RoutePages {
 			)
 		);
 
-		return $found[0] ?? null;
+		foreach ( $found as $post ) {
+			if ( get_post_meta( $post->ID, self::META, true ) === $id ) {
+				return $post;
+			}
+		}
+
+		return null;
 	}
 
 	/** Another published Page at this path, or a front page the site chose that isn't this app's. */
@@ -370,8 +372,6 @@ final class RoutePages {
 
 		return null;
 	}
-
-	// ------------------------------------------------------------------ code ownership
 
 	/** @param list<string> $caps */
 	public function lock( array $caps, string $cap, int $user, array $args ): array {
@@ -450,8 +450,6 @@ final class RoutePages {
 		return $args;
 	}
 
-	// ------------------------------------------------------------------ URLs
-
 	public function link( string $link, int $post ): string {
 		$route = $this->routeOf( $post );
 
@@ -474,7 +472,8 @@ final class RoutePages {
 		$base  = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
 		$path  = '' !== $base && str_starts_with( $have, $base ) ? ( '/' . ltrim( substr( $have, strlen( $base ) ), '/' ) ) : $have;
 		$query = wp_unslash( array_filter( $_GET, 'is_string' ) );
-		$own   = array_intersect_key(
+		// The front page can declare one of these names for itself.
+		$own = '/' === $path && ! AppRouter::wordPressHomeQuery( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ) ? array() : array_intersect_key(
 			$query,
 			array(
 				'page_id'  => 1,

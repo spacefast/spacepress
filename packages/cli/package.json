@@ -1,6 +1,6 @@
 {
   "name": "spacepress",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "The SpacePress compiler and local WordPress development command, without a Rust toolchain",
   "license": "MIT",
   "homepage": "https://github.com/spacefast/spacepress/tree/main/packages/cli#readme",
@@ -24,6 +24,10 @@
     "./admin": {
       "types": "./types/admin.d.ts"
     },
+    "./styles": {
+      "types": "./types/styles.d.ts",
+      "default": "./types/stubs/styles.mjs"
+    },
     "./server": {
       "types": "./types/server.d.ts",
       "browser": "./types/stubs/server.mjs",
@@ -44,6 +48,16 @@
       "import": "./client/react.mjs",
       "default": "./client/react.mjs"
     },
+    "./interactive": {
+      "types": "./types/interactive.d.ts",
+      "browser": "./types/stubs/interactive.mjs",
+      "default": "./types/stubs/interactive.mjs"
+    },
+    "./ui": {
+      "types": "./types/ui.d.ts",
+      "import": "./ui/index.mjs",
+      "default": "./ui/index.mjs"
+    },
     "./danger": {
       "types": "./types/danger.d.ts"
     },
@@ -55,14 +69,14 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["bin", "client", "lib", "types", "LICENSE", "README.md"],
+  "files": ["bin", "client", "lib", "types", "ui", "LICENSE", "README.md"],
   "peerDependencies": { "react": "^18.0.0 || ^19.0.0" },
   "peerDependenciesMeta": { "react": { "optional": true } },
   "optionalDependencies": {
-    "@spacepress/cli-darwin-arm64": "1.0.1",
-    "@spacepress/cli-darwin-x64": "1.0.1",
-    "@spacepress/cli-linux-arm64": "1.0.1",
-    "@spacepress/cli-linux-x64": "1.0.1"
+    "@spacepress/cli-darwin-arm64": "1.1.0",
+    "@spacepress/cli-darwin-x64": "1.1.0",
+    "@spacepress/cli-linux-arm64": "1.1.0",
+    "@spacepress/cli-linux-x64": "1.1.0"
   },
   "scripts": {
     "prepack": "node scripts/prepare.mjs",

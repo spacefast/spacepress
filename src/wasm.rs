@@ -326,7 +326,7 @@ fn compile_request(request: Request) -> String {
         // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
             .map_err(|d| vec![d])
-            .and_then(|()| pipeline::build(&project, &program, previous, |_| None))
+            .and_then(|()| pipeline::build(&project, &program, previous))
             .and_then(|built| {
                 if !program.browser_imports.routes.is_empty() {
                     let packaged: BTreeMap<_, _> = public.iter().map(|(name, bytes)| (name.as_str(), bytes)).collect();
@@ -396,11 +396,7 @@ fn compile_request(request: Request) -> String {
                 version: p.version,
             })
             .collect();
-            let client = built
-                .client_files
-                .into_iter()
-                .map(|(name, bytes)| (name, String::from_utf8_lossy(&bytes).into_owned()))
-                .collect();
+            let client = built.client_text();
             let output = Output {
                 route_paths: built
                     .schema
@@ -539,7 +535,6 @@ pub fn operation(operation: &str, request: &str) -> String {
                                     previous.frozen = request["frozen"].as_bool().unwrap_or(false);
                                     Ok(previous)
                                 },
-                                |_| None,
                                 pipeline::BuildOptions { emit: false },
                             )
                         });
@@ -1136,6 +1131,62 @@ export const badGlobals = query({ access: "anyone" }, async () => {
             assert_eq!(response["check"]["ok"], false);
             assert!(response["output"].is_null());
         }
+    }
+
+    /// `sf check` captures a clean checkout, before any browser build: that an entry, a stylesheet and a
+    /// React block have no built files yet is no error there. A capture to publish still needs them.
+    #[test]
+    fn a_check_of_a_clean_checkout_needs_no_built_browser_files() {
+        let entry = "import \"./head.client.ts\";";
+        let style = "import \"./page.css\";";
+        let mut refused = Vec::new();
+        for (imports, block) in [
+            (entry.to_string(), false),
+            (style.to_string(), false),
+            (String::new(), true),
+            (format!("{entry}\n{style}"), true),
+        ] {
+            let mut files = serde_json::json!({
+                "package.json": r#"{"devDependencies":{"@spacepress/frontend":"1"}}"#,
+                "spacepress.config.ts": "export default { name: \"example\" };",
+                "sp/server.ts": "import { query } from \"spacepress\";\nexport const stats = query({}, () => ({ ok: true }));\n",
+                "sp/app/page.tsx": format!("{imports}\nexport default function Page() {{ return <main>Hello</main>; }}"),
+                "sp/app/head.client.ts": "import { createClient } from \"../_generated/client\";\nvoid createClient().actions.stats();",
+                "sp/app/page.css": "main { color: red; }",
+            });
+            if block {
+                files["sp/components/Card.tsx"] = "\"use client\";\nimport { createClient } from \"../_generated/client\";\nexport const islandRuntime = \"react\";\nexport const blocks = [\"Card\"];\nexport function Card() { return <p>{typeof createClient}</p>; }".into();
+            }
+            let capture = |discover: bool| -> serde_json::Value {
+                let request = serde_json::json!({ "project": "/example", "files": files, "discoverBrowser": discover });
+                serde_json::from_str(&operation("sources", &request.to_string())).unwrap()
+            };
+            let checked = capture(true);
+            if !checked["check"].is_null() {
+                refused.push(format!(
+                    "{imports:?}, block {block}: {}",
+                    checked["check"]["diagnostics"][0]["message"]
+                ));
+                continue;
+            }
+            // What the entry and the block import comes with the check, whole.
+            let client: Vec<&String> = checked["client"].as_object().expect("client").keys().collect();
+            assert_eq!(
+                client,
+                [
+                    "LICENSE",
+                    "README.md",
+                    "client.d.ts",
+                    "client.js",
+                    "index.ts",
+                    "react.ts",
+                    "schema.ts",
+                    "types.ts"
+                ]
+            );
+            assert_eq!(capture(false)["check"]["ok"], false, "{imports:?}, block {block}");
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 
     #[test]

@@ -100,9 +100,9 @@
     ),
     'rowbot/punycode' => 
     array (
-      'pretty_version' => '1.0.4',
-      'version' => '1.0.4.0',
-      'reference' => 'ec116e99cb089a25d45147813d61bfa2deb29328',
+      'pretty_version' => '1.0.5',
+      'version' => '1.0.5.0',
+      'reference' => 'ca37bc4195f9c10537f038ad0da99e45ebef2858',
       'type' => 'library',
       'install_path' => __DIR__ . '/../rowbot/punycode',
       'aliases' => 
@@ -136,9 +136,9 @@
     ),
     'symfony/deprecation-contracts' => 
     array (
-      'pretty_version' => 'v3.7.1',
-      'version' => '3.7.1.0',
-      'reference' => 'f3202fa1b5097b0af062dc978b32ecf63404e31d',
+      'pretty_version' => 'v3.8.1',
+      'version' => '3.8.1.0',
+      'reference' => 'feb1edf4e546af3b85c5caebe8359a20db230ca3',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/deprecation-contracts',
       'aliases' => 
@@ -148,9 +148,9 @@
     ),
     'symfony/http-client' => 
     array (
-      'pretty_version' => 'v7.4.22',
-      'version' => '7.4.22.0',
-      'reference' => '9dd7ba9dc326b37d7f6e19588de79b5d91b20d66',
+      'pretty_version' => 'v7.4.27',
+      'version' => '7.4.27.0',
+      'reference' => '40b38db8b7c00019b9eea10dfa1bb6633a591231',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/http-client',
       'aliases' => 
@@ -160,9 +160,9 @@
     ),
     'symfony/http-client-contracts' => 
     array (
-      'pretty_version' => 'v3.7.3',
-      'version' => '3.7.3.0',
-      'reference' => '35be0019e2c2c9fba80f9dc033290a5240f7b44f',
+      'pretty_version' => 'v3.8.1',
+      'version' => '3.8.1.0',
+      'reference' => 'f9f94260f787446c6fd430b2ae1969fe41ae1ba8',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/http-client-contracts',
       'aliases' => 
@@ -182,23 +182,11 @@
       ),
       'dev_requirement' => false,
     ),
-    'symfony/polyfill-php83' => 
-    array (
-      'pretty_version' => 'v1.43.0',
-      'version' => '1.43.0.0',
-      'reference' => '80ccff923a8d61f73ebe9da0aa94e25232f004ce',
-      'type' => 'library',
-      'install_path' => __DIR__ . '/../symfony/polyfill-php83',
-      'aliases' => 
-      array (
-      ),
-      'dev_requirement' => false,
-    ),
     'symfony/service-contracts' => 
     array (
-      'pretty_version' => 'v3.7.3',
-      'version' => '3.7.3.0',
-      'reference' => '15e6a07ec2a2c75ceb1b21dd98105ee8456d2257',
+      'pretty_version' => 'v3.8.1',
+      'version' => '3.8.1.0',
+      'reference' => '052852a96fd5e5ebdb617dba22031e41a3300fb5',
       'type' => 'library',
       'install_path' => __DIR__ . '/../symfony/service-contracts',
       'aliases' => 
@@ -208,9 +196,9 @@
     ),
     'wp-php-toolkit/data-liberation' => 
     array (
-      'pretty_version' => 'v0.10.1',
-      'version' => '0.10.1.0',
-      'reference' => '6ce9834a673166ebe4182bcb20d9204546b83258',
+      'pretty_version' => 'v0.10.2',
+      'version' => '0.10.2.0',
+      'reference' => 'e08cfba3e0202df3c936f425fb11e8ae4f259297',
       'type' => 'library',
       'install_path' => __DIR__ . '/../wp-php-toolkit/data-liberation',
       'aliases' => 
@@ -220,9 +208,9 @@
     ),
     'wp-php-toolkit/markdown' => 
     array (
-      'pretty_version' => 'v0.10.1',
-      'version' => '0.10.1.0',
-      'reference' => '5444e260055a55068f7544f9179ac700679a8092',
+      'pretty_version' => 'v0.10.2',
+      'version' => '0.10.2.0',
+      'reference' => 'e2e1b3c91342f0f10264f5b422919d222e4127e0',
       'type' => 'library',
       'install_path' => __DIR__ . '/../wp-php-toolkit/markdown',
       'aliases' => 
@@ -232,9 +220,9 @@
     ),
     'wp-php-toolkit/merge' => 
     array (
-      'pretty_version' => 'v0.10.1',
-      'version' => '0.10.1.0',
-      'reference' => 'b957c41c948329790f8f8af746b9ad8c59955ede',
+      'pretty_version' => 'v0.10.2',
+      'version' => '0.10.2.0',
+      'reference' => '54646996129a2eadbc90afaf885bad24981e3237',
       'type' => 'library',
       'install_path' => __DIR__ . '/../wp-php-toolkit/merge',
       'aliases' => 

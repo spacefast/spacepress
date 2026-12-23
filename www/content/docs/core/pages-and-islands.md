@@ -40,14 +40,64 @@ add an interactive island.
 | `not-found.tsx` | Render the 404 page. |
 | `login.tsx` | Customize the WordPress sign-in screen. |
 
+Folder names keep their capital letters: `api/uploadToken/route.ts` answers
+`/api/uploadToken` and not `/api/uploadtoken`. Two addresses can't differ only
+in capital letters, even in different route groups. A `page.md` whose folder is
+renamed gets a new WordPress Page, also when only its capitals change, and the
+old Page stays in WordPress. A file that has had an `id` in its front matter
+since it was first published keeps its Page and the edits. Adding the `id` later
+starts a new Page too.
+
 Export `const search = { page: f.integer().default(1) }` to parse a typed
 query parameter. Use `PageProps<typeof search>` to infer the parsed values.
-A missing optional search value becomes `null`. Search fields accept scalar
-columns and literal defaults. Validate values in the page. The router rejects
-fields with `.validate()` or a default callback.
-Use `export const access = "authenticated"` to require sign-in.
+A name you declare is your page's, even one WordPress also uses, such as
+`?tag=` or `?page=` on the front page. If the address also has a WordPress name
+you don't declare, such as `?feed=`, WordPress answers it. `?rest_route=` is
+always WordPress's. A missing optional search value becomes `null`. Search
+fields accept scalar columns and literal defaults. Validate values in the page.
+The router rejects fields with `.validate()` or a default callback.
+See [Protect a private page](#protect-a-private-page) to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
+
+### Protect a private page
+
+Protect the page and its data separately. A page rule doesn't cover other ways to
+read the same records, such as the REST API.
+
+1. **The page.** Export `access` from the page, or from a layout to cover every page
+   below it. SpacePress checks it before any of the page's code runs. It also covers
+   the page's Markdown copy, `<Live>` regions and `/llms.txt`.
+2. **The data.** Give the collection a `read`
+   [access rule](/docs/core/queries-and-access#declarative-access-rules). It applies
+   wherever the records are read for a visitor.
+
+```tsx
+// sp/app/members/layout.tsx
+import type { LayoutProps } from "spacepress/app";
+
+export const access = "authenticated";
+
+export default function Members({ children }: LayoutProps) {
+  return <main>{children}</main>;
+}
+```
+
+Don't rely on a check inside a layout, such as `if (!user) redirect("/")`, to keep
+content private. Use it to choose what a visitor sees. SpacePress applies the result
+to the Markdown copy, `<Live>` regions and `/llms.txt`, and stores a `page.md` below
+the layout as a private WordPress page. That status can be out of date. While the page
+is still published, anyone can read it through WordPress's REST API and search. With
+`access` on the layout, SpacePress stores the page as private without running the
+layout, and it stays private unless an editor publishes it.
+
+- SpacePress updates it when it installs a build, when someone publishes the page and,
+  on self-hosted sites, once a day. If the layout fails at that moment, the status stays
+  as it was.
+- A page with a password stays published, because WordPress removes the password of a
+  private page.
+- WordPress's REST API, search, feeds and sitemap don't run layouts for posts and
+  collection items. Set those posts to private, or use a collection's access rule.
 
 ### Share a layout with Gutenberg
 
@@ -60,6 +110,12 @@ create all the pages in WordPress. Set a WordPress front page or add a
 If the header and footer live in `sp/app/(site)/layout.tsx`, add
 `export const pageLayout = true` there. Gutenberg and visitors see the same
 root and group layouts. Only one layout can declare this default.
+
+WordPress installs a sample page at `/sample-page/`. An app with `sp/app/` answers
+it with a 404 and leaves it out of the sitemap until someone edits it or sets it
+as the front page or posts page. A site installed in another language keeps its
+translated sample page: move that one to the trash at
+`/wp-admin/edit.php?post_type=page`.
 
 Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
 `export const template = "blank"` still works and can be removed. For named
@@ -115,6 +171,10 @@ export const metadata = {
   the same absolute URL for the canonical link and `og:url` when it prints Open
   Graph tags. A `links` entry with `rel: "canonical"` supplies a fallback. The
   dedicated field takes precedence, so avoid setting it to `"/"` in a shared layout.
+- `lang` sets `<html lang>`, such as `"es-ES"` on a translated page. Without it,
+  the page uses the site's language. A right-to-left language such as `"ar"` also
+  sets `dir="rtl"`. A `<Link>` to a page in another language updates both.
+  WordPress's own right-to-left styles still follow the site's language.
 - `viewport` replaces the default `width=device-width, initial-scale=1`, and
   `themeColor` prints `<meta name="theme-color">`.
 - `robots` sets the robots meta tag: `index` and `follow` (false adds
@@ -198,7 +258,7 @@ to run before the first paint in the page's inline metadata.
 |---|---|
 | `<Link>` | Navigate between pages with the WordPress Interactivity Router. |
 | `<Image>` | [Load responsive images](#responsive-imported-images) and prioritize the main image. |
-| `<Content>` | Render WordPress blocks through `the_content`. |
+| `<Content>` | Render WordPress blocks through `the_content`. A picture from `public/` (not an SVG) or an import tells the browser its shape. Where your CSS gives it a width, such as `width: 100%`, the text below doesn't move as it loads. |
 | `<Html>` | Render sanitized HTML. |
 | `<CollectionLoop>` | [List a collection](#list-a-collection) through the WordPress Query Loop. |
 | `<Comments>` | Show a WordPress comment thread. |
@@ -349,6 +409,25 @@ A feed is the same document for everyone. It shows what a signed-out visitor may
 Use the link in the page head to subscribe. The short address `/whats-new/feed/` also serves RSS until an item named `feed` takes it. The link ending in `/feed/rss2/` keeps working. When a child term or an app page owns a term’s feed URL, the link uses an explicit format or a query such as `?feed=rss2`.
 
 A feed answers `If-None-Match` with `304 Not Modified` until the document changes. Writing an item or term purges the feeds that show it from the host's page cache.
+
+### Sitemap
+
+WordPress's sitemap at `/wp-sitemap.xml` lists every collection with a
+permalink and every public page in `sp/app/`, the home page included. It shows
+what a signed-out visitor can open, and leaves out pages whose `metadata` sets
+`robots: { index: false }`.
+
+An item's `lastmod` is WordPress's own modified date, `updatedAt`.
+
+A page in `sp/app/` has no `lastmod` unless its `metadata`, or a layout's, sets
+`modified`, such as `modified: "2026-12-04"`.
+
+A dynamic page that doesn't serve a collection's permalink, such as
+`sp/app/compare/[slug]/page.tsx`, lists its URLs with `staticParams()`. That
+works for a page rendered per request and for a [prebuilt one](#static-export).
+SpacePress renders each URL as a signed-out visitor and leaves out the ones that
+visitor can't open. `staticParams()` can read drafts and private items, so call
+`notFound()` in the page for the ones it shouldn't show.
 
 ### List public files
 
@@ -608,6 +687,8 @@ export function Attach() {
 
 An `onDrop` handler can read `event.dataTransfer.files` too. The bucket's `create` rule decides who may upload.
 
+A third argument takes `filename`, `onProgress`, `signal` and `uploadId`. The upload [continues after a dropped connection](/docs/core/actions-jobs-routes#continue-an-interrupted-upload).
+
 ### Browser code in handlers and effects
 
 Handlers and effects take ordinary browser code: loops (`for`, `for…of`, `for…in`, `while`, `do…while`) with `break`, `continue` and labels, `switch`, `try`, `throw`, and nested callbacks, including `async` ones such as a click listener that awaits `navigator.clipboard.writeText(…)`. They can call browser globals such as `fetch`, `localStorage`, `setTimeout`, `requestAnimationFrame`, `IntersectionObserver` and `URL`, and set page properties such as `document.title` or `window.location.href`. State still changes only through its setter, and props are read-only.
@@ -669,12 +750,17 @@ export function Counter({ start }: { start: number }) {
 Import `Counter` in a page and render `<Counter start={0} />`. SpacePress loads
 the bundle when the component enters the viewport.
 
-SpacePress manages the React root for each island. When the WordPress router
+SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
 keeps the island's DOM element, React receives the new props and keeps local
 state. When the element goes away, SpacePress unmounts the root. Render
 server-provided `children` where they belong in the React tree, including
 inside a portal. SpacePress moves the server markup there. Avoid copying it
 or calling `createRoot` on an island yourself.
+
+The build renders an island to HTML when its props are fixed. The island can read
+`PUBLIC_` environment variables through `import.meta.env`, as in
+`import.meta.env.PUBLIC_NAME`. Other variables are empty there, as they are in
+the browser. Read them in a page and pass what the visitor may see as a prop.
 
 ### Publish a React island from source
 

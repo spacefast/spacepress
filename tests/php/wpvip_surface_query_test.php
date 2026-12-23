@@ -561,6 +561,110 @@ check(
 	'Editing::pages_relevant() does not emit NOT IN SQL',
 	count( array_filter( $rel_sql, static fn ( string $q ): bool => str_contains( $q, 'NOT IN' ) ) ) === 0
 );
+// An owner who picks the sample page as the front page or posts page wants it public.
+eq( 'the installer sample page is untouched', Editing::untouched_starter_page( get_post( 2 ) ), true );
+foreach ( array( 'page_on_front', 'page_for_posts' ) as $option ) {
+	$chosen = get_option( $option );
+	update_option( $option, 2 );
+	eq( "a sample page chosen as $option is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	update_option( $option, $chosen );
+}
+// An import can put someone's own page at #2 with the installer's title and slug, never saved since.
+$sample_text = get_post( 2 )->post_content;
+foreach ( array(
+	'replaced' => '<!-- wp:paragraph --><p>We bake bread in Ghent.</p><!-- /wp:paragraph -->',
+	'extended' => $sample_text . '<!-- wp:paragraph --><p>We bake bread in Ghent.</p><!-- /wp:paragraph -->',
+	'pictured' => $sample_text . '<!-- wp:image --><figure class="wp-block-image"><img src="/bakery.jpg" alt=""/></figure><!-- /wp:image -->',
+	'dynamic'  => $sample_text . '<!-- wp:latest-posts /-->',
+	'linked'   => str_replace( admin_url(), 'https://bakery.example/order', $sample_text ),
+	'relinked' => str_replace( admin_url(), 'https://bakery.example/wp-admin/', $sample_text ),
+	'literal'  => str_replace( admin_url(), '%s', $sample_text ),
+	'styled'   => str_replace( '<p>...or', '<p class="lead">...or', $sample_text ),
+	'spaced'   => $sample_text . "\n\n<!-- wp:paragraph -->\n<p></p>\n<!-- /wp:paragraph -->",
+	'tagged'   => str_replace( 'Have fun!', '<a-bakery></a-bakery>Have fun!', $sample_text ),
+	'invalid'  => "\xff",
+	'empty'    => '',
+) as $how => $content ) {
+	$wpdb->update( $wpdb->posts, array( 'post_content' => $content ), array( 'ID' => 2 ) );
+	clean_post_cache( 2 );
+	eq( "a sample page with $how text is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	eq( "a sample page with $how text shows Pages in the admin menu", Editing::pages_relevant( $plugin ), true );
+}
+// The guid an import brings along does not vouch for the link.
+$installed_guid = get_post( 2 )->guid;
+$wpdb->update(
+	$wpdb->posts,
+	array(
+		'post_content' => str_replace( admin_url(), 'https://old.example/wp-admin/', $sample_text ),
+		'guid'         => 'http://old.example/?page_id=2',
+	),
+	array( 'ID' => 2 )
+);
+clean_post_cache( 2 );
+eq( 'a sample page linking to another site is the owner\'s, whatever its guid', Editing::untouched_starter_page( get_post( 2 ) ), false );
+$wpdb->update(
+	$wpdb->posts,
+	array(
+		'post_content' => $sample_text,
+		'guid'         => $installed_guid,
+	),
+	array( 'ID' => 2 )
+);
+clean_post_cache( 2 );
+$translated = static fn ( string $text, string $source ): string => '...or something like this:' === $source ? '...oder so etwas wie:' : $text;
+add_filter( 'gettext', $translated, 10, 2 );
+eq( 'text in another language than the site runs in is the owner\'s', Editing::untouched_starter_page( get_post( 2 ) ), false );
+remove_filter( 'gettext', $translated, 10 );
+$wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+foreach ( array(
+	'post_excerpt'   => 'Fresh bread in Ghent.',
+	'post_password'  => 'locked',
+	'post_parent'    => 3,
+	'menu_order'     => 4,
+	'comment_status' => 'open',
+	'comment_count'  => 1,
+) as $field => $value ) {
+	$before = get_post( 2 )->$field;
+	$wpdb->update( $wpdb->posts, array( $field => $value ), array( 'ID' => 2 ) );
+	clean_post_cache( 2 );
+	eq( "a sample page with its own $field is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	$wpdb->update( $wpdb->posts, array( $field => $before ), array( 'ID' => 2 ) );
+	clean_post_cache( 2 );
+}
+// The same page over the other scheme, and an address filter that answers nonsense.
+$other_scheme = str_starts_with( admin_url(), 'https:' ) ? 'http' : 'https';
+$wpdb->update( $wpdb->posts, array( 'post_content' => str_replace( admin_url(), set_url_scheme( admin_url(), $other_scheme ), $sample_text ) ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+eq( "a sample page installed over $other_scheme is untouched", Editing::untouched_starter_page( get_post( 2 ) ), true );
+$wpdb->update( $wpdb->posts, array( 'post_content' => $sample_text ), array( 'ID' => 2 ) );
+clean_post_cache( 2 );
+add_filter( 'admin_url', '__return_empty_array' );
+eq( 'an admin_url filter without an address leaves the page public', Editing::untouched_starter_page( get_post( 2 ) ), false );
+remove_filter( 'admin_url', '__return_empty_array' );
+// A plugin's metadata filter neither hides an owner's field nor breaks the request.
+update_post_meta( 2, 'opening_hours', '9-17' );
+foreach ( array( array(), false ) as $answer ) {
+	$filter = static fn (): mixed => $answer;
+	add_filter( 'get_post_metadata', $filter );
+	eq( 'a metadata filter answering ' . wp_json_encode( $answer ) . ' leaves the page public', Editing::untouched_starter_page( get_post( 2 ) ), false );
+	remove_filter( 'get_post_metadata', $filter );
+}
+delete_post_meta( 2, 'opening_hours' );
+// Meta set without saving the page is the owner's work too. An open editor's lock is not.
+foreach ( array(
+	'_thumbnail_id'     => '7',
+	'_wp_page_template' => 'wide.php',
+	'opening_hours'     => '9-17',
+) as $key => $value ) {
+	$before = get_post_meta( 2, $key, true );
+	update_post_meta( 2, $key, $value );
+	eq( "a sample page with its own $key is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	'' === $before ? delete_post_meta( 2, $key ) : update_post_meta( 2, $key, $before );
+}
+update_post_meta( 2, '_edit_lock', time() . ':1' );
+eq( 'a sample page someone only opened is still untouched', Editing::untouched_starter_page( get_post( 2 ) ), true );
+delete_post_meta( 2, '_edit_lock' );
 $native_page = wp_insert_post(
 	array(
 		'post_type'   => 'page',

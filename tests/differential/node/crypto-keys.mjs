@@ -173,6 +173,7 @@ export function pssCross(input) {
         .map((saltLength) => sign("sha256", data, { ...signOptions, saltLength }).toString("base64")),
       oracleSignatureValid: verify("sha256", data, { ...verifyOptions, saltLength: 17 }, Buffer.from(input.signature, "base64")),
       wrongSalt: verify("sha256", data, { ...verifyOptions, saltLength: 18 }, Buffer.from(input.signature, "base64")),
+      otherDigests: ["sha3-256", "ripemd160"].map((digest) => sign(digest, data, signOptions).toString("base64")),
     };
   });
 }

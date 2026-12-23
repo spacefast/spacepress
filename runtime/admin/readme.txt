@@ -1,6 +1,6 @@
 === SpacePress Admin ===
 Requires at least: 7.2
-Requires PHP: 8.2
+Requires PHP: 8.5
 License: GPL-2.0-or-later
 
 The default admin for SpacePress apps on WordPress, at /wp-admin/new/. Emitted by `spacepress build` unless the config sets `admin: false`; classic /wp-admin/ stays available.

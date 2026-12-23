@@ -91,16 +91,11 @@ fn build_program(
     generated: &std::collections::BTreeSet<PathBuf>,
     frozen: bool,
 ) -> Result<Built, Vec<Diag>> {
-    let mut built = pipeline::build(
-        project,
-        program,
-        || {
-            let mut previous = read_previous(project, &program.layout)?;
-            previous.frozen = frozen;
-            Ok(previous)
-        },
-        crate::client::embedded_file,
-    )?;
+    let mut built = pipeline::build(project, program, || {
+        let mut previous = read_previous(project, &program.layout)?;
+        previous.frozen = frozen;
+        Ok(previous)
+    })?;
     built.lint_warnings.retain(|w| !generated.contains(&w.path));
     Ok(built)
 }
@@ -351,9 +346,9 @@ fn emit_browser_modules(project: &Path, built: &Built) -> std::io::Result<()> {
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
     }
-    // Git no longer removes these optional modules when switching to a branch without a store.
+    // Git doesn't remove generated files when an app loses its store.
     if built.schema.store.is_none() {
-        for (name, _) in crate::client::COMMERCE_FILES {
+        for (name, _) in crate::client::CART_FILES {
             if let Err(e) = std::fs::remove_file(client_dir.join(name))
                 && e.kind() != std::io::ErrorKind::NotFound
             {
@@ -789,6 +784,30 @@ fn emit_lint_warnings(warnings: &[crate::lint::Warning]) {
     }
 }
 
+/// Applies `spacepress check --fix`'s fixes. Returns whether a file changed, so the project needs
+/// another check, or the failure as a diagnostic that names the files already changed.
+fn fix_lint(warnings: &[crate::lint::Warning]) -> Result<bool, Diag> {
+    let (fixes, files) = crate::lint::apply_fixes(warnings).map_err(|e| {
+        let failed = Diag::new(
+            diag::Span::NONE,
+            format!("couldn't apply lint fixes: {}: {}", e.file, e.error),
+        );
+        if e.changed.is_empty() {
+            failed
+        } else {
+            failed.help(format!("already changed: {}", e.changed.join(", ")))
+        }
+    })?;
+    if fixes > 0 {
+        eprintln!(
+            "fixed {fixes} lint warning{} in {files} file{}",
+            if fixes == 1 { "" } else { "s" },
+            if files == 1 { "" } else { "s" }
+        );
+    }
+    Ok(fixes > 0)
+}
+
 /// CI never approves a plugin grant: the committed lock is the only one.
 pub(crate) fn frozen(flag: bool) -> bool {
     flag || std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false")
@@ -802,7 +821,19 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     let frozen = frozen(args.frozen);
     if args.command == "check" && args.json {
-        let (envelope, built) = check(&project, frozen, true);
+        let (mut envelope, mut built) = check(&project, frozen, true);
+        if args.fix
+            && let Some(compiled) = &built
+        {
+            match fix_lint(&compiled.lint_warnings) {
+                Ok(true) => (envelope, built) = diag::isolated(|| check(&project, frozen, true)),
+                Ok(false) => {}
+                Err(failed) => {
+                    envelope = serde_json::to_value(diag::envelope(&[failed], &project))
+                        .expect("diagnostic envelope serializes");
+                }
+            }
+        }
         println!("{envelope}");
         return if built.is_some() && envelope["ok"] == true {
             ExitCode::SUCCESS
@@ -851,25 +882,17 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                 return fail(&diagnostics, render);
             }
         };
-    if args.command == "check" && args.fix && !built.lint_warnings.is_empty() {
-        match crate::lint::apply_fixes(&built.lint_warnings) {
-            Ok((fixes, files)) if fixes > 0 => {
-                eprintln!(
-                    "fixed {fixes} lint warning{} in {files} file{}",
-                    if fixes == 1 { "" } else { "s" },
-                    if files == 1 { "" } else { "s" }
-                );
+    if args.command == "check" && args.fix {
+        match fix_lint(&built.lint_warnings) {
+            Ok(true) => {
                 built =
                     match diag::isolated(|| check_source(&project, frozen).and_then(|built| seeded(&project, built))) {
                         Ok(b) => b,
                         Err(diagnostics) => return fail(&diagnostics, diag::render),
                     };
             }
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("error: couldn't apply lint fixes: {e}");
-                return ExitCode::from(1);
-            }
+            Ok(false) => {}
+            Err(failed) => return fail(&[failed], diag::render),
         }
     }
     report(&[]);

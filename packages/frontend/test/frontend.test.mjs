@@ -424,3 +424,20 @@ test('serves frontend assets only on the route that uses them', { skip: !process
   const nativeStyle = (await readdir(nativeAssets)).find((file) => file.endsWith('.css'));
   assert.match(await readFile(path.join(nativeAssets, nativeStyle), 'utf8'), /font-size: ?31px/);
 });
+
+test('what visitors download leaves out code that only runs without a window', async (t) => {
+  const root = await fixture(t);
+  const file = (name, content) => writeFile(path.join(root, name), content);
+  await file('sp/app/page.tsx', '<main />');
+  await file('browser/worker.ts', 'postMessage(typeof window === "undefined" ? "in-a-worker" : "in-a-page");');
+  await file('browser/index.tsx', `const isServer = typeof window === "undefined";
+    if (isServer) console.log("server-const");
+    switch (typeof window) { case "undefined": console.log("server-switch"); }
+    if (!process.browser) console.log("server-browser");
+    document.title = typeof window === "undefined" ? "server-ternary" : "page-title";
+    new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });`);
+  await buildFrontend({ root, entries: { main: 'browser/index.tsx' } });
+  const assets = path.join(root, 'public/spacepress-assets');
+  const code = (await Promise.all((await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js')).map((name) => readFile(path.join(assets, name), 'utf8')))).join('\n');
+  assert.deepEqual([...new Set(code.match(/server-\w+|page-title|in-a-worker/g))].sort(), ['in-a-worker', 'page-title']);
+});

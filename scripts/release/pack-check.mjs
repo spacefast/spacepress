@@ -25,11 +25,11 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 export const PACKAGES = {
   spacepress: {
     directory: 'packages/cli', license: 'MIT',
-    required: ['package.json', 'README.md', 'LICENSE', 'bin/spacepress.mjs', 'lib/release.mjs', 'lib/commands.json', 'types/index.d.ts'],
+    required: ['package.json', 'README.md', 'LICENSE', 'bin/spacepress.mjs', 'lib/release.mjs', 'lib/commands.json', 'types/index.d.ts', 'client/index.mjs', 'ui/index.mjs'],
   },
   'create-spacepress': {
     directory: 'packages/create-spacepress', license: 'MIT',
-    required: ['package.json', 'README.md', 'LICENSE', 'bin/create-spacepress.mjs', 'template/spacepress.config.ts', 'template/gitignore', 'template/sp/app/page.tsx', 'template/content/notes/first-walk.md'],
+    required: ['package.json', 'README.md', 'LICENSE', 'bin/create-spacepress.mjs', 'lib/import/index.mjs', 'template/spacepress.config.ts', 'template/gitignore', 'template/sp/app/page.tsx', 'template/content/notes/first-walk.md'],
   },
   '@spacepress/astro': {
     directory: 'packages/astro', license: 'MIT',

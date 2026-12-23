@@ -216,6 +216,27 @@ check( 'a guest is offered sign-in, with the workshop to come back to', preg_mat
 check( 'the recipe list shows servings and the recipe\'s topic', str_contains( $recipes, 'serves 8' ) && preg_match( '~<span class="kitchen-topic" style="border-color:\s*#7a3b12;?">Bread</span>~', $recipes ) === 1, $recipes );
 [, $recipe] = visit( '/recipes/weekday-sourdough/' );
 check( 'the plugin package\'s beforeCreate hook wrote the allergen notice', str_contains( $recipe, '<p role="note">Made in a kitchen that handles nuts, wheat and dairy.</p>' ), substr( strip_tags( $recipe ), 0, 400 ) );
+
+// ---- what a page reads out of an item's content, and the review that a later edit makes stale
+[, $post] = visit( '/journal/feeding-a-starter/' );
+check( 'the journal counts and prints the entry\'s footnote', str_contains( $post, 'With 1 footnote(s).' ) && str_contains( $post, 'If it floats, it is ready to bake with.' ) && ! str_contains( $post, '[^float]' ), substr( strip_tags( $post ), 0, 600 ) );
+[, $chapter] = visit( '/handbook/using-the-kitchen/' );
+check( 'the handbook finds the chapter\'s checklist block', str_contains( $chapter, 'This chapter has a checklist to print.' ) && str_contains( $chapter, 'Empty the compost.' ), substr( strip_tags( $chapter ), 0, 400 ) );
+check( 'an untested recipe says nothing about testing', ! str_contains( $recipe, 'class="tested"' ) );
+$recipeId = (int) $site->scalar( "SELECT ID FROM {prefix}posts WHERE post_name = 'weekday-sourdough'" );
+$tested   = array( 'tested' => array( 'by' => $site->userId( 'host' ) ) );
+eq( 'a subscriber can\'t mark a recipe tested', $site->call( 'PATCH', "/recipes/$recipeId", $tested, as: 'cook' )[0], 403 );
+[$status, $marked] = $site->call( 'PATCH', "/recipes/$recipeId", $tested, as: 'host' );
+eq( 'an editor marks the recipe tested', array( $status, $marked['tested']['by'] ?? null, $marked['tested']['current'] ?? null ), array( 200, $site->userId( 'host' ), true ) );
+check( 'the recipe page says it was tested', str_contains( visit( '/recipes/weekday-sourdough/' )[1], 'Tested in our kitchen' ) );
+[$status, $changed] = $site->call( 'PATCH', "/recipes/$recipeId", array( 'servings' => 12 ), as: 'host' );
+eq( 'an editor changes the servings', array( $status, $changed['servings'] ?? null ), array( 200, 12 ) );
+check( 'an edit outside the tracked fields leaves it tested', str_contains( visit( '/recipes/weekday-sourdough/' )[1], 'Tested in our kitchen' ) );
+$site->call( 'PATCH', "/recipes/$recipeId", array( 'title' => 'Weekday sourdough loaf' ), as: 'host' );
+check( 'a new title makes the test out of date', str_contains( visit( '/recipes/weekday-sourdough/' )[1], 'Changed since we last tested it' ) );
+$editable = $site->plugin()->schema->app()['editableTsx'] ?? array();
+eq( 'the page editor offers the static search page and not contact, which opts out', array( isset( $editable['find'] ), isset( $editable['contact'] ) ), array( true, false ) );
+
 [$status, $feed] = visit( '/journal/feed/rss2/' );
 check( 'the journal feed ends its excerpt with the excerpt_more hook', 200 === $status && str_contains( $feed, 'keep reading on the journal.' ), array( $status, substr( $feed, 0, 600 ) ) );
 [, $journal] = visit( '/journal/' );

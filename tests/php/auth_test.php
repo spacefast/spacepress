@@ -33,6 +33,7 @@ $wp  = wpSite(
 		'functions' => '',
 		'identity'  => true,
 		'server'    => true,
+		'muPlugins' => array( 'identity-cookie' => "<?php\nadd_filter( 'sp_identity_rest_cookie_auth', static fn (): bool => isset( \$_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] ) );\nadd_filter( 'sp_api_namespace', static fn ( string \$ns ): string => \$_SERVER['HTTP_X_TEST_NAMESPACE'] ?? \$ns );\n" ),
 	)
 );
 $app = $wp->app();
@@ -643,6 +644,121 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 		wp_delete_user( $id );
 	}
 } )();
+
+// A host that lets Identity's cookie sign in on the REST API: a static page's client keeps to that account.
+( static function () use ( $wp, $identityDb ): void {
+	$get    = static function ( string $path, array $headers, ?string $post = null ) use ( $wp ): array {
+		$ch = curl_init( $wp->url() . $path );
+		curl_setopt_array(
+			$ch,
+			array(
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_TIMEOUT        => 60,
+				CURLOPT_HTTPHEADER     => $headers,
+			) + ( null === $post ? array() : array( CURLOPT_POSTFIELDS => $post ) )
+		);
+		$out = curl_exec( $ch );
+
+		return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), is_string( $out ) ? json_decode( $out, true ) : null );
+	};
+	$cookie = static function ( int $user ): array {
+		\SpacePress\Identity\Plugin::$accounts->ensure( $user );
+
+		return array( 'X-Test-Identity-Cookie: 1', 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' . \SpacePress\Identity\Plugin::$sessions->create( $user )['secret'] );
+	};
+	$ask    = '/wp-admin/admin-ajax.php?action=spacepress_client';
+	$editor = $wp->userId( 'editor' );
+	$own    = $cookie( $editor );
+
+	[$status, $data] = $get( $ask, $own );
+	eq( 'an Identity cookie names its account to a static page, with no nonce', array( $status, $data['user'] ?? null, isset( $data['nonce'] ) ), array( 200, $editor, false ) );
+	$as            = 'X-SpacePress-User: ' . ( $data['user'] ?? '' );
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$own, $as ) );
+	eq( 'its requests run as that account', array( $status, $me['data']['id'] ?? null ), array( 200, $editor ) );
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$cookie( $wp->userId( 'admin' ) ), $as ) );
+	eq( 'and are refused under another one', array( $status, $me['code'] ?? null ), array( 409, 'session_changed' ) );
+	eq( 'another origin is not told whose cookie it is', $get( $ask, array( ...$own, 'Sec-Fetch-Site: same-site' ) )[1]['user'] ?? null, 0 );
+	eq( 'nor is a host that did not opt in', $get( $ask, array( $own[1] ) )[1]['user'] ?? null, 0 );
+	$renamed         = array( ...$own, 'X-Test-Namespace: acme/v2' );
+	[$status, $data] = $get( $ask, $renamed );
+	eq( 'a host\'s own API namespace is named', array( $status, $data['api'] ?? null, $data['user'] ?? null ), array( 200, '/acme/v2', $editor ) );
+	[$status, $me] = $get( '/wp-json/acme/v2/me', array( ...$renamed, $as ) );
+	eq( 'and takes the same cookie', array( $status, $me['data']['id'] ?? null ), array( 200, $editor ) );
+
+	\SpacePress\Identity\Plugin::$accounts->ensure( $wp->userId( 'admin' ) );
+	$token         = \SpacePress\Identity\Plugin::$accounts->issueForUser( $wp->userId( 'admin' ), \SpacePress\Wp\IdentityBridge::GUEST_CLIENT )['access_token'];
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$own, $as, "Authorization: Bearer $token" ) );
+	eq( 'a Bearer is its own account, whatever the page\'s', array( $status, $me['data']['id'] ?? null ), array( 200, $wp->userId( 'admin' ) ) );
+
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( $as, 'Authorization: Bearer expired' ) );
+	eq( 'a failed Bearer says so', array( $status, $me['code'] ?? null ), array( 401, 'unauthenticated' ) );
+	// Identity takes its cookie for reads but not writes on another hostname: no account fits both.
+	[$status, $data] = $get( $ask, array( ...$own, 'Host: www.example.test' ) );
+	eq( 'on another hostname an Identity cookie names no account', array( $status, isset( $data['root'] ), array_key_exists( 'user', (array) $data ) ), array( 200, true, false ) );
+	foreach ( array( 'http://www.example.test' => null, \SpacePress\Identity\Sessions::siteOrigin() => $editor ) as $from => $runs_as ) {
+		[$status, $me] = $get( '/wp-json/spacepress/v1/me?_method=GET', array( ...$own, "Origin: $from" ), '' );
+		eq( "a write from $from runs as " . ( $runs_as ?? 'nobody' ), array( $status, $me['data']['id'] ?? null ), array( 200, $runs_as ) );
+	}
+	eq( 'and a signed-out page still does', $get( $ask, array( 'Host: www.example.test' ) )[1]['user'] ?? null, 0 );
+
+	// A cached page names no account, and asks before its first write with how long ago it was opened.
+	$page = static function () use ( $own ): array {
+		$_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] = '1';
+		$user                                   = get_current_user_id();
+		wp_set_current_user( 0 );
+		$data = \SpacePress\Islands::clientData( array() );
+		wp_set_current_user( $user );
+		unset( $_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] );
+
+		return $data;
+	};
+	eq( 'a signed-out render says where to ask who its visitor is, and names nobody', array_intersect_key( $page(), array_flip( array( 'session', 'user', 'nonce' ) ) ), array( 'session' => $ask ) );
+	eq( 'on a host that did not opt in it says nothing', array_key_exists( 'session', \SpacePress\Islands::clientData( array() ) ), false );
+	$began = static fn ( array $as, int $ago ) => $identityDb->run( "UPDATE {$identityDb->prefix}sessions SET created_at=%d WHERE secret_hash=%s", time() - $ago, \SpacePress\Identity\Sessions::digest( substr( $as[1], strlen( 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' ) ) ) );
+	$began( $own, 100 );
+	$other = $cookie( $wp->userId( 'admin' ) );
+	$began( $other, 20 );
+	$open = "$ask&age=60";
+	eq( 'the login the page was opened with is named', array( ( $answer = $get( $open, $own ) )[0], $answer[1]['user'] ?? null ), array( 200, $editor ) );
+	eq( 'one that began after the page was opened is refused', array( ( $answer = $get( $open, $other ) )[0], $answer[1]['code'] ?? null, isset( $answer[1]['user'] ) ), array( 409, 'session_changed', false ) );
+	eq( 'and named to a page opened since', $get( "$ask&age=5", $other )[1]['user'] ?? null, $wp->userId( 'admin' ) );
+	// Both logins began within the second the page was opened in.
+	$at    = static fn ( array $session ): float => \SpacePress\Identity\Sessions::began( $session );
+	$row   = static fn ( array $as ): array => $identityDb->row( "SELECT * FROM {$identityDb->prefix}sessions WHERE secret_hash=%s", \SpacePress\Identity\Sessions::digest( substr( $as[1], strlen( 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' ) ) ) );
+	$_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] = '1';
+	$first = $cookie( $editor );
+	usleep( 20_000 );
+	$opened = microtime( true );
+	usleep( 20_000 );
+	$second = $cookie( $wp->userId( 'admin' ) );
+	eq( 'a login\'s start is known within its second', array( $at( $row( $first ) ) < $opened, $at( $row( $second ) ) > $opened ), array( true, true ) );
+	foreach ( array( array( $first, $editor ), array( $second, 'sp_session_changed' ) ) as [$as, $expected] ) {
+		$_COOKIE[ \SpacePress\Identity\Sessions::cookieName() ] = substr( $as[1], strlen( 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' ) );
+		$_SERVER['HTTP_HOST']                                    = (string) wp_parse_url( home_url(), PHP_URL_HOST ) . ':' . wp_parse_url( home_url(), PHP_URL_PORT );
+		$named = \SpacePress\Wp\IdentityBridge::cookie_user( $opened );
+		eq( 'and decides whose page it is', is_wp_error( $named ) ? $named->get_error_code() : $named, $expected );
+	}
+	unset( $_COOKIE[ \SpacePress\Identity\Sessions::cookieName() ], $_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'], $_SERVER['HTTP_HOST'] );
+	$early = array( 'id' => str_repeat( 'f', 32 ) ) + $row( $second );
+	eq( 'one an earlier build recorded counts from the end of its second', $at( $early ), $early['created_at'] + 1.0 );
+	eq( 'a signed-out one is nobody\'s', $get( $open, array( $own[0] ) )[1]['user'] ?? null, 0 );
+
+	// Unreadable accounts are no sign-out: the client must ask again, not go on as a visitor.
+	$login = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $editor, time() + HOUR_IN_SECONDS, 'logged_in', \WP_Session_Tokens::get_instance( $editor )->create( time() + HOUR_IN_SECONDS ) ) );
+	eq( 'a login cookie names its account', $get( $ask, array( $login ) )[1]['user'] ?? null, $editor );
+	$table = $identityDb->prefix . 'accounts';
+	$raw   = new PDO( 'sqlite:' . DB_PATH );
+	$raw->exec( "ALTER TABLE $table RENAME TO {$table}_unavailable" );
+	try {
+		eq( 'with accounts unreadable, a login cookie gets an error', $get( $ask, array( $login ) )[0], 503 );
+		eq( 'and so does an Identity cookie', $get( $ask, $own )[0], 503 );
+	} finally {
+		$raw->exec( "ALTER TABLE {$table}_unavailable RENAME TO $table" );
+	}
+	eq( 'once readable, the account is back', $get( $ask, array( $login ) )[1]['user'] ?? null, $editor );
+} )();
+$statusEditor = wpAppPassword( $wp->addUser( 'status-ed', 'editor' ), 'status-ed' );
+eq( '/wp/v2/users ignores sp_status', wpCoreList( $wp, $statusEditor, 'users', 'sp_status=draft' ), wpCoreList( $wp, $statusEditor, 'users' ) );
 
 require dirname( __DIR__ ) . '/identity/native-auth-storage.php';
 finish( 'auth_test' );

@@ -626,8 +626,7 @@ mod tests {
 
     fn build_app(config: &str) -> (String, Vec<(String, Vec<u8>)>) {
         let program = loader::load_from(memory_fs(config), Path::new("/app/spacepress.config.ts")).expect("load");
-        let built =
-            pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none()), |_| None).expect("build");
+        let built = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none())).expect("build");
         package(&built, Vec::new(), Vec::new())
     }
 
@@ -680,7 +679,7 @@ mod tests {
             r#"import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'demo', license: "MIT\n */ evil" });"#,
         );
         let program = loader::load_from(fs, Path::new("/app/spacepress.config.ts")).expect("load");
-        let errs = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none()), |_| None)
+        let errs = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none()))
             .err()
             .expect("multiline license should fail");
         assert!(errs.iter().any(|d| d.message.contains("`license`")), "{errs:?}");
@@ -691,8 +690,7 @@ mod tests {
         let fs =
             memory_fs(r#"import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'demo' });"#);
         let program = loader::load_from(fs, Path::new("/app/spacepress.config.ts")).expect("load");
-        let built =
-            pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none()), |_| None).expect("build");
+        let built = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none())).expect("build");
         let (_, files) = package(
             &built,
             Vec::new(),

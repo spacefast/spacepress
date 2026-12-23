@@ -123,6 +123,15 @@ fn page(row: Value) -> Value {
     })
 }
 
+/// An upload's key: one that could be guessed is ignored (`ResumableUpload::key`).
+fn upload_key() -> Value {
+    json!({
+        "name": "Idempotency-Key", "in": "header",
+        "description": "The upload's id: 22 to 64 random letters, digits, `-` or `_`. The file is stored once, however often the request is sent.",
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22,64}$" },
+    })
+}
+
 fn idempotency_key(required: bool) -> Value {
     json!({
         "name": "Idempotency-Key", "in": "header", "required": required,
@@ -191,8 +200,8 @@ struct Op {
     body: Option<Value>,
     /// The success status and its response.
     ok: (u16, Value),
-    /// A second success status: 201 when the request created what it names.
-    created: Option<Value>,
+    /// A second success status: 201 when the request created what it names, 204 for a part of an upload.
+    also: Option<(u16, Value)>,
     statuses: Vec<u16>,
     /// The rule that decides the request, or `None` when WordPress core's own rules do.
     rule: Option<Access>,
@@ -211,7 +220,7 @@ impl Op {
             parameters: Vec::new(),
             body: None,
             ok: (200, envelope("The result.", json!({}))),
-            created: None,
+            also: None,
             statuses: Vec::new(),
             rule: None,
             notes: Vec::new(),
@@ -235,7 +244,12 @@ impl Op {
     }
 
     fn created(mut self, response: Value) -> Op {
-        self.created = Some(response);
+        self.also = Some((201, response));
+        self
+    }
+
+    fn no_content(mut self, description: &str) -> Op {
+        self.also = Some((204, json!({ "description": description })));
         self
     }
 
@@ -303,8 +317,8 @@ impl Op {
         }
         let mut responses = Map::new();
         responses.insert(self.ok.0.to_string(), self.ok.1);
-        if let Some(created) = self.created {
-            responses.insert("201".into(), created);
+        if let Some((status, response)) = self.also {
+            responses.insert(status.to_string(), response);
         }
         statuses.sort_unstable();
         statuses.dedup();
@@ -1167,6 +1181,103 @@ impl Builder<'_> {
         }
     }
 
+    /// Uploads that continue after a dropped connection (`runtime/SpacePress/Media/ResumableUpload.php`).
+    fn resumable(&mut self, tag: &str, base: &str, id: &str, rule: &Access, file: &Value) {
+        let header = |name: &str, required: bool, description: &str| json!({ "name": name, "in": "header", "required": required, "description": description, "schema": { "type": "string" } });
+        let integer = || json!({ "type": "integer", "minimum": 0 });
+        let version = header("Tus-Resumable", true, "`1.0.0`.");
+        let secret = header(
+            "Idempotency-Key",
+            false,
+            "The `uploadId` the upload was begun with. Required for one begun signed out.",
+        );
+        let upload = path_param(
+            "uploadId",
+            "The upload's address: the `id` the site answered when it began, also in `Location`.",
+            json!({ "type": "string", "pattern": "^[a-f0-9]{64}$" }),
+        );
+        let state = || {
+            envelope(
+                "Where the upload stands.",
+                json!({
+                    "type": "object", "required": ["id", "offset", "size"],
+                    "properties": { "id": { "type": "string" }, "offset": integer(), "size": integer(), "file": { "description": "The stored file, for a request that carries the upload's secret; null while it is unfinished.", "anyOf": [file, { "type": "null" }] } }
+                }),
+            )
+        };
+        let path = format!("{base}/tus");
+        let one = format!("{path}/{{uploadId}}");
+        self.paths.add(
+            &path,
+            "get",
+            Op::new(
+                tag,
+                format!("{id}.uploadLimits"),
+                "Read the part size",
+                "The largest part this site takes. 404 means it takes only whole files.",
+            )
+            .unauthenticated()
+            .ok(
+                200,
+                envelope(
+                    "The limit.",
+                    json!({ "type": "object", "required": ["chunkBytes"], "properties": { "chunkBytes": integer() } }),
+                ),
+            )
+            .errors(&[404]),
+        );
+        self.paths.add(&path, "post", Op::new(tag, format!("{id}.beginUpload"), "Begin or continue an upload in parts", "Creates a tus 1.0 upload, or answers where the one with the same `uploadId` stands, with the file once it is stored. It belongs to the account that begins it and expires 24 hours after its last part, or an hour after it began without one.")
+            .rule(rule)
+            .params([
+                version.clone(),
+                header("Upload-Length", true, "The file's size in bytes."),
+                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters, required for someone signed out; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue; `key` for a bucket; `alt` and `title` for media."),
+            ])
+            .ok(201, state())
+            .errors(&[400, 404, 409, 410, 412, 413, 422, 429, 503]));
+        self.paths.add(
+            &one,
+            "get",
+            Op::new(
+                tag,
+                format!("{id}.uploadState"),
+                "Read an upload's offset",
+                "Where an upload stands, without its file. HEAD answers the same in `Upload-Offset` and `Upload-Length`.",
+            )
+            .rule(rule)
+            .params([upload.clone()])
+            .ok(200, state())
+            .errors(&[404, 409, 410, 413, 422]),
+        );
+        self.paths.add(&one, "patch", Op::new(tag, format!("{id}.uploadPart"), "Send the next part", "Appends one part. A part before the last answers 204 with the new `Upload-Offset`; the last one stores the file and answers it. If that answer is lost, begin the upload again to get the file. POST with `X-HTTP-Method-Override: PATCH` does the same.")
+            .rule(rule)
+            .params([
+                version.clone(),
+                upload.clone(),
+                header("Upload-Offset", true, "Where this part begins: the offset the site has."),
+                header("Upload-Checksum", false, "`sha256 ` and the part's base64 SHA-256 digest."),
+                secret.clone(),
+            ])
+            .body(json!({ "required": true, "content": { "application/offset+octet-stream": { "schema": { "type": "string", "format": "binary" } } } }))
+            .ok(200, state())
+            .no_content("The part arrived. `Upload-Offset` says where the next one begins.")
+            .errors(&[403, 404, 409, 410, 412, 413, 415, 429, 460, 503]));
+        self.paths.add(
+            &one,
+            "delete",
+            Op::new(
+                tag,
+                format!("{id}.cancelUpload"),
+                "Forget an unfinished upload",
+                "Removes the parts of an unfinished upload. A stored file stays. An upload begun with an account needs that account; one begun signed out needs its `uploadId`.",
+            )
+            .rule(&Access::anyone())
+            .params([version, upload, secret])
+            .ok(204, json!({ "description": "Forgotten." }))
+            .errors(&[403, 404, 409, 412]),
+        );
+    }
+
     fn bucket(&mut self, name: &str, bucket: &FileBucket) {
         self.tag("Files", "Private files, by bucket.");
         let base = format!("/files/{}", crate::uri::encode_path_segment(name));
@@ -1193,6 +1304,7 @@ impl Builder<'_> {
                 ),
             )
             .rule(create)
+            .params([upload_key()])
             .body(upload("The file, as the multipart field `file`.", json!({})))
             .ok(201, envelope("The stored file, with a signed link.", file.clone()))
             .errors(&[413, 503]),
@@ -1244,6 +1356,7 @@ impl Builder<'_> {
             })))
             .errors(&[403, 409, 413, 503]),
         );
+        self.resumable("Files", &base, &format!("files.{name}"), create, &file);
         self.paths.add(
             &format!("{base}/{{id}}"),
             "get",
@@ -1480,7 +1593,19 @@ impl Builder<'_> {
                     "Media library items, one page at a time.",
                 )
                 .params(paged())
-                .params([search()])
+                .params([
+                    search(),
+                    query(
+                        "media_type",
+                        "Only this family of files, such as `image` or `video`.",
+                        json!({ "type": "string" }),
+                    ),
+                    query(
+                        "mime_type",
+                        "Only this file type, such as `image/png`. WordPress ignores a type it doesn't accept uploads of.",
+                        json!({ "type": "string" }),
+                    ),
+                ])
                 .ok(200, page(self.own_ref("Media")))
                 .errors(&[400]),
             );
@@ -1494,13 +1619,15 @@ impl Builder<'_> {
                     "Uploads one file to the media library.",
                 )
                 .rule(&author)
+                .params([upload_key()])
                 .body(upload(
-                    "The file, as the multipart field `file`, with optional alt text.",
-                    json!({ "alt": { "type": "string" } }),
+                    "The file, as the multipart field `file`, with optional alt text and title. Without a title, the file's name is used.",
+                    json!({ "alt": { "type": "string" }, "title": { "type": "string" } }),
                 ))
                 .ok(201, envelope("The new media item.", media.clone()))
                 .errors(&[413]),
             );
+            self.resumable("Media", "/media", "media", &author, &media);
             self.paths.add(
                 "/media/{id}",
                 "get",
@@ -1754,7 +1881,7 @@ impl Builder<'_> {
                 "Account",
                 "auth.config",
                 "Sign-in settings",
-                "Where SpacePress Identity signs users in (null without it), and whether guests are allowed.",
+                "Where SpacePress Identity signs users in (null without it), whether guests are allowed, and the sign-in providers it offers (left out without it).",
             )
             .rule(&Access::anyone())
             .ok(
@@ -1763,6 +1890,7 @@ impl Builder<'_> {
                     "The settings.",
                     json!({ "type": "object", "properties": {
                 "issuer": { "type": ["string", "null"] }, "guests": { "type": "boolean" },
+                "providers": { "type": "array", "items": { "type": "string" } },
             }, "required": ["issuer", "guests"] }),
                 ),
             ),
@@ -2105,12 +2233,9 @@ mod tests {
             std::path::Path::new("/app/spacepress.config.ts"),
         )
         .unwrap_or_else(|d| panic!("{d:?}"));
-        crate::pipeline::build(
-            std::path::Path::new("/app"),
-            &program,
-            || Ok(crate::pipeline::Previous::none()),
-            |_| None,
-        )
+        crate::pipeline::build(std::path::Path::new("/app"), &program, || {
+            Ok(crate::pipeline::Previous::none())
+        })
         .unwrap_or_else(|d| panic!("{d:?}"))
         .openapi
     }
@@ -2156,6 +2281,22 @@ mod tests {
             doc["paths"]["/posts"]
         );
         assert_eq!(doc["paths"]["/posts/{id}"]["get"]["operationId"], "posts.get");
+    }
+
+    /// What a site without SpacePress Identity answers (`SpacePress\Auth\Module::route`).
+    #[test]
+    fn the_sign_in_settings_describe_a_site_without_identity() {
+        let doc = document(
+            "import { collection, f } from \"spacepress\";\n\
+             export const notes = collection({ title: f.text() }, { title: \"title\" });\n",
+        );
+        let response = &doc["paths"]["/auth/config"]["get"]["responses"]["200"];
+        let settings = &response["content"]["application/json"]["schema"]["properties"]["data"];
+        let answer = json!({ "issuer": null, "guests": false });
+        for name in settings["required"].as_array().unwrap() {
+            assert!(answer.get(name.as_str().unwrap()).is_some(), "{name} is not answered");
+        }
+        assert_eq!(settings["properties"]["providers"]["type"], "array");
     }
 
     #[test]

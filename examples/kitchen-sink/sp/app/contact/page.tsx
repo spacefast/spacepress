@@ -2,6 +2,8 @@ import { useFormState } from "spacepress/app";
 import { contactKitchen } from "../../server";
 
 export const metadata = { title: "Contact the kitchen" };
+// The labels name what the action below reads, so this page changes in code and not in the editor.
+export const editable = false;
 
 export default function Contact() {
   const contact = useFormState(contactKitchen);

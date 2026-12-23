@@ -18,9 +18,9 @@ final class Local {
 		umask( 0077 );
 		try {
 			Files::require(
-				PHP_SAPI === 'cli' && PHP_VERSION_ID >= 80200 && class_exists( \SQLite3::class ) && class_exists( \ZipArchive::class ),
+				PHP_SAPI === 'cli' && PHP_VERSION_ID >= 80500 && class_exists( \SQLite3::class ) && class_exists( \ZipArchive::class ),
 				'missing_tools',
-				'Local deployment needs CLI PHP 8.2+, SQLite3 and ZipArchive.'
+				'Local deployment needs CLI PHP 8.5+, SQLite3 and ZipArchive.'
 			);
 			[$mode, $options, $wp] = self::arguments( $arguments );
 			$data                  = match ( $mode ) {

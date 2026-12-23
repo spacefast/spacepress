@@ -259,6 +259,9 @@ foreach ( array(
 		'/members/tools/'        => 'Admin tools',
 		'/guest/'                => 'Guest preview',
 		'/onboarding/'           => 'Admin onboarding',
+		'/Team/Lead/'            => 'Staff lead',
+		'/team/Lead/'            => 'Member Lead',
+		'/team/lead/'            => 'Member lead',
 	) as $path => $heading ) {
 		$response                               = fetch( $url . $path, headers: $headers );
 		$access['pages'][ $viewer ][ $heading ] = array( $response['status'], str_contains( $response['body'], "<h1>$heading</h1>" ) );
@@ -272,6 +275,10 @@ foreach ( array(
 			$access['guard redirect'] = $response['headers']['location'][0] ?? null;
 		}
 	}
+}
+// Another spelling of the address is another page, and never shows the staff's.
+foreach ( array( '/team/Lead/', '/team/lead/', '/TEAM/LEAD/', '/Team/lead/', '/team/Lead.md', '/Team/Lead.md' ) as $path ) {
+	$access['capitals'][ $path ] = str_contains( fetch( $url . $path )['body'], 'Staff lead' );
 }
 foreach ( array(
 	'Office'  => '/office/?view=todo#queue',
@@ -400,7 +407,7 @@ $out       = array(
 	// Computed metadata a literal would refuse: the page fails (500) and prints none of it.
 	'computed head'       => ( static function () use ( $url, $head_of ): array {
 		$out = array();
-		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'ogImage' ) as $case ) {
+		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'ogImage', 'lang' ) as $case ) {
 			$response     = fetch( "$url/head/$case/" );
 			$out[ $case ] = array(
 				$response['status'],
@@ -412,6 +419,17 @@ $out       = array(
 		$ok   = fetch( "$url/head/ok/" )['body'];
 		$out['inherited']    = str_contains( $ok, 'dataset.hint' );
 		$out['layoutCard']   = $card( $ok );
+		// The language of the document, and of the region a <Link> navigation swaps.
+		$language             = static fn ( string $body ): array => array(
+			preg_match( '/<html\b[^>]*\blang="([^"]*)"/', $body, $m ) === 1 ? $m[1] : null,
+			preg_match( '/<html\b[^>]*\bdir="([^"]*)"/', $body, $m ) === 1 ? $m[1] : null,
+			preg_match( '/<div\b[^>]*\bdata-sp-lang="([^"]*)" data-sp-dir="([^"]*)"[^>]*\bdata-wp-router-region=/', $body, $m ) === 1 ? "$m[1] $m[2]" : null,
+		);
+		$out['spanish']       = $language( fetch( "$url/head/spanish/" )['body'] );
+		$out['arabic']        = $language( fetch( "$url/head/arabic/" )['body'] );
+		$out['azeri']         = $language( fetch( "$url/head/azeri/" )['body'] );
+		$out['digits']        = $language( fetch( "$url/head/digits/" )['body'] );
+		$out['site language'] = $language( $ok );
 		$out['explicitCard'] = $card( fetch( "$url/head/bothImages/" )['body'] );
 		return $out;
 	} )(),
@@ -452,6 +470,7 @@ $out       = array(
 	'guard subscriber'    => page( fetch( "$url/account/", headers: array( $cookie( 'reader' ) ) ) ),
 	'broken'              => page( fetch( "$url/broken/" ) ),
 	'api'                 => array( fetch( "$url/api/notes" )['status'], fetch( "$url/api/notes" )['body'] ),
+	'api capitals'        => array( fetch( "$url/api/noteCount" )['body'], fetch( "$url/api/notecount" )['status'] ),
 	'download failure'    => ( static function () use ( $url ): array {
 		$r = fetch( "$url/downloads/" . str_repeat( '0', 64 ) . '/guide.pdf' );
 		return array( $r['status'], json_decode( $r['body'], true )['code'] ?? null, $r['headers']['cache-control'][0] ?? null, str_contains( $r['body'], 'origin.example.test' ) );

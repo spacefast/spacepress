@@ -336,7 +336,7 @@ eq(
 );
 if ( defined( 'CURLOPT_PREREQFUNCTION' ) ) {
 	eq(
-		'on PHP 8.4+, Fetch::pin uses CURLOPT_PREREQFUNCTION and preserves connection reuse',
+		'with cURL 7.80+, Fetch::pin uses CURLOPT_PREREQFUNCTION and preserves connection reuse',
 		array(
 			isset( $options[ CURLOPT_PREREQFUNCTION ] ),
 			isset( $options[ CURLOPT_FRESH_CONNECT ] ),
@@ -347,7 +347,7 @@ if ( defined( 'CURLOPT_PREREQFUNCTION' ) ) {
 }
 [$pinned_legacy, , $legacy_options] = $attempt( null, 'spacepress-pin-legacy.invalid', false );
 eq(
-	'without CURLOPT_PREREQFUNCTION (PHP < 8.4), Fetch::pin disables connection pooling while keeping HTTPS working',
+	'without CURLOPT_PREREQFUNCTION (cURL < 7.80), Fetch::pin disables connection pooling while keeping HTTPS working',
 	array(
 		$pinned_legacy,
 		$legacy_options[ CURLOPT_FRESH_CONNECT ] ?? null,
@@ -360,9 +360,9 @@ eq(
 /** A curl_setopt that fails for $failed and sets every other option. */
 $failing_on                  = static fn ( int $failed ): \Closure => static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === $failed ? false : curl_setopt( $c, $option, $value );
 [$pinned_fresh, $sent_fresh] = $attempt( $failing_on( CURLOPT_FRESH_CONNECT ), 'localhost', false );
-eq( 'when CURLOPT_FRESH_CONNECT fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_fresh, $accepted(), $sent_fresh ), array( false, 0, 0 ) );
+eq( 'when CURLOPT_FRESH_CONNECT fails on cURL < 7.80, pin fails closed with zero bytes sent', array( $pinned_fresh, $accepted(), $sent_fresh ), array( false, 0, 0 ) );
 [$pinned_reuse, $sent_reuse] = $attempt( $failing_on( CURLOPT_FORBID_REUSE ), 'localhost', false );
-eq( 'when CURLOPT_FORBID_REUSE fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_reuse, $accepted(), $sent_reuse ), array( false, 0, 0 ) );
+eq( 'when CURLOPT_FORBID_REUSE fails on cURL < 7.80, pin fails closed with zero bytes sent', array( $pinned_reuse, $accepted(), $sent_reuse ), array( false, 0, 0 ) );
 [$pinned, $sent] = $attempt( $failing_on( CURLOPT_RESOLVE ) );
 eq( 'when the pin can\'t be set, the handle never reaches the target and sends no request', array( $pinned, $accepted(), $sent ), array( false, 0, 0 ) );
 fclose( $server );
@@ -886,11 +886,15 @@ try {
 	$response_state = JsJobs::run(
 		static fn () => JsJobs::async(
 			static function () use ( $test_origin ): array {
-				// String-backed response: reading text() prevents body() from exposing a fresh readable stream.
+				// String-backed response: after text(), body() is the stream that was read, and stays locked as in Node.
 				$r_str     = FetchResponse::from( 'hello' );
 				$first     = JsJobs::await( $r_str->text() );
-				$after_rd  = $r_str->body()->getReader();
-				$after_res = JsJobs::await( $after_rd->p['read']() );
+				$after_err = null;
+				try {
+					$r_str->body()->getReader();
+				} catch ( JsError $e ) {
+					$after_err = array( $r_str->body()->locked(), $e->jsName, $e->getMessage() );
+				}
 
 				// Locked but unread stream: bodyUsed is false, text() rejects while locked, succeeds after releaseLock().
 				$r_lock      = FetchResponse::from( 'locked-ok' );
@@ -933,7 +937,7 @@ try {
 
 				return array(
 					'first'        => $first,
-					'afterDone'    => $after_res->p['done'],
+					'afterRead'    => $after_err,
 					'usedLocked'   => $used_locked,
 					'lockedErr'    => $locked_err,
 					'afterUnlock'  => $after_unlock,
@@ -950,7 +954,7 @@ try {
 		$response_state,
 		array(
 			'first'        => 'hello',
-			'afterDone'    => true,
+			'afterRead'    => array( true, 'TypeError', 'Invalid state: ReadableStream is locked' ),
 			'usedLocked'   => false,
 			'lockedErr'    => 'TypeError',
 			'afterUnlock'  => 'locked-ok',
@@ -1195,6 +1199,57 @@ try {
 			'x-custom'       => '1',
 		)
 	);
+
+	// 8c. Each header keeps its own mark, read when the response is sent: a value the route sets is its own.
+	$wire = static fn (): FetchHeaders => new FetchHeaders(
+		FetchHeaders::received(
+			array(
+				'content-encoding' => 'gzip',
+				'content-length'   => '9',
+				'x'                => 'y',
+			)
+		)
+	);
+	foreach ( array(
+		'copied'            => array( static fn ( FetchHeaders $h ) => null, array( 'x' => 'y' ) ),
+		'encoding set'      => array( static fn ( FetchHeaders $h ) => $h->set( 'content-encoding', 'identity' ), array( 'content-encoding' => 'identity', 'x' => 'y' ) ),
+		'length set'        => array( static fn ( FetchHeaders $h ) => $h->set( 'Content-Length', '5' ), array( 'content-length' => '5', 'x' => 'y' ) ),
+		'removed and added' => array(
+			static function ( FetchHeaders $h ): void {
+				$h->delete( 'content-encoding' );
+				$h->append( 'content-encoding', 'br' );
+			},
+			array( 'content-encoding' => 'br', 'x' => 'y' ),
+		),
+	) as $case => [$change, $expected] ) {
+		$before = $wire();
+		$change( $before );
+		$after = FetchResponse::from( 'hello', array( 'headers' => $wire() ) );
+		$change( $after->headers );
+		eq( "$case: headers changed before the Response is made", FetchResponse::from( 'hello', array( 'headers' => $before ) )->to_route_array()['headers'], $expected );
+		eq( "$case: headers changed on the Response", $after->to_route_array()['headers'], $expected );
+	}
+	// What the app adds is sent, whichever of the two headers came with the response. A received value never is.
+	foreach ( array(
+		'neither'  => array(),
+		'length'   => array( 'content-length' => '9' ),
+		'encoding' => array( 'content-encoding' => 'gzip' ),
+		'both'     => array(
+			'content-encoding' => 'gzip',
+			'content-length'   => '9',
+		),
+	) as $case => $received ) {
+		foreach ( array( 'append', 'set' ) as $method ) {
+			$headers = new FetchHeaders( FetchHeaders::received( $received ) );
+			$headers->$method( 'Content-Encoding', 'br' );
+			$joined = 'append' === $method && isset( $received['content-encoding'] ) ? 'gzip, br' : 'br';
+			eq(
+				"$method() on a response that came with: $case",
+				array( $headers->get( 'content-encoding' ), FetchResponse::from( 'hello', array( 'headers' => $headers ) )->to_route_array()['headers'] ),
+				array( $joined, array( 'content-encoding' => 'br' ) )
+			);
+		}
+	}
 
 	// 9. Nested Html::component keeps the fetch scheduler alive until placed children finish reading streamed bodies.
 	$child_component  = static fn ( JsObject $props ): JsPromise => JsJobs::async(

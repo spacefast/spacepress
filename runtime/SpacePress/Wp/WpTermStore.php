@@ -48,8 +48,6 @@ final class WpTermStore implements Store, Links {
 		return (string) $this->schema->collection( $collection )['wp']['taxonomy'];
 	}
 
-	// ================================================================ reads
-
 	public function source( string $collection ): Source {
 		return $this->sources[ $collection ] ??= $this->buildSource( $collection );
 	}
@@ -133,15 +131,9 @@ final class WpTermStore implements Store, Links {
 		update_term_cache( $terms );
 	}
 
-	public function showsUnique( string $collection, string $column, \SpacePress\Viewer $viewer ): bool {
-		return false;
-	}
-
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return array();
 	}
-
-	// ================================================================ writes
 
 	/** Core's term columns among $values: name, slug, description, parent. */
 	private static function core( array $values ): array {
@@ -387,29 +379,12 @@ final class WpTermStore implements Store, Links {
 		return $post_type;
 	}
 
-	// ================================================================ not kept for terms
-
 	public function globalRead( string $name ): ?array {
 		throw new \LogicException( 'globals live in options; CompositeStore routes them to WpTableStore' );
 	}
 
 	public function globalWrite( string $name, array $values ): void {
 		throw new \LogicException( 'globals live in options; CompositeStore routes them to WpTableStore' );
-	}
-
-	public function revisions( string $collection, int|string $pk ): array {
-		return array(); // taxonomies keep no revisions
-	}
-
-	public function revisionWrite( string $collection, int|string $pk, array $encodedRow, ?int $userId, array $meta = array() ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-	}
-
-	public function revision( string $collection, int|string $pk, int $revisionId, bool $byVersion = false ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return null;
-	}
-
-	public function promoteDue( string $collection, string $nowIso ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return array(); // terms have no drafts
 	}
 
 	public function mapError( \Throwable $e ): \Throwable {

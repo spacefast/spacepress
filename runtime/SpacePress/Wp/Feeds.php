@@ -88,6 +88,11 @@ final class Feeds {
 		$self = self::$instance = new self( $plugin ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		// A kind without a feed of its own still has items and comments core's feeds could list.
 		$managed = array_filter( $plugin->schema->collections(), static fn ( array $spec ): bool => ( $spec['editor'] ?? true ) && isset( $spec['wp']['postType'] ) );
+		// Core's feeds too: code can ask for no caching while the template prints.
+		$guard = static fn () => is_feed() && \SpacePress\Render\Cache::guard( null, null, self::core( get_query_var( 'feed' ) ) );
+		add_action( 'template_redirect', $guard, PHP_INT_MAX, 0 );
+		// As below: a site that serves no theme never reaches `template_redirect`.
+		add_action( 'wp', static fn () => wp_using_themes() || $guard(), PHP_INT_MAX, 0 );
 		if ( array() === $managed ) {
 			return;
 		}
@@ -394,8 +399,6 @@ final class Feeds {
 		return $urls;
 	}
 
-	// ------------------------------------------------------------------ the feed's items
-
 	/**
 	 * `request`: a feed is answered as a signed-out visitor, whoever asks, and in full. A feed that
 	 * doesn't exist is a 404, not an empty document: a kind with `feed: false`, a term a signed-out
@@ -489,11 +492,13 @@ final class Feeds {
 			wp_safe_redirect( PageCaches::origin() . user_trailingslashit( $path, 'feed' ) . ( '' !== $query ? '?' . $query : '' ), 301 );
 			exit;
 		}
-		if ( $this->guarded ) {
+		if ( \SpacePress\Render\Cache::asked() ) {
+			$this->read = null;
+		} elseif ( $this->guarded ) {
 			// Core's query filled this feed, and the read index knows nothing of what it read: a
 			// shared cache keeps only the address a write's purge names.
 			if ( ! $this->purged( $uri ) ) {
-				\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+				\SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false );
 			}
 		} elseif ( null !== $this->read ) {
 			$this->keep( ...$this->read );
@@ -531,8 +536,8 @@ final class Feeds {
 				$held = '';
 				// A buffer that ended before the template returned (a plugin ended it, or the request
 				// stopped) holds part of the document: it is sent as it is, with no validator, and
-				// is never a 304.
-				if ( ! $whole || headers_sent() || 200 !== http_response_code() ) {
+				// is never a 304. Nor is one whose code asked for no caching.
+				if ( ! $whole || headers_sent() || 200 !== http_response_code() || \SpacePress\Render\Cache::asked() ) {
 					return $head ? '' : $body;
 				}
 				$etag = '"' . md5( $body ) . '"';
@@ -703,7 +708,7 @@ final class Feeds {
 	private function keep( array $reads, array $also ): void {
 		$this->read = null;
 		if ( $this->plugin->unavailable() !== null || ! \SpacePress\Render\Cache::record( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $reads, $also, array( 'paged' ) ) ) {
-			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+			\SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false );
 		}
 	}
 
@@ -1167,8 +1172,6 @@ final class Feeds {
 			'site'  => get_bloginfo( 'name', 'display' ),
 		);
 	}
-
-	// ------------------------------------------------------------------ head links
 
 	/**
 	 * Runs a page render: the feeds its loops ask to link are this document's once it finishes, and

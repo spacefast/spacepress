@@ -138,6 +138,35 @@ export const teapot = mutation({}, async () => {
   return [r.status, r.statusText, r.ok, await r.text()];
 });
 
+export const destructured = mutation({}, async () => {
+  const base = process.env.HOST_URL ?? "";
+  const { status, statusText: reason, ok, headers, bodyUsed } = await fetch(base + "/json");
+  let code = 0;
+  let sent = new Headers();
+  ({ status: code, headers: sent } = await fetch(base + "/text"));
+  const made = (({ status, headers }: Response) => [status, headers.get("x-a")])(new Response("a", { status: 202, headers: { "x-a": "1" } }));
+  return [status, reason, ok, headers.get("content-type"), bodyUsed, code, sent.get("content-type"), made];
+});
+
+export const forwarded = mutation({}, async () => {
+  const base = process.env.HOST_URL ?? "";
+  const { status, headers, body } = await fetch(base + "/text");
+  const copy = new Response(body, { status, headers });
+  const type = [copy.status, copy.headers.get("content-type"), await copy.text()];
+  const used = await fetch(base + "/json");
+  await used.text();
+  let refused = "";
+  try {
+    new Response(used.body);
+  } catch (e) {
+    refused = (e as Error).name;
+  }
+  const bytes = new Response(new Uint8Array([104, 105]));
+  const form = new Response(new URLSearchParams({ q: "a b" }));
+  const text = JSON.parse('{"a":"é &"}') as { a: string };
+  return [type, refused, await bytes.text(), bytes.headers.get("content-type"), await form.text(), form.headers.get("content-type"), encodeURIComponent(text.a)];
+});
+
 export const urlInput = mutation({}, async () => {
   // A WHATWG URL is fetch input, read as its href.
   const url = new URL("text?via=url", (process.env.HOST_URL ?? "") + "/");

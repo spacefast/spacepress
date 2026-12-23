@@ -168,6 +168,10 @@ impl Walk<'_> {
         if !self.seen.insert(relative.to_path_buf()) {
             return target;
         }
+        if let Some(link) = super::link(self.fs, self.root, relative) {
+            super::omitted::refuse_link(&mut self.errors, link);
+            return target;
+        }
         let at = super::pages::at(relative);
         let text = match self.fs.read_to_string(&self.root.join(relative)) {
             Ok(t) => t,
@@ -424,7 +428,7 @@ fn relative_url(from: &str, to: &str) -> String {
 }
 
 /// Resolves `a/../b` without touching the filesystem; `None` when it climbs out of the capsule.
-pub(super) fn normalize(path: &Path) -> Option<PathBuf> {
+pub(crate) fn normalize(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

@@ -1,7 +1,7 @@
 ---
 name: spacepress-woocommerce
 description: "Use when adding or configuring a native WooCommerce storefront in a SpacePress project: scaffolding with spacepress add shop, declaring store(), product(), productCategory(), productTag(), order(), shipping zones, and optimistic cart hooks."
-compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the `spacepress` CLI and Node.js 22+."
+compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.5+). Requires the `spacepress` CLI and Node.js 22+."
 ---
 
 # Configure a WooCommerce storefront
@@ -66,9 +66,9 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
    <!-- /wp:woocommerce/checkout -->
    ```
 
-4. Run `spacepress build` to emit the native WooCommerce setup and generated cart client (`sp/_generated/client/commerce.ts`, `cart-store.ts`, `cart-react.ts`).
+4. Run `spacepress build` to emit the native WooCommerce setup and generated client, which includes the cart.
 
-5. In React frontends, call `createCartHooks(React)` from the generated cart module for optimistic `useCart()` and `useCartCount()` updates with automatic rollback on error.
+5. In React frontends, call `createCartHooks(React)` from `sp/_generated/client/cart-react` for optimistic `useCart()` and `useCartCount()` updates with automatic rollback on error.
 
 ## Verification
 
@@ -76,7 +76,7 @@ Run `spacepress check` and `spacepress build`, then boot `spacepress dev` and ve
 
 ## Failure modes / debugging
 
-- **Missing generated cart files:** Ensure `store()` is exported from a module under `sp/` or `spacepress.config.ts` and re-run `spacepress build`.
+- **Missing `cart-react`:** Ensure `store()` is exported from a module under `sp/` or `spacepress.config.ts` and re-run `spacepress build`.
 - **Invalid currency or country codes:** Use ISO-4217 currency codes (`USD`, `EUR`) and ISO-3166 alpha-2 country codes (`US`, `DE`).
 
 ## Escalation

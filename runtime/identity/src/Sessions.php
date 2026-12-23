@@ -27,8 +27,7 @@ final class Sessions {
 		add_filter(
 			'rest_authentication_errors',
 			function ( $result ) {
-				if ( is_wp_error( $result ) || is_user_logged_in() || ( null !== $result && true !== $result )
-				|| ! self::rest_cookie_auth() ) {
+				if ( is_wp_error( $result ) || is_user_logged_in() || ( null !== $result && true !== $result ) ) {
 					return $result; }
 				// SpacePress's API, the REST namespace spacepress/v1 (identity loads without SpacePress, so
 				// the namespace is literal), and any route the app names as its own
@@ -38,16 +37,8 @@ final class Sessions {
 				$api   = '/spacepress/v1' === $path || str_starts_with( $path, '/spacepress/v1/' );
 				if ( ! (bool) apply_filters( 'sp_identity_rest_cookie_route', $api, $route ) ) {
 					return $result; }
-				// The cookie is ambient: it lends no identity to another origin's request (a sibling
-				// host under the same site), a cross-site fetch, or a JSONP script include.
-				$origin = (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' );
-				if ( ( '' !== $origin && $origin !== self::siteOrigin() ) || isset( $_GET['_jsonp'] ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				|| ! in_array( (string) ( $_SERVER['HTTP_SEC_FETCH_SITE'] ?? '' ), array( '', 'same-origin', 'none' ), true ) ) {
-					return $result;
-				}
-				$secret = (string) ( $_COOKIE[ self::cookieName() ] ?? '' );
 				try {
-					$session = $this->find( $secret );
+					$session = $this->rest_cookie_session();
 				} catch ( Failure $e ) {
 					return $e->wpError();
 				}
@@ -56,6 +47,7 @@ final class Sessions {
 				// A write proves intent by coming from the site's own pages or by the session's CSRF token.
 				// WordPress applies `?_method=` and X-HTTP-Method-Override after authentication: a request
 				// is a read only when its method and every override it carries are reads.
+				$origin  = (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' );
 				$methods = array_map( static fn ( $m ) => strtoupper( (string) $m ), array_filter( array( $_SERVER['REQUEST_METHOD'] ?? 'GET', $_GET['_method'] ?? null, $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? null ), static fn ( $m ) => is_string( $m ) && '' !== $m ) );
 				if ( array_diff( $methods, array( 'GET', 'HEAD', 'OPTIONS' ) ) !== array() && '' === $origin
 				&& ! hash_equals( (string) $session['csrf'], (string) ( $_SERVER['HTTP_X_IDENTITY_CSRF'] ?? '' ) ) ) {
@@ -75,6 +67,18 @@ final class Sessions {
 			static fn ( $send ) => $send
 			|| ( self::rest_cookie_auth() && '' !== (string) ( $_COOKIE[ self::cookieName() ] ?? '' ) )
 		);
+	}
+	/** The session this browser's cookie lends to the scoped REST surface, where the host opted in. */
+	public function rest_cookie_session(): ?array {
+		// The cookie is ambient: it lends no identity to another origin's request (a sibling
+		// host under the same site), a cross-site fetch, or a JSONP script include.
+		$origin = (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' );
+		if ( ! self::rest_cookie_auth() || ( '' !== $origin && self::siteOrigin() !== $origin ) || isset( $_GET['_jsonp'] )
+			|| ! in_array( (string) ( $_SERVER['HTTP_SEC_FETCH_SITE'] ?? '' ), array( '', 'same-origin', 'none' ), true ) ) {
+			return null;
+		}
+
+		return $this->find( (string) ( $_COOKIE[ self::cookieName() ] ?? '' ) );
 	}
 	private static function rest_cookie_auth(): bool {
 		return (bool) apply_filters( 'sp_identity_rest_cookie_auth', false );
@@ -106,12 +110,14 @@ final class Sessions {
 			function () use ( $uid, $verifiedAt, $until, $wpToken ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$this->db->lock( $uid );
 				$secret  = Security::token();
+				$now     = (int) floor( microtime( true ) * 1000 );
 				$session = array(
-					'id'          => bin2hex( random_bytes( 16 ) ),
+					// Starts with the time in milliseconds, as a UUIDv7 does ({@see began()}).
+					'id'          => sprintf( '%012x', $now ) . bin2hex( random_bytes( 10 ) ),
 					'wp_user_id'  => $uid,
 					'secret_hash' => self::digest( $secret ),
 					'csrf'        => bin2hex( random_bytes( 32 ) ),
-					'created_at'  => time(),
+					'created_at'  => intdiv( $now, 1000 ),
 					'expires_at'  => min( time() + 86400, $until ?? PHP_INT_MAX ),
 					'verified_at' => min( time(), $verifiedAt ?? PHP_INT_MAX ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					'label'       => substr(
@@ -133,6 +139,16 @@ final class Sessions {
 				);
 			}
 		);
+	}
+	/**
+	 * When a session began, in seconds with a fraction. `created_at` has whole seconds; for a session whose
+	 * id doesn't hold its time (an earlier build opened it) this is the end of that second.
+	 */
+	public static function began( array $session ): float {
+		$milliseconds = hexdec( substr( (string) $session['id'], 0, 12 ) );
+		$created      = (int) $session['created_at'];
+
+		return intdiv( (int) $milliseconds, 1000 ) === $created ? $milliseconds / 1000 : $created + 1.0;
 	}
 	public static function digest( string $secret ): string {
 		return hash( 'sha256', "spacepress-identity-session-v1\0" . $secret );

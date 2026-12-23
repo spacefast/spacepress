@@ -11,16 +11,26 @@ type Release = {
 
 export const releases: Release[] = [
   {
-    id: "latest",
-    title: "What’s new",
-    date: "",
-    dateLabel: "Changes since 1.0.1",
-    compare: "v1.0.1...main",
+    id: "v1-1-0",
+    title: "1.1.0",
+    date: "2026-12-23",
+    dateLabel: "December 23, 2026",
+    compare: "v1.0.1...v1.1.0",
     changes: [
       {
         topic: "Upgrade",
         href: "/docs/getting-started/installation#upgrade-an-existing-app",
-        text: "App plugins and standalone Identity now require WordPress 7.2 or later. On 7.1, upgrade WordPress before replacing the plugins or pushing the new build. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
+        text: "App plugins and standalone Identity now require WordPress 7.2 and PHP 8.5 or later. Upgrade a server on an older version of either before replacing the plugins or pushing the new build. Until then, `spacepress push` stops before it changes the site. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
+      },
+      {
+        topic: "Next.js and TanStack Start",
+        href: "/docs/getting-started/installation#import-a-nextjs-or-tanstack-start-app",
+        text: "Run `npx create-spacepress@latest --import` in an app’s folder to convert it in place. The command checks the result in a temporary copy first, and lists each file it can’t convert without changing your project.",
+      },
+      {
+        topic: "Pages behind a layout",
+        href: "/docs/core/pages-and-islands#protect-a-private-page",
+        text: "Upgrade and rebuild if a layout checks `user` to redirect or leave out `children`. Markdown copies, `<Live>` regions and `/llms.txt` now follow the layout too, and a `page.md` below it is stored as a private WordPress page.",
       },
       {
         topic: "Browser entries",
@@ -161,6 +171,31 @@ export const releases: Release[] = [
         topic: "WordPress REST API",
         href: "https://github.com/spacefast/spacepress/pull/746",
         text: "WordPress now handles requests that pass `rest_route` in the query string or a form submission, even when a SpacePress page matches the path.",
+      },
+      {
+        topic: "React page editing",
+        href: "/docs/operations/admin#edit-a-react-page",
+        text: "Find a section by its own words in the sidebar, then edit only its fields. If someone else saved the page first, the editor stops your save instead of overwriting theirs.",
+      },
+      {
+        topic: "Interrupted uploads",
+        href: "/docs/core/actions-jobs-routes#continue-an-interrupted-upload",
+        text: "Uploads from the generated client continue after a dropped connection and store each file once. A bucket’s `maxBytes` is now the real limit, so check buckets that relied on PHP’s lower one.",
+      },
+      {
+        topic: "Social cards",
+        href: "/docs/core/pages-and-islands#render-a-social-card-per-page",
+        text: "Put `opengraph-image.tsx` next to a page to draw its card. SpacePress caches the image and draws it again when its content changes.",
+      },
+      {
+        topic: "Sitemap",
+        href: "/docs/core/pages-and-islands#sitemap",
+        text: "The sitemap lists the home page and the URLs a dynamic page returns from `staticParams()`. Set `metadata.modified` to give a page its date.",
+      },
+      {
+        topic: "Page language",
+        href: "/docs/core/pages-and-islands#head-tags-with-metadata",
+        text: "Set `metadata.lang` on a page or layout. A right-to-left language also sets the text direction.",
       },
       {
         topic: "Playground",

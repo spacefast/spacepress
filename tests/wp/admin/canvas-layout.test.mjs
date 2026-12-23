@@ -35,6 +35,21 @@ const cases = {
   'a title inside a fixed-height header': [
     'header{display:flex;flex-direction:column;justify-content:center;height:400px}',
     (title, content) => `<header>${title}<p>Byline</p></header><div>${content}</div>`],
+  'inherited type keeps its units': [
+    'body{line-height:1.5}h1{font-size:48px}.tight{white-space:nowrap;text-shadow:1px 1px red;word-break:break-all}',
+    (title, content) => `<div class="tight">${title}${content}</div>`],
+  'a flex or grid wrapper still styles its headings and spacing': [
+    '.page{display:flex;flex-direction:column;gap:30px}.page h1{color:red}',
+    (title, content) => `<div class="page"><p>Lead</p><section>${title}${content}</section></div>`],
+  'an entrance animation leaves the text in place': [
+    '@keyframes rise{from{opacity:0;translate:0 60px}}.wrap{animation:rise .05s backwards}',
+    (title, content) => `<div class="wrap">${title}${content}</div>`],
+  'container queries see the wrapper': [
+    '.box{container-type:inline-size;max-width:500px}@container (max-width:600px){#first{font-size:30px}}',
+    (title, content) => `<div class="box">${title}${content}</div>`],
+  'a raised wrapper does not cover its article': [
+    '.raised{position:relative;z-index:10;background:rgb(9,9,9)}',
+    (title, content) => `<div class="raised">${title}${content}</div>`],
 };
 
 function measure() {
@@ -44,11 +59,12 @@ function measure() {
   };
   const type = (selector) => {
     const style = getComputedStyle(document.querySelector(selector));
-    return [style.color, style.fontSize];
+    return [style.color, style.fontSize, style.lineHeight, style.whiteSpace, style.textShadow, style.wordBreak];
   };
   return {
     title: box('h1'), first: box('#first'), second: box('#second'), header: box('header'), footer: box('footer'), image: box('img'),
     text: type('#first'), heading: type('h1'), background: getComputedStyle(document.body).backgroundColor,
+    hit: (([x, y]) => document.elementFromPoint(x + 4, y + 4)?.id)(box('#first')),
   };
 }
 
@@ -69,6 +85,7 @@ test('the canvas draws a page where its public layout does', async (t) => {
         await tab.goto('http://site.test/');
         const shell = (body, classes) => tab.setContent(`<!doctype html><html><head><style>h1,p{margin:0}${css}</style></head><body class="${classes}">${body}</body></html>`);
         await shell(page('<h1 class="headline">Title</h1>', blocks), 'spacepress-app');
+        await tab.waitForFunction(() => document.getAnimations().every((animation) => animation.playState === 'finished'));
         const expected = await tab.evaluate(measure);
         await shell(`<div class="editor-visual-editor__post-title-wrapper"><h1>Title</h1></div><div class="is-root-container">${blocks}</div>`, 'editor-styles-wrapper spacepress-app');
         await tab.evaluate(([source, html]) => {
@@ -76,7 +93,7 @@ test('the canvas draws a page where its public layout does', async (t) => {
           const layout = new Function('document', source + ';return layout;')({});
           layout.mountCanvasStyles(document.body, html, []);
         }, [module, page('<h1 data-sp-title class="headline">Title</h1>', '<div data-sp-page-slot></div>')]);
-        await tab.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+        await tab.waitForFunction(() => document.getAnimations().every((animation) => animation.playState === 'finished'));
         assert.deepEqual(await tab.evaluate(measure), expected);
         // Focus section keeps the blocks at their width without the chrome. A slide takes the full width.
         for (const mode of ['section', 'deck']) {

@@ -1,4 +1,4 @@
-import { waitFor } from '@testing-library/react';
+import { act, waitFor } from '@testing-library/react';
 import { attachCanvasStyles, mountCanvasStyles } from '../site-layout';
 
 it( 'activates only permitted layout images and leaves the title and article in Gutenberg', async () => {
@@ -22,10 +22,9 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	} );
 	const shell = body.querySelector( '[data-sp-layout]' );
 	expect( shell.querySelector( 'time' ) ).toHaveTextContent( 'Today' );
-	expect( shell.querySelector( 'h1' ) ).toBeNull();
 	expect( body.querySelectorAll( 'h1' ) ).toHaveLength( 1 );
-	expect( title.parentElement.parentElement ).toBe( body );
-	expect( title.parentElement ).toHaveAttribute( 'data-sp-placed' );
+	expect( title.closest( 'header' ) ).toContainElement( shell.querySelector( 'time' ) );
+	expect( title.closest( '[inert]' ) ).toBeNull();
 	expect( shell.querySelector( 'time' ).closest( '[inert]' ) ).not.toBeNull();
 	expect( title ).toHaveTextContent( 'Draft title' );
 	expect( title ).toHaveClass( 'native', 'headline' );
@@ -38,8 +37,8 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	expect( shell.querySelector( '[data-sp-image-field="private"]' ) ).toHaveAttribute( 'inert' );
 	expect( body.querySelector( 'main [data-sp-image-field]' ) ).toHaveAttribute( 'hidden' );
 	undo();
-	expect( title.parentElement ).not.toHaveAttribute( 'data-sp-placed' );
-	expect( title.parentElement.style ).toHaveLength( 0 );
+	expect( title.parentElement ).not.toHaveAttribute( 'data-sp-nested' );
+	expect( body.firstElementChild ).toBe( title.parentElement );
 	expect( title ).toHaveClass( 'native' );
 	expect( title ).not.toHaveClass( 'headline' );
 	expect( body.querySelector( '[data-sp-layout]' ) ).toBeNull();
@@ -105,17 +104,66 @@ it( 'keeps each wrapper separate instead of merging their classes onto the canva
 	expect( prose ).toHaveAttribute( 'data-variant', 'guide' );
 	expect( prose ).not.toHaveAttribute( 'id' );
 	expect( prose ).not.toHaveAttribute( 'style' );
-	expect( prose.contains( list ) ).toBe( false );
+	expect( prose ).toContainElement( list );
 	expect( body.querySelector( 'header img' ).closest( '.prose, .column' ) ).toBeNull();
 	// The article still answers to selectors written for its wrappers.
-	expect( list ).toHaveClass( 'is-root-container', 'shell', 'column', 'prose' );
+	expect( list ).toHaveClass( 'is-root-container', 'prose' );
+	expect( list ).not.toHaveClass( 'shell' );
 	expect( list ).toHaveAttribute( 'data-variant', 'guide' );
-	expect( list.parentElement ).toBe( body );
-	expect( title ).toHaveClass( 'shell', 'column', 'prose' );
+	expect( title ).toHaveClass( 'prose' );
 	undo();
 	expect( list.className ).toBe( 'is-root-container' );
 	expect( list ).not.toHaveAttribute( 'data-variant' );
 	expect( title.className ).toBe( 'editor-visual-editor__post-title-wrapper' );
+	expect( Array.from( body.children ) ).toEqual( [ title, list ] );
 	expect( body.className ).toBe( 'editor-styles-wrapper' );
+	frame.remove();
+} );
+
+it( 'lets React replace, reorder and unmount the elements it owns', async () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { documentElement } = frame.contentDocument;
+	frame.contentDocument.body.remove();
+	const { createRoot } = require( 'react-dom/client' );
+	const { createPortal } = require( 'react-dom' );
+	const root = createRoot( document.createElement( 'div' ) );
+	// Gutenberg renders the canvas body itself through a portal.
+	const view = ( key, before ) => act( () => root.render( createPortal( <body>
+		{ before && <i>Before</i> }
+		<div className="editor-visual-editor__post-title-wrapper"><h1>Title</h1></div>
+		<div key={ key } className="is-root-container">{ key }</div>
+	</body>, documentElement ) ) );
+	view( 'one', false );
+	const { body } = frame.contentDocument;
+	const undo = mountCanvasStyles( body, '<main class="prose"><div data-sp-page-slot></div></main>', [] );
+	expect( body.querySelector( 'main > .is-root-container' ) ).toHaveTextContent( 'one' );
+	view( 'one', true );
+	expect( body.querySelector( 'i' ).parentElement ).toBe( body );
+	view( 'two', true );
+	await waitFor( () => expect( body.querySelector( 'main > .is-root-container' ) ).toHaveTextContent( 'two' ) );
+	expect( body.querySelectorAll( '.is-root-container' ) ).toHaveLength( 1 );
+	undo();
+	expect( Array.from( body.childNodes, ( node ) => node.textContent ) ).toEqual( [ 'Before', 'Title', 'two' ] );
+	expect( Object.hasOwn( body, 'removeChild' ) ).toBe( false );
+	act( () => root.unmount() );
+	expect( frame.contentDocument.body ).toBeNull();
+	frame.remove();
+} );
+
+it( 'settles when Gutenberg detaches the canvas before the layout is removed', async () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body } = frame.contentDocument;
+	body.innerHTML = '<div class="is-root-container">Article</div>';
+	const undo = mountCanvasStyles( body, '<main><div data-sp-page-slot></div></main>', [] );
+	const list = body.querySelector( 'main > .is-root-container' );
+	body.remove();
+	list.append( 'x' );
+	// A loop of mutation callbacks would never reach this timer.
+	await new Promise( ( done ) => { setTimeout( done, 20 ); } );
+	expect( list.parentElement.localName ).toBe( 'main' );
+	undo();
+	expect( list.parentElement ).toBe( body );
 	frame.remove();
 } );

@@ -1,7 +1,6 @@
-// The real title and block list stay where Gutenberg's React tree put them. The
-// layout is rebuilt beside them as inert elements, with an empty place where each
-// belongs, and they are positioned over those places. Every wrapper keeps its own
-// box, and its selectors never reach the header, the footer or the canvas body.
+// The layout is rebuilt in the canvas as inert elements, and Gutenberg's title and
+// block list are moved to their places inside it, so the site's styles see the same
+// tree as in public. React still owns both: see adopt().
 // No app script, link, form or embed should run in the authenticated document.
 const tags = new Set( (
 	'header footer main nav aside article section div span p a ul ol li h1 h2 h3 h4 h5 h6 ' +
@@ -85,37 +84,16 @@ function hooks( source: Element ) {
 	return Array.from( source.attributes ).filter( ( { name } ) => HOOKS.test( name ) );
 }
 
-// A site styles its article through the wrappers (`.prose img`). The block list
-// is not inside them, so it answers to the same selectors. PLACED keeps the
-// wrappers' boxes from applying twice. Gutenberg rewrites class attributes as
-// selection and focus change.
-// `space-y-8` on an outer wrapper spaces that wrapper's children, not the blocks.
-function stylesAnyChild( wrapper: Element, token: string ) {
-	const doc = wrapper.ownerDocument;
-	const probe = doc.createElement( 'div' );
-	probe.append( ...[ 1, 2, 3 ].map( () => doc.createElement( 'sp-probe' ) ) );
-	doc.body.append( probe );
-	const read = () => Array.from( probe.children, ( child ) => {
-		const style = doc.defaultView!.getComputedStyle( child );
-		return [ style.margin, style.padding, style.borderWidth, style.width, style.gridColumn, style.flex ].join();
-	} ).join();
-	const plain = read();
-	probe.className = token;
-	const changed = read() !== plain;
-	probe.remove();
-	return changed;
-}
-
+// Gutenberg's own element stands between a wrapper and what the site puts directly
+// inside it (`.prose > p`), so it answers to that wrapper's selectors as well. NESTED
+// keeps the wrapper's box from applying twice. Gutenberg rewrites class attributes
+// as selection and focus change.
 function answerTo( element: HTMLElement, wrappers: Element[], reset = true ) {
 	const classes = new Set< string >();
 	const data = new Map< string, string >();
 	for ( const wrapper of wrappers ) {
 		for ( const { name, value } of hooks( wrapper ) ) {
-			if ( name === 'class' ) {
-				wrapper.classList.forEach( ( token ) => {
-					if ( wrapper === wrappers.at( -1 ) || ! stylesAnyChild( wrapper, token ) ) classes.add( token );
-				} );
-			}
+			if ( name === 'class' ) wrapper.classList.forEach( ( token ) => classes.add( token ) );
 			else if ( name.startsWith( 'data-' ) && ! element.hasAttribute( name ) ) data.set( name, value );
 		}
 	}
@@ -127,14 +105,14 @@ function answerTo( element: HTMLElement, wrappers: Element[], reset = true ) {
 	}
 	restore();
 	data.forEach( ( value, name ) => element.setAttribute( name, value ) );
-	if ( reset ) element.dataset.spPlaced = '';
+	if ( reset ) element.dataset.spNested = '';
 	const observer = new MutationObserver( restore );
 	observer.observe( element, { attributeFilter: [ 'class' ] } );
 	return () => {
 		observer.disconnect();
 		element.classList.remove( ...added );
 		data.forEach( ( _value, name ) => element.removeAttribute( name ) );
-		delete element.dataset.spPlaced;
+		delete element.dataset.spNested;
 	};
 }
 
@@ -149,7 +127,8 @@ function follow( body: HTMLElement, selector: string, mount: ( element: HTMLElem
 	let current: HTMLElement | null = null;
 	let unmount: ( () => void ) | undefined;
 	function place() {
-		if ( current?.isConnected ) return;
+		// Gutenberg can detach the whole canvas while its elements are still in the body.
+		if ( current && body.contains( current ) ) return;
 		const next = body.querySelector< HTMLElement >( selector );
 		if ( ! next ) return;
 		unmount?.();
@@ -165,20 +144,40 @@ function follow( body: HTMLElement, selector: string, mount: ( element: HTMLElem
 	};
 }
 
-// What the wrappers would have passed down to the title and the blocks.
-const INHERITED = [ 'color', 'direction', 'font-family', 'font-size', 'font-style', 'font-weight', 'font-feature-settings',
-	'letter-spacing', 'line-height', 'list-style', 'overflow-wrap', 'text-align', 'text-transform', 'text-wrap', 'word-spacing' ];
+type Mover = ParentNode & { moveBefore?: ( node: Node, before: Node | null ) => void };
 
-/** An empty box in the layout that takes the size of the element shown over it. */
-function createPlace( doc: Document ) {
-	const place = doc.createElement( 'div' );
-	place.style.minWidth = '0';
-	// A column can shrink to its content. A canvas is the one element that asks for
-	// a width and still gives way to a narrower column.
-	const width = doc.createElement( 'canvas' );
-	width.style.cssText = 'display:block;max-width:100%;height:0';
-	place.append( width );
-	return place;
+// moveBefore() keeps focus and embeds, but not the caret.
+function move( node: HTMLElement, parent: Mover, before: Node | null ) {
+	const doc = node.ownerDocument;
+	const focused = node.contains( doc.activeElement ) ? doc.activeElement as HTMLElement : null;
+	const selection = doc.getSelection();
+	const { anchorNode, anchorOffset = 0, focusNode, focusOffset = 0 } = selection ?? {};
+	if ( parent.moveBefore && node.isConnected && parent.isConnected ) parent.moveBefore( node, before );
+	else parent.insertBefore( node, before );
+	if ( focused && doc.activeElement !== focused ) focused.focus( { preventScroll: true } );
+	if ( anchorNode && focusNode && node.contains( anchorNode ) && node.contains( focusNode ) ) {
+		selection?.setBaseAndExtent( anchorNode, anchorOffset, focusNode, focusOffset );
+	}
+}
+
+/**
+ * Lets React keep mutating `body` as if the moved elements were still its children: it
+ * removes them from there, and inserts new siblings before them. `origins` holds the
+ * comment left at each element's old position.
+ */
+function adopt( body: HTMLElement, origins: Map< Node, Comment > ) {
+	const { removeChild, insertBefore } = body;
+	body.removeChild = function < T extends Node >( child: T ) {
+		return ( origins.has( child ) ? child.parentNode!.removeChild( child ) : removeChild.call( this, child ) ) as T;
+	};
+	body.insertBefore = function < T extends Node >( node: T, before: Node | null ) {
+		return insertBefore.call( this, node, before && origins.get( before ) || before ) as T;
+	};
+	return () => {
+		// Uncover the prototype's own methods.
+		Reflect.deleteProperty( body, 'removeChild' );
+		Reflect.deleteProperty( body, 'insertBefore' );
+	};
 }
 
 function buildLayout( doc: Document, html: string, component: boolean ) {
@@ -190,7 +189,8 @@ function buildLayout( doc: Document, html: string, component: boolean ) {
 	root.dataset.spLayout = '';
 	// The site's own `body` rules lay out its children, as they do in public.
 	root.style.display = 'contents';
-	const page = createPlace( doc );
+	const page = doc.createElement( 'div' );
+	page.hidden = true;
 	const wrappers = new Set< Node >();
 	for ( let part = slots[ 0 ].parentElement; part; part = part.parentElement ) wrappers.add( part );
 	function fill( source: ParentNode, target: HTMLElement ) {
@@ -216,15 +216,15 @@ function buildLayout( doc: Document, html: string, component: boolean ) {
 
 function mountSiteLayout( body: HTMLElement, html: string, component: boolean, images?: LayoutImages ) {
 	const doc = body.ownerDocument;
-	const view = doc.defaultView;
 	const layout = buildLayout( doc, html, component );
-	if ( ! view || ! layout ) return;
+	if ( ! layout ) return;
 	const { root, page } = layout;
 	const live: Element[] = [ page ];
 
 	const markers = root.querySelectorAll< HTMLElement >( 'h1[data-sp-title]' );
 	const marker = markers.length === 1 ? markers[ 0 ] : null;
-	const heading = createPlace( doc );
+	const heading = doc.createElement( 'div' );
+	heading.hidden = true;
 	if ( marker ) marker.replaceWith( heading );
 	else page.before( heading );
 	live.push( heading );
@@ -256,75 +256,51 @@ function mountSiteLayout( body: HTMLElement, html: string, component: boolean, i
 		if ( live.includes( parent ) ) continue;
 		for ( const child of Array.from( parent.children ) ) {
 			if ( ! active.has( child ) ) child.setAttribute( 'inert', '' );
-			// Focus hides the parts. The page's own place gives the blocks their width.
+			// Focus hides the parts.
 			if ( child !== page ) child.setAttribute( child.contains( page ) ? 'data-sp-wrapper' : 'data-sp-part', '' );
 		}
 	}
 	body.prepend( root );
+	const origins = new Map< Node, Comment >();
+	const release = adopt( body, origins );
 
-	const shown = new Map< HTMLElement, HTMLElement >();
-	function align() {
-		// The width the content asks for, then its height at the width it gets.
-		for ( const [ element, place ] of shown ) {
-			element.style.setProperty( '--sp-width', 'max-content' );
-			( place.firstElementChild as HTMLElement ).style.width = element.getBoundingClientRect().width + 'px';
-		}
-		for ( const [ element, place ] of shown ) element.style.setProperty( '--sp-width', place.getBoundingClientRect().width + 'px' );
-		for ( const [ element, place ] of shown ) place.style.height = element.offsetHeight + 'px';
-		for ( const [ element, place ] of shown ) {
-			const style = view!.getComputedStyle( place );
-			for ( const name of INHERITED ) element.style.setProperty( '--sp-' + name, style.getPropertyValue( name ) );
-			const to = place.getBoundingClientRect();
-			const from = element.getBoundingClientRect();
-			const at = ( name: string ) => parseFloat( element.style.getPropertyValue( name ) ) || 0;
-			element.style.setProperty( '--sp-x', at( '--sp-x' ) + to.left - from.left + 'px' );
-			element.style.setProperty( '--sp-y', at( '--sp-y' ) + to.top - from.top + 'px' );
-		}
-	}
-	const sizes = view.ResizeObserver ? new view.ResizeObserver( align ) : undefined;
-	for ( const part of [ body, ...active, ...root.querySelectorAll( '[data-sp-part]' ) ] ) sizes?.observe( part );
-	const scheme = view.matchMedia?.( '(prefers-color-scheme: dark)' );
-	scheme?.addEventListener( 'change', align );
-	function show( element: HTMLElement, place: HTMLElement, parts: Element[] ) {
-		const release = answerTo( element, parts );
-		shown.set( element, place );
-		sizes?.observe( element );
-		align();
-		return () => {
-			shown.delete( element );
-			sizes?.unobserve( element );
-			for ( const name of [ 'x', 'y', 'width', ...INHERITED ] ) element.style.removeProperty( '--sp-' + name );
-			release();
-		};
+	// Each element takes its place, and leaves for its old position when the layout goes.
+	function nest( selector: string, place: HTMLElement, parts: Element[] ) {
+		return follow( body, selector, ( element ) => {
+			const origin = doc.createComment( '' );
+			element.before( origin );
+			origins.set( element, origin );
+			move( element, place.parentNode as Mover, place );
+			const forget = answerTo( element, parts.slice( -1 ) );
+			return () => {
+				forget();
+				origins.delete( element );
+				if ( body.contains( element ) ) move( element, body, origin );
+				origin.remove();
+			};
+		} );
 	}
 	const undo = [
-		follow( body, '.is-root-container', ( list ) => show( list, page, wrappers ) ),
-		follow( body, '.editor-visual-editor__post-title-wrapper', ( title ) => show( title, heading, around ) ),
+		nest( '.is-root-container', page, wrappers ),
+		nest( '.editor-visual-editor__post-title-wrapper', heading, around ),
 	];
 	if ( marker ) {
 		undo.push( follow( body, '.editor-visual-editor__post-title-wrapper > h1', ( title ) => answerTo( title, [ marker ], false ) ) );
 	}
 	if ( images ) images.mount( slots );
 	return () => {
-		undo.forEach( ( release ) => release() );
-		sizes?.disconnect();
-		scheme?.removeEventListener( 'change', align );
+		undo.forEach( ( leave ) => leave() );
+		release();
 		root.remove();
 	};
 }
 
-// `:where` adds no specificity, so the editor's own `!important` rules still hide
-// or resize a part. `all` leaves the wrappers' custom properties alone.
-const PLACED = `
-	:where([data-sp-placed]) {
-		all: unset !important; display: flow-root !important; box-sizing: border-box !important;
-		position: absolute !important; left: var(--sp-x, 0) !important; top: var(--sp-y, 0) !important;
-		width: var(--sp-width, 100%) !important;
-		transition: none !important; animation: none !important;
-		${ INHERITED.map( ( name ) => name + ': var(--sp-' + name + ') !important;' ).join( ' ' ) }
-	}
-	:where([data-sp-placed])::before, :where([data-sp-placed])::after { content: none !important }
-	:where(body:has(> [data-sp-placed])) { position: relative }
+// `:where` adds no specificity, so the editor's own `!important` rules still hide or
+// resize a part. Inherited values come from the wrapper.
+const NESTED = `
+	:where([data-sp-nested]) { all: unset !important; display: block !important; position: relative !important }
+	:where(.editor-visual-editor__post-title-wrapper[data-sp-nested]) { display: contents !important }
+	:where([data-sp-nested])::before, :where([data-sp-nested])::after { content: none !important }
 	body[data-sp-focus] [data-sp-part] { display: none !important }
 	body[data-sp-focus="deck"] [data-sp-wrapper] {
 		display: block !important; width: 100% !important; max-width: none !important;
@@ -374,7 +350,7 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		if ( --pending === 0 ) project?.();
 	}
 	const canvas = doc.createElement( 'style' );
-	canvas.textContent = PLACED + `
+	canvas.textContent = NESTED + `
 		[data-sp-layout] button[data-sp-image] {
 			display: block; position: relative; width: 100%; color: inherit; background: none;
 			padding: 0; border: 0; cursor: pointer; font: inherit;

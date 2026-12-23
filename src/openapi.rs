@@ -2233,12 +2233,9 @@ mod tests {
             std::path::Path::new("/app/spacepress.config.ts"),
         )
         .unwrap_or_else(|d| panic!("{d:?}"));
-        crate::pipeline::build(
-            std::path::Path::new("/app"),
-            &program,
-            || Ok(crate::pipeline::Previous::none()),
-            |_| None,
-        )
+        crate::pipeline::build(std::path::Path::new("/app"), &program, || {
+            Ok(crate::pipeline::Previous::none())
+        })
         .unwrap_or_else(|d| panic!("{d:?}"))
         .openapi
     }

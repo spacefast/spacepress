@@ -62,8 +62,7 @@ fn migrates_complete_documents_clean_urls_error_status_and_assets() {
         assert_eq!(fs::read(out.join("public").join(path)).unwrap(), bytes);
     }
     let program = spacepress::loader::load(&out.join("spacepress.config.ts")).unwrap();
-    let built =
-        spacepress::pipeline::build(&out, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None).unwrap();
+    let built = spacepress::pipeline::build(&out, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
     file(tmp.path(), "schema.php", spacepress::schema_php::render(&built.schema));
     file(tmp.path(), "functions.php", built.functions_php);
     let run = Command::new("php")

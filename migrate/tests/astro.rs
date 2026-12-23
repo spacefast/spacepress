@@ -61,13 +61,7 @@ fn imports_static_astro_markdown_and_assets_at_their_original_urls() {
     let generated = fs::read_to_string(output.join("sp/app/archive/page.tsx")).unwrap();
     assert!(generated.contains(&serde_json::to_string(html).unwrap()));
     let program = spacepress::loader::load(&output.join("spacepress.config.ts")).unwrap();
-    let built = spacepress::pipeline::build(
-        &output,
-        &program,
-        || Ok(spacepress::pipeline::Previous::none()),
-        |_| None,
-    )
-    .unwrap();
+    let built = spacepress::pipeline::build(&output, &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
     let literal = spacepress::compile::php_str(html);
     assert!(
         built

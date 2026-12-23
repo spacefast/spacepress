@@ -343,9 +343,9 @@ final class ContentPages {
 				error_log( "[spacepress] $file was not stored: " . $error->getMessage() );
 				continue;
 			}
-			// A Page private until now was so for a guard or its layouts: nobody has edited it.
+			// A Page nobody has edited, so not public until now for its file, a guard or its layouts.
 			$held     = 'publish' === $page['status'] && '' === (string) $post?->post_password
-				&& $this->holds( $page, null === $post || 'private' === $post->post_status );
+				&& $this->holds( $page, 'publish' !== $post?->post_status );
 			$fields   = array(
 				'post_title'   => $page['title'],
 				'post_excerpt' => (string) ( $page['description'] ?? '' ),

@@ -457,8 +457,10 @@ $site->startServer();
 $url                                                 = $site->url();
 $out['layout edits']['guard gone, layout fails']     = $status( 'Turn doc' );
 $out['layout edits']['editor private, new version'] = $status( 'Notice kept' );
+$out['layout edits']['no longer a draft, fails']   = $status( 'Notice soon' );
 $say( 'open' );
 $out['layout edits']['guard gone, layout shows'] = $status( 'Turn doc' );
+$out['layout edits']['no longer a draft, shown'] = $status( 'Notice soon' );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

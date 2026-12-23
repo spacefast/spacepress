@@ -5433,6 +5433,7 @@ fn live_regions_answer_page_reads() {
     );
     let gate = second.join("sp/app/gate");
     std::fs::write(gate.join("notice/kept/page.md"), "# Notice kept\n\nNOTICE REVISED\n").unwrap();
+    std::fs::write(gate.join("notice/soon/page.md"), "# Notice soon\n\nNOTICE SOON\n").unwrap();
     std::fs::copy(gate.join("notice/layout.tsx"), gate.join("turn/layout.tsx")).unwrap();
     build(&second);
     let out = Command::new("php")
@@ -5523,6 +5524,8 @@ fn live_regions_answer_page_reads() {
             "guarded": ["private", 302, 404, false, false],
             "guard gone, layout fails": ["private", 500, 500, false, false],
             "guard gone, layout shows": ["publish", 200, 200, true, false],
+            "no longer a draft, fails": ["private", 500, 500, false, false],
+            "no longer a draft, shown": ["publish", 200, 200, true, false],
         })
     );
     assert_eq!(

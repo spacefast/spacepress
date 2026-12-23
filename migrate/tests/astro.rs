@@ -302,3 +302,136 @@ fn reports_page_and_component_roles_and_preserves_forwarded_slots() {
     );
     assert!(!out.join("sp/app/dynamic").exists());
 }
+
+/// Every file the importer reads is reached without a symbolic link, whatever part of its path is one
+/// and wherever it leads. The refusal names the link.
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_symlink_is_refused_before_it_is_read() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let files = [
+        ("astro.config.mjs", "export default {};"),
+        ("src/content.config.ts", "export const collections = {};"),
+        ("src/pages/news/today.md", "# outside-text"),
+        (
+            "src/pages/index.astro",
+            "---\nimport Frame from '../shared/frames/Frame.astro';\n---\n<Frame />",
+        ),
+        ("src/shared/frames/Frame.astro", "<p>outside-text</p>"),
+        ("src/layouts/Base.astro", "<main><slot /></main>"),
+        ("src/components/Card.astro", "<p>Card</p>"),
+        ("src/content/blog/first.md", "outside-text"),
+        ("public/files/note.txt", "outside-text"),
+    ];
+    let project = |name: &str| {
+        let root = temp.path().join(name);
+        for (file, text) in files {
+            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            fs::write(root.join(file), text).unwrap();
+        }
+        root
+    };
+    let (ok, report) = migrate(&project("plain"), &temp.path().join("plain-out"), &[]);
+    assert!(ok, "{report}");
+    assert!(temp.path().join("plain-out/public/files/note.txt").is_file());
+    assert!(
+        temp.path()
+            .join("plain-out/sp/components/astro/shared/frames/Frame.tsx")
+            .is_file()
+    );
+
+    for link in [
+        "astro.config.mjs",
+        "src",
+        "src/content.config.ts",
+        "src/pages",
+        "src/pages/news",
+        "src/pages/news/today.md",
+        "src/layouts",
+        "src/components/Card.astro",
+        "src/content",
+        "src/content/blog",
+        "public",
+        "public/files/note.txt",
+    ] {
+        for inside in [false, true] {
+            let name = format!("{}-{inside}", link.replace(['/', '.'], "-"));
+            let root = project(&name);
+            let to = if inside {
+                root.join("moved")
+            } else {
+                temp.path().join(format!("{name}-outside"))
+            };
+            fs::rename(root.join(link), &to).unwrap();
+            symlink(&to, root.join(link)).unwrap();
+            let out = temp.path().join(format!("{name}-out"));
+            let (ok, report) = migrate(&root, &out, &[]);
+            assert!(!ok, "{link}: {report}");
+            let errors = report["errors"].as_array().unwrap();
+            assert_eq!(errors.len(), 1, "{report}");
+            assert_eq!(errors[0]["pointer"], format!("/{link}"), "{report}");
+            assert!(
+                errors[0]["reason"].as_str().unwrap().contains("symbolic link"),
+                "{report}"
+            );
+            assert!(
+                !out.exists() && !report.to_string().contains("outside-text"),
+                "{report}"
+            );
+        }
+    }
+
+    // A component is refused with the page that imports it, as any import that needs a review.
+    for link in ["src/shared", "src/shared/frames", "src/shared/frames/Frame.astro"] {
+        let name = format!("import-{}", link.replace(['/', '.'], "-"));
+        let root = project(&name);
+        fs::rename(root.join(link), root.join("src/moved")).unwrap();
+        symlink(root.join("src/moved"), root.join(link)).unwrap();
+        let out = temp.path().join(format!("{name}-out"));
+        let (ok, report) = migrate(&root, &out, &[]);
+        assert!(ok, "{report}");
+        let entries = report["entries"].as_array().unwrap();
+        let page = entries
+            .iter()
+            .find(|e| e["pointer"] == "/src/pages/index.astro")
+            .unwrap();
+        assert_eq!(page["outcome"], "review", "{report}");
+        let reason = page["reason"].as_str().unwrap();
+        assert!(reason.contains(&format!("{link} is a symbolic link")), "{report}");
+        assert!(!out.join("sp/app/page.tsx").exists() && !out.join("sp/components").exists());
+    }
+
+    // An import that climbs out of the project is refused as written, though a link outside leads back.
+    for (import, inside) in [
+        ("../components/Card.astro", true),
+        ("../../../alias/src/components/Card.astro", false),
+    ] {
+        let root = project(&format!("climbs-{}", !inside));
+        let page = format!("---\nimport Card from '{import}';\n---\n<Card />");
+        fs::write(root.join("src/pages/index.astro"), page).unwrap();
+        if !inside {
+            symlink(&root, temp.path().join("alias")).unwrap();
+        }
+        let out = root.with_extension("out");
+        let (ok, report) = migrate(&root, &out, &[]);
+        assert!(ok, "{report}");
+        let entries = report["entries"].as_array().unwrap();
+        let page = entries
+            .iter()
+            .find(|e| e["pointer"] == "/src/pages/index.astro")
+            .unwrap();
+        assert_eq!(page["outcome"], if inside { "mapped" } else { "review" }, "{report}");
+        assert_eq!(
+            page["reason"].as_str().unwrap().contains("leaves the project"),
+            !inside,
+            "{report}"
+        );
+        assert_eq!(out.join("sp/components/astro/components/Card.tsx").exists(), inside);
+    }
+
+    // The project itself can be a link: its own path is the author's choice.
+    symlink(temp.path().join("plain"), temp.path().join("linked")).unwrap();
+    let (ok, report) = migrate(&temp.path().join("linked"), &temp.path().join("linked-out"), &[]);
+    assert!(ok, "{report}");
+}

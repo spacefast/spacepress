@@ -235,6 +235,8 @@ visitor's WordPress login is used, and the client handles its nonce.
 `auth.session()` hands out the held tokens to forward elsewhere.
 
 This folder is MIT (see its LICENSE). It needs no TypeScript settings with `"moduleResolution": "bundler"`.
-Node runs `./sp/_generated/client/index.ts` and `client.js` as they are, by their full names.
+Node runs `./sp/_generated/client/index.ts` and `client.js` as they are, by their full names. If you compile
+your app with `tsc` to run it in Node, set `"rewriteRelativeImportExtensions": true`: the hooks and the cart's
+files import `index.ts` by its full name.
 If your app has a type with the name of one of the client's, such as `SignedIn`, that name is your app's here,
 and the client's is `SpacePress$SignedIn`. `react` and `cart-react` export the client's own types by their names.

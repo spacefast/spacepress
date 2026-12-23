@@ -152,7 +152,18 @@ export function browserModule(plan, file, { prepare } = {}) {
   walk(module.program, (node, [parent]) => {
     if (dropped.has(node)) return false;
     if (node.type === 'CallExpression' && node.callee.name === 'require') plan.block(at(node), 'browser code loads this with require(). Use import instead');
+    // `new Worker(new URL("../lib/w.js", import.meta.url))`
+    if (node.type === 'NewExpression' && node.callee.name === 'URL' && node.arguments[0]?.type === 'StringLiteral' && /^\.\.?\//.test(node.arguments[0].value) && node.arguments[1] && /^import\.meta\.url$/.test(module.text.slice(node.arguments[1].start, node.arguments[1].end))) {
+      const [first] = node.arguments;
+      const target = posix.join(posix.dirname(file), first.value);
+      if (!project.has(target)) { if (here !== file) edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), target)))); return false; }
+      if (isScript(target)) browserModule(plan, target);
+      edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), isScript(target) ? place(plan, target) : placeAsset(plan, target)))));
+      return false;
+    }
     if (node.type !== 'MemberExpression') return;
+    // `views[typeof window]` keeps every view in the browser's download.
+    if (node.computed && /typeof\s+(window|document)\b/.test(module.text.slice(node.property.start, node.property.end))) plan.block(at(node), 'this picks code by whether it runs in a browser, so the server\'s code would be sent too. Write it as `if (typeof window === "undefined")`');
     const text = module.text.slice(node.start, node.end);
     if (text === 'process.env' && !(parent?.object === node && !parent.computed)) { plan.block(at(node), 'read each environment variable by its own name in browser code'); return; }
     if (parent?.object === node && text === 'process.env') return;

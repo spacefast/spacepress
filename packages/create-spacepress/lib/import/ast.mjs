@@ -268,7 +268,7 @@ const QUIET_METHODS = /^(map|filter|flatMap|flat|sort|toSorted|slice|concat|join
 const path = (node) => node?.type === 'Identifier' ? node.name : node?.type === 'MemberExpression' && !node.computed && path(node.object) ? `${path(node.object)}.${node.property.name}` : '';
 
 /** Whether `node` is a function an array method runs now: `list.map(check)`, `Array.from(list, check)`. */
-const callsBack = (parent, node) => /^(Optional)?CallExpression$/.test(parent?.type ?? '') && parent.arguments[/\.from$/.test(path(unwrap(parent.callee))) ? 1 : 0] === node && (/^(map|filter|flatMap|sort|toSorted|find|some|every|reduce|replace|replaceAll)$/.test(unwrap(parent.callee).property?.name ?? '') || path(unwrap(parent.callee)) === 'Array.from');
+const callsBack = (parent, node) => /^(Optional)?CallExpression$/.test(parent?.type ?? '') && parent.arguments[/\.from$/.test(path(unwrap(parent.callee))) || /^replace/.test(unwrap(parent.callee).property?.name ?? '') ? 1 : 0] === node && (/^(map|filter|flatMap|sort|toSorted|find|some|every|reduce|replace|replaceAll)$/.test(unwrap(parent.callee).property?.name ?? '') || path(unwrap(parent.callee)) === 'Array.from');
 
 /** Whether loading this statement could run a check: any call, `new` or `await` not known to be harmless. */
 export function runsCode(program, statement) {
@@ -287,8 +287,9 @@ export function runsCode(program, statement) {
   walk(statement, (node, [parent]) => {
     // `list.map(check)` runs check now.
     if (/^(Identifier|MemberExpression|CallExpression)$/.test(node.type) && callsBack(parent, node) && !/^(String|Number|Boolean|parseInt|parseFloat)$/.test(node.name ?? '')) found = true;
-    // Reading a property runs its getter, if some file here has one.
+    // Reading a property runs its getter, if some file here has one. The same goes for its own toString or iterator.
     if (program.getters && /^(MemberExpression|ObjectPattern)$/.test(node.type)) found = true;
+    if (program.converters && (/^(BinaryExpression|UnaryExpression|SpreadElement|ArrayPattern|CallExpression|NewExpression)$/.test(node.type) || (node.type === 'TemplateLiteral' && node.expressions.length))) found = true;
     if (found || /^TS/.test(node.type)) return /^TS(As|Satisfies|NonNull)Expression$/.test(node.type) ? undefined : false;
     if (isFunction(node) || /^(Object|Class)(Private)?Method$/.test(node.type)) {
       // A callback given to an array method runs now. Other functions run later.

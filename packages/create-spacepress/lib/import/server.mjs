@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
-import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, property, source, tagName, unwrap, walk } from './ast.mjs';
+import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, source, tagName, unwrap, walk } from './ast.mjs';
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
@@ -87,16 +87,85 @@ export function island(plan, target, name, { provider = false, error = false } =
 
 // These decide on the server who sees their children. In the browser the children are already sent.
 const GATE = /(^|[@/-])(auth|authkit|auth0|clerk|kinde|stytch|logto|descope|supertokens|better-auth|permit|casl|launchdarkly)([/-]|\d|$)|^(@vercel\/)?flags(\/|$)|^next-auth|^@supabase\/auth/i;
-/** Whether a package marks its own code for the browser, in its entry or in a file the entry passes on. */
-function saysClient(require, name, part, depth = 0) {
-  try {
-    const file = require.resolve(name);
-    const text = readFileSync(file, 'utf8');
-    if (/["']use client["']/.test(text)) return true;
-    const own = createRequire(file);
-    const named = (next) => text.length < 4000 || next.split('/').some((one) => one.replace(/\.\w+$/, '') === part);
-    return depth < 2 && [...text.matchAll(/(?:require\(|from\s*)["']([^"']+)["']/g)].some(([, next]) => (next.startsWith('.') || next.startsWith(`${name}/`)) && named(next) && saysClient(own, next, part, depth + 1));
-  } catch { return false; }
+/** Whether the file that a package's component comes from is marked for the browser, whichever file passes it on. */
+function saysClient(require, name, part) { return marked(require, name, part) === true; }
+/** The same, or undefined when the file has no such name. */
+function marked(require, name, part, sure = true, depth = 0) {
+  let file;
+  try { file = require.resolve(name); } catch { return false; }
+  const text = readFileSync(file, 'utf8');
+  const client = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/|["']use strict["'];?)*["']use client["']/.test(text);
+  if (client && sure) return true;
+  if (depth > 6 || !/\.[cm]?js$/.test(file) || text.length > 3e6) return false;
+  const own = createRequire(file);
+  const near = (from) => from.startsWith('.') || from === name || from.startsWith(`${name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/')}/`);
+  let found;
+  try { found = passedOn(text, part); } catch { return false; }
+  if (found.here) return client;
+  if (found.from) return client || (near(found.from) && marked(own, found.from, found.local, true, depth + 1));
+  // `export *`: the first file that has the name.
+  for (const from of found.stars) if (near(from)) { const answer = marked(own, from, part, false, depth + 1); if (answer !== undefined) return client || answer; }
+  return undefined;
+}
+const passes = new Map();
+/** Where a package's file gets `part`: `from` another file, made `here`, or from one of `stars`. */
+function passedOn(text, part) {
+  const key = `${part}#${text}`;
+  if (!passes.has(key)) passes.set(key, find());
+  return passes.get(key);
+  function find() {
+    const there = (value) => value ?? { here: true };
+    const { body } = parseModule(text, 'entry.js');
+    const named = (node) => node?.name ?? node?.value;
+    // What a name in this file holds, when that is a value from another file.
+    const held = (raw, depth = 0) => {
+      const node = unwrap(raw);
+      if (!node || depth > 8) return undefined;
+      const required = (item) => item?.type === 'CallExpression' && item.callee.name === 'require' && item.arguments[0]?.type === 'StringLiteral' ? item.arguments[0].value : undefined;
+      if (required(node)) return { from: required(node), local: '*' };
+      // `_interopRequireDefault(require("./card"))` and `__toESM(require("./card"))`
+      if (node.type === 'CallExpression' && node.arguments.length && /interop|esm/i.test(node.callee.name ?? '')) return held(node.arguments[0], depth + 1);
+      if (node.type === 'MemberExpression') { const on = held(node.object, depth + 1); const name = named(node.property); return on && (on.local === '*' ? { from: on.from, local: name } : name === 'default' ? on : undefined); }
+      if (node.type !== 'Identifier') return undefined;
+      for (const item of body) {
+        if (item.type === 'ImportDeclaration') for (const one of item.specifiers) if (one.local.name === node.name) return { from: item.source.value, local: one.type === 'ImportDefaultSpecifier' ? 'default' : one.type === 'ImportNamespaceSpecifier' ? '*' : named(one.imported) };
+        for (const one of (item.declaration ?? item).declarations ?? []) if (one.id.name === node.name) return held(one.init, depth + 1);
+      }
+      return undefined;
+    };
+    const gives = (fn) => fn?.body?.type === 'BlockStatement' ? fn.body.body.findLast((one) => one.type === 'ReturnStatement')?.argument : fn?.body;
+    const stars = [];
+    for (const item of body) {
+      if (item.type === 'ExportDefaultDeclaration' && part === 'default') return there(held(item.declaration));
+      if (item.type === 'ExportNamedDeclaration' && item.declaration && ((item.declaration.declarations ?? [item.declaration]).some((one) => one.id?.name === part))) return { here: true };
+      if (item.type === 'ExportNamedDeclaration') for (const one of item.specifiers) if (named(one.exported) === part) return item.source ? { from: item.source.value, local: one.type === 'ExportNamespaceSpecifier' ? '*' : named(one.local) } : there(held(one.local));
+      if (item.type === 'ExportAllDeclaration') stars.push(item.source.value);
+    }
+    // CommonJS: `exports.Card = …`, `Object.defineProperty(exports, "Card", { get })`, `module.exports = { Card }`.
+    let found;
+    let whole;
+    walk({ type: 'Program', body }, (node) => {
+      if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression') {
+        const { object, property: name } = node.left;
+        const mine = object.name === 'exports' || (object.object?.name === 'module' && object.property.name === 'exports');
+        if (mine && named(name) === part && node.right.type !== 'UnaryExpression') found = there(held(node.right));
+        if (object.name === 'module' && name.name === 'exports') whole = node.right;
+      }
+      if (node.type === 'CallExpression' && node.callee.property?.name === 'defineProperty' && node.arguments[0]?.name === 'exports' && node.arguments[1]?.value === part) {
+        const get = property(node.arguments[2], 'get');
+        found = there(held(gives(get?.type === 'ObjectMethod' ? get : get?.value)));
+      }
+      // esbuild's `__export(all, { Card: () => card.Card })`
+      if (node.type === 'CallExpression' && node.arguments[1]?.type === 'ObjectExpression' && /export/i.test(node.callee.name ?? '')) { const get = property(node.arguments[1], part); if (get) found = there(held(gives(get.value))); }
+      // `Object.keys(card).forEach((name) => { exports[name] = card[name]; })`
+      if (node.type === 'CallExpression' && node.callee.property?.name === 'forEach' && node.callee.object.callee?.property?.name === 'keys') { const all = held(node.callee.object.arguments[0]); let sends = false; walk(node, (one) => { if (one.name === 'exports') sends = true; }); if (all?.local === '*' && sends) stars.push(all.from); }
+      if (node.type === 'CallExpression' && /export|star/i.test(node.callee.name ?? '')) { const all = node.arguments.map((one) => held(one)).find((one) => one?.local === '*'); if (all) stars.push(all.from); }
+    });
+    if (found) return found;
+    if (whole?.type === 'ObjectExpression') { const own = property(whole, part); if (own) return there(held(own.value)); }
+    else if (whole) { const all = held(whole); if (all?.local === '*') return { from: all.from, local: part }; if (part === 'default') return there(all); }
+    return { stars };
+  }
 }
 /** Why a package's component can't become an island, or undefined. `gate` when it wraps server content. */
 function packageRefusal(project, name, gate, part) {

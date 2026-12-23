@@ -104,7 +104,7 @@ function changes({ node, write, path }) {
 export const mayMatter = (project, file, root) => { const { stops, touches } = loadEffects(project, file, root); return stops || touches.size > 0; };
 
 /** Whether a function is a component: it returns markup of its own. */
-function draws(fn) {
+export function draws(fn) {
   if (fn.async) return false;
   let markup = /^JSX/.test(unwrap(fn.body).type);
   walk(fn.body, (node) => { if (isFunction(node)) return false; if (node.type === 'ReturnStatement' && /^JSX/.test(unwrap(node.argument)?.type ?? '')) markup = true; return undefined; });
@@ -276,18 +276,22 @@ function common(plan, entry) {
       plan.env.add(`${node.property.name} → ${to}`);
       edits.replace(node.property.start, node.property.end, to);
     }
-    if (entry.target === 'php') environment(node, module.text, edits, block, '"production"');
+    environment(node, module.text, edits, block, entry.target === 'php' ? '"production"' : undefined);
     return undefined;
   });
   return { module, edits, block, program: module.program };
 }
+/** Variables that a host or Next.js sets by itself. */
+export const HOSTS = /^(NEXT_PUBLIC_)?(VERCEL|NETLIFY|CF_PAGES|RAILWAY|RENDER|FLY|HEROKU|AWS_(LAMBDA|EXECUTION|AMPLIFY|BRANCH)|AMPLIFY|K_(SERVICE|REVISION|CONFIGURATION)|GAE|DENO_DEPLOYMENT|DYNO|COOLIFY|ZEABUR|KOYEB)(_\w+)?$|^(NEXT_RUNTIME|NEXT_PHASE|CONTEXT|DEPLOY_(URL|PRIME_URL|ID|CONTEXT)|BRANCH|COMMIT_REF|HEAD|PULL_REQUEST|IS_PULL_REQUEST|CI)$/;
 /** Next.js and Vite set NODE_ENV. Nothing sets it for PHP, so a check meant for production would stop running. */
 export function environment(node, source, edits, block, production) {
   if (!/^(Optional)?MemberExpression$/.test(node.type) || !/^process\??\.env\b|^import\.meta\.env\b/.test(source.slice(node.start, node.end))) return;
   const [, name] = /^(?:process\??\.env|import\.meta\.env)\s*(?:\??\.\s*(\w+)|(?:\?\.)?\[\s*["'](\w+)["']\s*\])$/.exec(source.slice(node.start, node.end))?.filter((part, i) => !i || part) ?? [];
-  if (name === 'NODE_ENV' || name === 'MODE') edits.replace(node.start, node.end, production);
+  const said = /^import/.test(source.slice(node.start, node.end)) || name === 'NODE_ENV';
+  if (said && /^(NODE_ENV|MODE|PROD|DEV|SSR)$/.test(name ?? '') && !production) return;
+  if (name === 'NODE_ENV' || (said && name === 'MODE')) edits.replace(node.start, node.end, production);
   else if (/^import/.test(source.slice(node.start, node.end)) && /^(PROD|DEV|SSR)$/.test(name ?? '')) edits.replace(node.start, node.end, `(${production} ${name === 'DEV' ? '!==' : '==='} "production")`);
-  else if (/^(VERCEL|VERCEL_ENV|VERCEL_TARGET_ENV|NEXT_RUNTIME|NEXT_PHASE|NETLIFY|CF_PAGES|CONTEXT)$/.test(name ?? '')) block(node, `only your current host or Next.js sets ${name}. A check that needs it would stop running. Use a variable of your own, and set it where the site runs`);
+  else if (HOSTS.test(name ?? '')) block(node, `only your current host or Next.js sets ${name}. A check that needs it would stop running. Use a variable of your own, and set it where the site runs`);
 }
 function packageImport(plan, entry, item, block, spec = item.source) {
   if (FRAMEWORK.test(item.source)) { block(item.node, `${item.live.map((part) => part.local.name).join(', ') || 'this import'} from ${item.source} has no equivalent in a data loader`); return ''; }

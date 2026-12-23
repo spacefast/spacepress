@@ -3,10 +3,10 @@
 // through a function, an object or another file gets `typeof window` written into it. A branch that is the
 // only user of an import is cut from the source, because a bundler keeps what that import runs when it loads.
 import traversal from '@babel/traverse';
-import { Edits, isFunction, keyOf, parseModule, unwrap, walk } from './ast.mjs';
+import { Edits, effects, isFunction, keyOf, parseModule, unwrap, walk } from './ast.mjs';
 import { isScript } from './project.mjs';
-import { liveNames } from './scope.mjs';
-import { origin, through } from './serverjs.mjs';
+import { liveNames, uses } from './scope.mjs';
+import { atLoad, origin, through } from './serverjs.mjs';
 
 const traverse = traversal.default ?? traversal;
 const HINT = /import\.meta\.env\.SSR|typeof\s*\(?\s*(globalThis\s*\??\.\s*)?(window|document|self|navigator|location|localStorage)\b|process\s*\??\.\s*browser|NEXT_RUNTIME|["'`](window|document)["'`]\s+in\b/;
@@ -246,13 +246,28 @@ export function withoutServerBranches(project, file) {
   const rest = parseModule(cut, file);
   const [before, after] = [liveNames(program), liveNames(rest)];
   const last = new Edits(cut);
-  if (!rest.body.some((node) => node.type === 'ImportDeclaration' && node.specifiers.some((item) => before.has(item.local.name) && !after.has(item.local.name)))) return kept.render();
+  const drawn = (name) => uses(program).found.every((use) => use.name !== name || use.type || use.node.type === 'JSXIdentifier');
+  const alone = rest.body.filter((node) => node.type === 'ImportDeclaration' && node.specifiers.some((item) => before.has(item.local.name) && !after.has(item.local.name)));
+  // A placeholder a server draws belongs in the HTML. The bundler leaves its file out when loading it does nothing.
+  if (alone.every((node) => node.specifiers.every((item) => after.has(item.local.name) || drawn(item.local.name)) && quiet(project, imports.find((item) => item.node?.type === 'ImportDeclaration' && item.source === node.source.value)))) return kept.render();
   for (const node of rest.body) if (node.type === 'ImportDeclaration' && node.specifiers.length) {
     const gone = node.specifiers.filter((item) => before.has(item.local.name) && !after.has(item.local.name));
     if (gone.length === node.specifiers.length) last.remove(node);
     else for (const item of gone) if (item.type === 'ImportSpecifier') last.replace(item.start, item.end + (/^\s*,/.exec(cut.slice(item.end))?.[0].length ?? 0), '');
   }
   return last.render();
+}
+
+/** Whether loading an import does nothing, in all the files it reaches, and none of it is for servers only. */
+function quiet(project, item, seen = new Set()) {
+  if (!item) return false;
+  if (item.typeOnly) return true;
+  if (!item.target) return /^(react|react-dom|next\/(link|image))$/.test(item.source);
+  if (!isScript(item.target)) return true;
+  if (seen.has(item.target)) return true;
+  seen.add(item.target);
+  const { program, text, imports, action } = project.module(item.target);
+  return !action && !/\bprocess\b|import\.meta\.env/.test(text) && !atLoad(program).length && !effects(program).length && imports.every((next) => !next.dynamic && quiet(project, next, seen));
 }
 
 /** Whether a file asks where it runs, itself or through a helper. */

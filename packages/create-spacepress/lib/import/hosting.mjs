@@ -102,7 +102,7 @@ export function nextConfig(plan) {
       if (list) { rules[key] = list; continue; }
     }
     // A static export has no page for an address its list leaves out.
-    if (key === 'output' && /export/.test(text.slice(item.start, item.end))) plan.exported = true;
+    if (key === 'output' && evaluate(item.value, scope) !== 'standalone') plan.exported = true;
     if (!HARMLESS.has(key)) plan.block(file, `next.config \`${key ?? 'spread'}\` changes how requests are answered and has no automatic equivalent. Move it into a page, a route.ts or your host's rules, then remove it`);
   }
   return rules;

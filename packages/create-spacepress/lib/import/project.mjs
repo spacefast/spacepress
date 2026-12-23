@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
+import { uses } from './scope.mjs';
 import { stripFlow } from './types.mjs';
 import { ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
 
@@ -125,6 +126,9 @@ export class Project {
     const program = parseModule(text, file);
     this.getters ??= this.files.some((name) => isScript(name) && /\bget\s+[\w$[#"']+[^\n]*\(\s*\)|__defineGetter__|defineProperty|new Proxy/.test(this.read(name)));
     program.getters = this.getters;
+    this.converters ??= this.files.some((name) => isScript(name) && /\b(toString|valueOf|toJSON)\s*(\(\s*\)\s*(:\s*\w+\s*)?\{|[:=][^=])|\[\s*Symbol\.\w+\s*\]/.test(this.read(name)));
+    program.converters = this.converters;
+    try { uses(program); } catch (error) { throw new ImportError(`${file}: ${/"(.*)"/.exec(error.message)?.[1] ?? 'a name'} is both imported and declared in this file. Rename one, or mark the import with \`type\``); }
     const imports = [];
     let hooks = false;
     let handlers = false;

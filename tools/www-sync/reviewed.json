@@ -2,8 +2,8 @@
   "content/docs/core/actions-jobs-routes.md": {
     "uid": "zr_cafaa9320a72607c6f4f",
     "before": "sha256:5ede6de3db13f586dea3434d3d77076fe38d34259b6be9fa88ce801d9ec93197",
-    "after": "sha256:dfa8d487c43b4d72312fad1946124c8892537cf5733d0a7c9ef6733b6a15da14",
-    "source": "sha256:60de3024465055f574e28c3ccc5d5f2823d6eafc8aefae429e804905e7264b3b"
+    "after": "sha256:fb7b6499846909e2be9528c4723190b789ce12c804181d508701493cce49bae0",
+    "source": "sha256:2363b3596494787d51ef1d29481c7700082d9e5f0e98d534393cc71607644b6f"
   },
   "content/docs/core/index.md": {
     "uid": "zr_d0b2392cf818d42828f0",
@@ -14,8 +14,8 @@
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
     "before": "sha256:86a7466880a019b300bfb8c05a0a8fbf82970cdbecd61204bffca9153c5ea152",
-    "after": "sha256:9a4e432a87460addb0cd9beb171cbb2b1ec1c389d9b2471e9a2ae9fe5c53522d",
-    "source": "sha256:9b855aea660a1516bb768ea39f6a787925b3fe78359cdc7488415324fd9cb657"
+    "after": "sha256:6ceb2d40f5d7787556fb237f8cb9d6b54187f249d559bcd10bb1ac36c7293cfa",
+    "source": "sha256:20ad607c2643f1c1ca1c0f2c032c9cc9f75fb72f9c40d535c1ecb4edd501a740"
   },
   "content/docs/core/queries-and-access.md": {
     "uid": "zr_863af58e96e756fc5907",

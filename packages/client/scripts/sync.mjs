@@ -17,10 +17,7 @@ source = source
   .replace(/^import \{ SCHEMA \} from "\.\/schema\.ts";\n/m, "")
   .replace(/^import type .* from "\.\/types\.ts";\n/m, "")
   .replace(/^export type \* from "\.\/types\.ts";\n/m, "")
-  .replace(/^export \{ SCHEMA \};\n/m, "")
-  .replace(/^(?:import|export) .* from "\.\/uploads\.ts";\n/gm, "");
-
-source = readFileSync(join(repo, "runtime/client/uploads.ts"), "utf8") + "\n" + source;
+  .replace(/^export \{ SCHEMA \};\n/m, "");
 
 // Parameterize createClient(schema, options) and bind(schema), passing schema into dependencies().
 source = source.replace(
@@ -34,6 +31,9 @@ export function createClient(SCHEMA: any, options: ClientOptions = {}): Client {
     throw new TypeError("createClient(schema, options?) requires a SpacePress SCHEMA descriptor (or use bind(SCHEMA))");
   }`,
 );
+
+// One module: what index.ts imports from uploads.ts is its own there.
+source = readFileSync(join(repo, "runtime/client/uploads.ts"), "utf8") + "\n" + source.replace(/^import .* from "\.\/uploads\.ts";\n/gm, "");
 
 // Thread SCHEMA into dependencies(...) calls inside createClient.
 source = source

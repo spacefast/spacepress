@@ -12,14 +12,12 @@
 // page it asks WordPress for them.
 
 import { SCHEMA } from "./schema.ts";
+import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
 import { sendFile } from "./uploads.ts";
 import type { SpacePressUploadOptions } from "./uploads.ts";
-import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
 
 export type * from "./types.ts";
 export { SCHEMA };
-export { sendFile, uploadRequests } from "./uploads.ts";
-export type { SpacePressUploadOptions, SpacePressUploadProgress, SpacePressUploadRequest, SpacePressUploadSend } from "./uploads.ts";
 
 // ---------------------------------------------------------------------------
 // Types derived from the generated interfaces and the SCHEMA descriptor

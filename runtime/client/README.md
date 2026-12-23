@@ -77,6 +77,36 @@ await guest.auth.upgrade();
 await client.auth.signOut();
 ```
 
+## Uploads
+
+`client.files.<bucket>.upload(file)` and `client.media.upload(file)` continue after a dropped connection
+from the bytes the site already has, and store the file once. Both take the same options:
+
+```ts
+const stop = new AbortController();
+const uploadId = crypto.randomUUID();          // keep it with the file
+const saved = await client.files.attachments.upload(file, {
+  uploadId,
+  signal: stop.signal,                         // stop.abort() rejects with its reason
+  onProgress: ({ loaded, total }) => (bar.value = loaded / total),
+});
+```
+
+- `loaded` counts the bytes the site has. It moves once per part, from 256 KiB to 8 MiB each. A file up to 1 MiB
+  is one request.
+- After a failure the client waits and tries again, for about 90 seconds without progress. Then the call
+  rejects. The same call with the same `uploadId` and file continues, also after a page reload, or returns the
+  file when it was already stored. The site keeps unfinished parts for 24 hours, and the
+  `uploadId` of a stored file for seven days.
+- An upload belongs to the account that began it. Another account gets 409 `session_changed`.
+  Someone signed out is known only by the `uploadId`, so keep it secret.
+- Continuing after a reload needs HTTPS, where the browser can check that the file is the same.
+- An older site gets the whole file in one request.
+
+Another client of the same REST API can use `uploads.ts`, beside this file, on its own:
+`sendFile(uploadRequests(url, fetch), file, options)`, where `url` is the bucket's REST route
+(`https://example.test/wp-json/spacepress/v1/files/attachments`).
+
 ## Live updates
 
 Every read is a `Query`: `await` it for one answer, or subscribe to keep it current.

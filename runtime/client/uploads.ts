@@ -49,7 +49,7 @@ const SMALLEST_PART = MIB / 4;
 /** Failures in a row, without a part getting through, before the upload rejects (about 90 seconds). */
 const ATTEMPTS = 8;
 /** A phone that changes networks can leave a request waiting for an answer that never comes. */
-const PART_TIMEOUT_MS = 180_000;
+const TIMEOUT_MS = 180_000;
 
 /** `SpacePressUploadSend` over a `fetch` of the caller's own: `url` is the bucket's or the media library's route. */
 export function uploadRequests(url: string, send: typeof fetch = (input, init) => globalThis.fetch(input, init)): SpacePressUploadSend {
@@ -108,17 +108,17 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
     await pause(Math.min(500 * 2 ** (failures - 1), 30_000) * (0.75 + Math.random() / 2), signal);
   };
 
-  const whole = (): Promise<unknown> => {
+  const whole = (limited = signal): Promise<unknown> => {
     const form = new FormData();
     form.append("file", file, filename);
     for (const [name, value] of Object.entries(fields)) form.append(name, value);
-    return send({ path: "", method: "POST", headers: { "idempotency-key": id }, body: form, signal });
+    return send({ path: "", method: "POST", headers: { "idempotency-key": id }, body: form, signal: limited });
   };
   let lost: unknown;
   if (total <= WHOLE) {
     progress(0);
     try {
-      return stored(await whole());
+      return stored(await timed(signal, whole));
     } catch (e) {
       if (signal?.aborted || !passing(e)) throw e;
       // It may be stored. A site that takes parts can say so; asking an older one again could store it twice.
@@ -129,7 +129,7 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
   let limit: number | undefined;
   while (limit === undefined) {
     try {
-      const answer = (await send({ path: "/tus", method: "GET", signal })) as { chunkBytes?: unknown } | null | undefined;
+      const answer = (await timed(signal, (limited) => send({ path: "/tus", method: "GET", signal: limited }))) as { chunkBytes?: unknown } | null | undefined;
       limit = typeof answer?.chunkBytes === "number" ? answer.chunkBytes : 0;
     } catch (e) {
       if (codeOf(e) === "session_changed") throw e;
@@ -165,18 +165,14 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
       let state: { offset: number; file: unknown } | undefined;
       if (offset === undefined || bytes === undefined) {
         // Begins the upload, or says where it stands. `same`: this call sent the earlier parts, from this very file.
-        state = (await send({
-          path: "/tus",
-          method: "POST",
-          headers: { ...tus, "upload-length": String(total), "upload-metadata": metadata(begun ? { same: "1" } : {}) },
-          signal,
-        })) as typeof state;
+        const headers = { ...tus, "upload-length": String(total), "upload-metadata": metadata(begun ? { same: "1" } : {}) };
+        state = (await timed(signal, (limited) => send({ path: "/tus", method: "POST", headers, signal: limited }))) as typeof state;
         begun = true;
       } else {
         const headers: Record<string, string> = { ...tus, "content-type": "application/offset+octet-stream", "upload-offset": String(offset) };
         if (checksum !== undefined) headers["upload-checksum"] = `sha256 ${checksum}`;
         if (!patch) headers["x-http-method-override"] = "PATCH";
-        state = (await timed(PART_TIMEOUT_MS, signal, (limited) =>
+        state = (await timed(signal, (limited) =>
           send({ path: `/tus/${id}`, method: patch ? "PATCH" : "POST", headers, body: bytes, signal: limited }))) as typeof state;
         through = true;
         failures = 0;
@@ -209,11 +205,11 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
   }
 }
 
-/** Runs one request with a time limit of its own beside the caller's signal. */
-async function timed<T>(ms: number, signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** Runs one request with a time limit beside the caller's signal. */
+async function timed<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const limited = new AbortController();
   const stop = () => limited.abort(signal?.reason);
-  const timer = setTimeout(stop, ms);
+  const timer = setTimeout(() => limited.abort(new DOMException("The site did not answer in time", "TimeoutError")), TIMEOUT_MS);
   signal?.addEventListener("abort", stop, { once: true });
   try {
     return await run(limited.signal);

@@ -5,7 +5,7 @@ const MIB = 1_048_576;
 const WHOLE = MIB;
 const SMALLEST_PART = MIB / 4;
 const ATTEMPTS = 8;
-const PART_TIMEOUT_MS = 180_000;
+const TIMEOUT_MS = 180_000;
 export function uploadRequests(url, send = (input, init)=>globalThis.fetch(input, init)) {
     return async ({ path, method, headers, body, signal })=>{
         const res = await send(url + path, {
@@ -65,7 +65,7 @@ export async function sendFile(send, file, options = {}, fields = {}) {
         if (!passing(e) || ++failures > ATTEMPTS) throw e;
         await pause(Math.min(500 * 2 ** (failures - 1), 30_000) * (0.75 + Math.random() / 2), signal);
     };
-    const whole = ()=>{
+    const whole = (limited = signal)=>{
         const form = new FormData();
         form.append("file", file, filename);
         for (const [name, value] of Object.entries(fields))form.append(name, value);
@@ -76,14 +76,14 @@ export async function sendFile(send, file, options = {}, fields = {}) {
                 "idempotency-key": id
             },
             body: form,
-            signal
+            signal: limited
         });
     };
     let lost;
     if (total <= WHOLE) {
         progress(0);
         try {
-            return stored(await whole());
+            return stored(await timed(signal, whole));
         } catch (e) {
             if (signal?.aborted || !passing(e)) throw e;
             lost = e;
@@ -92,11 +92,11 @@ export async function sendFile(send, file, options = {}, fields = {}) {
     let limit;
     while(limit === undefined){
         try {
-            const answer = await send({
-                path: "/tus",
-                method: "GET",
-                signal
-            });
+            const answer = await timed(signal, (limited)=>send({
+                    path: "/tus",
+                    method: "GET",
+                    signal: limited
+                }));
             limit = typeof answer?.chunkBytes === "number" ? answer.chunkBytes : 0;
         } catch (e) {
             if (codeOf(e) === "session_changed") throw e;
@@ -137,18 +137,19 @@ export async function sendFile(send, file, options = {}, fields = {}) {
         try {
             let state;
             if (offset === undefined || bytes === undefined) {
-                state = await send({
-                    path: "/tus",
-                    method: "POST",
-                    headers: {
-                        ...tus,
-                        "upload-length": String(total),
-                        "upload-metadata": metadata(begun ? {
-                            same: "1"
-                        } : {})
-                    },
-                    signal
-                });
+                const headers = {
+                    ...tus,
+                    "upload-length": String(total),
+                    "upload-metadata": metadata(begun ? {
+                        same: "1"
+                    } : {})
+                };
+                state = await timed(signal, (limited)=>send({
+                        path: "/tus",
+                        method: "POST",
+                        headers,
+                        signal: limited
+                    }));
                 begun = true;
             } else {
                 const headers = {
@@ -158,7 +159,7 @@ export async function sendFile(send, file, options = {}, fields = {}) {
                 };
                 if (checksum !== undefined) headers["upload-checksum"] = `sha256 ${checksum}`;
                 if (!patch) headers["x-http-method-override"] = "PATCH";
-                state = await timed(PART_TIMEOUT_MS, signal, (limited)=>send({
+                state = await timed(signal, (limited)=>send({
                         path: `/tus/${id}`,
                         method: patch ? "PATCH" : "POST",
                         headers,
@@ -202,10 +203,10 @@ export async function sendFile(send, file, options = {}, fields = {}) {
         }
     }
 }
-async function timed(ms, signal, run) {
+async function timed(signal, run) {
     const limited = new AbortController();
     const stop = ()=>limited.abort(signal?.reason);
-    const timer = setTimeout(stop, ms);
+    const timer = setTimeout(()=>limited.abort(new DOMException("The site did not answer in time", "TimeoutError")), TIMEOUT_MS);
     signal?.addEventListener("abort", stop, {
         once: true
     });

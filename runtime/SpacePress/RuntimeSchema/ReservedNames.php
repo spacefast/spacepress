@@ -64,6 +64,10 @@ final class ReservedNames {
 		'MediaClient',
 		'FileBucketClient',
 		'FilesClient',
+		'SpacePressUploadOptions',
+		'SpacePressUploadProgress',
+		'SpacePressUploadRequest',
+		'SpacePressUploadSend',
 		'ActionsClient',
 		'GlobalsClient',
 		'Session',
@@ -79,9 +83,5 @@ final class ReservedNames {
 		'Issued',
 		'OidcTokens',
 		'BrowserGlobals',
-		'SpacePressUploadOptions',
-		'SpacePressUploadProgress',
-		'SpacePressUploadRequest',
-		'SpacePressUploadSend',
 	);
 }

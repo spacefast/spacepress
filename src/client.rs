@@ -285,6 +285,10 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "MediaClient",
     "FileBucketClient",
     "FilesClient",
+    "SpacePressUploadOptions",
+    "SpacePressUploadProgress",
+    "SpacePressUploadRequest",
+    "SpacePressUploadSend",
     "ActionsClient",
     "GlobalsClient",
     "Session",
@@ -300,10 +304,6 @@ pub const RESERVED_TYPE_NAMES: &[&str] = &[
     "Issued",
     "OidcTokens",
     "BrowserGlobals",
-    "SpacePressUploadOptions",
-    "SpacePressUploadProgress",
-    "SpacePressUploadRequest",
-    "SpacePressUploadSend",
 ];
 
 pub(crate) fn reserved_type_name(name: &str) -> bool {
@@ -1042,10 +1042,10 @@ pub(crate) fn registry_value(c: &Column, insert: bool) -> String {
 /// The runtime half of the typed client (pure MIT under `runtime/client/`), compiled in so the
 /// browser compiler and offline CLI checks write the exact same client without needing the PHP runtime.
 const CLIENT_RUNTIME: &str = include_str!("../runtime/client/index.ts");
-const CLIENT_UPLOADS: &[u8] = include_bytes!("../runtime/client/uploads.ts");
 const CLIENT_REACT: &[u8] = include_bytes!("../runtime/client/react.ts");
 const CLIENT_README: &[u8] = include_bytes!("../runtime/client/README.md");
 const CLIENT_LICENSE: &[u8] = include_bytes!("../runtime/client/LICENSE");
+const CLIENT_UPLOADS: &[u8] = include_bytes!("../runtime/client/uploads.ts");
 const COMMERCE_RUNTIME: &str = include_str!("../runtime/client/commerce.ts");
 const CART_STORE_RUNTIME: &str = include_str!("../runtime/client/cart-store.ts");
 const CART_REACT_RUNTIME: &str = include_str!("../runtime/client/cart-react.ts");
@@ -1060,10 +1060,10 @@ const COMMERCE_NOTICE: &str = "\nPortions are adapted from Spacefast's Woo Store
 pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
     match rel {
         "client/index.ts" => Some(CLIENT_RUNTIME.as_bytes()),
-        "client/uploads.ts" => Some(CLIENT_UPLOADS),
         "client/react.ts" => Some(CLIENT_REACT),
         "client/README.md" => Some(CLIENT_README),
         "client/LICENSE" => Some(CLIENT_LICENSE),
+        "client/uploads.ts" => Some(CLIENT_UPLOADS),
         _ => None,
     }
 }
@@ -1173,25 +1173,6 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_named_like_an_upload_type_gets_a_name_of_its_own() {
-        // The one-file client holds the app's types and the runtime's together.
-        let uploads = String::from_utf8_lossy(CLIENT_UPLOADS);
-        let declared: Vec<&str> = uploads
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix("export interface ")
-                    .or_else(|| line.strip_prefix("export type "))?
-                    .split(' ')
-                    .next()
-            })
-            .collect();
-        assert_eq!(declared.len(), 4, "{declared:?}");
-        for name in declared {
-            assert!(reserved_type_name(name), "{name}");
-        }
-    }
-
-    #[test]
     fn attestation_with_metadata_emits_schema_and_types_row_with() {
         let project = tempfile::tempdir().unwrap();
         let entry = project.path().join("spacepress.config.ts");
@@ -1289,6 +1270,25 @@ void check;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => panic!("failed to invoke tsc: {err}"),
+        }
+    }
+
+    #[test]
+    fn a_kind_named_like_an_upload_type_gets_a_name_of_its_own() {
+        // The one-file client holds the app's types and the runtime's together.
+        let uploads = String::from_utf8_lossy(CLIENT_UPLOADS);
+        let declared: Vec<&str> = uploads
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("export interface ")
+                    .or_else(|| line.strip_prefix("export type "))?
+                    .split(' ')
+                    .next()
+            })
+            .collect();
+        assert_eq!(declared.len(), 4, "{declared:?}");
+        for name in declared {
+            assert!(reserved_type_name(name), "{name}");
         }
     }
 }

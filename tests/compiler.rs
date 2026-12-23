@@ -5924,7 +5924,7 @@ fn the_openapi_document_describes_what_the_api_answers() {
                 described,
             ),
         };
-        if method == "HEAD" {
+        if method == "HEAD" || status == 204 {
             assert!(text.is_empty() && described.get("content").is_none());
             return Value::Null;
         }
@@ -6681,6 +6681,57 @@ fn the_openapi_document_describes_what_the_api_answers() {
         b"",
         200,
     );
+
+    // An upload in parts, to a bucket and to the media library.
+    let text = b"slides in two parts".as_slice();
+    let logo = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();
+    for (route, name, bytes) in [
+        ("/files/decks", "parts.txt", text),
+        ("/media", "parts.png", logo.as_slice()),
+    ] {
+        let tus = ("Tus-Resumable", "1.0.0");
+        let id = "an-upload-id-nobody-guesses";
+        let one = format!("{route}/tus/{id}");
+        let size = bytes.len().to_string();
+        let meta = format!(
+            "filename {},uploadId {}",
+            base64(name.as_bytes()),
+            base64(id.as_bytes())
+        );
+        let begin = [
+            tus,
+            ("Upload-Length", size.as_str()),
+            ("Upload-Metadata", meta.as_str()),
+        ];
+        check("GET", &format!("{route}/tus"), None, &[], b"", 200);
+        check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        check("DELETE", &one, Some("author"), &[tus], b"", 204);
+        check("GET", &one, Some("author"), &[], b"", 404);
+        check("POST", &format!("{route}/tus"), Some("author"), &begin, b"", 201);
+        check("GET", &one, Some("author"), &[], b"", 200);
+        check("GET", &one, Some("editor"), &[], b"", 409);
+        let part = |offset| {
+            [
+                tus,
+                ("Content-Type", "application/offset+octet-stream"),
+                ("Upload-Offset", offset),
+            ]
+        };
+        check("PATCH", &one, Some("author"), &part("0"), &bytes[..9], 204);
+        check("PATCH", &one, Some("author"), &part("0"), &bytes[..9], 409);
+        let done = check("PATCH", &one, Some("author"), &part("9"), &bytes[9..], 200);
+        assert_eq!(done["data"]["file"]["filename"], name, "{done}");
+        if route == "/media" {
+            check(
+                "DELETE",
+                &format!("/media/{}", done["data"]["file"]["id"]),
+                Some("editor"),
+                &[],
+                b"",
+                200,
+            );
+        }
+    }
 
     // Media: the library's rows, uploads and edits.
     let png = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();

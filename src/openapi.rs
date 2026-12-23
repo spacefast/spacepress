@@ -123,6 +123,15 @@ fn page(row: Value) -> Value {
     })
 }
 
+/// An upload's key: one that could be guessed is ignored (`ResumableUpload::key`).
+fn upload_key() -> Value {
+    json!({
+        "name": "Idempotency-Key", "in": "header",
+        "description": "The upload's id: 22 to 64 random letters, digits, `-` or `_`. The file is stored once, however often the request is sent.",
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22,64}$" },
+    })
+}
+
 fn idempotency_key(required: bool) -> Value {
     json!({
         "name": "Idempotency-Key", "in": "header", "required": required,
@@ -191,8 +200,8 @@ struct Op {
     body: Option<Value>,
     /// The success status and its response.
     ok: (u16, Value),
-    /// A second success status: 201 when the request created what it names.
-    created: Option<Value>,
+    /// A second success status: 201 when the request created what it names, 204 for a part of an upload.
+    also: Option<(u16, Value)>,
     statuses: Vec<u16>,
     /// The rule that decides the request, or `None` when WordPress core's own rules do.
     rule: Option<Access>,
@@ -211,7 +220,7 @@ impl Op {
             parameters: Vec::new(),
             body: None,
             ok: (200, envelope("The result.", json!({}))),
-            created: None,
+            also: None,
             statuses: Vec::new(),
             rule: None,
             notes: Vec::new(),
@@ -235,7 +244,12 @@ impl Op {
     }
 
     fn created(mut self, response: Value) -> Op {
-        self.created = Some(response);
+        self.also = Some((201, response));
+        self
+    }
+
+    fn no_content(mut self, description: &str) -> Op {
+        self.also = Some((204, json!({ "description": description })));
         self
     }
 
@@ -303,8 +317,8 @@ impl Op {
         }
         let mut responses = Map::new();
         responses.insert(self.ok.0.to_string(), self.ok.1);
-        if let Some(created) = self.created {
-            responses.insert("201".into(), created);
+        if let Some((status, response)) = self.also {
+            responses.insert(status.to_string(), response);
         }
         statuses.sort_unstable();
         statuses.dedup();
@@ -1240,6 +1254,7 @@ impl Builder<'_> {
             ])
             .body(json!({ "required": true, "content": { "application/offset+octet-stream": { "schema": { "type": "string", "format": "binary" } } } }))
             .ok(200, state())
+            .no_content("The part arrived. `Upload-Offset` says where the next one begins.")
             .errors(&[404, 409, 410, 412, 413, 415, 429, 460, 503]));
         self.paths.add(
             &one,
@@ -1278,11 +1293,12 @@ impl Builder<'_> {
                 format!("files.{name}.upload"),
                 format!("Upload to {name}"),
                 format!(
-                    "Stores one file of at most {} bytes in the `{name}` bucket.{accept} An `Idempotency-Key` of 22 to 64 random letters, digits, `-` or `_` stores it once, however often the request is sent.",
+                    "Stores one file of at most {} bytes in the `{name}` bucket.{accept}",
                     bucket.max_bytes
                 ),
             )
             .rule(create)
+            .params([upload_key()])
             .body(upload("The file, as the multipart field `file`.", json!({})))
             .ok(201, envelope("The stored file, with a signed link.", file.clone()))
             .errors(&[413, 503]),
@@ -1582,9 +1598,10 @@ impl Builder<'_> {
                     "Media",
                     "media.upload",
                     "Upload media",
-                    "Uploads one file to the media library. An `Idempotency-Key` of 22 to 64 random letters, digits, `-` or `_` stores it once, however often the request is sent.",
+                    "Uploads one file to the media library.",
                 )
                 .rule(&author)
+                .params([upload_key()])
                 .body(upload(
                     "The file, as the multipart field `file`, with optional alt text.",
                     json!({ "alt": { "type": "string" } }),

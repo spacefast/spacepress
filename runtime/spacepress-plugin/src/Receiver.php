@@ -855,14 +855,18 @@ final class Receiver {
 					\SpacePress\Wp\PublicFiles::syncSymlinks( $running );
 					$stored = get_option( self::ROOT_LINKS );
 				}
-				$stored  = is_array( $stored ) && is_string( $stored['root'] ?? null ) ? $stored : null;
+				$stored = is_array( $stored ) && is_string( $stored['root'] ?? null ) ? $stored : null;
 				try {
 					if ( null !== $stored ) {
 						self::unlink_root_files( $stored, $removed );
 						// The rest of the record stays as it is: the live build's requests go by it, and
 						// link nothing again before the switch. The selected build's first request replaces it.
-						$same = realpath( $public ) === ( $stored['source'] ?? null );
-						update_option( self::ROOT_LINKS, array( 'links' => array(), 'pending' => $same ) + $stored, true );
+						$same   = realpath( $public ) === ( $stored['source'] ?? null );
+						$record = array(
+							'links'   => array(),
+							'pending' => $same,
+						);
+						update_option( self::ROOT_LINKS, $record + $stored, true );
 					}
 					Site::makeLive( $build, $manifest, 'rollback' );
 				} catch ( \Throwable $error ) {
@@ -871,7 +875,11 @@ final class Receiver {
 							wp_mkdir_p( dirname( $stored['root'] . '/' . $file ) );
 							@symlink( $target, $stored['root'] . '/' . $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The live build's next request links what is missing.
 						}
-						update_option( self::ROOT_LINKS, array( 'links' => array_keys( $removed ), 'pending' => true ) + $stored, true );
+						$record = array(
+							'links'   => array_keys( $removed ),
+							'pending' => true,
+						);
+						update_option( self::ROOT_LINKS, $record + $stored, true );
 					}
 					throw $error;
 				}

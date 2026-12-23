@@ -257,6 +257,7 @@ pub fn compile_to_store(
     assets: &Path,
     previous: Option<&str>,
 ) -> Result<StoredBuild, Diag> {
+    crate::runtime_assets::resolve_runtime_dir().map_err(io("load runtime"))?;
     let store = Store::open(root)?;
     let baseline = previous
         .map(|id| store.manifest(id).map(|m| (id, root.join("app").join(m.app))))
@@ -284,6 +285,7 @@ pub(crate) fn compile_to_store_against(
     {
         return Err(failure(format!("build store: invalid build id {id:?}")));
     }
+    crate::runtime_assets::resolve_runtime_dir().map_err(io("load runtime"))?;
     compile_in(Store::open(root)?, sources, assets, baseline)
 }
 

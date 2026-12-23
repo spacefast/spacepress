@@ -86,7 +86,10 @@ export default function Members({ children }: LayoutProps) {
 Don't rely on a check inside a layout, such as `if (!user) redirect("/")`, to keep
 content private. Use it to choose what a visitor sees. SpacePress applies the result
 to the Markdown copy, `<Live>` regions and `/llms.txt`, and stores a `page.md` below
-the layout as a private WordPress page. That status can be out of date:
+the layout as a private WordPress page. That status can be out of date. While the page
+is still published, anyone can read it through WordPress's REST API and search. With
+`access` on the layout, SpacePress stores the page as private without running the
+layout, and it stays private unless an editor publishes it.
 
 - SpacePress updates it when it installs a build, when someone publishes the page and,
   on self-hosted sites, once a day. If the layout fails at that moment, the status stays

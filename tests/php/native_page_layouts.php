@@ -212,7 +212,8 @@ $purged['comment spam']   = $purges( (string) wp_parse_url( get_permalink( $entr
 if ( 'layout-only' === $argv[1] ) {
 	update_option( 'show_on_front', 'page' );
 	update_option( 'page_on_front', $fronts[0] );
-	$purged['front page'] = $purges( '/', static fn () => update_option( 'page_on_front', $fronts[1] ) );
+	$purges( '/', static fn () => update_option( 'page_on_front', $fronts[1] ) );
+	$purged['front page'] = in_array( '/*', $GLOBALS['test_purged'], true );
 	update_option( 'show_on_front', 'posts' );
 }
 // The kind's read rule holds on WordPress's own address too.

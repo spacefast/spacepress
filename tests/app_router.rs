@@ -10239,8 +10239,8 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     build(&layout_only);
     let native = run_app("layout-only", &layout_only);
     assert_eq!(native["native_slug"]["cache"], "private, no-store, max-age=0");
-    // An app without a page at `/`: a new front page purges it.
-    assert_eq!(native["purged"]["front page"][1], true);
+    // An app without a page at `/`: a new front page purges the whole site.
+    assert_eq!(native["purged"]["front page"], true);
     assert_eq!(native["home"]["status"], 404);
     assert!(native["home"]["body"].as_str().unwrap().contains("ROOT-CHROME"));
     assert_eq!(native["native_slug"]["status"], 200);

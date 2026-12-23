@@ -371,23 +371,28 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	private static function import( mixed $input, bool $want_private ): self {
-		$type     = JsUndefined::Value;
-		$format   = JsUndefined::Value;
-		$encoding = JsUndefined::Value;
+		$type       = JsUndefined::Value;
+		$format     = JsUndefined::Value;
+		$encoding   = JsUndefined::Value;
+		$passphrase = JsUndefined::Value;
 		if ( $input instanceof JsObject ) {
-			if ( JsUndefined::Value !== self::option( $input, 'passphrase' ) ) {
-				throw self::unsupported( 'Encrypted private key imports are unsupported' );
-			}
-			$format   = self::option( $input, 'format' );
-			$type     = self::option( $input, 'type' );
-			$encoding = self::option( $input, 'encoding' );
-			$input    = self::option( $input, 'key' );
+			$format     = self::option( $input, 'format' );
+			$type       = self::option( $input, 'type' );
+			$encoding   = self::option( $input, 'encoding' );
+			$passphrase = self::option( $input, 'passphrase' );
+			$input      = self::option( $input, 'key' );
 		}
 		if ( ! $want_private && $input instanceof self ) {
 			return $input->publicPart();
 		}
 		if ( 'jwk' === $format ) {
 			return self::importJwk( $input, $want_private );
+		}
+		// An empty passphrase keeps OpenSSL from prompting on encrypted PEMs.
+		$passphrase = JsUndefined::Value === $passphrase ? '' : self::input_bytes( $passphrase, $encoding );
+		// PHP ignores what follows the first 1,024 bytes. Node refuses a longer passphrase.
+		if ( strlen( $passphrase ) > 1024 ) {
+			throw self::unsupported( 'Private key passphrases are limited to 1,024 bytes' );
 		}
 		$bytes        = self::bounded( self::input_bytes( $input, $encoding ) );
 		$implicit_der = JsUndefined::Value === $format && ! is_string( $input ) && str_starts_with( $bytes, "\x30" );
@@ -432,8 +437,7 @@ final class KeyObject implements Dispatch, \Stringable {
 					return self::fromNative( 'public', $key );
 				}
 			}
-			// An explicit empty passphrase keeps OpenSSL from prompting on encrypted PEMs.
-			$key = @openssl_pkey_get_private( $pem, '' );
+			$key = @openssl_pkey_get_private( $pem, $passphrase );
 			if ( false !== $key ) {
 				$object = self::fromNative( 'private', $key );
 				return $want_private ? $object : $object->publicPart();
@@ -489,7 +493,10 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	private static function fromNative( string $type, \OpenSSLAsymmetricKey $key ): self {
-		$details   = openssl_pkey_get_details( $key );
+		$details = openssl_pkey_get_details( $key );
+		if ( OPENSSL_KEYTYPE_ED25519 === ( $details['type'] ?? null ) ) {
+			return new self( $type, 'ed25519', $details['ed25519'][ 'private' === $type ? 'priv_key' : 'pub_key' ] );
+		}
 		$algorithm = match ( $details['type'] ?? null ) {
 			OPENSSL_KEYTYPE_RSA => 'rsa',
 			OPENSSL_KEYTYPE_EC => isset( self::CURVES[ $details['ec']['curve_name'] ?? '' ] ) ? 'ec' : null,

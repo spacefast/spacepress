@@ -197,3 +197,23 @@ export function dashedDigestNames() {
     privateDecrypt({ key: rsaPrivate, oaepHash: "sha256" }, publicEncrypt({ key: rsaPublic, oaepHash: digest }, data)).toString(),
   ]);
 }
+
+export function encryptedKeys(input) {
+  return [[input.rsa, rsaPrivate], [input.ec, ecPrivate], [input.ed, edPrivate]].map(([encrypted, plain]) => {
+    const key = createPrivateKey(plain);
+    const opens = (options) => {
+      try { return createPrivateKey(options).equals(key); } catch { return "refused"; }
+    };
+    return [
+      opens({ key: encrypted.pem, passphrase: "secret" }),
+      opens({ key: encrypted.pem, passphrase: Buffer.from("secret") }),
+      opens({ key: Buffer.from(encrypted.der, "base64"), ...der("pkcs8"), passphrase: "secret" }),
+      opens({ key: encrypted.der, encoding: "base64", ...der("pkcs8"), passphrase: Buffer.from("secret").toString("base64") }),
+      createPublicKey({ key: encrypted.pem, passphrase: "secret" }).equals(createPublicKey(plain)),
+      ...[undefined, "", "wrong", "secret\0x", 1, null].map((passphrase) => opens({ key: encrypted.pem, passphrase })),
+      opens({ key: encrypted.long, passphrase: "p".repeat(1024) }),
+      opens({ key: encrypted.long, passphrase: "p".repeat(1024) + "x" }),
+      opens({ key: plain, passphrase: "unused" }),
+    ];
+  });
+}

@@ -137,10 +137,8 @@ final class Files {
 		if ( $size > (int) $bucket['maxBytes'] ) {
 			throw new HttpError( 413, 'payload_too_large', "Files in $name are limited to {$bucket['maxBytes']} bytes" );
 		}
-		$mime = ( new \finfo( FILEINFO_MIME_TYPE ) )->file( $tmpPath ) ?: 'application/octet-stream'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
-		if ( ! self::accepts( $bucket['accept'], $mime ) ) {
-			throw HttpError::invalidInput( "$name accepts " . implode( ', ', $bucket['accept'] ) . "; this file is $mime", '/file' );
-		}
+		$mime = self::mime( $tmpPath ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		self::require_type( $bucket, $name, $mime );
 		$digest = hash_file( 'sha256', $tmpPath ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Existing parameter.
 		if ( false === $digest ) {
 			throw new HttpError( 422, 'file_unreadable', 'Cannot read the uploaded file', '/file' );
@@ -495,6 +493,11 @@ final class Files {
 	public static function upload_field( array $files ): array {
 		$file = $files['file'] ?? null;
 		if ( ! is_array( $file ) || is_array( $file['error'] ?? null ) ) {
+			$most = wp_convert_hr_to_bytes( (string) ini_get( 'post_max_size' ) );
+			if ( $most > 0 && (int) ( $_SERVER['CONTENT_LENGTH'] ?? 0 ) > $most ) {
+				// PHP drops a body over its limit whole, with the file in it.
+				throw new HttpError( 413, 'payload_too_large', 'The upload is larger than this server accepts' );
+			}
 			throw HttpError::invalidInput( 'Send the file as multipart/form-data field "file"', '/file' );
 		}
 		$err = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
@@ -847,6 +850,19 @@ final class Files {
 
 	private static function message( string $bucket, int $id, int $exp ): string {
 		return "$bucket/$id/$exp";
+	}
+
+	/** The type the file's own bytes show, never the one its uploader names. */
+	public static function mime( string $path ): string {
+		$mime = ( new \finfo( FILEINFO_MIME_TYPE ) )->file( $path );
+
+		return $mime ? $mime : 'application/octet-stream';
+	}
+
+	public static function require_type( array $bucket, string $name, string $mime ): void {
+		if ( ! self::accepts( $bucket['accept'], $mime ) ) {
+			throw HttpError::invalidInput( "$name accepts " . implode( ', ', $bucket['accept'] ) . "; this file is $mime", '/file' );
+		}
 	}
 
 	/** @param list<string> $accept `type/subtype` or `type/*` */

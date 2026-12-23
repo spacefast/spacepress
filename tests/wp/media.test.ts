@@ -2,7 +2,8 @@
 // (app/sp/lanes/media.ts) configures `card` (120x120 cover) and `wide` (200 wide, inside).
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { api, auth, core, harness, http, muPlugin, ok, problem, run, sql, wp, wpJson } from "./env.ts";
+import { createHash } from "node:crypto";
+import { api, auth, core, harness, http, muPlugin, ok, problem, removeMuPlugin, run, sql, wp, wpJson } from "./env.ts";
 import { SPLIT_PNG } from "./png.ts";
 
 async function upload(bytes: Uint8Array, name: string, type: string, as: "author" | "subscriber" = "author") {
@@ -617,4 +618,102 @@ test("a media item reads on the API exactly as on core's media route: its parent
   assert.deepEqual(await both(drafted, "author"), [200, 200], "the draft's author reads it");
   const listed = await ok("GET", "/media" + `?${new URLSearchParams({ limit: "100" })}`);
   assert.ok(!listed.some((m: any) => m.id === drafted), "the anonymous list doesn't hold it either");
+});
+
+/** One request of an upload in parts (`runtime/SpacePress/Media/ResumableUpload.php`), as the author. */
+const part = (route: string, method: string, headers: Record<string, string>, body?: BodyInit) =>
+  fetch(`${api}/files/decks${route}`, { method, body, headers: { ...auth("author"), "tus-resumable": "1.0.0", ...headers } });
+
+test("on MariaDB, workers racing on one upload write each part once and store one file", async () => {
+  probe();
+  const bytes = pdf("x".repeat(60_000));
+  const id = crypto.randomUUID();
+  const count = () => Number(sql("SELECT COUNT(*) AS n FROM wp_sp__files WHERE bucket = 'decks'")[0].n);
+  const before = count();
+  const blocks = createHash("sha256").update(createHash("sha256").update(bytes).digest()).digest("hex");
+  const meta = Object.entries({ filename: "race.pdf", uploadId: id, digest: blocks }).map(([k, v]) => `${k} ${btoa(v)}`).join(",");
+  const begin = () => part("/tus", "POST", { "upload-length": String(bytes.length), "upload-metadata": meta });
+  const begun = await Promise.all([begin(), begin(), begin(), begin()]);
+  const address = (await begun[0].json()).data.id;
+  assert.deepEqual(begun.map((r) => r.status), [201, 201, 201, 201]);
+  const half = 30_000;
+  for (const [offset, piece, first] of [[0, bytes.slice(0, half), 204], [half, bytes.slice(half), 200]] as const) {
+    const answers = await Promise.all(Array.from({ length: 4 }, () =>
+      part(`/tus/${address}`, "PATCH", { "content-type": "application/offset+octet-stream", "upload-offset": String(offset) }, piece)));
+    assert.deepEqual(answers.map((r) => r.status).sort(), [first, 409, 409, 409].sort());
+  }
+  const row = (await (await begin()).json()).data.file;
+  assert.deepEqual([count() - before, row.size, row.sha256], [1, bytes.length, createHash("sha256").update(bytes).digest("hex")]);
+
+  const key = crypto.randomUUID();
+  const whole = await Promise.all(Array.from({ length: 4 }, async () => {
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type: "application/pdf" }), "whole.pdf");
+    const r = await part("", "POST", { "idempotency-key": key }, form);
+    return [r.status, (await r.json()).data?.id];
+  }));
+  assert.deepEqual([new Set(whole.map(([status]) => status)), new Set(whole.map(([, file]) => file)).size, count() - before], [new Set([201]), 1, 2]);
+
+  const attachments = () => Number(sql("SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'attachment'")[0].n);
+  const had = attachments();
+  const pictures = await Promise.all(Array.from({ length: 4 }, async () => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(SPLIT_PNG)], { type: "image/png" }), "race.png");
+    const r = await fetch(`${api}/media`, { method: "POST", body: form, headers: { ...auth("author"), "idempotency-key": key } });
+    return [r.status, (await r.json()).data?.id];
+  }));
+  assert.deepEqual([new Set(pictures.map(([status]) => status)), new Set(pictures.map(([, item]) => item)).size, attachments() - had], [new Set([201]), 1, 1]);
+});
+
+test("on MariaDB, uploads finishing at once never store more than the bucket's quota", async () => {
+  probe();
+  const used = () => Number(sql("SELECT COALESCE(SUM(f.size), 0) AS n FROM wp_sp__files f LEFT JOIN wp_sp__file_state s ON s.id = f.id WHERE f.app = 'blog' AND f.bucket = 'decks' AND (s.retired = 0 OR s.retired IS NULL)")[0].n);
+  // An empty app: with rows to lock, reading the used bytes would already make the uploads wait for each other.
+  sql("UPDATE wp_sp__files SET app = 'parked' WHERE app = 'blog'");
+  const bytes = pdf("q".repeat(50_000));
+  // Room for one file and a half: each of the four fits alone.
+  const quota = Math.floor(bytes.length * 1.5);
+  muPlugin("spacepress-test-quota", `<?php\nadd_filter('sp_files_bucket_quota_bytes', fn ($q, $name) => $name === 'decks' ? ${quota} : $q, 10, 2);\n// Asked for between the check and the insert: time for the others to check too.\nadd_filter('sp_private_dir', function ($dir) { usleep(40000); return $dir; });\n`);
+  const begun: string[] = [];
+  try {
+    const half = Math.floor(bytes.length / 4);
+    const uploads = await Promise.all(Array.from({ length: 4 }, async () => {
+      const id = crypto.randomUUID();
+      const meta = `filename ${btoa("quota.pdf")},uploadId ${btoa(id)}`;
+      const answer = await part("/tus", "POST", { "upload-length": String(bytes.length), "upload-metadata": meta });
+      assert.equal(answer.status, 201);
+      const address = (await answer.json()).data.id as string;
+      begun.push(address);
+      return { address };
+    }));
+    const send = (address: string, offset: number, piece: Uint8Array) => part(`/tus/${address}`, "PATCH", { "content-type": "application/offset+octet-stream", "upload-offset": String(offset) }, new Uint8Array(piece));
+    await Promise.all(uploads.map((u) => send(u.address, 0, bytes.slice(0, half))));
+    const whole = Array.from({ length: 2 }, () => uploadDeck(bytes));
+    const last = await Promise.all([...uploads.map((u) => send(u.address, half, bytes.slice(half)).then((r) => r.status)), ...whole.map((r) => r.then((x) => x.status))]);
+    assert.ok(last.every((status) => [200, 201, 413].includes(status)), JSON.stringify(last));
+    assert.equal(last.filter((status) => status < 300).length, 1, JSON.stringify(last));
+    assert.ok(used() <= quota, `${used()} of ${quota}`);
+  } finally {
+    removeMuPlugin("spacepress-test-quota");
+    sql("UPDATE wp_sp__files SET app = 'blog' WHERE app = 'parked'");
+    await Promise.all(begun.map((address) => part(`/tus/${address}`, "DELETE", {})));
+  }
+});
+
+test("on MariaDB, uploads at once don't fail over the expired ones they remove", async () => {
+  probe();
+  // In a small table MariaDB reads many rows to find a few, and locks what it reads.
+  sql("DELETE FROM wp_sp__uploads");
+  const statuses: number[] = [];
+  for (let round = 0; round < 12; round++) {
+    sql(`INSERT INTO wp_sp__uploads (id, app, target, userId, visitor, open, spec, size, received, resultId, expiresAt) SELECT SHA2(CONCAT('${round}-', seq), 256), 'blog', '', 1, '', 0, '{}', 1, 1, 1, 1 FROM seq_1_to_400`);
+    statuses.push(...await Promise.all(Array.from({ length: 16 }, async (_, i) => {
+      const form = new FormData();
+      form.append("file", new Blob([pdf(`${round} ${i}`)], { type: "application/pdf" }), "small.pdf");
+      return (await part("", "POST", { "idempotency-key": crypto.randomUUID() }, form)).status;
+    })));
+    assert.ok(Number(sql("SELECT COUNT(*) AS n FROM wp_sp__uploads WHERE expiresAt = 1")[0].n) < 400);
+    sql("DELETE FROM wp_sp__uploads WHERE expiresAt = 1");
+  }
+  assert.deepEqual(statuses.filter((status) => status !== 201), []);
 });

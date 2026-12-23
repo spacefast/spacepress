@@ -185,10 +185,12 @@ fn embed_client_js(manifest: &Path, out_dir: &Path) {
     let session_path = manifest.join("runtime/client/session.ts");
     let commerce_path = manifest.join("runtime/client/commerce.ts");
     let cart_store_path = manifest.join("runtime/client/cart-store.ts");
+    let uploads_path = manifest.join("runtime/client/uploads.ts");
     println!("cargo:rerun-if-changed={}", index_path.display());
     println!("cargo:rerun-if-changed={}", session_path.display());
     println!("cargo:rerun-if-changed={}", commerce_path.display());
     println!("cargo:rerun-if-changed={}", cart_store_path.display());
+    println!("cargo:rerun-if-changed={}", uploads_path.display());
 
     let client_ts = std::fs::read_to_string(&index_path).expect("read runtime/client/index.ts");
     let session_ts = std::fs::read_to_string(&session_path).expect("read runtime/client/session.ts");
@@ -201,8 +203,11 @@ fn embed_client_js(manifest: &Path, out_dir: &Path) {
         .join("\n");
     // One module: what `index.ts` imports from `session.ts` is its own there. The app's types share it, and
     // none of their names has a `$`, so these types never take one from them.
-    let client_body = format!("{}\n{index_body}", session_ts.replace("\nexport ", "\n"))
-        .replace("SpacePressSession", "SpacePress$Session");
+    // `uploads.ts` joins them in the same way, and keeps its exports.
+    let uploads_ts = std::fs::read_to_string(&uploads_path).expect("read runtime/client/uploads.ts");
+    let client_body = format!("{uploads_ts}\n{}\n{index_body}", session_ts.replace("\nexport ", "\n"))
+        .replace("SpacePressSession", "SpacePress$Session")
+        .replace("SpacePressUpload", "SpacePress$Upload");
     // The TypeScript bodies too, which `client::browser_source` puts after the app's types.
     std::fs::write(out_dir.join("client_runtime_body.ts"), &client_body).expect("write client_runtime_body.ts");
     let client_js = strip_ts_to_js(&client_body, "client.ts");

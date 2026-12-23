@@ -2,6 +2,7 @@
 // signed-in visitor, behind a service worker that caches every GET. A client keeps the login it
 // started with: once another login replaces it, its requests are refused instead of running as that one.
 import { signIn } from "./chromium.mjs";
+import { uploadHalfway } from "./upload-halfway.mjs";
 
 export async function checkStaticPage(browser, url) {
   const context = await browser.newContext();
@@ -44,7 +45,11 @@ export async function checkStaticPage(browser, url) {
     const refused = await upload();
     await start();
     const again = await like();
-    return { printed, visitor, member, before, uploaded, after, refused, again };
+    // In parts, through the same kind of address: whole, and with another login after the first part.
+    const named = { url: new URL("wp-json", url).href };
+    const parts = await uploadHalfway(page, named, "parts.txt");
+    const halfway = await uploadHalfway(page, named, "halfway.txt", signInElsewhere);
+    return { printed, visitor, member, before, uploaded, after, refused, again, parts, halfway };
   } finally {
     await context.close();
   }

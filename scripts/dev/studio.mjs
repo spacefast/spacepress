@@ -1069,9 +1069,7 @@ async function main() {
         exists(join(managed.state, 'session.json')).then((locked) => { if (!locked) done(); });
       });
       if (await exists(failed)) {
-        const reason = await readFile(failed, 'utf8');
-        await rm(failed, { force: true });
-        throw new Error(`WordPress may still be running; run spacepress dev stop again.\n${reason.trimEnd()}`);
+        throw new Error(`WordPress may still be running; run spacepress dev stop again.\n${(await readFile(failed, 'utf8')).trimEnd()}`);
       }
       console.log('WordPress stopped; local data was preserved.');
     } else {
@@ -1437,17 +1435,16 @@ async function main() {
     await frontend?.close().catch((error) => console.error(error.message));
     process.off('SIGINT', stop); process.off('SIGTERM', stop);
     if (await exists(join(managed.state, 'stop'))) stopping = true;
+    let stopped = false, stopError;
     if (siteStarted && (stopping || !leaveRunning)) {
-      await runStudio(['stop'], { log: true }).catch(async (error) => {
-        console.error(error.message);
-        // `spacepress dev stop` waits for this process to release the session, then reads this.
-        await writeFile(join(managed.state, 'stop-error'), `${error.message}\n`);
-      });
+      await runStudio(['stop'], { capture: true }).then(() => { stopped = true; }, (error) => { stopError = error.message; });
     }
     await rm(join(managed.state, 'stop'), { force: true });
     // This process no longer rebuilds the site; the URL and port stay for the next start.
     const recorded = await json(statePath).catch(() => null);
     try {
+      // `spacepress dev stop` waits for this process to release the session, then reads this.
+      if (stopError) await writeFile(join(managed.state, 'stop-error'), stopError);
       if (recorded && (!state || recorded.pid === process.pid)) {
         const error = state ? null : { message: 'The last dev start failed. Run spacepress dev again.', diagnostics: [] };
         await atomicJson(statePath, { ...recorded, pid: null, log: null, error });
@@ -1455,6 +1452,9 @@ async function main() {
     } finally {
       await release();
     }
+    // After the release: writing to a terminal that is gone ends this process.
+    if (stopError) console.error(stopError);
+    else if (stopped) console.log('WordPress stopped; local data was preserved.');
   }
 }
 

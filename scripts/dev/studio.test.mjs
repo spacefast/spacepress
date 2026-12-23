@@ -254,10 +254,12 @@ test('stopping a watched site fails when Studio cannot stop it', { timeout: 3000
   const runner = fileURLToPath(new URL('./studio.mjs', import.meta.url));
   const options = { cwd: root, env: { ...process.env, PATH: bin + delimiter + process.env.PATH }, encoding: 'utf8', timeout: 10000 };
   const stop = async () => {
-    const dev = spawn(process.execPath, [runner, 'start', project, process.execPath, output, '8787'], { ...options, stdio: 'ignore' });
+    const dev = spawn(process.execPath, [runner, 'start', project, process.execPath, output, '8787'], { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
     t.after(() => dev.kill('SIGKILL'));
     // The lock is taken before the stale stop file is cleared, so wait for the build after both.
     while (!(await readFile(marker, 'utf8')).includes('"pending"')) await new Promise((done) => setTimeout(done, 20));
+    // Its terminal is gone: it must still stop the site and release the session.
+    dev.stdout.destroy(); dev.stderr.destroy();
     const stopped = spawnSync(process.execPath, [runner, 'stop', project], options);
     await writeFile(marker, JSON.stringify({ ...owner, created: true }));
     return stopped;

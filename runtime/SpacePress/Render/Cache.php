@@ -182,7 +182,7 @@ final class Cache {
 		foreach ( headers_list() as $header ) {
 			if ( stripos( $header, 'Cache-Control:' ) === 0 ) {
 				$policy = trim( substr( $header, strlen( 'Cache-Control:' ) ) );
-				if ( preg_match( '/(?:private|no-store|no-cache)/i', $policy ) === 1 ) {
+				if ( self::refuses( $policy ) ) {
 					$cacheControl = self::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					break;
 				}
@@ -205,6 +205,10 @@ final class Cache {
 		add_filter( 'do_parse_request', array( self::class, 'began' ), PHP_INT_MIN );
 		add_filter( 'nocache_headers', array( self::class, 'from_core' ), PHP_INT_MAX );
 		add_filter( 'wp_headers', array( self::class, 'sending' ), PHP_INT_MAX );
+		// After each hook that code can send a header on: the next one can replace it.
+		foreach ( array( 'wp', 'wp_head', 'wp_body_open' ) as $hook ) {
+			add_action( $hook, array( self::class, 'asked' ), PHP_INT_MAX, 0 );
+		}
 	}
 
 	/** `do_parse_request`, first: a PHP worker that outlives a request starts the next one clean. */
@@ -227,8 +231,8 @@ final class Cache {
 	 */
 	public static function asked(): bool {
 		foreach ( self::$asked ? array() : headers_list() as $header ) {
-			if ( stripos( $header, 'Cache-Control:' ) === 0 && trim( substr( $header, strlen( 'Cache-Control:' ) ) ) !== self::$core
-				&& preg_match( '/(?:private|no-store|no-cache)/i', $header ) === 1 ) {
+			$policy = stripos( $header, 'Cache-Control:' ) === 0 ? trim( substr( $header, strlen( 'Cache-Control:' ) ) ) : null;
+			if ( null !== $policy && self::$core !== $policy && self::refuses( $policy ) ) {
 				self::$asked = true;
 			}
 		}
@@ -239,7 +243,8 @@ final class Cache {
 	 * `nocache_headers`, last: the `WP` class sends these headers for every address it has no post for,
 	 * which many app pages have. Those are marked with a repeated `private`, so asked() can tell them
 	 * from the same headers sent by anyone else. Its others (a signed-in visitor, a post with a
-	 * password) count as asked for, and so does a value a filter gave another meaning.
+	 * password) count as asked for, and so does a value a filter gave another meaning. Any other call
+	 * of `nocache_headers()` is remembered here, before a later header can replace what it sends.
 	 */
 	public static function from_core( mixed $headers ): mixed {
 		if ( ! is_array( $headers ) || ! is_string( $headers['Cache-Control'] ?? null ) ) {
@@ -252,27 +257,38 @@ final class Cache {
 			return $headers;
 		}
 		$caller = $trace[ $at + 1 ] ?? array();
-		if ( 'nocache_headers' === ( $caller['function'] ?? '' ) ) {
+		$sends  = 'nocache_headers' === ( $caller['function'] ?? '' );
+		if ( $sends ) {
 			$caller = $trace[ $at + 2 ] ?? array();
 		}
 		if ( \WP::class === ( $caller['class'] ?? '' ) && is_404() && ! is_user_logged_in()
 			&& self::directives( self::unfiltered() ) === self::directives( $headers['Cache-Control'] ) && ! self::asked() ) {
 			$headers['Cache-Control'] .= ', private';
 			self::$core                = $headers['Cache-Control'];
+		} elseif ( $sends && \SpacePress\Wp\AppRouter::class !== ( $caller['class'] ?? '' ) && self::refuses( $headers['Cache-Control'] ) ) {
+			// The router sends them for an answer it made private itself, a prerender's among them.
+			self::$asked = true;
 		}
 		return $headers;
 	}
 
 	/**
-	 * What a `Cache-Control` says, whatever its order, case or repeats. `no-transform` is left out: it
-	 * forbids changing the body, and says nothing of who may keep it.
+	 * What a `Cache-Control` says, whatever its order, case or repeats; a quoted argument stays whole.
+	 * `no-transform` is left out: it forbids changing the body, and says nothing of who may keep it.
 	 *
 	 * @return list<string>
 	 */
 	private static function directives( string $policy ): array {
-		$directives = array_diff( array_unique( array_map( 'trim', explode( ',', strtolower( $policy ) ) ) ), array( 'no-transform' ) );
+		preg_match_all( '/(?:"(?:[^"\\\\]|\\\\.)*"|[^\s,;])+/', strtolower( $policy ), $found );
+		$directives = array_diff( array_unique( $found[0] ), array( 'no-transform' ) );
 		sort( $directives );
 		return $directives;
+	}
+
+	/** Whether a `Cache-Control` keeps the response out of shared caches: a directive of that name, with or without an argument. */
+	public static function refuses( string $policy ): bool {
+		$names = array_map( static fn ( string $directive ): string => explode( '=', $directive, 2 )[0], self::directives( $policy ) );
+		return array() !== array_intersect( array( 'private', 'no-store', 'no-cache' ), $names );
 	}
 
 	/** A prerender's answer is private whatever its code asks; marked, so that asked() still sees what a hook asks later. */

@@ -897,6 +897,9 @@ final class Prebuilt {
 			if ( self::UNRECORDED === $refused ) {
 				error_log( "SpacePress: $path is prebuilt, but the page cache's read index could not record its render (an address longer than the index holds?), so no write would rebuild its file; it renders per request instead" );
 			} elseif ( self::ASKED === $refused ) {
+				// Marked as changed: a job that rendered the page before this one must not store it. Nothing is
+				// queued to rebuild it; the next build asks again.
+				self::invalidate( array( self::full( $path ) ) );
 				error_log( "SpacePress: $path is prebuilt, but its code asked for no caching; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
 				error_log( "SpacePress: $path is prebuilt, and its render called $refused; it renders per request instead" );

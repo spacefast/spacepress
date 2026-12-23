@@ -145,13 +145,13 @@ final class ImageCache {
 	public static function remember( string $image, string $revision, callable $generate, int $ttl = DAY_IN_SECONDS ): ?string {
 		$ttl   = max( 0, min( $ttl, DAY_IN_SECONDS ) );
 		$store = Plugin::instance()?->app()->store;
-		if ( '' === $revision || $ttl <= 0 || Cache::asked() || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
+		if ( '' === $revision || $ttl <= 0 || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
 			return $generate();
 		}
 		$db   = $store->db;
 		$slot = self::slot( $image );
 		$dir  = self::directory();
-		if ( null === $dir || strlen( $image ) > 2046 || ! Cache::shareable( $image, array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
+		if ( null === $dir || Cache::asked() || strlen( $image ) > 2046 || ! Cache::shareable( $image, array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
 			$before = self::versions( $db, $slot );
 			$bytes  = $generate();
 			return self::versions( $db, $slot ) === $before ? $bytes : null;

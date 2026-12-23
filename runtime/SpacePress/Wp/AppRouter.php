@@ -2615,7 +2615,7 @@ final class AppRouter {
 			&& ( 'GET' === $method || 'HEAD' === $method )
 			&& is_string( $cc )
 			&& str_starts_with( strtolower( trim( $cc ) ), 'public' )
-			&& preg_match( '/(?:private|no-store|no-cache)/i', $cc ) !== 1
+			&& ! \SpacePress\Render\Cache::refuses( $cc )
 			&& preg_match( '/(?:s-maxage|max-age)=([1-9]\d*)/i', $cc ) === 1
 			&& ! $sets_cookie
 			&& ! $asked
@@ -2626,7 +2626,7 @@ final class AppRouter {
 			&& ! \SpacePress\Render\Cache::viewerCookie()
 			&& ! ( function_exists( 'get_option' )
 				&& ! RoutePlan::sitePublic() );
-		if ( $asked && null !== $cc && preg_match( '/(?:private|no-store|no-cache)/i', $cc ) !== 1 ) {
+		if ( $asked && null !== $cc && ! \SpacePress\Render\Cache::refuses( $cc ) ) {
 			$headers                  = array_filter( $headers, static fn ( $name ): bool => strcasecmp( (string) $name, 'Cache-Control' ) !== 0, ARRAY_FILTER_USE_KEY );
 			$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
 		}

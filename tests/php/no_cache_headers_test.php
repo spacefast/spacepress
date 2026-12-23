@@ -110,7 +110,7 @@ function raw_page(): Html { \header( 'Cache-Control: private' ); return Html::ra
 function shortcode_page(): Html { return Html::raw( \do_shortcode( '[asks]' ) ); }
 function cookie_page(): Html { \setcookie( 'seen', '1' ); return Html::raw( '<p>Cookie</p>' ); }
 function data_get(): array {
-	return array( 'body' => '{}', 'headers' => array( 'Cache-Control' => 'public, max-age=0, s-maxage=60' ) );
+	return array( 'body' => '{}', 'headers' => array( 'Cache-Control' => \wp_unslash( $_SERVER['HTTP_X_TEST_POLICY'] ?? 'public, max-age=0, s-maxage=60' ) ) );
 }
 PHP,
 		'muPlugins' => array(
@@ -137,7 +137,7 @@ function test_once( callable $call ): void {
 }
 add_filter( 'wp_using_themes', static fn ( bool $use ): bool => $use && ! isset( $_SERVER['HTTP_X_TEST_NO_THEME'] ) );
 // Plugins that act on one hook each: `X-Test-Plugin: <hook> <what>, <hook> <what>`.
-foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_footer' ) as $hook ) {
+foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head', 'wp_body_open', 'wp_footer' ) as $hook ) {
 	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
 		$plugins = array();
 		foreach ( explode( ', ', $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) as $plugin ) {
@@ -152,6 +152,11 @@ foreach ( array( 'init', 'nocache_headers', 'wp_headers', 'wp', 'template_redire
 			// What PHP's session_start() sends.
 			'session' => header( 'Cache-Control: no-store, no-cache, must-revalidate' ),
 			'public'  => header( 'Cache-Control: public, max-age=86400' ),
+			// A name that only contains one of the three, one in a quoted value, and one with an argument.
+			'named'   => header( 'Cache-Control: public, max-age=300, x-private=1, no-cache-hint' ),
+			'quoted'  => header( 'Cache-Control: public, max-age=300, x-note="kept, private, for now"' ),
+			'argument' => header( 'Cache-Control: public, max-age=300, no-cache="Set-Cookie"' ),
+			'untidy'  => header( 'Cache-Control: max-age=0; private' ),
 			'cookie'  => setcookie( 'seen', '1' ),
 			'filter'  => $value['Cache-Control'] = 'private',
 			// The same policy, written another way.
@@ -269,6 +274,24 @@ eq( 'the twin of a page that asks too', $answer( '/asks.md' ), $kept );
 eq( '/llms.txt too', $answer( '/llms.txt', 'init asks' ), $kept );
 eq( 'and a route handler\'s public answer', $answer( '/data.json', 'init asks' ), $kept );
 
+// What another plugin sends later does not take the request back.
+foreach ( array( 'wp_head asks, wp_footer public', 'wp_head session, wp_body_open public', 'wp_head session, wp_footer public', 'wp_body_open session, wp_footer public', 'template_redirect asks, wp_footer public', 'wp session, template_redirect public', 'template_redirect session, sp_app_rendered public', 'sp_app_rendered session, wp_head public' ) as $plugins ) {
+	eq( "a page stays private after $plugins", $answer( '/plain/', $plugins ), $kept );
+	eq( "and one WordPress has no post for, $plugins", $answer( '/items/one/', $plugins ), $kept );
+}
+// Whole directive names count, whatever their argument.
+foreach ( array( 'named', 'quoted' ) as $what ) {
+	eq( "a page stays shared after a $what policy", $answer( '/plain/', "template_redirect $what" ), $public );
+}
+foreach ( array( 'argument', 'untidy' ) as $what ) {
+	eq( "a page is private after an $what policy", $answer( '/plain/', "template_redirect $what" ), $kept );
+	eq( "and when it comes while the page prints, $what", $answer( '/plain/', "wp_footer $what" ), $kept );
+}
+$policy = 'public, max-age=60, x-private=1';
+eq( 'a route handler\'s own names are its own', $answer( '/data.json', '', "X-Test-Policy: $policy" ), array( 200, $policy, 'cache', 'keep' ) );
+$policy = 'public, max-age=60, no-cache="Set-Cookie"';
+eq( 'and it can ask with an argument', $answer( '/data.json', '', "X-Test-Policy: $policy" ), array( 200, $policy, 'no-cache', 'cancel' ) );
+
 // The read index holds the pages a shared cache may keep, and no other.
 $recorded = $GLOBALS['wpdb']->get_col( "SELECT DISTINCT url FROM {$GLOBALS['wpdb']->prefix}sp__app_reads" );
 eq( 'a page that asks is not recorded', array_values( array_intersect( array( '/asks/', '/raw/', '/shortcode/', '/asks.md' ), $recorded ) ), array() );
@@ -298,6 +321,28 @@ foreach ( array( 'init', 'wp', 'template_redirect', 'sp_app_rendered', 'wp_head'
 		eq( 'and the page is again after it stops', $stored(), array( 'plain' ) );
 	}
 }
+foreach ( array( 'wp_head asks, wp_footer public', 'wp_head session, wp_footer public' ) as $plugins ) {
+	update_option( 'test_plugin', $plugins );
+	\SpacePress\Render\Prebuilt::build();
+	eq( "nothing is stored after $plugins", $stored(), array() );
+}
+delete_option( 'test_plugin' );
+// Two jobs overlap: a plugin starts to ask while the first holds its answer, and the second is refused.
+$queued  = static fn (): int => count( as_get_scheduled_actions( array( 'hook' => \SpacePress\Render\Prebuilt::ACTION, 'per_page' => -1 ), 'ids' ) );
+$before  = $queued();
+$overlap = static function ( mixed $response ) use ( &$overlap ): mixed {
+	remove_filter( 'http_response', $overlap );
+	update_option( 'test_plugin', 'wp asks' );
+	\SpacePress\Render\Prebuilt::build( array( '/plain' ) );
+	return $response;
+};
+add_filter( 'http_response', $overlap );
+\SpacePress\Render\Prebuilt::build( array( '/plain' ) );
+eq( 'the first job does not store what it rendered before', array( $stored(), is_file( "$c/plain/index.html" ) ), array( array(), false ) );
+eq( 'and the refusal queues no other', $queued(), $before );
+delete_option( 'test_plugin' );
+\SpacePress\Render\Prebuilt::build();
+eq( 'the next build stores the page again', $stored(), array( 'plain' ) );
 // Copies an earlier runtime stored are not served once the runtime is updated.
 file_put_contents( \SpacePress\Render\Prebuilt::dir() . '/asks.html', '<p>Stored before</p>' );
 check( 'an earlier runtime serves its stored copy', $prebuilt( '/asks/' )[0] );

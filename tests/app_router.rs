@@ -8368,8 +8368,14 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
         ),
         (
             &[
-                ("content/docs/zr_0123456789abcdef0123.md", "Draft"),
-                ("content/docs/zr_0123456789abcdef4567/index.md", "Draft"),
+                (
+                    "content/docs/zr_0123456789abcdef0123.md",
+                    "Draft zr_0123456789abcdef0123",
+                ),
+                (
+                    "content/docs/zr_0123456789abcdef4567/index.md",
+                    "Draft zr_0123456789abcdef4567",
+                ),
                 ("content/docs/zr_0123456789abcdef4567/install.md", "Install"),
             ][..],
             "",
@@ -8393,7 +8399,13 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
         for (path, text) in files {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, format!("---\ntitle: {text}\n---\n")).unwrap();
+            // A draft's file or folder is named by its uid, which its front matter holds too.
+            let uid = ["zr_0123456789abcdef0123", "zr_0123456789abcdef4567"]
+                .into_iter()
+                .find(|uid| text.ends_with(uid))
+                .map(|uid| format!("uid: {uid}\n"))
+                .unwrap_or_default();
+            std::fs::write(path, format!("---\n{uid}title: {text}\n---\n")).unwrap();
         }
         let work = tempfile::tempdir().unwrap();
         let sources = work.path().join("sources");

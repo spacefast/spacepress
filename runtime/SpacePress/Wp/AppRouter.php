@@ -2543,10 +2543,11 @@ final class AppRouter {
 		return static fn () => wp_scripts()->do_items( array( $handle ) );
 	}
 
-	/** A page's address: a path on this site, or an http(s) URL with a valid host (`page_url()` in src/pipeline/app.rs). */
+	/** A page's address, as `page_url()` in src/pipeline/app.rs explains it: what `esc_url()` prints unchanged, without a user name. */
 	public static function page_url( string $url ): bool {
-		return 1 === preg_match( '#^/(?![/\\\\])#', $url )
-			|| ( 1 === preg_match( '#^https?://(?![/\\\\])#i', $url ) && \SpacePress\JsUrl::canParse( $url ) );
+		return 0 === preg_match( '#[\x00-\x1f\x7f"<>\\\\^`{}]|%0[ad]|;//#i', $url )
+			&& ( 1 === preg_match( '#^/(?!/)#', $url )
+				|| ( 1 === preg_match( '#^https?://(?!/)(?![^/?\#]*@)#i', $url ) && \SpacePress\JsUrl::canParse( $url ) ) );
 	}
 
 	/** A path on this site (`/og/a.png`) as an absolute URL; anything else as it is. */

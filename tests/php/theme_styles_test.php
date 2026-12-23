@@ -196,8 +196,6 @@ eq(
 		'refused'  => array(),
 	)
 );
-$printed = static fn ( string $url ): string => \SpacePress\Wp\AppRouter::social( array( 'openGraph' => array( 'url' => $url ) ) );
-eq( 'and each of them is printed', array_filter( $page_urls['accepted'], static fn ( string $url ): bool => ! preg_match( '#og:url" content="https?://[^"/]#i', $printed( $url ) ) ), array() );
 eq( 'only the undefined slot remains in generic links', $head['links'], array( \SpacePress\JsUndefined::Value ) );
 
 // `style`'s sign-in fonts: only WordPress.com's font CDN, and only single CSS values.

@@ -435,6 +435,20 @@ $out       = array(
 		$out['graphUrl'] = array_column( $head_of( fetch( "$url/head/graphUrl/" )['body'] )['meta'], 1, 0 )['og:url'] ?? null;
 		return $out;
 	} )(),
+	// The `og:url` of each tests/fixtures/page-urls.json entry, literal and computed.
+	'card urls'           => ( static function () use ( $url, $head_of ): array {
+		$urls = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/fixtures/page-urls.json' ), true );
+		$out  = array();
+		foreach ( array_keys( $urls['accepted'] ) as $i ) {
+			foreach ( array( 'og-literal' => "u$i/x", 'og-computed' => "u$i" ) as $route => $at ) {
+				$out[ $route ][ $i ] = array_column( $head_of( fetch( "$url/$route/$at/" )['body'] )['meta'], 1, 0 )['og:url'] ?? null;
+			}
+		}
+		foreach ( array_keys( $urls['refused'] ) as $i ) {
+			$out['refused'][ $i ] = fetch( "$url/og-computed/u" . ( count( $urls['accepted'] ) + $i ) . '/' )['status'];
+		}
+		return $out;
+	} )(),
 	'note as editor'      => page( fetch( "$url/notes/hello/", headers: array( $cookie( 'chief' ) ) ) ),
 	'draft'               => page( fetch( "$url/notes/draft/" ) ),
 	'missing'             => page( fetch( "$url/notes/nope/" ) ),

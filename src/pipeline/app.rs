@@ -1675,14 +1675,25 @@ fn script_src(src: &str) -> bool {
 /// A page's address: a path on this site, or an http(s) URL with a valid host. `AppRouter::page_url()`
 /// is the same rule for computed metadata; tests/fixtures/page-urls.json holds both to it.
 fn page_url(url: &str) -> bool {
-    if let Some(path) = url.strip_prefix('/') {
-        return !path.starts_with(['/', '\\']);
+    // WordPress's `esc_url` drops or rewrites these, and the printed URL would name another page.
+    let lower = url.to_ascii_lowercase();
+    if url.contains(|c: char| c.is_ascii_control() || "\"<>\\^`{}".contains(c))
+        || ["%0a", "%0d", ";//"].iter().any(|part| lower.contains(part))
+    {
+        return false;
     }
-    url.split_once("://").is_some_and(|(scheme, rest)| {
-        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-            && !rest.starts_with(['/', '\\'])
-            && url::Url::parse(url).is_ok()
-    })
+    if let Some(path) = url.strip_prefix('/') {
+        return !path.starts_with('/');
+    }
+    // No user name or password: the page's visitors would read them.
+    lower
+        .strip_prefix("https://")
+        .or(lower.strip_prefix("http://"))
+        .is_some_and(|rest| {
+            !rest.starts_with('/')
+                && !rest.split(['/', '?', '#']).next().unwrap_or_default().contains('@')
+                && url::Url::parse(url).is_ok()
+        })
 }
 
 fn asset_ref(file: &str) -> serde_json::Value {

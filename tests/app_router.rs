@@ -168,6 +168,33 @@ fn app_router_serves_pages_on_wordpress() {
         &project.join("sp/app"),
         &[],
     );
+    // One route per literal `openGraph.url`, and one that computes each of them. Dynamic ones, which
+    // the site's page lists leave out.
+    let urls: serde_json::Value = serde_json::from_str(include_str!("fixtures/page-urls.json")).unwrap();
+    let accepted = urls["accepted"].as_array().unwrap();
+    let refused = urls["refused"].as_array().unwrap();
+    for (i, url) in accepted.iter().enumerate() {
+        write_files(
+            &project,
+            &[(
+                &format!("sp/app/og-literal/u{i}/[at]/page.tsx"),
+                &format!(
+                    "export const metadata = {{ openGraph: {{ url: {url} }} }};\nexport default function P() {{ return <p/>; }}\n"
+                ),
+            )],
+        );
+    }
+    let all: Vec<_> = accepted.iter().chain(refused).collect();
+    write_files(
+        &project,
+        &[(
+            "sp/app/og-computed/[at]/page.tsx",
+            &format!(
+                "import type {{ PageProps }} from \"spacepress/app\";\nconst urls: string[] = {};\nexport const metadata = ({{ params }}: PageProps<\"og-computed/[at]\">) => ({{ openGraph: {{ url: urls[Number(params.at.slice(1))]! }} }});\nexport default function P() {{ return <p/>; }}\n",
+                serde_json::to_string(&all).unwrap()
+            ),
+        )],
+    );
     build(&project);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -478,6 +505,22 @@ fn app_router_serves_pages_on_wordpress() {
             "graphUrl": format!("{base}/shared/")
         })
     );
+    // The address a reader of the page gets is the one the source names.
+    let site = url::Url::parse(&base).unwrap();
+    for (i, url) in accepted.iter().enumerate() {
+        let named = site.join(url.as_str().unwrap()).unwrap();
+        for route in ["og-literal", "og-computed"] {
+            let printed = seen["card urls"][route][i]
+                .as_str()
+                .unwrap_or_else(|| panic!("{route} {url}"));
+            assert_eq!(url::Url::parse(printed).unwrap(), named, "{route} {url}: {printed}");
+        }
+    }
+    let statuses = seen["card urls"]["refused"].as_array().unwrap();
+    assert_eq!(statuses.len(), refused.len());
+    for (url, status) in refused.iter().zip(statuses) {
+        assert_eq!(status, 500, "{url}");
+    }
     assert!(
         page("note as editor")
             .2

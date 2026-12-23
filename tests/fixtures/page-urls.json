@@ -2,14 +2,16 @@
   "accepted": [
     "/",
     "/about/",
-    "/a?b=1&c=2#d",
+    "/a/?b=1&c=2#d",
     "/café/",
     "https://example.com",
     "http://example.com/a?b=1&c=2",
     "HTTPS://EXAMPLE.COM/About",
     "https://bücher.example/",
     "http://[::1]:8080/",
-    "https://example.com/a b"
+    "https://example.com/a b",
+    "https://example.com/@name?to=a@b.test",
+    "https://example.com/a/?q='x'&r=(1)&s=%20%26"
   ],
   "refused": [
     "",
@@ -27,6 +29,22 @@
     " https://example.com/",
     "javascript:alert(1)",
     "ftp://example.com/",
-    "mailto:a@example.com"
+    "mailto:a@example.com",
+    "https://host.test\\news",
+    "/a\\b",
+    "https://\t/host.test",
+    "https://host.test/a\tb",
+    "https://host.test/a\nb",
+    "\n/about/",
+    "/about/\n",
+    "/a\u0000b",
+    "/ab",
+    "https://user@example.com/",
+    "https://user:password@example.com/",
+    "https://@example.com/",
+    "/a\"b",
+    "https://example.com/a{b}",
+    "/a%0Ab",
+    "/a;//b"
   ]
 }

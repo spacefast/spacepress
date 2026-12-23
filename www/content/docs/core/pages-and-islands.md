@@ -173,7 +173,7 @@ export const metadata = {
   dedicated field takes precedence, so avoid setting it to `"/"` in a shared layout.
 - `openGraph.url` sets `og:url` apart from the canonical. Use it on a page
   without a canonical, such as a `noindex` page, that still has a share card.
-  Use an `http(s)` URL, or a path below the site's home URL. Pages inherit a
+  Use an `http(s)` URL without a user name, or a path below the site's home URL. Pages inherit a
   layout's value, so set it on the page.
 - `lang` sets `<html lang>`, such as `"es-ES"` on a translated page. Without it,
   the page uses the site's language. A right-to-left language such as `"ar"` also

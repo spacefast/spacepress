@@ -73,6 +73,8 @@ pub enum EditableKind {
 pub enum EditableSyntax {
     JsxText,
     JsxAttribute,
+    /// `<p>{"text"}</p>`
+    JsxString,
     StringLiteral,
     ArrayLiteral,
 }
@@ -93,6 +95,22 @@ pub struct EditableField {
     pub trailing_ws: String,
     literals: Vec<ListRow>,
     pub default_value: Value,
+    /// Recognized after documents without it were stored. It has a key no earlier field can have,
+    /// and a document stores it only once an editor changes it.
+    pub added: bool,
+    /// Where the field sits on the page. Editor metadata only: never stored, never part of a key.
+    place: Place,
+}
+
+/// The JSX around a field, as source offsets of the elements that hold it.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Place {
+    /// Enclosing page sections, outermost first.
+    sections: Vec<u32>,
+    /// The paragraph, heading or item whose text this is part of.
+    line: Option<u32>,
+    /// Text of an `h1` or `h2`, which names a section or starts one.
+    heading: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +239,7 @@ struct Extractor {
     used_keys: HashSet<String>,
     arrays: HashMap<String, ArrayCandidate>,
     uses: Uses,
+    place: Place,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -331,6 +350,8 @@ impl Extractor {
             trailing_ws: String::new(),
             literals: arr.literals,
             default_value: arr.default_value,
+            added: false,
+            place: self.place.clone(),
         });
     }
 
@@ -382,6 +403,8 @@ impl Extractor {
             trailing_ws: String::new(),
             literals: Vec::new(),
             default_value: Value::String(value),
+            added: component && added_jsx_attr(name),
+            place: self.place.clone(),
         });
     }
 
@@ -421,7 +444,7 @@ impl Extractor {
                     String::new(),
                     String::new(),
                     value.to_owned(),
-                    EditableSyntax::StringLiteral,
+                    EditableSyntax::JsxString,
                 )
             }
             a::JSXChild::ExpressionContainer(c) => {
@@ -447,7 +470,9 @@ impl Extractor {
             leading_ws,
             trailing_ws,
             default_value: Value::String(value),
+            added: false,
             literals: Vec::new(),
+            place: self.place.clone(),
         });
     }
 }
@@ -482,6 +507,36 @@ impl<'a> Visit<'a> for Extractor {
 
     fn visit_jsx_element(&mut self, el: &a::JSXElement<'a>) {
         let Some(tag) = editable_tag(el) else { return };
+        let outer = self.place.clone();
+        let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
+        if matches!(tag, "section" | "article" | "header" | "footer" | "aside" | "nav")
+            || component && !matches!(tag, "Fragment" | "Link" | "Image")
+        {
+            self.place.sections.push(el.span.start);
+        }
+        if matches!(
+            tag,
+            "p" | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "li"
+                | "blockquote"
+                | "figcaption"
+                | "button"
+                | "td"
+                | "th"
+                | "dt"
+                | "dd"
+        ) {
+            self.place.line = Some(el.span.start);
+            self.place.heading = matches!(tag, "h1" | "h2");
+        } else if self.place.line.is_none() && matches!(tag, "a" | "Link" | "img" | "Image") {
+            // A link's text and address, or an image and its alt text.
+            self.place.line = Some(el.span.start);
+        }
         if !matches!(
             tag,
             "Fragment" | "Content" | "Live" | "Form" | "Pagination" | "Search" | "Comments" | "LoginForm"
@@ -495,6 +550,7 @@ impl<'a> Visit<'a> for Extractor {
         for child in &el.children {
             self.child(child, Some(tag));
         }
+        self.place = outer;
     }
 
     fn visit_jsx_child(&mut self, child: &a::JSXChild<'a>) {
@@ -709,8 +765,18 @@ fn classify_jsx_attr(tag: &str, lower_tag: &str, is_component: bool, attr: &str)
         "title" | "headline" | "heading" | "subtitle" | "subhead" | "description" | "body" | "text" | "label"
         | "caption" | "eyebrow" | "badge" | "cta" | "ctaLabel" | "buttonText" | "placeholder" | "alt" | "quote"
         | "author" | "name" | "price" => Some(EditableScalarKind::Text),
+        _ if added_jsx_attr(attr) && attr.ends_with("Href") => Some(EditableScalarKind::Url),
+        _ if added_jsx_attr(attr) => Some(EditableScalarKind::Text),
         _ => None,
     }
+}
+
+/// `ctaHref`, `secondaryLabel`, `imageAlt`: component props recognized by how they end.
+fn added_jsx_attr(attr: &str) -> bool {
+    !matches!(attr, "ctaLabel" | "buttonText")
+        && ["Href", "Text", "Label", "Title", "Heading", "Description", "Alt"]
+            .iter()
+            .any(|end| attr.ends_with(end))
 }
 
 fn text_key_and_label(parent_tag: Option<&str>) -> (String, String) {
@@ -742,7 +808,10 @@ fn attr_key_and_label(
         };
     }
     if is_component {
-        let prefix = format!("{}_{}", sanitize_key(tag), sanitize_key(attr));
+        // `sanitize_key` never doubles a separator, so `Card imageAlt` cannot take the key that
+        // `CardImage alt` already has in stored documents.
+        let separator = if added_jsx_attr(attr) { "__" } else { "_" };
+        let prefix = format!("{}{separator}{}", sanitize_key(tag), sanitize_key(attr));
         let label = format!("{} {}", humanize_label(tag), humanize_label(attr));
         return (prefix, label);
     }
@@ -817,7 +886,7 @@ pub fn apply_overrides(source: &str, overrides: &Map<String, Value>) -> Result<W
             EditableSyntax::JsxText if !editable_text(text) => format!("{{{}}}", format_js_string(text, '"')),
             EditableSyntax::JsxText => escape_jsx(text, None),
             EditableSyntax::JsxAttribute => format!("{quote}{}{quote}", escape_jsx(text, Some(quote))),
-            EditableSyntax::StringLiteral => format_js_string(text, quote),
+            EditableSyntax::JsxString | EditableSyntax::StringLiteral => format_js_string(text, quote),
             EditableSyntax::ArrayLiteral => unreachable!("lists handled above"),
         };
         edits.push((start, end, replacement));
@@ -1006,7 +1075,12 @@ pub fn field_spec_json(field: &EditableField) -> Value {
                     k.clone(),
                     serde_json::json!({
                         "kind": scalar.as_str(),
-                        "label": humanize_label(k),
+                        "label": match k.as_str() {
+                            "href" | "url" => "Link".to_owned(),
+                            "src" => "Image".to_owned(),
+                            "alt" => "Image alt".to_owned(),
+                            _ => humanize_label(k),
+                        },
                     }),
                 );
                 required.push(Value::String(k.clone()));
@@ -1025,6 +1099,43 @@ pub fn field_spec_json(field: &EditableField) -> Value {
     }
 }
 
+/// The fields of each page section in reading order. Within a section, neighbouring pieces of one
+/// sentence (`Start <strong>free</strong> today`) share a list so the editor can show them together.
+///
+/// A section is the outermost sectioning element or component that doesn't hold the whole page.
+/// Markup without one is split at its `h1` and `h2` headings.
+fn sections(fields: &[EditableField]) -> Vec<Vec<Vec<&str>>> {
+    let shared = fields.first().map_or(0, |first| {
+        (0..first.place.sections.len())
+            .take_while(|&i| {
+                fields
+                    .iter()
+                    .all(|f| f.place.sections.get(i) == first.place.sections.get(i))
+            })
+            .count()
+    });
+    let mut out: Vec<Vec<Vec<&str>>> = Vec::new();
+    let mut last: Option<&EditableField> = None;
+    for field in fields {
+        let owner = |f: &EditableField| f.place.sections.get(shared).copied();
+        let same_line = last.is_some_and(|l| {
+            field.place.line.is_some() && l.place.line == field.place.line && owner(l) == owner(field)
+        });
+        let opens = last
+            .is_none_or(|l| owner(l) != owner(field) || owner(field).is_none() && field.place.heading && !same_line);
+        if opens {
+            out.push(Vec::new());
+        }
+        let section = out.last_mut().expect("a section was just opened");
+        match section.last_mut() {
+            Some(line) if same_line => line.push(&field.key),
+            _ => section.push(vec![&field.key]),
+        }
+        last = Some(field);
+    }
+    out
+}
+
 /// PHP `schema.php` entry for `$schema['app']['editableTsx']`.
 pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>) -> String {
     use std::fmt::Write as _;
@@ -1032,7 +1143,11 @@ pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>) -> String
     for (route, page) in pages {
         let mut fields = Map::new();
         for f in &page.fields {
-            fields.insert(f.key.clone(), field_spec_json(f));
+            let mut spec = field_spec_json(f);
+            if f.added {
+                spec["added"] = Value::Bool(true);
+            }
+            fields.insert(f.key.clone(), spec);
         }
         let spec = serde_json::json!({
             "route": page.route,
@@ -1041,6 +1156,7 @@ pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>) -> String
             "block": block_name(&page.route),
             "sourceHash": page.source_hash,
             "fields": fields,
+            "sections": sections(&page.fields),
         });
         let _ = writeln!(
             out,
@@ -1092,6 +1208,7 @@ export default function Pricing() {
             keys,
             vec![
                 ("hero_title_1", &EditableKind::Text),
+                ("hero__cta_href_1", &EditableKind::Url),
                 ("hero_image_1", &EditableKind::Media),
                 ("heading_1", &EditableKind::Text),
                 ("text_1", &EditableKind::Text),
@@ -1171,6 +1288,55 @@ export default function Home() {
             apply_overrides(&updated, &overrides).unwrap(),
             WritebackResult::Unchanged
         );
+    }
+
+    #[test]
+    fn newly_recognized_props_never_take_a_stored_key() {
+        let fields = extract_source(
+            r#"export default () => <><Card imageAlt="New" /><CardImage alt="Stored" /><Hero ctaHref="/new" /><HeroCta href="/stored" /></>"#,
+        )
+        .fields;
+        let keys: Vec<_> = fields.iter().map(|f| (f.key.as_str(), f.added)).collect();
+        assert_eq!(
+            keys,
+            [
+                ("card__image_alt_1", true),
+                ("card_image_alt_1", false),
+                ("hero__cta_href_1", true),
+                ("hero_cta_href_1", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn fields_are_grouped_by_page_section_and_sentence() {
+        let grouped = |source: &str| serde_json::to_value(sections(&extract_source(source).fields)).unwrap();
+        // The article holds the whole page, so its sections are the ones an editor sees.
+        assert_eq!(
+            grouped(
+                r#"export default () => <article>
+                  <section><h2>One</h2><p>Start <strong>free</strong> today</p><a href="/a">Go</a></section>
+                  <Card title="Two"><p>Inside</p></Card>
+                </article>"#
+            ),
+            serde_json::json!([
+                [
+                    ["heading_1"],
+                    ["text_1", "text_2", "text_3"],
+                    ["link_url_1", "link_text_1"]
+                ],
+                [["card_title_1"], ["text_4"]]
+            ])
+        );
+        assert_eq!(
+            grouped("export default () => <main><p>Intro</p><h2>A <em>b</em></h2><p>x</p><h2>C</h2><h3>D</h3></main>"),
+            serde_json::json!([
+                [["text_1"]],
+                [["heading_1", "text_2"], ["text_3"]],
+                [["heading_2"], ["heading_3"]]
+            ])
+        );
+        assert_eq!(grouped("export default () => <main />"), serde_json::json!([]));
     }
 
     fn patched(source: &str, values: Value) -> String {

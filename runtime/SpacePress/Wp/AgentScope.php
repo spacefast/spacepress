@@ -461,9 +461,13 @@ final class AgentScope {
 		return $pre;
 	}
 
-	/** Whether $ability is an operation of an `order()` kind: orders are personal data as a whole. */
+	/** Whether $ability reads or changes orders (an `order()` kind's, or `complete-order`): they are personal data as a whole. */
 	private static function orders( \WP_Ability $ability ): bool {
-		$kind   = ( (array) $ability->get_meta_item( 'spacepress', array() ) )['collection'] ?? null;
+		$meta = (array) $ability->get_meta_item( 'spacepress', array() );
+		if ( true === ( $meta['orders'] ?? false ) ) {
+			return true;
+		}
+		$kind   = $meta['collection'] ?? null;
 		$schema = Plugin::instance()?->schema;
 
 		return is_string( $kind ) && null !== $schema && $schema->hasCollection( $kind ) && ( $schema->collection( $kind )['commerce'] ?? '' ) === 'order';

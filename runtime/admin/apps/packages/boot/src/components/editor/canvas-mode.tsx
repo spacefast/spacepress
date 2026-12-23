@@ -28,7 +28,7 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 		const style = fixed ? body.ownerDocument.createElement( 'style' ) : null;
 		if ( style ) {
 			style.textContent = `
-				.editor-visual-editor__post-title-wrapper { display: none; }
+				.editor-visual-editor__post-title-wrapper { display: none !important; }
 				body.editor-styles-wrapper .is-root-container,
 				body.editor-styles-wrapper .is-root-container > .sp-inline-block {
 					max-width: none !important;

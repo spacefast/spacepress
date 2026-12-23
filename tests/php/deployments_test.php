@@ -169,6 +169,19 @@ file_put_contents(
 \SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(), $build );
+// The runtime loaded now can't read the schema of a build made for a later series. That build's own runtime can.
+$later_dir = "$root/app/$app/plugins/spacepress-app-example/sp/app";
+wp_mkdir_p( $later_dir );
+file_put_contents( "$later_dir/schema.php", "<?php return array( 'version' => 5, 'runtime' => '999.0' );" );
+$links   = get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION );
+$problem = null;
+try {
+	\SpacePressPlugin\Receiver::rollback( $build );
+} catch ( RuntimeException $e ) {
+	$problem = $e->getMessage();
+}
+eq( 'a build of a later series can be made live, and links its files itself', array( $problem, \SpacePressPlugin\Site::live(), get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION ) ), array( null, $build, $links ) );
+unlink( "$later_dir/schema.php" );
 
 // Multi-part DB-staged push uploads (no local flock/filesystem temp part dependency).
 $tree_tmp = sys_get_temp_dir() . '/spacepress-part-tree-' . bin2hex( random_bytes( 4 ) );

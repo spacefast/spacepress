@@ -13,3 +13,8 @@ test('a release whose compiler or runtime names another series is refused', asyn
     await assert.rejects(releaseVersion(undefined, stale), new RegExp(`${file.replaceAll('.', '\\.')} declares series 0\\.1; version ${version.replaceAll('.', '\\.')} needs ${series.replace('.', '\\.')}`));
   }
 });
+
+test('a release whose compiler and runtime accept different older series is refused', async () => {
+  const lost = async (name) => name === 'runtime/SpacePress/Schema.php' ? (await read(name)).replace(/(COMPATIBLE_SERIES\s*=\s*array\( self::SERIES), '[^']*'/, '$1') : read(name);
+  await assert.rejects(releaseVersion(undefined, lost), /COMPATIBLE_SERIES differs/);
+});

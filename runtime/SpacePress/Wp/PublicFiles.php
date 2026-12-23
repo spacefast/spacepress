@@ -797,7 +797,8 @@ final class PublicFiles {
 	/**
 	 * Resolves a `public/` file the document root has no link for: the top-level `index.html` (or
 	 * `index.htm`), asked for by name, a shipped generated frontend asset path (for cached HTML or
-	 * saved links to older root URLs), or a file whose parent directory shadows an app route.
+	 * saved links to older root URLs), a file whose parent directory shadows an app route, or one
+	 * that `init` linked in this request, after the web server missed it.
 	 *
 	 * @return ?array{file: string, immutable: bool}
 	 */
@@ -810,7 +811,7 @@ final class PublicFiles {
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
-		if ( ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) ) {
+		if ( ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );

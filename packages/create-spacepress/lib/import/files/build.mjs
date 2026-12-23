@@ -23,6 +23,12 @@ function read(route, path) {
   return params;
 }
 
+/** The params as the site gives them: in the route's order, as text, without an empty `[[...rest]]`. */
+const tidy = (all, params) => Object.fromEntries(all.flatMap(({ rest, name }) => {
+  const parts = [params[name] || []].flat().map(String);
+  return parts.length ? [[name, rest ? parts : parts[0]]] : [];
+}));
+
 /** Above this many addresses, a page's data goes in a table and its HTML waits for JavaScript. */
 const MANY = 300;
 
@@ -54,17 +60,17 @@ async function write(page) {
     const { paths, fallback } = await page.load.getStaticPaths({ locales: [] });
     const key = all.map(({ rest, name }) => (rest ? `(params[${literal(name)}] ?? []).join("/")` : `params[${literal(name)}]`)).join(' + "\\n" + ');
     const found = [];
-    for (let i = 0; i < paths.length; i += 20) found.push(...await Promise.all(paths.slice(i, i + 20).map(async (path) => { const params = read(page.route, path); return [all.map(({ name }) => [params[name] || []].flat().join("/")).join("\n"), await answer(page, params)]; })));
+    for (let i = 0; i < paths.length; i += 20) found.push(...await Promise.all(paths.slice(i, i + 20).map(async (path) => { const params = tidy(all, read(page.route, path)); return [all.map(({ name }) => [params[name] ?? []].flat().join("/")).join("\n"), await answer(page, params)]; })));
     // A build renders each page it can see. Past a few hundred that costs more than it saves, so those become a table.
     const props = found.map(([id, { code }]) => [id, /^return <\w+ json=\{("(?:\\.|[^"\\])*")\} \/>$/.exec(code)?.[1]]);
     if (found.length > MANY && props.every(([, json]) => json)) {
       table = `const pages: Record<string, string> = {\n${props.map(([id, json]) => `  ${literal(id)}: ${json},`).join("\n")}\n};\n`;
-      body = `  const json = pages[${key}];\n  if (!json) notFound();\n  return <${page.component} json={json} />;`;
+      body = `  const json = Object.hasOwn(pages, ${key}) ? pages[${key}] : undefined;\n  if (!json) notFound();\n  return <${page.component} json={json} />;`;
     } else body = [...found.map(([id, { code }]) => `  if (${key} === ${literal(id)}) ${code};`), "  notFound();"].join("\n");
     wanted = Boolean(fallback) || found.some(([, { seconds }]) => seconds > 0);
     if (wanted && page.live) {
       table += `/** Seconds each address the build loaded stays fresh. -1 is for ever. */\nconst fresh: Record<string, number> = {\n${found.map(([id, { seconds }]) => `  ${literal(id)}: ${seconds},`).join("\n")}\n};\n`;
-      body = `${fallback ? "" : `  if (!fresh[${key}]) notFound();\n`}${newer(page, `fresh[${key}] ?? 0`)}${body}`;
+      body = `${fallback ? "" : `  if (!Object.hasOwn(fresh, ${key})) notFound();\n`}${newer(page, `Object.hasOwn(fresh, ${key}) ? fresh[${key}] ?? 0 : 0`)}${body}`;
     }
   }
   const live = wanted && page.live;

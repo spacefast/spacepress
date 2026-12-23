@@ -397,7 +397,7 @@ async function check(root, bin, scratch, version) {
     if (!problems.length) { const own = [...unchecked].filter((name) => state.project.has(name)); if (own.length) state.notes.push({ at: own[0], reason: `type checking is off in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), which SpacePress's stricter check refuses. They run as before. Remove // @ts-nocheck when you fix their types` }); for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
     let retry = false;
     // A loader the compiler refuses still runs before each build.
-    for (const { file, message } of problems) for (const page of loadersIn(state, state.origins.get(file) ?? file)) if (!still.has(page)) { still.set(page, message); retry = true; }
+    for (const { file, message } of problems) for (const page of loadersIn(state, state.origins.get(file) ?? (/node_modules\//.test(file) ? file : undefined))) if (!still.has(page)) { still.set(page, message); retry = true; }
     if (retry) continue;
     // Back to React for a component the compiler refuses, here or where a page renders it.
     for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? [])]) if (!react.has(name)) { react.add(name); retry = true; }

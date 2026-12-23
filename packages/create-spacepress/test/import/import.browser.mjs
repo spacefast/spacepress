@@ -136,7 +136,7 @@ test('getStaticProps with revalidate and fallback keeps its Next.js meaning on W
   const cert = join(work, 'cms.crt');
   const key = join(work, 'cms.key');
   await exec('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,DNS:cms.test', '-keyout', key, '-out', cert]);
-  const answers = { '/home': { title: 'Built' }, '/posts/first': { title: 'First' } };
+  const answers = { '/home': { title: 'Built' }, '/posts/first': { title: 'First' }, '/docs': { title: 'Docs' } };
   const seen = [];
   const cms = createServer({ cert: await readFile(cert), key: await readFile(key) }, (req, res) => {
     seen.push(`${req.url} ${req.headers.authorization}`);
@@ -182,6 +182,12 @@ add_filter( 'http_request_args', static fn ( $args, $url ) => str_contains( $url
   answers['/posts/later'] = { title: 'Later' };
   await open('/posts/later');
   assert.equal(await page.textContent('h1'), 'Later');
+  // An optional catch-all with nothing in it, and names every JavaScript object has.
+  assert.match(await html('/docs'), /<h1>Docs home<\/h1>/);
+  answers['/docs'] = { title: 'New docs' };
+  await until('/docs', 'New docs home');
+  assert.match(await html('/docs/a/b'), /docs a\/b/i);
+  for (const path of ['/docs/c', '/docs/constructor', '/docs/__proto__']) assert.equal((await fetch(url + path)).status, 404, path);
   assert.ok(seen.every((line) => line.endsWith('Bearer a-secret')));
   for (const path of ['/', '/posts/later']) assert.doesNotMatch(await html(path), /a-secret|CMS_KEY/);
   assert.deepEqual(errors, []);

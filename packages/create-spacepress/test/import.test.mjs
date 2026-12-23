@@ -700,7 +700,7 @@ test('a page with thousands of addresses stays a size the compiler can read', as
   await exec(process.execPath, ['data/build.mjs'], { cwd: root });
   const many = await readFile(join(root, 'sp/app/many/page.tsx'), 'utf8');
   assert.equal(many.match(/if \(/g).length, 1);
-  assert.match(many, /"1999": "\{\\"pageProps\\":\{\\"id\\":\\"1999\\"\}[\s\S]*const json = pages\[params\["id"\]\];/);
+  assert.match(many, /"1999": "\{\\"pageProps\\":\{\\"id\\":\\"1999\\"\}[\s\S]*const json = Object\.hasOwn\(pages, params\["id"\]\) \? pages\[params\["id"\]\] : undefined;/);
   assert.match(await readFile(join(root, 'sp/app/few/page.tsx'), 'utf8'), /if \(params\["id"\] === "1"\) return <View json=/);
 });
 
@@ -738,13 +738,32 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   assert.match(also, /path: "\/also\/here" \}/);
   assert.equal(/from "(.*)\/data\/pages\/index\.js"/.exec(also)[1], '../../../components');
   assert.match(open, /"a": -1,\n {2}"b": 9,/);
-  assert.match(open, /seconds: fresh\[params\["id"\]\] \?\? 0, path: `\/open\/\$\{params\["id"\]\}`/);
-  assert.doesNotMatch(open, /if \(!fresh/);
+  assert.match(open, /seconds: Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0, path: `\/open\/\$\{params\["id"\]\}`/);
+  assert.doesNotMatch(open, /if \(!Object/);
   // Only listed addresses exist with `fallback: false`, before anything is loaded.
-  assert.ok(shut.indexOf('if (!fresh[params["id"]]) notFound();') > 0 && shut.indexOf('if (!fresh') < shut.indexOf('revalidated({'));
+  assert.ok(shut.indexOf('if (!Object.hasOwn(fresh, params["id"])) notFound();') > 0 && shut.indexOf('if (!Object') < shut.indexOf('revalidated({'));
   for (const text of [home, open, shut]) assert.doesNotMatch(text, /a-secret|CMS_KEY/);
   for (const route of ['fixed', 'off', 'plain/[id]']) assert.doesNotMatch(await read(route), /revalidated|async/, route);
   assert.ok(state.notes.some(({ at, reason }) => at === 'pages/index.js' && /also runs in PHP on the site/.test(reason)));
+});
+
+test('the build and the site give a page the same params', async (t) => {
+  const { pageData } = await import('../lib/import/files/next-data.js');
+  const view = 'export default function P({ v }) { return <p>{v}</p>; }\n';
+  const loader = 'export const getStaticProps = ({ params }) => ({ props: { v: Object.keys(params).join() }, revalidate: 5 });';
+  const directory = await app(t, {
+    'pages/two/[a]/[b].js': `${view}export const getStaticPaths = () => ({ paths: [{ params: { b: "y", a: "x" } }], fallback: false });\n${loader}`,
+    'pages/docs/[[...path]].js': `${view}export const getStaticPaths = () => ({ paths: [{ params: { path: false } }], fallback: false });\n${loader}`,
+  }, only);
+  await rm(join(directory, 'app'), { recursive: true, force: true });
+  for (const [file, text] of plan(directory).files) { await mkdir(dirname(join(directory, file)), { recursive: true }); await writeFile(join(directory, file), text); }
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory });
+  for (const [route, at, params] of [['/two/[a]/[b]', 'two/[a]/[b]', { a: 'x', b: 'y' }], ['/docs/[[...path]]', 'docs/[[...path]]', { path: [] }]]) {
+    const built = JSON.parse(/return <\w+ json=\{("(?:\\.|[^"\\])*")\} \/>/.exec(await readFile(join(directory, 'sp/app', at, 'page.tsx'), 'utf8'))[1]);
+    const { json } = await pageData(({ params: given }) => ({ props: { v: Object.keys(given).join() } }), { params }, route);
+    // The same text, so the HTML the build rendered still fits after a refresh.
+    assert.equal(json, built, route);
+  }
 });
 
 test('a loader PHP can\'t run stays as at the build, and the report says why', async (t) => {
@@ -779,6 +798,15 @@ test('an App Router page\'s revalidate becomes its shared cache window', async (
   const state = plan(await app(t, { 'app/page.tsx': page, 'app/a/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }', 'app/a/page.tsx': page, 'app/a/b/page.tsx': `export const revalidate = 10; ${page}`, 'app/a/c/page.tsx': `export const revalidate = 600; ${page}`, 'app/d/page.tsx': `export const revalidate = false; ${page}` }));
   assert.deepEqual(state.blocks, []);
   const window = (file) => /^export const revalidate = (\d+);$/m.exec(state.files.get(`sp/app/${file}`))?.[1];
+  const own = plan(await app(t, {
+    'app/page.tsx': `export const revalidate = 9999999999; ${page}`,
+    'app/u/page.tsx': 'export const revalidate = 30; export default async function P() { const res = await fetch("https://api.test/", { next: { revalidate } }); return <p>{await res.text()}</p>; }',
+    'app/n/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }',
+    'app/n/page.tsx': 'const revalidate = "a word"; export default function P() { return <p>{revalidate}</p>; }',
+  }));
+  assert.equal(/^export const revalidate = (\d+);$/m.exec(own.files.get('sp/app/page.tsx'))[1], '31536000');
+  for (const file of ['u', 'n']) assert.equal(own.files.get(`sp/app/${file}/page.tsx`).match(/const revalidate\b/g).length, 1, file);
+  assert.ok(own.notes.some(({ reason }) => /add `export const revalidate = 60` to sp\/app\/n\/page\.tsx/.test(reason)));
   assert.deepEqual(['page.tsx', 'a/page.tsx', 'a/b/page.tsx', 'a/c/page.tsx', 'd/page.tsx', 'a/layout.tsx'].map(window), [undefined, '60', '10', '60', undefined, undefined]);
 });
 

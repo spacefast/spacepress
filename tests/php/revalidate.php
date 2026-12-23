@@ -87,8 +87,8 @@ PHP,
 );
 $site->startServer();
 $url  = $site->url();
-$get  = static function ( string $path ) use ( $url ): array {
-	$r = wpHttp( $url . $path );
+$get  = static function ( string $path, array $headers = array() ) use ( $url ): array {
+	$r = wpHttp( $url . $path, headers: $headers );
 	return array(
 		'status' => $r['status'],
 		'text'   => preg_match( '#<main><p>(.*?)</p></main>#s', $r['body'], $m ) === 1 ? $m[1] : null,
@@ -220,6 +220,30 @@ check( 'and is purged as browsers write it', in_array( '/posts/caf%C3%A9/', (arr
 
 $count = count( $asked() );
 eq( 'a loader whose address is not set on the site fails, and asks nobody', array( $get( '/posts/unset/' )['status'], count( $asked() ) - $count ), array( 500, 0 ) );
+
+// A signed-in visitor's request loads what everyone gets.
+$member = array( wpCookieHeader( wpLoginCookie( $site->userId( 'subscriber' ) ) ) );
+$user   = static fn ( array $r ): mixed => json_decode( html_entity_decode( (string) $r['text'] ), true )['user'] ?? null;
+eq( 'the loader runs signed out, whoever asks first', array( $user( $get( '/me/1/', $member ) ), $user( $get( '/me/1/' ) ) ), array( 0, 0 ) );
+
+// A page that sends signed-out visitors away can't be refreshed, and says so.
+eq( 'a member sees the build\'s answer', $get( '/members/', $member )['text'], 'from the build' );
+$cron();
+check( 'the log says why it stays', str_contains( (string) file_get_contents( WP_CONTENT_DIR . '/debug.log' ), '/members keeps its last data, because the page stopped before loading it' ) );
+
+// WordPress reads its cron events on every request, so only so many wait.
+for ( $n = 0; $n < \SpacePress\Render\Revalidate::WAITING; $n++ ) {
+	wp_schedule_single_event( time() + 3600, 'sp_revalidate', array( "sp_static_wait$n", '/' ) );
+}
+$waiting = count( $events() );
+$say( array( '/home' => $props( 'again' ) ) );
+$expire( $home );
+$get( '/' );
+eq( 'no more refreshes are scheduled than may wait', count( $events() ), $waiting );
+wp_unschedule_hook( 'sp_revalidate' );
+$get( '/' );
+eq( 'and a later visit schedules it', $events(), array( array( $home, '/' ) ) );
+$cron();
 
 // What visitors can store is bounded.
 $before = $names();

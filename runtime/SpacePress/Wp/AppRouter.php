@@ -1629,7 +1629,7 @@ final class AppRouter {
 	}
 
 	/** Runs $render as WordPress sees a signed-out visitor, also for code that asks it who is signed in. */
-	private static function signed_out( \Closure $render ): mixed {
+	public static function signed_out( \Closure $render ): mixed {
 		$user     = get_current_user_id();
 		$name     = 'wp-postpass_' . COOKIEHASH;
 		$password = $_COOKIE[ $name ] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Put back as it was, never used.

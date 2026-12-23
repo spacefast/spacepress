@@ -12,7 +12,8 @@ the build's answer is the latest one, and the kept answer otherwise. It never ma
 An old answer schedules one `wp_schedule_single_event`, whose arguments name the option, so WordPress itself drops
 duplicates. The event renders the page as a signed-out visitor. That runs the page's own code with its own
 parameters, so there is no second list of loaders to keep in step with the pages. A named lock allows one refresh
-of an answer at a time.
+of an answer at a time. At most 100 refreshes wait at once, because WordPress reads all of its events on every
+request. A later visit schedules the rest.
 
 We used WP-Cron rather than Action Scheduler or `job()`. A job leaves a row and an action for each run, which a page
 with `revalidate: 1` would pile up, and an importer that declared jobs and tables would give each app migrations.

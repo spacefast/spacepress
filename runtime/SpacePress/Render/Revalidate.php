@@ -38,8 +38,12 @@ final class Revalidate {
 	/** Option names are `sp_static_<hash of the path>`, or `sp_static_u<slot>` for an unlisted path. */
 	private const PREFIX = 'sp_static_';
 
-	/** The option this process refreshes. */
+	/** Refreshes waiting at once. WordPress reads all of its cron events on every request. */
+	public const WAITING = 100;
+
+	/** The option this process refreshes, and whether its page asked for the answer. */
 	private static ?string $refreshing = null;
+	private static bool $reached       = false;
 
 	public static function register(): void {
 		if ( function_exists( 'add_action' ) ) {
@@ -77,8 +81,9 @@ final class Revalidate {
 		}
 		$old = null !== $kept && null !== $kept['until'] && $kept['until'] <= time();
 		if ( $name === self::$refreshing ) {
-			$kept = $old ? self::reload( $name, $kept, $listed, $load ) : $kept;
-		} elseif ( $old ) {
+			self::$reached = true;
+			$kept          = $old ? self::reload( $name, $kept, $listed, $load ) : $kept;
+		} elseif ( $old && self::waiting() < self::WAITING ) {
 			// An unlisted path is read from its option, so there is at most one event for each option.
 			wp_schedule_single_event( time(), self::ACTION, array( $name, $listed ? $path : '' ) );
 		}
@@ -109,10 +114,14 @@ final class Revalidate {
 						return;
 					}
 					self::$refreshing = $name;
+					self::$reached    = false;
 					try {
 						Fetch::inJob( static fn () => AppRouter::instance()?->visit( self::encoded( $path ) ) );
 					} finally {
 						self::$refreshing = null;
+					}
+					if ( ! self::$reached ) {
+						error_log( "SpacePress: $path keeps its last data, because the page stopped before loading it. A signed-out visitor must be able to open it, layouts included." );
 					}
 				}
 			);
@@ -136,9 +145,13 @@ final class Revalidate {
 		}
 	}
 
+	private static function waiting(): int {
+		return array_sum( array_map( static fn ( mixed $hooks ): int => is_array( $hooks ) ? count( $hooks[ self::ACTION ] ?? array() ) : 0, _get_cron_array() ) );
+	}
+
 	/** The answer as any signed-out visitor would get it, whoever asked first. */
 	private static function load( \Closure $load ): string {
-		return (string) Seam::asViewer( new Viewer( null ), static fn (): mixed => JsJobs::await( $load() ) );
+		return (string) AppRouter::signed_out( static fn (): mixed => Seam::asViewer( new Viewer( null ), static fn (): mixed => JsJobs::await( $load() ) ) );
 	}
 
 	/**

@@ -148,7 +148,11 @@ function windows(plan) {
   for (const [file, text] of plan.files) {
     if (!/^sp\/app\/(.*\/)?page\.tsx$/.test(file)) continue;
     const found = [...plan.windows ?? []].filter(([from]) => from === file || (from.endsWith('/layout.tsx') && file.startsWith(from.slice(0, -'layout.tsx'.length)))).map(([, seconds]) => seconds);
-    if (found.length) plan.files.set(file, `${text.trimEnd()}\n\nexport const revalidate = ${Math.min(...found)};\n`);
+    const seconds = Math.min(...found);
+    // A page that uses its own setting still has the line.
+    if (!found.length || (/^export const revalidate\b/m.test(text) && plan.windows.get(file) === seconds)) continue;
+    if (/\brevalidate\b/.test(text)) plan.note(plan.origins.get(file) ?? file, `add \`export const revalidate = ${seconds}\` to ${file}, so shared caches keep it no longer. The page already uses that name`);
+    else plan.files.set(file, `${text.trimEnd()}\n\nexport const revalidate = ${seconds};\n`);
   }
 }
 function finish(plan) { windows(plan); writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
@@ -300,7 +304,7 @@ function settings(plan, api, out) {
     else if (name === 'revalidate') {
       const seconds = evaluate(value, plan.project.scopeAt(api.module.file, statement));
       if (!out) plan.note(api.where(statement), 'revalidate was removed. This handler runs for each request');
-      else if (typeof seconds === 'number' && seconds >= 0) (plan.windows ??= new Map()).set(out, Math.ceil(seconds));
+      else if (typeof seconds === 'number' && seconds >= 0) (plan.windows ??= new Map()).set(out, Math.min(Math.ceil(seconds), 31536000));
       else if (seconds !== false) plan.note(api.where(statement), 'revalidate was removed, because its value isn\'t a fixed number');
     }
   }

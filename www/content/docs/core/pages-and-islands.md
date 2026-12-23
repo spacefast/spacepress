@@ -1191,7 +1191,7 @@ export default async function Rates() {
 }
 ```
 
-`path` is the page's own address, with its parameters. The function returns JSON text whose `revalidate` field says how many seconds the answer stays fresh, or `0` for ever. An old answer is shown at once while WP-Cron loads the next. If that fails, the old one stays. When the answer changes, SpacePress purges the page. Everyone gets the same answer, so don't put one visitor's data in it. `build` and `seconds` are for pages that already hold an answer from their build, as [imported Next.js pages](/docs/getting-started/installation#static-data-after-the-build) do.
+`path` is the page's own address, with its parameters. The function returns JSON text whose `revalidate` field says how many seconds the answer stays fresh, or `0` for ever. An old answer is shown at once while WP-Cron loads the next. If that fails, the old one stays. When the answer changes, SpacePress purges the page. Everyone gets the same answer, so the function runs signed out. A layout that sends signed-out visitors away also stops the refresh, which the site's error log says. `build` and `seconds` are for pages that already hold an answer from their build, as [imported Next.js pages](/docs/getting-started/installation#static-data-after-the-build) do.
 
 ### Check a public response
 

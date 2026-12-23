@@ -203,8 +203,8 @@ fn alive(pid: u64) -> bool {
 
 /// The project's dev site as data, for `spacepress dev status --json` and `spacepress mcp`'s `dev_status`.
 /// `state` is `none` (unregistered), `starting`, `stopped` or `running`. `starting` is a `spacepress dev`
-/// process that holds the site but has not reported it ready (SpacePress answering) yet, even when
-/// Studio already serves the port. `failed` marks a start that ended before
+/// process that holds the site but has not reported it ready (SpacePress answering) yet: from its first
+/// build, before Studio registers a new site, and even when Studio already serves the port. `failed` marks a start that ended before
 /// registration. `watching` says whether a `spacepress dev`
 /// process is rebuilding it on save, and `pid` is that process. `error` reports a failed restart or
 /// the watcher's last failed build (`message` and `diagnostics`), so a running site that does not
@@ -234,20 +234,16 @@ pub(super) fn status_with(
     let read = |name: &str| super::read_json(&dir.join(name));
     let owner = owner(project).unwrap_or_default();
     let mut no_site = json!({ "state": "none", "start": "spacepress dev" });
-    if owner["created"] != true {
-        if owner["created"] == false
-            && !read("session.json")
-                .and_then(|session| session["pid"].as_u64())
-                .is_some_and(alive)
-        {
-            no_site["failed"] = json!(true);
-        }
-        return Ok(no_site);
-    }
     // The process starting the site now, if any: it holds the session until it exits.
     let session = read("session.json")
         .and_then(|session| session["pid"].as_u64())
         .filter(|pid| alive(*pid));
+    if owner["created"] != true && session.is_none() {
+        if owner["created"] == false {
+            no_site["failed"] = json!(true);
+        }
+        return Ok(no_site);
+    }
     let report =
         |url: &str, port: u16, running: bool, pid: Option<u64>, [log, error]: [Value; 2], versions: [&Value; 2]| {
             json!({

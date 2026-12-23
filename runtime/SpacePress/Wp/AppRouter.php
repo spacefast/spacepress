@@ -1468,7 +1468,8 @@ final class AppRouter {
 		} catch ( \Throwable ) {
 			return null;
 		} finally {
-			while ( ob_get_level() > $level ) {
+			// PHP refuses to remove a buffer opened as not removable: stop there instead of trying forever.
+			while ( ob_get_level() > $level && ( ob_get_status()['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE ) ) {
 				ob_end_clean();
 			}
 		}

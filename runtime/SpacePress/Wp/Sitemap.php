@@ -205,7 +205,7 @@ final class Sitemap {
 			return array();
 		}
 		if ( ( $plugin->schema->auth()['collection'] ?? null ) === $collection ) {
-			return self::files( 'users', '' );
+			return array( ...self::files( 'users', '' ), ...self::app_purges( $plugin ) );
 		}
 		$subtype = self::subtypes( $plugin )[ self::slug( $collection ) ] ?? null;
 

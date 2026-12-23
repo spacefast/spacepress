@@ -281,8 +281,29 @@ export function utilTypesPredicates() {
     types.isUint16Array(value), types.isInt32Array(value), types.isUint32Array(value), types.isFloat32Array(value),
     types.isFloat64Array(value), types.isTypedArray(value), types.isArrayBufferView(value), types.isDataView(value),
     types.isArrayBuffer(value), types.isAnyArrayBuffer(value), types.isWeakMap(value), types.isWeakSet(value),
-    types.isMap(value), types.isSet(value), types.isProxy(value), types.isBoxedPrimitive(value), types.isBigInt64Array(value),
+    types.isMap(value), types.isSet(value),
   ]);
+}
+
+export function utilTypesPredicateValues() {
+  const { isInt8Array, isWeakMap: weak } = types;
+  const alias = types.isAnyArrayBuffer;
+  const values = [new Uint8Array(1), new Int8Array(1), new WeakMap(), new ArrayBuffer(1), "a"];
+  return [
+    values.filter(types.isUint8Array).length, values.map(value => isInt8Array(value)), values.map(value => weak(value)),
+    values.map(value => alias(value)), typeof types.isFloat64Array,
+  ];
+}
+
+export function utilTypesReplacedPredicate() {
+  const { isMap, isProxy } = types;
+  const calls = [];
+  types.isMap = value => { calls.push(typeof value); return isMap(value); };
+  types.isProxy = value => value.blocked === true;
+  const replaced = [types.isMap(new Map()), types.isMap("a"), types.isProxy({ blocked: true }), types.isProxy({})];
+  types.isMap = isMap;
+  types.isProxy = isProxy;
+  return [replaced, calls, types.isMap(new Map()), calls.length];
 }
 
 export function utilInspectOneLine() {

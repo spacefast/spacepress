@@ -853,7 +853,7 @@
       "status": "supported",
       "evidence": "tests/compiler_contracts.rs",
       "test": "node_utility_modules_match_node_through_generated_php",
-      "guidance": "Formatting, inspection of supported values, deep equality, callback adapters, deprecation warnings, and text encoders. A call to a util.types predicate compiles to a PHP type check and gives typed code a boolean; TypeScript refuses predicates SpacePress doesn't have, such as isAsyncFunction. util.inherits supports compiled JavaScript class constructors."
+      "guidance": "Formatting, inspection of supported values, deep equality, callback adapters, deprecation warnings, type predicates, and text encoders. util.inherits supports compiled JavaScript class constructors."
     },
     {
       "id": "node-events",

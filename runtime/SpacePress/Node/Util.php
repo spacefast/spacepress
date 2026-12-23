@@ -21,11 +21,17 @@ use SpacePress\JsSymbol;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 use SpacePress\JsUrl;
+use SpacePress\JsWeakMap;
+use SpacePress\JsWeakSet;
 use SpacePress\RegExp;
 
 /** Formatting, type checks, and callback adapters for Node-compatible packages. */
 final class Util {
 	public static function exports(): array {
+		$typed_arrays = array();
+		foreach ( array_keys( JsTypedArray::KINDS ) as $kind ) {
+			$typed_arrays[ 'is' . $kind ] = static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && $kind === $value->kind;
+		}
 		return array(
 			'format'            => self::format( ... ),
 			'inspect'           => self::inspect( ... ),
@@ -38,19 +44,20 @@ final class Util {
 					'isTypedArray'      => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray,
 					'isArrayBufferView' => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray || $value instanceof JsDataView,
 					'isDataView'        => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsDataView,
-					'isUint8Array'      => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && 'Uint8Array' === $value->kind,
-					'isUint16Array'     => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && 'Uint16Array' === $value->kind,
 					'isArrayBuffer'     => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArrayBuffer,
+					'isAnyArrayBuffer'  => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArrayBuffer,
 					'isDate'            => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsDate,
 					'isRegExp'          => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof RegExp,
 					'isPromise'         => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsPromise,
 					'isMap'             => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsMap,
 					'isSet'             => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsSet,
+					'isWeakMap'         => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsWeakMap,
+					'isWeakSet'         => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsWeakSet,
 					'isNativeError'     => static fn ( mixed $value = JsUndefined::Value ): bool => Js::isError( $value ),
 					'isArgumentsObject' => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArguments,
 					'isKeyObject'       => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof KeyObject,
 					'isCryptoKey'       => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof CryptoKey,
-				)
+				) + $typed_arrays
 			),
 			'isDeepStrictEqual' => self::deep_equal( ... ),
 			'TextEncoder'       => JsConstructor::of( 'TextEncoder' ),

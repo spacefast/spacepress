@@ -24,74 +24,6 @@ pub(crate) enum HostUse<'n> {
     Platform(&'static str),
 }
 
-/// The PHP test behind a `util.types` predicate.
-enum TypePredicate {
-    /// An instance of this runtime class. Compiled code can't subclass it.
-    Instance(&'static str),
-    /// A typed array or a DataView.
-    View,
-    /// A typed array of this kind.
-    TypedArray(&'static str),
-    Error,
-    /// SpacePress refuses every way to create such a value, so only the argument's effects remain.
-    Never,
-}
-
-fn type_predicate(name: &str) -> Option<TypePredicate> {
-    use TypePredicate::*;
-    Some(match name {
-        "isDate" => Instance("JsDate"),
-        "isMap" => Instance("JsMap"),
-        "isSet" => Instance("JsSet"),
-        "isWeakMap" => Instance("JsWeakMap"),
-        "isWeakSet" => Instance("JsWeakSet"),
-        "isPromise" => Instance("JsPromise"),
-        "isRegExp" => Instance("RegExp"),
-        "isArgumentsObject" => Instance("JsArguments"),
-        "isKeyObject" => Instance("Node\\KeyObject"),
-        "isCryptoKey" => Instance("Node\\CryptoKey"),
-        "isArrayBuffer" | "isAnyArrayBuffer" => Instance("JsArrayBuffer"),
-        "isDataView" => Instance("JsDataView"),
-        "isTypedArray" => Instance("JsTypedArray"),
-        "isArrayBufferView" => View,
-        "isNativeError" => Error,
-        "isProxy"
-        | "isExternal"
-        | "isSharedArrayBuffer"
-        | "isBigInt64Array"
-        | "isBigUint64Array"
-        | "isBoxedPrimitive"
-        | "isNumberObject"
-        | "isStringObject"
-        | "isBooleanObject"
-        | "isBigIntObject"
-        | "isSymbolObject" => Never,
-        _ => {
-            let kind = name.strip_prefix("is")?;
-            TypedArray(
-                crate::eval::BINARY_GLOBALS
-                    .iter()
-                    .find(|global| **global == kind && kind.ends_with("Array"))?,
-            )
-        }
-    })
-}
-
-impl TypePredicate {
-    /// The test of `value`, an expression that is evaluated exactly once.
-    fn php(&self, value: &str) -> String {
-        match self {
-            TypePredicate::Instance(class) => format!("(({value}) instanceof \\SpacePress\\{class})"),
-            TypePredicate::View => format!("\\SpacePress\\Node\\Buffer::isView({value})"),
-            TypePredicate::TypedArray(kind) => {
-                format!("\\SpacePress\\JsBinary::instanceOf({value}, {})", php_str(kind))
-            }
-            TypePredicate::Error => format!("\\SpacePress\\Js::isError({value})"),
-            TypePredicate::Never => format!("[{value}, false][1]"),
-        }
-    }
-}
-
 impl Compiler<'_, '_> {
     /// The one place every host effect passes through, before its PHP is emitted. A plugin's
     /// effects are recorded here as capabilities (`plugins::KINDS`): `http` with the static host
@@ -380,21 +312,6 @@ impl Compiler<'_, '_> {
                         ),
                         ty,
                     )));
-                }
-                if let [ArrEl::Item(value)] = args
-                    && self.node_export(obj)? == Some((BuiltinModule::Util, "types"))
-                {
-                    if let Some(check) = type_predicate(prop) {
-                        let value = self.javascript_arg(value)?;
-                        return Ok(Some(Out::atom(check.php(&value), Ty::Bool)));
-                    }
-                    if !self.in_javascript() {
-                        return err_help(
-                            *prop_span,
-                            format!("`util.types.{prop}` isn't available in SpacePress code"),
-                            "use `instanceof`, `typeof`, or a supported predicate such as `types.isDate`; for an async function, call it and check that the result is `instanceof Promise`",
-                        );
-                    }
                 }
                 if self.node_text_result(obj, prop, args)? {
                     if prop == "digest"

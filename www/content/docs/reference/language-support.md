@@ -330,7 +330,7 @@ StringDecoder retains incomplete byte sequences between writes in UTF-8, UTF-16L
 
 ### node-util
 
-Formatting, inspection of supported values, deep equality, callback adapters, deprecation warnings, and text encoders. A call to a util.types predicate compiles to a PHP type check and gives typed code a boolean; TypeScript refuses predicates SpacePress doesn't have, such as isAsyncFunction. util.inherits supports compiled JavaScript class constructors.
+Formatting, inspection of supported values, deep equality, callback adapters, deprecation warnings, type predicates, and text encoders. util.inherits supports compiled JavaScript class constructors.
 
 [Test `node_utility_modules_match_node_through_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 

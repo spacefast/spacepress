@@ -15544,7 +15544,7 @@ fn mismatch(have: &Ty, want: &Ty, path: &str, depth: usize) -> Option<String> {
     // A recursive type unfolds without end.
     const MAX_DEPTH: usize = 16;
     let (a, b) = (have.unfold(), want.unfold());
-    let is_shape = |t: &Ty| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Array(_));
+    let is_shape = |t: &Ty| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Array(_) | Ty::ArrayLiteral(_));
     // The member of a union at fault: the only object or list, once null and undefined agree.
     let member = |t: &Ty, other: &Ty| match t {
         Ty::Union(items) => {
@@ -15567,6 +15567,11 @@ fn mismatch(have: &Ty, want: &Ty, path: &str, depth: usize) -> Option<String> {
         };
         match (&a, &b) {
             (Ty::Array(x), Ty::Array(y)) => return mismatch(x, y, &format!("{path}[]"), depth + 1),
+            (Ty::ArrayLiteral(xs), Ty::Array(y)) => {
+                if let Some(i) = xs.iter().position(|x| !assignable(x, y)) {
+                    return mismatch(&xs[i], y, &format!("{path}[{i}]"), depth + 1);
+                }
+            }
             (Ty::Obj(fields) | Ty::ObjLiteral(fields), Ty::Obj(need) | Ty::ObjLiteral(need)) => {
                 for (key, (ty, optional)) in need {
                     let Some((given, may_miss)) = fields.get(key) else {

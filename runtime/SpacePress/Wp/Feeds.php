@@ -89,6 +89,16 @@ final class Feeds {
 		// A kind without a feed of its own still has items and comments core's feeds could list.
 		$managed = array_filter( $plugin->schema->collections(), static fn ( array $spec ): bool => ( $spec['editor'] ?? true ) && isset( $spec['wp']['postType'] ) );
 		if ( array() === $managed ) {
+			// Core answers every feed itself: only one whose code asked for no caching is ours to mark.
+			add_action(
+				'template_redirect',
+				static function (): void {
+					if ( is_feed() && \SpacePress\Render\Cache::asked() ) {
+						\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+					}
+				},
+				PHP_INT_MAX
+			);
 			return;
 		}
 		// After KindUrls::request (10), which resolves the kind or term a feed address names.
@@ -487,7 +497,10 @@ final class Feeds {
 			wp_safe_redirect( PageCaches::origin() . user_trailingslashit( $path, 'feed' ) . ( '' !== $query ? '?' . $query : '' ), 301 );
 			exit;
 		}
-		if ( $this->guarded ) {
+		if ( \SpacePress\Render\Cache::asked() ) {
+			$this->read = null;
+			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+		} elseif ( $this->guarded ) {
 			// Core's query filled this feed, and the read index knows nothing of what it read: a
 			// shared cache keeps only the address a write's purge names.
 			if ( ! $this->purged( $uri ) ) {
@@ -527,6 +540,10 @@ final class Feeds {
 				}
 				$body = $held;
 				$held = '';
+				// A hook in the template can ask for no caching too.
+				if ( ! headers_sent() && \SpacePress\Render\Cache::asked() ) {
+					\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+				}
 				// A buffer that ended before the template returned (a plugin ended it, or the request
 				// stopped) holds part of the document: it is sent as it is, with no validator, and
 				// is never a 304.

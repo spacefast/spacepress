@@ -81,6 +81,7 @@ final class AppRouter {
 		// After the frontend-mode gate (-1) and a kind URL's old-slug redirect (0).
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
 		add_filter( 'pre_handle_404', array( self::$instance, 'paged' ), 10, 2 );
+		add_filter( 'nocache_headers', array( \SpacePress\Render\Cache::class, 'from_core' ), PHP_INT_MAX );
 	}
 
 	/**
@@ -2605,6 +2606,11 @@ final class AppRouter {
 		if ( ! $sets_cookie && preg_grep( '/^set-cookie:/i', headers_list() ) !== array() ) {
 			$sets_cookie = true;
 		}
+		$asked = \SpacePress\Render\Cache::asked();
+		if ( $asked && null !== $cc && preg_match( '/(?:private|no-store|no-cache)/i', $cc ) !== 1 ) {
+			$headers                  = array_filter( $headers, static fn ( $name ): bool => strcasecmp( (string) $name, 'Cache-Control' ) !== 0, ARRAY_FILTER_USE_KEY );
+			$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
+		}
 		$method       = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 		$has_auth     = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
@@ -2617,6 +2623,7 @@ final class AppRouter {
 			&& preg_match( '/(?:private|no-store|no-cache)/i', $cc ) !== 1
 			&& preg_match( '/(?:s-maxage|max-age)=([1-9]\d*)/i', $cc ) === 1
 			&& ! $sets_cookie
+			&& ! $asked
 			&& ! $has_auth
 			&& ! ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() )
 			&& ! isset( $_COOKIE['pll_language'] )
@@ -2849,7 +2856,8 @@ final class AppRouter {
 		$final_shareable = $shareable
 			&& '' !== $final_location
 			&& ! str_contains( $final_location, '?' )
-			&& in_array( $final_status, array( 301, 308 ), true );
+			&& in_array( $final_status, array( 301, 308 ), true )
+			&& ! \SpacePress\Render\Cache::asked();
 		self::send_redirect_cache( $final_shareable, $window );
 		return true;
 	}

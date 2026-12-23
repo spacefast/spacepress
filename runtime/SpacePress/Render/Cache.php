@@ -23,7 +23,7 @@ use function SpacePress\db;
  *   twin is always rendered as an anonymous visitor too). `s-maxage` comes after `max-age`: Batcache
  *   reads the last `max-age` in the header as its own window;
  * - anything else (a signed-in viewer, a viewer cookie, a guarded section, an error, a 404, a
- *   response that sets a cookie) is
+ *   response that sets a cookie or whose code asked for no caching, {@see asked()}) is
  *   `private, no-store` with `A8C-Edge-Cache: no-cache`, and calls `batcache_cancel()` where
  *   Batcache runs ({@see send()}).
  *
@@ -159,8 +159,9 @@ final class Cache {
 	 * Derived from the `Cache-Control` sent, so the two never disagree.
 	 */
 	public static function send( string $cacheControl ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		// A response that sets a cookie is this visitor's (Batcache refuses to keep one too).
-		if ( str_starts_with( $cacheControl, 'public' ) && preg_grep( '/^set-cookie:/i', headers_list() ) !== array() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		// A response that sets a cookie is this visitor's (Batcache refuses to keep one too), and so is
+		// one whose code asked for no caching before this.
+		if ( str_starts_with( $cacheControl, 'public' ) && ( preg_grep( '/^set-cookie:/i', headers_list() ) !== array() || self::asked() ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$cacheControl = self::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 		$is_public = str_starts_with( $cacheControl, 'public' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -194,12 +195,58 @@ final class Cache {
 		self::send( $cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
+	/** The `Cache-Control` WordPress sent for its own reasons, as {@see from_core()} marked it. */
+	private static ?string $core = null;
+
+	/**
+	 * Whether code asked for no caching: a `Cache-Control` already set (`nocache_headers()` in a page, a
+	 * shortcode or a plugin, PHP's `session_start()`) says `private`, `no-store` or `no-cache`. It only
+	 * ever makes a response private; a `public` or `max-age` set there changes nothing.
+	 */
+	public static function asked(): bool {
+		foreach ( headers_list() as $header ) {
+			if ( stripos( $header, 'Cache-Control:' ) === 0 && trim( substr( $header, strlen( 'Cache-Control:' ) ) ) !== self::$core
+				&& preg_match( '/(?:private|no-store|no-cache)/i', $header ) === 1 ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * `nocache_headers`, last: WordPress's own request handling (the `WP` class) sends these headers for
+	 * every address it has no post for, which many app pages have. Those are marked with a repeated
+	 * `private`, so asked() can tell them from the same headers sent by anyone else, unless code
+	 * had already asked: WordPress's replace that code's.
+	 */
+	public static function from_core( mixed $headers ): mixed {
+		if ( ! is_array( $headers ) || ! is_string( $headers['Cache-Control'] ?? null ) ) {
+			return $headers;
+		}
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Only the caller tells WordPress's own call from a plugin's.
+		$trace = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 8 );
+		$at    = array_search( 'wp_get_nocache_headers', array_column( $trace, 'function' ), true );
+		if ( false === $at ) {
+			return $headers;
+		}
+		$caller = $trace[ $at + 1 ] ?? array();
+		if ( 'nocache_headers' === ( $caller['function'] ?? '' ) ) {
+			$caller = $trace[ $at + 2 ] ?? array();
+		}
+		if ( \WP::class === ( $caller['class'] ?? '' ) && ! self::asked() ) {
+			$headers['Cache-Control'] .= ', private';
+			self::$core                = $headers['Cache-Control'];
+		}
+		return $headers;
+	}
+
 	/**
 	 * Whether this response shows one visitor's own state, so it is never shared or recorded: a page
-	 * a form came back to (`?_flash=`), one that ran a search, or the login page with its notices.
+	 * a form came back to (`?_flash=`), one that ran a search, the login page with its notices, or one
+	 * whose code asked for no caching.
 	 */
 	public static function visitorPrivate(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the class's camelCase public API.
-		return Forms::marked() || SearchView::marked() || LoginView::private();
+		return Forms::marked() || SearchView::marked() || LoginView::private() || self::asked();
 	}
 
 	/** The WP Cloud edge's per-response cache switch. */

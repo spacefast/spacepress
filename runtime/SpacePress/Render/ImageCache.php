@@ -145,7 +145,7 @@ final class ImageCache {
 	public static function remember( string $image, string $revision, callable $generate, int $ttl = DAY_IN_SECONDS ): ?string {
 		$ttl   = max( 0, min( $ttl, DAY_IN_SECONDS ) );
 		$store = Plugin::instance()?->app()->store;
-		if ( '' === $revision || $ttl <= 0 || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
+		if ( '' === $revision || $ttl <= 0 || Cache::asked() || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
 			return $generate();
 		}
 		$db   = $store->db;
@@ -175,7 +175,8 @@ final class ImageCache {
 					if ( null === $bytes ) {
 						return null;
 					}
-					$recorded = self::record( $file, $image, $reads, $also );
+					// A template that asked for no caching is drawn for this request alone.
+					$recorded = ! Cache::asked() && self::record( $file, $image, $reads, $also );
 					$current  = self::versions( $db, $slot );
 					if ( $before !== $current[0] ) {
 						return null;

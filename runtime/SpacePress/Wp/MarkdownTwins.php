@@ -410,7 +410,8 @@ final class MarkdownTwins {
 			// the twin's own URL: the page's layouts read more than the twin, and keep their record.
 			// A twin URL that can't be recorded (a query parameter its page doesn't declare) can't be
 			// purged: Batcache, which keeps a response whatever its headers, is told to drop it.
-			if ( null !== $app && 200 === $status && ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) {
+			// Nor is one whose page asked for no caching recorded.
+			if ( null !== $app && 200 === $status && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
 				$headers['Cache-Control']                         = \SpacePress\Render\Cache::PRIVATE;
 				$headers[ \SpacePress\Render\Cache::EDGE_HEADER ] = 'no-cache';
 				if ( function_exists( 'batcache_cancel' ) ) {
@@ -884,6 +885,10 @@ final class MarkdownTwins {
 
 	/** @param array<string, string> $headers */
 	private static function emit( int $status, array $headers, string $body ): never {
+		if ( \SpacePress\Render\Cache::asked() ) {
+			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+			$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
+		}
 		status_header( $status );
 		if ( 200 === $status && ! str_starts_with( (string) ( $headers['Cache-Control'] ?? '' ), 'private' ) && ! headers_sent() ) {
 			header_remove( 'Expires' );

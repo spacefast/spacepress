@@ -66,6 +66,9 @@ add_action( 'init', static function (): void {
 					}
 				};
 			}
+			if ( isset( $_SERVER['HTTP_X_ASKS'] ) ) {
+				nocache_headers();
+			}
 			if ( isset( $_SERVER['HTTP_X_REVOKE'] ) ) {
 				$_SERVER['HTTP_X_DENIED'] = '1';
 			}
@@ -231,6 +234,8 @@ eq( 'unrecorded bytes were not published', $fetch( '' )[0], 503 );
 eq( 'a failed read-index write cannot return a superseded render', $fetch( $white, array( 'X-Fail: record', 'X-Race: yes' ) )[0], 503 );
 eq( 'a generation that cannot be validated discards the render', $fetch( $white, array( 'X-Fail: generation' ) )[0], 503 );
 eq( 'build revision selects fresh bytes', $fetch( $white, array( 'X-Build: next' ) )[1], $white );
+eq( 'a template that asks for no caching is drawn', $fetch( $black, array( 'X-Build: asks', 'X-Asks: yes' ) )[1], $black );
+eq( 'and drawn again for the next request', $fetch( $white, array( 'X-Build: asks', 'X-Asks: yes' ) )[1], $white );
 eq( 'untracked inputs bypass the cache', $fetch( $black, array( 'X-Untracked: yes' ) ), $first );
 eq( 'untracked renders are never reused', $fetch( $white, array( 'X-Untracked: yes' ) )[1], $white );
 eq( 'truncated renderer output is rejected', $fetch( substr( $black, 0, -1 ) )[0], 503 );

@@ -1,0 +1,210 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * A page whose code, shortcode or plugin asks for no caching stays private in every cache the runtime
+ * talks to: its own `Cache-Control`, the edge's `A8C-Edge-Cache` and Batcache, over HTTP. WordPress
+ * itself asks for no caching on an address it has no post for, which many app routes are: those, and
+ * every other ordinary answer, stay shared.
+ */
+
+putenv( 'SP_WP_THEMES=1' ); // the served site renders pages
+
+require __DIR__ . '/wp.php';
+require __DIR__ . '/harness.php';
+
+$pages  = array( 'plain', 'asks', 'raw', 'shortcode', 'cookie' );
+$routes = array();
+$files  = array();
+$index  = array();
+foreach ( array( ...$pages, 'item' ) as $i => $name ) {
+	$pattern  = 'item' === $name ? '/items/:slug' : "/$name";
+	$routes[] = array(
+		'id'        => $name,
+		'pattern'   => $pattern,
+		'page'      => "app/$name/page.tsx",
+		'handler'   => null,
+		'layouts'   => array(),
+		'error'     => null,
+		'styles'    => array(),
+		'kind'      => null,
+		'guards'    => array(),
+		'prerender' => 'item' !== $name,
+		'plan'      => array(
+			'class'        => 'unknown',
+			'window'       => 300,
+			'dependencies' => array(),
+			'search'       => array(),
+			'fixedPurge'   => false,
+		),
+	);
+	if ( 'item' !== $name ) {
+		$index[ $pattern ] = $i;
+	}
+	$files[ "app/$name/page.tsx" ] = array(
+		'component' => "{$name}_page",
+		'metadata'  => null,
+		'guard'     => null,
+		'signature' => null,
+		'search'    => null,
+		'methods'   => array(),
+	);
+}
+$routes[]                    = array(
+	'id'      => 'data',
+	'pattern' => '/data.json',
+	'page'    => null,
+	'handler' => 'app/data.json/route.ts',
+	'layouts' => array(),
+	'error'   => null,
+	'styles'  => array(),
+	'kind'    => null,
+	'guards'  => array(),
+);
+$index['/data.json']         = count( $routes ) - 1;
+$files['app/data.json/route.ts'] = array(
+	'component'    => null,
+	'metadata'     => null,
+	'guard'        => null,
+	'signature'    => null,
+	'search'       => null,
+	'methods'      => array( 'GET' => 'data_get' ),
+	'handlerGuard' => array( 'allow' => true ),
+);
+$site = wpSite(
+	'no-cache-headers',
+	array(
+		'schema'    => array(
+			'name'        => 'shop',
+			'collections' => array(),
+			'reserved'    => array( 'wp-admin', 'wp-json' ),
+			'app'         => array(
+				'routes'      => $routes,
+				'routeIndex'  => array(
+					'literal'         => $index,
+					'dynamic'         => array( 5 ),
+					'dynamicSpecs'    => array(
+						5 => array(
+							'segments' => array( 'items', ':slug' ),
+							'catchAll' => false,
+							'minSegs'  => 2,
+						),
+					),
+					'dynamicByPrefix' => array( 'items' => array( 5 ) ),
+					'dynamicWildcard' => array(),
+				),
+				'purgeRoutes' => array(),
+				'hasPrebuilt' => true,
+				'reserved'    => array( 'wp-admin', 'wp-json' ),
+				'files'       => $files,
+			),
+		),
+		'functions' => <<<'PHP'
+use SpacePress\Html;
+
+function plain_page(): Html { return Html::raw( '<p>Hello</p>' ); }
+function item_page(): Html { return Html::raw( '<p>Item</p>' ); }
+function asks_page(): Html { \nocache_headers(); return Html::raw( '<p>Asks</p>' ); }
+function raw_page(): Html { \header( 'Cache-Control: private' ); return Html::raw( '<p>Raw</p>' ); }
+function shortcode_page(): Html { return Html::raw( \do_shortcode( '[asks]' ) ); }
+function cookie_page(): Html { \setcookie( 'seen', '1' ); return Html::raw( '<p>Cookie</p>' ); }
+function data_get(): array {
+	return array( 'body' => '{}', 'headers' => array( 'Cache-Control' => 'public, max-age=0, s-maxage=60' ) );
+}
+PHP,
+		'muPlugins' => array(
+			'host' => <<<'PHP'
+<?php
+// The host's page caches: Batcache, marked on the response when told to drop it, and a purge listener.
+$GLOBALS['batcache'] = new stdClass();
+function batcache_clear_url( string $url ): void {}
+function batcache_cancel(): void {
+	if ( ! headers_sent() ) {
+		header( 'X-Test-Batcache: cancel' );
+	}
+}
+add_shortcode( 'asks', static function (): string {
+	nocache_headers();
+	return '<p>Shortcode</p>';
+} );
+// A plugin that acts on one hook: `X-Test-Plugin: <hook> <what>`.
+foreach ( array( 'init', 'wp_headers', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
+	add_filter( $hook, static function ( mixed $value = null ) use ( $hook ): mixed {
+		[$on, $what] = explode( ' ', ( $_SERVER['HTTP_X_TEST_PLUGIN'] ?? get_option( 'test_plugin', '' ) ) . ' ' );
+		if ( $on !== $hook ) {
+			return $value;
+		}
+		match ( $what ) {
+			'asks'    => nocache_headers(),
+			// What PHP's session_start() sends.
+			'session' => header( 'Cache-Control: no-store, no-cache, must-revalidate' ),
+			'public'  => header( 'Cache-Control: public, max-age=86400' ),
+			'cookie'  => setcookie( 'seen', '1' ),
+			'filter'  => $value['Cache-Control'] = 'private',
+		};
+		return $value;
+	}, 0 );
+}
+PHP,
+		),
+	)
+);
+wp_set_current_user( 1 );
+wp_insert_post(
+	array(
+		'post_title'  => 'News',
+		'post_status' => 'publish',
+	)
+);
+$site->actAs( null );
+$site->startServer();
+$url    = $site->url();
+$answer = static function ( string $path, string $plugin = '' ) use ( $url ): array {
+	$response = wpHttp( $url . $path, headers: '' === $plugin ? array() : array( "X-Test-Plugin: $plugin" ) );
+	return array(
+		$response['status'],
+		implode( ' + ', $response['headers']['cache-control'] ?? array() ),
+		$response['headers']['a8c-edge-cache'][0] ?? null,
+		$response['headers']['x-test-batcache'][0] ?? 'keep',
+	);
+};
+$shared  = 'public, max-age=0, s-maxage=300, must-revalidate';
+$private = 'private, no-store, max-age=0';
+$public  = array( 200, $shared, 'cache', 'keep' );
+$kept    = array( 200, $private, 'no-cache', 'cancel' );
+
+// ---- ordinary answers stay as they are ---------------------------------------------------------
+eq( 'a plain page is shared', $answer( '/plain/' ), $public );
+eq( 'so is a page at an address WordPress has no post for', $answer( '/items/one/' ), $public );
+eq( 'a missing page is shared for a short time', $answer( '/no/such/page/' ), array( 404, 'public, max-age=0, s-maxage=60, must-revalidate', 'cache', 'cancel' ) );
+eq( 'a redirect to the page\'s one address is shared', $answer( '/plain' ), array( 301, $shared, 'cache', 'cancel' ) );
+eq( 'a feed carries no policy of its own', $answer( '/feed/' ), array( 200, '', null, 'keep' ) );
+eq( 'nor does a Markdown twin', $answer( '/plain.md' ), array( 200, '', null, 'keep' ) );
+eq( 'a route handler\'s own policy stands', $answer( '/data.json' ), array( 200, 'public, max-age=0, s-maxage=60', 'cache', 'keep' ) );
+
+// ---- code that asks for no caching gets it -----------------------------------------------------
+foreach ( array( '/asks/', '/raw/', '/shortcode/', '/cookie/' ) as $path ) {
+	eq( "$path is private", $answer( $path ), $kept );
+}
+foreach ( array( 'init', 'wp', 'template_redirect', 'wp_head', 'wp_footer' ) as $hook ) {
+	foreach ( array( 'asks', 'session', 'cookie' ) as $what ) {
+		eq( "a page is private after a plugin's $what on $hook", $answer( '/plain/', "$hook $what" ), $kept );
+		eq( "and one WordPress has no post for, $what on $hook", $answer( '/items/one/', "$hook $what" ), $kept );
+	}
+}
+eq( 'and when a wp_headers filter asks', $answer( '/plain/', 'wp_headers filter' ), $kept );
+eq( 'a plugin cannot make a private page public', $answer( '/asks/', 'template_redirect public' ), $kept );
+eq( 'nor lengthen a public one', $answer( '/plain/', 'template_redirect public' ), $public );
+eq( 'a missing page is private when a plugin asks', $answer( '/no/such/page/', 'wp asks' ), array( 404, $private, 'no-cache', 'cancel' ) );
+eq( 'a redirect too', $answer( '/plain', 'wp asks' ), array( 301, $private, 'no-cache', 'cancel' ) );
+eq( 'a feed too', $answer( '/feed/', 'wp asks' ), $kept );
+eq( 'the twin of a page that asks too', $answer( '/asks.md' ), $kept );
+eq( '/llms.txt too', $answer( '/llms.txt', 'init asks' ), $kept );
+eq( 'and a route handler\'s public answer', $answer( '/data.json', 'init asks' ), $kept );
+
+// The read index holds the pages a shared cache may keep, and no other.
+$recorded = $GLOBALS['wpdb']->get_col( "SELECT DISTINCT url FROM {$GLOBALS['wpdb']->prefix}sp__app_reads" );
+eq( 'a page that asks is not recorded', array_values( array_intersect( array( '/asks/', '/raw/', '/shortcode/', '/asks.md' ), $recorded ) ), array() );
+
+finish( 'no_cache_headers_test' );

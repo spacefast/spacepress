@@ -41,8 +41,8 @@ final class Crypto {
 			'subtle'          => $webcrypto->member( 'subtle' ),
 			'createHash'      => static fn ( mixed $algorithm = JsUndefined::Value ): Hash
 				=> new Hash( self::digest_name( $algorithm ) ),
-			'createHmac'      => static fn ( mixed $algorithm = JsUndefined::Value, mixed $key = JsUndefined::Value ): Hash
-				=> new Hash( self::digest_name( $algorithm, true ), self::key( $key ), true ),
+			'createHmac'      => static fn ( mixed $algorithm = JsUndefined::Value, mixed $key = JsUndefined::Value, mixed $options = JsUndefined::Value ): Hash
+				=> new Hash( self::digest_name( $algorithm, true ), self::key( $key, Cipher::option_encoding( $options ) ), true ),
 			'hash'            => self::one_shot_hash( ... ),
 			'randomBytes'     => self::random_bytes_export( ... ),
 			'randomInt'       => self::random_int_export( ... ),
@@ -105,8 +105,8 @@ final class Crypto {
 		);
 	}
 
-	private static function key( mixed $value ): string {
-		return self::bounded( $value instanceof KeyObject ? $value->secretBytes() : Buffer::bytes( $value, 'key' ) );
+	private static function key( mixed $value, mixed $encoding = JsUndefined::Value ): string {
+		return self::bounded( $value instanceof KeyObject ? $value->secretBytes() : KeyObject::input_bytes( $value, $encoding ) );
 	}
 
 	private static function bounded( string $bytes ): string {

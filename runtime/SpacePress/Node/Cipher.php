@@ -305,7 +305,8 @@ final class Cipher implements Dispatch {
 		return Buffer::bytes( $value, $name );
 	}
 
-	private static function option_encoding( mixed $options ): mixed {
+	/** The `encoding` option Node reads for a string key or AAD. */
+	public static function option_encoding( mixed $options ): mixed {
 		$encoding = $options instanceof JsObject ? $options->p['encoding'] ?? null : null;
 		if ( null !== $encoding && JsUndefined::Value !== $encoding && ! \is_string( $encoding ) ) {
 			throw JsError::node( 'The "options.encoding" property must be of type string', 'TypeError', 'ERR_INVALID_ARG_TYPE' );

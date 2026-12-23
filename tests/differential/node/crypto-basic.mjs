@@ -119,3 +119,15 @@ export function phpOnlyPbkdf2WorkCap() {
     return error.name + ":" + error.code;
   }
 }
+
+const outcome = (run) => {
+  try { return run(); } catch (error) { return [error.name, error.code]; }
+};
+
+export function hmacKeyEncodings() {
+  const mac = (key, options) => outcome(() => createHmac("sha256", key, options).update("x").digest("hex"));
+  return [
+    [undefined, null, "", "hex", "HEX", "base64", "bogus", 1].map((encoding) => mac("6162", { encoding })),
+    [mac("6162"), mac("6162", null), mac(Buffer.from("ab"), { encoding: "hex" }), mac(createSecretKey(Buffer.from("ab")), { encoding: "hex" })],
+  ];
+}

@@ -92,7 +92,7 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	public static function createSecretKey( mixed $input = JsUndefined::Value, mixed $encoding = JsUndefined::Value ): self {
-		$bytes = self::inputBytes( $input, $encoding );
+		$bytes = self::input_bytes( $input, $encoding );
 		return new self( 'secret', null, self::bounded( $bytes ) );
 	}
 
@@ -389,7 +389,7 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( 'jwk' === $format ) {
 			return self::importJwk( $input, $want_private );
 		}
-		$bytes        = self::bounded( self::inputBytes( $input, $encoding ) );
+		$bytes        = self::bounded( self::input_bytes( $input, $encoding ) );
 		$implicit_der = JsUndefined::Value === $format && ! is_string( $input ) && str_starts_with( $bytes, "\x30" );
 		if ( 'der' === $format || $implicit_der ) {
 			$labels = $want_private ? self::PRIVATE_LABELS : self::PUBLIC_LABELS + self::PRIVATE_LABELS;
@@ -442,7 +442,7 @@ final class KeyObject implements Dispatch, \Stringable {
 		throw self::unsupported( $want_private ? 'Unsupported private key' : 'Unsupported public key' );
 	}
 
-	private static function inputBytes( mixed $input, mixed $encoding ): string {
+	public static function input_bytes( mixed $input, mixed $encoding ): string {
 		if ( ! is_string( $input ) ) {
 			return Buffer::bytes( $input, 'key' );
 		}

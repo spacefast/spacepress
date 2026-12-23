@@ -215,3 +215,27 @@ it( 'keeps an outline icon visible and leaves its paint servers behind', () => {
 	dispose();
 	frame.remove();
 } );
+
+it( 'turns wp-admin sheets off only once a site stylesheet has loaded', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body, head } = frame.contentDocument;
+	head.innerHTML = '<style id="common-css">.hidden { display: none }</style>';
+	const admin = head.querySelector( '#common-css' ).sheet;
+	const attach = () => {
+		const { dispose } = attachCanvasStyles( body, [ '/main.css', '/more.css' ] );
+		return [ dispose, ...head.querySelectorAll( 'link' ) ];
+	};
+	let [ dispose, main, more ] = attach();
+	main.dispatchEvent( new Event( 'error' ) );
+	more.dispatchEvent( new Event( 'error' ) );
+	expect( admin.disabled ).toBeFalsy();
+	dispose();
+	[ dispose, main, more ] = attach();
+	main.dispatchEvent( new Event( 'error' ) );
+	more.dispatchEvent( new Event( 'load' ) );
+	expect( admin.disabled ).toBe( true );
+	dispose();
+	expect( admin.disabled ).toBe( false );
+	frame.remove();
+} );

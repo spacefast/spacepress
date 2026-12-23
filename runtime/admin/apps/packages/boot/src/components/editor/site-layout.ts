@@ -430,16 +430,20 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 	// Gutenberg's iframe paints its body white outside any layer. Uncover what a site's layers say.
 	if ( styles.length > 0 ) canvas.textContent += ':where(body) { margin: revert-layer; background-color: revert-layer }';
 	doc.head.append( canvas );
+	let restoreAdminStyles: ( () => void ) | undefined;
 	const sheets = styles.map( ( href ) => {
 		const link = doc.createElement( 'link' );
 		link.rel = 'stylesheet';
 		link.href = href;
-		link.onload = link.onerror = settled;
+		link.onload = () => {
+			// Only once a site sheet is in: if none loads, the canvas keeps the theme's.
+			restoreAdminStyles ??= withoutAdminStyles( doc );
+			settled();
+		};
+		link.onerror = settled;
 		doc.head.append( link );
 		return link;
 	} );
-	// Only with the site's own rules: otherwise the canvas keeps the theme's.
-	const restoreAdminStyles = styles.length > 0 ? withoutAdminStyles( doc ) : undefined;
 	const marked = styles.length > 0 && ! body.classList.contains( 'spacepress-app' );
 	if ( marked ) body.classList.add( 'spacepress-app' );
 	function dispose() {

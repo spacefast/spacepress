@@ -62,6 +62,10 @@ add_filter('sp_ability_operations', static function (array $ops, string $app): a
     $ops[] = ['name' => "$app/plugin-hidden", 'op' => 'action', 'agents' => false, 'spacepress' => [], 'label' => 'Hidden', 'description' => 'A plugin operation',
         'input' => ['type' => 'object', 'default' => []], 'output' => [], 'annotations' => ['readonly' => true, 'idempotent' => true],
         'rule' => [['role' => 'anyone'], 'read', 'x'], 'run' => static fn (): int => 1];
+    // `client: true` gives a hidden operation a run route, but a later one can't open an earlier one of the same name.
+    $hidden = $ops[array_key_last($ops)];
+    $ops[] = ['name' => "$app/plugin-client", 'client' => true] + $hidden;
+    $ops[] = ['name' => "$app/plugin-hidden", 'client' => true, 'run' => static fn (): int => 2] + $hidden;
     return $ops;
 }, 10, 2);
 // A host that signs people in itself, with no WordPress login cookie.
@@ -296,6 +300,7 @@ eq( 'the run route in another case is the same run route, and answers private', 
 // it gets no run route (the mu-plugin above registers `blog/plugin-hidden`).
 eq( 'a plugin\'s hidden operation is not served at the run route', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/plugin-hidden/run' ) )->get_status(), 404 );
 eq( 'it is registered all the same', wp_has_ability( 'blog/plugin-hidden' ), true );
+eq( 'a plugin\'s hidden operation marked for the client is served there', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/plugin-client/run' ) )->get_status(), 200 );
 // An Identity session cookie (where the host turns it on) signs in a run of the app's own operations,
 // as on the app API; another plugin's run route, or a feature's hidden operation, stays out.
 eq(

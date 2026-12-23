@@ -43,6 +43,9 @@ run_suite() {
                    run_php -d zend.assertions=1 -d memory_limit=512M runtimeschema_test.php || status=1 ;;
     realtime) run_php -d zend.assertions=1 -d memory_limit=512M realtime_test.php || status=1
               run_php -d zend.assertions=1 -d memory_limit=512M realtime_comments_test.php || status=1 ;;
+    theme_styles)
+      run_php -d zend.assertions=1 -d memory_limit=512M theme_styles_test.php || status=1
+      run_php -d zend.assertions=1 -d memory_limit=512M global_styles_test.php || status=1 ;;
     admin_hosted)
       run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php || status=1
       run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php embedded || status=1 ;;

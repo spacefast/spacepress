@@ -103,6 +103,7 @@ export type GlobalSpec = {
 };
 
 export type Schema = {
+  name?: string;
   collections: Record<string, Collection>;
   globals: Record<string, GlobalSpec>;
 };
@@ -263,7 +264,9 @@ function parseGlobalUi(value: unknown): GlobalUi | undefined {
 
 export function parseSchema(value: unknown): Schema {
   const s = object(value);
+  const name = text(s.name);
   return {
+    ...(name ? { name } : {}),
     collections: Object.fromEntries(
       Object.entries(map(s.collections)).map(([name, raw]) => {
         const c = object(raw);
@@ -325,6 +328,30 @@ export function parseDescribedSchema(raw: unknown): Schema {
     }),
   );
   return parseSchema({ ...described, collections: filteredCollections });
+}
+
+/** Match SpacePress's kebab-case for ability namespaces (`myShop` -> `my-shop`). */
+export function abilityNamespace(name: string): string {
+  const chars = Array.from(name);
+  let out = "";
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i] ?? "";
+    if (ch === "_" || ch === "-") {
+      if (!out.endsWith("-")) out += "-";
+      continue;
+    }
+    const prev = chars[i - 1] ?? "";
+    const next = chars[i + 1] ?? "";
+    const isUpper = ch !== ch.toLowerCase() && ch === ch.toUpperCase();
+    const prevLower = prev !== "" && prev === prev.toLowerCase() && prev !== prev.toUpperCase();
+    const prevDigit = prev >= "0" && prev <= "9";
+    const nextLower = next !== "" && next === next.toLowerCase() && next !== next.toUpperCase();
+    if (isUpper && i > 0 && !out.endsWith("-") && (prevLower || prevDigit || nextLower)) {
+      out += "-";
+    }
+    out += ch.toLowerCase();
+  }
+  return out.replace(/^-+|-+$/g, "");
 }
 
 export function label(name: string): string {
@@ -394,6 +421,16 @@ export function defaultListColumns(c: Collection, titleField: string, isNative =
   if (c.ui?.defaultColumns?.length) {
     return c.ui.defaultColumns.filter(
       (id) => id !== titleField && (Object.hasOwn(c.columns, id) || (isNative && id === "_modified")),
+    );
+  }
+  if (c.commerce === "product") {
+    return ["price", "status", "availability", "sku"].filter(
+      (id) => id !== titleField && Object.hasOwn(c.columns, id),
+    );
+  }
+  if (c.commerce === "order") {
+    return ["billing", "lines", "status", "total", "createdAt"].filter(
+      (id) => id !== titleField && Object.hasOwn(c.columns, id),
     );
   }
   const candidates = Object.entries(c.columns).filter(([id, col]) => {

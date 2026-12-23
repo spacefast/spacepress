@@ -104,6 +104,8 @@ final class Builtins {
 		'global.isNaN'                    => array( 0, 1 ),
 		'global.encodeURI'                => array( 1, 1 ),
 		'global.encodeURIComponent'       => array( 1, 1 ),
+		'global.decodeURI'                => array( 1, 1 ),
+		'global.decodeURIComponent'       => array( 1, 1 ),
 		'global.structuredClone'          => array( 1, 1 ),
 		'global.Error'                    => array( 0, 2 ),
 		'global.TypeError'                => array( 0, 2 ),

@@ -354,7 +354,7 @@
       "id": "uri-encoding",
       "status": "supported",
       "evidence": "tests/compiler_contracts.rs",
-      "guidance": "encodeURI and encodeURIComponent accept one string in configuration and handlers. Component punctuation is preserved; whole-URI delimiters are preserved only by encodeURI. Values must be valid Unicode scalar strings.",
+      "guidance": "encodeURI and encodeURIComponent accept one string in configuration and handlers. Component punctuation is preserved; whole-URI delimiters are preserved only by encodeURI. Values must be valid Unicode scalar strings. decodeURI and decodeURIComponent reverse them; decodeURI keeps the escapes of whole-URI delimiters. A malformed escape throws URIError at runtime and fails the build in configuration.",
       "test": "uri_vectors_agree_in_node_pure_evaluation_and_generated_php"
     },
     {

@@ -15,6 +15,7 @@ use SpacePress\Vendor\Symfony\Component\HttpClient\Chunk\ErrorChunk;
 use SpacePress\Vendor\Symfony\Component\HttpClient\Exception\ClientException;
 use SpacePress\Vendor\Symfony\Component\HttpClient\Exception\RedirectionException;
 use SpacePress\Vendor\Symfony\Component\HttpClient\Exception\ServerException;
+use SpacePress\Vendor\Symfony\Component\HttpClient\Internal\Canary;
 use SpacePress\Vendor\Symfony\Component\HttpClient\TraceableHttpClient;
 use Symfony\Component\Stopwatch\StopwatchEvent;
 use SpacePress\Vendor\Symfony\Contracts\HttpClient\Exception\ClientExceptionInterface;
@@ -37,7 +38,15 @@ class TraceableResponse implements ResponseInterface, StreamableInterface
         private mixed &$content = false,
         private ?StopwatchEvent $event = null,
     ) {
+        $this->canary = new Canary(static function () use ($event) {
+            if ($event?->isStarted()) {
+                $event->stop();
+            }
+        });
     }
+
+    // Declared after the constructor, which promotes $response, so that the event includes the time spent destructing it
+    private Canary $canary;
 
     public function __serialize(): array
     {
@@ -47,19 +56,6 @@ class TraceableResponse implements ResponseInterface, StreamableInterface
     public function __unserialize(array $data): void
     {
         throw new \BadMethodCallException('Cannot unserialize '.__CLASS__);
-    }
-
-    public function __destruct()
-    {
-        try {
-            if (method_exists($this->response, '__destruct')) {
-                $this->response->__destruct();
-            }
-        } finally {
-            if ($this->event?->isStarted()) {
-                $this->event->stop();
-            }
-        }
     }
 
     public function getStatusCode(): int

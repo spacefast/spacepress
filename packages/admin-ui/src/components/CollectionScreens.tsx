@@ -9,8 +9,43 @@ import {
   type Collection, type Row,
 } from "../model.js";
 import { DocumentForm, DocumentHeader, type DocumentChangeHandle } from "./DocumentForm.js";
+import { OrderDetailView } from "./OrderDetailView.js";
 import { LoadingState, useAdminClient, useAsyncLoad, type LoadState } from "./context.js";
 import { AlertNotice, OverviewCard, PageHeader, isPlainClick } from "./ui.js";
+
+function systemOmit(c: Collection): string[] {
+  return c.columns.uid?.system ? [c.primaryKey, "uid"] : [c.primaryKey];
+}
+
+function RecordUid({ uid }: { uid: string }) {
+  const [message, setMessage] = useState("");
+  const copy = () => {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    void navigator.clipboard
+      .writeText(uid)
+      .then(() => {
+        setMessage("Copied");
+        setTimeout(() => setMessage(""), 1500);
+      })
+      .catch(() => setMessage("Couldn’t copy. Select the UID instead."));
+  };
+  return (
+    <div className="sp-ui-field">
+      <Text className="sp-ui-label">UID</Text>
+      <div className="sp-ui-uid-row">
+        <code className="sp-ui-cell-code sp-ui-uid-value">{uid}</code>
+        {typeof navigator !== "undefined" && navigator.clipboard ? (
+          <Button type="button" {...buttonProps("ghost", "compact")} onClick={copy}>
+            Copy
+          </Button>
+        ) : null}
+        <span role="status" className="sp-ui-order-muted">
+          {message}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 function documentHeader(
   c: Collection,
@@ -20,8 +55,12 @@ function documentHeader(
     backHref,
     headerActions,
   }: Pick<EditDocumentProps, "onBack" | "backHref" | "headerActions">,
+  id?: string,
 ) {
-  const title = `${editing ? "Edit" : "New"} ${singularLabel(c)}`;
+  const title =
+    editing && c.commerce === "order" && id
+      ? `Order #${id}`
+      : `${editing ? "Edit" : "New"} ${singularLabel(c)}`;
   const label = `Back to ${c.label}`;
   const icon = (
     <>
@@ -83,9 +122,16 @@ function formCollection(client: SpacepressAdminClient, c: Collection): Collectio
 function publishingGroup(c: Collection, row?: Row) {
   const keys = ["status", "publishedAt"].filter((key) => c.columns[key]?.system);
   const id = row?.author;
-  const footer = hasPostAuthor(c) && isAuthorId(id)
-    ? <PostAuthor id={id} />
-    : undefined;
+  const uid = c.columns.uid?.system && typeof row?.uid === "string" && row.uid ? row.uid : undefined;
+  const authorNode = hasPostAuthor(c) && isAuthorId(id) ? <PostAuthor id={id} /> : null;
+  const uidNode = uid ? <RecordUid uid={uid} /> : null;
+  const footer =
+    authorNode || uidNode ? (
+      <>
+        {authorNode}
+        {uidNode}
+      </>
+    ) : undefined;
   return keys.length || footer ? { legend: "Publishing", keys, footer } : undefined;
 }
 
@@ -206,7 +252,7 @@ export function NewDocumentView({
         fields={c.columns}
         initial={initial}
         editing={false}
-        omit={[c.primaryKey]}
+        omit={systemOmit(c)}
         disabled={!canCreate || createdRow !== null}
         label={`Create ${singular}`}
         submit={submit}
@@ -277,7 +323,7 @@ function RecordEditor({
     [client, c, id, initial, onRecordSaved],
   );
 
-  const header = documentHeader(c, true, { onBack, backHref, headerActions });
+  const header = documentHeader(c, true, { onBack, backHref, headerActions }, id);
   if (state.kind !== "ready") {
     return (
       <div className="sp-ui-root sp-ui-page">
@@ -295,6 +341,18 @@ function RecordEditor({
   }
 
   const { row, editable } = state.value;
+  if (c.commerce === "order") {
+    return (
+      <OrderDetailView
+        collection={c}
+        id={id}
+        row={row}
+        back={header.back}
+        headerActions={headerActions}
+        onRecordSaved={onRecordSaved}
+      />
+    );
+  }
   if (onNativeEditorRequired && client.usesNativeEditor(c, row, editable)) {
     return <>{onNativeEditorRequired(row)}</>;
   }
@@ -328,7 +386,7 @@ function RecordEditor({
         fields={form.columns}
         initial={row}
         editing
-        omit={[c.primaryKey]}
+        omit={systemOmit(c)}
         disabled={!editable}
         submit={submit}
         onChangeState={onChangeState}

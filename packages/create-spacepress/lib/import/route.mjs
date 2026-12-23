@@ -22,6 +22,8 @@ export function stripDocument(plan, api, file) {
     found = true;
     if (tag === 'head') {
       for (const child of node.children) {
+        // `{hide && <meta />}`: only text and comments say nothing.
+        if (child.type !== 'JSXElement' && child.type !== 'JSXText' && !/^(JSXEmptyExpression|StringLiteral)$/.test(child.expression?.type)) { api.block(child, 'the importer can\'t read this part of <head>. Write its tags in the layout\'s metadata'); continue; }
         if (child.type !== 'JSXElement' || api.headTags?.has(tagName(child))) continue;
         // A component here draws no visible tag. It works the same at the start of the page.
         if (/^[A-Z]/.test(tagName(child)) && !child.children.length) { (api.fromHead ??= []).push(child); continue; }

@@ -498,6 +498,13 @@ test('two robots tags are refused unless Next.js prints only the last', async (t
   await refuses(t, { 'src/routes/__root.tsx': root.replace('<HeadContent />', '<HeadContent /><link rel="canonical" href="/a" />'), 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, /into head\(\)/, start);
 });
 
+test('an expression in the <head> of a layout is refused, since it can hold robots rules', async (t) => {
+  const N = '<meta name="robots" content="noindex" />';
+  const inHead = (part) => ({ 'app/layout.tsx': layout.replace('<body>', `<head>${part}</head><body>`), 'app/page.tsx': page });
+  for (const part of [`{true && ${N}}`, `{[${N}]}`, `<>${N}</>`, '{tags()}']) await refuses(t, inHead(part), /can't read this part of <head>/);
+  assert.equal(reasons(plan(await app(t, inHead('{/* icons */}{" "}<link rel="icon" href="/a.png" />')))), '');
+});
+
 test('robots rules count only where the page surely shows them', async (t) => {
   const page = (body, before = '') => `import Head from "next/head"; ${before} export default function P({ draft, attrs }) { ${body} }`;
   const rules = 'const rules = { name: "robots", content: "noindex" };', tag = '<Head><meta {...rules} /></Head>';

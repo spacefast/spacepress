@@ -1229,6 +1229,27 @@ try {
 		eq( "$case: headers changed before the Response is made", FetchResponse::from( 'hello', array( 'headers' => $before ) )->to_route_array()['headers'], $expected );
 		eq( "$case: headers changed on the Response", $after->to_route_array()['headers'], $expected );
 	}
+	// What the app adds is sent, whichever of the two headers came with the response. A received value never is.
+	foreach ( array(
+		'neither'  => array(),
+		'length'   => array( 'content-length' => '9' ),
+		'encoding' => array( 'content-encoding' => 'gzip' ),
+		'both'     => array(
+			'content-encoding' => 'gzip',
+			'content-length'   => '9',
+		),
+	) as $case => $received ) {
+		foreach ( array( 'append', 'set' ) as $method ) {
+			$headers = new FetchHeaders( FetchHeaders::received( $received ) );
+			$headers->$method( 'Content-Encoding', 'br' );
+			$joined = 'append' === $method && isset( $received['content-encoding'] ) ? 'gzip, br' : 'br';
+			eq(
+				"$method() on a response that came with: $case",
+				array( $headers->get( 'content-encoding' ), FetchResponse::from( 'hello', array( 'headers' => $headers ) )->to_route_array()['headers'] ),
+				array( $joined, array( 'content-encoding' => 'br' ) )
+			);
+		}
+	}
 
 	// 9. Nested Html::component keeps the fetch scheduler alive until placed children finish reading streamed bodies.
 	$child_component  = static fn ( JsObject $props ): JsPromise => JsJobs::async(

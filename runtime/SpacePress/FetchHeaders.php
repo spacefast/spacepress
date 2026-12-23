@@ -17,9 +17,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	private ?array $ordered_names = null;
 
 	/**
-	 * The headers here that still describe the bytes as fetch() received them, before it decoded the body.
+	 * What fetch() received in the headers that describe the body before it was decoded, until the app sets its own.
 	 *
-	 * @var array<string, true>
+	 * @var array<string, string>
 	 */
 	private array $wire = array();
 
@@ -74,10 +74,7 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	public static function received( array $values ): self {
 		$headers         = new self( immutable: true );
 		$headers->values = $values;
-		$headers->wire   = array(
-			'content-encoding' => true,
-			'content-length'   => true,
-		);
+		$headers->wire   = array_intersect_key( $values, array_flip( array( 'content-encoding', 'content-length' ) ) );
 
 		return $headers;
 	}
@@ -143,9 +140,19 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		return $values;
 	}
 
-	/** The headers a route sends with the decoded body. */
+	/** The headers a route sends with the decoded body. Of a received value the app appended to, only its own part is true. */
 	public function for_route(): array {
-		return array_diff_key( $this->sorted(), $this->wire );
+		$values = $this->sorted();
+		foreach ( $this->wire as $name => $received ) {
+			$own = substr( $values[ $name ], strlen( $received ) + strlen( ', ' ) );
+			if ( '' === $own ) {
+				unset( $values[ $name ] );
+			} else {
+				$values[ $name ] = $own;
+			}
+		}
+
+		return $values;
 	}
 
 	/** Each step reads the current sorted list. Only a write separates the shared arrays. */

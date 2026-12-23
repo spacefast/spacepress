@@ -293,15 +293,6 @@ function pageData() {
 }
 const CLIENT_SESSION = "/wp-admin/admin-ajax.php?action=spacepress_client";
 const API = "app:";
-let pageHasClient = false;
-function clientAge() {
-    const clock = globalThis.performance;
-    const elapsed = ()=>Math.max(clock.now(), Date.now() - clock.timeOrigin);
-    const page = clock.getEntriesByType("navigation")[0];
-    const since = pageHasClient ? elapsed() : page?.fetchStart ?? elapsed();
-    pageHasClient = true;
-    return ()=>(Math.max(0, elapsed() - since) / 1000).toFixed(3);
-}
 const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${randomString(9)}`;
 const browser = ()=>globalThis;
 const PKCE_KEY = "spacepress.auth.pkce";
@@ -357,14 +348,9 @@ export function createClient(SCHEMA, options = {}) {
         if (cookie) nonce ??= data?.nonce;
         pageNonce = cookie && nonce !== undefined && nonce === data?.nonce;
     }
-    const printed = usesSite ? pageData() : null;
-    useSite(printed);
+    useSite(usesSite ? pageData() : null);
     let unasked = cookie && site === null;
     const hasAuthHeader = Object.keys(options.headers ?? {}).some((k)=>k.toLowerCase() === "authorization");
-    let writeUnasked = cookie && !hasAuthHeader && printed?.user === undefined && typeof printed?.session === "string" ? {
-        url: printed.session,
-        age: clientAge()
-    } : null;
     const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
     const app = SCHEMA.app;
     const authOpts = options.auth ?? {};
@@ -434,8 +420,7 @@ export function createClient(SCHEMA, options = {}) {
             let res;
             let text;
             try {
-                const url = writeUnasked ? `${writeUnasked.url}&age=${writeUnasked.age()}` : CLIENT_SESSION;
-                res = await doFetch(unstored(url), {
+                res = await doFetch(unstored(CLIENT_SESSION), {
                     credentials: "same-origin",
                     mode: "same-origin",
                     cache: "no-store",
@@ -445,7 +430,6 @@ export function createClient(SCHEMA, options = {}) {
             } catch (e) {
                 throw failure("WordPress session", e);
             }
-            if (res.status === 409) throw authError(409, "session_changed", "The WordPress login session changed. Reload the page.");
             const data = res.ok ? parseObject(text) : null;
             if (typeof data?.root === "string") useSite(data);
             else if (![
@@ -454,7 +438,6 @@ export function createClient(SCHEMA, options = {}) {
                 405
             ].includes(res.status)) throw networkError(`WordPress session: unexpected answer (HTTP ${res.status})`);
             unasked = false;
-            writeUnasked = null;
             connect();
         })().finally(()=>{
             sessionRequest = null;
@@ -466,8 +449,7 @@ export function createClient(SCHEMA, options = {}) {
     const appRoute = (route)=>route.startsWith(API) ? api + route.slice(API.length) : route;
     async function exchange(method, route, send, retried, early) {
         const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-        const writes = method !== "GET" && route !== `${API}/_live` && !send.anonymous;
-        if (unasked || writeUnasked && writes && !held()) await askSession();
+        if (unasked) await askSession();
         const path = appRoute(route);
         const headers = {
             accept: "application/json"

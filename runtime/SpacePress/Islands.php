@@ -312,15 +312,16 @@ final class Islands {
 	 * root as a path on this site, the app API's namespace, and for a signed-in visitor the REST
 	 * nonce and the account the client keeps to ({@see refuse_other_user()}). A signed-out render is
 	 * cached, prebuilt and exported, so it carries neither, and no
-	 * origin (`spacepress export --site` points `root` at the hosted site). Where Identity's cookie may
-	 * still sign its visitor in on the REST API, `session` is where the client asks who that is before
-	 * its first write ({@see client_session()}).
+	 * origin (`spacepress export --site` points `root` at the hosted site).
 	 *
-	 * @return array{root: string, api: string, nonce?: string, user?: int, session?: string, nonceEndpoint?: string, nonceSession?: string}
+	 * @return array{root: string, api: string, nonce?: string, user?: int, nonceEndpoint?: string, nonceSession?: string}
 	 */
 	public static function clientData( array $data ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$data += array(
-			'root' => self::on_this_site( rest_url() ),
+		$root     = rest_url();
+		$parts    = wp_parse_url( $root );
+		$relative = ( $parts['path'] ?? '/' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
+		$data    += array(
+			'root' => $relative,
 			'api'  => '/' . Wp\Facade::apiNamespace(),
 			'sse'  => Wp\SyncTransport::sse_enabled(),
 		);
@@ -332,42 +333,28 @@ final class Islands {
 				$data['nonceEndpoint'] = admin_url( 'admin-ajax.php?action=spacepress_rest_nonce' );
 				$data['nonceSession']  = $session;
 			}
-		} elseif ( Wp\IdentityBridge::cookie_auth() ) {
-			$data['session'] = self::on_this_site( admin_url( 'admin-ajax.php?action=spacepress_client' ) );
 		}
 
 		return $data;
 	}
 
-	/** A URL of this site as a path, which a cached or exported page uses on whatever origin serves it. */
-	private static function on_this_site( string $url ): string {
-		$parts = wp_parse_url( $url );
-
-		return ( $parts['path'] ?? '/' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
-	}
-
 	/**
 	 * {@see clientData()} for a page WordPress didn't render (a static homepage, a PWA's shell), which
-	 * `createClient()` asks for before its first request, with `user` 0 for a signed-out one; and for a
-	 * cached page, which names nobody, before its first write. `age` is how many seconds ago the page was
-	 * opened: a login that began since is refused, as the page may have been opened as someone else.
+	 * `createClient()` asks for before its first request, with `user` 0 for a signed-out one.
 	 */
 	public static function client_session(): void {
-		$age    = $_GET['age'] ?? null;
-		$opened = is_string( $age ) && is_numeric( $age ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] - (float) $age : null;
-		// admin-ajax.php also accepts the wp-admin cookie, which signs nobody in to the REST API; nor does
-		// the login cookie for a cached page, which has no nonce. A user neither names was signed in by the host.
+		// admin-ajax.php also accepts the wp-admin cookie, which signs nobody in to the REST API. A user
+		// neither cookie names was signed in by the host.
 		$user = get_current_user_id();
-		if ( wp_validate_auth_cookie( '', 'logged_in' ) === $user ? null !== $opened : wp_validate_auth_cookie( '', is_ssl() ? 'secure_auth' : 'auth' ) === $user ) {
+		if ( wp_validate_auth_cookie( '', 'logged_in' ) !== $user && wp_validate_auth_cookie( '', is_ssl() ? 'secure_auth' : 'auth' ) === $user ) {
 			wp_set_current_user( 0 );
 		}
 		$data = array();
 		if ( ! is_user_logged_in() ) {
 			// Identity's cookie signs in on the REST API alone, where it needs no nonce.
-			$user = Wp\IdentityBridge::cookie_user( $opened );
+			$user = Wp\IdentityBridge::cookie_user();
 			if ( is_wp_error( $user ) ) {
-				$changed = 'sp_session_changed' === $user->get_error_code();
-				wp_send_json( array( 'code' => $changed ? 'session_changed' : $user->get_error_code() ), $changed ? 409 : 503 );
+				wp_send_json( array( 'code' => $user->get_error_code() ), 503 );
 			}
 			if ( null !== $user ) {
 				$data['user'] = $user;
@@ -391,11 +378,6 @@ final class Islands {
 			return $result;
 		}
 
-		return self::session_changed();
-	}
-
-	/** The refusal of a page opened under another login. */
-	public static function session_changed(): \WP_Error {
 		return new \WP_Error( 'sp_session_changed', 'The WordPress login session changed. Reload the page.', array( 'status' => 409 ) );
 	}
 

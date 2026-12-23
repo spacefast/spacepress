@@ -135,11 +135,6 @@ A WordPress error (`ability_invalid_input`, `rest_ability_cannot_execute`, `rest
 `invalid_input` 422, `unauthenticated` 401, `forbidden` 403. When the page's nonce has expired while
 the page was open, the client gets a new one from WordPress once and sends the request again.
 
-A cached page names no visitor. Where the host lets SpacePress Identity's cookie sign in on the REST
-API, the client asks WordPress who that is once, before its first write; reads don't ask. If a login
-began after the page was opened, the write fails with 409 `session_changed` and isn't sent: reload the
-page.
-
 ## On a static page
 
 `createClient()` with no options works the same on a page WordPress doesn't render, such as a file in

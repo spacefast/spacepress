@@ -306,12 +306,20 @@ export function utilTypesReplacedPredicate() {
   return [replaced, calls, types.isMap(new Map()), calls.length];
 }
 
-export function utilInspectOneLine() {
-  const value = { alpha: "x".repeat(50), beta: ["y".repeat(50)], nested: { a: { b: { c: { d: 1 } } } } };
-  const line = { breakLength: Infinity, compact: true, depth: null };
+export function utilInspectBreakLength() {
+  const long = { alpha: "x".repeat(50), beta: ["y".repeat(50)] };
+  const deep = { nested: { a: { b: { c: { d: "z".repeat(80) } } } } };
+  const text = { x: "abcdefghijklmnop", y: 2 };
+  const circular = { x: "abcdefghij" };
+  circular.self = circular;
   return [
-    inspect(value, line), format("%s", inspect([value], line)), inspect(value, { breakLength: Infinity }),
-    [20, 40, 80, 120].map(breakLength => inspect({ alpha: "aaaaaaaaaa", beta: ["bbbbbbb", "cc"] }, { breakLength })),
+    [undefined, true].map(compact => [long, deep, text, circular].map(value => (
+      inspect(value, compact ? { breakLength: Infinity, depth: null, compact } : { breakLength: Infinity, depth: null })
+    ))),
+    [20, 30, 80, Infinity].map(breakLength => [inspect({ x: 1 }, { breakLength }), inspect({ x: 1 }, { breakLength, compact: true })]),
+    [30, 80, Infinity].map(breakLength => [inspect(text, { breakLength, compact: true }), inspect(circular, { breakLength: breakLength + 10, compact: true })]),
+    inspect(long, { breakLength: 80 }), inspect(long),
+    inspect(long, { breakLength: Infinity, compact: false }).includes("\n"),
   ];
 }
 

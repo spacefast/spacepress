@@ -149,6 +149,7 @@ export class Project {
     const imports = [];
     let hooks = false;
     let handlers = false;
+    let loadsAny = false;
     let jsx = false;
     let context = false;
     for (const node of program.body) {
@@ -172,11 +173,12 @@ export class Project {
         if (name === 'createContext') context = true;
       } else if (node.type === 'ImportExpression' || (node.type === 'CallExpression' && node.callee.type === 'Import')) {
         const source = node.source ?? node.arguments?.[0];
-        if (source?.type === 'StringLiteral') imports.push({ dynamic: source, source: source.value, target: this.resolve(file, source.value), typeOnly: false, names: ['*'] });
+        const text = source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.type === 'StringLiteral' ? source.value : undefined;
+        if (text !== undefined) imports.push({ dynamic: source, source: text, target: this.resolve(file, text), typeOnly: false, names: ['*'] }); else loadsAny = true;
       } else if (node.type === 'ClassDeclaration' && /Component$/.test(node.superClass?.name ?? node.superClass?.property?.name ?? '')) hooks = true;
     });
     const directives = program.directives.map((item) => item.value.value);
-    return { file, text, program, imports, jsx, context, interactive: hooks || handlers, client: directives.includes('use client'), action: directives.includes('use server') };
+    return { file, text, program, imports, jsx, context, loadsAny, interactive: hooks || handlers, client: directives.includes('use client'), action: directives.includes('use server') };
   }
 }
 

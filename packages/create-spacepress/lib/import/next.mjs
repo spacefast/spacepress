@@ -101,7 +101,7 @@ function forward(plan, { redirects, rewrites }) {
   const at = (path) => `sp/app${path === '/' ? '' : path.replace(/\/$/, '')}/page.tsx`;
   // Next.js reads a redirect's address in any mix of capitals. SpacePress would still show the page at the others.
   const parts = (file) => file.split('/').slice(2, -1).filter((part) => !/^\(.*\)$/.test(part));
-  const answers = (file, path) => new RegExp(`^/${parts(file).map((part) => /^\[\[?\.\.\./.test(part) ? '.*' : /^\[/.test(part) ? '[^/]+' : part.replace(/[.~]/g, '\\$&')).join('/')}/?$`, 'i').test(path);
+  const answers = (file, path) => new RegExp(`^${parts(file).map((part) => /^\[\[\.\.\./.test(part) ? '(/.*)?' : /^\[\.\.\./.test(part) ? '/.+' : /^\[/.test(part) ? '/[^/]+' : `/${part.replace(/[^\w/]/g, '\\$&')}`).join('')}/*$`, 'i').test(path);
   for (const { source: from, destination, permanent, statusCode } of redirects) {
     // Redirects run before pages, so this one hid whatever page is there.
     const file = at(from);

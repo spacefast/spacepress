@@ -111,7 +111,13 @@ function config(program) {
 }
 /** styled-components' build step turns a `css` prop into a component. */
 function cssProp(plan, file) {
-  for (const name of plan.project.files.filter((one) => isScript(one) && /\bcss=/.test(plan.project.read(one)))) walk(plan.project.module(name).program, (node) => { if (node.type === 'JSXAttribute' && node.name.name === 'css') plan.block(`${name}:${line(plan.project.module(name).text, node.start)}`, `the styled-components step in ${file} turns this css prop into a component, and SpacePress's build doesn't run it. Write it as a styled component`); });
+  for (const name of plan.project.files.filter((one) => isScript(one) && /\bcss\b/.test(plan.project.read(one)))) {
+    const { program, text } = plan.project.module(name);
+    let spread = false;
+    walk(program, (node) => { if (node.type === 'JSXSpreadAttribute') spread = true; });
+    // Props spread into an element can hold one too.
+    walk(program, (node) => { if ((node.type === 'JSXAttribute' && node.name.name === 'css') || (spread && node.type === 'ObjectProperty' && keyOf(node) === 'css')) plan.block(`${name}:${line(text, node.start)}`, `the styled-components step in ${file} turns this css prop into a component, and SpacePress's build doesn't run it. Write it as a styled component`); });
+  }
 }
 
 /** Babel steps that only remove types, read syntax the importer reads too, or name classes for debugging. */
@@ -153,7 +159,8 @@ function turbopack(plan, file, settings, scope) {
     } else if (key === 'resolveExtensions') {
       const other = Array.isArray(rule) ? rule.filter((name) => typeof name !== 'string' || /\..*\./.test(name)) : ['settings'];
       // The order picks a file only when two differ in nothing else.
-      const stems = project.files.filter((name) => isScript(name) && !name.endsWith('.d.ts')).map((name) => name.replace(/\.\w+$/, ''));
+      const listed = (name) => Array.isArray(rule) && rule.some((ending) => typeof ending === 'string' && name.endsWith(ending));
+      const stems = project.files.filter((name) => (isScript(name) || listed(name)) && !name.endsWith('.d.ts')).map((name) => name.replace(/\.\w+$/, ''));
       if (other.some((name) => typeof name !== 'string' || project.files.some((one) => one.endsWith(name))) || new Set(stems).size < stems.length) refuse(key);
     } else if (key === 'rules') {
       for (const one of unwrap(item.value)?.properties ?? [undefined]) {
@@ -166,7 +173,7 @@ function turbopack(plan, file, settings, scope) {
 }
 /** Next.js 16 builds with Turbopack, which never reads `webpack`, unless a script or a host's settings ask for webpack or Rspack. */
 function ignoresWebpack({ project }) {
-  const asks = (name) => /(^|\/)(Dockerfile[^/]*|Makefile|\.env[^/]*)$|\.(json|toml|ya?ml|sh|[cm]?[jt]s)$/.test(name) && !/(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(name) && /--webpack\b|rspack/i.test(project.read(name));
+  const asks = (name) => !/(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock)$|\.(mdx?|map|css|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp[34]|webm|zip)$/i.test(name) && /--webpack\b|rspack/i.test(project.read(name));
   try { return Number.parseInt(manifestAt(`${project.root}/node_modules/next`).version, 10) >= 16 && !project.files.some(asks); } catch { return false; }
 }
 
@@ -210,7 +217,7 @@ export function nextConfig(plan) {
     if (key === 'compiler') {
       for (const part of unwrap(item.value).properties ?? [undefined]) {
         const why = COMPILERS[part && keyOf(part)];
-        if (part && keyOf(part) === 'styledComponents') cssProp(plan, file);
+        if (part && keyOf(part) === 'styledComponents' && evaluate(part.value, scope) !== false) cssProp(plan, file);
         if (typeof why !== 'string') plan.block(file, `next.config compiler.${(part && keyOf(part)) ?? 'spread'} changes how the app is built and has no equivalent. Remove it if the site works without it`);
         else if (why) plan.note(file, `compiler.${keyOf(part)} was left out: ${why}`);
       }

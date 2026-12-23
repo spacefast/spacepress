@@ -185,10 +185,12 @@ test('a build plugin that writes code the app needs is refused, and one that cha
     [{ '.babelrc': '{"presets":["next/babel"],"plugins":["styled-components"]}', 'app/box.tsx': '"use client"; export function Box() { return <div css="color: red" />; }' }, /box\.tsx:1 the styled-components step in \.babelrc turns this css prop/],
     [{ 'next.config.js': 'module.exports = { compiler: { styledComponents: true } };', 'app/box.tsx': '"use client"; export function Box() { return <div css="color: red" />; }' }, /turns this css prop/],
     ...['server-only', 'crypto', 'node:fs'].map((name) => [{ 'next.config.js': `module.exports = { turbopack: { resolveAlias: { "${name}": "open" } } };`, 'node_modules/open/package.json': '{}' }, /resolveAlias for/]),
+    [{ 'next.config.js': 'module.exports = { turbopack: { resolveExtensions: [".json", ".ts"] } };', 'app/data.json': '{}', 'app/data.ts': 'export {};' }, /resolveExtensions/],
+    ...['<div css = "color: red" />', '<div {...{ css: "color: red" }} />'].map((view) => [{ '.babelrc': '{"presets":["next/babel"],"plugins":["styled-components"]}', 'app/box.tsx': `"use client"; export function Box() { return ${view}; }` }, /turns this css prop/]),
     [{ 'next.config.js': 'module.exports = { turbopack: { resolveExtensions: [".js", ".tsx"] } };', 'app/x.js': 'export {};', 'app/x.tsx': 'export {};' }, /resolveExtensions/],
     [{ 'next.config.js': 'module.exports = { experimental: { turbo: { rules: { "*.svg": {} } } } };', 'app/a.svg': '<svg/>' }, /turbopack\.rules for \*\.svg/],
     [{ 'next.config.js': 'module.exports = { experimental: { swcPlugins: [["@swc/plugin-relay", {}]] } };' }, /experimental\.swcPlugins/],
-    ...[{ 'next.config.js': 'const withRspack = require("next-rspack"); module.exports = withRspack({ turbopack: {}, webpack: (c) => c });' }, { 'vercel.json': '{"buildCommand":"next build --webpack"}' }, { Dockerfile: 'RUN npx next build --webpack' }].map((more) => [{ 'next.config.js': 'module.exports = { turbopack: {}, webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"16.0.0"}', ...more }, /`webpack` changes/]),
+    ...[{ 'next.config.js': 'const withRspack = require("next-rspack"); module.exports = withRspack({ turbopack: {}, webpack: (c) => c });' }, { 'vercel.json': '{"buildCommand":"next build --webpack"}' }, { justfile: 'build:\n  next build --webpack' }, { 'bin/build': 'next build --webpack' }, { 'docker/app.dockerfile': 'RUN next build --webpack' }, { Dockerfile: 'RUN npx next build --webpack' }].map((more) => [{ 'next.config.js': 'module.exports = { turbopack: {}, webpack: (c) => c };', 'node_modules/next/package.json': '{"version":"16.0.0"}', ...more }, /`webpack` changes/]),
   ]) await refuses(t, { ...files, ...more }, expected);
   const state = plan(await app(t, {
     'app/page.tsx': 'import { Box } from "./box"; export default function Page() { return <Box />; }', 'app/box.tsx': '"use client"; import { View } from "react-native"; export function Box() { return <View />; }',
@@ -424,22 +426,34 @@ test('robots rules and canonical links that another component adds are refused',
     [{ 'components/layout.js': layout, 'pages/index.js': wrapped }, /only be added by JavaScript/],
     [{ 'components/layout.js': layout, 'pages/index.js': wrapped, 'pages/_app.js': 'import Layout from "../components/layout"; export default function App({ Component, pageProps }) { return <Layout><Component {...pageProps} /></Layout>; }' }, /only be added by JavaScript/],
     // A page that shows another page's component, now or once it has loaded.
-    [{ 'pages/index.js': own, 'pages/other.js': lazy }, /only be added by JavaScript/],
+    ...[lazy, lazy.replace('"./index"', '`./index`'), lazy.replace('"./index"', '`./${name}`').replace('const Page', 'const name = "index"; const Page')].map((other) => [{ 'pages/index.js': own, 'pages/other.js': other }, /only be added by JavaScript/]),
     [{ 'pages/index.js': own, 'pages/other.js': 'import Page from "./index"; export default function P() { return <Page />; }' }, /only be added by JavaScript/],
     [{ 'pages/index.js': own.replace(rule, `<Box head={${rule}} />`).replace('export default', 'function Box() { return null; } export default') }, /only apply sometimes/],
     // The last tag wins in Next.js.
-    [{ 'pages/index.js': page, 'pages/_app.js': app(`<Component {...pageProps} />${rule}`) }, /comes after <Component>/],
+    [{ 'pages/index.js': page, 'pages/_app.js': app(`<Component {...pageProps} />${rule}`) }, /may come after the page/],
+    ...[
+      ['{ Component: Page, pageProps }', `<div><Page {...pageProps} />${rule}</div>`], ['props', `<div><props.Component {...props.pageProps} />${rule}</div>`],
+      ['{ Component, pageProps }', `<div><Page {...pageProps} />${rule}</div>`, 'const Page = Component;'], ['{ Component, pageProps }', `<div><Component {...pageProps} />{head}</div>`, `const head = ${rule};`],
+      ['{ Component, pageProps }', `<div>{React.createElement(Component, pageProps)}${rule}</div>`], ['{ Component, pageProps }', `<div><Show view={Component} />${rule}</div>`],
+    ].map(([given, body, before = '']) => [{ 'pages/index.js': page, 'pages/_app.js': `import Head from "next/head"; import React from "react"; function Show({ view: View }) { return <View />; } export default function App(${given}) { ${before} return ${body}; }` }, /may come after the page|can't find where _app shows|_app/]),
+    // Rules under another name, or for one crawler.
+    ...['<Head><meta name="googlebot" content="none" /></Head>', '<Head><meta {...hide} /></Head>', '<H><meta name="robots" content="noindex" /></H>', '<Head><meta name={name} content="x" /></Head>'].map((head) => [{ 'lib/hide.js': 'export const hide = { name: "robots", content: "noindex" };', 'components/seo.js': `import Head from "next/head"; import * as N from "next/head"; import { hide } from "../lib/hide"; const H = N.default; export default function Seo({ name }) { return ${head}; }`, 'pages/index.js': 'import Seo from "../components/seo"; export default function P() { return <Seo />; }' }, /only be added by JavaScript/]),
+    [{ 'lib/hide.js': 'export const hide = (x) => x;', 'pages/index.js': 'import Head from "next/head"; import { hide } from "../lib/hide"; export default function P({ a }) { return <Head><meta {...hide(a)} /></Head>; }' }, /depend on the page's data/],
     [{ 'pages/index.js': 'import Head from "next/head"; export default function P({ url }) { return <div><Head><link rel="canonical" href={url} key="c" /></Head></div>; } export async function getServerSideProps() { return { props: { url: "/a" } }; }', 'pages/_app.js': app('<Head><link rel="canonical" href="https://a.b/" key="c" /></Head><Component {...pageProps} />') }, /first see _app's/],
+    ...['import Seo from "../components/seo"; export default function P({ url }) { return <Seo url={url} />; }', 'import Head from "next/head"; export default function P({ url }) { return <div>{url && <Head><link rel="canonical" href={url} key="c" /></Head>}</div>; }', 'import Head from "next/head"; export default function P({ url }) { if (!url) return <p />; return <Head><link rel="canonical" href={url} key="c" /></Head>; }']
+      .map((text) => [{ 'components/seo.js': 'import Head from "next/head"; export default function Seo({ url }) { return <Head><link rel="canonical" href={url} key="c" /></Head>; }', 'pages/index.js': `${text} export async function getServerSideProps() { return { props: { url: "/a" } }; }`, 'pages/_app.js': app('<Head><link rel="canonical" href="https://a.b/" key="c" /></Head><Component {...pageProps} />') }, /first see _app's/]),
   ]) assert.match(reasons(await pagesApp(t, files)), expected, JSON.stringify(files));
   const state = await pagesApp(t, { 'pages/index.js': own, 'pages/_app.js': app('<Head><title>Photos</title></Head><Component {...pageProps} />') });
   assert.equal(reasons(state), '');
   assert.match(state.files.get('sp/app/page.tsx'), /"robots":\{"index":false,"follow":true\}/);
+  // Ordinary uses of Component, and tags no crawler is told by.
+  assert.equal(reasons(await pagesApp(t, { 'components/seo.js': 'import Head from "next/head"; export default function Seo({ text }) { return <Head><meta name="description" content={text} /><meta property="og:title" content={text} /><link rel="icon" href={text} /></Head>; }', 'pages/index.js': 'import Seo from "../components/seo"; export default function P() { return <Seo text="a" />; }', 'pages/_app.js': 'import Head from "next/head"; export default function App({ Component, pageProps }) { const getLayout = Component.getLayout ?? ((page) => page); return <div><Head><title>A</title></Head>{getLayout(<Component {...pageProps} />)}</div>; }' })), '');
 });
 
 test('a redirect hides a page however its address is written', async (t) => {
   const config = (source) => ({ 'next.config.js': `module.exports = { async redirects() { return [{ source: "${source}", destination: "/", permanent: false }]; } };` });
-  for (const file of ['app/(team)/Secret/page.tsx', 'app/Secret/page.tsx', 'app/(team)/secret/page.tsx', 'app/[slug]/page.tsx', 'app/[...rest]/page.tsx']) assert.match(reasons(plan(await app(t, { 'app/page.tsx': page, [file]: page, ...config('/secret') }))), /the redirect from \/secret hides/, file);
-  assert.equal(reasons(plan(await app(t, { 'app/page.tsx': page, 'app/secret/page.tsx': page, 'app/secretive/page.tsx': page, ...config('/secret') }))), '');
+  for (const file of ['app/(team)/Secret/page.tsx', 'app/Secret/page.tsx', 'app/(team)/secret/page.tsx', 'app/[slug]/page.tsx', 'app/[...rest]/page.tsx', 'app/secret/[[...rest]]/page.tsx', 'app/[slug]/[[...rest]]/page.tsx']) assert.match(reasons(plan(await app(t, { 'app/page.tsx': page, [file]: page, ...config('/secret') }))), /the redirect from \/secret hides/, file);
+  assert.equal(reasons(plan(await app(t, { 'app/page.tsx': page, 'app/secret/page.tsx': page, 'app/secretive/page.tsx': page, 'app/c++/page.tsx': page, 'app/secret/[...rest]/page.tsx': page, ...config('/secret') }))), '');
   const about = plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/About.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/About")({ component: () => <p>x</p> });' }, start));
   assert.match(about.notes.map(({ reason }) => reason).join('\n'), /\/About only answers in these capital letters/);
 });

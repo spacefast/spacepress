@@ -291,6 +291,9 @@ impl Compiler<'_, '_> {
             ExprKind::Member {
                 obj, prop, prop_span, ..
             } => {
+                if !self.in_javascript() && self.is_subtle(obj)? {
+                    crypto_literals::subtle(prop, args)?;
+                }
                 if self.is_global(obj, "crypto") {
                     return self.web_crypto_call(prop, args, *prop_span, span).map(Some);
                 }
@@ -441,6 +444,9 @@ impl Compiler<'_, '_> {
             }
         }
         self.host_use(HostUse::Crypto(f), span)?;
+        if module == BuiltinModule::Crypto && !self.in_javascript() {
+            crypto_literals::node(f, args)?;
+        }
         let mut parts = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             match arg {
@@ -789,6 +795,14 @@ impl Compiler<'_, '_> {
             format!("\\SpacePress\\Fetch::call({url_php}, {init}{})", self.fetch_hosts()),
             Ty::Promise(Box::new(Ty::Host(HostTy::Response))),
         ))
+    }
+
+    /// `crypto.subtle`, or `subtle` from node:crypto.
+    fn is_subtle(&mut self, e: &Expr) -> Result<bool> {
+        Ok(match &e.kind {
+            ExprKind::Member { obj, prop, .. } if prop == "subtle" && self.is_global(obj, "crypto") => true,
+            _ => self.node_export(e)? == Some((BuiltinModule::Crypto, "subtle")),
+        })
     }
 
     pub(super) fn web_crypto_value(&self) -> Out {

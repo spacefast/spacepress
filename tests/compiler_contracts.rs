@@ -2615,6 +2615,76 @@ fn node_modules_typed_use_matches_node() {
     assert_eq!(actual, expected, "generated PHP differs from Node");
 }
 
+/// A literal algorithm or option that fails on every request is refused at build time in typed code.
+#[test]
+fn crypto_literals_that_always_fail_are_refused_at_build_time() {
+    let handler = |call: &str| {
+        format!(
+            "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as c from 'node:crypto';\nexport const a = mutation({{}}, async () => {{ const k = Buffer.alloc(32); {call}; return 1; }});\nexport default defineConfig({{ name: 'crypto-literals' }});\n"
+        )
+    };
+    let cases = [
+        ("c.createCipheriv('aes-256-gmc', k, k)", "no cipher `aes-256-gmc`"),
+        (
+            "c.createDecipheriv('aes-256-gcm', k, k, { authTagLength: 7 })",
+            "7 is not a valid AES-GCM tag length",
+        ),
+        ("c.createHash('sha265')", "no digest `sha265`"),
+        ("c.createHmac('sha-265', k)", "no digest `sha-265`"),
+        ("c.sign('sha265', k, 'key')", "no digest `sha265`"),
+        (
+            "c.publicEncrypt({ key: 'key', oaepHash: 'sha265' }, k)",
+            "no digest `sha265`",
+        ),
+        (
+            "c.generateKeyPairSync('ec', { namedCurve: 'secp256k1' })",
+            "no EC curve `secp256k1`",
+        ),
+        (
+            "c.generateKeyPairSync('rsa', { modulusLength: 2048, publicExponent: 3 })",
+            "public exponent 65537",
+        ),
+        (
+            "c.generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 's' } })",
+            "can't export an encrypted private key",
+        ),
+        (
+            "await crypto.subtle.digest('SHA265', k)",
+            "no Web Crypto digest `SHA265`",
+        ),
+        (
+            "await crypto.subtle.importKey('raw', k, { name: 'HMAC', hash: 'SHA265' }, false, ['sign'])",
+            "no Web Crypto digest `SHA265`",
+        ),
+        (
+            "await crypto.subtle.encrypt({ name: 'AES-GCM', iv: k, tagLength: 16 }, k, k)",
+            "16 is not a valid AES-GCM tag length",
+        ),
+        (
+            "await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['sign'])",
+            "`sign` is not a key usage of AES-GCM",
+        ),
+    ];
+    for (call, message) in cases {
+        let report = refused(handler(call));
+        assert!(
+            report["diagnostics"][0]["message"].as_str().unwrap().contains(message),
+            "{call}: {report}"
+        );
+    }
+    let accepted = [
+        "c.createHash('RSA-SHA256'); c.createHash('sha2-512'); c.createSign('sha256WithRSAEncryption'); c.createSign('ripemd160')",
+        "c.createCipheriv('AES-256-GCM', k, k, { authTagLength: 12 }); c.createHash(String('x' + k.length))",
+        // Options the operation ignores.
+        "c.createCipheriv('aes-256-cbc', k, k, { authTagLength: 7 }); c.publicEncrypt({ key: 'key', padding: 1, oaepHash: 'sha265' }, k)",
+        "await crypto.subtle.sign({ name: 'HMAC', hash: 'SHA265' }, k, k)",
+        "await crypto.subtle.digest({ name: 'sha-256' }, k); await crypto.subtle.generateKey({ name: 'hmac', hash: { name: 'SHA-1' } }, true, ['sign'])",
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("spacepress.config.ts"), handler(&accepted.join("; "))).unwrap();
+    build_wp(tmp.path());
+}
+
 /// `spacepress check --json` reports each plugin's package, integrity, locked and inferred grant, and
 /// the handlers that read data and send it out. A report, not a refusal: the check succeeds.
 #[test]

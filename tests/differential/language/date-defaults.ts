@@ -34,4 +34,14 @@ export const defaultFields = run(() => {
   ];
 });
 
+export const datesAfterAZone = run(() =>
+  ["1999 GMT 12/24", "1999 GMT+02:00 1 Jan", "2024 GMT 5 PM", "2024 GMT 12/24 5 PM", "2024  GMT", "2024 EST"].map((s) => Date.parse(s)),
+);
+
+export const defaultFieldParts = run(() => {
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", timeZoneName: "short" });
+  const { year, month, day, hour } = format.resolvedOptions();
+  return [format.formatToParts(new Date("2024-03-05T19:07:00Z")), year, month, day, hour ?? "none"];
+});
+
 export default defineConfig({ name: "language-date-defaults" });

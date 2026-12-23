@@ -237,7 +237,8 @@ final class JsTypedArray {
 		return match ( $key ) {
 			'length' => $this->length, 'byteLength' => $this->byteLength(), 'byteOffset' => $this->offset,
 			'buffer' => $this->buffer, 'BYTES_PER_ELEMENT' => $this->size,
-			'constructor' => $this->node_buffer ? Node\Buffer::class() : JsConstructor::of( $this->kind ),
+			// Compiled code can't construct a Buffer, so `buffer.constructor || Uint8Array` must reach its fallback.
+			'constructor' => $this->node_buffer ? null : JsConstructor::of( $this->kind ),
 			default => null,
 		};
 	}
@@ -372,10 +373,16 @@ final class JsTypedArray {
 			case 'sort':
 				$compare = JsUndefined::Value === $get( 0 ) ? null : Js::callback( $get( 0 ) );
 				$values  = $this->values();
-				if ( null === $compare ) {
-					$numbers = array_filter( $values, static fn ( int|float $value ): bool => ! is_nan( $value ) );
+				if ( null === $compare && 'float' === self::KINDS[ $this->kind ][2] ) {
+					// NaN goes last. sort() keeps equal numbers in order, so -0 (the only float zero decode() returns) goes in first.
+					$numbers = array_merge(
+						array_filter( $values, static fn ( int|float $value ): bool => 0.0 === $value ),
+						array_filter( $values, static fn ( int|float $value ): bool => 0.0 !== $value && ! is_nan( $value ) )
+					);
 					sort( $numbers );
 					$values = array_pad( $numbers, $this->length, NAN );
+				} elseif ( null === $compare ) {
+					sort( $values );
 				} else {
 					// Only a positive answer moves an element, as in V8's typed array sort, so `(a, b) => a > b` works.
 					$values = JsSort::sort( $values, static fn ( int|float $x, int|float $y ): bool => Js::toNumber( $compare( $y, $x ) ) > 0 );

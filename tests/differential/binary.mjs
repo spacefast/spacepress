@@ -606,6 +606,11 @@ export function typedSort() {
     [...Float32Array.of(1, 3, 2).sort((a, b) => b - a)], caught(() => Uint8Array.of(1).sort(null))];
 }
 
+export function typedSortSignedZeros() {
+  const sorted = Kind => [...Kind.of(0, -0, 2, NaN, -Infinity, 0, -0, NaN, -2, 0.5).sort()].map(value => 1 / value === -Infinity ? "-0" : String(value));
+  return [sorted(Float32Array), sorted(Float64Array)];
+}
+
 export function typedCopyWithin() {
   const copy = (...args) => [...Uint8Array.of(1, 2, 3, 4, 5).copyWithin(...args)].join("");
   const wide = Uint16Array.of(1, 2, 3, 4, 5, 6);
@@ -618,8 +623,13 @@ export function typedCopyWithin() {
 export function typedConstructor() {
   const bytes = Uint8Array.of(1);
   const plain = value => value instanceof Uint8Array && value.constructor.name === "Uint8Array";
-  return [plain(bytes), plain(Buffer.from([1])), bytes.constructor === Uint8Array, Buffer.from([1]).constructor === Buffer,
-    new Float64Array(2).constructor.name, new bytes.constructor(3).length];
+  return [plain(bytes), bytes.constructor === Uint8Array, new Float64Array(2).constructor.name, new bytes.constructor(3).length];
+}
+
+// Compiled code can't construct a Buffer, so its constructor must not hide the fallback.
+export function bufferConstructorFallback() {
+  const Bytes = Buffer.from([1]).constructor || Uint8Array;
+  return new Bytes(4).length;
 }
 
 export function typedPrimitiveLengths() {

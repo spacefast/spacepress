@@ -63,6 +63,8 @@ jobs:
           php-version: '8.5'
           extensions: intl, pdo_sqlite, sqlite3, mbstring, gd, curl, zip, xml
           coverage: none
+          # setup-php turns the JIT on, and compiling code then counts in tests that limit memory.
+          ini-values: opcache.jit=disable
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tests/wp/cache/*.zip

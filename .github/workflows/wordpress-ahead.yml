@@ -61,6 +61,8 @@ jobs:
           php-version: '8.5'
           extensions: intl, pdo_sqlite, sqlite3, mbstring, gd, curl, zip
           coverage: none
+          # setup-php turns the JIT on, and compiling code then counts in tests that limit memory.
+          ini-values: opcache.jit=disable
       - name: Download ${{ matrix.build.name }}
         id: core
         uses: ./.github/actions/wordpress-build

@@ -939,7 +939,8 @@ fn read_page_file(project: &Path, path: &Path) -> Result<Option<String>, String>
 }
 
 /// Page files belong to the app router. Publish sends file changes to the site, and sync only
-/// brings edits back. Never let a site name anything outside the configured app's existing pages.
+/// brings edits back. Never let a site name anything outside the configured app's existing pages and
+/// the component files they import.
 fn sync_page(
     project: &Path,
     root: &Path,
@@ -949,11 +950,16 @@ fn sync_page(
     report: &mut Report,
 ) -> Result<(), String> {
     use crate::app::{Segment, parse_segment};
-    use crate::editable_tsx::{WritebackResult, apply_overrides, source_hash};
+    use crate::editable_tsx::{WritebackResult, apply_overrides, components, source_hash};
 
-    let tsx = record["kind"] == "tsx";
+    let component = record["kind"] == "tsx-file";
+    let tsx = component || record["kind"] == "tsx";
     let file = record["file"].as_str().ok_or("invalid content page export")?;
-    if !file.starts_with("app/")
+    if component {
+        if !components::is_component_path(file) {
+            return Err("invalid component path in content page export".into());
+        }
+    } else if !file.starts_with("app/")
         || !file.ends_with(if tsx { "/page.tsx" } else { "/page.md" })
         || file.split('/').any(|p| {
             p.is_empty()
@@ -1023,7 +1029,15 @@ fn sync_page(
         let Some(source) = local.as_deref() else {
             return conflict("local TSX file is missing");
         };
-        updated = match apply_overrides(source, overrides)? {
+        if component && !components::imported_by_page(root, file) {
+            return conflict("no page of this checkout imports the file");
+        }
+        let patched = if component {
+            components::apply_overrides(file, source, overrides)
+        } else {
+            apply_overrides(source, overrides)
+        };
+        updated = match patched? {
             // A fresh checkout may already contain the edits. Do not mark unrelated
             // local code as a trusted base for a subsequent pull.
             WritebackResult::Unchanged => return Ok(()),
@@ -1074,7 +1088,11 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
     let root = crate::layout::Layout::from_project(project)
         .map_err(|e| e.message)?
         .root_path(project);
-    let tsx = if schema["pageSyncTsx"] == true { "&tsx=1" } else { "" };
+    let tsx = match (schema["pageSyncTsx"] == true, schema["pageSyncComponents"] == true) {
+        (true, true) => "&tsx=1&components=1",
+        (true, false) => "&tsx=1",
+        _ => "",
+    };
     let mut after = 0;
     loop {
         let page = client
@@ -2209,6 +2227,51 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_can_name_only_component_files_that_pages_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let root = project.join("sp");
+        let write = |file: &str, source: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        };
+        let text = "export function A() { return <p>Text</p>; }\n";
+        write(
+            "app/page.tsx",
+            "import { A } from \"../components/a\"; export default () => <A />;",
+        );
+        write("components/a.tsx", text);
+        write("components/unused.tsx", text);
+        std::fs::write(project.join("outside.tsx"), text).unwrap();
+        let pull = |kind: &str, file: &str| {
+            let record = json!({ "kind": kind, "file": file, "base": crate::editable_tsx::source_hash(text),
+                "overrides": { "text_1": "Changed" } });
+            let mut report = Report::new(project);
+            let result = sync_page(project, &root, "site", &record, false, &mut report);
+            (result.is_ok(), report.conflicts.len())
+        };
+        for file in [
+            "../outside.tsx",
+            "/etc/a.tsx",
+            "app/page.tsx",
+            "node_modules/a.tsx",
+            "_generated/a.ts",
+            "components/a.css",
+        ] {
+            assert_eq!(pull("tsx-file", file), (false, 0), "{file}");
+        }
+        assert_eq!(pull("tsx", "components/a.tsx"), (false, 0));
+        assert_eq!(pull("other", "components/a.tsx"), (false, 0));
+        assert_eq!(pull("tsx-file", "components/unused.tsx"), (true, 1));
+        assert_eq!(pull("tsx-file", "components/a.tsx"), (true, 0));
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        assert_eq!(read("components/a.tsx"), text.replace("Text", "Changed"));
+        assert_eq!(read("components/unused.tsx"), text);
+        assert_eq!(std::fs::read_to_string(project.join("outside.tsx")).unwrap(), text);
+    }
 
     #[test]
     fn tsx_exports_cannot_write_other_files_or_supply_executable_source() {

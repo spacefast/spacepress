@@ -2048,6 +2048,7 @@ pub fn document(schema: &Schema) -> Value {
             .params([
                 query("after", "Page offset from the previous result.", json!({ "type": "integer", "minimum": 0 })),
                 query("tsx", "When pageSyncTsx is advertised, pass 1 on every request to accept TSX edits. Otherwise pending TSX edits return 409 tsx_sync_required.", json!({ "type": "integer", "const": 1 })),
+                query("components", "When pageSyncComponents is advertised, pass 1 with tsx=1 to accept edits to text in component files. Otherwise they return 409 tsx_sync_required.", json!({ "type": "integer", "const": 1 })),
             ])
             .errors(&[409])
             .ok(200, envelope("Edited source files.", json!({
@@ -2057,7 +2058,7 @@ pub fn document(schema: &Schema) -> Value {
                         { "type": "object", "required": ["file", "base", "source"],
                           "properties": { "file": { "type": "string" }, "base": { "type": ["string", "null"] }, "source": { "type": "string" } } },
                         { "type": "object", "required": ["kind", "file", "base", "overrides"],
-                          "properties": { "kind": { "const": "tsx" }, "file": { "type": "string" }, "base": { "type": "string" }, "overrides": { "type": "object" } } }
+                          "properties": { "kind": { "enum": ["tsx", "tsx-file"], "description": "A page.tsx file, or a component file that pages import." }, "file": { "type": "string" }, "base": { "type": "string" }, "overrides": { "type": "object" } } }
                     ]
                 } }, "next": { "type": ["integer", "null"] } }
             }))));
@@ -2072,6 +2073,7 @@ pub fn document(schema: &Schema) -> Value {
             "liveMarkdown": { "type": "boolean", "description": "Whether the site supports live Markdown sync." },
             "pageSync": { "type": "boolean", "description": "Whether this caller can check for page edits." },
             "pageSyncTsx": { "type": "boolean", "description": "Whether this caller can request TSX field edits with tsx=1." },
+            "pageSyncComponents": { "type": "boolean", "description": "Whether this caller can request edits to text in component files with components=1." },
             "locales": { "type": ["object", "null"] }, "media": { "type": "object" }, "files": { "type": "object" }, "auth": { "type": "object" },
             "kinds": { "type": "object", "description": "Each kind by name: the WordPress route behind it, its fields, relations and access rules." },
             "globals": { "type": "object" }, "actions": { "type": "object" },

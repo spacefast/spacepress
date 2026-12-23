@@ -218,7 +218,7 @@ function ReferenceField({
 
   const selected = scalar(value);
   const choices = options.kind === "ready" && search === (query ?? "") ? options.value : [];
-  // Closing a search reloads page one, which may never include the picked row.
+  // Closing a search or reopening reloads page one, which may never include the picked row.
   // Only keep the label for this value and source, and prefer fresher results.
   const retained =
     picked?.client === client &&
@@ -229,8 +229,8 @@ function ReferenceField({
       : undefined;
   const match = choices.find((o) => o.value === selected);
   if (picked && !retained) setPicked(undefined);
-  else if (picked && match && match.label !== picked.option.label) {
-    setPicked({ ...picked, option: match });
+  else if (match && match.label !== retained?.label) {
+    setPicked({ client, reference: column.reference, option: match });
   }
   const selectedOption = match ?? retained ??
     (value != null ? { value: selected, label: `#${selected} (current)` } : null);
@@ -257,11 +257,9 @@ function ReferenceField({
           else if (reason === "clear-press") setQuery(null);
         }}
         onOpenChange={(open) => {
-          if (!open) return setQuery(null);
+          if (!open) setQuery(null);
           // Records and media can be added after the form loads, so ask again.
-          // Keep the selected label while the new list is on its way.
-          if (match) setPicked({ client, reference: column.reference, option: match });
-          setOpened((count) => count + 1);
+          else setOpened((count) => count + 1);
         }}
         onValueChange={(next, details) => {
           if (details.reason === "escape-key") return details.cancel();

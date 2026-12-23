@@ -34,7 +34,7 @@ The caller's random `uploadId` names the upload, so it exists before the first a
 stored beside the file. It is a secret: with it, someone signed out gets the stored file back. So it travels
 in a header, never in an address, which servers log. The site keeps only its hash, and that hash is the
 upload's address, which alone only says where the upload stands. Adding a part or cancelling takes the secret,
-or the account that began the upload. A row in `sp__uploads` holds the account, size
+or the account that began the upload. So someone signed out must send an `uploadId`; an account may leave it out. A row in `sp__uploads` holds the account, size
 and received bytes; its row lock (SQLite: the write transaction) lets one worker write at a time, and
 the part, the stored file and the finished mark commit together. A failed commit costs one part. A row
 instead of `flock()` also works when PHP runs on several machines with shared files.
@@ -52,9 +52,9 @@ else at the end, because a part of a JSON or Office file does not show its type.
 ## Unfinished parts
 
 They live in the private files directory, never in a public path. One visitor has at most 500 unfinished
-uploads and 2.5 GiB, one site 10 GiB (`sp_uploads_partial_bytes`); a single upload is always allowed.
-Visitors without an account of their own, guests included, share half of the site's room, so they cannot take
-the rest from people who have one. When there is no room and nothing was sent, the client sends the file as
+uploads and 2.5 GiB, one site 10 GiB (`sp_uploads_partial_bytes`). A single upload may pass its visitor's
+share, never the site's room. Visitors without an account of their own, guests included, stay within half of the
+site's room, so people who have one keep the rest. When there is no room and nothing was sent, the client sends the file as
 one request.
 
 What is stored never exceeds a quota: the commit checks it under the quota lock, for every kind of upload.

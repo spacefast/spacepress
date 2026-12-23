@@ -308,6 +308,13 @@ eq(
 	array( array( 403, 'forbidden' ), array( 403, 'forbidden' ), array( 403, 'forbidden' ), 16 )
 );
 eq( 'who began it can', upload_send( 'DELETE', upload_url( 'files/open', $theirs ), array( 'Tus-Resumable' => '1.0.0', 'Idempotency-Key' => $theirs ) )['status'], 204 );
+$unnamed = static fn ( string $route, array $as ): array => upload_send( 'POST', "$route/tus", $as + array( 'Tus-Resumable' => '1.0.0', 'Upload-Length' => (string) strlen( $text ) ) );
+$rows    = static fn (): int => (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}sp__uploads' );
+$before  = $rows();
+$nobody  = $unnamed( 'files/open', array() );
+eq( 'someone signed out names the upload, or could not continue it', array( $brief( $nobody ), str_contains( (string) $nobody['detail'], 'uploadId' ), $rows() - $before ), array( array( 400, 'invalid_input' ), true, 0 ) );
+$mine = $unnamed( 'files/docs', $alice );
+eq( 'an account needs no name for it', array( $mine['status'], upload_send( 'PATCH', "files/docs/tus/{$mine['data']['id']}", upload_part_headers( $alice, 0, $text ), $text )['data']['file']['size'] ?? null ), array( 201, strlen( $text ) ) );
 $owned = $id();
 upload_begin( 'files/docs', $owned, $text, $alice );
 eq( 'an account proves whose upload it is without the secret', upload_send( 'PATCH', upload_url( 'files/docs', $owned ), upload_part_headers( $alice, 0, $text ), $text )['data']['file']['size'] ?? null, strlen( $text ) );
@@ -371,6 +378,28 @@ $gail = $wp->browserSession( 'gail' );
 $hers = $id();
 upload_begin( 'files/open', $hers, $sixty, $gail );
 eq( 'guests share that half with them', array( upload_part( 'files/open', $hers, 0, substr( $sixty, 0, 49 ), $gail )['status'], $brief( upload_begin( 'files/open', $id(), $sixty, $from( '10.1.0.9' ) ) ), upload_begin( 'files/docs', $id(), $sixty, $alice )['status'] ), array( 204, array( 429, 'too_many_uploads' ), 201 ) );
+// The site's room holds for everyone together, whoever comes first. All begin before a byte is there.
+$people = array( $alice, $bob, $basic( 'sub' ) );
+$others = array( $from( '10.1.0.5' ), $from( '10.1.0.6' ) );
+$held   = static fn (): int => (int) $wp->scalar( 'SELECT COALESCE(SUM(received), 0) FROM {prefix}sp__uploads WHERE resultId IS NULL' );
+$fill   = static function ( array $order ) use ( $wp, $id, $held ): array {
+	$wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
+	$bytes = str_repeat( 'm', 46 );
+	$begun = array();
+	foreach ( $order as $as ) {
+		$upload = $id();
+		upload_begin( 'files/open', $upload, $bytes, $as );
+		$begun[] = array( $upload, $as );
+	}
+	$codes = array_map( static fn ( array $one ): int => upload_part( 'files/open', $one[0], 0, substr( $bytes, 0, 45 ), $one[1] )['status'], $begun );
+
+	return array( $codes, $held() );
+};
+eq( 'visitors get no more than what people with an account left of the site', $fill( array( ...$people, ...$others ) ), array( array( 204, 204, 204, 204, 429 ), 180 ) );
+eq( 'and people with an account no more than what visitors left', $fill( array( ...$others, ...$people ) ), array( array( 204, 204, 204, 204, 429 ), 180 ) );
+$wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
+$alone = static fn ( int $size, array $as ): int => upload_begin( 'files/open', $id(), 'x', $as, size: $size )['status'];
+eq( "one file alone may pass a visitor's share, never the visitors' half or the site's room", array( $alone( 100, $others[0] ), $alone( 101, $others[0] ), $alone( 200, $alice ), $alone( 201, $alice ) ), array( 201, 429, 201, 429 ) );
 delete_option( 'sp_test_partial_bytes' );
 $wp->exec( 'DELETE FROM {prefix}sp__uploads WHERE resultId IS NULL' );
 $empties = static function ( string $label, int $count, int $expires ) use ( $wp ): void {

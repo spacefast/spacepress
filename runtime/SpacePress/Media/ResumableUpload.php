@@ -143,6 +143,10 @@ final class ResumableUpload {
 	private static function create( UploadTarget $target, Viewer $viewer, array $headers ): Response {
 		$size = self::integer( $headers['upload-length'] ?? null ) ?? throw new HttpError( 400, 'invalid_input', 'Send the file size as Upload-Length' );
 		$meta = self::metadata( $headers['upload-metadata'] ?? '' );
+		if ( ! isset( $meta['uploadId'] ) && 0 === self::user( $viewer ) ) {
+			// Only this id proves later whose upload it is, so one the site made up would strand it.
+			throw new HttpError( 400, 'invalid_input', 'Send an uploadId of 22 to 64 random letters, digits, "-" or "_" in Upload-Metadata' );
+		}
 		$name = $meta['uploadId'] ?? bin2hex( random_bytes( 16 ) );
 		if ( ! self::valid( $name ) ) {
 			throw HttpError::invalidInput( 'An upload id is 22 to 64 random letters, digits, "-" or "_"', '/uploadId' );
@@ -395,17 +399,12 @@ final class ResumableUpload {
 		)[0];
 		$mine  = $received + $more;
 		$limit = (int) apply_filters( 'sp_uploads_partial_bytes', self::SITE_BYTES );
-		$half  = intdiv( $limit, 2 );
-		$open  = (int) $other['open'];
-		foreach ( array(
-			array( (int) $other['own'], intdiv( $limit, 4 ) ),
-			// Whatever visitors without an account of their own have sent, people with one keep half the room.
-			$row['open'] ? array( $open, $half ) : array( (int) $other['site'] - $open + min( $open, $half ), $limit ),
-		) as [$used, $most] ) {
-			// One upload alone may be larger than the limit.
-			if ( $used > 0 && $used + $mine > $most ) {
-				throw self::busy();
-			}
+		$own   = (int) $other['own'];
+		// Visitors without an account of their own stay within half of the site's room, so people with one keep the rest.
+		if ( (int) $other['site'] + $mine > $limit || ( $row['open'] && (int) $other['open'] + $mine > intdiv( $limit, 2 ) )
+			// One upload alone may be larger than its visitor's share.
+			|| ( $own > 0 && $own + $mine > intdiv( $limit, 4 ) ) ) {
+			throw self::busy();
 		}
 		// A row without a size was made by this request: a begun upload always goes on.
 		if ( (int) $other['n'] >= self::MAX_UNFINISHED || ( 0 === $row['size'] && (int) $other['begun'] >= self::MAX_EMPTY ) ) {

@@ -617,6 +617,11 @@ eq(
 eq( 'and a global added at runtime is a global', array_keys( $d['globals']['banner']['fields'] ?? array() ), array( 'text', 'on' ) );
 $tables           = static fn (): array => array_merge( ...array_map( 'array_values', $GLOBALS['wp']->sql( 'SHOW TABLES' ) ) );
 check( 'no SQL table was created for either', array_filter( $tables(), static fn ( string $t ): bool => str_contains( $t, 'sp_events' ) || str_contains( $t, 'banner' ) ) === array(), $tables() );
+foreach ( array( 'arrayBuffer', 'abortSignal', 'spacePressUploadOptions', 'spacePressUploadProgress', 'spacePressUploadRequest', 'spacePressUploadSend' ) as $name ) {
+	// 1.0 let a global have these names, which the client's upload code uses since.
+	$stored = array( 'fields' => array( 'on' => array( 'type' => 'boolean', 'notNull' => true, 'default' => array( 'value' => false ) ) ) );
+	eq( "a stored global named $name stays", outcome( static fn () => \SpacePress\RuntimeSchema\Kinds::global( $name, $stored ) ), array( 'status' => 200 ) );
+}
 [$status, $event] = http(
 	'POST',
 	"$api/events",

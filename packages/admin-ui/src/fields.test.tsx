@@ -1,5 +1,5 @@
 import { lazy } from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { SpacepressAdminClient, type AdminRequest } from "./client.js";
@@ -189,27 +189,20 @@ test("one picture can't be changed while another uploads", async () => {
   await waitFor(() => expect(saved).toEqual([{ cover: null }]));
 });
 
-test("required links, pictures and lists are asked for on saving, and an empty list is an answer", async () => {
-  const required = { notNull: true };
+test("a missing required link or picture is left to the server, which may fill it", async () => {
   const { saved, save } = edit(
     {
-      cover: { type: "media", ...required },
-      mood: { type: "integer", references: { collection: "moods", column: "id" }, ...required },
-      moodIds: { ...moodIds, ...required },
-      stops: { type: "repeater", fields: { name: { type: "text" } }, ...required },
-      photos: { type: "mediaList", ...required, default: { value: [] } },
+      name: { type: "text" },
+      cover: { type: "media", notNull: true },
+      owner: { type: "integer", references: { collection: "moods", column: "id" }, notNull: true },
+      moodIds: { ...moodIds, notNull: true },
     },
     {},
     false,
   );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Trip" } });
   await save();
-  expect(await screen.findAllByText("Required.")).toHaveLength(4);
-  expect(saved).toEqual([]);
-  cleanup();
-
-  const empty = edit({ moodIds: { ...moodIds, ...required } }, { moodIds: [] }, false);
-  await empty.save();
-  await waitFor(() => expect(empty.saved).toEqual([{ moodIds: [] }]));
+  await waitFor(() => expect(saved).toEqual([{ name: "Trip" }]));
 });
 
 test("a required time is shown in local time, and is asked for only on saving", async () => {

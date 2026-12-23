@@ -153,14 +153,12 @@ function draftPaths(tree: FieldTree): Set<string> {
 const isTime = (c: Column) => c.type === "timestamp" || c.type === "datetime";
 const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 
-const UNCHECKED = ["timestamp", "datetime", "richText", "media", "mediaList", "file", "refList", "repeater", "blocks"];
-/** Whether the browser itself asks for a missing value. It can't where the control is not an input. */
-const browserChecks = (c: Column) => !UNCHECKED.includes(c.type) && !c.reference && !c.multiple;
-
 /** What the schema's rules find wrong with a value, as the server would. */
 function problemWith(c: Column, value: unknown, complete: boolean): string | undefined {
   if (value === null || value === undefined || value === "") {
-    return complete && c.required && !browserChecks(c) ? "Required." : undefined;
+    // The browser asks for the other required inputs. A missing link, file or list is left to
+    // the server: a hook there can fill it, such as an owner, and the schema doesn't say so.
+    return complete && c.required && (isTime(c) || c.type === "richText") ? "Required." : undefined;
   }
   const { min, max } = c;
   if (typeof value === "number" && (c.type === "integer" || c.type === "real")) {

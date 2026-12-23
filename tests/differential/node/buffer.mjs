@@ -184,6 +184,49 @@ export function bufferInts() {
   return [writes, [...b], reads, errors];
 }
 
+export function bufferVariableInts() {
+  const out = [];
+  for (const sign of ["Int", "UInt", "Uint"]) for (const order of ["LE", "BE"]) for (const n of [1, 2, 3, 4, 5, 6]) {
+    const max = 2 ** (sign === "Int" ? 8 * n - 1 : 8 * n) - 1;
+    const min = sign === "Int" ? -max - 1 : 0;
+    for (const value of [min, max, min - 1, max + 1, 42, 1.7, "9", NaN, 1e20, -Infinity]) {
+      const b = Buffer.alloc(8, 0xaa);
+      out.push([caught(() => b[`write${sign}${order}`](value, 1, n)), b.toString("hex"), b[`read${sign}${order}`](1, n)]);
+    }
+    const b = Buffer.alloc(8, 0xfe);
+    for (const offset of [0, 8 - n, 9 - n, -1, 1.5, "1"]) {
+      out.push(caught(() => b[`read${sign}${order}`](offset, n)), caught(() => b[`write${sign}${order}`](1, offset, n)));
+    }
+  }
+  for (const n of [0, 7, 1.5, "3", undefined]) out.push(caught(() => Buffer.alloc(8).readIntLE(0, n)), caught(() => Buffer.alloc(8).writeUIntBE(1, 0, n)));
+  return out;
+}
+
+export function bufferWriteBigInt64() {
+  const out = [];
+  const values = [0n, -1n, 2n ** 63n - 1n, 2n ** 63n, -(2n ** 63n), -(2n ** 63n) - 1n, 2n ** 64n - 1n, 2n ** 64n, 10n ** 30n, 0x0102030405060708n, 1];
+  for (const method of ["writeBigInt64LE", "writeBigInt64BE", "writeBigUInt64LE", "writeBigUInt64BE", "writeBigUint64LE", "writeBigUint64BE"]) {
+    for (const value of values) {
+      const b = Buffer.alloc(10, 0xaa);
+      out.push([caught(() => b[method](value, 1)), b.toString("hex")]);
+    }
+    out.push(Buffer.alloc(8)[method](7n), caught(() => Buffer.alloc(8)[method](7n, 1)));
+  }
+  return out;
+}
+
+export function dataViewBigInt64() {
+  const out = [];
+  for (const little of [undefined, false, true]) for (const type of ["BigInt64", "BigUint64"]) {
+    for (const value of [0n, -1n, 2n ** 63n, -(2n ** 63n), 2n ** 64n + 2n, -(10n ** 30n), "0x10", 1]) {
+      const bytes = Buffer.alloc(10, 0xaa);
+      const view = new DataView(bytes.buffer, bytes.byteOffset + 1, 8);
+      out.push([caught(() => view[`set${type}`](0, value, little)) ?? null, bytes.toString("hex"), String(view[`get${type}`](0, little)), caught(() => view[`get${type}`](1, little))]);
+    }
+  }
+  return out;
+}
+
 export function bufferMethods() {
   const w = Buffer.alloc(6);
   const writes = [w.write("héllo", 1), [...w], w.write("ff", 0, "hex"), w.write("abc", 4, 1), w.write("x", "latin1")];

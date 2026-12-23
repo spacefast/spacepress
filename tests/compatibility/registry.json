@@ -310,7 +310,7 @@
       "code": "F4001",
       "fixture": "tests/fixtures/reject-shared-array-buffer",
       "message": "`SharedArrayBuffer` isn't supported",
-      "guidance": "PHP requests share no memory between threads, so SharedArrayBuffer and Atomics have no meaning. Use ArrayBuffer. BigInt64Array and BigUint64Array are refused the same way; use DataView getUint32/setUint32 pairs."
+      "guidance": "PHP requests share no memory between threads, so SharedArrayBuffer and Atomics have no meaning. Use ArrayBuffer. BigInt64Array and BigUint64Array are refused the same way; use DataView getBigUint64/setBigUint64."
     },
     {
       "id": "build-time-clock",

@@ -49,7 +49,7 @@ impl Compiler<'_, '_> {
             return err_help(
                 span,
                 format!("`{name}` isn't supported"),
-                "use a DataView with getUint32/setUint32 pairs, or a Uint8Array",
+                "use a DataView with getBigUint64/setBigUint64, or a Uint8Array",
             );
         }
         if !self.in_javascript() && !crate::eval::TYPED_BINARY_GLOBALS.contains(&name) {

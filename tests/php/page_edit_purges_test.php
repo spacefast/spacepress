@@ -303,13 +303,18 @@ $GLOBALS['batcache'] = new stdClass();
 $listener            = array( \SpacePress\Wp\PageCaches::class, 'purge' );
 add_action( 'sp_purge_urls', $listener );
 $option = 'option:sp_shop_tsx_' . hash( 'sha256', 'offers' );
+// Batcache keys a page without its query: its variants are one copy, and count once.
+foreach ( range( 1, 120 ) as $n ) {
+	$site->exec( "INSERT INTO {prefix}sp__app_reads (`kind`, `item`, `url`, `seenAt`) VALUES ('kind', '*', ?, ?)", array( "/offers/?page=$n", gmdate( 'Y-m-d\TH:i:s.000\Z' ) ) );
+}
 foreach ( range( 1, 101 ) as $n ) {
 	$site->exec( "INSERT INTO {prefix}sp__app_reads (`kind`, `item`, `url`, `seenAt`) VALUES (?, '*', ?, ?)", array( $option, "/shows/$n/", gmdate( 'Y-m-d\TH:i:s.000\Z' ) ) );
 }
 $paths = $purged( static fn () => $edit( 'offers', 'Shown everywhere' ) );
 eq( 'the host is told to purge everything', $paths, array( '/*' ) );
 eq( 'Batcache clears the edited page and its twin', array_values( array_intersect( array( "$url/offers/", "$url/offers.md" ), $cleared ) ), array( "$url/offers/", "$url/offers.md" ) );
-check( 'and pages that show the text', in_array( "$url/shows/1/", $cleared, true ), $cleared );
+check( 'and pages that show the text', array() === array_diff( array( "$url/shows/1/", "$url/shows/90/" ), $cleared ), $cleared );
+eq( 'each once', count( array_unique( $cleared ) ), count( $cleared ) );
 check( 'but no more than one announcement may name', count( $cleared ) <= \SpacePress\Wp\Purges::PURGE_LIMIT, count( $cleared ) );
 
 // The same when the read index can't be read.

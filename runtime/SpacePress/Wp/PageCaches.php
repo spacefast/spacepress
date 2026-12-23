@@ -156,7 +156,8 @@ final class PageCaches {
 
 	/**
 	 * A whole-host purge is about to go out in place of these paths, the written page's own first:
-	 * Batcache can't clear a whole site, so it clears them.
+	 * Batcache can't clear a whole site, so it clears the first PURGE_LIMIT pages of them, each once:
+	 * it keeps one copy of a page, whatever its query.
 	 *
 	 * @param list<string> $paths root-relative
 	 */
@@ -165,8 +166,9 @@ final class PageCaches {
 			return;
 		}
 		$origin = self::origin();
-		foreach ( $paths as $path ) {
-			batcache_clear_url( self::batcache_url( $origin . $path ) );
+		$urls   = array_unique( array_map( static fn ( string $path ): string => self::batcache_url( $origin . $path ), $paths ) );
+		foreach ( array_slice( $urls, 0, Purges::PURGE_LIMIT ) as $url ) {
+			batcache_clear_url( $url );
 		}
 	}
 

@@ -43,8 +43,8 @@ final class ContentPages {
 	private const HISTORY = 8;
 
 	private static ?self $instance = null;
-	/** @var array<int, string> post id => route id, for this build's routes */
-	private ?array $byPost = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** @var array<int, array<int, string>> blog id => post id => route id, for this build's routes */
+	private array $byPost = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** {@see build()}: the pages are fixed for the instance. */
 	private ?string $build = null;
 
@@ -159,7 +159,7 @@ final class ContentPages {
 			fn (): bool => in_array( $this->build(), $this->state( true )['builds'], true ),
 			fn () => $this->apply(),
 		);
-		$this->byPost = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		unset( $this->byPost[ get_current_blog_id() ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	private function apply(): void {
@@ -465,16 +465,17 @@ final class ContentPages {
 	}
 
 	private function routeOf( int $post ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( null === $this->byPost ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->byPost = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$blog = get_current_blog_id();
+		if ( ! isset( $this->byPost[ $blog ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->byPost[ $blog ] = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			foreach ( $this->state()['pages'] as $route => $entry ) {
 				if ( isset( $this->pages[ $route ] ) ) {
-					$this->byPost[ (int) $entry['post'] ] = (string) $route; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					$this->byPost[ $blog ][ (int) $entry['post'] ] = (string) $route; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				}
 			}
 		}
 
-		return $this->byPost[ $post ] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		return $this->byPost[ $blog ][ $post ] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	/** The real Page identity behind a content route, also needed by native block integrations. */

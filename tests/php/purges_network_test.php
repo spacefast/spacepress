@@ -12,6 +12,7 @@ require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 use SpacePress\Render\Cache;
+use SpacePress\Wp\ContentPages;
 use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\Purges;
 
@@ -36,9 +37,25 @@ $site = wpSite(
 						'editing' => 'tsx',
 						'guards'  => array(),
 					),
+					array(
+						'id'         => 'faq',
+						'pattern'    => '/faq',
+						'page'       => 'app/faq/page.md',
+						'handler'    => null,
+						'layouts'    => array(),
+						'error'      => null,
+						'styles'     => array(),
+						'kind'       => null,
+						'editing'    => 'page',
+						'contentKey' => '/faq',
+						'guards'     => array(),
+					),
 				),
 				'routeIndex'  => array(
-					'literal'         => array( '/offers' => 0 ),
+					'literal'         => array(
+						'/offers' => 0,
+						'/faq'    => 1,
+					),
 					'dynamic'         => array(),
 					'dynamicSpecs'    => array(),
 					'dynamicByPrefix' => array(),
@@ -46,6 +63,16 @@ $site = wpSite(
 				),
 				'purgeRoutes' => array(),
 				'reserved'    => array( 'wp-admin', 'wp-json' ),
+				'content'     => array(
+					'/faq' => array(
+						'path'        => '/faq',
+						'slug'        => 'faq',
+						'title'       => 'Questions',
+						'description' => null,
+						'status'      => 'publish',
+						'digest'      => hash( 'sha256', 'faq' ),
+					),
+				),
 				'editableTsx' => array(
 					'offers' => array(
 						'route'      => 'offers',
@@ -71,10 +98,31 @@ $site = wpSite(
 						'search'    => null,
 						'methods'   => array(),
 					),
+					'app/faq/page.md'     => array(
+						'component' => 'faq_page',
+						'metadata'  => null,
+						'guard'     => null,
+						'signature' => null,
+						'search'    => null,
+						'methods'   => array(),
+					),
 				),
 			),
 		),
-		'functions' => "function offers_page(): \\SpacePress\\Html { return \\SpacePress\\Html::raw( '<h1>Offers</h1>' ); }",
+		'functions' => <<<'PHP'
+function offers_page(): \SpacePress\Html { return \SpacePress\Html::raw( '<h1>Offers</h1>' ); }
+function faq_page(): \SpacePress\Html { return \SpacePress\Wp\ContentPages::html( '/faq' ); }
+PHP,
+		'muPlugins' => array(
+			// The build's page.md bodies, which the fixture builder does not write.
+			'content' => <<<'PHP'
+<?php
+$content = WP_PLUGIN_DIR . '/spacepress-app-shop/sp/app/content.php';
+if ( is_dir( dirname( $content ) ) && ! is_file( $content ) ) {
+	file_put_contents( $content, "<?php return array( '/faq' => 'Answers' );" );
+}
+PHP,
+		),
 	)
 );
 wp_set_current_user( 1 );
@@ -98,6 +146,7 @@ add_action(
 );
 $option = 'option:sp_shop_tsx_' . hash( 'sha256', 'offers' );
 $ids    = array();
+$faqs   = array();
 // Each site's page, and one page of its own that shows the same text.
 foreach ( array(
 	1       => '/first-only/',
@@ -109,7 +158,19 @@ foreach ( array(
 	\SpacePress\Wp\Runtime::applySystemTables();
 	$site->plugin()->app();
 	$ids[ $blog ] = EditableTsx::ensure_post( 'offers' );
+	if ( $second === $blog ) {
+		// Takes a high ID, so the first site's are free here.
+		wp_insert_post(
+			array(
+				'import_id'  => 1000,
+				'post_title' => 'Draft',
+			)
+		);
+	}
+	ContentPages::install();
+	$faqs[ $blog ] = ContentPages::pageId( '/faq' );
 	check( "site $blog records a page that shows the text", Cache::record( $path, array(), array( $option ) ) );
+	check( "site $blog records a query variant of its page.md page", Cache::record( '/faq/?page=2', array(), array( 'option:other' ), array( 'page' ) ) );
 	restore_current_blog();
 }
 check( 'each site has its own page document', is_int( $ids[1] ) && is_int( $ids[ $second ] ), $ids );
@@ -149,8 +210,7 @@ $seen = $write( static fn () => $edit( $second, 'Summer offers' ) );
 eq( 'an edit of the other site is announced there once', count( $seen[ $home ] ?? array() ), 1 );
 $paths = $seen[ $home ][0] ?? array();
 check( 'with the page and the page that shows its text', in_array( '/offers/', $paths, true ) && in_array( '/second-only/', $paths, true ), $seen );
-$mine = array_merge( array(), ...( $seen[ $first ] ?? array() ) );
-check( 'and none of the looked-up pages on the first', ! in_array( '/second-only/', $mine, true ) && ! in_array( '/first-only/', $mine, true ), $seen );
+eq( 'and nothing on the first', $seen[ $first ] ?? array(), array() );
 
 $seen = $write(
 	static function () use ( $edit, $second ): void {
@@ -160,6 +220,53 @@ $seen = $write(
 );
 check( 'edits of both sites each reach their own pages', in_array( '/first-only/', $seen[ $first ][0] ?? array(), true ) && in_array( '/second-only/', $seen[ $home ][0] ?? array(), true ), $seen );
 check( 'and only those', ! in_array( '/second-only/', $seen[ $first ][0] ?? array(), true ) && ! in_array( '/first-only/', $seen[ $home ][0] ?? array(), true ), $seen );
+
+// The WordPress Page behind a page.md has its own ID on each site.
+check( 'the sites store the page.md page under different IDs', is_int( $faqs[1] ) && is_int( $faqs[ $second ] ) && $faqs[1] !== $faqs[ $second ], $faqs );
+$on    = static function ( int $blog, callable $fn ): mixed {
+	switch_to_blog( $blog );
+	try {
+		return $fn();
+	} finally {
+		restore_current_blog();
+	}
+};
+$title = static fn ( int $blog, int $id, string $title ): mixed => $on(
+	$blog,
+	static fn () => wp_update_post(
+		array(
+			'ID'         => $id,
+			'post_title' => $title,
+		)
+	)
+);
+$seen  = $write( static fn () => eq( 'the first site\'s Page is saved', $title( 1, $faqs[1], 'First answers' ), $faqs[1] ) );
+check( 'a Page saved on the first site purges its variant there', in_array( '/faq/?page=2', $seen[ $first ][0] ?? array(), true ), $seen );
+eq( 'and nothing on the other', $seen[ $home ] ?? array(), array() );
+$seen = $write( static fn () => eq( 'the other site\'s Page is saved', $title( $second, $faqs[ $second ], 'Second answers' ), $faqs[ $second ] ) );
+check( 'a Page saved on the other site purges its variant there', in_array( '/faq/?page=2', $seen[ $home ][0] ?? array(), true ), $seen );
+eq( 'and nothing on the first', $seen[ $first ] ?? array(), array() );
+
+// A Page of the other site that has the ID of the first site's page.md Page.
+$same = $on(
+	$second,
+	static fn () => wp_insert_post(
+		array(
+			'import_id'   => $faqs[1],
+			'post_type'   => 'page',
+			'post_status' => 'publish',
+			'post_title'  => 'Contact',
+		)
+	)
+);
+eq( 'the other site has a Page with that ID', $same, $faqs[1] );
+$seen = $write( static fn () => $title( $second, $same, 'Contact us' ) );
+check( 'saving it purges it', in_array( '/contact/', $seen[ $home ][0] ?? array(), true ), $seen );
+check( 'and not the page.md page', ! in_array( '/faq/?page=2', $seen[ $home ][0] ?? array(), true ), $seen );
+
+// A setting every page shows.
+$seen = $write( static fn () => $on( $second, static fn () => update_option( 'blogname', 'Second shop' ) ) );
+eq( 'the other site\'s title purges that site whole, and only it', $seen, array( $home => array( array( '/*' ) ) ) );
 
 // The other site's read index can't be read: that site is purged whole, this one is not.
 $table = $GLOBALS['wpdb']->get_blog_prefix( $second ) . 'sp__app_reads';
@@ -171,7 +278,7 @@ $table = $GLOBALS['wpdb']->get_blog_prefix( $second ) . 'sp__app_reads';
 $seen                                = $write( static fn () => $edit( $second, 'Unreadable' ) );
 \SpacePress\Wp\Connection::$observer = null;
 eq( 'a failed lookup purges the other site whole', $seen[ $home ] ?? null, array( array( '/*' ) ) );
-check( 'and leaves the first site alone', ! in_array( '/*', array_merge( array(), ...( $seen[ $first ] ?? array() ) ), true ), $seen );
+eq( 'and leaves the first site alone', $seen[ $first ] ?? array(), array() );
 
 // A plugin's switch_blog listener throws once the edit has committed.
 $throws = static function ( int $to, int $from, string $context ) use ( $site, $second ): void {

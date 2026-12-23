@@ -561,6 +561,14 @@ check(
 	'Editing::pages_relevant() does not emit NOT IN SQL',
 	count( array_filter( $rel_sql, static fn ( string $q ): bool => str_contains( $q, 'NOT IN' ) ) ) === 0
 );
+// An owner who picks the sample page as the front page or posts page wants it public.
+eq( 'the installer sample page is untouched', Editing::untouched_starter_page( get_post( 2 ) ), true );
+foreach ( array( 'page_on_front', 'page_for_posts' ) as $option ) {
+	$chosen = get_option( $option );
+	update_option( $option, 2 );
+	eq( "a sample page chosen as $option is the owner's", Editing::untouched_starter_page( get_post( 2 ) ), false );
+	update_option( $option, $chosen );
+}
 $native_page = wp_insert_post(
 	array(
 		'post_type'   => 'page',

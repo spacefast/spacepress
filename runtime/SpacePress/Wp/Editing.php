@@ -360,27 +360,48 @@ final class Editing {
 		);
 	}
 
+	/**
+	 * Whether a Page is the installer's own, the sample page (#2) or the privacy policy draft (#3), and
+	 * nobody has saved it since (no later modification date and no revision) or chosen it as the front
+	 * page or posts page. The titles are the ones of the language WordPress runs in now: a site
+	 * installed in another language keeps its sample page.
+	 */
+	public static function untouched_starter_page( ?\WP_Post $post ): bool {
+		if ( null === $post || 'page' !== $post->post_type || $post->post_modified_gmt !== $post->post_date_gmt ) {
+			return false;
+		}
+		$starter = match ( $post->ID ) {
+			2       => __( 'sample-page' ) === $post->post_name && __( 'Sample Page' ) === $post->post_title,
+			3       => 'draft' === $post->post_status && __( 'Privacy Policy' ) === $post->post_title
+				&& (int) get_option( 'wp_page_for_privacy_policy' ) === $post->ID,
+			default => false,
+		};
+		$chosen = array( (int) get_option( 'page_on_front' ), (int) get_option( 'page_for_posts' ) );
+		return $starter && ! in_array( $post->ID, $chosen, true ) && array() === wp_get_post_revisions(
+			$post,
+			array(
+				'numberposts'   => 1,
+				'fields'        => 'ids',
+				'check_enabled' => false,
+			)
+		);
+	}
+
 	public static function pages_relevant( Plugin $plugin ): bool {
 		$app = $plugin->schema->app();
 		if ( null === $app || ! empty( $app['content'] ) ) {
 			return true;
 		}
 		global $wpdb;
-		$privacy = (int) get_option( 'wp_page_for_privacy_policy' );
-		$found   = $wpdb->get_var(
+		$found = $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = 'page'"
 				. " AND p.post_status IN ('publish', 'draft', 'future', 'pending', 'private')"
 				. " AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key = %s)"
-				. " AND NOT (((p.ID = 2 AND p.post_name = %s AND p.post_title = %s) OR (p.ID = 3 AND p.ID = %d AND p.post_status = 'draft' AND p.post_title = %s))"
-				. ' AND p.post_modified_gmt = p.post_date_gmt'
-				. " AND NOT EXISTS (SELECT 1 FROM {$wpdb->posts} r WHERE r.post_parent = p.ID AND r.post_type = 'revision'))"
-				. ' LIMIT 1',
+				. ' AND p.ID <> %d AND p.ID <> %d LIMIT 1',
 				RoutePages::OWNER,
-				__( 'sample-page' ),
-				__( 'Sample Page' ),
-				$privacy,
-				__( 'Privacy Policy' )
+				self::untouched_starter_page( get_post( 2 ) ) ? 2 : 0,
+				self::untouched_starter_page( get_post( 3 ) ) ? 3 : 0
 			)
 		);
 

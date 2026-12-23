@@ -458,7 +458,10 @@ fn app_router_serves_pages_on_wordpress() {
             "comment": [500, false], "close": [500, false], "both": [500, false],
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
-            "ogImage": [500, false], "inherited": true,
+            "ogImage": [500, false], "lang": [500, false], "inherited": true,
+            "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
+            "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
+            "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
             "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
         })
     );
@@ -1947,6 +1950,7 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         ),
         ("{ robots: { noarchive: true } }", "`metadata.robots` must be"),
         ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
+        ("{ lang: [\"en\", \"es\"] }", "`metadata.lang` must be a string"),
         ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
         (
             "{ scripts: [\"//evil.example/a.js\"] }",
@@ -5361,6 +5365,7 @@ fn live_regions_answer_page_reads() {
             "after draft": "unchanged",
             // A page that read nothing has no counters: it renders and compares.
             "no reads": { "0": "changed", "1": "unchanged", "rendered": 1 },
+            "picture": ["unchanged", true],
             "guarded anonymous": "error 401 unauthenticated",
             "missing region": "error 404 not_found",
             "not a page": "error 404 not_found",
@@ -6790,6 +6795,25 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
         image::Rgba([x as u8, y as u8, (x ^ y) as u8, if x < 12 { 0 } else { 255 }])
     });
     logo.save(project.join("sp/app/logo.png")).unwrap();
+    std::fs::create_dir_all(project.join("public/pictures")).unwrap();
+    std::fs::write(project.join("public/pictures/cover.png"), &png_bytes).unwrap();
+    std::fs::create_dir_all(project.join("sp/app/story")).unwrap();
+    std::fs::write(
+        project.join("sp/app/story/page.tsx"),
+        r#"import { Content } from "spacepress/app";
+import logo from "../logo.png";
+const pictures: Record<string, string> = { logo };
+const story = (logo: string) => `<!-- wp:image --><figure class="wp-block-image"><img class="cover" src="/pictures/cover.png" alt="Cover"/></figure><!-- /wp:image -->
+<p>Words before the next pictures.</p>
+<p><img class="imported" src="${logo}" alt=""></p>
+<p><img class="authored" src="/pictures/cover.png" width="80" height="40" alt=""></p>
+<p><img class="elsewhere" src="https://pictures.example/a.png" alt=""></p>`;
+export default function Story() {
+  return <main><Content value={story(pictures["logo"] ?? "")} /><Content value={`<p><img class="second" src="/pictures/cover.png" alt=""></p>`} /></main>;
+}
+"#,
+    )
+    .unwrap();
     std::fs::write(project.join("sp/app/fonts/inter.woff2"), &woff2_bytes).unwrap();
     std::fs::write(project.join("sp/app/fonts/inter.ttf"), &ttf_bytes).unwrap();
     std::fs::write(project.join("sp/app/note.txt"), "hello raw text").unwrap();
@@ -6899,6 +6923,21 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     assert_eq!(imgs["lazy-img"]["loading"], "lazy");
     assert_eq!(imgs["plain-img"]["width"], "800");
     assert_eq!(imgs["plain-img"]["height"], "400");
+    // Pictures in content: the app's own get their size, and loading stays as WordPress leaves it.
+    let story = &seen["story"];
+    let picture = |class: &str| {
+        let img = &story[class];
+        (
+            img["width"].as_str().unwrap(),
+            img["height"].as_str().unwrap(),
+            img["loading"].as_str().unwrap(),
+        )
+    };
+    assert_eq!(picture("cover"), ("800", "400", ""), "{story}");
+    assert_eq!(picture("imported"), ("192", "192", ""), "{story}");
+    assert_eq!(picture("authored"), ("80", "40", "lazy"), "{story}");
+    assert_eq!(picture("elsewhere"), ("", "", ""), "{story}");
+    assert_eq!(picture("second"), ("800", "400", ""), "{story}");
     assert!(
         imgs["inline-img"]["src"]
             .as_str()
@@ -9041,10 +9080,11 @@ fn static_routes_have_code_owned_pages() {
         (&seen["body class"], &seen["home body class"]),
         (&serde_json::json!(true), &serde_json::json!(true))
     );
-    // The sitemap lists the route once, from the app's pages; core's page sitemap leaves code Pages out.
+    // The sitemap lists the route once, from the app's pages; core's page sitemap leaves out code Pages
+    // and the installer's untouched sample page.
     assert_eq!(
         (&seen["sitemap pages"], &seen["sitemap app"]),
-        (&serde_json::json!(4), &serde_json::json!(4))
+        (&serde_json::json!(3), &serde_json::json!(4))
     );
 }
 
@@ -9856,6 +9896,17 @@ fn native_wordpress_pages_render_inside_react_layouts() {
                 );
             }
         }
+        assert_eq!(
+            app["sample_untouched"],
+            serde_json::json!({ "page": 404, "id": 404, "twin": 404, "sitemap": false, "listed": true }),
+            "the installer's sample page is not public until someone edits it ({kind}): {app}"
+        );
+        assert_eq!(app["sample_chosen"], true, "{kind}: {app}");
+        assert_eq!(
+            app["sample_edited"],
+            serde_json::json!({ "page": 200, "id": 200, "twin": 200, "sitemap": true, "listed": true }),
+            "an edited sample page is a page like any other ({kind}): {app}"
+        );
         for route in ["protected", "wrong_password", "unlocked"] {
             let body = app[route]["body"].as_str().unwrap();
             let cache = app[route]["cache"].as_str().unwrap();

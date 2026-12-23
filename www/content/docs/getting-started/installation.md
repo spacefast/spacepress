@@ -59,7 +59,7 @@ npm run dev
 
 The importer moves App Router and TanStack pages, layouts, loaders and API routes to `sp/`, where they compile to PHP. Pages Router pages stay React. Components that use React hooks or event handlers become [islands](/docs/core/pages-and-islands#react-islands-with-npm-packages). The importer compiles the result and bundles its browser code in a temporary copy first. If something can't be converted, it lists each file and reason and leaves your project as it was.
 
-Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails or you stop the import, your files are put back. To undo a finished import, run `npx create-spacepress@latest --undo-import`. It stops if you've edited the converted files or the lockfile since. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
+Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails or you stop the import, your files are put back. To undo a finished import, run `npx create-spacepress@latest --undo-import`. It stops if you've edited the converted files since. Files a build or a later install wrote move to `.spacepress-import-kept/`, in case some are yours. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
 
 Add `--dry-run` to see the report without changing anything. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
 

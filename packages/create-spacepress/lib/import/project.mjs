@@ -6,7 +6,7 @@ import { uses } from './scope.mjs';
 import { stripFlow } from './types.mjs';
 import { ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
 
-const IGNORED = new Set(['.spacepress-import-backup', 'node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
+const IGNORED = new Set(['.spacepress-import-backup', '.spacepress-import-kept', 'node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
 // Build output at the root. The same names are ordinary route folders further down.
 const BUILT = new Set(['dist', 'build', 'out', 'coverage']);
 const SCRIPT = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts'];

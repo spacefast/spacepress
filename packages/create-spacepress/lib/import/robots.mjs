@@ -1,5 +1,6 @@
 // robots.txt. WordPress always writes its own, which lets every crawler read every page.
-import { effects, evaluate, isFunction, keyOf, property, unwrap } from './ast.mjs';
+import { evaluate, isFunction, keyOf, property, unwrap } from './ast.mjs';
+import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
 
 /** A line that keeps a crawler from something, or says anything WordPress's own file wouldn't. */
 const limits = (line) => {
@@ -7,24 +8,24 @@ const limits = (line) => {
   return Boolean(text) && !/^(user-agent|allow|sitemap|host)\s*:/i.test(text) && !/^disallow\s*:$/i.test(text);
 };
 
-/** The `rules` a robots.ts returns, or null when only running it would tell. */
+/** The `rules` a robots.ts returns, when they are written out in full. Null when anything else could decide them. */
 export function fileRobots({ project }, file) {
-  const { program } = project.module(file);
-  // Code beside the function could change the rules.
-  if (effects(program).length) return null;
-  const scope = project.scope(file);
-  let node = unwrap(program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration);
-  if (node?.type === 'Identifier') node = unwrap(scope(node.name)?.node);
-  if (!isFunction(node)) return null;
-  const body = node.body.type === 'BlockStatement' ? node.body.body : [{ type: 'ReturnStatement', argument: node.body }];
-  if (!body.slice(0, -1).every((item) => item.type === 'VariableDeclaration') || body.at(-1)?.type !== 'ReturnStatement') return null;
-  const value = unwrap(body.at(-1).argument);
-  if (value?.type !== 'ObjectExpression' || !value.properties.every((item) => ['rules', 'sitemap', 'host'].includes(keyOf(item)))) return null;
+  const { program, imports } = project.module(file);
+  const names = importedNames(imports, () => false);
+  let main;
+  const rest = program.body.filter((item) => {
+    const node = item.declaration ?? item;
+    if (item.type === 'ExportDefaultDeclaration') { main ??= unwrap(node); return false; }
+    return !isFunction(node) && !(node.declarations?.length === 1 && isFunction(unwrap(node.declarations[0].init)));
+  });
+  if (main?.type === 'Identifier') main = program.body.flatMap((item) => (item.declaration ?? item).declarations ?? [item.declaration ?? item]).filter((item) => item.id?.name === main.name).map((item) => unwrap(item.init) ?? item)[0];
+  if (imports.some((item) => !item.typeOnly && !item.node?.specifiers?.length) || !simpleStatements(rest.filter((item) => item.type !== 'ImportDeclaration').map((item) => item.declaration ?? item), names)) return null;
+  const value = returned(main, names);
+  if (value?.type !== 'ObjectExpression' || !value.properties.every((item) => item.type === 'ObjectProperty' && ['rules', 'sitemap', 'host'].includes(keyOf(item)))) return null;
   // The sitemap's address is often built from the environment. Only the rules matter here.
+  if (!value.properties.every((item) => keyOf(item) === 'rules' || simple(item.value, names))) return null;
   if (!property(value, 'rules')) return [];
-  // A name declared inside the function isn't the file's own.
-  const local = new Set(body.slice(0, -1).flatMap((item) => item.declarations.map((one) => one.id.name)));
-  const rules = evaluate(property(value, 'rules').value, (name) => local.has(name) || local.has(undefined) ? undefined : scope(name));
+  const rules = evaluate(property(value, 'rules').value, () => undefined);
   return rules && typeof rules === 'object' ? [rules].flat() : null;
 }
 

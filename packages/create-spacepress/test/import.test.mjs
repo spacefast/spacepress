@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { BACKUP, apply, installed, undo } from '../lib/import/apply.mjs';
+import { BACKUP, KEPT, apply, installed, undo } from '../lib/import/apply.mjs';
 import { plan } from '../lib/import/index.mjs';
 
 const exec = promisify(execFile);
@@ -641,8 +641,6 @@ test('undo keeps work done since the import, and clears what a build wrote', asy
     async (dir) => { await mkdir(join(dir, 'pages/old'), { recursive: true }); await writeFile(join(dir, 'pages/old/a.js'), '// new work'); },
     async (dir) => writeFile(join(dir, '.gitignore'), `${await readFile(join(dir, '.gitignore'), 'utf8')}mine\n`),
     async (dir) => mkdir(join(dir, 'pages/old/a.js'), { recursive: true }),
-    // The import's install wrote this lockfile, and then it was edited.
-    async (dir) => writeFile(join(dir, 'package-lock.json'), '{"v":3}'),
   ]) {
     const { dir } = await fresh();
     await change(dir);
@@ -654,7 +652,16 @@ test('undo keeps work done since the import, and clears what a build wrote', asy
   // What `npm run dev` does: the data step rewrites its page, and the build fills its folders.
   await writeFile(join(dir, 'sp/app/old/a/page.tsx'), '// Written by data/build.mjs. Change this page\'s getStaticProps instead.\n');
   for (const folder of ['sp/dist/wp-content', 'public/spacepress-islands', 'sp/_generated']) { await mkdir(join(dir, folder), { recursive: true }); await writeFile(join(dir, folder, 'x'), 'x'); }
-  assert.deepEqual((await undo(dir)).left, []);
+  await mkdir(join(dir, 'public/spacepress-assets'), { recursive: true });
+  await writeFile(join(dir, 'public/spacepress-assets/mine.png'), 'mine');
+  const now = await snapshot(dir);
+  const { left, moved } = await undo(dir);
+  assert.deepEqual(left, []);
+  // Nobody can tell a build's files from someone's own, so none are deleted.
+  assert.deepEqual(moved.sort(), ['public/spacepress-assets', 'public/spacepress-islands', 'sp/_generated', 'sp/app/old/a/page.tsx', 'sp/dist']);
+  const after = await snapshot(dir);
+  for (const file of ['public/spacepress-assets/mine.png', 'sp/app/old/a/page.tsx', 'sp/dist/wp-content/x']) assert.equal(after[`${KEPT}/${file}`], now[file]);
+  await rm(join(dir, KEPT), { recursive: true });
   assert.deepEqual(await snapshot(dir), before);
 });
 
@@ -708,10 +715,10 @@ test('undo keeps an edited lockfile, and removes one the install added', async (
   const before = await snapshot(root);
   await apply(plan(root), root);
   await writeFile(join(root, 'package-lock.json'), '{"mine":true}');
-  await assert.rejects(undo(root), /package-lock\.json.*delete it, and undo brings the old one back/);
-  assert.equal(await readFile(join(root, 'package-lock.json'), 'utf8'), '{"mine":true}');
-  await rm(join(root, 'package-lock.json'));
-  await undo(root);
+  assert.deepEqual((await undo(root)).moved, ['package-lock.json']);
+  assert.equal(await readFile(join(root, KEPT, 'package-lock.json'), 'utf8'), '{"mine":true}');
+  await assert.rejects(undo(root), /no import to undo/);
+  await rm(join(root, KEPT), { recursive: true });
   assert.deepEqual(await snapshot(root), before);
   const { 'package-lock.json': _, ...files } = loading;
   const bare = await app(t, files);
@@ -719,8 +726,20 @@ test('undo keeps an edited lockfile, and removes one the install added', async (
   await apply(plan(bare), bare);
   await writeFile(join(bare, 'package-lock.json'), '{"v":2}');
   await installed(bare);
-  await undo(bare);
+  assert.deepEqual((await undo(bare)).moved, []);
   assert.deepEqual(await snapshot(bare), was);
+  // Killed between the install and the note of it, or edited after both.
+  for (const after of [async () => {}, async () => { await installed(bare); await writeFile(join(bare, 'package-lock.json'), '{"v":3}'); }]) {
+    await apply(plan(bare), bare);
+    await writeFile(join(bare, 'package-lock.json'), '{"v":2}');
+    await after();
+    const text = await readFile(join(bare, 'package-lock.json'), 'utf8');
+    const { stdout } = await exec(process.execPath, [command, '--undo-import', bare]);
+    assert.match(stdout, /is in \.spacepress-import-kept: package-lock\.json/);
+    assert.equal(await readFile(join(bare, KEPT, 'package-lock.json'), 'utf8'), text);
+    await rm(join(bare, KEPT), { recursive: true });
+    assert.deepEqual(await snapshot(bare), was);
+  }
 });
 
 test('--undo-import takes no other option, so a dry run never undoes anything', async (t) => {
@@ -736,7 +755,7 @@ test('files Next.js passes over because of their extension don\'t become pages',
   const paths = (state) => state.routes.map((route) => route.path).sort();
   for (const [files, file] of [
     [{ 'app/drafts/page.md': '# Draft\n' }, 'app/drafts/page.md'],
-    [{ ...only(['tsx', 'ts']), 'app/drafts/page.jsx': page }, 'app/drafts/page.jsx'],
+    [{ ...only(['tsx', 'ts']), 'app/drafts/page.jsx': page }, 'app/drafts/page.jsx'], [{ 'app/drafts/page.mjs': page }, 'app/drafts/page.mjs'],
     [{ ...only(['tsx', 'ts']), 'src/pages/drafts.jsx': page }, 'src/pages/drafts.jsx'],
   ]) {
     const state = plan(await app(t, { 'app/page.tsx': page, ...files }));
@@ -745,8 +764,17 @@ test('files Next.js passes over because of their extension don\'t become pages',
     assert.ok(![...state.files.keys()].some((name) => name.includes('drafts')) && !state.remove.includes(file));
     assert.ok(state.notes.some((note) => note.at === file && /pageExtensions leaves out/.test(note.reason)), file);
   }
+  // Not route files at all, whatever their extension.
+  for (const list of [undefined, ['tsx', 'md', 'mdx', 'mdoc']]) {
+    const files = Object.fromEntries(['readme.mdoc', 'readme.md', 'drafts/icon1.txt', 'drafts/favicon.ico', 'drafts/robots.txt', 'drafts/pages.md', ...(list ? [] : ['drafts/icon1.md', 'drafts/layout.md', 'drafts/sitemap.md'])].map((name) => [`app/${name}`, '# Draft\n']));
+    const state = plan(await app(t, { ...(list ? only(list) : {}), 'app/page.tsx': page, ...files }));
+    assert.deepEqual(state.blocks, []);
+    assert.deepEqual(paths(state), ['/']);
+    for (const file of Object.keys(files)) assert.ok(!state.remove.includes(file), file);
+  }
+  await refuses(t, { ...only(['tsx', 'md']), 'app/page.tsx': page, 'app/a/icon1.md': '# A\n' }, /icon1\.md has no automatic/);
   await refuses(t, { 'app/page.tsx': page, 'pages/drafts.md': '# Draft\n' }, /pages\/drafts\.md Next\.js doesn't serve this file.*Move it out of pages\//);
-  await refuses(t, { ...only(['tsx', 'mdoc']), 'app/page.tsx': page, 'app/a/page.mdoc': '# A\n' }, /Markdoc page/);
+  await refuses(t, { ...only(['tsx', 'mdoc']), 'app/page.tsx': page, 'app/a/page.mdoc': '# A\n' }, /page\.mdoc has no automatic/);
   assert.deepEqual(paths(plan(await app(t, { ...only(['tsx', 'md']), 'app/page.tsx': page, 'app/notes/page.md': '# Notes\n' }))), ['/', '/notes']);
 });
 
@@ -756,11 +784,16 @@ test('robots.txt rules are refused unless WordPress\'s own file says the same', 
     ['app/robots.txt', 'User-agent: *\nDisallow: /\n'], ['public/robots.txt', 'User-Agent: *\r\nAllow: /\r\nDisallow: /private # no\r\n'], ['app/robots.txt', 'User-agent: *\nCrawl-delay: 10\n'],
     ['app/robots.ts', code('{ userAgent: "*", disallow: "/" }')], ['app/robots.ts', code('[{ userAgent: "*", allow: "/" }, { userAgent: "GPTBot", disallow: ["/"] }]')],
     ['app/robots.ts', code('rules', 'const rules = process.env.LIVE ? {} : { userAgent: "*", disallow: "/" }; ')], ['app/robots.ts', code('{ userAgent: "*", ...more }', 'import { more } from "./more"; ')],
+    // Rules that something else in the file changes, or could.
+    ['app/robots.ts', 'const rules = { userAgent: "*", disallow: [] as string[] }; const paths = rules.disallow; const n = paths.push("/"); export default function robots() { return { rules }; }'],
+    ['app/robots.ts', 'const rules = { userAgent: "*", allow: "/" }; export default function robots() { return { rules }; }'],
+    ['app/robots.ts', 'export default function robots() { if (process.env.X) return { rules: { userAgent: "*", disallow: "/" } }; return { rules: { userAgent: "*", allow: "/" } }; }'],
+    ['app/robots.ts', 'export default function robots() { return { rules: { userAgent: "*", allow: "/" }, sitemap: hide() }; } function hide() { throw new Error("x"); }'],
     ['app/robots.ts', 'export default async function robots() { return (await fetch("https://a.test")).json(); }'],
   ]) await refuses(t, { 'app/page.tsx': page, 'app/more.ts': 'export const more = { disallow: "/" };', [file]: text }, /robots\.\w+ WordPress serves its own robots\.txt/);
   await refuses(t, { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', 'public/robots.txt': 'User-agent: *\nDisallow: /\n' }, /public\/robots\.txt WordPress serves/, start);
-  for (const [file, text] of [['app/robots.txt', '# all\nUser-agent: *\nAllow: /\n\nSitemap: https://a.test/sitemap.xml\n'], ['public/robots.txt', 'User-agent: *\nDisallow:\n'], ['app/robots.ts', code('{ userAgent: "*", allow: "/", disallow: "" }')]]) {
-    const state = plan(await app(t, { 'app/page.tsx': page, [file]: text }));
+  for (const [file, text] of [['app/robots.txt', '# all\nUser-agent: *\nAllow: /\n\nSitemap: https://a.test/sitemap.xml\n'], ['public/robots.txt', 'User-agent: *\nDisallow:\n'], ['app/robots.ts', code('{ userAgent: "*", allow: "/", disallow: "" }')], ['app/robots.ts', 'import type { MetadataRoute } from "next"; import { site } from "./site"; export const dynamic = "force-static"; const base = process.env.SITE ?? "https://a.test"; const robots = (): MetadataRoute.Robots => ({ rules: [{ userAgent: "*", allow: "/" }], sitemap: [`${base}/sitemap.xml`], host: site.url }); export default robots;']]) {
+    const state = plan(await app(t, { 'app/page.tsx': page, 'app/site.ts': 'export const site = { url: "https://a.test" };', [file]: text }));
     assert.deepEqual(state.blocks, [], text);
     assert.ok(state.notes.some((note) => note.at === file && /lets search engines read everything/.test(note.reason)));
   }
@@ -770,19 +803,34 @@ test('startup and entry files are only left out when they do nothing else', asyn
   const register = (body, more = '') => ({ 'app/page.tsx': page, 'instrumentation.ts': `import { registerOTel } from "@vercel/otel"; ${more}export function register() { ${body} }` });
   for (const files of [
     { 'app/page.tsx': page, 'instrumentation.ts': 'export function register() { if (process.env.MAINTENANCE === "1") throw new Error("Offline"); }' },
-    register('registerOTel("a"); if (process.env.MAINTENANCE === "1") throw new Error("Offline");'), register('registerOTel("a"); process.exit(1);'), register('registerOTel({ name: check() });'),
+    register('registerOTel("a"); if (process.env.MAINTENANCE === "1") throw new Error("Offline");'), register('registerOTel("a"); process.exit(1);'), register('registerOTel({ name: check() });'), register('const stop = process.exit; stop(1);'), register('registerOTel.constructor("process.exit(1)")();'), register('registerOTel("a"); globalThis.x = 1;'), register('registerOTel("a", () => check());'),
+    register('new Function("process.exit(1)")();'), register('const { exit } = process; exit(1);'),
     register('registerOTel("a");', 'export const onRequestError = () => {}; '), register('registerOTel("a");', 'check(); '),
   ]) await refuses(t, files, /instrumentation\.ts this startup code has no SpacePress equivalent/);
-  const plain = plan(await app(t, register('const name = process.env.NAME ?? "a"; registerOTel({ name });')));
-  assert.deepEqual(plain.blocks, []);
-  assert.ok(plain.remove.includes('instrumentation.ts'));
+  for (const body of ['const name = process.env.NAME ?? "a"; registerOTel({ name });', 'const sdk = new NodeSDK({ url: `${process.env.URL}/v1`, parts: [new Part()] }); sdk.start();']) {
+    const plain = plan(await app(t, register(body, 'import { NodeSDK, Part } from "@opentelemetry/sdk-node"; ')));
+    assert.deepEqual(plain.blocks, []);
+    assert.ok(plain.remove.includes('instrumentation.ts'));
+  }
+  await refuses(t, { 'app/page.tsx': page, 'src/instrumentation-client.ts': 'location.replace("/new");' }, /runs in the browser before every page/);
   const app2 = (files) => ({ 'src/routeTree.gen.ts': 'export const routeTree = {};', 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', ...files });
   const router = (before, inside) => ({ 'src/router.tsx': `import { createRouter } from "@tanstack/react-router"; import { routeTree } from "./routeTree.gen"; ${before} export function getRouter() { ${inside} const router = createRouter({ routeTree }); return router; }` });
   await refuses(t, app2(router('if (process.env.MAINTENANCE === "1") throw new Error("Offline");', '')), /does more than create the router/, start);
   await refuses(t, app2(router('', 'if (Date.now() > 5) throw new Error("over");')), /does more than create the router/, start);
+  const spaced = 'import { createRouter } from "@tanstack/react-router"; import { routeTree } from "./routeTree.gen"; ';
+  for (const text of [
+    'export function getRouter() { if (process.env.MAINTENANCE === "1") throw new Error("Offline"); return createRouter ({ routeTree }); }', 'export const getRouter = () => { const router = createRouter({ routeTree }); router.subscribe("onLoad", () => track()); return router; };',
+    'import "./check"; export const getRouter = () => createRouter({ routeTree });', 'import { x } from "./check"; export const getRouter = () => createRouter({ routeTree, defaultErrorComponent: x });', 'export const getRouter = () => createRouter({ routeTree: check(routeTree) });',
+  ]) await refuses(t, app2({ 'src/check.ts': 'if (process.env.MAINTENANCE) throw new Error("Offline"); export const x = 1;', 'src/router.tsx': spaced + text }), /does more than create the router/, start);
+  const usual = 'import { Oops } from "./oops"; export function getRouter() { const router = createRouter({ routeTree, defaultPreload: "intent", defaultErrorComponent: Oops, defaultNotFoundComponent: () => <p>no</p> }); return router; } declare module "@tanstack/react-router" { interface Register { router: ReturnType<typeof getRouter> } }';
+  assert.deepEqual(plan(await app(t, app2({ 'src/oops.tsx': 'export function Oops() { return <p>x</p>; }', 'src/router.tsx': spaced + usual }), start)).blocks, []);
   const client = (more) => ({ 'src/client.tsx': `import { StartClient } from "@tanstack/react-start/client"; import { hydrateRoot } from "react-dom/client"; ${more} hydrateRoot(document, <StartClient />);` });
   await refuses(t, app2(client('if (location.hostname === "old.test") location.href = "https://new.test";')), /client\.tsx this file runs extra code/, start);
-  assert.deepEqual(plan(await app(t, app2({ ...router('', ''), ...client('') }), start)).blocks, []);
+  for (const more of ['location.replace("/new");', 'window.x = 1;', 'const go = location.replace; go("/new");', 'document.open();']) await refuses(t, app2(client(more)), /client\.tsx this file runs extra code/, start);
+  for (const more of ['', 'const root = document.getElementById("root");']) assert.deepEqual(plan(await app(t, app2({ ...router('', ''), ...client(more) }), start)).blocks, []);
+  const wrapped = 'import { StrictMode, startTransition } from "react"; import { StartClient } from "@tanstack/react-start/client"; import { hydrateRoot } from "react-dom/client"; startTransition(() => { hydrateRoot(document, <StrictMode><StartClient /></StrictMode>); });';
+  const ssr = 'import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server"; import { getRouter } from "./router"; export default createStartHandler({ createRouter: getRouter })(defaultStreamHandler);';
+  assert.deepEqual(plan(await app(t, app2({ ...router('', ''), 'src/client.tsx': wrapped, 'src/ssr.tsx': ssr }), start)).blocks, []);
 });
 
 test('query names WordPress keeps for itself are refused where it answers them', async (t) => {

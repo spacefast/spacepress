@@ -2318,7 +2318,10 @@ mod tests {
         assert_eq!(pull(true), 0);
         assert!(!conflicts.exists());
         assert_eq!(pull(false), 1);
-        let copies: Vec<_> = std::fs::read_dir(&conflicts).unwrap().map(|f| f.unwrap().path()).collect();
+        let copies: Vec<_> = std::fs::read_dir(&conflicts)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
         assert_eq!(copies.len(), 1);
         let kept: Value = serde_json::from_str(&std::fs::read_to_string(&copies[0]).unwrap()).unwrap();
         assert_eq!(kept["overrides"]["text_1"], "Left behind");

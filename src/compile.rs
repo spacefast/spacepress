@@ -6231,7 +6231,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     match &e.kind {
                         ExprKind::Cond(_, a, b) | ExprKind::Logical(_, a, b) => pending.extend([&**a, &**b]),
                         // A page's own fields are stored with its document, so those stay.
-                        ExprKind::Str(_) if self.editable_fields.get(&e.span).is_some_and(|t| t.component.is_none()) => {}
+                        ExprKind::Str(_)
+                            if self.editable_fields.get(&e.span).is_some_and(|t| t.component.is_none()) => {}
                         ExprKind::Str(_) | ExprKind::Member { .. } => {
                             self.fixed_texts.insert(e.span);
                         }

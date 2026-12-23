@@ -1087,7 +1087,7 @@ async function main() {
   const statePath = join(managed.state, 'state.json');
   const diagnosticPath = join(managed.state, 'diagnostics.json');
   await rm(join(managed.state, 'stop'), { force: true });
-  let watcher, timer, stopTimer, stopping = false, running = false, dirty = false, siteStarted = false, siteUrl, relay, live;
+  let watcher, timer, stopTimer, stopping = false, running = false, dirty = false, siteStarted = false, siteUrl, identityApp, relay, live;
   // What `spacepress dev status --json` reads: where the site is, the process that rebuilds it, and the
   // last build's error while it stands. Written once the site is up, and again when the error changes.
   let state, buildError = null;
@@ -1200,7 +1200,7 @@ async function main() {
       await migrate(allowDestructive);
     }
     if (plugins) {
-      await runStudio(['wp', 'spacepress', 'identity', 'app', 'add', '--name=SpacePress development', '--id=app_zero_dev',
+      await runStudio(['wp', 'spacepress', 'identity', 'app', 'add', '--name=SpacePress development', `--id=${identityApp}`,
         `--redirect=${siteUrl}/auth/callback`, `--origin=${siteUrl}`]);
     }
     for (const slug of retired) await rm(join(managed.owner.site, 'wp-content/plugins', slug), { recursive: true });
@@ -1267,6 +1267,9 @@ async function main() {
     const url = address.url ?? local;
     // The development identity app stays registered for this machine's own address.
     siteUrl = local;
+    // An application ID keeps the address it was registered with. A site made by a watching start
+    // registered its proxy's, so Studio's own address, which --no-watch serves, has an ID of its own.
+    identityApp = !proxied && managed.owner.proxyPort !== undefined ? `app_zero_dev_${port}` : 'app_zero_dev';
     // From here on we change the serving site. A failed setup or migration must
     // stop Studio even if it was already online with the previous build.
     leaveRunning = false;

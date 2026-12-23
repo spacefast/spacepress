@@ -143,35 +143,6 @@ impl Report {
     }
 }
 
-/// A fresh uid, the same shape the runtime mints: `zr_` + 20 hex of a random sha256.
-#[cfg(feature = "cli")]
-pub fn uid_mint() -> String {
-    let mut seed = [0u8; 16];
-    getrandom(&mut seed);
-    let hex = crate::sha256_hex(seed);
-    format!("zr_{}", &hex[..20])
-}
-
-#[cfg(feature = "cli")]
-fn getrandom(buf: &mut [u8; 16]) {
-    use std::io::Read;
-    if std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(buf))
-        .is_ok()
-    {
-        return;
-    }
-    // Without /dev/urandom: hash the clock, the process and an address; uniqueness, not secrecy, is needed.
-    let entropy = format!(
-        "{:?}{}{:p}",
-        std::time::SystemTime::now(),
-        std::process::id(),
-        buf.as_ptr()
-    );
-    use sha2::{Digest, Sha256};
-    buf.copy_from_slice(&Sha256::digest(entropy.as_bytes())[..16]);
-}
-
 /// Write through a temporary file in the same directory and rename it into place.
 #[cfg(feature = "cli")]
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {

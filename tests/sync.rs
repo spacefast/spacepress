@@ -158,6 +158,19 @@ impl Site {
         }
     }
 
+    /// The status WordPress stores for a post, which a collection may read under another name.
+    fn post_status(&self, id: &serde_json::Value) -> String {
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M", "-r"])
+            .arg("require $argv[1]; wpLoad($argv[2]); echo get_post_status((int) $argv[3]);")
+            .arg(root().join("tests/php/wp.php"))
+            .arg(&self.dir)
+            .arg(id.to_string())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
     /// One SQL statement on the site's database, through the plugin's connection (what WP-CLI's
     /// `wp db query` is to an operator): `{prefix}` is the table prefix.
     fn sql(&self, statement: &str) {
@@ -2456,12 +2469,24 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
         files.contains(&format!("{folder}/index.md")) && files.contains(&format!("{folder}/below.md")),
         "{files:?}"
     );
+    let below = site.rows("docs").into_iter().find(|r| r["slug"] == "below").unwrap();
+    let (s, deeper) = site.call(
+        "POST",
+        "/docs",
+        Some(serde_json::json!({ "title": "Deeper", "slug": "deeper", "status": "published", "parent": below["id"] })),
+    );
+    assert_eq!(s, 201, "{deeper}");
+    ok(&sync(&project, &site, &["--only", "docs"]));
     let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
     assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
     // Without its uid, or as a published page, the folder's index is not that draft: nothing is applied.
     let index = dir.join(folder).join("index.md");
     let kept = std::fs::read_to_string(&index).unwrap();
     let before = site.rows("docs");
+    // An edit two levels down waits too: its folder's page is held back with the draft.
+    let deeper = dir.join(folder).join("below/deeper.md");
+    let published = std::fs::read_to_string(&deeper).unwrap();
+    std::fs::write(&deeper, published.replacen("status: published", "status: draft", 1)).unwrap();
     for (changed, message) in [
         (
             kept.replacen("uid: zr_", "was: zr_", 1),
@@ -2491,6 +2516,26 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
         assert_eq!(site.rows("docs"), before, "{message}");
     }
     std::fs::write(&index, kept).unwrap();
+    std::fs::write(&deeper, published).unwrap();
+    // WordPress statuses the collection has no name for are pulled as drafts: an edit keeps them.
+    let id = &draft["data"]["id"];
+    for status in ["pending", "private"] {
+        site.sql(&format!(
+            "UPDATE {{prefix}}posts SET post_status = '{status}', post_name = '' WHERE ID = {id}"
+        ));
+        ok(&sync(&project, &site, &["--only", "docs"]));
+        let text = std::fs::read_to_string(&index).unwrap();
+        let title = text.lines().find(|line| line.starts_with("title: ")).unwrap();
+        std::fs::write(
+            &index,
+            text.replacen(title, &format!("title: Edited while {status}"), 1),
+        )
+        .unwrap();
+        ok(&sync(&project, &site, &["--only", "docs"]));
+        assert_eq!(site.post_status(id), status);
+        let row = site.rows("docs").into_iter().find(|r| &r["id"] == id).unwrap();
+        assert_eq!(row["title"], format!("Edited while {status}"));
+    }
     // Once it has a slug, its folder takes that name.
     let (s, named) = site.call(
         "PATCH",
@@ -2502,7 +2547,7 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     let files = tree(&dir);
     assert!(
         files.contains(&"guides/not-yet/index.md".to_string())
-            && files.contains(&"guides/not-yet/below.md".to_string()),
+            && files.contains(&"guides/not-yet/below/deeper.md".to_string()),
         "{files:?}"
     );
 

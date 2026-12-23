@@ -273,7 +273,7 @@ pub fn check_draft_folder(rel: &str, format: &str, fields: &serde_json::Map<Stri
     };
     if fields.get("uid").and_then(Value::as_str) != Some(folder) {
         return Err(format!(
-            "the folder is named by the draft it stands for: restore `uid: {folder}` in {index}, or rename the folder"
+            "the folder is named by the draft it stands for: restore `uid: {folder}` in {index}"
         ));
     }
     if fields.get("status").and_then(Value::as_str) != Some("draft") {

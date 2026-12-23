@@ -400,11 +400,20 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     for (uid, parent) in parents {
         let value = match parent {
             None => Value::Null,
-            Some(p) => match by_path.get(&p) {
-                Some(parent_uid) => Value::String(parent_uid.clone()),
-                None => {
+            // Every folder above needs its page: one that was refused holds back everything below it.
+            Some(p) => match Path::new(&p)
+                .ancestors()
+                .skip(1)
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .map(|folder| format!("{}/index.{}", folder.display(), c.format))
+                .find(|index| !by_path.contains_key(index))
+            {
+                None => Value::String(by_path[&p].clone()),
+                Some(missing) => {
                     let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
-                    report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
+                    report.fail(format!(
+                        "{rel}: its folder has no {missing}, the page the folder stands for"
+                    ));
                     clean = false;
                     read.shift_remove(&uid);
                     continue;

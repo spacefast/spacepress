@@ -167,9 +167,14 @@ foreach ( array( 'init', 'wp_loaded', 'nocache_headers', 'wp_headers', 'send_hea
 			'argument' => header( 'Cache-Control: public, max-age=300, no-cache="Set-Cookie"' ),
 			// Only its Markdown asks, in the words the runtime uses itself.
 			'twin'    => preg_grep( '#^content-type: text/markdown#i', headers_list() ) && header( 'Cache-Control: private, no-store, max-age=0' ),
-			// Throws away what was printed: any answer's, or only its Markdown's.
-			'empties' => ob_clean(),
-			'cleans'  => preg_grep( '#^content-type: text/markdown#i', headers_list() ) && ob_clean(),
+			// Throws away what was printed, or prints it again.
+			'cleans'  => ob_clean(),
+			'replaces' => ob_clean() && print 'Partial',
+			'reprints' => ( static function (): void {
+				$printed = ob_get_contents();
+				ob_clean();
+				echo $printed;
+			} )(),
 			'untidy'  => header( 'Cache-Control: max-age=0; private' ),
 			'cookie'  => setcookie( 'seen', '1' ),
 			'exits'   => exit,
@@ -260,6 +265,7 @@ eq( 'a missing page is shared for a short time', $answer( '/no/such/page/' ), ar
 eq( 'a redirect to the page\'s one address is shared', $answer( '/plain' ), array( 301, $shared, 'cache', 'cancel' ) );
 eq( 'a feed carries no policy of its own', $answer( '/feed/' ), array( 200, '', null, 'keep' ) );
 eq( 'nor does a Markdown twin', $answer( '/plain.md' ), array( 200, '', null, 'keep' ) );
+eq( 'which has left before anything can throw it away', wpHttp( "$url/plain.md", headers: array( 'X-Test-Plugin: shutdown cleans' ) )['body'], wpHttp( "$url/plain.md" )['body'] );
 eq( 'a route handler\'s own policy stands', $answer( '/data.json' ), array( 200, 'public, max-age=0, s-maxage=60', 'cache', 'keep' ) );
 
 // ---- code that asks for no caching gets it -----------------------------------------------------
@@ -316,7 +322,7 @@ eq( 'and no more public than it was', $answer( '/plain/', 'wp_footer opens' ), $
 // A page that does not reach its end, or whose first part has left.
 eq( 'a page cut short is not shared', $answer( '/plain/', 'wp_footer exits' ), $kept );
 eq( 'nor one that fails half-way', array_slice( $answer( '/plain/', 'wp_footer throws' ), 1 ), array_slice( $kept, 1 ) );
-eq( 'nor one thrown away after its end', $answer( '/plain/', 'shutdown empties' ), $kept );
+eq( 'one printed again at the end still is', $answer( '/plain/', 'shutdown reprints' ), $public );
 eq( 'nor one flushed before its end', $answer( '/plain/', 'wp_body_open flushes' ), $kept );
 eq( 'whatever is sent after that', $answer( '/plain/', 'wp_body_open flushes, wp_footer public', 'X-Test-Store: 1' ), $kept );
 // The feed's template runs hooks as well, with a theme and without one.
@@ -429,11 +435,17 @@ eq( 'a page and its Markdown are stored behind a buffer', array( $stored(), $twi
 update_option( 'test_plugin', 'shutdown twin' );
 \SpacePress\Render\Prebuilt::build();
 eq( 'but not Markdown that asks at the end', array( $stored(), $twins() ), array( array( 'plain' ), array() ) );
+update_option( 'test_plugin', 'shutdown reprints' );
+\SpacePress\Render\Prebuilt::build();
+eq( 'Markdown printed again at the end is stored', array( $stored(), $twins() ), array( array( 'plain' ), array( 'plain.md' ) ) );
 update_option( 'test_plugin', 'shutdown cleans' );
 foreach ( array( '1', '' ) as $buffer ) {
 	update_option( 'test_buffer', $buffer );
-	\SpacePress\Render\Prebuilt::build();
-	eq( 'nor Markdown thrown away at the end', array( $stored(), $twins() ), array( array( 'plain' ), array() ) );
+	foreach ( array( 'cleans', 'replaces' ) as $what ) {
+		update_option( 'test_plugin', "shutdown $what" );
+		\SpacePress\Render\Prebuilt::build();
+		eq( "nor Markdown a plugin $what at the end", $twins(), array() );
+	}
 }
 delete_option( 'test_plugin' );
 check( 'which is served whole after that', str_contains( wpHttp( "$url/plain.md" )['body'], 'Hello' ) );

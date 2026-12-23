@@ -174,7 +174,7 @@ final class Cache {
 		header( self::EDGE_HEADER . ': cache' );
 	}
 
-	/** @var ?array{0: ?string, 1: ?bool, 2: int|bool, 3: bool, 4: bool} the open answer: its policy, whether it is shared, its status, whether it is whole, whether it is a page printed in full, which gets an ETag */
+	/** @var ?array{0: ?string, 1: ?bool, 2: int|bool, 3: bool, 4: bool, 5?: string} the open answer: its policy, whether it is shared, its status, whether it is whole, whether it is a page printed in full, which gets an ETag, and what must still be in it ({@see complete()}) */
 	private static ?array $answer = null;
 
 	/**
@@ -207,12 +207,17 @@ final class Cache {
 		$open || ob_start( self::decide( ... ), $hold ? 0 : 1 );
 	}
 
-	/** The open answer is whole: one that stops before this is never shared. True when it is to be shared as it stands. */
-	public static function complete(): bool {
+	/**
+	 * The open answer is whole: one that stops before this is never shared. True when it is to be shared as it stands.
+	 *
+	 * @param string $document what it must still hold when it leaves: code can throw a held answer away until then
+	 */
+	public static function complete( string $document = '' ): bool {
 		if ( null === self::$answer ) {
 			return false;
 		}
 		self::$answer[3] = true;
+		self::$answer[5] = $document;
 		return true === self::$answer[1] && http_response_code() === self::$answer[2] && ! self::personal();
 	}
 
@@ -233,16 +238,16 @@ final class Cache {
 		if ( $last ) {
 			self::$answer = null;
 		}
-		if ( headers_sent() || null === $answer ) {
-			return $body;
-		}
-		if ( $cleaned && ! $last ) {
-			self::$answer[3] = $answer[3] && '' === $body; // What was thrown away was part of a whole answer.
+		if ( headers_sent() || null === $answer || ( $cleaned && ! $last ) ) {
 			return $body;
 		}
 		[$policy, $shared, $status, $whole, $printed] = $answer;
 
-		$whole = $whole && ! $cleaned; // Thrown away: what comes in its place is not this answer.
+		// Thrown away: what comes in its place is not this answer.
+		$whole = $whole && ! $cleaned && str_contains( $body, $answer[5] ?? '' );
+		if ( ! $last ) {
+			self::$answer[5] = ''; // It has left with this part.
+		}
 		$now   = http_response_code();
 		if ( 200 === $now && ( ! $whole || self::asked() ) ) {
 			Prebuilt::unrecorded( $whole ? null : 'exit' );

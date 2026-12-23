@@ -192,6 +192,44 @@ final class PublicFiles {
 	}
 
 	/**
+	 * A picture in `public/`, by its root-relative URL: its pixel size as displayed, kept in the object
+	 * cache per content version. Null for anything else, an SVG included.
+	 *
+	 * @return ?array{width: int, height: int}
+	 */
+	public static function image_size( Plugin $plugin, string $src ): ?array {
+		$file = self::shipped( $plugin, $src );
+		$dir  = null === $file ? null : self::publicDir( $plugin );
+		if ( null === $dir || preg_match( '/\.(?:avif|gif|jpe?g|png|webp)\z/i', $file['rel'] ) !== 1 ) {
+			return null;
+		}
+		$key  = 'sp_public_image:' . md5( $file['rel'] . ':' . $file['version'] );
+		$size = wp_cache_get( $key, 'spacepress' );
+		if ( ! is_array( $size ) ) {
+			$path = $dir . '/' . $file['rel'];
+			if ( ! is_file( $path ) ) {
+				return null; // A build still being copied has it soon.
+			}
+			$read = wp_getimagesize( $path );
+			$size = is_array( $read ) && $read[0] > 0 && $read[1] > 0 ? array(
+				'width'  => $read[0],
+				'height' => $read[1],
+			) : array();
+			// A photo stored on its side is displayed upright.
+			if ( array() !== $size && IMAGETYPE_JPEG === $read[2] && function_exists( 'exif_read_data' )
+				&& (int) ( @exif_read_data( $path )['Orientation'] ?? 1 ) >= 5 ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A malformed EXIF block warns; the picture still has its size.
+				$size = array(
+					'width'  => $read[1],
+					'height' => $read[0],
+				);
+			}
+			wp_cache_set( $key, $size, 'spacepress', DAY_IN_SECONDS );
+		}
+
+		return array() === $size ? null : $size;
+	}
+
+	/**
 	 * Direct `wp-content/` URL for a JavaScript module in `public/`, with its `?spv=<hash>`
 	 * content version appended before any fragment, or null when `$src` is not in `public/`.
 	 */

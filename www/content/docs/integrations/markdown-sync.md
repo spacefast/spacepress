@@ -120,6 +120,26 @@ A companion file is at most 1 MiB, and a folder's companion files at most 2 MiB 
 
 `/markdown-export.json?after=<id>` lists every page that has a Markdown twin, 50 at a time and oldest first. Each entry has its URL, twin URL, title, last change, the twin's Markdown and that Markdown's SHA-256. `next` is the cursor for the following page, or `null` at the end. Indexers can build a complete copy before switching to it. The export shows only what a signed-out visitor can read.
 
+### Dates in seed files
+
+A collection with `seed: "content/guides/*.md"` in its options is filled from files when you publish, and edits on the site stay there. Its files can set WordPress's own dates:
+
+```md
+---
+title: Vercel vs Netlify
+publishedAt: 2026-12-04
+updatedAt: 2026-12-09
+---
+```
+
+`updatedAt` is WordPress's modified date, which the sitemap uses. Without it, a new item starts with its `publishedAt`, and a later change to its file is dated by the publish that imports it.
+
+A save in WordPress sets the date again, and that date stays until a change to the file is imported. An item whose content was edited in WordPress no longer takes changes from its file, so it keeps its date for good. Files in a two-way `sync` can't set `updatedAt`, because every save on the site changes it.
+
+If your files already keep a date in a field of your own, add `updatedAt` and keep the old field. Removing a field from a collection changes its stored items, so later imports treat them as edited on the site and skip changes from their files.
+
+On a site that imported items before it had this feature, the first publish can't tell an old date from one set by a save that left the content alone, such as a new author. It may replace that date with the file's.
+
 ### References and terms
 
 A synced record can point at another synced kind through `f.ref()` or `f.terms()` using either the target record's `slug` or its `uid` (`zr_…`):

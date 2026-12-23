@@ -800,7 +800,8 @@ final class MarkdownTwins {
 			return $readable && KindUrls::published( $post );
 		}
 
-		return true;
+		// The router answers the installer's untouched sample page with a 404.
+		return null === AppRouter::instance() || ! Editing::untouched_starter_page( $post );
 	}
 
 	/**

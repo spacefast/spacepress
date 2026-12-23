@@ -1948,14 +1948,21 @@ test("the exported watch() still re-runs an arbitrary read on a notice or the fi
   stop();
 });
 
-test("without a live transport, watch polls; a transport registered later is picked up", async () => {
+test("without a live transport, watch polls; a transport registered later is picked up", async (t) => {
   reply = () => ok([])();
   seen = [];
   const first = mod.createClient({ url, realtime: { pollMs: 30, livePollMs: false } });
   const stop = first.posts.watch(undefined, () => {});
-  await new Promise((r) => setTimeout(r, 100));
-  const polled = seen.length;
-  assert.ok(polled >= 3, `polled ${polled} times`);
+  // A watcher left running after a failure would answer the next tests' requests and keep the process alive.
+  t.after(() => {
+    stop();
+    delete (globalThis as Record<string, unknown>).__spRealtime;
+  });
+  const polledTo = async (count: number) => {
+    for (const end = Date.now() + 10_000; seen.length < count && Date.now() < end; ) await tick();
+    assert.ok(seen.length >= count, `polled ${seen.length} times`);
+  };
+  await polledTo(3);
 
   const transport = fakeTransport();
   mod.registerRealtimeTransport(transport);
@@ -1966,8 +1973,7 @@ test("without a live transport, watch polls; a transport registered later is pic
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(seen.length, atLive, "the fast poll stops while live");
   transport.set("down");
-  await new Promise((r) => setTimeout(r, 100));
-  assert.ok(seen.length > atLive, "and resumes when the transport goes down");
+  await polledTo(atLive + 1); // and resumes when the transport goes down
   stop();
 
   delete (globalThis as Record<string, unknown>).__spRealtime;

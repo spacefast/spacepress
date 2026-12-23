@@ -7,7 +7,7 @@ import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
 import { isScript, isStyle, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
-import { liveNames } from './scope.mjs';
+import { liveNames, uses } from './scope.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
 /** A file the import adds to the project, kept as real source beside this one. */
@@ -88,14 +88,17 @@ export const renamed = (from, to) => posix.basename(from) === posix.basename(to)
 export function browserModule(plan, file, { prepare } = {}) {
   if (plan.browser.has(file)) return;
   const { project } = plan;
-  const module = project.module(file);
+  const module = project.browserModule(file);
   plan.browser.set(file, null);
   const here = place(plan, file);
   const edits = new Edits(module.text);
   const dropped = new Set();
   prepare?.(edits, module, dropped);
+  // A page's loader stays out whichever file asks for the page first.
+  if (!prepare) plan.withoutLoaders?.(file, edits, module, dropped);
   const at = (node) => `${file}:${line(module.text, node.start)}`;
   const used = liveNames(module.program, dropped);
+  const mentions = new Set(uses(module.program).found.filter((use) => use.type && !dropped.has(use.part) && !dropped.has(use.statement)).map((use) => use.name));
   // An import nothing runs is a type, whether or not it says so.
   const runs = (specifier) => specifier.importKind !== 'type' && used.has(specifier.local.name);
   const live = (item) => !item.typeOnly && !dropped.has(item.node) && (item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some(runs));
@@ -106,8 +109,11 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (dropped.has(item.node)) continue;
     const node = item.dynamic ?? item.node.source;
     if (item.target) {
-      if (isScript(item.target) && live(item)) browserModule(plan, item.target);
-      const target = isScript(item.target) ? live(item) ? place(plan, item.target) : item.target : placeAsset(plan, item.target);
+      if (isScript(item.target) && !item.typeOnly && !live(item) && /\.[cm]?tsx?$/.test(file) && item.node?.type === 'ImportDeclaration') {
+        // TypeScript drops an import that nothing runs. Left in, a bundler could follow it.
+        if (item.node.specifiers.some((part) => mentions.has(part.local.name))) { if (item.node.importKind !== 'type') edits.replace(item.node.start, item.node.start + 'import'.length, 'import type'); } else { edits.remove(item.node); continue; }
+      } else if (isScript(item.target) && !item.typeOnly) browserModule(plan, item.target);
+      const target = isScript(item.target) ? item.typeOnly || !plan.browser.has(item.target) ? item.target : place(plan, item.target) : placeAsset(plan, item.target);
       if (!item.source.startsWith('.') || here !== file || target !== item.target) edits.replace(node.start, node.end, JSON.stringify(isScript(target) ? relativeImport(here, target) + renamed(item.target, target) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));
       continue;
     }

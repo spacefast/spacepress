@@ -239,7 +239,7 @@ function settings(plan, api) {
     const name = node && (node.id?.name ?? node.declarations?.[0].id.name);
     if (!SETTINGS.has(name)) continue;
     const value = node.declarations?.[0].init;
-    if (name === 'dynamicParams' && value?.value === false) plan.note(api.where(statement), 'dynamicParams = false was removed. Call notFound() for addresses this page shouldn\'t answer');
+    if (name === 'dynamicParams' && value?.value === false) api.block(statement, 'this page answers only the addresses it lists, and SpacePress would answer any. Call notFound() for the others, then remove this line');
     else if (name === 'revalidate') plan.note(api.where(statement), 'revalidate was removed. SpacePress purges a cached page when the WordPress data it read changes');
   }
 }

@@ -352,10 +352,10 @@ test('a check a loader file runs when it loads still runs before its functions',
   });
   assert.deepEqual(state.blocks, []);
   const gate = state.files.get('sp/components/data/lib/gate.js');
-  const [, name] = /export function (load\d+)\(\) \{[\s\S]*process\.env\.CLOSED[\s\S]*throw new Error/.exec(gate);
+  const [, name] = /export function (loadFile\d+)\(\) \{[\s\S]*process\.env\.CLOSED[\s\S]*throw new Error/.exec(gate);
   // The page runs its loader file, which first runs the files it imports.
   assert.match(state.files.get('sp/components/data/pages/index.js'), new RegExp(`state = \\{\\};\\s*${name}\\(\\);`));
-  assert.match(state.files.get('sp/app/page.tsx'), /getServerSideProps as run, load\d+ as load[\s\S]*pageData\(run,.*, load\);/);
+  assert.match(state.files.get('sp/app/page.tsx'), /getServerSideProps as run, loadFile\d+ as load[\s\S]*pageData\(run,.*, load\);/);
 });
 
 test('app/ and pages/ together keep app/\'s layout away from the other pages', async (t) => {
@@ -515,7 +515,7 @@ test('an import keeps only the names the page still uses', async (t) => {
   const state = await pagesApp(t, { 'lib/c.js': 'export const a = "x"; export const hidden = "y";', 'pages/index.js': 'import { a, hidden } from "../lib/c"; export async function getServerSideProps() { return { props: { n: hidden } }; }\nexport default function P() { return <p>{a}</p>; }' });
   assert.match(state.files.get('src/pages/index.jsx'), /import \{ a\s*\} from/);
   // The server's copy of the same file still has its own.
-  assert.match(state.files.get('sp/components/data/pages/index.js'), /n: load\d+\(\)\.hidden/);
+  assert.match(state.files.get('sp/components/data/pages/index.js'), /n: loadFile\d+\(\)\.hidden/);
   assert.match(reasons(await pagesApp(t, { 'lib/c.js': 'module.exports = { a: 1 };', 'pages/index.js': 'import { a } from "../lib/c"; export async function getServerSideProps() { return { props: { a } }; }\nexport default function P() { return <p>x</p>; }' })), /uses this CommonJS file/);
 });
 
@@ -548,7 +548,7 @@ test('an import can be undone, unless a file was edited since', async (t) => {
   await apply(plan(root), root);
   assert.equal(await readFile(join(root, BACKUP, '.gitignore'), 'utf8'), '*\n');
   await writeFile(join(root, 'sp/app/page.tsx'), '// mine');
-  await assert.rejects(undo(root), /You changed these files after the import: sp\/app\/page\.tsx/);
+  await assert.rejects(undo(root), /These files changed after the import, or something new is in their place: sp\/app\/page\.tsx/);
   await rm(join(root, 'sp/app/page.tsx'));
   await undo(root);
   assert.deepEqual(await snapshot(root), before);
@@ -569,4 +569,81 @@ test('a component a wrapper holds isn\'t taken for load-time code, and a check b
   // A loader may share a file with a component, without the packages only that component uses.
   const shared = await pagesApp(t, { 'lib/g.js': 'import Link from "next/link"; export const data = [1, 2]; export default function G() { return <Link href="/">x</Link>; }', 'pages/index.js': 'import { data } from "../lib/g"; export default function P() { return <p>x</p>; }\nexport async function getStaticProps() { return { props: { n: data.length } }; }' });
   assert.deepEqual(shared.blocks, []);
+});
+
+const startApp = async (t, files) => plan(await app(t, { 'src/routes/__root.tsx': root, ...files }, start));
+
+test('a page keeps its loader to itself whichever file imports it, and server branches go', async (t) => {
+  const team = 'import { connect } from "../lib/c"; const db = connect("sk_live"); export async function getServerSideProps() { return { props: { n: db.k } }; }\nexport const Card = () => <b>c</b>; export default function Team() { return <p>t</p>; }';
+  const lib = { 'lib/c.js': 'export const connect = (k) => ({ k });' };
+  const browser = (state) => [...state.files].filter(([file]) => file.startsWith('src/') || state.browser.has(file)).map(([, text]) => text).join('\n');
+  for (const files of [
+    { 'pages/about.js': 'export { default } from "./team";', 'pages/team.js': team },
+    { 'pages/about.js': 'import { Card } from "./team"; export default function A() { return <Card />; }', 'pages/team.js': team },
+    { 'pages/index.tsx': 'import { connect } from "../lib/c"; interface Db { a: 1 } const Db = connect("sk_live"); type Row = { db?: Db }; export async function getServerSideProps() { return { props: { n: Db.k } }; }\nexport default function P(_: Row) { return <p>x</p>; }' },
+    { 'lib/sign.js': 'export const sign = (x) => x + "sk_live";', 'pages/index.js': 'import { sign } from "../lib/sign"; let t = "x"; if (typeof window === "undefined") t = sign("x"); const u = !process.browser ? sign("y") : "z"; const isServer = typeof window === "undefined"; if (isServer) { t = sign("q"); } export default function P() { return <p>{t}{u}</p>; }' },
+  ]) {
+    const state = await pagesApp(t, { ...lib, ...files });
+    assert.deepEqual(state.blocks, [], Object.keys(files).join());
+    assert.doesNotMatch(browser(state), /sk_live|lib\/sign/, Object.keys(files).join());
+  }
+  // The browser's own branch stays.
+  const kept = await pagesApp(t, { 'pages/index.js': 'const w = typeof window !== "undefined" ? window.name : "none"; export default function P() { if (typeof window === "undefined") return null; return <p>{w}</p>; }' });
+  assert.match(browser(kept), /window\.name[\s\S]*<p>\{w\}<\/p>/);
+});
+
+test('load-time code that could be a check is found in every kind of file', async (t) => {
+  const lib = { 'lib/c.js': 'function assertOpen() { if (process.env.OPEN !== "1") throw new Error("closed"); return "t"; } export const title = assertOpen(); export const plain = "x";' };
+  const loader = 'export default function P() { return <p>x</p>; }\nexport async function getServerSideProps() { return { props: {} }; }';
+  const stops = /when the file loads|when _document loads/;
+  await refuses(t, { ...lib, 'app/page.tsx': `import { plain } from "../lib/c"; export default function Page() { return <p>{plain}</p>; }` }, stops);
+  await refuses(t, { ...lib, 'app/page.tsx': page, 'app/api/a/route.ts': 'import { plain } from "../../../lib/c"; export async function GET() { return Response.json(plain); }' }, stops);
+  await refuses(t, { ...lib, 'app/page.tsx': page, 'app/layout.tsx': `import { plain } from "../lib/c";\n${layout.replace('{children}', '{plain}{children}')}` }, stops);
+  assert.match(reasons(await pagesApp(t, { ...lib, 'pages/index.js': `import { title } from "../lib/c";\n${loader}` })), stops);
+  assert.match(reasons(await startApp(t, { 'src/lib/c.ts': lib['lib/c.js'], 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; import { plain } from "../lib/c"; export const Route = createFileRoute("/")({ component: () => <p>{plain}</p> });' })), stops);
+  // _app closes the door that the loader then finds closed. A page fills the list its loader reads.
+  assert.match(reasons(await pagesApp(t, { 'lib/conf.js': 'let c = {}; export const configure = (x) => { c = x; }; export const closed = () => c.closed;', 'pages/_app.js': 'import { configure } from "../lib/conf"; configure({ closed: true }); export default function A({ Component, pageProps }) { return <Component {...pageProps} />; }', 'pages/index.js': 'import { closed } from "../lib/conf"; export default function P() { return <p>x</p>; }\nexport async function getServerSideProps() { return closed() ? { notFound: true } : { props: {} }; }' })), /_app\.js:1 this runs when the file loads/);
+  assert.match(reasons(await pagesApp(t, { 'lib/r.js': 'export const rules = []; export const hide = (id) => { rules.push(id); return id; };', 'pages/index.js': 'import { rules, hide } from "../lib/r"; const hidden = hide("private"); export default function P() { return <p>{hidden}</p>; }\nexport async function getServerSideProps() { return rules.length ? { notFound: true } : { props: {} }; }' })), /keeps a value between requests|when the file loads/);
+  assert.match(reasons(await pagesApp(t, { 'pages/index.js': loader, 'pages/_document.js': 'import { Html, Head, Main, NextScript } from "next/document"; if (process.env.OPEN !== "1") throw new Error("x"); export default function D() { return <Html><Head /><body><Main /><NextScript /></body></Html>; }' })), stops);
+});
+
+test('state kept between requests and parts of the request that are gone are refused', async (t) => {
+  const view = { 'pages/index.js': 'export default function P() { return <p>x</p>; }' };
+  const api = async (body) => reasons(await pagesApp(t, { ...view, 'pages/api/x.js': body }));
+  assert.match(await api('const tries = new Map(); export default function h(req, res) { const n = (tries.get("a") ?? 0) + 1; tries.set("a", n); if (n > 2) return res.status(429).end(); res.json(n); }'), /keeps a value between requests/);
+  assert.match(await api('let n = 0; export default function h(req, res) { n++; res.json(n); }'), /keeps a value between requests/);
+  assert.equal(await api('let db; const get = () => { if (!db) db = { a: 1 }; return db; }; let c; const d = () => (c ??= [1]); export default function h(req, res) { res.json([get(), d()]); }'), '');
+  await refuses(t, { 'app/page.tsx': page, 'app/api/a/route.ts': 'const seen = new Set<string>(); export async function GET(request: Request) { seen.add("a"); return Response.json(seen.size); }' }, /keeps a value between requests/);
+  assert.match(await api('const BLOCKED = ["1.2.3.4"]; export default function h(req, res) { if (BLOCKED.includes(req.socket?.remoteAddress)) return res.status(403).end(); res.json(1); }'), /no socket on its request/);
+  assert.match(await api('export default function h({ user, method }, res) { if (!user) return res.status(401).end(); res.json(method); }'), /reads req\.user/);
+  assert.match(reasons(await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }\nexport async function getServerSideProps({ resolvedUrl }) { return { props: { resolvedUrl } }; }' })), /doesn't get the address with its query/);
+});
+
+test('a TanStack route that leaves one parent stays inside the ones above it', async (t) => {
+  const route = (id, component) => `import { createFileRoute, Outlet } from "@tanstack/react-router"; export const Route = createFileRoute("${id}")({ component: ${component} });`;
+  const state = await startApp(t, { 'src/routes/_auth.tsx': route('/_auth', '() => <main><Outlet /></main>'), 'src/routes/_auth.admin.tsx': route('/_auth/admin', '() => <div><Outlet /></div>'), 'src/routes/_auth.admin.x.tsx': route('/_auth/admin/x', '() => <p>x</p>'), 'src/routes/_auth.admin_.users.tsx': route('/_auth/admin_/users', '() => <p>u</p>') });
+  assert.deepEqual(state.blocks, []);
+  assert.ok(state.files.has('sp/app/(auth)/(admin-alone)/admin/users/page.tsx'), [...state.files.keys()].filter((file) => file.startsWith('sp/app')).join());
+});
+
+test('undo keeps work done since the import, and clears what a build wrote', async (t) => {
+  const files = { 'package-lock.json': '{"v":1}', '.gitignore': 'x\n', 'pages/old/a.js': 'export default function P() { return <p>x</p>; }\nexport async function getStaticProps() { return { props: {} }; }' };
+  const fresh = async () => { const dir = await app(t, files, only); await rm(join(dir, 'app'), { recursive: true }); const before = await snapshot(dir); await apply(plan(dir), dir); await writeFile(join(dir, 'package-lock.json'), '{"v":2}'); return { dir, before }; };
+  for (const change of [
+    async (dir) => { await mkdir(join(dir, 'pages/old'), { recursive: true }); await writeFile(join(dir, 'pages/old/a.js'), '// new work'); },
+    async (dir) => writeFile(join(dir, '.gitignore'), `${await readFile(join(dir, '.gitignore'), 'utf8')}mine\n`),
+    async (dir) => mkdir(join(dir, 'pages/old/a.js'), { recursive: true }),
+  ]) {
+    const { dir } = await fresh();
+    await change(dir);
+    const now = await snapshot(dir);
+    await assert.rejects(undo(dir), /something new is in their place/);
+    assert.deepEqual(await snapshot(dir), now, 'nothing changed');
+  }
+  const { dir, before } = await fresh();
+  // What `npm run dev` does: the data step rewrites its page, and the build fills its folders.
+  await writeFile(join(dir, 'sp/app/old/a/page.tsx'), '// Written by data/build.mjs. Change this page\'s getStaticProps instead.\n');
+  for (const folder of ['sp/dist/wp-content', 'public/spacepress-islands', 'sp/_generated']) { await mkdir(join(dir, folder), { recursive: true }); await writeFile(join(dir, folder, 'x'), 'x'); }
+  assert.deepEqual((await undo(dir)).left, []);
+  assert.deepEqual(await snapshot(dir), before);
 });

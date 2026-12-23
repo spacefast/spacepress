@@ -78,10 +78,13 @@ export function declared(program) {
   for (const statement of program.body) {
     if (statement.type === 'ImportDeclaration') { for (const item of statement.specifiers) found.set(item.local.name, { unit: statement, statement, specifier: item, type: false }); continue; }
     for (const unit of units(statement)) for (const name of bound(unit.type === 'VariableDeclarator' ? unit : unit.declaration ?? unit)) {
-      const type = isType(unit.declaration ?? unit);
+      const at = { unit, statement, type: isType(unit.declaration ?? unit) };
       const before = found.get(name);
-      // A function's overloads, or an interface beside a class: keep them together.
-      if (before && !before.specifier) (before.more ??= []).push(unit); else if (!before) found.set(name, { unit, statement, type });
+      if (!before) found.set(name, at);
+      else if (before.type && !at.type) found.set(name, { ...at, types: [before.unit, ...(before.more ?? [])] });
+      else if (at.type && !before.type) (before.types ??= []).push(unit);
+      // A function's overloads, or two halves of an interface: keep them together.
+      else (before.more ??= []).push(unit);
     }
   }
   names.set(program, found);
@@ -108,8 +111,7 @@ export function reachable(program, roots, { except } = {}) {
   const types = [...typed];
   while (types.length) {
     const at = own.get(types.pop());
-    if (!at?.type) continue;
-    for (const unit of [at.unit, ...(at.more ?? [])]) if (!kept.has(unit)) { kept.add(unit); for (const { name } of inside.get(unit) ?? []) if (!typed.has(name)) { typed.add(name); types.push(name); } }
+    for (const unit of at?.type ? [at.unit, ...(at.more ?? [])] : at?.types ?? []) if (!kept.has(unit)) { kept.add(unit); for (const { name } of inside.get(unit) ?? []) if (!typed.has(name)) { typed.add(name); types.push(name); } }
   }
   return { kept, used, typed };
 }

@@ -65,7 +65,7 @@ export function planTanStack(plan) {
     list.forEach((part, i) => {
       const plain = part.replace(/(.)_$/, '$1');
       const bare = [...list.slice(0, i), plain].join('/');
-      if (plain !== part && layouts.has(bare)) out.unshift(`(${plain.replace(/\W/g, '')}-alone)`);
+      if (plain !== part && layouts.has(bare)) out.push(`(${plain.replace(/\W/g, '')}-alone)`);
       out.push(folder(plain));
     });
     return out.join('/');
@@ -117,6 +117,7 @@ function convert(plan, file, { dir, root = false, layout = false }) {
   if (server) { handlers(plan, file, server, `${out}/route.ts`, type); if (!get('component')) return; plan.block(file, 'this route has both a page and handlers. Put the handlers in a route of their own'); return; }
   const known = new Set(['component', 'loader', 'head', 'beforeLoad', 'shellComponent', 'errorComponent', 'notFoundComponent', 'pendingComponent', 'pendingMs', 'pendingMinMs', 'staleTime', 'gcTime', 'preload', 'preloadStaleTime', 'shouldReload', 'wrapInSuspense', 'ssr', 'codeSplitGroupings', 'staticData']);
   for (const item of options.properties) if (!known.has(keyOf(item))) plan.block(file, `route option \`${keyOf(item) ?? 'spread'}\` has no automatic SpacePress equivalent`);
+  if (get('ssr')) plan.note(file, 'the `ssr` option was left out. SpacePress runs the loader on the server and puts its data in the HTML');
   if (get('errorComponent')) plan.note(file, 'errorComponent was left out. SpacePress shows sp/app/error.tsx when a page fails, and a plain message without one');
   if (get('notFoundComponent') && !root) plan.note(file, 'notFoundComponent was left out. SpacePress has one 404 page, sp/app/not-found.tsx');
   if (layout && get('beforeLoad')) plan.block(file, 'beforeLoad guards every page below this layout. Use `export const access` in the SpacePress layout instead');

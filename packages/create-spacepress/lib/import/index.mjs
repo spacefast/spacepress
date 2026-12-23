@@ -2,7 +2,7 @@
 // Everything is planned and compiled in a temporary copy. The project changes only if that works.
 import { execFile, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -326,7 +326,7 @@ async function check(root, bin, scratch, version) {
     const stage = join(scratch, `app-${round}`);
     await mkdir(stage);
     const removed = new Set(state.remove);
-    await Promise.all(state.project.files.filter((file) => !removed.has(file)).map(async (file) => { await mkdir(dirname(join(stage, file)), { recursive: true }); await copyFile(join(root, file), join(stage, file)); }));
+    await Promise.all(state.project.files.filter((file) => !removed.has(file) && !/(^|\/)\.env(\.|$)/.test(file)).map(async (file) => { await mkdir(dirname(join(stage, file)), { recursive: true }); await copyFile(join(root, file), join(stage, file)); }));
     await write(state, stage);
     await modules(await realpath(join(root, 'node_modules')), join(stage, 'node_modules'), state.tailwind3);
     let result;
@@ -417,7 +417,7 @@ export async function importApp(args, version) {
   const root = resolve(directories[0] ?? '.');
   const say = (text) => { if (!flags.has('--json')) process.stdout.write(text); };
   if (!existsSync(join(root, 'package.json'))) throw new Error(`${root} has no package.json. Run this in the app's own folder.`);
-  if (flags.has('--undo-import')) { const count = await undo(root); say(`Your app is back as it was: ${count} file${count === 1 ? '' : 's'} restored. Run your package manager's install to bring its packages back.\n`); return 0; }
+  if (flags.has('--undo-import')) { const { count, left } = await undo(root); say(`Your app is back as it was: ${count} file${count === 1 ? '' : 's'} restored. Run your package manager's install to bring its packages back.\n${left.includes('.sp') ? 'The .sp folder still holds the local SpacePress site and what you wrote in it. Delete it if you don\'t need that.\n' : ''}${left.includes('sp') ? 'The sp folder still holds files the import didn\'t write.\n' : ''}`); return 0; }
   if (existsSync(join(root, BACKUP, 'import.json')) && !flags.has('--dry-run')) throw new Error(`An earlier import left ${BACKUP} here. Run npx create-spacepress@latest --undo-import to put your files back, or delete that folder to keep the import. Nothing was changed.`);
   if (existsSync(join(root, 'spacepress.config.ts'))) throw new Error('This is already a SpacePress app: it has a spacepress.config.ts.');
   if (existsSync(join(root, 'sp'))) throw new Error('This project already has an sp/ folder, which SpacePress needs. Rename it first. Nothing was changed.');
@@ -428,6 +428,11 @@ export async function importApp(args, version) {
   }
   if (!existsSync(join(root, 'node_modules'))) throw new Error('Install this app\'s dependencies first. The importer compiles against them. Nothing was changed.');
   const scratch = await mkdtemp(join(tmpdir(), 'spacepress-import-'));
+  // Ctrl+C before anything is written: only this copy has to go.
+  const quit = () => { rmSync(scratch, { recursive: true, force: true }); process.exit(130); };
+  const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const name of STOPS) process.on(name, quit);
+  const settle = () => { for (const name of STOPS) process.off(name, quit); };
   try {
     say('Reading the app and compiling it with SpacePress...\n');
     let state;
@@ -442,6 +447,7 @@ export async function importApp(args, version) {
       return 2;
     }
     if (!flags.has('--dry-run')) {
+      settle();
       report.backup = (await apply(state, root)) ? BACKUP : undefined;
       const manager = packageManager(root);
       report.next = `${manager} run dev`;
@@ -454,5 +460,5 @@ export async function importApp(args, version) {
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}`);
     return 0;
-  } finally { await rm(scratch, { recursive: true, force: true }); }
+  } finally { settle(); await rm(scratch, { recursive: true, force: true }); }
 }

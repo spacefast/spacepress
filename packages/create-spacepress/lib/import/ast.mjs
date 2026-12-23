@@ -307,6 +307,7 @@ export function effects(program, except) {
 }
 const quietLog = (program, statement) => logs(statement) && statement.expression.arguments.every((item) => !runsCode(program, item));
 const logs = (statement) => statement.type === 'ExpressionStatement' && statement.expression.type === 'CallExpression' && statement.expression.callee.object?.name === 'console';
+export const LASTS = 'this keeps a value between requests, such as a counter or a cache. PHP starts fresh for each request, so a limit counted here would never be reached. Keep it in a table or a WordPress transient';
 export const LOADS = 'this code runs when the file loads, and may be a check. Move it into the function that needs it';
 
 /** Removes module-level code that nothing in `roots` reaches, one declared name at a time. Returns the names still used. */

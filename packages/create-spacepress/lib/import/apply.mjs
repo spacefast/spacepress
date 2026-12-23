@@ -19,6 +19,11 @@ export function leaves(root, file) {
   return false;
 }
 
+const LOCKS = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
+/** Folders a SpacePress build fills. Not .sp/, which holds the local site and its content. */
+const OUTPUT = ['sp/dist', 'sp/_generated', 'public/spacepress-assets', 'public/spacepress-styles', 'public/spacepress-islands'];
+/** How data/build.mjs starts the pages it writes. */
+const REBUILT = '// Written by data/build.mjs.';
 const parents = (file) => { const up = []; for (let at = dirname(file); at !== '.'; at = dirname(at)) up.push(at); return up; };
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 /** Where a file sits in the backup. The backup's own .gitignore keeps `git clean` away from it. */
@@ -53,8 +58,13 @@ export async function apply(state, root, { signals = process } = {}) {
       await cp(join(root, file), join(root, BACKUP, spot), { preserveTimestamps: true, errorOnExist: true, force: false });
       kept.push(file);
     }
+    // The install changes these. Undo puts them back with the rest.
+    const locks = [];
+    for (const file of LOCKS) if (!changed.has(file) && !leaves(root, file) && await exists(join(root, file))) { step(); await cp(join(root, file), join(root, BACKUP, file), { preserveTimestamps: true }); locks.push(file); }
+    const had = [];
+    for (const dir of OUTPUT) if (await exists(join(root, dir))) had.push(dir);
     // Written before the first change, so an import that is killed can still be undone.
-    const record = (more) => writeFile(join(root, BACKUP, 'import.json'), JSON.stringify({ kept, made, folders, ...more }));
+    const record = (more) => writeFile(join(root, BACKUP, 'import.json'), JSON.stringify({ kept, made, folders, locks, had, ...more }));
     for (const file of made) for (const dir of parents(file).reverse()) if (!folders.includes(dir) && !(await exists(join(root, dir)))) folders.push(dir);
     await record({});
     const ignore = kept.includes('.gitignore') ? `${(await readFile(join(root, '.gitignore'), 'utf8')).trimEnd()}\n` : '';
@@ -65,7 +75,7 @@ export async function apply(state, root, { signals = process } = {}) {
     step();
     await writeFile(join(root, '.gitignore'), `${ignore}${state.ignore}${BACKUP}/\n`);
     const written = {};
-    for (const file of [...state.files.keys(), ...state.copies.keys()]) written[file] = hash(await readFile(join(root, file)));
+    for (const file of [...state.files.keys(), ...state.copies.keys(), '.gitignore']) written[file] = hash(await readFile(join(root, file)));
     await record({ written });
   } catch (error) {
     const failed = [];
@@ -81,19 +91,40 @@ export async function apply(state, root, { signals = process } = {}) {
   return kept.length;
 }
 
-/** Undoes an import that finished, or one that was cut off: `create-spacepress --undo-import`. */
+/**
+ * Undoes an import that finished, or one that was cut off: `create-spacepress --undo-import`.
+ * Everything is checked before the first change, so work done since is never written over.
+ */
 export async function undo(root) {
   const list = join(root, BACKUP, 'import.json');
   if (leaves(root, `${BACKUP}/import.json`) || !(await exists(list))) throw new Error(`There is no import to undo here: ${BACKUP}/import.json isn't there.`);
-  const { kept, made, folders, written } = JSON.parse(await readFile(list, 'utf8'));
-  for (const file of [...kept, ...made]) if (typeof file !== 'string' || leaves(root, file)) throw new Error(`${file} is outside this project, or behind a symbolic link. Nothing was changed.`);
-  const digest = async (file) => { try { return hash(await readFile(join(root, file))); } catch { return undefined; } };
-  const edited = [];
-  for (const [file, was] of Object.entries(written ?? {})) { const now = await digest(file); if (now && now !== was) edited.push(file); }
-  if (edited.length) throw new Error(`You changed these files after the import: ${edited.slice(0, 8).join(', ')}${edited.length > 8 ? ', …' : ''}. Move your changes somewhere else first. Nothing was changed.`);
+  const { kept, made, folders, locks = [], had = [], written } = JSON.parse(await readFile(list, 'utf8'));
+  for (const file of [...kept, ...made, ...locks, ...folders]) if (typeof file !== 'string' || leaves(root, file)) throw new Error(`${file} is outside this project, or behind a symbolic link. Nothing was changed.`);
+  const read = async (path) => { try { return await readFile(path); } catch { return undefined; } };
+  const yours = [];
+  for (const file of new Set([...kept, ...made])) {
+    const path = join(root, file);
+    // A folder where a file has to go, or a file where a folder has to.
+    const blocked = await Promise.all(parents(file).map((dir) => lstat(join(root, dir)).then((item) => !item.isDirectory(), () => false)));
+    const here = await lstat(path).catch(() => undefined);
+    if ((here && !here.isFile()) || blocked.includes(true)) { yours.push(file); continue; }
+    if (!here) continue;
+    const now = await read(path);
+    if (written?.[file] ? hash(now) === written[file] : !written) continue;
+    if (String(now).startsWith(REBUILT)) continue;
+    const was = await read(join(root, BACKUP, spotOf(file)));
+    if (was && hash(was) === hash(now)) continue;
+    yours.push(file);
+  }
+  if (yours.length) throw new Error(`These files changed after the import, or something new is in their place: ${yours.slice(0, 8).join(', ')}${yours.length > 8 ? ', …' : ''}. Move your changes somewhere else first. Nothing was changed.`);
+  for (const file of [...kept, ...locks]) if (!(await exists(join(root, BACKUP, spotOf(file))))) throw new Error(`${BACKUP} no longer has ${file}. Nothing was changed.`);
   for (const file of made) await rm(join(root, file), { force: true });
-  for (const file of kept) { await mkdir(dirname(join(root, file)), { recursive: true }); await cp(join(root, BACKUP, spotOf(file)), join(root, file), { preserveTimestamps: true }); }
+  // What a build wrote. It can always be made again.
+  for (const dir of OUTPUT) if (!had.includes(dir) && !leaves(root, dir) && !(dir === 'sp/_generated' && await exists(join(root, dir, 'migrations')))) await rm(join(root, dir), { recursive: true, force: true });
+  for (const file of [...kept, ...locks]) { await mkdir(dirname(join(root, file)), { recursive: true }); await cp(join(root, BACKUP, spotOf(file)), join(root, file), { preserveTimestamps: true }); }
   for (const dir of [...folders].reverse()) await rmdir(join(root, dir)).catch(() => {});
   await rm(join(root, BACKUP), { recursive: true });
-  return kept.length;
+  const left = [];
+  for (const dir of ['sp', '.sp']) if (await exists(join(root, dir))) left.push(dir);
+  return { count: kept.length, left };
 }

@@ -17,7 +17,7 @@ const next = fileURLToPath(new URL('../lib/import/files/next-api.js', import.met
 const view = 'export default function P() { return null; }\n';
 const h = (body) => `export default async function h(req, res) { ${body} }`;
 /** Handlers the importer may refuse. Every other one must convert. */
-const MAY_REFUSE = new Set(['nsPassed', 'nsDestructured']);
+const MAY_REFUSE = new Set(['nsPassed', 'nsDestructured', 'counter', 'door']);
 
 const cases={
  envFlag:['import { ON } from "../../lib/c"; '+h('if (!ON) return res.status(403).end(); res.json(1);'),{'lib/c.js':'export const ON = process.env.FLAG === "1";'}],
@@ -54,6 +54,8 @@ const cases={
  multi:['import x, { ON as flag, default as y } from "../../lib/c"; '+h('if (!flag) return res.status(403).json([x, y]); res.json([x, y]);'),{'lib/c.js':'export const ON = process.env.FLAG; export default "d";'}],
  commaDecl:['const a = 1, b = process.env.FLAG, c = b ? "on" : "off"; '+h('res.json([a, c]);'),{}],
  tryTop:['let ok = false; try { if (!process.env.FLAG) throw 1; ok = true; } catch (e) { ok = "caught"; } '+h('res.json(ok);'),{}],
+ comma:['const bump = () => 1; export const OPEN = (bump(), process.env.FLAG === "1"); '+h('if (!OPEN) return res.status(403).end(); res.json(1);'),{}],
+ passes:['import { list } from "../../lib/c"; import "../../lib/d"; '+h('res.json(list);'),{'lib/c.js':'export const list = [process.env.FLAG ?? null];','lib/d.js':'import { list } from "./c"; list.push("d");'}],
  label:['const on = process.env.FLAG; '+h('on: for (;;) { break on; } const o = { on: 1 }; res.json([o.on, on ?? null]);'),{}],
 };
 /** The original gets this enum as tsc writes it, because Node can't. */

@@ -9,7 +9,7 @@ import { API, DATA, PAGES_SHIM, STATIC, apiSource, dataSource, staticList, stati
 import { isScript, isStyle, relativeImport, slug } from './project.mjs';
 import { styleFile } from './server.mjs';
 import { paramsType, tanstackMetadata } from './route.mjs';
-import { atLoad, contextKeys, mayMatter, origin, serverScript, through, writeScripts } from './serverjs.mjs';
+import { atLoad, contextKeys, loadEffects, mayMatter, origin, serverScript, through, writeScripts } from './serverjs.mjs';
 import { declared, reachable, uses } from './scope.mjs';
 import { claim, claimRoute } from './claim.mjs';
 
@@ -34,6 +34,8 @@ const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _se
 
 export function planPages(plan, files, markdown) {
   const { project } = plan;
+  const routes = new Set(files);
+  plan.withoutLoaders = (file, ...rest) => { if (routes.has(file)) withoutLoaders(plan, file, ...rest); };
   /** Every project file a page and _app load, by import. */
   plan.browserOf = (file) => { const seen = new Set(); const queue = [file, app].filter(Boolean); while (queue.length) { const name = queue.pop(); if (seen.has(name)) continue; seen.add(name); for (const item of project.module(name).imports) if (item.target && isScript(item.target) && !item.typeOnly && !item.dynamic) queue.push(item.target); } return seen; };
   const dir = files[0].startsWith('src/') ? 'src/pages' : 'pages';
@@ -244,6 +246,9 @@ function document(plan, file) {
   const base = (at) => { const node = nodeOf(plan.project, at.file, at.local); const value = unwrap(node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node); return isFunction(value) || /^Class/.test(value?.type ?? '') ? value : undefined; };
   if (from?.spec ? !STYLES.test(from.spec) : !from?.file || !base(from)) plan.block(file, 'can\'t see what this document does, and it may check the request. Write it as one class or function, with no wrapper');
   else if (from.file && !onlyStyles(plan.project, from.file)) { let loads = false; for (const name of [file, from.file]) walk(plan.project.module(name).program, (node) => { if ((node.type === 'Identifier' && node.name === 'getInitialProps') || (/^Class/.test(node.type) && node.superClass && through2(plan.project, name, node.superClass))) loads = true; }); if (loads) plan.block(file, 'its getInitialProps does more than collect styles, and may check the request. Move that into `export const access` or getServerSideProps, then remove it'); }
+  const seen = new Set();
+  const load = (name) => { if (seen.has(name)) return; seen.add(name); const own = plan.project.module(name); for (const unit of atLoad(own.program)) if (mayMatter(plan.project, name, unit)) plan.block(`${name}:${line(own.text, unit.start)}`, 'this runs when _document loads and may be a check, which SpacePress would drop. Move it into the pages it protects'); for (const item of own.imports) if (item.target && isScript(item.target) && !item.typeOnly) load(item.target); };
+  load(file);
   if (from?.file && from.file !== file) plan.block(from.file, 'write this document in pages/_document itself, so its markup can move');
   return out;
 }
@@ -339,20 +344,17 @@ const exported = (program, wanted) => {
 };
 
 /** The browser's copy of a page: its component, without the loader or anything only the loader used. */
-function browserPage(plan, file) {
-  browserModule(plan, file, { prepare(edits, module, dropped) {
-    const { program } = module;
-    const server = [...LOADERS, 'getStaticPaths', 'config'].map((name) => exported(program, name)?.statement).filter(Boolean);
-    if (!server.length) return;
-    for (const statement of server) if ((statement.declaration?.declarations?.length ?? 1) > 1 || (!statement.declaration && statement.specifiers.length > 1)) plan.block(file, 'export one loader per statement, so it can stay out of the browser');
-    const roots = program.body.filter((item) => !server.includes(item) && (/^Export/.test(item.type) || effects(program).includes(item)));
-    shake(module, roots, edits, dropped);
-  } });
+function withoutLoaders(plan, file, edits, module, dropped) {
+  const { program } = module;
+  const server = [...LOADERS, 'getStaticPaths', 'config'].map((name) => exported(program, name)?.statement).filter(Boolean);
+  if (!server.length) return;
+  for (const statement of server) if ((statement.declaration?.declarations?.length ?? 1) > 1 || (!statement.declaration && statement.specifiers.length > 1)) plan.block(file, 'export one loader per statement, so it can stay out of the browser');
+  const roots = program.body.filter((item) => !server.includes(item) && (/^Export/.test(item.type) || effects(program).includes(item)));
+  shake(module, roots, edits, dropped);
 }
-
 function island(plan, file, route, app, id) {
   const out = claim(plan, `sp/components/islands/${slug(id)}.tsx`, `page ${file}`);
-  browserPage(plan, file);
+  browserModule(plan, file);
   if (app) browserModule(plan, app);
   plan.pagesShim = plan.shim = true;
   plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return ${/#__next\b/.test(plan.nextRoot ??= plan.project.files.filter((name) => /\.([cm]?[jt]sx?|s?css)$/.test(name)).map((name) => plan.project.read(name)).join('\n')) ? '<div id="__next">' : ''}<PageRoot json={json}${app ? ' app={App}' : ''} page={Page} />${/#__next\b/.test(plan.nextRoot) ? '</div>' : ''};\n}\n`);
@@ -401,7 +403,8 @@ function page(plan, file, route, app, out) {
     return;
   }
   const keys = contextKeys(fn);
-  const known = ['params', 'query', 'preview', 'previewData', 'draftMode', 'resolvedUrl', 'locale', 'locales', 'defaultLocale'];
+  const known = ['params', 'query', 'preview', 'previewData', 'draftMode', 'locale', 'locales', 'defaultLocale'];
+  if (keys?.has('resolvedUrl')) { plan.block(file, `${kind} reads resolvedUrl, and a SpacePress page doesn't get the address with its query. Build it from params and the query values it needs`); return; }
   const other = keys && [...keys].filter((key) => !known.includes(key));
   if (!keys) { plan.block(file, `${kind} passes its whole context on. Pass the values it needs`); return; }
   if (other.length) { plan.block(file, `${kind} reads ${other.join(', ')}. A SpacePress page can't read the raw request or set headers while it loads. If this checks who may see the page, use \`export const access\``); return; }
@@ -413,14 +416,22 @@ function page(plan, file, route, app, out) {
   serverScript(plan, file, [kind], 'php', { page: true });
   // The page's and _app's files also ran on the server. One that could stop the request stopped this loader.
   // Those the loader imports still run before it.
-  const mine = new Set(loaderFiles(plan, file));
-  for (const name of plan.browserOf(file)) if (!mine.has(name)) { const own = project.module(name); for (const unit of atLoad(own.program)) if (mayMatter(project, name, unit, { writes: false })) plan.block(`${name}:${line(own.text, unit.start)}`, `this runs when the file loads and can stop the request, which also protected ${file}. Move it into getServerSideProps`); }
+  const mine = loaderFiles(plan, file);
+  const packages = new Set([...mine].flatMap((name) => project.module(name).imports.filter((item) => !item.target && !item.typeOnly).map((item) => `package ${item.source}`)));
+  for (const name of plan.browserOf(file)) {
+    const own = project.module(name);
+    for (const unit of atLoad(own.program)) {
+      if (mine.has(name) && (name !== file || plan.scripts.get(`php:${file}`).kept.has(unit))) continue;
+      const { stops, touches } = loadEffects(project, name, unit);
+      if (stops || [...touches].some((one) => one !== name && (mine.has(one) || packages.has(one)))) plan.block(`${name}:${line(own.text, unit.start)}`, `this runs when the file loads and can stop the request or change what ${kind} in ${file} reads. Move it into ${kind}`);
+    }
+  }
   const local = (target) => { const found = posix.relative(posix.dirname(out), target); return JSON.stringify(found.startsWith('.') ? found : `./${found}`); };
   const url = path.replace(/\[+(\.\.\.)?([^\]]+)\]+/g, (_, rest, name) => rest ? `\${(params[${JSON.stringify(name)}] ?? []).join("/")}` : `\${params[${JSON.stringify(name)}]}`);
   const props = [type === '{}' ? '' : 'params', search.length ? 'search' : ''].filter(Boolean);
   const types = [type === '{}' ? '' : `params: ${type}`, search.length ? `search: { ${search.map((key) => `${JSON.stringify(key)}: string | null`).join('; ')} }` : ''].filter(Boolean);
   const query = [type === '{}' ? '' : '...params', ...search.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`)].filter(Boolean);
-  plan.files.set(out, `${search.length ? 'import { f } from "spacepress";\n' : ''}import { notFound, redirect } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n/*import run*/\nimport { pageData } from ${local(DATA)};\n${search.length ? `\nexport const search = { ${search.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };\n` : ''}${metadata}\nexport default async function Page(${props.length ? `{ ${props.join(', ')} }: { ${types.join('; ')} }` : ''}) {\n  const data = await pageData(run, { params: ${type === '{}' ? '{}' : 'params'}, query: { ${query.join(', ')} }, preview: false, draftMode: false, resolvedUrl: ${url.includes('${') ? `\`${url}\`` : JSON.stringify(url)} }, ${JSON.stringify(path)}/*load*/);\n  if (data.kind === "notFound") notFound();\n${[301, 302, 303, 308].map((code) => `  if (data.kind === "redirect" && data.status === ${code}) redirect(String(data.to), ${code});\n`).join('')}  if (data.kind === "redirect") redirect(String(data.to), 307);\n  return <${id} json={String(data.json)} />;\n}\n`);
+  plan.files.set(out, `${search.length ? 'import { f } from "spacepress";\n' : ''}import { notFound, redirect } from "spacepress/app";\nimport { ${id} } from ${JSON.stringify(relativeImport(out, at))};\n/*import run*/\nimport { pageData } from ${local(DATA)};\n${search.length ? `\nexport const search = { ${search.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };\n` : ''}${metadata}\nexport default async function Page(${props.length ? `{ ${props.join(', ')} }: { ${types.join('; ')} }` : ''}) {\n  const data = await pageData(run, { params: ${type === '{}' ? '{}' : 'params'}, query: { ${query.join(', ')} }, preview: false, draftMode: false }, ${JSON.stringify(path)}/*load*/);\n  if (data.kind === "notFound") notFound();\n${[301, 302, 303, 308].map((code) => `  if (data.kind === "redirect" && data.status === ${code}) redirect(String(data.to), ${code});\n`).join('')}  if (data.kind === "redirect") redirect(String(data.to), 307);\n  return <${id} json={String(data.json)} />;\n}\n`);
 }
 
 /** Query names a loader reads, or undefined when they can't all be named. */
@@ -465,6 +476,11 @@ function api(plan, file, route) {
   claimRoute(plan, out, file);
   plan.origins.set(out, file);
   serverScript(plan, file, ['default']);
+  // Node's request holds much more than the converted one. A check on a missing part would quietly pass.
+  const at = origin(plan.project, file, 'default');
+  const fn = at?.file ? unwrap(((node) => node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node)(nodeOf(plan.project, at.file, at.local))) : undefined;
+  for (const name of loaderFiles(plan, file)) { const own = plan.project.module(name); walk(own.program, (node, [parent]) => { const key = /MemberExpression$/.test(node.type) ? node.property : node.type === 'ObjectProperty' && parent?.type === 'ObjectPattern' ? node.key : undefined; if (key && /^(socket|connection|remoteAddress|rawHeaders|rawTrailers|trailers|httpVersion\w*|aborted|complete|preview|previewData|draftMode)$/.test(key.name ?? key.value ?? '')) plan.block(`${name}:${line(own.text, node.start)}`, `a SpacePress route has no ${key.name ?? key.value} on its request. If this is a check, use a request header your host sets`); }); }
+  if (isFunction(fn) && fn.params[0]) { const read = contextKeys({ params: [fn.params[0]], body: fn.body }); const other = read && [...read].filter((key) => !['method', 'headers', 'url', 'query', 'body', 'cookies'].includes(key)); if (other?.length) plan.block(file, `this handler reads ${other.map((key) => `req.${key}`).join(', ')}, which a SpacePress route doesn't have`); }
   (plan.runs ??= []).push({ out, script: file, name: 'default' });
   plan.files.set(API, apiSource);
   const local = (target) => { const found = posix.relative(posix.dirname(out), target); return JSON.stringify(found.startsWith('.') ? found : `./${found}`); };

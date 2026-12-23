@@ -3,11 +3,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
-import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, property, source, tagName, unwrap, walk } from './ast.mjs';
+import { Edits, LASTS, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, property, source, tagName, unwrap, walk } from './ast.mjs';
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
 import { liveNames } from './scope.mjs';
+import { atLoad, lasting, mayMatter } from './serverjs.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { native } from './native.mjs';
 import { convertStyle } from './styles.mjs';
@@ -146,17 +147,19 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   function importLocal(target) { return relativeImport(out, serverModule(plan, target)); }
 
   prepare?.(edits, module, api);
-  for (const statement of effects(program, api.except)) block(statement, LOADS);
+  const loads = (name, own) => [...new Set([...effects(own, name === file ? api.except : undefined), ...atLoad(own).filter((unit) => unit !== api.except && !(api.except && unit.start >= api.except.start && unit.end <= api.except.end) && mayMatter(project, name, unit))])];
+  for (const node of loads(file, program)) if (!dropped.has(node)) block(node, LOADS);
+  for (const node of lasting(project, file, program)) block(node, LASTS);
   // An import that goes away takes its file's own checks with it.
   const checks = (target, seen = new Set()) => {
     if (!target || !isScript(target) || seen.has(target) || plan.browser.has(target)) return;
     seen.add(target);
     const found = project.module(target);
     if (found.client || (plan.isomorphic && browserOnly(project, target))) return;
-    for (const statement of effects(found.program)) plan.block(`${target}:${line(found.text, statement.start)}`, LOADS);
+    for (const statement of loads(target, found.program)) plan.block(`${target}:${line(found.text, statement.start)}`, LOADS);
     for (const item of found.imports) if (!item.typeOnly) checks(item.target, seen);
   };
-  for (const item of module.imports) if (dropped.has(item.node) && !item.typeOnly) checks(item.target);
+  for (const item of module.imports) if (!item.typeOnly && !item.dynamic) checks(item.target);
   walk(program, (node) => { if (node.type === 'BlockStatement' && node.directives?.some((item) => item.value.value === 'use server')) block(node, 'this function is a server action. Move it into a mutation() in sp/server.ts, with an access rule, and use it as the form\'s action'); });
 
   // An import nothing runs is a type, whether or not it says so.
@@ -279,7 +282,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
 
   const known = (node) => node ? evaluate(node, project.scopeAt(file, node, true)) : undefined;
   const literal = (node) => node?.type === 'StringLiteral' ? node.value : node?.type === 'JSXExpressionContainer' ? known(node.expression) : undefined;
-  const value = (node) => !node ? 'true' : node.type === 'StringLiteral' ? JSON.stringify(node.value) : node.expression.type === 'JSXEmptyExpression' ? 'undefined' : edits.render(node.expression.start, node.expression.end);
+  const value = (node) => !node ? 'true' : node.type === 'StringLiteral' ? JSON.stringify(node.value) : node.expression.type === 'JSXEmptyExpression' ? 'undefined' : node.expression.type === 'SequenceExpression' ? `(${edits.render(node.expression.start, node.expression.end)})` : edits.render(node.expression.start, node.expression.end);
 
   function renameTag(element, to) {
     edits.replace(element.openingElement.name.start, element.openingElement.name.end, to);

@@ -185,6 +185,15 @@ final class Buffer {
 		};
 	}
 
+	/** String data for a hash, signature or cipher. Unlike `Buffer.from`, Node refuses hex of odd length here. */
+	public static function data_bytes( string $text, mixed $encoding ): string {
+		$encoding = self::encoding( $encoding ) ?? 'utf8';
+		if ( 'hex' === $encoding && 0 !== Js::length( $text ) % 2 ) {
+			throw JsError::node( 'Hex input must contain an even number of characters', 'TypeError', 'ERR_INVALID_ARG_VALUE' );
+		}
+		return self::decode( $text, $encoding );
+	}
+
 	/** `buf.toString(encoding)`: `$bytes` as text in `$encoding`. */
 	public static function encode( string $bytes, string $encoding ): string {
 		return match ( self::encoding( $encoding ) ?? throw JsError::node( 'Unknown encoding: ' . $encoding, 'TypeError', 'ERR_UNKNOWN_ENCODING' ) ) {

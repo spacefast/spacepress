@@ -107,7 +107,7 @@ final class Sign implements Dispatch {
 			throw self::invalidState();
 		}
 		$bytes      = is_string( $data )
-			? Buffer::decode( $data, Buffer::encoding( $encoding ) ?? 'utf8' )
+			? Buffer::data_bytes( $data, $encoding )
 			: self::byteInput( $data, 'data' );
 		$this->data = KeyObject::bounded( $this->data . $bytes );
 		return $this;

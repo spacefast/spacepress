@@ -184,6 +184,9 @@ final class Purges {
 			'home',
 			'siteurl',
 			'site_icon',
+			'show_on_front',
+			'page_on_front',
+			'page_for_posts',
 			'wpcom_public_coming_soon',
 			'wpcom_coming_soon',
 			'theme_mods_' . get_option( 'stylesheet' ),
@@ -547,6 +550,7 @@ final class Purges {
 	private static function planned_post( Plugin $plugin, ?\WP_Post $post ): void {
 		if ( $post instanceof \WP_Post && 'revision' !== $post->post_type && ! wp_is_post_autosave( $post ) ) {
 			ContentPages::written( $post );
+			\SpacePress\Render\Cache::post_written( $post->ID );
 			self::add( $plugin, self::planned_kind_urls( $plugin, 'postType', $post->post_type ), false );
 		}
 	}

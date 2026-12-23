@@ -435,7 +435,7 @@ final class EditableTsx {
 	private static function stored_content( array $page, array $attrs ): string {
 		unset( $attrs[ Rev::FIELD ] );
 		foreach ( $page['fields'] as $key => $field ) {
-			if ( ! empty( $field['added'] ) && $field['default'] === ( $attrs[ $key ] ?? null ) ) {
+			if ( ! empty( $field['added'] ) && ( $attrs[ $key ] ?? null ) === $field['default'] ) {
 				unset( $attrs[ $key ] );
 			}
 		}

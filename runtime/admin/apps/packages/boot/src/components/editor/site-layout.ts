@@ -7,6 +7,18 @@ const tags = new Set( (
 	'strong em small b i time figure figcaption picture img hr br address blockquote'
 ).split( ' ' ) );
 
+// Paint in the text colour, or none: a source's own paint can point at another server.
+function paint( source: Element, target: Element ) {
+	for ( const key of [ 'fill', 'stroke' ] ) {
+		const value = source.getAttribute( key );
+		if ( value ) target.setAttribute( key, value === 'none' ? 'none' : 'currentColor' );
+	}
+	for ( const key of [ 'stroke-width', 'stroke-linecap', 'stroke-linejoin' ] ) {
+		const value = source.getAttribute( key );
+		if ( value ) target.setAttribute( key, value );
+	}
+}
+
 // The site's wordmark can be a vector. Copy geometry only, never references,
 // embedded HTML, animations, event attributes or external paint servers.
 function logo( doc: Document, source: Element ) {
@@ -17,24 +29,14 @@ function logo( doc: Document, source: Element ) {
 		const value = source.getAttribute( key );
 		if ( value ) svg.setAttribute( key, value );
 	}
-	svg.setAttribute( 'fill', source.getAttribute( 'fill' ) === 'none' ? 'none' : 'currentColor' );
-	// An outline icon has no fill, so it needs its stroke to show.
-	if ( ! [ null, 'none' ].includes( source.getAttribute( 'stroke' ) ) ) {
-		svg.setAttribute( 'stroke', 'currentColor' );
-		for ( const key of [ 'stroke-width', 'stroke-linecap', 'stroke-linejoin' ] ) {
-			const value = source.getAttribute( key );
-			if ( value ) svg.setAttribute( key, value );
-		}
-	}
+	svg.setAttribute( 'fill', 'currentColor' );
+	paint( source, svg );
 	for ( const child of source.children ) {
 		if ( child.localName !== 'path' ) continue;
 		const path = doc.createElementNS( ns, 'path' );
 		path.setAttribute( 'd', child.getAttribute( 'd' ) ?? '' );
 		if ( child.getAttribute( 'fill-rule' ) === 'evenodd' ) path.setAttribute( 'fill-rule', 'evenodd' );
-		// Icon sets mark their bounding box with a path that paints nothing.
-		for ( const key of [ 'fill', 'stroke' ] ) {
-			if ( child.getAttribute( key ) === 'none' ) path.setAttribute( key, 'none' );
-		}
+		paint( child, path );
 		svg.append( path );
 	}
 	return svg;

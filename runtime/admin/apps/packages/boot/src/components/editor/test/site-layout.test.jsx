@@ -31,7 +31,7 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	title.className = 'native is-selected';
 	await waitFor( () => expect( title ).toHaveClass( 'native', 'is-selected', 'headline' ) );
 	expect( shell.querySelectorAll( 'svg path' ) ).toHaveLength( 1 );
-	expect( shell.querySelector( '[href], [onload], use, path[fill]' ) ).toBeNull();
+	expect( shell.querySelector( '[href], [onload], use, [fill*="url"]' ) ).toBeNull();
 	expect( targets ).toHaveLength( 1 );
 	expect( targets[ 0 ].target.closest( '[inert]' ) ).toBeNull();
 	expect( shell.querySelector( '[data-sp-image-field="private"]' ) ).toHaveAttribute( 'inert' );
@@ -212,6 +212,22 @@ it( 'keeps an outline icon visible and leaves its paint servers behind', () => {
 	expect( icon ).toHaveAttribute( 'stroke-width', '2' );
 	expect( icon ).toHaveAttribute( 'stroke-linecap', 'round' );
 	expect( icon.querySelectorAll( 'path[stroke="none"][fill="none"]' ) ).toHaveLength( 1 );
+	dispose();
+	frame.remove();
+} );
+
+it( 'keeps paint that a logo sets on its paths', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body } = frame.contentDocument;
+	const dispose = mountCanvasStyles( body, `<nav>
+		<svg><path fill="none" stroke="url(/paint)" stroke-width="3" d="M0 0h10v10z" /></svg>
+		<svg fill="none"><path fill="#123456" d="M0 0h10v10z" /></svg></nav><div data-sp-page-slot></div>`, [] );
+	const [ outline, filled ] = body.querySelectorAll( 'path' );
+	expect( outline ).toHaveAttribute( 'fill', 'none' );
+	expect( outline ).toHaveAttribute( 'stroke', 'currentColor' );
+	expect( outline ).toHaveAttribute( 'stroke-width', '3' );
+	expect( filled ).toHaveAttribute( 'fill', 'currentColor' );
 	dispose();
 	frame.remove();
 } );

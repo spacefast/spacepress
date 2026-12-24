@@ -176,6 +176,27 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(visitor.locator('main h2')).toHaveText('Slab accent typed');
   await expect(visitor.locator('main')).toContainText('Footer words');
 
+  // Both at once, twice. The panel saves the page as a changed record, then as the open post.
+  const answers = [];
+  mixed.on('response', (res) => {
+    if (res.request().method() === 'POST' && /sp-tsx-(pages|text)\/\d+(\?|$)/.test(res.url())) answers.push(res.status());
+  });
+  for (const round of ['one', 'two']) {
+    for (const field of [mixedCanvas.locator('main h1[data-sp-edit]'), mixedCanvas.locator('main p[data-sp-edit]')]) {
+      await field.click();
+      await field.fill('Both ' + round);
+      await field.press('Enter');
+    }
+    await mixedHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+    await choices.locator('.entities-saved-states__save-button').click();
+    await expect(mixedHost.locator('.components-snackbar').filter({ hasText: 'Site updated.' })).toBeVisible();
+    await expect(mixedHost.getByRole('button', { name: 'Save', exact: true }).first()).toBeDisabled();
+    await expect(mixedHost.getByText('This page has changed.', { exact: false })).toHaveCount(0);
+    await shows('/mixed/', 'Both ' + round);
+    await expect(visitor.locator('main p').first()).toHaveText('Both ' + round);
+  }
+  assert.ok(answers.length >= 4 && answers.every((status) => status === 200), `saves were answered ${answers}`);
+
   const file = (name) => readFile(join(app, 'sp/components', name), 'utf8');
   const before = await file('closing-banner.tsx');
   execFileSync(compiler, ['sync', app, '--site', url, '--no-commit', '--json'], {

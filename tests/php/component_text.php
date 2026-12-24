@@ -552,16 +552,27 @@ $rest( 'GET', 'types' );
 eq( 'The next one starts over', $spent->getValue( $inside ), 0.0 );
 
 // Whoever may not write HTML can still write text, and saves what others wrote as it is.
+$strict = static fn ( array $caps, string $cap ): array => 'unfiltered_html' === $cap ? array( 'do_not_allow' ) : $caps;
+wp_set_current_user( $editor );
+add_filter( 'map_meta_cap', $strict, 10, 2 );
+kses_init();
 $faq    = $open( '/faq/' );
 $q      = 'components/q&a.tsx';
 $ask    = $name( $q, 'heading_1' );
 $answer = $name( $q, 'text_1' );
 $title  = array_key_first( $app['editableTsx'][ $route( '/faq/' ) ]['fields'] );
+$hero_tag = array_search( 'Use <Hero> now', parse_blocks( $read( $faq )['content']['raw'] )[0]['attrs'], true );
+check( 'Whoever opens a page first, its text keeps what looks like a tag', is_string( $hero_tag ) );
+eq( 'Saving another text of the page', $page_save( $faq, $read( $faq ), array( $title => 'Faq edited', $answer => 'Answer edited' ) )->get_status(), 200 );
+$kept = static fn (): array => array( EditableTsx::text( $route( '/faq/' ), $hero_tag, 'Use <Hero> now' ), $live( $q, 'text_2' ) ?? 'Press <Enter> key' );
+eq( 'Leaves it alone', $kept(), array( 'Use <Hero> now', 'Press <Enter> key' ) );
+remove_filter( 'map_meta_cap', $strict, 10 );
 $site->actAs( 'admin' );
+kses_init();
 $tags = 'Use <Live> & "quotes" \\ here';
 eq( 'An administrator writes text that looks like a tag', $page_save( $faq, $read( $faq ), array( $answer => $tags, $title => 'Page <one> & two' ) )->get_status(), 200 );
+$tagged = max( array_keys( wp_get_post_revisions( $faq ) ) );
 wp_set_current_user( $editor );
-$strict = static fn ( array $caps, string $cap ): array => 'unfiltered_html' === $cap ? array( 'do_not_allow' ) : $caps;
 add_filter( 'map_meta_cap', $strict, 10, 2 );
 kses_init();
 foreach ( array( 'Rock < Roll', '5 > 4 && 3 <4', 'AT&T; &copy', '<3 "you" \\ \\u0026', 'a -- b --> c' ) as $plain ) {
@@ -579,6 +590,13 @@ $guess = static function ( string $text ) use ( $q ): string {
 eq( 'An ordinary post does not tell what a text says', $guess( $tags ) === $tags, false );
 $page_save( $faq, $read( $faq ), array( $ask => 'Ends with <' ) );
 eq( 'Nor half of a tag', $live( $q, 'heading_1' ), 'Ends with &lt;' );
+$page_save( $faq, $read( $faq ), array( $ask => "\u{a0}\u{2003}" ) );
+eq( 'Any other space is empty too', $live( $q, 'heading_1' ), '' );
+$page_save( $faq, $read( $faq ), array( $title => 'Plain title', $answer => 'Plain answer' ) );
+wp_restore_post_revision( $tagged );
+eq( 'A restored revision has the text it had', array( EditableTsx::text( $route( '/faq/' ), $title, '' ), $live( $q, 'text_1' ) ), array( 'Page <one> & two', $tags ) );
+wp_update_post( wp_slash( array( 'ID' => $faq, 'post_content' => str_replace( 'Page \u003cone\u003e', 'Page \u003ctwo\u003e', get_post( $faq )->post_content ) ) ) );
+check( 'New text that looks like a tag is still filtered', ! str_contains( EditableTsx::text( $route( '/faq/' ), $title, '' ), '<two>' ), EditableTsx::text( $route( '/faq/' ), $title, '' ) );
 remove_filter( 'map_meta_cap', $strict, 10 );
 kses_init();
 check( 'Text of the layout around WordPress pages is said to show elsewhere', ! empty( $read( $open( '/mixed/' ) )['tsxFields'][ $name( 'components/site-footer.tsx', 'text_1' ) ]['sharedMore'] ) );
@@ -622,6 +640,18 @@ $auto                    = $rest( 'POST', "sp-tsx-pages/$tale/autosaves", array(
 check( 'An autosave leaves out what they were not shown', ! str_contains( get_post( $auto )->post_excerpt, 'Planted' ) );
 wp_restore_post_revision( $auto );
 eq( 'Restoring it changes nothing hidden', $live( $story, 'text_1' ), 'Zebra note' );
+
+add_filter( 'map_meta_cap', $strict, 10, 2 );
+kses_init();
+$copy  = $read( $faq );
+$block = parse_blocks( $copy['content']['raw'] )[0];
+$block['attrs'][ $title ] = 'Autosaved title';
+$auto  = get_post( $rest( 'POST', "sp-tsx-pages/$faq/autosaves", array( 'content' => serialize_block( $block ) ) )->get_data()['id'] );
+eq( 'An autosave keeps text that looks like a tag', array( parse_blocks( $auto->post_content )[0]['attrs'][ $hero_tag ], parse_blocks( $auto->post_excerpt )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'] ), array( 'Use <Hero> now', $tags ) );
+wp_restore_post_revision( $auto->ID );
+eq( 'And so does the page once it is restored', array( ...$kept(), $live( $q, 'text_1' ), EditableTsx::text( $route( '/faq/' ), $title, '' ) ), array( 'Use <Hero> now', 'Press <Enter> key', $tags, 'Autosaved title' ) );
+remove_filter( 'map_meta_cap', $strict, 10 );
+kses_init();
 
 $planted = wp_create_post_autosave( wp_slash( array( 'post_ID' => $tale, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_content' => get_post( $tale )->post_content . ' ', 'post_excerpt' => $plant( get_post( $tale )->post_excerpt, 'Zebra note' ) ) ) );
 check( 'Nor does one made outside REST hold it', is_int( $planted ) && $planted > 0 && ! str_contains( get_post( $planted )->post_excerpt, 'Planted' ), $planted );

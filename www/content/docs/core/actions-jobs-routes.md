@@ -153,6 +153,7 @@ export const addTask = mutation(
 - A queue `key` combines duplicates while they wait. A running job can still retry after a failure. The default is three retries. Set `retries` to an integer between 0 and 20.
 - `once(key, fn)` reuses a saved result. A rollback also rolls back the receipt. For an external effect, use a service that accepts an idempotency key and reuse it across attempts.
 - Set `every: "1h"` for a recurring job. The minimum interval is one minute. Use `cron("0 3 * * *", handler)` for a daily job at 03:00 UTC.
+- Pass a value through `encodeURIComponent()` before you put it in a `fetch()` address. `fetch()` refuses an address string whose path has `.` or `..` between slashes, also when it is encoded. `new URL()` resolves those itself, so encode values before you pass them to it, and refuse a value that is only `.` or `..`.
 - A job's `fetch()` can take up to 60 seconds and read up to 16 MiB. Request handlers allow 10 seconds and 1 MiB.
 - Jobs become WordPress Abilities only when you set `agents: true`.
 

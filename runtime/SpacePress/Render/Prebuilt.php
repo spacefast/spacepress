@@ -38,6 +38,8 @@ final class Prebuilt {
 
 	public const HEADER  = 'X-SpacePress-Prerender';
 	public const REFUSED = 'X-SpacePress-Prerender-Refused';
+	/** The SHA-256 of the Markdown a prerender printed. */
+	public const DIGEST = 'X-SpacePress-Prerender-Digest';
 	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
 	/** REFUSED's value for a prerender whose code asked for no caching (Cache::asked()). */
@@ -919,10 +921,15 @@ final class Prebuilt {
 		}
 		$twin     = MarkdownTwins::twin( home_url( $path ) );
 		$markdown = $fetch( $twin, (string) ( wp_parse_url( $twin, PHP_URL_PATH ) ?? '' ) );
-		// The twin is written only from an answer rendered for this prerender, as the page is.
+		$body_md  = is_wp_error( $markdown ) ? '' : (string) wp_remote_retrieve_body( $markdown );
+		// The twin is written only from an answer rendered for this prerender, as the page is, and only as
+		// it was printed: an outer buffer can still ask for no caching or change the body after the
+		// runtime's last look at them.
 		$twin_ok = ! is_wp_error( $markdown ) && 200 === (int) wp_remote_retrieve_response_code( $markdown )
 			&& wp_remote_retrieve_header( $markdown, 'x-spacepress-prerendered' ) === '1'
 			&& wp_remote_retrieve_header( $markdown, strtolower( self::REFUSED ) ) === ''
+			&& wp_remote_retrieve_header( $markdown, 'cache-control' ) === Cache::MARKED
+			&& wp_remote_retrieve_header( $markdown, strtolower( self::DIGEST ) ) === hash( 'sha256', $body_md )
 			&& wp_remote_retrieve_header( $markdown, 'set-cookie' ) === '';
 		$body_html = (string) wp_remote_retrieve_body( $page );
 		if ( ! self::write( $html, $body_html, $path, $started ) ) {
@@ -931,7 +938,7 @@ final class Prebuilt {
 		if ( null !== self::$plugin ) {
 			\SpacePress\Wp\NginxStatic::writePage( self::$plugin, self::build_id(), $path, $body_html, $html, $fence, $started );
 		}
-		if ( ! $twin_ok || ! self::write( $md, (string) wp_remote_retrieve_body( $markdown ), $path, $started ) ) {
+		if ( ! $twin_ok || ! self::write( $md, $body_md, $path, $started ) ) {
 			@unlink( $md );
 		}
 		return true;

@@ -73,6 +73,11 @@ deployment after each `npm run build`. `spacepress build` by itself doesn't run 
 with letters outside ASCII, and the rest goes out byte for byte. A host with such letters is converted by itself. A
 redirect is followed the same way.
 
+An address whose path holds `.` or `..` as a segment, written out or encoded, is refused. Some services resolve those and
+some don't, so an app can't know what it asks for. This also refuses a `../` an app's author wrote, which has to be
+written out. A redirect from the service may still hold one. A `URL` object resolves them before `fetch()` gets it, as the
+standard says, so there the app has to encode its values first.
+
 This differs from Node on purpose. Node parses an address and writes it anew. An app's address says what it means to ask
 for, and nothing between the app and the service should change that.
 

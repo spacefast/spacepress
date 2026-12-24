@@ -48,11 +48,12 @@ final class JsUrl implements \Stringable {
 	/**
 	 * The address parsed by PHP, or null for the bundled parser to decide. The two can apply different
 	 * IDNA rules, so Unicode, percent-encoded input, punycode and whitespace stay on the bundled one, as
-	 * does `blob:`, whose origin is that of the address inside it. So does an address PHP refuses: it
-	 * refuses some valid hosts (`https://4294967296a/`), and the bundled parser's errors name the fault.
+	 * do `blob:`, whose origin is that of the address inside it, and `file:`, where PHP keeps a first folder
+	 * such as `C:x` through `..` as if it were a drive. So does an address PHP refuses: it refuses some
+	 * valid hosts (`https://4294967296a/`), and the bundled parser's errors name the fault.
 	 */
 	private static function native( string $url, ?string $base ): ?\Uri\WhatWg\Url {
-		$other = '/[^!-~]|%|xn--|^blob:/i';
+		$other = '/[^!-~]|%|xn--|^(?:blob|file):/i';
 		if ( 1 === preg_match( $other, $url ) || null !== $base && 1 === preg_match( $other, $base ) ) {
 			return null;
 		}

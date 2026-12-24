@@ -37,6 +37,9 @@ eq( 'a URL write updates its searchParams', array( $url->get( 'searchParams' ) =
 // PHP refuses a last host label that starts with a number past 2^32; Node and the bundled parser accept it.
 eq( 'a valid host that PHP refuses', array( JsUrl::canParse( 'https://4294967296a/' ), JsUrl::parse( 'x', 'https://a.999999999999a/' )?->toString() ), array( true, 'https://a.999999999999a/x' ) );
 
+// PHP, like Node 22, keeps a first folder that starts like a drive letter; the URL Standard drops it.
+eq( 'a file address with a folder that starts like a drive', array( JsUrl::construct( 'file:///C:x/../y' )->toString(), JsUrl::construct( '/y', 'file:///C:x/a' )->toString() ), array( 'file:///y', 'file:///y' ) );
+
 $message = static function ( string $input, mixed $base = JsUndefined::Value ): string {
 	try {
 		return JsUrl::construct( $input, $base )->toString();

@@ -650,6 +650,11 @@ $auto  = get_post( $rest( 'POST', "sp-tsx-pages/$faq/autosaves", array( 'content
 eq( 'An autosave keeps text that looks like a tag', array( parse_blocks( $auto->post_content )[0]['attrs'][ $hero_tag ], parse_blocks( $auto->post_excerpt )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'] ), array( 'Use <Hero> now', $tags ) );
 wp_restore_post_revision( $auto->ID );
 eq( 'And so does the page once it is restored', array( ...$kept(), $live( $q, 'text_1' ), EditableTsx::text( $route( '/faq/' ), $title, '' ) ), array( 'Use <Hero> now', 'Press <Enter> key', $tags, 'Autosaved title' ) );
+$guess = static function ( string $text ) use ( $q, $faq ): string {
+	$id = wp_create_post_autosave( wp_slash( array( 'post_ID' => $faq, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_excerpt' => '', 'post_content' => get_comment_delimited_block_content( 'sp-tsx/text', array( '_spFiles' => array( $q => array( 'texts' => array( 'text_1' => $text ) ) ) ), '' ) ) ) );
+	return parse_blocks( get_post( $id )->post_content )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'];
+};
+eq( 'An autosave does not tell what a text says', $guess( $tags ) === $tags, false );
 remove_filter( 'map_meta_cap', $strict, 10 );
 kses_init();
 

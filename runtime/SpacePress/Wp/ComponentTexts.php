@@ -150,6 +150,10 @@ trait ComponentTexts {
 		if ( 1 !== count( $block ) || null === $block[0]['blockName'] || $block[0]['innerBlocks'] ) {
 			return $clean;
 		}
+		// Component text put back where a page has its own text would reach a reader unchecked.
+		if ( ( self::TEXT_BLOCK === $block[0]['blockName'] ) !== ( 'post_excerpt' === $part || self::TEXT_TYPE === $document->post_type ) ) {
+			return $clean;
+		}
 		$known = array( $attrs( $document->$part ) );
 		foreach ( wp_get_post_revisions( $document->ID ) as $revision ) {
 			$known[] = $attrs( $revision->$part );

@@ -5938,7 +5938,19 @@ fn a_client_component_renders_react_components_in_either_file_order() {
                 "sp/components/Quiet.tsx",
                 "\"use client\";\nimport React from \"react\";\nexport function Quiet() { return null; }\n",
             ),
-            // Another name for a component is not that name's component.
+            (
+                "sp/components/Violet.tsx",
+                "\"use client\";\nimport React from \"react\";\nexport const Violet = () => <em>Violet</em>;\n",
+            ),
+            // Another name for a component is not that name's component, whichever file sorts first.
+            (
+                "sp/components/Nested.tsx",
+                "\"use client\";\nexport { Zebra as Dots } from \"./Zebra\";\n",
+            ),
+            (
+                "sp/components/Dots.tsx",
+                "\"use client\";\nimport React from \"react\";\nexport default function Dots() { return <b>Other</b>; }\n",
+            ),
             (
                 "sp/components/Zoo.tsx",
                 "export { Zebra as Stripes } from \"./Zebra\";\n",
@@ -5949,7 +5961,7 @@ fn a_client_component_renders_react_components_in_either_file_order() {
             ),
             (
                 "sp/components/Middle.tsx",
-                "\"use client\";\nimport { useState } from \"react\";\nimport { Alpha } from \"./Alpha\";\nimport { Zebra } from \"./Zebra\";\nimport { Optional } from \"./Optional\";\nimport { Quiet } from \"./Quiet\";\nexport function Middle() { const [n, setN] = useState(7); return <div><i onClick={() => setN(n + 1)}>{n}</i><Alpha /><Zebra /><Zebra n1={3} />{Alpha({ n1: 4 })}<u>{Optional() === null ? \"Idle\" : \"Active\"}{Quiet() === null ? \"Idle\" : \"Active\"}</u></div>; }\n",
+                "\"use client\";\nimport { useState } from \"react\";\nimport { Alpha } from \"./Alpha\";\nimport { Zebra } from \"./Zebra\";\nimport { Optional } from \"./Optional\";\nimport { Quiet } from \"./Quiet\";\nimport { Violet } from \"./Violet\";\nexport function Middle() { const [n, setN] = useState(7); return <div><i onClick={() => setN(n + 1)}>{n}</i><Alpha /><Zebra /><Zebra n1={3} /><Violet />{Alpha({ n1: 4 })}<u>{Optional() === null ? \"Idle\" : \"Active\"}{Quiet() === null ? \"Idle\" : \"Active\"}</u></div>; }\n",
             ),
             (
                 "sp/app/page.tsx",
@@ -5988,7 +6000,7 @@ fn a_client_component_renders_react_components_in_either_file_order() {
         let button = format!("<button>{button}</button>");
         assert_eq!(html.matches(&button).count(), 1, "{button}: {html}");
     }
-    for (island, times) in [("Alpha", 2), ("Zebra", 3), ("Stripes", 0)] {
+    for (island, times) in [("Alpha", 2), ("Zebra", 3), ("Violet", 1), ("Stripes", 0), ("Dots", 0)] {
         let place = format!("data-sp-react-island=\"sandbox/{island}\"");
         assert_eq!(html.matches(&place).count(), times, "{island}: {html}");
     }

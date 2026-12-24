@@ -144,6 +144,8 @@ pub struct Extracted {
     pub template_closures: HashMap<String, TemplateClosure>,
     /// `defineConfig({ meta })` as written, and its span, for `pipeline::build` to resolve its images.
     pub meta: Option<(crate::meta::Config, Span)>,
+    /// Where `defineConfig({ style })` is written, for an error about a font it bundles.
+    pub style_span: Span,
     /// `ref()` fields, for their relations once every kind is extracted.
     refs: Vec<RefField>,
 }
@@ -561,6 +563,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         None | Some(Value::Undef) => None,
         Some(value) => {
             let span = span_of(ev, config, "style", config_span);
+            out.style_span = span;
             let json = plain_json(value, span, "style")?;
             let config = crate::style::Config::from_json(&json).map_err(|e| {
                 Diag::new(span, e).help(

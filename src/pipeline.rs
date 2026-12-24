@@ -44,6 +44,8 @@ pub struct Built {
     /// Declared WordPress plugins outside `wp_plugins/supported.json`; they still install.
     pub unsupported_plugins: Vec<String>,
     pub hints: Vec<String>,
+    /// Where `defineConfig({ style })` is written.
+    pub(crate) style_span: Span,
     /// `sp/_generated/plugins.lock.json` as this build settled it (None without plugins or a lock).
     pub plugin_lock: Option<serde_json::Value>,
     /// What changed in the lock, one line each, for the command line.
@@ -828,6 +830,7 @@ pub(crate) fn build_with_options(
         warnings,
         lint_warnings,
         hints: ext.hints,
+        style_span: ext.style_span,
         plugin_lock: settled.lock,
         plugin_changes: settled.changes,
         plugin_report: settled.report,
@@ -1358,11 +1361,11 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
         };
         let path = root.join(src);
         let bytes = program.project.read(&*program.fs, &path).map_err(|e| {
-            Diag::new(Span::NONE, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
+            Diag::new(ext.style_span, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
         })?;
         if bytes.is_empty() || bytes.len() > crate::fonts::MAX_FONT_FILE_BYTES {
             return Err(Diag::new(
-                Span::NONE,
+                ext.style_span,
                 format!("bundled font `{src}` is empty or exceeds the 4 MiB per-file limit"),
             )
             .phase(diag::Code::Schema));
@@ -1388,7 +1391,7 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
     #[cfg(feature = "cli")]
     if emit {
         let wpcom = crate::fonts::fetch_wpcom_fonts(&config_specs)
-            .map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
+            .map_err(|e| Diag::new(ext.style_span, e).phase(diag::Code::Schema))?;
         for face in wpcom {
             total_bytes += face.bytes.len();
             if total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
@@ -1399,15 +1402,13 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
     }
     #[cfg(not(feature = "cli"))]
     if emit
-        && config_specs
-            .iter()
-            .any(|s| matches!(s.source, crate::style::FontSourceSpec::WpCom { .. }))
+        && let Some(d) = ext
+            .schema
+            .style
+            .as_ref()
+            .and_then(|style| cdn_font(style, ext.style_span))
     {
-        return Err(Diag::new(
-            Span::NONE,
-            "WordPress.com CDN entries in `style.fonts.bundle` require the native SpacePress CLI; use a local font file (`{ family, src }`) in WASM or host builds",
-        )
-        .phase(diag::Code::Schema));
+        return Err(d);
     }
 
     for face in resolved {
@@ -1450,6 +1451,25 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
         }
     }
     Ok(())
+}
+
+/// The refusal of a family named without a file, which only a build with network access can download.
+pub(crate) fn cdn_font(style: &crate::style::Resolved, span: Span) -> Option<Diag> {
+    let family = &style
+        .font_bundle
+        .iter()
+        .find(|s| matches!(s.source, crate::style::FontSourceSpec::WpCom { .. }))?
+        .family;
+    Some(
+        Diag::new(
+            span,
+            format!("`style.fonts.bundle` names \"{family}\" without a file, and a hosted build can't download fonts"),
+        )
+        .help(format!(
+            "add the font file to the project and write `{{ family: \"{family}\", src: \"./fonts/<file>.woff2\" }}`"
+        ))
+        .phase(diag::Code::Schema),
+    )
 }
 
 fn over_font_budget() -> Diag {

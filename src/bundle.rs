@@ -212,6 +212,11 @@ pub(crate) fn capture_for_host(
     if check_content {
         // Through the recording, so the capture returns the bytes that were checked.
         seed_records(&*recording, &project, &built.schema, true).map_err(|d| vec![d])?;
+        // The host's build has no network. `spacepress build` and a local site can still fetch the family.
+        let style = built.schema.style.as_ref();
+        if let Some(d) = style.and_then(|style| pipeline::cdn_font(style, built.style_span)) {
+            return Err(vec![d]);
+        }
     }
     capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
 }

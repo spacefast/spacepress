@@ -1096,6 +1096,32 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         assert!(check(10, serde_json::Value::Null)["app"].is_string());
     }
 
+    /// A hosted build can't download a family from the font CDN, so the host's check says so first.
+    #[test]
+    fn a_host_check_refuses_a_font_the_build_would_download() {
+        let capture = |check: bool| -> serde_json::Value {
+            let request = serde_json::json!({ "project": "/fonts", "checkContent": check, "files": {
+                "spacepress.config.ts": "import { defineConfig } from 'spacepress';\nexport default defineConfig({\n  name: 'fonts',\n  style: { fonts: { bundle: ['Fraunces'] } },\n});",
+            }});
+            serde_json::from_str(&operation("sources", &request.to_string())).unwrap()
+        };
+        let refused = capture(true);
+        let problem = &refused["check"]["diagnostics"][0];
+        assert_eq!(
+            problem["message"],
+            "`style.fonts.bundle` names \"Fraunces\" without a file, and a hosted build can't download fonts",
+            "{refused}"
+        );
+        assert!(
+            problem["help"]
+                .as_str()
+                .unwrap()
+                .contains("src: \"./fonts/<file>.woff2\"")
+        );
+        assert_eq!(problem["location"]["line"], 4);
+        assert!(capture(false)["app"].is_string());
+    }
+
     #[test]
     fn browser_entry_discovery_is_separate_from_publishable_capture() {
         let mut files = serde_json::json!({

@@ -476,7 +476,7 @@ final class Builtins {
 		}
 		$arity = self::ARITIES[ $key ];
 		if ( null === $arity || $count < $arity[0] || $count > $arity[1] ) {
-			throw new JsError( 'Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError' );
+			throw new JsError( null === $arity ? 'Unsupported built-in ' . $key : 'Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError' );
 		}
 	}
 }

@@ -5074,6 +5074,8 @@ fn rejects_phase2_static_contracts() {
             "function expects",
         ),
         ("return 'ab'.startsWith('b', 1, 2);", "unsupported overload"),
+        ("return 'ab'.bold() === 'ab';", "render the text with JSX"),
+        ("return 'ab'.link('/') === 'ab';", "render the text with JSX"),
         (
             "return 'ab'.lastIndexOf('b', Number(undefined)) === 1;",
             "position must be a literal number, null or undefined",

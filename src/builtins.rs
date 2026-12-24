@@ -664,6 +664,29 @@ pub fn contract(surface: &str, name: &str) -> Option<Contract> {
     INDEX.get(&(surface, name)).copied()
 }
 
+/// What to write instead of a method that no phase supports.
+fn instead(surface: &str, name: &str) -> Option<&'static str> {
+    Some(match (surface, name) {
+        ("set", "union") => "`b` must be a Set or Map: write `new Set([...a, ...b.keys()])`",
+        ("set", "intersection") => {
+            "`b` must be a Set or Map: write `new Set(a.size <= b.size ? [...a].filter((v) => b.has(v)) : [...b.keys()].filter((v) => a.has(v)))`"
+        }
+        ("set", "difference") => "`b` must be a Set or Map: write `new Set([...a].filter((v) => !b.has(v)))`",
+        ("set", "symmetricDifference") => {
+            "`b` must be a Set or Map: write `new Set([...a, ...b.keys()].filter((v) => !a.has(v) || !b.has(v)))`"
+        }
+        ("set", "isSubsetOf") => "`b` must be a Set or Map: write `[...a].every((v) => b.has(v))`",
+        ("set", "isSupersetOf") => "`b` must be a Set or Map: write `[...b.keys()].every((v) => a.has(v))`",
+        ("set", "isDisjointFrom") => "`b` must be a Set or Map: write `![...a].some((v) => b.has(v))`",
+        (
+            "string",
+            "anchor" | "big" | "blink" | "bold" | "fixed" | "fontcolor" | "fontsize" | "italics" | "link" | "small"
+            | "strike" | "sub" | "sup",
+        ) => "render the text with JSX, such as `<b>{text}</b>`; JSX escapes it, and this method does not",
+        _ => return None,
+    })
+}
+
 pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) -> Result<(), Diag> {
     let Some(c) = contract(surface, name) else {
         return Ok(());
@@ -685,7 +708,7 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
             .map(Phase::place)
             .collect();
         return Err(Diag::new(span, message).help(if places.is_empty() {
-            c.overload.to_string()
+            instead(surface, name).unwrap_or(c.overload).to_string()
         } else {
             format!("it works {}: {}", places.join(" and "), c.overload)
         }));
@@ -1012,7 +1035,7 @@ mod tests {
                 writeln!(php, "\t\t'{key}' => {bounds},").unwrap();
             }
         }
-        php.push_str("\t];\n\n\tpublic static function has(string $surface, string $name): bool {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn false;\n\t\t}\n\t\tif (null === self::ARITIES[$key]) {\n\t\t\tthrow new JsError('Unsupported built-in ' . $key, 'TypeError');\n\t\t}\n\t\treturn true;\n\t}\n\n\tpublic static function check(string $surface, string $name, int $count): void {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn;\n\t\t}\n\t\t$arity = self::ARITIES[$key];\n\t\tif (null === $arity || $count < $arity[0] || $count > $arity[1]) {\n\t\t\tthrow new JsError('Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError');\n\t\t}\n\t}\n}\n");
+        php.push_str("\t];\n\n\tpublic static function has(string $surface, string $name): bool {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn false;\n\t\t}\n\t\tif (null === self::ARITIES[$key]) {\n\t\t\tthrow new JsError('Unsupported built-in ' . $key, 'TypeError');\n\t\t}\n\t\treturn true;\n\t}\n\n\tpublic static function check(string $surface, string $name, int $count): void {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn;\n\t\t}\n\t\t$arity = self::ARITIES[$key];\n\t\tif (null === $arity || $count < $arity[0] || $count > $arity[1]) {\n\t\t\tthrow new JsError(null === $arity ? 'Unsupported built-in ' . $key : 'Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError');\n\t\t}\n\t}\n}\n");
         let php = crate::php_layout::format(&php);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/SpacePress/Builtins.php");
         if std::env::var_os("UPDATE_BUILTINS").is_some() {

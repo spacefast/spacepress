@@ -27,7 +27,7 @@ final class JsBinary {
 		'BigUint64Array',
 	);
 
-	private const TYPED_METHODS = array( 'subarray', 'slice', 'set', 'fill', 'indexOf', 'lastIndexOf', 'includes', 'at', 'join', 'toString', 'keys', 'values', 'entries', 'reverse', 'forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce' );
+	private const TYPED_METHODS = array( 'subarray', 'slice', 'set', 'fill', 'copyWithin', 'sort', 'indexOf', 'lastIndexOf', 'includes', 'at', 'join', 'toString', 'keys', 'values', 'entries', 'reverse', 'forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce' );
 
 	private static array $methods = array();
 

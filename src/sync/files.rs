@@ -245,13 +245,11 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
         ));
     }
     let slug = if index { folders[folders.len() - 1] } else { stem };
-    // A draft started on the site has no slug yet, so its file is named by its uid: no slug.
-    if !index && crate::sync::uid::valid(stem) {
-        let above = (!folders.is_empty()).then(|| format!("{}/index.{format}", folders.join("/")));
-        return Ok((String::new(), above));
-    }
+    // A draft started on the site has no slug yet, so its file, or its folder once it has children,
+    // is named by its uid.
+    let is_uid = crate::sync::uid::valid;
     for name in folders.iter().chain(std::iter::once(&slug)) {
-        if !valid_slug(name) {
+        if !valid_slug(name) && !is_uid(name) {
             return Err(format!(
                 "`{name}` isn't a slug: name files and folders with lowercase letters, digits and single hyphens"
             ));
@@ -259,7 +257,47 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
     }
     let above = if index { &folders[..folders.len() - 1] } else { folders };
     let parent = (!above.is_empty()).then(|| format!("{}/index.{format}", above.join("/")));
-    Ok((slug.to_string(), parent))
+    Ok((if is_uid(slug) { String::new() } else { slug.to_string() }, parent))
+}
+
+/// The record a page below `index` (a path below the sync folder) belongs to when there is no such
+/// file: a folder named by a uid stands for that draft, wherever its file is now.
+pub fn folder_uid(index: &str) -> Option<&str> {
+    let folder = index.rsplit('/').nth(1)?;
+    crate::sync::uid::valid(folder).then_some(folder)
+}
+
+/// Refuses a folder named by a uid unless its index file is that record, still a draft. Read as any
+/// other page, it would replace the record, or take a published page's slug away.
+pub fn check_draft_folder(
+    file: &std::path::Path,
+    fields: &serde_json::Map<String, Value>,
+    slug_col: &str,
+) -> Result<(), String> {
+    let index = file.file_name().unwrap_or_default().to_string_lossy();
+    let Some(folder) = file
+        .parent()
+        .and_then(|folder| folder.file_name()?.to_str())
+        .filter(|folder| index.starts_with("index.") && crate::sync::uid::valid(folder))
+    else {
+        return Ok(());
+    };
+    if fields.get("uid").and_then(Value::as_str) != Some(folder) {
+        return Err(format!(
+            "the folder is named by the draft it stands for: restore `uid: {folder}` in {index}"
+        ));
+    }
+    if fields.get("status").and_then(Value::as_str) != Some("draft") {
+        return Err(format!(
+            "only a draft without a slug has a folder named by its uid: rename `{folder}` to the page's slug"
+        ));
+    }
+    if let Some(key) = [slug_col, "parent"].into_iter().find(|key| fields.contains_key(*key)) {
+        return Err(format!(
+            "`{key}` comes from where the file is; remove it from the front matter"
+        ));
+    }
+    Ok(())
 }
 
 /// The path below the sync directory a record of a folder-tree sync belongs at, from its slug and
@@ -395,6 +433,15 @@ mod tree_tests {
         assert_eq!(
             tree_place("guides/zr_0123456789abcdef0123.md", "md").unwrap(),
             (String::new(), Some("guides/index.md".into()))
+        );
+        // A draft with children: its folder is named by its uid until it has a slug.
+        assert_eq!(
+            tree_place("guides/zr_0123456789abcdef0123/index.md", "md").unwrap(),
+            (String::new(), Some("guides/index.md".into()))
+        );
+        assert_eq!(
+            tree_place("zr_0123456789abcdef0123/install.md", "md").unwrap(),
+            ("install".into(), Some("zr_0123456789abcdef0123/index.md".into()))
         );
     }
 

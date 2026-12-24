@@ -82,6 +82,11 @@ const NOT_USED: &[(&str, &str)] = &[
         "defineConfig.browser",
         "it bundles browser entries with Vite; tests/fixtures/react-islands uses it",
     ),
+    // `imageImports` changes only React code outside sp/, which the example doesn't have.
+    (
+        "defineConfig.imageImports",
+        "the example has no code outside sp/; tests/import_split_and_dir.rs covers it",
+    ),
     // The example defines its own routes in sp/app/; `permalinks` is for headless sites without sp/app/.
     ("defineConfig.permalinks", "the app defines routes in sp/app/"),
     // Public agent skills need a public skill kind with a slug; tests/sync.rs builds one and checks

@@ -1945,6 +1945,35 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
+    /// Where a client component has to be for the build to compile it for the browser.
+    fn client_component_place(&self) -> String {
+        format!(
+            "put the component in its own \"use client\" file under {}/, export it by name, not as the default export, with props JSON can hold, and import it from there",
+            self.ev_program().layout.components()
+        )
+    }
+
+    /// The compiled functions that stand for a React component and return null, each with a hint: the
+    /// loader keeps only its signature. `islands` are the closures the build compiles as islands.
+    pub(crate) fn blank_react_components(&self, islands: &HashSet<usize>) -> Vec<(&str, String)> {
+        let program = self.ev_program();
+        let blank = self.helpers.iter().filter_map(|((_, key, _), name)| {
+            let func = &self.helper_closures.get(key)?.func;
+            let module = &program.modules[func.module];
+            if !module.react_island || islands.contains(key) {
+                return None;
+            }
+            let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path).display();
+            let hint = format!(
+                "{file}: `{}` renders nothing on the server from this file or export, except inside another React component; to show it, {}",
+                func.name.as_deref().unwrap_or("Component"),
+                self.client_component_place()
+            );
+            Some((name.as_str(), hint))
+        });
+        blank.collect()
+    }
+
     fn compile_function(
         &mut self,
         closure: &Rc<Closure>,
@@ -5880,6 +5909,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 Ok(Out::atom(php_str(name), Ty::FileBucket(name.clone())))
             }
+            Value::Builtin(Builtin::Client(_)) => err_help(
+                span,
+                format!("`{n}` only works in a client component the build compiles for the browser"),
+                self.client_component_place(),
+            ),
             Value::Builtin(_)
             | Value::Column(_)
             | Value::ColRef(_)

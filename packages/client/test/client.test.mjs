@@ -400,14 +400,13 @@ test('progressive _sync 304 fast path and _events SSE invalidation with fallback
   stopSse();
 });
 
-test('targeted <Live> browser module morphs in place and delegates to router only for island hydration/context changes', () => {
+test('targeted <Live> browser module parses fragments inertly and never clones the document', () => {
   const path = fileURLToPath(new URL('../../../runtime/SpacePress/Render/client/live-region.js', import.meta.url));
   const src = readFileSync(path, 'utf8');
   assert.equal(src.includes('documentElement.cloneNode'), false, 'live-region.js must not call document.documentElement.cloneNode(true)');
   assert.equal(src.includes('createElement("div")'), false, 'live-region.js should parse fragment HTML inertly via <template>');
   assert.match(src, /export function patchRegion\(/, 'live-region.js should export targeted patchRegion');
   assert.match(src, /export function needsIslandHydration\(/, 'live-region.js should export needsIslandHydration');
-  assert.match(src, /if \(needsIslandHydration\(target, template\.content\)\)/, 'router hydration must be gated on inserted or context-changed islands');
 });
 
 test('SSE skips EventSource when Authorization header is set, passes _wpnonce for cookie auth, and avoids reconnect churn on same topics', async () => {

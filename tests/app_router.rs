@@ -5636,15 +5636,11 @@ export default function Ask({ children }: LayoutProps) {
     );
 }
 
-/// `<Live>` regions in Chromium (tests/differential/client/live-regions.mjs): after load exactly
-/// one request to the subscription endpoint, carrying the page's region and answered unchanged; another
-/// visitor's write shows on the next poll with no reload, and a client component's state, its node and
-/// an input's text inside the region survive the update. With a realtime transport live, a comment
-/// approved on the server shows at once on the `wp:comments` notice, not after the safety poll.
-#[test]
-fn live_regions_update_in_the_browser() {
+/// Builds the `live-regions` fixture, serves it, and runs a Chromium script from
+/// tests/differential/client against it: the JSON the script prints.
+fn drive_live_regions(tag: &str, script: &str) -> serde_json::Value {
     require_playwright();
-    let project = fixture("live-regions", "browser");
+    let project = fixture("live-regions", tag);
     build(&project);
     let mut server = Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -5666,7 +5662,7 @@ fn live_regions_update_in_the_browser() {
         .unwrap()
         .to_string();
     let out = Command::new("node")
-        .arg(root().join("tests/differential/client/live-regions.mjs"))
+        .arg(root().join("tests/differential/client").join(script))
         .arg(&url)
         .output()
         .unwrap();
@@ -5679,7 +5675,17 @@ fn live_regions_update_in_the_browser() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// `<Live>` regions in Chromium (tests/differential/client/live-regions.mjs): after load exactly
+/// one request to the subscription endpoint, carrying the page's region and answered unchanged; another
+/// visitor's write shows on the next poll with no reload, and a client component's state, its node and
+/// an input's text inside the region survive the update. With a realtime transport live, a comment
+/// approved on the server shows at once on the `wp:comments` notice, not after the safety poll.
+#[test]
+fn live_regions_update_in_the_browser() {
+    let seen = drive_live_regions("browser", "live-regions.mjs");
     assert_eq!(seen["errors"], serde_json::json!([]), "{seen}");
     // The GET supplies the HTML. Its first subscription request checks the seed by hash once.
     assert_eq!(
@@ -5749,6 +5755,31 @@ fn live_regions_update_in_the_browser() {
     assert!(
         transport["ms"].as_u64().unwrap() < 10_000,
         "on the notice, not the 60 s safety poll: {seen}"
+    );
+}
+
+/// Rows of records inside `<Live>` (tests/differential/client/live-rows.mjs), each with a `<Link>`,
+/// two forms and a component. After another visitor renames, removes and adds records, each row's
+/// address, fields and buttons are one record's, as on a fresh load; typed text and focus stay with
+/// their record and go when it goes; an open component stays open; and pressing Remove on the first
+/// row removes the record it shows.
+#[test]
+fn live_rows_follow_their_records() {
+    let seen = drive_live_regions("rows", "live-rows.mjs");
+    let row =
+        |name: &str, id: u8, note: &str| format!("{name}|{id}|{id}|{name}|{note}|About {name}|{id}|Remove {name}");
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            "errors": [],
+            "ids": [1, 2, 3, 4],
+            "start": [row("Alpha", 1, ""), row("Beta", 2, ""), row("Gamma", 3, "")],
+            "renamed": { "same": true, "rows": [row("Alpha", 1, ""), row("Beta2", 2, ""), row("Gamma", 3, "")], "open": "true" },
+            "removed": { "same": true, "rows": [row("Beta2", 2, "for beta"), row("Gamma", 3, "for gamma")], "focus": "2:note" },
+            "removedWhileTyping": { "same": true, "rows": [row("Gamma", 3, "for gamma")], "focus": null },
+            "added": { "same": true, "rows": [row("Gamma", 3, "for gamma"), row("Delta", 4, "")] },
+            "pressed": ["Delta"],
+        })
     );
 }
 

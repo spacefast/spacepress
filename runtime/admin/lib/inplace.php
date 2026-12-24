@@ -242,9 +242,10 @@ add_action(
 					}
 					$response = new WP_REST_Response(
 						$record + array(
-							'edit'      => sp_admin_url( $route_path ),
-							'embedEdit' => sp_admin_query_url( $route_path ),
-							'instant'   => $instant,
+							'edit'          => sp_admin_url( $route_path ),
+							'embedEdit'     => sp_admin_query_url( $route_path ),
+							'instantScript' => plugins_url( 'sp/Content/client/instant-edit.js', \SpacePress\Wp\Runtime::file() ),
+							'instant'       => $instant,
 						)
 					);
 					$response->header( 'Cache-Control', 'private, no-store' );
@@ -305,14 +306,18 @@ function sp_admin_dev_bar() {
 		$links['admin'] = sp_admin_url();
 	}
 	if ( ! empty( $editing['editableTsx'] ) ) {
-		$links['launch'] = rest_url( 'spacepress-admin/v1/edit-page' );
-		$links['path']   = $path;
-		$links['nonce']  = wp_create_nonce( 'wp_rest' );
+		$links['launch']        = rest_url( 'spacepress-admin/v1/edit-page' );
+		$links['path']          = $path;
+		$links['nonce']         = wp_create_nonce( 'wp_rest' );
+		$links['instantScript'] = plugins_url( 'sp/Content/client/instant-edit.js', \SpacePress\Wp\Runtime::file() );
 	} elseif ( null !== $record ) {
 		$route_path         = sp_admin_record_route( $record );
 		$links['edit']      = sp_admin_url( $route_path );
 		$links['embedEdit'] = sp_admin_query_url( $route_path );
 		$links['inplace']   = ! empty( $record['inplace'] );
+		if ( ! empty( $record['inplace'] ) ) {
+			$links['instantScript'] = plugins_url( 'sp/Content/client/instant-edit.js', \SpacePress\Wp\Runtime::file() );
+		}
 	} elseif ( current_user_can( 'edit_pages' ) && null !== $viewer && AppRouter::instance()?->edited_in_code( $path, $viewer ) ) {
 		$links['note'] = EditableTsx::could_open( (string) AppRouter::instance()->route_id( $path ) )
 			? __( 'This page is edited in code. To edit its text here, add “export const editable = true” to its page.tsx.' )

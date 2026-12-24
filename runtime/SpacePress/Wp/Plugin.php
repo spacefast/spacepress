@@ -39,6 +39,8 @@ final class Plugin {
 	private array $deleting = array();
 	/** @var array<int, true> posts WP cron is publishing right now (`publish_future_post`) */
 	private array $promoting = array();
+	/** @var array<int, true> posts core must not publish in the `publish_future_post` event running for them */
+	private static array $withheld = array();
 	/** @var array<int, list<string>> post id → columns fillEditorDefaults generated in this save */
 	private array $filled = array();
 	/** @var array<string, int> `--drop` confirmations for this process's migration (SchemaCheck) */
@@ -219,13 +221,12 @@ final class Plugin {
 		);
 		// A scheduled SpacePress post that falls due while storage is behind publishes once it has caught
 		// up: put its cron event back a minute instead of letting core publish it now.
-		// Core's callback is unhooked for this one event and restored right after it, so other posts
-		// in the same cron run still publish.
+		// Only this post is withheld from core, so others in the same cron run still publish.
 		add_action(
 			'publish_future_post',
 			function ( int $id ): void {
 				if ( $this->unavailable() !== null && $this->is_collection_type( (string) get_post_type( $id ) ) ) {
-					self::without_core_publish();
+					self::withhold_core_publish( $id );
 					wp_schedule_single_event( time() + 60, 'publish_future_post', array( $id ) );
 				}
 			},
@@ -1517,16 +1518,16 @@ final class Plugin {
 	}
 
 	/**
-	 * Core publishes a due post without claiming it, so two cron runs can both publish it. For ours, core's
-	 * callback runs here, one request at a time, and only the one that published it goes on to
-	 * {@see promoted()}.
+	 * Core publishes a due post without claiming it, so two cron runs can both publish it. Ours is
+	 * published here, one request at a time, and only the one that published it goes on to
+	 * {@see promoted()}. Core's callback runs next and finds nothing left to do.
 	 */
 	public function promoting( mixed $post ): void {
-		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
-		if ( $this->collection_of( $id ) === null || false === has_action( 'publish_future_post', 'check_and_publish_future_post' ) ) {
+		$id   = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
+		$core = false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) || array() !== self::$withheld;
+		if ( ! $core || isset( self::$withheld[ $id ] ) || $this->collection_of( $id ) === null ) {
 			return;
 		}
-		self::without_core_publish();
 		$connection = $this->connection();
 		try {
 			$connection->locked(
@@ -1543,20 +1544,42 @@ final class Plugin {
 				}
 			);
 		} catch ( LockBusy ) {
-			unset( $this->promoting[ $id ] ); // The request that holds the lock is publishing it.
+			// The request that holds the lock is publishing it.
+			unset( $this->promoting[ $id ] );
+			self::withhold_core_publish( $id );
 		}
 	}
 
-	/** Unhook core's callback for the `publish_future_post` event that is running, and put it back after it. */
-	private static function without_core_publish(): void {
-		remove_action( 'publish_future_post', 'check_and_publish_future_post' );
-		add_action(
-			'publish_future_post',
-			static function (): void {
-				add_action( 'publish_future_post', 'check_and_publish_future_post' );
-			},
-			PHP_INT_MAX
-		);
+	/**
+	 * Keep core from publishing post $id in the `publish_future_post` event that is running for it. A
+	 * callback of that event can deliver another post's event, which core still publishes.
+	 */
+	private static function withhold_core_publish( int $id ): void {
+		if ( array() === self::$withheld ) {
+			if ( ! remove_action( 'publish_future_post', 'check_and_publish_future_post' ) ) {
+				return;
+			}
+			add_action( 'publish_future_post', array( self::class, 'publish_unless_withheld' ) );
+			add_action( 'publish_future_post', array( self::class, 'end_withholding' ), PHP_INT_MAX );
+		}
+		self::$withheld[ $id ] = true;
+	}
+
+	/** Core's callback, while a post is withheld from it. */
+	public static function publish_unless_withheld( mixed $post ): void {
+		if ( ! isset( self::$withheld[ (int) ( $post instanceof \WP_Post ? $post->ID : $post ) ] ) ) {
+			check_and_publish_future_post( $post );
+		}
+	}
+
+	/** The event of a withheld post is over: put core's callback back once none is left. */
+	public static function end_withholding( mixed $post ): void {
+		unset( self::$withheld[ (int) ( $post instanceof \WP_Post ? $post->ID : $post ) ] );
+		if ( array() === self::$withheld ) {
+			remove_action( 'publish_future_post', array( self::class, 'publish_unless_withheld' ) );
+			remove_action( 'publish_future_post', array( self::class, 'end_withholding' ), PHP_INT_MAX );
+			add_action( 'publish_future_post', 'check_and_publish_future_post' );
+		}
 	}
 
 	public function promoted( mixed $post ): void {

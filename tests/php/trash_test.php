@@ -173,17 +173,22 @@ check( 'untrashed to published: read again and listed', $visible( $post ) && $li
 eq( 'untrashed: the comment is still attached', $db->findFirst( 'comments', array( 'where' => array( 'id' => $comment ) ) )['postId'] ?? null, $post );
 
 // A scheduled post's cron event can be delivered twice. Only the delivery that publishes it runs onPublish.
-$due = wp_insert_post(
-	array(
-		'post_type'     => get_post_type( $post ),
-		'post_status'   => 'future',
-		'post_title'    => 'Due',
-		'post_date'     => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
-		'post_date_gmt' => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
-	)
-);
-$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_date_gmt' => gmdate( 'Y-m-d H:i:s', time() - 60 ) ), array( 'ID' => $due ) );
-clean_post_cache( $due );
+$overdue   = static function ( string $type ): int {
+	$id = wp_insert_post(
+		array(
+			'post_type'     => $type,
+			'post_status'   => 'future',
+			'post_title'    => 'Due',
+			'post_date'     => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
+			'post_date_gmt' => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
+		)
+	);
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_date_gmt' => gmdate( 'Y-m-d H:i:s', time() - 60 ) ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+
+	return $id;
+};
+$due       = $overdue( get_post_type( $post ) );
 $delivered = $seen(
 	static function () use ( $due ): void {
 		do_action( 'publish_future_post', $due );
@@ -192,6 +197,42 @@ $delivered = $seen(
 );
 eq( 'a due post published by its first delivery runs onPublish once', array( get_post_status( $due ), $delivered['hooks'] ), array( 'publish', array( 'onPublish' ) ) );
 check( 'core still publishes other posts', false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) );
+
+// A callback of one post's event can deliver other posts' events: each of them publishes too.
+$outer   = $overdue( get_post_type( $post ) );
+$inner   = array( $overdue( get_post_type( $post ) ), $overdue( 'page' ) );
+$deliver = static function ( int $id ) use ( $outer, $inner ): void {
+	foreach ( $id === $outer ? $inner : array() as $other ) {
+		do_action( 'publish_future_post', $other );
+	}
+};
+$statuses = static fn ( int ...$ids ): array => array_map( get_post_status( ... ), $ids );
+add_action( 'publish_future_post', $deliver, 10 );
+$delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );
+eq( 'events delivered inside another publish their posts, and onPublish runs once for each of ours', array( $statuses( $outer, ...$inner ), $delivered['hooks'] ), array( array( 'publish', 'publish', 'publish' ), array( 'onPublish', 'onPublish' ) ) );
+
+// Another request holds the first post's lock: that one is left to it, the others still publish.
+$outer      = $overdue( get_post_type( $post ) );
+$inner      = array( $overdue( get_post_type( $post ) ), $overdue( 'page' ) );
+$deliver_in = static function ( int $id ) use ( $outer, $inner ): void {
+	foreach ( $id === $outer ? $inner : array() as $other ) {
+		do_action( 'publish_future_post', $other );
+	}
+};
+remove_action( 'publish_future_post', $deliver, 10 );
+add_action( 'publish_future_post', $deliver_in, 10 );
+// What promoting() does when the lock is busy, at the same point of the event, without the 30 second wait.
+$busy = static function ( int $id ) use ( $outer ): void {
+	if ( $id === $outer ) {
+		( new \ReflectionMethod( \SpacePress\Wp\Plugin::class, 'withhold_core_publish' ) )->invoke( null, $id );
+	}
+};
+add_action( 'publish_future_post', $busy, 8 );
+$delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );
+eq( 'a post another request is publishing is left to it, and the posts delivered inside its event publish', array( $statuses( $outer, ...$inner ), $delivered['hooks'] ), array( array( 'future', 'publish', 'publish' ), array( 'onPublish' ) ) );
+check( 'core has its callback back', false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) );
+remove_action( 'publish_future_post', $deliver_in, 10 );
+remove_action( 'publish_future_post', $busy, 8 );
 
 // A draft trashed from the start: nothing.
 eq(

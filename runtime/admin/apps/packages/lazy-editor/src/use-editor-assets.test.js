@@ -75,3 +75,28 @@ it( 'uses HTML-preloaded editor assets without calling /wp/v2/editor/assets', as
 	await expect( loadEditorAssets( 45 ) ).rejects.toThrow( 'Unavailable' );
 	unavailable = false;
 } );
+
+it( 'waits for DOMContentLoaded before resolving HTML-preloaded editor assets', async () => {
+	const originalReadyState = Object.getOwnPropertyDescriptor( document, 'readyState' );
+	Object.defineProperty( document, 'readyState', { configurable: true, value: 'loading' } );
+	try {
+		unavailable = true;
+		window.spAdminPreloadedEditor = { post: 46, adapters: [] };
+		let settled = false;
+		const pending = loadEditorAssets( 46 ).then( () => { settled = true; } );
+		await Promise.resolve();
+		await Promise.resolve();
+		expect( settled ).toBe( false );
+		document.dispatchEvent( new Event( 'DOMContentLoaded' ) );
+		await pending;
+		expect( settled ).toBe( true );
+		expect( getCategories() ).toEqual( [ { slug: '46', title: '46' } ] );
+	} finally {
+		unavailable = false;
+		if ( originalReadyState ) {
+			Object.defineProperty( document, 'readyState', originalReadyState );
+		} else {
+			delete document.readyState;
+		}
+	}
+} );

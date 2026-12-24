@@ -137,51 +137,6 @@ export function useInstantHandover(
 	const activeElRef = useRef< HTMLElement | null >( null );
 
 	useEffect( () => {
-		if ( ! isEmbedded() || window.parent === window || ! page || ! body || ! siteReady ) return;
-		const key = `${ postType }:${ postId }`;
-		if ( announcedRef.current === key ) return;
-
-		let cancelled = false;
-		const announceIfReady = () => {
-			if ( cancelled || announcedRef.current === key ) return false;
-			const editor = select( editorStore );
-			if ( editor.getCurrentPostType() !== postType || String( editor.getCurrentPostId() ) !== postId ) {
-				return false;
-			}
-			const order = select( blockStore ).getBlockOrder();
-			if ( ! order.length ) return false;
-			if ( postType === 'sp_tsx_page' && ! body.querySelector( '[data-sp-edit]' ) ) {
-				return false;
-			}
-			// Wait for the root container to exist in the canvas iframe.
-			if ( ! body.querySelector( '.is-root-container' ) ) return false;
-			announcedRef.current = key;
-			window.parent.postMessage(
-				{ type: 'spacepress:editor-ready', postType, postId },
-				window.location.origin
-			);
-			return true;
-		};
-
-		if ( announceIfReady() ) return;
-		const observer = new MutationObserver( () => {
-			if ( announceIfReady() ) observer.disconnect();
-		} );
-		observer.observe( body, { childList: true, subtree: true, attributes: true } );
-		const poll = window.setInterval( () => {
-			if ( announceIfReady() ) {
-				observer.disconnect();
-				window.clearInterval( poll );
-			}
-		}, 30 );
-		return () => {
-			cancelled = true;
-			observer.disconnect();
-			window.clearInterval( poll );
-		};
-	}, [ body, postType, postId, page, siteReady ] );
-
-	useEffect( () => {
 		if ( ! isEmbedded() || window.parent === window || ! page || ! body ) return;
 
 		const applySteps = ( steps: HandoverStep[] ) => {
@@ -290,4 +245,51 @@ export function useInstantHandover(
 		window.addEventListener( 'message', onMessage );
 		return () => window.removeEventListener( 'message', onMessage );
 	}, [ body, postType, postId, page ] );
+
+	useEffect( () => {
+		if ( ! isEmbedded() || window.parent === window || ! page || ! body || ! siteReady ) return;
+		const key = `${ postType }:${ postId }`;
+		if ( announcedRef.current === key ) return;
+
+		let cancelled = false;
+		const announceIfReady = () => {
+			if ( cancelled || announcedRef.current === key ) return false;
+			const editor = select( editorStore );
+			if ( editor.getCurrentPostType() !== postType || String( editor.getCurrentPostId() ) !== postId ) {
+				return false;
+			}
+			const order = select( blockStore ).getBlockOrder();
+			if ( ! order.length ) return false;
+			if ( postType === 'sp_tsx_page' && ! body.querySelector( '[data-sp-edit]' ) ) {
+				return false;
+			}
+			// Wait for the root container and first rendered block element in the canvas iframe.
+			if ( ! body.querySelector( '.is-root-container' ) || ! body.querySelector( `[data-block="${ order[ 0 ] }"]` ) ) {
+				return false;
+			}
+			announcedRef.current = key;
+			window.parent.postMessage(
+				{ type: 'spacepress:editor-ready', postType, postId },
+				window.location.origin
+			);
+			return true;
+		};
+
+		if ( announceIfReady() ) return;
+		const observer = new MutationObserver( () => {
+			if ( announceIfReady() ) observer.disconnect();
+		} );
+		observer.observe( body, { childList: true, subtree: true, attributes: true } );
+		const poll = window.setInterval( () => {
+			if ( announceIfReady() ) {
+				observer.disconnect();
+				window.clearInterval( poll );
+			}
+		}, 30 );
+		return () => {
+			cancelled = true;
+			observer.disconnect();
+			window.clearInterval( poll );
+		};
+	}, [ body, postType, postId, page, siteReady ] );
 }

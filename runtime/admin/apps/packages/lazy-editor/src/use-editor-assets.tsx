@@ -38,6 +38,15 @@ async function loadPreloadedAdapter( src: string ) {
 	}
 }
 
+function waitForDocumentScripts(): Promise< void > {
+	if ( typeof document === 'undefined' || document.readyState !== 'loading' ) {
+		return Promise.resolve();
+	}
+	return new Promise< void >( ( resolve ) => {
+		document.addEventListener( 'DOMContentLoaded', () => resolve(), { once: true } );
+	} );
+}
+
 export function loadEditorAssets( post?: number ): Promise< void > {
 	const context = hostLoader ?? post ?? 0;
 	if ( activeLoad?.context === context ) return activeLoad.promise;
@@ -50,6 +59,8 @@ export function loadEditorAssets( post?: number ): Promise< void > {
 		const data = resolveSelect( coreDataNextStore );
 		const preloaded = ( window as unknown as { spAdminPreloadedEditor?: PreloadedEditor } ).spAdminPreloadedEditor;
 		if ( preloaded && preloaded.post === ( post ?? 0 ) ) {
+			// Ensure every HTML-enqueued classic editor script has executed before mounting the editor or adapters.
+			await waitForDocumentScripts();
 			const adapters = Array.isArray( preloaded.adapters ) ? preloaded.adapters : [];
 			const [ settings ] = await Promise.all( [
 				data.getEditorSettings( post ),

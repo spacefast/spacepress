@@ -589,6 +589,10 @@ fn app_router_serves_pages_on_wordpress() {
     // A folder's capital letters are part of its address, as everywhere else on the web.
     assert_eq!(seen["api capitals"], serde_json::json!(["1", 404]));
     assert_eq!(seen["api method"], 405);
+    assert_eq!(
+        seen["api preflight"],
+        serde_json::json!([204, "https://other.example", "content-type", "", 405])
+    );
     assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
     assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
     assert_eq!(seen["body REST POST"], serde_json::json!([401, "rest_cannot_create"]));
@@ -633,6 +637,10 @@ fn app_router_serves_pages_on_wordpress() {
     );
     // /llms.txt lists the app's public static pages that render, titled from their twins.
     let llms = seen["llms"].as_str().unwrap();
+    assert!(
+        !llms.contains("Hello world!") && !llms.contains("Sample Page"),
+        "the installer's own post and page aren't the site's: {llms}"
+    );
     let pages = llms
         .split("## Site pages\n\n")
         .nth(1)
@@ -1918,6 +1926,19 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         "can't export `x`",
         "sp/app/api/route.ts",
     );
+    // A page's own handlers don't include it: only a route.ts answers a preflight.
+    let preflight = [(
+        "sp/app/page.tsx",
+        "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
+    )];
+    rejects(
+        &dir,
+        &preflight,
+        "app/page.tsx can't export `OPTIONS`",
+        "sp/app/page.tsx",
+    );
+    let out = String::from_utf8_lossy(&check_project(&dir, &preflight).stderr).into_owned();
+    assert!(!out.contains("no `access`"), "one error for one mistake:\n{out}");
     rejects(
         &dir,
         &[(
@@ -2961,11 +2982,22 @@ fn client_components_compile_to_interactivity_stores() {
             .arg(plugin.join("sp/app/client").join(file))
             .arg(root().join("tests/differential/client").join(script))
             .arg(plugin.join("sp/app/client/spacepress-client.js"))
+            .env(
+                "SP_SECOND_STORE",
+                plugin
+                    .join("sp/app/client")
+                    .join(islands["clients/BasketTotal"]["file"].as_str().unwrap()),
+            )
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
     };
+    // `sharedState` is the module's: a change one component makes shows in the other one of its file.
+    assert_eq!(
+        drive("clients/BasketAdd", "basket.mjs"),
+        serde_json::json!(["2 in the basket", "4 in the basket"])
+    );
     let like = drive("clients/LikeButton", "likebutton.mjs");
     assert_eq!(like["label1"], "1 like");
     assert_eq!(like["busyDuring"], serde_json::json!([true]));
@@ -3550,6 +3582,7 @@ export const typo = state.values.emial;
         }),
         "{seen}"
     );
+    assert_eq!(seen["go"], serde_json::json!([303, 302, "/other/"]), "{seen}");
     assert_eq!(
         seen["unchecked"],
         serde_json::json!("Subscribed bo@example.test for 1 (weekly: false)")
@@ -5365,6 +5398,60 @@ fn refuses_comments_without_the_kind_option() {
         "sp/app/page.tsx:3:",
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `redirect()` and `notFound()` stop a page's render. An action or an HTTP handler that calls one,
+/// itself or through a helper, answers 500 and loses its writes, so the check says so. It is a hint: the
+/// call can sit in a branch only a page takes, and such an app keeps building.
+#[test]
+fn hints_at_page_only_calls_in_actions_and_handlers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let page = "import { leave } from \"../lib/leave\";\nexport default function P() { leave(); return <p/>; }\n";
+    let leave = "import { redirect } from \"spacepress/app\";\nexport function leave() { redirect(\"/thanks\"); }\n";
+    let action = |body: &str| {
+        format!(
+            "import {{ mutation }} from \"spacepress\";\nimport {{ notFound, redirect }} from \"spacepress/app\";\nimport {{ leave }} from \"./lib/leave\";\nexport const send = mutation({{ access: \"anyone\" }}, () => {{ {body} }});\n"
+        )
+    };
+    let shared = [("sp/app/page.tsx", page), ("sp/lib/leave.ts", leave)];
+    let with = |file: &'static str, source: &str, message: &str, at: &str| {
+        let mut files = shared.to_vec();
+        files.push((file, source));
+        let out = check_project(dir, &files);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{message}: still builds:\n{stderr}");
+        assert!(
+            stderr.contains(message) && stderr.contains(&format!("--> {at}")),
+            "expected {message:?} at {at} in:\n{stderr}"
+        );
+    };
+    let inside = "`redirect()` only works while a page renders, and `send` is an action";
+    with(
+        "sp/server.ts",
+        &action("redirect(\"/thanks\");"),
+        inside,
+        "sp/server.ts",
+    );
+    with("sp/server.ts", &action("leave();"), inside, "sp/lib/leave.ts");
+    with(
+        "sp/server.ts",
+        "import { mutation } from \"spacepress\";\nimport { redirect } from \"spacepress/app\";\nfunction done(onPage: boolean) { if (onPage) redirect(\"/thanks\"); }\nexport const send = mutation({ access: \"anyone\" }, () => { done(false); });\n",
+        &format!("hint: {inside}"),
+        "sp/server.ts",
+    );
+    with(
+        "sp/server.ts",
+        &action("notFound();"),
+        "throw `new HttpError(404, \"not_found\"",
+        "sp/server.ts",
+    );
+    with(
+        "sp/app/api/go/route.ts",
+        "import { redirect } from \"spacepress/app\";\nexport const access = \"anyone\";\nexport async function POST() { redirect(\"/thanks\"); return { status: 200, body: \"\" }; }\n",
+        "return { status: 303, headers: { location: \"/thanks\" } }",
+        "sp/app/api/go/route.ts",
+    );
 }
 
 /// What a form with an action can't be is a build error at the line, with the fix.
@@ -8390,6 +8477,23 @@ fn public_files_serve_at_the_site_root() {
     );
     // A POST isn't served a file; the `[slug]` page answers it as pages do (405).
     assert_eq!(seen["post"], 405);
+    // PHP without `symlink()`: nothing is linked, pages render and PHP serves the same files.
+    assert_eq!(
+        seen["without symlink"],
+        serde_json::json!({
+            "linked": false,
+            "about": 200,
+            "/logo.svg": [200, "image/svg+xml", 41],
+            "/files/blog.json": [200, "application/json", 11],
+            "/.env": [404, "text/html; charset=UTF-8", null],
+            "/%2eenv": [404, "text/html; charset=UTF-8", null],
+            "/files/../.env": [404, "text/html; charset=UTF-8", null],
+            "/files/%2e%2e/.env": [404, "text/html; charset=UTF-8", null],
+            "/nested/run.php": [404, "text/html; charset=UTF-8", null],
+            "/linked.txt": [404, "text/html; charset=UTF-8", null],
+            "/missing.png": [404, "text/html; charset=UTF-8", null]
+        })
+    );
     assert_eq!(
         seen["cleaned"],
         serde_json::json!({
@@ -10139,6 +10243,85 @@ fn static_routes_have_code_owned_pages() {
     assert_eq!(
         (&seen["sitemap pages"], &seen["sitemap app"], &seen["sitemap home"]),
         (&serde_json::json!(3), &serde_json::json!(5), &serde_json::json!(1))
+    );
+}
+
+/// A home page keeps answering whatever its access rule was in the build before. WordPress gives a private
+/// front page to nobody else, so a guarded `/` is no front page. The site's posts page keeps its posts.
+#[test]
+fn a_home_page_keeps_answering_when_its_access_changes() {
+    let builds = [
+        ("public", ""),
+        ("signed in", "export const access = \"authenticated\";\n"),
+        ("anyone", "export const access = \"anyone\";\n"),
+        ("signed in again", "export const access = \"authenticated\";\n"),
+        ("public again", ""),
+        ("posts page", ""),
+        ("posts page, signed in", "export const access = \"authenticated\";\n"),
+        ("no home page", ""),
+    ]
+    .map(|(name, access)| {
+        std::thread::spawn(move || {
+        let project = tempfile::tempdir().unwrap();
+        let page = format!("{access}export default function Home() {{ return <p>The home page</p>; }}");
+        let file = if name == "no home page" { "sp/app/about/page.tsx" } else { "sp/app/page.tsx" };
+        write_files(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"homeaccess\", admin: false });",
+                ),
+                ("sp/app/layout.tsx", "import type { LayoutProps } from \"spacepress/app\";\nexport default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"),
+                (file, &page),
+            ],
+        );
+        build(project.path());
+        (name, project)
+        })
+    })
+    .map(|built| built.join().unwrap());
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/home_access.php"))
+        .args(
+            builds
+                .iter()
+                .map(|(name, project)| format!("{name}={}", project.path().join("sp/dist/wp-content").display())),
+        )
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    use serde_json::json;
+    let answers = |guest: serde_json::Value, reader: serde_json::Value, front: serde_json::Value| json!({ "guest": guest, "reader": reader, "front": front, "sitemap": true });
+    let open = answers(
+        json!([200, true, false]),
+        json!([200, true]),
+        json!(["page", "publish"]),
+    );
+    let guarded = answers(json!([302, false, true]), json!([200, true]), json!(["posts", null]));
+    let with_news = |mut state: serde_json::Value, front: serde_json::Value| {
+        // WordPress itself lists the site's address while it has no posts page.
+        state["sitemap"] = json!(front == json!(["page", "publish"]));
+        state["front"] = front;
+        state["news"] = json!(3);
+        state
+    };
+    let mut gone = with_news(guarded.clone(), json!(["page", null]));
+    gone["guest"] = json!([404, false, false]);
+    gone["reader"] = json!([404, false]);
+    gone["plain"] = json!([301, "/news/"]);
+    assert_eq!(
+        json_after_notices(&stdout),
+        json!({
+            "public": open, "signed in": guarded, "anyone": answers(json!([200, true, false]), json!([200, true]), json!(["posts", null])),
+            "signed in again": guarded, "public again": open,
+            "posts page": with_news(open.clone(), json!(["page", "publish"])),
+            "posts page, signed in": with_news(guarded.clone(), json!(["page", null])),
+            "no home page": gone,
+        })
     );
 }
 

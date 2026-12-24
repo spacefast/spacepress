@@ -15,7 +15,8 @@ namespace SpacePress\Wp;
  * - it keeps one ID per route across builds (the route ID is its `_sp_route` meta and the key of
  *   the option below), so a menu item that points at it keeps working;
  * - a route with a page or layout guard stores its Page private, so search, feeds, the REST API and the
- *   sitemap never list it;
+ *   sitemap never list it. WordPress answers 404 for a private front page, so with a guard on `/` the
+ *   site has no front page and the router alone answers there;
  * - it is absent from the wp-admin Pages list, its counts and REST `context=edit` lists, and
  *   `edit_post`/`delete_post` are denied on it; a write that bypasses capabilities keeps the
  *   stored fields;
@@ -191,7 +192,7 @@ final class RoutePages {
 				$steps[] = Runtime::step( 'page.trash', 'route:' . $id, array( 'post' => $post ) );
 			}
 		}
-		if ( null !== $root && ( 0 === $root || get_option( 'show_on_front' ) !== 'page' || (int) get_option( 'page_on_front' ) !== $root ) ) {
+		if ( $self->guarded_front( $mapped ) || null !== $root && ( 0 === $root || get_option( 'show_on_front' ) !== 'page' || (int) get_option( 'page_on_front' ) !== $root ) ) {
 			$steps[] = Runtime::step( 'front-page', 'front-page' );
 		}
 
@@ -231,7 +232,7 @@ final class RoutePages {
 
 	private function current( bool $fresh = false ): bool {
 		$state = $this->state( $fresh );
-		if ( $state['digest'] !== $this->digest() ) {
+		if ( $state['digest'] !== $this->digest() || $this->guarded_front( $state['pages'] ) ) {
 			return false;
 		}
 		if ( array() !== $state['pages'] ) {
@@ -315,7 +316,25 @@ final class RoutePages {
 		if ( null !== $root && $this->foreignOwner( '/', $root ) === null ) {
 			update_option( 'show_on_front', 'page' );
 			update_option( 'page_on_front', $root );
+		} elseif ( $this->guarded_front( $wanted ) ) {
+			update_option( 'page_on_front', 0 );
+			// WordPress shows the posts page only while the site's front is a page.
+			if ( ! get_option( 'page_for_posts' ) ) {
+				update_option( 'show_on_front', 'posts' );
+			}
 		}
+	}
+
+	/** Whether the site's front page is the private Page of a guarded `/`. @param array<string, int> $pages */
+	private function guarded_front( array $pages ): bool {
+		foreach ( $this->routes as $id => $route ) {
+			if ( '/' === $route['pattern'] ) {
+				return 'private' === $route['status'] && isset( $pages[ $id ] )
+					&& 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $pages[ $id ];
+			}
+		}
+
+		return false;
 	}
 
 	/** A Page this app wrote for the route before the site lost its record of it. The database may ignore capitals. */

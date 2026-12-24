@@ -450,9 +450,9 @@ final class KeyObject implements Dispatch, \Stringable {
 				throw self::optionError( 'type' );
 			}
 			$labels = $implicit_der ? array_values( $labels ) : array( $labels[ $type ] );
-			if ( defined( 'OPENSSL_VERSION_NUMBER' ) && OPENSSL_VERSION_NUMBER < 0x30000000 && in_array( self::PRIVATE_LABELS['pkcs8'], $labels, true ) ) {
-				// OpenSSL 1.1.1 opens an encrypted key only under its own label.
-				$labels[] = 'ENCRYPTED PRIVATE KEY';
+			if ( in_array( self::PRIVATE_LABELS['pkcs8'], $labels, true ) && Asn1::is_encrypted_pkcs8( $bytes ) ) {
+				// OpenSSL 1.1.1 and 3.0 open an encrypted key only under its own label, and every version does.
+				$labels = array( 'ENCRYPTED PRIVATE KEY' );
 			}
 			$pems = array_map( static fn ( string $label ): string => Asn1::pem( $bytes, $label ), $labels );
 		} elseif ( 'pem' === $format || JsUndefined::Value === $format ) {
@@ -484,7 +484,8 @@ final class KeyObject implements Dispatch, \Stringable {
 
 		self::requireExtension( 'openssl' );
 		foreach ( $pems as $pem ) {
-			if ( ! $want_private ) {
+			// OpenSSL 3.0 asks for the passphrase of an encrypted key here, and no public key is encrypted.
+			if ( ! $want_private && ! str_starts_with( $pem, '-----BEGIN ENCRYPTED PRIVATE KEY-----' ) ) {
 				$key = @openssl_pkey_get_public( $pem );
 				if ( false !== $key ) {
 					return self::fromNative( 'public', $key );

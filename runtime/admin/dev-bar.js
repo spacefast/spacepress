@@ -18,6 +18,12 @@
 		dialog button { position: absolute; inset: auto auto 18px 18px; padding: 8px 14px; border: 0;
 			background: #1e1e1e; color: #fff; font: 500 14px/1.5 system-ui, sans-serif; border-radius: 8px; cursor: pointer }
 		iframe { display: block; width: 100%; height: 100%; border: none }
+		dialog p { position: absolute; inset: 0 0 96px; margin: auto; width: fit-content; height: fit-content;
+			box-sizing: border-box; max-width: calc(100% - 32px); padding: 12px 20px; border-radius: 12px; background: #1e1e1e; color: #fff;
+			display: grid; justify-items: center; gap: 12px; font: 500 16px/1.5 system-ui, sans-serif; text-align: center }
+		dialog p button { position: static; background: #fff; color: #1e1e1e }
+		dialog p.beside { inset: auto auto 18px 140px; margin: 0; padding: 0; background: none }
+		dialog p.beside button { background: #1e1e1e; color: #fff }
 	`;
 	const nav = document.createElement( 'nav' );
 	nav.setAttribute( 'aria-label', 'SpacePress development' );
@@ -36,6 +42,7 @@
 		let observer;
 		frame.onload = () => {
 			observer?.disconnect();
+			loaded = true;
 			back.hidden = false;
 			const doc = frame.contentDocument;
 			if ( ! doc ) return;
@@ -45,11 +52,68 @@
 			update();
 		};
 		url.searchParams.set( 'embed', '1' );
-		frame.src = url.href;
+		// The frame is blank until the editor has loaded, and stays blank when one of its files is lost.
+		const status = document.createElement( 'p' );
+		status.setAttribute( 'role', 'status' );
+		let opening;
+		let loaded = false;
+		// The editor's page is blank until it has started, apart from headings for screen readers. An error
+		// can also print below the empty editor, out of view.
+		function blank( doc ) {
+			if ( ! doc.body || doc.readyState === 'loading' ) return true;
+			const texts = doc.createTreeWalker( doc.body, NodeFilter.SHOW_TEXT );
+			const range = doc.createRange();
+			while ( texts.nextNode() ) {
+				const { offsetWidth, offsetHeight } = texts.currentNode.parentElement;
+				if ( ! texts.currentNode.data.trim() || offsetWidth <= 1 || offsetHeight <= 1 ) continue;
+				range.selectNodeContents( texts.currentNode );
+				const { top, bottom } = range.getBoundingClientRect();
+				if ( bottom > 0 && top < frame.clientHeight ) return false;
+			}
+			return true;
+		}
+		function offer( ...text ) {
+			const again = document.createElement( 'button' );
+			again.textContent = 'Try again';
+			again.onclick = () => {
+				open();
+				// The button that had the focus is gone.
+				frame.focus();
+			};
+			status.replaceChildren( ...text, again );
+		}
+		function open() {
+			const started = Date.now();
+			loaded = false;
+			status.className = '';
+			status.replaceChildren( 'Opening the editor…' );
+			dialog.append( status );
+			frame.src = url.href;
+			clearInterval( opening );
+			opening = setInterval( () => {
+				const doc = frame.contentDocument;
+				if ( ! status.isConnected ) {
+					clearInterval( opening );
+				} else if ( ! doc && loaded ) {
+					// A request that failed or another site's page. They look the same from here, so cover neither.
+					// A sign-in on another site can still return to the editor.
+					if ( ! status.className ) {
+						status.className = 'beside';
+						offer();
+					}
+				} else if ( doc && ! blank( doc ) ) {
+					clearInterval( opening );
+					status.remove();
+				} else if ( Date.now() - started > 20000 && ! status.querySelector( 'button' ) ) {
+					offer( 'The editor is taking longer than usual to open.' );
+				}
+			}, 200 );
+		}
 		let dirty = false;
 		function close() {
 			if ( dirty && ! window.confirm( 'Leave without saving your changes?' ) ) return;
 			observer?.disconnect();
+			clearInterval( opening );
 			window.removeEventListener( 'message', receive );
 			dialog.close();
 			dialog.remove();
@@ -77,6 +141,7 @@
 		dialog.append( frame, back );
 		root.append( dialog );
 		dialog.showModal();
+		open();
 	}
 
 	function link( label, href ) {

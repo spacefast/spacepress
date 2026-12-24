@@ -234,7 +234,10 @@ pub fn resolve(config: &Config, required: &[Plugin]) -> Result<Plan> {
     }
     for p in required {
         if !version::at_least(&plugins[&p.slug].version, &p.version) {
-            return Err(invalid(format!("platform plugin {} requires >= {}", p.slug, p.version)));
+            return Err(invalid(format!(
+                "platform plugin {} requires >= {}. Remove its entry from `plugins`, or raise it",
+                p.slug, p.version
+            )));
         }
     }
     fn visit(
@@ -543,7 +546,7 @@ mod tests {
         assert_eq!(warnings.len(), 3, "{warnings:#?}");
         assert!(warnings[0].starts_with("plugin hello-dolly 1.7.2 is not supported by the SpacePress team."));
         assert!(warnings[1].starts_with(
-            "plugin polylang 4.0 is outside the version range the SpacePress team supports (>= 3.9, < 4)."
+            "plugin polylang 4.0 is outside the version range the SpacePress team supports (>= 3.9.3, < 4)."
         ));
         assert!(warnings[2].starts_with("plugin secure-custom-fields 6.9.6 is outside"));
         assert!(warnings.iter().all(|w| w.ends_with(ISSUES)));

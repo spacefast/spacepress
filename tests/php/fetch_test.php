@@ -574,14 +574,14 @@ Fetch::$configure_curl = static function ( \CurlHandle $curl, string $url ): voi
 try {
 	// What reaches the server for each address. No text in a path may choose another one.
 	$sent = static fn ( string $url ): string => (string) JsJobs::run( static fn () => JsJobs::async( static fn () => JsJobs::await( JsJobs::await( Fetch::call( $url ) )->json() )->p['path'] ), array() );
-	// An address that needs nothing goes out as cURL sends it by itself, which resolves the dots.
+	// An address that needs nothing goes out as cURL sends it by itself.
 	$plain = static function ( string $url ): string {
 		$curl = curl_init( str_replace( 'https://async-origin.example', 'http://127.0.0.1', $url ) );
 		curl_setopt( $curl, CURLOPT_RETURNTRANSFER, true );
 		curl_setopt( $curl, CURLOPT_PROXY, '' );
 		return json_decode( (string) curl_exec( $curl ), true )['path'];
 	};
-	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '?q=/%2e%2e/b', '/é', '/a/../b', '/a/..%2Fb', '/a/%2ex/b' ) as $at => $written ) {
+	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '?q=/%2e%2e/b', '/é', '/.well-known/b', '/v1..2/b', '/a/%2ex/b', '/a;v=1/b', '/a/...;x/b', '/a/..x;y/b' ) as $at => $written ) {
 		eq( "fetch() leaves an address that needs nothing to cURL ($at)", $sent( "$test_origin/echo$written" ), $plain( "$test_origin/echo$written" ) );
 	}
 	// Beside something to encode, every other byte stays.
@@ -589,17 +589,21 @@ try {
 		'/a b?q=c d'           => '/a%20b?q=c%20d',
 		'/é "x"'               => '/%C3%A9%20"x"',
 		"/a\tb\n"              => '/a%09b%0A',
-		'/a/..\\b\\c'          => '/a/..%5Cb%5Cc',
-		'/a/../b c'            => '/a/../b%20c',
-		'/a/%2E./é\\'           => '/a/%2E./%C3%A9%5C',
+		'/a/b\\c'              => '/a/b%5Cc',
 		'/a/%252e%252e/%20b c' => '/a/%252e%252e/%20b%20c',
 	) as $written => $received ) {
 		eq( 'fetch() encodes what it has to and sends the rest as written (' . strlen( $written ) . ' bytes)', $sent( "$test_origin/echo$written" ), "/echo$received" );
 	}
-	// cURL writes the letters of an escape in upper case by itself.
-	$as_written = array( '/a/%2e%2e/%2e%2e/b', '/a/%2E%2e', '/a/.%2e/b?q=1', '/a/%2e./b', '/a/%2e/b', '/a/%2e%2e?q=1', '/a/../%2e%2e/b', str_repeat( '/a', 20000 ) . '/%2e%2e/b' );
-	foreach ( $as_written as $at => $written ) {
-		eq( "fetch() sends an address as written ($at)", strtolower( $sent( "$test_origin/echo/x$written" ) ), strtolower( "/echo/x$written" ) );
+	// Services differ in what they make of a dot segment, so an app's own address can't hold one, however it is written.
+	$outcome = static function ( string $url ) use ( $sent ): string {
+		try {
+			return $sent( $url );
+		} catch ( JsError $e ) {
+			return (string) ( $e->errorCode ?? $e->getMessage() );
+		}
+	};
+	foreach ( array( '/a/..', '/a/.', '/a/../b', '/a/./b', '/a/%2e%2e/b', '/a/.%2E/b', '/a/..%2Fb', '/a/b%2F..', '/a/..\\b', '/a/..%5Cb', '/a/..?q=1', '/a/..#b', '/a/..;/b', '/a/%2e%2e;x=1/b', '/a/..;x' ) as $written ) {
+		eq( "fetch() refuses a path that holds $written", $outcome( "$test_origin/echo$written" ), 'sp_fetch_path_denied' );
 	}
 	foreach ( array( 'relative' => '', 'full' => $test_origin ) as $kind => $base ) {
 		eq( "a redirect to a $kind address is followed as written", strtolower( $sent( "$test_origin/redirect?to=" . rawurlencode( "$base/echo/a/%2e%2e/b" ) ) ), '/echo/a/%2e%2e/b' );
@@ -612,7 +616,7 @@ try {
 	}
 	eq( 'a download and its redirect are asked for as written', $asked, array( '/echo/a/%2e%2e/b', '/echo/a/%2e%2e/b' ) );
 	$encoded = ( new ReflectionMethod( Fetch::class, 'encoded' ) )->invoke( ... );
-	eq( 'a host with other letters is written as DNS has it', $encoded( null, 'https://bücher.example:8443/a/../ü' ), 'https://xn--bcher-kva.example:8443/a/../ü' );
+	eq( 'a host with other letters is written as DNS has it', $encoded( null, 'https://bücher.example:8443/a/ü' ), 'https://xn--bcher-kva.example:8443/a/ü' );
 	eq( 'a \\ in the host stays, and is refused', $code( $encoded( null, 'https://public.example\\@é.example/ x' ) ), 'sp_fetch_credentials_denied' );
 
 	// The download proxy uses the same pinned transport, but verifies the full file before responding.

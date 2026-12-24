@@ -4082,6 +4082,60 @@ fn locales_are_turned_off() {
     assert!(stderr.contains("locales are turned off for now"), "{stderr}");
 }
 
+/// The diagnostics `check --json` reports for a project of these files, as (message, file:line, help).
+fn diagnostics_of(files: &[(&str, &str)]) -> Vec<(String, String, String)> {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"demo\" });\n";
+    for (file, source) in [("spacepress.config.ts", config)].iter().chain(files) {
+        let path = tmp.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    let out = first()
+        .env_remove("SPACEPRESS_LOCALES")
+        .args(["check", "--json"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let at = &d["location"];
+            (
+                text(&d["message"]),
+                format!("{}:{}", text(&at["file"]), at["line"]),
+                text(&d["help"]),
+            )
+        })
+        .collect()
+}
+
+/// A mistake inside an exported kind is one error on its own line. The export was never reached, so
+/// a second error saying the kind isn't exported would be false.
+#[test]
+fn a_mistake_in_an_exported_kind_is_one_error_where_it_is_written() {
+    let schema = "import { f, table } from \"spacepress\";\nexport const items = table({\n  name: f.text(),\n}, { access: { read: \"anyone\" } })\n  .index([\"name\"])\n  .index([\"nope\"]);\n";
+    let found = diagnostics_of(&[("sp/schema.ts", schema)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "`.index()` names `nope`, which is not a field of this kind");
+    assert_eq!(found[0].1, "sp/schema.ts:6");
+
+    let kind = |field: &str| {
+        format!("import {{ f, table }} from \"spacepress\";\nexport const items = table({{ {field}: f.text() }});\n")
+    };
+    let found = diagnostics_of(&[("sp/a.ts", &kind("name")), ("sp/b.ts", &kind("size"))]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "`items` names two things: at sp/a.ts:2 and here");
+    assert!(
+        found[0].2.contains("`items`") && !found[0].2.contains("<name>"),
+        "{found:?}"
+    );
+}
+
 /// An app may name a kind after any type the client declares or uses, such as `hubs` for the client's
 /// internal `Hub`. The app's type keeps its name, and the client keeps its meaning. The names come from
 /// the client itself, so a type added to it is covered here without a change. The

@@ -2548,8 +2548,9 @@ impl<'p> Evaluator<'p> {
                         if *o && matches!(recv, Value::Null | Value::Undef) {
                             return Err(Ctl::Short);
                         }
-                        if matches!(recv, Value::Column(_)) {
-                            // Column modifiers point at `.max(...)`, not at the start of the chain.
+                        if matches!(recv, Value::Column(_) | Value::Collection(_)) {
+                            // Field and kind modifiers point at `.max(...)` or `.index(...)`, not at the
+                            // start of the chain.
                             call_span = Span {
                                 start: prop_span.start,
                                 ..e.span

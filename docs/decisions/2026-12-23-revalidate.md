@@ -69,9 +69,11 @@ deployment after each `npm run build`. `spacepress build` by itself doesn't run 
 
 ## Addresses the loader asks for
 
-`fetch()` sends an address as written. When it holds a space, a control character or a `\`, those are percent-encoded,
-with letters outside ASCII, and the rest goes out byte for byte. A host with such letters is converted by itself. A
-redirect is followed the same way.
+`fetch()` sends an address as written, except that a space, a control character, a `\` and letters outside ASCII are
+percent-encoded, as Node writes them (`%C3%A9`). cURL encodes such letters in a path too, but some versions write
+`%c3%a9`, which a service that compares the text can miss, and in a query it sends them raw. The rest is handed to cURL
+byte for byte; newer versions of it write the escapes in a path in capitals. A host with such letters is converted by
+itself. A redirect is followed the same way.
 
 An address whose path holds `.` or `..` as a segment, written out or encoded, is refused. Some services resolve those and
 some don't, so an app can't know what it asks for. This also refuses a `../` an app's author wrote, which has to be

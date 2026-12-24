@@ -88,6 +88,8 @@ export function AllUi() {
       <ThemeToggle id="empty-dark" defaultTheme="dark" lightLabel="" darkLabel="" />
       <ThemeToggle id="equal-light" defaultTheme="light" lightLabel="Theme" darkLabel=" Theme " />
       <ThemeToggle id="equal-dark" defaultTheme="dark" lightLabel="Theme" darkLabel=" Theme " />
+      <ThemeToggle id="icon-dark" defaultTheme="dark" lightLabel={<i>L</i>} darkLabel={<i>D</i>} />
+      <ThemeToggle id="unnamed" defaultTheme="dark" label={null} />
     </div>
   );
 }
@@ -130,6 +132,9 @@ export function AllUi() {
   for (const id of ["th", "both-light", "both-dark"]) {
     assert.doesNotMatch(html.match(new RegExp(`<button id="${id}"[^>]*>`))[0], /aria-pressed/);
   }
+  // An icon has no word for the name, and no label leaves the word on the button as its name.
+  assert.match(html, /<button id="icon-dark"[^>]* aria-label="Toggle theme" aria-pressed="true"/);
+  assert.doesNotMatch(html.match(/<button id="unnamed"[^>]*>/)[0], /aria-/);
   // Words that don't tell the themes apart: the name stays, and the pressed state says it.
   for (const words of ["empty", "equal"]) {
     assert.match(html, new RegExp(`<button id="${words}-light"[^>]* aria-label="Toggle theme" aria-pressed="false"`));

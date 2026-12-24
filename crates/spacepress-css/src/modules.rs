@@ -11,7 +11,7 @@ use lightningcss::{
         css_modules::{Composes, Specifier},
         custom::{Token, TokenList, TokenOrValue},
     },
-    rules::{CssRule, keyframes::KeyframesName},
+    rules::{CssRule, CssRuleList, keyframes::KeyframesName},
     selector::{Component, PseudoClass, PseudoElement, Selector},
     stylesheet::StyleSheet,
     visit_types,
@@ -260,6 +260,21 @@ impl<'i> Visitor<'i> for TakeComposes<'_> {
 
     fn visit_types(&self) -> VisitTypes {
         visit_types!(RULES)
+    }
+
+    /// Visits the rules, then drops each one that held only `composes`.
+    fn visit_rule_list(&mut self, rules: &mut CssRuleList<'i>) -> Result<(), Refusal> {
+        let mut kept = Vec::with_capacity(rules.0.len());
+        for mut rule in std::mem::take(&mut rules.0) {
+            let before = self.found.len();
+            self.visit_rule(&mut rule)?;
+            let emptied = self.found.len() > before && matches!(&rule, CssRule::Style(style) if style.is_empty());
+            if !emptied {
+                kept.push(rule);
+            }
+        }
+        rules.0 = kept;
+        Ok(())
     }
 
     fn visit_rule(&mut self, rule: &mut CssRule<'i>) -> Result<(), Refusal> {

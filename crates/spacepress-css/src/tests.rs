@@ -407,3 +407,74 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
     );
     assert_eq!(sheet.unwrap().pinned, ["fade"]);
 }
+
+#[test]
+fn a_class_that_only_composes_is_exported_without_an_empty_rule() {
+    let (_, sheet) = read(
+        &[(
+            "a.css",
+            ".a { composes: b } .b { top: 0 } @media print { .c { composes: b } } .d {}",
+        )],
+        true,
+    );
+    let sheet = sheet.unwrap();
+    assert_eq!(sheet.classes, ["a", "b", "c", "d"]);
+    let out = sheet.css(&Names::default());
+    assert!(
+        !out.contains(".a") && !out.contains(".c") && out.contains(".b{top:0}"),
+        "{out}"
+    );
+}
+
+#[test]
+fn punctuation_inside_a_url_is_not_syntax() {
+    let out = css(".a { *background: url(data:image/*;base64,AA); top: 0 }\n.b { left: 0 }\n.c { right: 0 }");
+    assert_eq!(out, ".a{top:0}.b{left:0}.c{right:0}");
+    let out = css(".u { background: url(\"data:image/*;base64,AA\") } .b { background: image-set(\"b.png\" 1x) }");
+    assert!(out.contains("image-set(url(\"./hashed-b.png\")"), "{out}");
+}
+
+#[test]
+fn prefixing_leaves_paired_transition_lists_alone() {
+    for text in [
+        ".a{transition-property:backdrop-filter,opacity;transition-duration:1s,2s}",
+        ".a{transition:backdrop-filter .2s,opacity .2s;transition-delay:0s,.5s}",
+        ".a{-webkit-mask-image:url(/a.png);mask:url(/b.png)}",
+    ] {
+        assert_eq!(css(text), text);
+    }
+    assert!(css(".a{-moz-user-select:none;user-select:none}").contains("-webkit-user-select:none"));
+}
+
+#[test]
+fn a_prefixed_gradient_keeps_its_direction() {
+    for (direction, text) in [
+        ("top", ".a { background: -webkit-linear-gradient(top, red, blue) }"),
+        (
+            "bottom",
+            ".a { background: -webkit-linear-gradient(bottom, red, blue) }",
+        ),
+        (
+            "left",
+            ".a { background: -moz-repeating-linear-gradient(left, red, blue) }",
+        ),
+        ("0deg", ".a { background: -o-linear-gradient(0deg, red, blue) }"),
+    ] {
+        let out = css(text);
+        assert!(
+            out.contains(&format!("linear-gradient({direction}, red,")),
+            "{text}: {out}"
+        );
+    }
+    assert_eq!(
+        css(".a { background: linear-gradient(to right, red, #00f) }"),
+        ".a{background:linear-gradient(90deg,red,#00f)}"
+    );
+}
+
+#[test]
+fn a_missing_initial_file_is_reported_at_its_rule() {
+    let text =
+        ".a { top: 0 }\n@property --p { syntax: \"<image>\"; inherits: false; initial-value: url(./missing.png) }";
+    assert_eq!(refused(text, false).1, ".a { top: 0 }\n".len());
+}

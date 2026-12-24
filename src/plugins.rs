@@ -237,15 +237,28 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
             .collect();
         let mut queue: Vec<usize> = seen.iter().copied().collect();
         while let Some(m) = queue.pop() {
-            for (spec, span, target) in direct_dependencies(program, m) {
-                let path = &program.modules[target].path;
+            // An inlined stylesheet has no module, so only its path is checked.
+            let inlined = program.assets.get(&m).into_iter().flat_map(|asset| &asset.inlined);
+            let inlined =
+                inlined.map(|(href, span, path)| (href.clone(), *span, path, package_root(program, path), None));
+            let reached = direct_dependencies(program, m);
+            let modules = reached.into_iter().map(|(spec, span, target)| {
+                (
+                    spec,
+                    span,
+                    &program.modules[target].path,
+                    roots[target].clone(),
+                    Some(target),
+                )
+            });
+            for (spec, span, path, root, target) in modules.chain(inlined) {
                 let other = plugins
                     .iter()
                     .enumerate()
                     .find(|(j, p)| *j != i && path.starts_with(&p.root) && !p.root.starts_with(&own));
                 let reason = if let Some((_, p)) = other {
                     Some(format!("it belongs to plugin \"{}\" ({})", p.name, p.package))
-                } else if !path.starts_with(&own) && roots[target] == app {
+                } else if !path.starts_with(&own) && root == app {
                     Some("it is one of the app's own modules".to_string())
                 } else {
                     None
@@ -258,7 +271,9 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
                     .code(Code::PluginIsolation)
                     .help("a plugin imports its own modules, \"spacepress\" and ordinary npm packages; take app values as plugin options"));
                 }
-                if seen.insert(target) {
+                if let Some(target) = target
+                    && seen.insert(target)
+                {
                     queue.push(target);
                 }
             }

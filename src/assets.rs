@@ -536,6 +536,8 @@ pub struct Asset {
     pub(crate) sheet: Option<spacepress_css::Stylesheet>,
     /// The module each `composes: name from "<href>"` names, by the file it is written in and href.
     pub(crate) composes_from: IndexMap<(PathBuf, String), Composes>,
+    /// Each stylesheet `@import` inlined, with how it was named.
+    pub(crate) inlined: Vec<(String, Span, PathBuf)>,
 }
 
 impl Asset {
@@ -591,6 +593,7 @@ impl Asset {
             classes: classes.map(|name| (name.clone(), name.clone())).collect(),
             sheet: Some(sheet),
             composes_from: IndexMap::new(),
+            inlined: Vec::new(),
         }
     }
 
@@ -607,6 +610,7 @@ impl Asset {
             classes: IndexMap::new(),
             sheet: None,
             composes_from: IndexMap::new(),
+            inlined: Vec::new(),
         }
     }
 
@@ -638,6 +642,7 @@ impl Asset {
                 classes: IndexMap::new(),
                 sheet: None,
                 composes_from: IndexMap::new(),
+                inlined: Vec::new(),
             });
         }
         let meta = match kind {
@@ -655,6 +660,7 @@ impl Asset {
             classes: IndexMap::new(),
             sheet: None,
             composes_from: IndexMap::new(),
+            inlined: Vec::new(),
         })
     }
 }

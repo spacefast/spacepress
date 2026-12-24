@@ -2009,11 +2009,12 @@ fn load_query_asset(
             }
             Some(crate::assets::Kind::Css | crate::assets::Kind::CssModule) => {
                 // Bundle & minify the stylesheet, then expose its hashed URL without auto-enqueuing it.
-                let (file, sheet, preloads) = bundle_css(fs, path, false, program, by_path, span)?;
-                let css = sheet.css(&Default::default()).into_bytes();
-                let mut asset = crate::assets::Asset::new(&relative, crate::assets::Kind::File, css, file)?;
-                asset.preloads = preloads;
-                return Ok(push_asset_module(program, file, path.to_path_buf(), asset));
+                let css = bundle_css(fs, path, false, program, by_path, span)?;
+                let bytes = css.sheet.css(&Default::default()).into_bytes();
+                let mut asset = crate::assets::Asset::new(&relative, crate::assets::Kind::File, bytes, css.file)?;
+                asset.preloads = css.preloads;
+                asset.inlined = css.inlined;
+                return Ok(push_asset_module(program, css.file, path.to_path_buf(), asset));
             }
             // Copies raw entry bytes for self-contained `.js`/`.mjs` scripts without bundling
             // relative imports.
@@ -2116,8 +2117,10 @@ fn load_asset(
         }
         crate::assets::Kind::Css | crate::assets::Kind::CssModule => {
             let module = kind == crate::assets::Kind::CssModule;
-            let (file, sheet, preloads) = bundle_css(fs, path, module, program, by_path, span)?;
-            (file, crate::assets::Asset::stylesheet(&relative, kind, sheet, preloads))
+            let css = bundle_css(fs, path, module, program, by_path, span)?;
+            let mut asset = crate::assets::Asset::stylesheet(&relative, kind, css.sheet, css.preloads);
+            asset.inlined = css.inlined;
+            (css.file, asset)
         }
         crate::assets::Kind::Raw | crate::assets::Kind::Inline | crate::assets::Kind::Meta => unreachable!(),
     };
@@ -2236,8 +2239,7 @@ fn resolve_css(fs: &dyn Fs, program: &Program, from: &Path, href: &str, span: Sp
     fence(&program.root, &program.layout, from, &spec, target, span)
 }
 
-/// Bundles a stylesheet's local `@import` rules and relative `url(...)` references. Returns its
-/// diagnostic file id and the fonts to preload.
+/// Bundles a stylesheet's local `@import` rules and relative `url(...)` references.
 fn bundle_css(
     fs: &dyn Fs,
     path: &Path,
@@ -2245,11 +2247,17 @@ fn bundle_css(
     program: &mut Program,
     by_path: &mut HashMap<PathBuf, usize>,
     span: Span,
-) -> Result<(u32, spacepress_css::Stylesheet, Vec<crate::assets::FontPreload>)> {
-    let mut host = CssFiles { fs, program, by_path };
+) -> Result<BundledCss> {
+    let mut host = CssFiles {
+        fs,
+        program,
+        by_path,
+        inlined: Vec::new(),
+    };
     let source = host.read(path, span)?;
     let file = source.file;
     let sheet = spacepress_css::bundle(&mut host, source, module)?;
+    let inlined = host.inlined;
     // One preload per `@font-face`, preferring woff2.
     let mut preloads: Vec<crate::assets::FontPreload> = Vec::new();
     for face in &sheet.font_faces {
@@ -2270,7 +2278,20 @@ fn bundle_css(
             preloads.push(font.clone());
         }
     }
-    Ok((file, sheet, preloads))
+    Ok(BundledCss {
+        file,
+        sheet,
+        preloads,
+        inlined,
+    })
+}
+
+struct BundledCss {
+    /// The diagnostic file id of the entry stylesheet.
+    file: u32,
+    sheet: spacepress_css::Stylesheet,
+    preloads: Vec<crate::assets::FontPreload>,
+    inlined: Vec<(String, Span, PathBuf)>,
 }
 
 /// The project's files, as a stylesheet names them.
@@ -2278,6 +2299,7 @@ struct CssFiles<'a> {
     fs: &'a dyn Fs,
     program: &'a mut Program,
     by_path: &'a mut HashMap<PathBuf, usize>,
+    inlined: Vec<(String, Span, PathBuf)>,
 }
 
 impl CssFiles<'_> {
@@ -2312,6 +2334,7 @@ impl spacepress_css::Host for CssFiles<'_> {
         ) {
             return Err(Diag::new(span, format!("`@import \"{href}\"` must name a .css file")).code(diag::Code::Import));
         }
+        self.inlined.push((href.to_string(), span, target.clone()));
         self.read(&target, span)
     }
 

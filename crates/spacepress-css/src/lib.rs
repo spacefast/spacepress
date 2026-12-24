@@ -10,6 +10,7 @@ mod modules;
 mod prefix;
 #[cfg(test)]
 mod tests;
+mod text;
 
 pub use bundle::{Host, Source, bundle};
 pub use modules::{Composed, Composition, Names};
@@ -91,60 +92,8 @@ impl Stylesheet {
                 ..Default::default()
             })
             .expect("prints parsed CSS");
-        image_set_urls(printed.code)
+        text::image_set_urls(text::show_legacy_gradients(&printed.code))
     }
-}
-
-/// `image-set("a.png" 1x)` as `image-set(url("a.png") 1x)`. Lightning CSS prints the short form, and
-/// whatever moves a stylesheet (the runtime that inlines it, the static exporter) looks for `url()`.
-fn image_set_urls(css: String) -> String {
-    const NAME: &str = "image-set(";
-    if !css.contains(NAME) {
-        return css;
-    }
-    let bytes = css.as_bytes();
-    let mut out = String::with_capacity(css.len() + 16);
-    let (mut depth, mut sets) = (0usize, Vec::new());
-    let (mut copied, mut i) = (0, 0);
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 1,
-            b'/' if css[i..].starts_with("/*") => {
-                i += css[i..].find("*/").map_or(css.len(), |end| end + 1);
-            }
-            quote @ (b'"' | b'\'') => {
-                let start = i;
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                // A string directly inside `image-set()`: not one in `type("image/avif")`.
-                if i < bytes.len() && sets.last() == Some(&depth) {
-                    out.push_str(&css[copied..start]);
-                    out.push_str("url(");
-                    out.push_str(&css[start..=i]);
-                    out.push(')');
-                    copied = i + 1;
-                }
-            }
-            b'(' => {
-                depth += 1;
-                if css[..=i].ends_with(NAME) {
-                    sets.push(depth);
-                }
-            }
-            b')' => {
-                if sets.last() == Some(&depth) {
-                    sets.pop();
-                }
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    out.push_str(&css[copied..]);
-    out
 }
 
 /// The browser compiler imports nothing from its host, so it has no random source. Lightning CSS

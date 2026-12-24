@@ -19,7 +19,7 @@ use lightningcss::{
     visit_types,
     visitor::{Visit, VisitTypes, Visitor},
 };
-use std::{collections::HashSet, convert::Infallible};
+use std::convert::Infallible;
 
 pub(crate) fn add(sheet: &mut StyleSheet<'static>) {
     let Ok(()) = sheet.visit(&mut Prefixes);
@@ -36,16 +36,30 @@ impl Visitor<'static> for Prefixes {
 
     fn visit_declaration_block(&mut self, block: &mut DeclarationBlock<'static>) -> Result<(), Infallible> {
         for list in [&mut block.declarations, &mut block.important_declarations] {
-            // An author who wrote a prefixed declaration chose its value.
-            let written: HashSet<String> = list
+            // An author who wrote a `-webkit-` declaration, the only prefix the targets need, chose
+            // its value. A prefixed shorthand would also reset their prefixed longhand.
+            let written: Vec<String> = list
                 .iter()
-                .filter(|property| !unprefixed(property))
+                .filter(|property| property.property_id().prefix().contains(VendorPrefix::WebKit))
                 .map(|property| property.property_id().name().to_string())
                 .collect();
+            // Prefixing adds entries to a `transition` list, and these lists pair up with it.
+            let paired = list.iter().any(|property| {
+                let id = property.property_id();
+                id.name().starts_with("transition-") && id.name() != "transition-property"
+            });
             *list = std::mem::take(list)
                 .into_iter()
                 .flat_map(|property| {
-                    let own = written.contains(property.property_id().name()) || !unprefixed(&property);
+                    let id = property.property_id();
+                    let name = id.name();
+                    let own = !unprefixed(&property)
+                        || name == "transition-property"
+                        || (name == "transition" && paired)
+                        || written.iter().any(|w| {
+                            w.strip_prefix(name)
+                                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+                        });
                     let list = if own { vec![property] } else { prefixed(property) };
                     list.into_iter().map(explicit_none)
                 })

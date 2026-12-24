@@ -7193,7 +7193,7 @@ fn imported_stylesheets_and_images_serve_from_the_app_plugin() {
     );
     assert_eq!(
         css("about", 1),
-        ".page_title{font-size:2rem}.page_card .page_title{color:#1f4d3a}@media (min-width:40rem){.page_card{padding:1rem}}"
+        ".page_title{font-size:2rem}.page_card .page_title{color:#1f4d3a}@media (width>=40rem){.page_card{padding:1rem}}"
     );
     assert_eq!(
         css("about", 2),
@@ -7399,34 +7399,36 @@ fn css_modules_compose_across_files_and_import_packages() {
     assert_eq!(hosted, [card_css], "{card} in {}", compiled.display());
 }
 
-/// A plugin can't reach the app's styles through `composes`, as it can't through an import.
+/// A plugin can't reach the app's styles from CSS, as it can't through an import.
 #[test]
-fn a_plugin_cannot_compose_the_apps_css_modules() {
+fn a_plugin_cannot_use_the_apps_stylesheets() {
     let project = tempfile::tempdir().unwrap();
-    rejects(
-        project.path(),
-        &[
-            (
-                "spacepress.config.ts",
-                "import { defineConfig } from \"spacepress\";\nimport widget from \"spacepress-plugin-widget\";\nexport default defineConfig({ name: \"iso\", use: [widget()] });\n",
-            ),
-            (
-                "node_modules/spacepress-plugin-widget/package.json",
-                r#"{"name":"spacepress-plugin-widget","version":"1.0.0","exports":"./index.ts"}"#,
-            ),
-            (
-                "node_modules/spacepress-plugin-widget/index.ts",
-                "import { definePlugin } from \"spacepress\";\nimport styles from \"./w.module.css\";\nexport const name = styles.w;\nexport default () => definePlugin({ name: \"widget\" });\n",
-            ),
-            (
-                "node_modules/spacepress-plugin-widget/w.module.css",
-                ".w { composes: secret from \"../../sp/app/app.module.css\" }\n",
-            ),
-            ("sp/app/app.module.css", ".secret { top: 0 }\n"),
-        ],
-        "plugin \"widget\" can't import \"../../sp/app/app.module.css\": it is one of the app's own modules",
-        "node_modules/spacepress-plugin-widget/w.module.css:1:16",
-    );
+    for (css, column) in [
+        (".w { composes: secret from \"../../sp/app/app.module.css\" }\n", 16),
+        ("@import \"../../sp/app/app.module.css\";\n.w {}\n", 1),
+    ] {
+        rejects(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nimport widget from \"spacepress-plugin-widget\";\nexport default defineConfig({ name: \"iso\", use: [widget()] });\n",
+                ),
+                (
+                    "node_modules/spacepress-plugin-widget/package.json",
+                    r#"{"name":"spacepress-plugin-widget","version":"1.0.0","exports":"./index.ts"}"#,
+                ),
+                (
+                    "node_modules/spacepress-plugin-widget/index.ts",
+                    "import { definePlugin } from \"spacepress\";\nimport styles from \"./w.module.css\";\nexport const name = styles.w;\nexport default () => definePlugin({ name: \"widget\" });\n",
+                ),
+                ("node_modules/spacepress-plugin-widget/w.module.css", css),
+                ("sp/app/app.module.css", ".secret { top: 0 }\n"),
+            ],
+            "plugin \"widget\" can't import \"../../sp/app/app.module.css\": it is one of the app's own modules",
+            &format!("node_modules/spacepress-plugin-widget/w.module.css:1:{column}"),
+        );
+    }
 }
 
 /// The text of every file named `name` below `dir`.

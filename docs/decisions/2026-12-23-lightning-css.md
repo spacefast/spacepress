@@ -12,4 +12,6 @@ The Rust crate has no stable release, so its version is exact and an upgrade nee
 
 The static exporter still finds `@font-face` rules with `oxc-css-parser`. It edits the original bytes, and Lightning CSS doesn't keep them.
 
+Three limits come with the parser. A selector it refuses fails the build, even one a browser would skip; `li::before::marker` is valid and has to be written nested. In a custom property it drops the `+` of `1+1` and keeps six digits of a number.
+
 A plugin's approved browser entry is a hash that covers its stylesheets as built. This changes their bytes, so a plugin whose island imports CSS needs its `plugins.lock.json` entry approved again after the upgrade.

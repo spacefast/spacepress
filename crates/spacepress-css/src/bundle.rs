@@ -3,6 +3,7 @@
 use crate::{
     At, Refusal, Stylesheet,
     modules::{self, Composed},
+    text,
 };
 use lightningcss::{
     css_modules,
@@ -17,10 +18,7 @@ use lightningcss::{
     visit_types,
     visitor::{Visit, VisitTypes, Visitor},
 };
-use std::{
-    ops::Range,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// A stylesheet's text, and the number the host reports its errors under.
 #[derive(Debug, Clone)]
@@ -72,16 +70,17 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
     } = bundler;
     let mut sheet = printable(rules, texts.len());
     sheet.license_comments = notices;
-    let composes = if module {
-        modules::take_composes(&mut sheet, &texts).map_err(H::refuse)?
-    } else {
-        Vec::new()
-    };
     let modules::Locals {
         classes,
         keyframes,
         mentioned,
     } = modules::locals(&mut sheet, module);
+    // After the names are read: a rule that only composes is dropped, and its class stays exported.
+    let composes = if module {
+        modules::take_composes(&mut sheet, &texts).map_err(H::refuse)?
+    } else {
+        Vec::new()
+    };
     let pinned = keyframes
         .iter()
         .filter(|name| mentioned.contains(name))
@@ -219,6 +218,7 @@ impl<H: Host> Bundler<'_, H> {
             read: &self.texts[index],
             font_faces: &mut self.font_faces,
             in_font_face: false,
+            place: None,
         })?;
         let mut own = own.rules.0.into_iter();
 
@@ -317,15 +317,15 @@ fn is_remote(href: &str) -> bool {
 fn parse(source: &Source, index: u32, module: bool) -> Result<(String, StyleSheet<'static>), Refusal> {
     // A byte order mark would join the first selector.
     let mut text = match source.text.strip_prefix('\u{feff}') {
-        Some(rest) => format!("   {rest}"),
-        None => source.text.clone(),
+        Some(rest) => text::hide_legacy_gradients(&format!("   {rest}")),
+        None => text::hide_legacy_gradients(&source.text),
     };
     loop {
         let refusal = match parse_text(&text, source.file, index, module) {
             Ok(sheet) => return Ok((text, sheet)),
             Err(refusal) => refusal,
         };
-        let Some(range) = ignored(&text, refusal.at.offset) else {
+        let Some(range) = text::ignored(&text, refusal.at.offset) else {
             return Err(refusal);
         };
         let blank: String = text[range.clone()]
@@ -377,58 +377,13 @@ fn explain(error: &ParserError<'_>) -> (String, &'static str) {
     }
 }
 
-/// The bytes to skip for an error at `offset` that every browser skips too: a `*zoom: 1`
-/// declaration, which spoke only to IE 7, or a `;` after the last rule.
-fn ignored(text: &str, offset: usize) -> Option<Range<usize>> {
-    // The text with comments and strings blanked, so what is left of the punctuation is syntax.
-    let mut code = text.as_bytes().to_vec();
-    let mut i = 0;
-    while i < code.len() {
-        let end = match code[i] {
-            b'/' if text[i..].starts_with("/*") => text[i..].find("*/").map_or(code.len(), |close| i + close + 2),
-            quote @ (b'"' | b'\'') => {
-                let mut end = i + 1;
-                while end < code.len() && code[end] != quote {
-                    end += if code[end] == b'\\' { 2 } else { 1 };
-                }
-                (end + 1).min(code.len())
-            }
-            b'\\' => {
-                i += 2;
-                continue;
-            }
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        code[i..end].fill(b' ');
-        i = end;
-    }
-    let delimiter = |b: &u8| matches!(b, b';' | b'{' | b'}');
-    let start = code[..offset].iter().rposition(delimiter).map_or(0, |i| i + 1);
-    let end = code[offset..]
-        .iter()
-        .position(delimiter)
-        .map_or(code.len(), |i| offset + i);
-    let declaration = code[start..end].trim_ascii_start().strip_prefix(b"*");
-    if let Some(colon) = declaration.and_then(|d| d.iter().position(|b| *b == b':')) {
-        let property = declaration?[..colon].trim_ascii_end();
-        if !property.is_empty() && property.iter().all(|b| b.is_ascii_alphabetic() || *b == b'-') {
-            return Some(start..end);
-        }
-    }
-    let last_rule = code.iter().rposition(|b| *b == b'}')? + 1;
-    let tail = &code[last_rule..];
-    let stray = tail.contains(&b';') && tail.iter().all(|b| *b == b';' || b.is_ascii_whitespace());
-    stray.then_some(last_rule..text.len())
-}
-
 struct Urls<'a, H> {
     host: &'a mut H,
     read: &'a Read,
     font_faces: &'a mut Vec<Vec<String>>,
     in_font_face: bool,
+    /// Where to report a URL whose own location Lightning CSS loses.
+    place: Option<At>,
 }
 
 impl<'i, H: Host> Visitor<'i> for Urls<'_, H> {
@@ -446,8 +401,11 @@ impl<'i, H: Host> Visitor<'i> for Urls<'_, H> {
         match rule {
             // Lightning CSS doesn't offer a visitor this value.
             CssRule::Property(property) => {
+                let loc = property.loc;
                 if let Some(value) = &mut property.initial_value {
+                    self.place = Some(at(self.read.file, &self.read.text, loc.line, loc.column));
                     value.visit(self)?;
+                    self.place = None;
                 }
             }
             CssRule::Unknown(unknown) if unknown.name.eq_ignore_ascii_case("import") => {
@@ -479,7 +437,8 @@ impl<'i, H: Host> Visitor<'i> for Urls<'_, H> {
         if !is_relative(&url.url) {
             return Ok(());
         }
-        let place = at(self.read.file, &self.read.text, url.loc.line - 1, url.loc.column);
+        let own = || at(self.read.file, &self.read.text, url.loc.line - 1, url.loc.column);
+        let place = self.place.unwrap_or_else(own);
         let target = self.host.url(&self.read.path, &url.url, place)?;
         if self.in_font_face
             && let Some(face) = self.font_faces.last_mut()

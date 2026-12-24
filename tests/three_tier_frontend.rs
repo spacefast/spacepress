@@ -345,6 +345,49 @@ export default function Home() {
     }
 }
 
+/// A theme button's name says which theme is on, before and after a click.
+#[test]
+fn the_theme_toggle_names_the_theme_that_is_on() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cases = serde_json::json!({
+        "both": { "label": "Light / Dark" },
+        "plain": {},
+        "one": { "label": "Light theme" },
+        "empty": { "lightLabel": "", "darkLabel": "" },
+        "one empty": { "darkLabel": " " },
+        "equal": { "lightLabel": "Theme", "darkLabel": " Theme " },
+    });
+    let html = std::process::Command::new("php")
+        .args(["-r", "require $argv[1]; echo json_encode(array_map(static fn ($p) => \\SpacePress\\Html::child(\\SpacePress\\Render\\Ui::themeToggle($p + ['defaultTheme' => 'light'])), json_decode($argv[2], true)), JSON_THROW_ON_ERROR);"])
+        .arg(root.join("runtime/SpacePress/bootstrap.php"))
+        .arg(cases.to_string())
+        .output()
+        .unwrap();
+    assert!(html.status.success(), "{}", String::from_utf8_lossy(&html.stderr));
+    let out = std::process::Command::new("node")
+        .env("THEME_TOGGLES", String::from_utf8(html.stdout).unwrap())
+        .arg(root.join("tests/differential/client/drive.mjs"))
+        .arg(root.join("runtime/SpacePress/Render/client/ui.js"))
+        .arg(root.join("tests/differential/client/theme-toggle.mjs"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let names: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        names,
+        serde_json::json!({
+            // Each is what the server sent, what the browser shows first, and what it shows after a click.
+            "both": [["Light: Light / Dark"], ["Light: Light / Dark"], ["Dark: Light / Dark"]],
+            "plain": [["Light: Toggle theme"], ["Light: Toggle theme"], ["Dark: Toggle theme"]],
+            "one": [["Light theme"], ["Light theme"], ["Dark: Light theme"]],
+            // Words that don't tell the themes apart: the name stays, and the pressed state changes.
+            "empty": [["Toggle theme", "false"], ["Toggle theme", "false"], ["Toggle theme", "true"]],
+            "one empty": [["Toggle theme", "false"], ["Toggle theme", "false"], ["Toggle theme", "true"]],
+            "equal": [["Toggle theme", "false"], ["Toggle theme", "false"], ["Toggle theme", "true"]],
+        })
+    );
+}
+
 #[test]
 fn tier3_react_island_routes_hooks_npm_children_slots_and_gutenberg_blocks() {
     let tmp = tempfile::tempdir().unwrap();

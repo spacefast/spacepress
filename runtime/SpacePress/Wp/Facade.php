@@ -1224,14 +1224,19 @@ final class Facade {
 	}
 
 	/**
+	 * What the API asks core for on a post or a term: its id, SpacePress's row and the relations. It reads
+	 * the stored row and relations, not core's rendered content or excerpt; the id attaches relations
+	 * and Markdown. Core clients still choose their own fields.
+	 */
+	public const ITEM_FIELDS = 'id,' . Kinds::ROW . ',with';
+
+	/**
 	 * The core context to ask for: `view`. Post kinds: PostsController carries the stored title and
 	 * content in it. Users: the row is SpacePress's own (UserMeta::prepare), whatever core's context shows.
 	 */
 	private static function context( array $kind ): array {
-		// The facade reads the stored row and relations, not core's rendered content or excerpt.
-		// Keep the id for relation attachment and Markdown. Core clients still choose their own fields.
 		return array( 'context' => 'view' ) + match ( $kind['type'] ) {
-			'post', 'taxonomy' => array( '_fields' => 'id,' . Kinds::ROW . ',with' ),
+			'post', 'taxonomy' => array( '_fields' => self::ITEM_FIELDS ),
 			// Full attachment rendering reads a file that the API never uses.
 			'media' => array( '_fields' => 'id,alt_text,caption,author,sp_focal' ),
 			default => array(),

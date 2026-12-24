@@ -21,6 +21,8 @@ final class RoutePlan {
 
 	/** Whether the site shows itself to the public: not private, and not "coming soon". */
 	public static function sitePublic(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Shared PHP method name.
+		wp_prime_option_caches( array( 'wpcom_public_coming_soon', 'wpcom_coming_soon' ) );
+
 		return (int) get_option( 'blog_public', 1 ) >= 0 && ! get_option( 'wpcom_public_coming_soon' ) && ! get_option( 'wpcom_coming_soon' );
 	}
 

@@ -606,6 +606,11 @@ $steps[] = array( 'title' => 'Tile three', 'body' => 'Body three' );
 eq( 'They save', $page_save( $mixed, $copy, array( $parts['accent'] => 'edited accent', $parts['steps'] => $steps ) )->get_status(), 200 );
 $body = $visit( '/mixed/' );
 check( 'And visitors see them', str_contains( $body, '<h2>Slab <mark>edited accent</mark></h2>' ) && str_contains( $body, '<b>Tile three</b><span>Body three</span>' ), $body );
+// Code that runs in PHP opens the stored document, which has none of the component text.
+EditableTsx::ensure_post( $route( '/mixed/' ) );
+$block                       = parse_blocks( get_post( $mixed )->post_content )[0];
+$block['attrs']['heading_1'] = 'Page from PHP';
+eq( 'A PHP editor saves the page and keeps that text', array( $rest( 'POST', "sp-tsx-pages/$mixed", array( 'content' => serialize_block( $block ) ) )->get_status(), $live( $own, 'text_2' ), str_contains( $visit( '/mixed/' ), '<h1>Page from PHP</h1>' ) ), array( 200, 'edited accent', true ) );
 $secret = $name( $own, 'text_3' );
 eq( 'Text that is left out cannot be written', array( $page_save( $mixed, $read( $mixed ), array( $secret => 'Planted' ) )->get_status(), $live( $own, 'text_3' ) ), array( 422, null ) );
 $site->actAs( 'admin' );

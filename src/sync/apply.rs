@@ -2284,7 +2284,7 @@ mod tests {
         for file in [
             "../outside.tsx",
             "/etc/a.tsx",
-            "app/page.tsx",
+            "app/layout.tsx",
             "node_modules/a.tsx",
             "_generated/a.ts",
             "components/a.css",
@@ -2294,6 +2294,8 @@ mod tests {
         assert_eq!(pull("tsx", "components/a.tsx"), (false, 0));
         assert_eq!(pull("other", "components/a.tsx"), (false, 0));
         assert_eq!(pull("tsx-file", "components/unused.tsx"), (true, 1));
+        // A page file has texts of its components too, but this is not the version the site was built from.
+        assert_eq!(pull("tsx-file", "app/page.tsx"), (true, 1));
         assert_eq!(pull("tsx-file", "components/a.tsx"), (true, 0));
         let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
         assert_eq!(read("components/a.tsx"), text.replace("Text", "Changed"));

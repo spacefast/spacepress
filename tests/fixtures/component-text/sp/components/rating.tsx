@@ -1,3 +1,4 @@
+export const editable = true;
 const MARKS: Record<string, { mark: string }> = { Star: { mark: "*" } };
 function Badge({ label, icon }: { label: string; icon: boolean }) {
   return icon ? <i>{MARKS[label]!.mark}</i> : <b>{label}</b>;

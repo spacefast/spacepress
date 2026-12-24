@@ -935,7 +935,16 @@ trait ComponentTexts {
 		$claim = (string) wp_json_encode( $names );
 
 		// Someone whose role changed may no longer be shown these fields.
-		return Rev::document( $post, $save . '|' . get_current_user_id() . '|' . wp_json_encode( wp_get_current_user()->allcaps ) . '|' . $claim ) . '.' . Base64Url::encode( $claim );
+		return Rev::document( $post, $save . '|' . get_current_user_id() . '|' . self::rights() . '|' . $claim ) . '.' . Base64Url::encode( $claim );
+	}
+
+	/** What the current user may do, also by a plugin's word. */
+	private static function rights(): string {
+		$user = wp_get_current_user();
+		$caps = (array) apply_filters( 'user_has_cap', $user->allcaps, array( 'manage_options' ), array( 'manage_options', $user->ID ), $user ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's filter, asked as core asks it.
+		ksort( $caps );
+
+		return (string) wp_json_encode( array( CoreAccess::viewer()?->user['role'] ?? null, $caps ) );
 	}
 
 	private static function token_names( mixed $token ): array {

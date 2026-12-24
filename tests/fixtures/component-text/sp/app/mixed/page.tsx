@@ -2,6 +2,7 @@ import { Accent, Slab, Tiles } from "../../components/slab";
 import { Gate, Pick } from "../../components/gate";
 import { SiteFooter } from "../../components/site-footer";
 import type { PageProps } from "spacepress/app";
+export const editable = true;
 export default function Mixed({ user }: PageProps<"mixed">) {
   return (
     <main>

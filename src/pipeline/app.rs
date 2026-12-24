@@ -1166,7 +1166,7 @@ pub(super) fn register(
                             export_at(program, *module, "editable"),
                             format!("`editable` is {}, not true or false", other.describe()),
                         )
-                        .help("write `export const editable = false` to keep a static page code-only, or omit it")
+                        .help("write `export const editable = true` to let people edit the page's text in WordPress, or omit it")
                         .phase(crate::diag::Code::Schema),
                     );
                 }
@@ -1523,8 +1523,11 @@ pub(super) fn register(
             continue;
         };
         let extracted = crate::editable_tsx::extract_source(&source);
+        // A page that doesn't opt in has no editor. Edits saved when pages were editable by default
+        // still show, until a sync brings them into its code.
+        let open = files.get(page_file).is_some_and(|f| f.editable == Some(true));
         // Whether the page has any text to edit is known once its components have compiled.
-        r.editable_tsx = true;
+        r.editable_tsx = open;
         editable_tsx.insert(
             r.id.clone(),
             crate::editable_tsx::EditableTsxPage {
@@ -1535,8 +1538,19 @@ pub(super) fn register(
                 source_hash: extracted.source_hash,
                 fields: extracted.fields,
                 components: Default::default(),
+                open,
             },
         );
+    }
+    for r in &routes {
+        if !r.editable_tsx
+            && let Some(file) = &r.page
+            && files.get(file).is_some_and(|f| f.editable == Some(true))
+        {
+            ext.hints.push(format!(
+                "{file} sets `editable = true`, but the editor can't open it: it needs a fixed path, no access rule, and a server-rendered page that isn't prebuilt"
+            ));
+        }
     }
     let editable_components = component_text(program, &editable_tsx);
     let app = crate::schema::App {
@@ -1578,6 +1592,7 @@ fn component_text(
     }
     let mut pending: Vec<usize> = pages
         .values()
+        .filter(|page| page.open)
         .filter_map(|page| app_module(program, &page.file))
         .collect();
     let mut found = std::collections::BTreeMap::new();

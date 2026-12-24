@@ -12172,7 +12172,8 @@ export default function Layout({children}: LayoutProps) {
         ),
         (
             "sp/app/page.tsx",
-            r#"const workshops = [{ title: "Screen printing" }, { title: "Letterpress" }];
+            r#"export const editable = true;
+const workshops = [{ title: "Screen printing" }, { title: "Letterpress" }];
 export default function Home() {
   return <main>
     <h1>Open studio</h1>
@@ -12190,7 +12191,7 @@ export default function Home() {
         ),
         (
             "sp/app/studio/hours/page.tsx",
-            r#"export default function Hours() { return <main><h1>Studio hours</h1></main>; }"#,
+            r#"export const editable = true; export default function Hours() { return <main><h1>Studio hours</h1></main>; }"#,
         ),
         (
             "sp/app/site.css",
@@ -12256,7 +12257,8 @@ export default async function Index() { const note = await db.notes.get({ slug: 
         ),
         (
             "sp/app/studio/page.tsx",
-            r#"const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
+            r#"export const editable = true;
+const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
 function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
 function Offer({ kindLabel }: { kindLabel: string }) { return <i>{kindLabel === "sale" ? "On sale" : "Regular"}</i>; }
 function Visit({ visitHref, statusLabel }: { visitHref: string; statusLabel: string }) {
@@ -12274,12 +12276,13 @@ export default function Studio() {
         (
             "sp/app/short/page.tsx",
             r#"import { get_option } from "spacepress/server/wp";
+export const editable = true;
 function Short({ title, noteLabel }: { title: string; noteLabel: string }) { return <p><i>{title.slice(0, 5)}</i><b>{noteLabel}</b></p>; }
 export default function Page() { return <main>{String(get_option("journal_short") || "")}<Short title="A long title" noteLabel="Note" /></main>; }"#,
         ),
         (
             "sp/app/internal/page.tsx",
-            r#"export const editable = false; export default function Internal() { return <p>Code only</p>; }"#,
+            r#"export default function Internal() { return <p>Code only</p>; }"#,
         ),
         ("sp/app/about/page.md", "---\nid: company.about\n---\n# About\n"),
         (

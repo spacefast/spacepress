@@ -225,7 +225,7 @@ export const releases: Release[] = [
       {
         topic: "React page editing",
         href: "/docs/operations/admin#edit-a-react-page",
-        text: "Find a section by its own words in the sidebar, then edit only its fields. If someone else saved the page first, the editor stops your save instead of overwriting theirs. Editors and administrators can edit fixed public pages this way by default, and those pages are rendered on request. Add `export const editable = false` to keep a page in code.",
+        text: "Find a section by its own words in the sidebar, then edit only its fields. If someone else saved the page first, the editor stops your save instead of overwriting theirs. Add `export const editable = true` to a page or component file to let editors and administrators change its text. Files without it stay in code.",
       },
       {
         topic: "Interrupted uploads",

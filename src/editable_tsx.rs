@@ -189,6 +189,8 @@ pub struct EditableTsxPage {
     pub fields: Vec<EditableField>,
     /// Component files whose text this page can show, with the fields. Set by [`components::settle`].
     pub components: indexmap::IndexMap<String, Vec<String>>,
+    /// The page says `export const editable = true`. Without it, only edits saved earlier still show.
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -229,7 +231,7 @@ pub fn extract_source(source: &str) -> ExtractedSource {
         for stmt in &program.body {
             match stmt {
                 a::Statement::ExportDeclaration(export) => {
-                    if opts_out(export) {
+                    if editable_export(export) == Some(false) {
                         return ExtractedSource {
                             source_hash: source_hash(source),
                             fields: vec![],
@@ -277,12 +279,28 @@ pub fn extract_source(source: &str) -> ExtractedSource {
     }
 }
 
-/// `export const editable = false`
-fn opts_out(export: &a::ExportDeclaration<'_>) -> bool {
-    matches!(&export.declaration, a::Declaration::VariableDeclaration(decl) if decl.declarations.iter().any(|d| {
-        d.id.get_binding_identifier().is_some_and(|id| id.name == "editable")
-            && matches!(&d.init, Some(a::Expression::BooleanLiteral(b)) if !b.value)
-    }))
+/// The value of `export const editable = true | false`.
+fn editable_export(export: &a::ExportDeclaration<'_>) -> Option<bool> {
+    let a::Declaration::VariableDeclaration(decl) = &export.declaration else {
+        return None;
+    };
+    decl.declarations.iter().find_map(|d| {
+        match (d.id.get_binding_identifier(), d.init.as_ref()?.get_inner_expression()) {
+            (Some(id), a::Expression::BooleanLiteral(b)) if id.name == "editable" => Some(b.value),
+            _ => None,
+        }
+    })
+}
+
+/// Whether this page file says `export const editable = true`.
+pub fn opts_in(source: &str) -> bool {
+    let alloc = Allocator::default();
+    let parsed = Parser::new(&alloc, source, SourceType::tsx()).parse();
+    parsed
+        .program
+        .body
+        .iter()
+        .any(|stmt| matches!(stmt, a::Statement::ExportDeclaration(export) if editable_export(export) == Some(true)))
 }
 
 /// Require a unique binding and a single reference. In particular a list used
@@ -1313,6 +1331,7 @@ pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>, component
             "fields": fields,
             "components": page.components.iter().map(|(file, keys)| (file.clone(), Value::from(keys.clone()))).collect::<Map<_, _>>(),
             "sections": sections(&page.fields),
+            "open": page.open,
         });
         let _ = writeln!(
             out,

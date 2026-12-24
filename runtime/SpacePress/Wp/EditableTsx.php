@@ -78,6 +78,7 @@ final class EditableTsx {
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 3 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
+		add_filter( 'block_editor_settings_all', array( $self, 'link_autosave' ), 10, 2 );
 	}
 
 	public function register_post_type(): void {
@@ -134,10 +135,23 @@ final class EditableTsx {
 		return $caps;
 	}
 
+	/** Core links a newer autosave only for someone who may edit the revision itself. */
+	public function link_autosave( array $settings, \WP_Block_Editor_Context $context ): array {
+		$post = $context->post ?? null;
+		if ( isset( $settings['autosave'] ) && in_array( $post?->post_type, array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
+			$autosave = wp_get_post_autosave( $post->ID );
+			if ( false !== $autosave ) {
+				$settings['autosave']['editLink'] = admin_url( 'revision.php?revision=' . $autosave->ID );
+			}
+		}
+
+		return $settings;
+	}
+
 	/** Expose the schema, never source values, in the block registry. */
 	public static function blocks(): array {
 		$out = array();
-		foreach ( self::$instance?->pages ?? array() as $route => $page ) {
+		foreach ( array_filter( self::$instance?->pages ?? array(), self::is_open( ... ) ) as $route => $page ) {
 			$attributes = array(
 				self::SOURCE => array( 'type' => 'string' ),
 				Rev::FIELD   => array( 'type' => 'string' ),
@@ -219,10 +233,17 @@ final class EditableTsx {
 		$shown  = $self->visible( $route );
 		$seen   = array_intersect_key( $known, $shown['values'] );
 		$texts  = array_intersect_key( $texts, $seen );
+		// Saved text can contain a mark that someone wrote. Only the marks of this render bind a field.
+		$bare_text = static function ( mixed &$value ): void {
+			$value = is_string( $value ) ? Blocks::unmark( $value ) : $value;
+		};
+		array_walk_recursive( $attrs, $bare_text );
+		array_walk_recursive( $texts, $bare_text );
+		$nonce  = bin2hex( random_bytes( 6 ) );
 		$fields = array_diff_key( $page['fields'], $shown['tested'] ) + array_map( static fn ( array $at ): array => $at[2], array_filter( $seen, static fn ( array $at ): bool => $self->provisioned( $at[0] ) ) );
-		$render = static function ( array $marks ) use ( $route, $attrs, $texts ): ?string {
+		$render = static function ( array $marks ) use ( $route, $attrs, $texts, $nonce ): ?string {
 			try {
-				return self::render_with( $route, $attrs, $marks, $texts );
+				return self::render_with( $route, $attrs, $marks, $texts, $nonce );
 			} catch ( \Throwable ) {
 				return null;
 			}
@@ -230,25 +251,25 @@ final class EditableTsx {
 		$plain  = $render( array() );
 		if ( null === $plain ) {
 			// A failure of the page itself is thrown here.
-			return self::render_with( $route, $attrs, array(), $texts );
+			return Blocks::own_marks( self::render_with( $route, $attrs, array(), $texts ), $nonce );
 		}
 		// A component can test a prop (`label === "sale"`) or use it as a key (`ICONS[label]`), which a
 		// marked value never matches. Show only those without marks.
 		$html = $render( $fields );
 		$bare = Blocks::unmark( $plain );
 		if ( null !== $html && Blocks::unmark( $html ) === $bare ) {
-			return $html;
+			return Blocks::own_marks( $html, $nonce );
 		}
 		$known = array_filter( $fields, static fn ( array $field ): bool => empty( $field['added'] ) && ( empty( $field['prop'] ) || ! isset( $field['on'] ) ) );
 		if ( $render( array() ) !== $plain ) {
 			// On a page that differs with every render nothing tells which they are.
-			return $render( $known ) ?? $plain;
+			return Blocks::own_marks( $render( $known ) ?? $plain, $nonce );
 		}
 		$marks = array();
 		$html  = $plain;
 		self::add_marks( $render, $bare, array_filter( array( $known, array_diff_key( $fields, $known ) ) ), $marks, $html, self::mark_budget() );
 
-		return $html;
+		return Blocks::own_marks( $html, $nonce );
 	}
 
 	/**
@@ -493,7 +514,17 @@ final class EditableTsx {
 	}
 
 	public static function has_route( string $route ): bool {
-		return isset( self::$instance?->pages[ $route ] );
+		return isset( self::$instance?->pages[ $route ] ) && self::is_open( self::$instance->pages[ $route ] );
+	}
+
+	/** Whether the page opts in. Without that, edits from before still show and sync, and nobody can edit. */
+	private static function is_open( array $page ): bool {
+		return $page['open'] ?? true;
+	}
+
+	/** Whether the page has text to edit, and only lacks the line that allows it. */
+	public static function could_open( string $route ): bool {
+		return isset( self::$instance?->pages[ $route ] ) && ! self::has_route( $route );
 	}
 
 	public static function route_path_for_post( int $post_id ): ?string {
@@ -900,11 +931,17 @@ final class EditableTsx {
 			if ( ! in_array( $parent?->post_type, array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
 				return $data;
 			}
+			// Someone restores what the history holds, so nothing else may be moved or written into it.
+			$stored = empty( $postarr['ID'] ) ? null : get_post( (int) $postarr['ID'] );
+			if ( null !== $stored && ( 'revision' !== $stored->post_type || $stored->post_parent !== $parent->ID ) ) {
+				$data['post_parent'] = 'revision' === $stored->post_type ? $stored->post_parent : 0;
+				return $data;
+			}
 			if ( str_contains( $data['post_name'], '-autosave' ) ) {
 				return $this->protect_autosave( $data, $parent, $sent );
 			}
 			foreach ( array( 'post_content', 'post_excerpt' ) as $part ) {
-				$data[ $part ] = wp_slash( $this->unfiltered( $parent, $part, $data, $sent ) );
+				$data[ $part ] = wp_slash( ( $stored ?? $parent )->$part );
 			}
 			return $data;
 		}
@@ -1022,7 +1059,9 @@ final class EditableTsx {
 		foreach ( array_slice( $self->pages, $after, $limit, true ) as $route => $page ) {
 			$route = (string) $route;
 			$entry = $self->entry( $route );
-			if ( ! self::pending( $page, $entry ) || ! self::can_access( $route, $entry['post'] ) ) {
+			$open  = self::is_open( $page );
+			// Nobody can open the document of a page that no longer opts in, and its history with it.
+			if ( ! self::pending( $page, $entry ) || ( $open ? ! self::can_access( $route, $entry['post'] ) : $history ) ) {
 				continue;
 			}
 			$post      = get_post( $entry['post'] );

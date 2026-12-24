@@ -4,7 +4,9 @@ React layouts own the header, footer, and site styles for apps under `sp/app/`. 
 
 Static routes keep their locked WordPress Page identities for menus, permalinks and SEO plugins. Admin Home links directly to the editable routes. The Pages list is for native WordPress Pages and Markdown documents. A page created in Gutenberg stays in WordPress until a developer supplies a file.
 
-An editor should be able to change a heading without converting a page into blocks or maintaining a second file. The compiler identifies display literals in a server-rendered page with a fixed, unguarded path. It leaves handlers, layout and computed values in the application. An explicit prebuild, a static export or `export const editable = false` keeps a page entirely in code.
+An editor should be able to change a heading without converting a page into blocks or maintaining a second file. The compiler identifies display literals in a server-rendered page with a fixed, unguarded path. It leaves handlers, layout and computed values in the application. An explicit prebuild or a static export keeps a page entirely in code.
+
+Editing is opt-in. A page or component file has editable text only if it says `export const editable = true`, and each file decides for itself. At first every eligible page was editable unless it said `editable = false`. That let people change text on a live site that its developer never meant to hand over. The build still lists the fields of a page that doesn't opt in, marked as closed. Nobody can open it, but edits saved under the earlier rule keep showing for the same source and can still be synced.
 
 An eligible page gives up automatic immutable prerendering. It can still use the public page cache. A save updates a route-specific set of overrides and announces a purge for the page. Gutenberg gets a private, revisionable document with one locked block only when someone opens the editor. The preview runs the compiled component with the editor's values inside the existing layout canvas. Visiting a route or listing editing destinations creates no document.
 

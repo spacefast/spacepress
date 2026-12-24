@@ -1,4 +1,5 @@
 import { WORDS } from "../lib/words";
+export const editable = true;
 
 const COPY = {
   en: { title: "Title one", start: "Start one", tone: "tone-one", hidden: "Unread one" },

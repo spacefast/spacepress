@@ -102,10 +102,11 @@ fn extract(file: &str, source: &str) -> (ExtractedSource, Reads) {
             .directives
             .iter()
             .any(|d| matches!(d.directive.as_str(), "use client" | "use interactive"))
-        || program
+        // Each file opts in for itself with `export const editable = true`.
+        || !program
             .body
             .iter()
-            .any(|stmt| matches!(stmt, a::Statement::ExportDeclaration(export) if opts_out(export)));
+            .any(|stmt| matches!(stmt, a::Statement::ExportDeclaration(export) if editable_export(export) == Some(true)));
     let mut walk = Walk::default();
     walk.fields.checked = true;
     if is_page(file) {
@@ -507,7 +508,7 @@ pub fn settle(
         for (file, field) in reach(route.error.iter().filter_map(|f| component(f)).collect()) {
             files[file].elsewhere.insert(field);
         }
-        if app.editable_tsx.contains_key(&route.id) {
+        if app.editable_tsx.get(&route.id).is_some_and(|page| page.open) {
             let body = route.page.iter().filter_map(|file| component(file)).collect();
             bodies.insert(route.id.clone(), reach(body));
         }
@@ -534,9 +535,9 @@ pub fn settle(
         }
     }
     app.editable_tsx
-        .retain(|_, page| !page.fields.is_empty() || !page.components.is_empty());
+        .retain(|_, page| !page.open || !page.fields.is_empty() || !page.components.is_empty());
     for route in &mut app.routes {
-        route.editable_tsx = app.editable_tsx.contains_key(&route.id);
+        route.editable_tsx = app.editable_tsx.get(&route.id).is_some_and(|page| page.open);
     }
     for (index, file) in files.values_mut().enumerate() {
         file.shared = views.get(&index).is_some_and(|n| *n > 1);

@@ -60,8 +60,9 @@ $site->actAs( 'editor' );
 $editor = get_current_user_id();
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
-eq( 'Nor a page that opts out', $route( '/plain/' ), null );
-eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', 'app/tags/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, 'components/tags.tsx', $words ) );
+eq( 'Nor a page that does not opt in', $route( '/plain/' ), null );
+eq( 'It opens no component either, not even one that opts in', array_column( $app['editableTsx'], 'components', 'path' )['/plain'] ?? null, array() );
+eq( 'A component that does not opt in, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', 'app/tags/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, 'components/tags.tsx', $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -125,7 +126,7 @@ eq(
 		'label'      => 'Heading',
 		'file'       => $banner,
 		'sharedName' => 'Closing banner',
-		'sharedWith' => array( '/story/' ),
+		'sharedWith' => array( '/built/', '/plain/', '/story/' ),
 		'record'     => $record( $first, 'Closing banner' )['id'],
 		'sharedMore' => true,
 	)
@@ -133,7 +134,7 @@ eq(
 eq( 'Text of a branch no other page shows is not said to be on one', array( $first['tsxFields'][ $name( $hero, 'copy_1' ) ]['sharedWith'], isset( $first['tsxFields'][ $name( $hero, 'copy_1' ) ]['sharedMore'] ) ), array( array(), false ) );
 check( 'Neither does any answer', ! str_contains( implode( $given ), 'members' ) );
 $site->actAs( 'admin' );
-eq( 'Someone who can open the guarded page sees it named', $read( $home )['tsxFields'][ $name( $banner, 'heading_1' ) ]['sharedWith'], array( '/members/', '/story/' ) );
+eq( 'Someone who can open the guarded page sees it named', $read( $home )['tsxFields'][ $name( $banner, 'heading_1' ) ]['sharedWith'], array( '/built/', '/members/', '/plain/', '/story/' ) );
 wp_set_current_user( $editor );
 eq( 'Text of a file only one page renders is that page\'s own', array_diff_key( $third['tsxFields'][ $name( $story, 'heading_1' ) ], array( 'kind' => 1, 'label' => 1 ) ), array( 'file' => $story ) );
 eq( 'And has no record', array_column( array_column( $third['tsxShared'], 'title' ), 'raw' ), array( 'Closing banner' ) );
@@ -209,9 +210,18 @@ check( 'Without the hidden branches', ! str_contains( $html, 'Staff note' ) && !
 check( 'A field outside the page changes nothing', ! str_contains( $preview( $home, array( $name( $hero, 'text_1' ) => 'Probe' ) + $attrs ), 'Probe' ) );
 
 // Saving shared text.
-foreach ( array( '/', '/story/', '/es/', '/mixed/' ) as $path ) {
+foreach ( array( '/', '/story/', '/es/', '/mixed/', '/plain/' ) as $path ) {
 	$visit( $path );
 }
+// A prebuilt page can't be edited, and still shows the text of a file that is edited on another page.
+$prebuild = static function (): void {
+	for ( $i = 0; $i < 10 && as_has_scheduled_action( \SpacePress\Render\Prebuilt::ACTION, null, 'spacepress' ); $i++ ) {
+		ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
+	}
+};
+$prebuilt = static fn (): bool => isset( wpHttp( $url . '/built/' )['headers']['x-spacepress-prebuilt'] );
+$prebuild();
+eq( 'It is served prebuilt', $prebuilt(), true );
 $purged = static function ( callable $write ): array {
 	\SpacePress\Wp\Purges::flush();
 	$GLOBALS['test_purges'] = array();
@@ -226,7 +236,7 @@ $answer  = null;
 $paths   = $purged( static function () use ( &$answer, $save, $closing, $name, $banner, $home ): void { $answer = $save( $closing, array( $name( $banner, 'heading_1' ) => 'Closing "edit" & <more>' ), $home ); } );
 eq( 'A shared heading saves', $answer->get_status(), 200 );
 eq( 'And answers with the saved text', $answer->get_data()[ $name( $banner, 'heading_1' ) ], 'Closing "edit" & <more>' );
-foreach ( array( '/', '/story/' ) as $path ) {
+foreach ( array( '/', '/story/', '/plain/', '/built/' ) as $path ) {
 	check( "Visitors see it on $path", str_contains( $visit( $path ), '<h2>Closing &quot;edit&quot; &amp; &lt;more&gt;</h2>' ) );
 	check( "Which the save purged: $path", in_array( $path, $paths, true ), $paths );
 }
@@ -494,6 +504,18 @@ foreach ( array( $tale => 'excerpt', $ids[0] => 'content' ) as $id => $part ) {
 	check( 'And the comparison screen shows none of its text', '[' === $diff[0] && ! str_contains( $diff, 'Zebra' ), $diff );
 	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_parent' => 0 ), array( 'ID' => $id ) );
 	clean_post_cache( $id );
+}
+// Nor can a revision of their own page, or a new one, be put into that history.
+foreach ( array( $tale => 'post_excerpt', $ids[0] => 'post_content' ) as $id => $part ) {
+	wp_update_post( array( 'ID' => $mine, 'post_content' => "For $id" ) );
+	$own     = array_key_first( wp_get_post_revisions( $mine ) );
+	$was     = $history( $id );
+	$planted = str_replace( 'Zebra', 'Planted', get_post( $id )->$part );
+	$bulk( $own, array( 'post_parent' => $id, substr( $part, 5 ) => $planted ) );
+	eq( "A revision of their own page does not join the history of $id", array( get_post( $own )->post_parent, $history( $id ) ), array( $mine, $was ) );
+	$new = wp_insert_post( wp_slash( array( 'post_type' => 'revision', 'post_status' => 'inherit', 'post_parent' => $id, 'post_name' => "$id-revision-v1", 'post_title' => 'x', $part => $planted ) ) );
+	check( 'And a new one holds what the document holds', ! str_contains( (string) wp_json_encode( get_post( $new ) ), 'Planted' ) && get_post( $new )->$part === get_post( $id )->$part, get_post( $new ) );
+	wp_delete_post_revision( $new );
 }
 eq( 'All of it is still as it was', array( $live( $story, 'text_1' ), $live( $rating, $margin_key ) ), array( 'Zebra note', 'Zebra margin' ) );
 

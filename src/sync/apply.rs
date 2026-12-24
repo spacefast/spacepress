@@ -1245,6 +1245,11 @@ fn sync_page(
     if !can_write {
         return conflict("local file missing or changed since the site was built");
     }
+    if tsx && !component && !crate::editable_tsx::opts_in(source) {
+        report.note(format!(
+            "{name} doesn't say `export const editable = true`, so its text can't be edited on the site. Add the line after this sync if people should edit it."
+        ));
+    }
     if check {
         report.pending(format!("{name}: pull editor changes"));
     } else {
@@ -2430,7 +2435,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, source).unwrap();
         };
-        let text = "export function A() { return <p>Text</p>; }\n";
+        let text = "export const editable = true;\nexport function A() { return <p>Text</p>; }\n";
         write(
             "app/page.tsx",
             "import { A } from \"../components/a\"; export default () => <A />;",

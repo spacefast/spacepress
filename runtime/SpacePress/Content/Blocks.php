@@ -377,6 +377,31 @@ final class Blocks {
 		return (string) preg_replace( '/\x{2063}[' . implode( '', self::DIGITS ) . ']*\x{2062}?|\x{2064}/u', '', $html );
 	}
 
+	/**
+	 * Rendered HTML with only the marks whose path starts with this nonce, without the nonce. Any other
+	 * mark was in the page's data.
+	 */
+	public static function own_marks( string $html, string $nonce ): string {
+		$digits = '[' . implode( '', self::DIGITS ) . ']*';
+		$prefix = substr( self::mark( 'x', array( 'kind' => 'url' ), $nonce ), 1 + strlen( "\u{2063}" ), -strlen( "\u{2064}" ) );
+		$open   = array();
+
+		return (string) preg_replace_callback(
+			"/\u{2063}($digits)([\u{2062}\u{2064}]?)|\u{2064}|\u{2062}/u",
+			static function ( array $token ) use ( $prefix, &$open ): string {
+				if ( ! isset( $token[1] ) ) {
+					return "\u{2064}" === $token[0] && true === array_pop( $open ) ? $token[0] : '';
+				}
+				$own = '' !== $token[2] && str_starts_with( $token[1], $prefix );
+				if ( "\u{2062}" === $token[2] ) {
+					$open[] = $own;
+				}
+				return $own ? "\u{2063}" . substr( $token[1], strlen( $prefix ) ) . $token[2] : '';
+			},
+			$html
+		);
+	}
+
 	/** Whether `$content` starts with Gutenberg's saved top-level wrapper for this exact React island. */
 	private static function is_saved_react_island( string $content, string $island_namespace ): bool {
 		return 1 === preg_match(

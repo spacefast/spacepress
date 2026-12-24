@@ -212,7 +212,8 @@ try {
   // A page whose text is all in code says so instead of offering nothing.
   const fixed = await browser.newPage({ storageState, viewport });
   await fixed.goto(url + "/code/");
-  await fixed.getByText("This page is edited in code", { exact: true }).waitFor();
+  // It names the line that allows editing.
+  await fixed.getByText("add “export const editable = true” to its page.tsx", { exact: false }).waitFor();
   assert.equal(await fixed.locator("sp-dev-bar [data-edit]").count(), 0);
   await fixed.close();
 

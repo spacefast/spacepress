@@ -1,3 +1,4 @@
+export const editable = true;
 function Tag({ children }: { children: string }) { return children === "sale" ? <b>-</b> : <p>{children}</p>; }
 export function Tags() {
   return <div>

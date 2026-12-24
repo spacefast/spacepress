@@ -2136,6 +2136,10 @@ final class AppRouter {
 		return 'code' === ( $route['editing'] ?? null ) && false === strpbrk( $route['pattern'], ':*' ) && $this->page_allowed( $route['guards'], $viewer );
 	}
 
+	public function route_id( string $path ): ?string {
+		return $this->link_page( $path )['id'] ?? null;
+	}
+
 	/** Whether this viewer may open the page at this path. */
 	public function may_open( string $path ): bool {
 		$route  = $this->link_page( $path );

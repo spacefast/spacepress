@@ -1,6 +1,15 @@
 use super::*;
 
+/// The same file, opted in. The line comes last, so no span moves.
+fn open(source: &str) -> String {
+    format!("{source}\nexport const editable = true;")
+}
+
 fn fields(source: &str) -> Vec<(String, String, String)> {
+    closed_fields(&open(source))
+}
+
+fn closed_fields(source: &str) -> Vec<(String, String, String)> {
     extract("components/a.tsx", source)
         .0
         .fields
@@ -41,7 +50,7 @@ export function Hero({ lang }: { lang: string }) {
   const t = lang === "es" ? COPY.es : COPY.en;
   return <section className={t.tone} aria-label={t.start}><h1>{t.title}</h1><button>{t.start}</button><p>{`${t.title} and`}</p></section>;
 }"#;
-    let (extracted, reads) = extract("components/a.tsx", source);
+    let (extracted, reads) = extract("components/a.tsx", &open(source));
     let copy: Vec<_> = extracted
         .fields
         .iter()
@@ -63,12 +72,17 @@ fn code_and_browser_files_have_no_fields() {
     for source in [
         "\"use client\";\nexport function A() { return <p>Text</p>; }",
         "\"use interactive\";\nexport function A() { return <p>Text</p>; }",
-        "export const editable = false;\nexport function A() { return <p>Text</p>; }",
         "export function A() { return <script>text</script>; }",
         "export function A() { return <button onClick={() => alert(\"Text\")} className=\"wide\" />; }",
     ] {
         assert_eq!(fields(source), [], "{source}");
     }
+    // Each file opts in for itself.
+    for line in ["", "export const editable = false;\n"] {
+        let source = format!("{line}export function A() {{ return <p>Text</p>; }}");
+        assert_eq!(closed_fields(&source), [], "{source}");
+    }
+    assert_eq!(values("export function A() { return <p>Text</p>; }"), ["Text"]);
     for file in [
         "app/layout.tsx",
         "app/error.tsx",
@@ -125,7 +139,7 @@ fn labels_are_words_an_editor_knows_and_names_come_from_the_file() {
 
 #[test]
 fn writeback_changes_one_literal_of_a_component() {
-    let source = "const COPY = { en: { title: 'One' }, es: { title: \"Dos\" } };\nexport function H({ l }: { l: string }) { const t = l ? COPY.es : COPY.en; return <h1>{t.title}</h1>; }\n";
+    let source = "export const editable = true;\nconst COPY = { en: { title: 'One' }, es: { title: \"Dos\" } };\nexport function H({ l }: { l: string }) { const t = l ? COPY.es : COPY.en; return <h1>{t.title}</h1>; }\n";
     let overrides = serde_json::json!({ "copy_1": "It's new" });
     let WritebackResult::Updated(next) = apply_overrides("lib/h.tsx", source, overrides.as_object().unwrap()).unwrap()
     else {
@@ -174,7 +188,7 @@ fn text_a_component_takes_is_checked_and_never_a_field_of_the_page() {
     let own: Vec<_> = extract_source(source).fields.into_iter().map(|f| f.key).collect();
     assert_eq!(own, ["hero_subtitle_1", "heading_1"]);
     let read = |source: &str| -> Vec<(String, String)> {
-        extract("app/a/page.tsx", source)
+        extract("app/a/page.tsx", &open(source))
             .0
             .fields
             .into_iter()
@@ -205,7 +219,7 @@ fn text_a_component_takes_is_checked_and_never_a_field_of_the_page() {
         "link_url_1": "/b",
     });
     let WritebackResult::Updated(next) =
-        apply_overrides("app/a/page.tsx", source, overrides.as_object().unwrap()).unwrap()
+        apply_overrides("app/a/page.tsx", &open(source), overrides.as_object().unwrap()).unwrap()
     else {
         panic!("expected an edit");
     };

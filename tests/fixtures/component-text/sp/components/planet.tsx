@@ -1,3 +1,4 @@
+export const editable = true;
 const SIGNS: Record<string, { sign: string }> = { Comet: { sign: "+" } };
 function Sign({ label, icon }: { label: string; icon: boolean }) {
   return icon ? <i>{SIGNS[label]!.sign}</i> : <b>{label}</b>;

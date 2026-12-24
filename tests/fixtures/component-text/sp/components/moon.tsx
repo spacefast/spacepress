@@ -1,4 +1,5 @@
 import { notFound } from "spacepress/app";
+export const editable = true;
 const SIGNS: Record<string, { sign: string }> = { Luna: { sign: "+" } };
 function Sign({ label, icon }: { label: string; icon: boolean }) {
   if (icon && !SIGNS[label]) notFound();

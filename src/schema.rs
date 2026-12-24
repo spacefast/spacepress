@@ -1424,7 +1424,7 @@ pub struct AppRoute {
     /// The kind whose `url` this page serves (spec §2.7), with each pattern placeholder's folder
     /// parameter: the page receives that kind's `item`, and a missing one is a 404.
     pub kind: Option<(String, Vec<(String, String)>)>,
-    /// Static `page.tsx` route with extracted editable literals (`App::editable_tsx`).
+    /// Static `page.tsx` route that opts in and has editable literals (`App::editable_tsx`).
     pub editable_tsx: bool,
 }
 
@@ -1569,7 +1569,7 @@ pub struct AppFile {
     pub page_layout: bool,
     /// `export const canonical = "<kind>" | false`: explicitly claims or opts out of canonical route binding for a kind.
     pub canonical: Option<Option<String>>,
-    /// `export const editable = true | false` on a `page.tsx` (defaults to automatic for static `page.tsx`).
+    /// `export const editable = true` on a `page.tsx`: its text can be edited in WordPress. Off by default.
     pub editable: Option<bool>,
 }
 

@@ -5060,6 +5060,7 @@ fn editor_changes_to_app_pages_are_checked_before_push_and_pulled_without_overwr
 
 const TSX_FILE: &str = "sp/app/(site)/guide/page.tsx";
 const TSX_SOURCE: &str = r#"// Keep this comment and the layout.
+export const editable = true;
 export default function Guide() {
   return <h1 className="display">Original heading</h1>;
 }
@@ -5273,6 +5274,7 @@ fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
 
 const WORDS_FILE: &str = "sp/components/words.tsx";
 const WORDS_SOURCE: &str = r#"// Keep this comment.
+export const editable = true;
 const COPY = { en: { title: 'Heading one' }, es: { title: 'Heading two' } };
 export function Words({ lang }: { lang: "en" | "es" }) {
   const t = lang === "es" ? COPY.es : COPY.en;
@@ -5312,11 +5314,64 @@ fn save_words(site: &Site, from: &str, to: &str) {
     assert_eq!(status, 200, "{response}");
 }
 
+/// Pages were editable by default once. What people saved then still shows and syncs without the opt-in.
+#[test]
+fn edits_from_before_the_opt_in_still_show_and_sync() {
+    let source = TSX_SOURCE.replace("export const editable = true;\n", "");
+    let (project, site) = setup_pages(
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "optin" });"#,
+        &[("SP_WP_THEMES", "1")],
+        &[(TSX_FILE, &source)],
+    );
+    let output = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg(
+            r#"
+            require $argv[1];
+            wpLoad($argv[2]);
+            wp_set_current_user(get_user_by("login", "ed")->ID);
+            $pages = \SpacePress\Wp\Runtime::plugin()->schema->app()["editableTsx"];
+            $route = array_key_first($pages);
+            $entry = ["post" => 0, "save" => "x", "sourceHash" => $pages[$route]["sourceHash"],
+                "overrides" => [array_key_first($pages[$route]["fields"]) => "Saved before"]];
+            update_option("sp_optin_tsx_" . hash("sha256", $route), $entry, true);
+            echo wp_json_encode([$pages[$route]["open"], \SpacePress\Wp\EditableTsx::ensure_post($route), $pages[$route]["path"]]);
+        "#,
+        )
+        .arg(root().join("tests/php/wp.php"))
+        .arg(&site.dir)
+        .output()
+        .unwrap();
+    let opened: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    assert_eq!(
+        (&opened[0], &opened[1]),
+        (&false.into(), &serde_json::Value::Null),
+        "{opened}"
+    );
+    let path = format!("{}/", opened[2].as_str().unwrap().trim_end_matches('/'));
+    let visit = || raw_call(site.port, "", "GET", &path, "");
+    assert!(visit().1.contains("Saved before"), "{:?}", visit());
+    assert_eq!(site.call("GET", "", None).1["data"]["pageSyncTsx"], true);
+    let out = sync(&project, &site, &["--check"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(
+        data(&out).to_string().contains("export const editable = true"),
+        "{out:?}"
+    );
+    assert_eq!(
+        read(&project, TSX_FILE),
+        source.replace("Original heading", "Saved before")
+    );
+    let _ = std::fs::remove_dir_all(&project);
+}
+
 #[test]
 fn component_text_returns_to_the_file_that_holds_it() {
     let page = |dots: &str, lang: &str| {
         format!(
-            "import {{ Words }} from \"{dots}components/words\";\nexport default function Page() {{ return <Words lang=\"{lang}\" />; }}\n"
+            "import {{ Words }} from \"{dots}components/words\";\nexport const editable = true;\nexport default function Page() {{ return <Words lang=\"{lang}\" />; }}\n"
         )
     };
     let (home, spanish) = (page("../", "en"), page("../../", "es"));

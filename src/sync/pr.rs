@@ -531,24 +531,30 @@ fn publish(
 fn description(site: &str, base: &str, listed: &[String], report: &Report, conflicts: &[String]) -> String {
     let mut s = format!("Content from {site} that `{base}` doesn't have yet, written by `spacepress sync --pr`.\n\n");
     s.push_str("| Change | File |\n|---|---|\n");
-    for line in listed.iter().take(200) {
+    push_files(&mut s, listed, |line| {
         let (kind, path) = line.split_once(' ').unwrap_or(("M", line));
         let kind = if kind == "D" { "deleted" } else { "written" };
-        s.push_str(&format!("| {kind} | `{path}` |\n"));
-    }
-    if listed.len() > 200 {
-        s.push_str(&format!("\n…and {} more files.\n", listed.len() - 200));
-    }
+        // A table reads a bar as the end of its cell, also in code.
+        format!("| {kind} | {} |\n", as_code(path).replace('|', "\\|"))
+    });
     if !conflicts.is_empty() {
         s.push_str(&format!(
             "\n**{} conflicts** need review before merging. See the conflict files and the comment below.\n",
             report.conflicts.len().max(conflicts.len())
         ));
     }
-    for note in &report.notes {
+    // Those about a kept edit come last. The table lists its file.
+    let (kept, notes): (Vec<_>, Vec<_>) = report.notes.iter().partition(|note| note.contains(CONFLICTS));
+    for note in notes.iter().chain(&kept).take(NOTES) {
         s.push_str(&format!(
             "\n**Note:** {}\n",
             as_code(&note_text(note, report.project()))
+        ));
+    }
+    if report.notes.len() > NOTES {
+        s.push_str(&format!(
+            "\n…and {} more notes in the output of the run.\n",
+            report.notes.len() - NOTES
         ));
     }
     s.push_str(&format!(
@@ -559,24 +565,86 @@ fn description(site: &str, base: &str, listed: &[String], report: &Report, confl
     s
 }
 
-/// A note without the folder of this run, which is another one each time. It is above the project when the
-/// project is in a subdirectory of its repository.
+/// GitHub takes 65,536 characters. These leave room for the rest of the text.
+const FILES: usize = 200;
+const FILES_LENGTH: usize = 40_000;
+const NOTES: usize = 20;
+const NOTE_LENGTH: usize = 500;
+
+fn push_files(s: &mut String, files: &[String], line: impl Fn(&str) -> String) {
+    let start = s.len();
+    let mut shown = 0;
+    for file in files.iter().take(FILES) {
+        let line = line(file);
+        if s.len() - start + line.len() > FILES_LENGTH {
+            break;
+        }
+        s.push_str(&line);
+        shown += 1;
+    }
+    if shown < files.len() {
+        s.push_str(&format!("\n…and {} more files.\n", files.len() - shown));
+    }
+}
+
+/// A note without the folders of this run, which are others each time. The repository can be above the
+/// project. A message can name a folder as it was given or without its symlinks.
 fn note_text(note: &str, project: &Path) -> String {
-    let folder = project.to_string_lossy();
-    let mut text = note.replace(&*folder, ".");
-    if let Some(run) = project.ancestors().find(|dir| dir.join(".git").is_file()) {
-        text = text.replace(&*run.to_string_lossy(), "<repository>");
+    let run = project.ancestors().find(|dir| dir.join(".git").is_file());
+    let above = run.and_then(Path::parent);
+    let folders = [(Some(project), "."), (run, "<repository>"), (above, "<repository>/..")];
+    let mut text = note.to_owned();
+    for (folder, name) in folders {
+        let Some(folder) = folder else { continue };
+        let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        for path in [&real, folder] {
+            let path = path.to_string_lossy();
+            let plain = path.trim_start_matches(r"\\?\");
+            for path in [&*path, plain, &plain.replace('\\', "/")] {
+                text = replace_folder(&text, path, name);
+            }
+        }
+    }
+    if text.chars().count() > NOTE_LENGTH {
+        text = text.chars().take(NOTE_LENGTH).chain(['…']).collect();
     }
     text
 }
 
-/// Text as inline code. A note can name a file of the site or a package of the project, and GitHub would
+/// Replaces `folder`, but not the start of a longer name such as `folder-2`.
+fn replace_folder(text: &str, folder: &str, name: &str) -> String {
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    let mut parts = text.split(folder);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for rest in parts {
+        let mut next = rest.chars();
+        let longer = match next.next() {
+            Some('.') => next.next().is_some_and(in_name),
+            next => next.is_some_and(in_name),
+        };
+        out.push_str(if longer { folder } else { name });
+        out.push_str(rest);
+    }
+    out
+}
+
+/// Text as inline code. A name can come from the site or from a package of the project, and GitHub would
 /// read `@scope/package` as a mention.
 fn as_code(text: &str) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // GitHub knows no longer delimiter than 80 backticks.
+    let long = "`".repeat(80);
+    while text.contains(&long) {
+        text = text.replace(&long, &long[1..]);
+    }
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest + 1);
-    format!("{fence} {text} {fence}")
+    let space = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{space}{text}{space}{fence}")
 }
 
 /// The comment listing the conflicts: the same text for the same set, so a run can tell whether it
@@ -588,9 +656,7 @@ fn conflict_comment(files: &[String]) -> String {
     let mut s = String::from(
         "**Sync conflicts.** Review these files before merging. Sync left the conflicting content unchanged on both sides.\n\n",
     );
-    for f in files {
-        s.push_str(&format!("- `{f}`\n"));
-    }
+    push_files(&mut s, files, |file| format!("- {}\n", as_code(file)));
     if files.iter().any(|file| file.contains(".sp/conflicts/page-")) {
         s.push_str(
             "\nFor a missing or changed app page, compare the site's saved edits with the source on the default branch. \
@@ -626,24 +692,81 @@ mod tests {
     #[test]
     fn the_description_carries_the_notes_of_the_run() {
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("site");
-        std::fs::write(dir.path().join(".git"), "gitdir: elsewhere").unwrap();
+        let (run, real) = (dir.path().join("run"), dir.path().canonicalize().unwrap());
+        let project = run.join("site");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(run.join(".git"), "gitdir: elsewhere").unwrap();
         let mut report = Report::new(&project);
+        report.note(format!("Kept at {CONFLICTS}/page-1.json"));
         report.note(format!("Not checked: {}/sp/a.ts", project.display()));
-        report.note(format!(
-            "Missing `@acme/widgets`\n\n# [x](y) in {}/lib",
-            dir.path().display()
-        ));
+        report.note(format!("In {}/run/site-2/a.ts and {}.", real.display(), run.display()));
+        report.note(format!("Missing `@acme/widgets`\n\n# [x](y) in {}/lib", real.display()));
         // Backticks in a note, also at its ends, do not close the code.
         report.note("``` @a `` `".into());
+        report.note(format!("{} @a", "`".repeat(200)));
+        report.note("é".repeat(600));
         let text = description("https://example.test", "main", &[], &report, &[]);
-        for line in [
-            "**Note:** ` Not checked: ./sp/a.ts `\n",
-            "**Note:** `` Missing `@acme/widgets` # [x](y) in <repository>/lib ``\n",
-            "**Note:** ```` ``` @a `` ` ````\n",
+        let notes: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("**Note:** "))
+            .collect();
+        let (fence, run_of) = ("`".repeat(80), "`".repeat(79));
+        assert_eq!(
+            notes,
+            [
+                "`Not checked: ./sp/a.ts`",
+                "`In <repository>/site-2/a.ts and <repository>.`",
+                "``Missing `@acme/widgets` # [x](y) in <repository>/../lib``",
+                "```` ``` @a `` ` ````",
+                &format!("{fence} {run_of} @a {fence}"),
+                &format!("`{}…`", "é".repeat(500)),
+                &format!("`Kept at {CONFLICTS}/page-1.json`"),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_behind_a_symlink_is_left_out_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("real/w/site")).unwrap();
+        std::fs::write(real.join("real/w/.git"), "gitdir: elsewhere").unwrap();
+        std::os::unix::fs::symlink(real.join("real"), real.join("link")).unwrap();
+        let project = real.join("link/w/site");
+        for (path, shown) in [
+            ("real/w/site/sp/a.ts", "./sp/a.ts"),
+            ("link/w/site/sp/a.ts", "./sp/a.ts"),
+            ("real/w/node_modules/x.ts", "<repository>/node_modules/x.ts"),
+            ("link/w/node_modules/x.ts", "<repository>/node_modules/x.ts"),
         ] {
-            assert!(text.contains(line), "{text}");
+            assert_eq!(note_text(&real.join(path).display().to_string(), &project), shown);
         }
+    }
+
+    #[test]
+    fn names_are_shown_as_they_are_and_long_texts_fit() {
+        let report = Report::new(Path::new("/none"));
+        let odd = "M a` @b | `c.tsx".to_owned();
+        let text = description("https://example.test", "main", &[odd, "D b.md".into()], &report, &[]);
+        assert!(
+            text.contains("| written | ``a` @b \\| `c.tsx`` |\n| deleted | `b.md` |\n"),
+            "{text}"
+        );
+        let comment = conflict_comment(&["a` @b `c".into(), "d".into()]);
+        assert!(comment.contains("- ``a` @b `c``\n- `d`\n"), "{comment}");
+
+        let mut report = Report::new(Path::new("/none"));
+        for _ in 0..350 {
+            report.note("`".repeat(5000));
+        }
+        let files: Vec<String> = (0..300).map(|n| format!("M {n}/{}", "é".repeat(2000))).collect();
+        let text = description("https://example.test", "main", &files, &report, &[]);
+        assert!(
+            text.contains("…and 330 more notes") && text.contains(" more files."),
+            "{text}"
+        );
+        assert!(text.len() < 65_536 && conflict_comment(&files).len() < 65_536);
     }
 
     #[test]

@@ -33,7 +33,7 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 // - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
 //   for, or null;
 // - `leaving`: set by client/live-region.js, called before another page is drawn. What it answers, if
-//   anything, is called once that page is shown.
+//   anything, is called with the router's actions as soon as that page is shown.
 const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
 let idleNow = () => {};
@@ -254,13 +254,13 @@ let loading = 0;
 const show = async (actions, href, options) => {
   was = states();
   loading++;
-  const from = shown;
-  const left = pagePath(href) === from ? undefined : forms.leaving?.();
+  const left = pagePath(href) === shown ? undefined : forms.leaving?.();
+  leave = left && (() => left(actions));
   try {
     await actions.navigate(href, options);
   } finally {
     loading--;
-    if (shown !== from) left?.();
+    leave = undefined;
     restoreStyles(!core.state.navigating);
   }
 };
@@ -273,10 +273,14 @@ watch(() => {
   else restoreStyles(true);
 });
 let moved = false;
+let leave; // what `forms.leaving` answered, for the page being loaded
 watch(() => {
   const { url } = core.state;
+  const from = shown;
   // The first value is the server's own spelling of this page's address.
   if (moved && url) shown = pagePath(url);
+  // Right away, or a quick Back would still find the page as it was left.
+  if (shown !== from && leave) queueMicrotask(leave);
   moved = true;
   restoreStyles(true);
 });

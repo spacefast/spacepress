@@ -239,9 +239,19 @@ const turns = async () => {
     await page.fill(".newest textarea", "mine");
     await write({ op: "add", name: "D" });
     await count(page, 4);
-    await page.click(".away");
-    await page.waitForFunction(() => location.pathname === "/panels/" && !document.querySelector(".newest"));
-    await page.goBack();
+    // Back as soon as the other page is in.
+    await page.evaluate(() => {
+      const { pushState } = history;
+      history.pushState = function (...args) {
+        history.pushState = pushState;
+        pushState.apply(this, args);
+        history.back();
+      };
+      addEventListener("popstate", () => { window.wentBack = true; }, { once: true });
+      document.querySelector(".away").click();
+    });
+    await page.waitForFunction(() => window.wentBack && location.pathname === "/turns/");
+    await page.waitForTimeout(300);
     await page.waitForSelector(".newest");
     await page.fill(".newest textarea", "for D");
     return saved(page, page.locator(".newest"));

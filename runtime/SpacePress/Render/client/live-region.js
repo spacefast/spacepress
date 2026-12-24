@@ -858,9 +858,9 @@ forms.leaving = () => {
   if (waiting.size === 0) return undefined;
   const [{ href }] = waiting.values();
   const html = pageHtml(new Map([...waiting].map(([id, { region }]) => [id, region])));
-  return () => {
+  return (actions) => {
     waiting.clear();
-    void import("@wordpress/interactivity-router").then(({ actions }) => actions.prefetch(href, { html, force: true })).catch(() => {});
+    void actions.prefetch(href, { html, force: true });
   };
 };
 
@@ -998,7 +998,9 @@ if (typeof document !== "undefined" && typeof document.querySelectorAll === "fun
   window.addEventListener("popstate", () => {
     const [last] = waiting.values();
     const page = (url) => url.pathname + url.search;
-    if (last && page(new URL(last.href)) !== page(window.location)) forms.leaving()?.();
+    if (!last || page(new URL(last.href)) === page(window.location)) return;
+    const left = forms.leaving();
+    void import("@wordpress/interactivity-router").then(({ actions }) => left?.(actions)).catch(() => {});
   }, true);
 
   document.querySelectorAll("[data-sp-live][data-sp-live-seed]").forEach(watch);

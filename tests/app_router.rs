@@ -7,7 +7,9 @@ use std::process::Command;
 mod common;
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn root() -> PathBuf {
@@ -167,6 +169,33 @@ fn app_router_serves_pages_on_wordpress() {
         &root().join("tests/fixtures/page-access/sp/app"),
         &project.join("sp/app"),
         &[],
+    );
+    // One route per literal `openGraph.url`, and one that computes each of them. Dynamic ones, which
+    // the site's page lists leave out.
+    let urls: serde_json::Value = serde_json::from_str(include_str!("fixtures/page-urls.json")).unwrap();
+    let accepted = urls["accepted"].as_array().unwrap();
+    let refused = urls["refused"].as_array().unwrap();
+    for (i, url) in accepted.iter().enumerate() {
+        write_files(
+            &project,
+            &[(
+                &format!("sp/app/og-literal/u{i}/[at]/page.tsx"),
+                &format!(
+                    "export const metadata = {{ openGraph: {{ url: {url} }} }};\nexport default function P() {{ return <p/>; }}\n"
+                ),
+            )],
+        );
+    }
+    let all: Vec<_> = accepted.iter().chain(refused).collect();
+    write_files(
+        &project,
+        &[(
+            "sp/app/og-computed/[at]/page.tsx",
+            &format!(
+                "import type {{ PageProps }} from \"spacepress/app\";\nconst urls: string[] = {};\nexport const metadata = ({{ params }}: PageProps<\"og-computed/[at]\">) => ({{ openGraph: {{ url: urls[Number(params.at.slice(1))]! }} }});\nexport default function P() {{ return <p/>; }}\n",
+                serde_json::to_string(&all).unwrap()
+            ),
+        )],
     );
     build(&project);
     let out = Command::new("php")
@@ -470,13 +499,30 @@ fn app_router_serves_pages_on_wordpress() {
             "comment": [500, false], "close": [500, false], "both": [500, false],
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
-            "ogImage": [500, false], "lang": [500, false], "inherited": true,
+            "badGraphUrl": [500, false], "ogImage": [500, false], "lang": [500, false], "inherited": true,
             "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
             "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
             "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
-            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
+            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png"),
+            "graphUrl": format!("{base}/shared/")
         })
     );
+    // The address a reader of the page gets is the one the source names.
+    let site = url::Url::parse(base).unwrap();
+    for (i, url) in accepted.iter().enumerate() {
+        let named = site.join(url.as_str().unwrap()).unwrap();
+        for route in ["og-literal", "og-computed"] {
+            let printed = seen["card urls"][route][i]
+                .as_str()
+                .unwrap_or_else(|| panic!("{route} {url}"));
+            assert_eq!(url::Url::parse(printed).unwrap(), named, "{route} {url}: {printed}");
+        }
+    }
+    let statuses = seen["card urls"]["refused"].as_array().unwrap();
+    assert_eq!(statuses.len(), refused.len());
+    for (url, status) in refused.iter().zip(statuses) {
+        assert_eq!(status, 500, "{url}");
+    }
     assert!(
         page("note as editor")
             .2
@@ -2036,6 +2082,23 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "`metadata.openGraph` must be",
         ),
         ("{ openGraph: { determiner: \"the\" } }", "`metadata.openGraph` must be"),
+        ("{ openGraph: { url: 1 } }", "`metadata.openGraph` must be"),
+        (
+            "{ openGraph: { url: \"about\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"//example.com/\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"https://bad host\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"javascript:alert(1)\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
         ("{ twitter: { card: 1 } }", "`metadata.twitter` must be { card?, site?"),
         ("{ twitter: { creator: \"@a\" } }", "`metadata.twitter` must be"),
         (
@@ -2068,6 +2131,15 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "sp/app/page.tsx",
         );
     }
+    rejects(
+        &dir,
+        &[(
+            "sp/app/page.tsx",
+            "export default function P() { return <p/>; }\nexport const metadata = { openGraph: { url: \"about\" } };\n",
+        )],
+        "`metadata.openGraph.url` must be a path on this site",
+        "sp/app/page.tsx:2:14",
+    );
     rejects(
         &dir,
         &[(

@@ -125,7 +125,7 @@ const sections: FeatureSection[] = [
     title: "WordPress-compatible",
     bullets: [
       "Rust compiler turns TS, TSX, JS and Node built-ins into PHP 8 plugins with source maps, no-Fiber sync lowering and OPcache chunking.",
-      "Built-in Rust type checker and linter (no tsconfig); works natively with posts, users, menus, feeds, sitemaps, hooks, SCF and Block Bindings.",
+      "Built-in Rust type checker (no tsconfig); works natively with posts, users, menus, feeds, sitemaps, hooks, SCF and Block Bindings.",
       "Compile-time npm plugin capability lockfile, SHA-256-pinned WordPress plugins, sealed allowlists and reversible hardening.",
       "Per-route DB-read cache purging for Batcache, WP Cloud Edge, WordPress VIP Edge, Jetpack Boost and Nginx static mirrors.",
       "Local dev via WordPress Studio, browser WebAssembly Playground, chunked immutable deploys with rollbacks and MIT compiler / GPL runtime licensing.",

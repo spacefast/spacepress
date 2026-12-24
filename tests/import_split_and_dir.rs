@@ -1283,11 +1283,30 @@ fn own_react_code_is_checked_by_the_projects_own_settings() {
         "{ \"compilerOptions\": { \"strict\": false, \"baseUrl\": \"./nowhere\" } }",
     );
     assert_eq!(codes(&check()), Vec::<String>::new());
-    write("spacepress.config.ts", &config(", reactApp: \"other\""));
-    assert!(
-        check()["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("`reactApp` in defineConfig() must be")
+    // The project's own declaration of Sass modules is the only one then.
+    write(
+        "sp/sass.d.ts",
+        "declare module \"*.module.scss\" { const classes: { readonly [name: string]: string }; export default classes; }\n",
     );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    // Its text is what the browser build goes by, so a value that only running the config gives is refused.
+    for (before, more) in [
+        ("", ", reactApp: \"other\""),
+        ("", ", reactApp: `next`"),
+        ("", ", ...{ reactApp: \"next\" }"),
+        ("const from = \"next\";\n", ", reactApp: from"),
+    ] {
+        write("spacepress.config.ts", &format!("{before}{}", config(more)));
+        let answer = check();
+        let message = answer["diagnostics"][0]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("`reactApp` in defineConfig() must be"),
+            "{more}: {answer}"
+        );
+    }
+    write(
+        "spacepress.config.ts",
+        &config(", meta: { title: \"https://a.test /*\" }, reactApp: (\"next\")"),
+    );
+    assert_eq!(check()["diagnostics"], serde_json::json!([]));
 }

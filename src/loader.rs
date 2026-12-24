@@ -437,6 +437,8 @@ pub struct Program {
     pub root: PathBuf,
     /// Resolved project directory layout (`defineConfig({ dir })`, default `"sp"`).
     pub layout: crate::layout::Layout,
+    /// `defineConfig({ reactApp })`, as the browser build is told.
+    pub react_app: Option<crate::layout::ReactApp>,
     pub modules: Vec<Rc<Module>>,
     /// (module id, specifier) → resolved module id.
     pub resolved: HashMap<(usize, String), usize>,
@@ -1104,7 +1106,8 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     let project = crate::project_root::ProjectRoot::new(&*fs, parent).map_err(import_error)?;
     let root = project.real().to_path_buf();
     let entry = project.contain(&*fs, entry).map_err(import_error)?;
-    let (layout, browser) = crate::layout::config_options(&project.scoped(&*fs), &entry).map_err(|diag| vec![diag])?;
+    let (layout, browser, react_app) =
+        crate::layout::config_options(&project.scoped(&*fs), &entry).map_err(|diag| vec![diag])?;
     let metadata = layout.rel("_generated/frontend.ts");
     let unbuilt_frontend = match &browser {
         crate::layout::Browser::Entries(entries) if !fs.captured() && !fs.exists(&root.join(&metadata)) => {
@@ -1158,6 +1161,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         unbuilt_frontend,
         browser_imports: Default::default(),
         browser,
+        react_app,
         frontend_styles,
         react_islands_manifest,
         frontend,

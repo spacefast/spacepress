@@ -414,40 +414,57 @@ pub enum ReactApp {
 }
 
 impl ReactApp {
-    /// The browser build reads it from the text too (packages/frontend/src/project-names.mjs), so it is a literal.
+    /// How the config and [`ReactApp::ENV`] write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Vite => "vite",
+        }
+    }
+
+    /// Tells the browser build (packages/frontend/src/project-names.mjs), which never reads the config itself.
+    pub const ENV: &str = "SP_FRONTEND_REACT_APP";
+
     pub fn from_fs(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Option<Self>> {
-        let Some(source) = read_config(fs, entry)? else {
+        match read_config(fs, entry)? {
+            Some(source) => with_config_object(entry, &source, Self::from_config_object).map(Option::flatten),
+            None => Ok(None),
+        }
+    }
+
+    fn from_config_object(
+        obj: &ObjectExpression<'_>,
+        span_of: &dyn Fn(oxc_span::Span) -> Span,
+    ) -> Result<Option<Self>> {
+        let Some(prop) = obj.properties.iter().find(|prop| has_config_key(prop, "reactApp")) else {
             return Ok(None);
         };
-        with_config_object(entry, &source, |obj, span_of| {
-            let Some(prop) = obj.properties.iter().find(|prop| has_config_key(prop, "reactApp")) else {
-                return Ok(None);
-            };
-            let value = prop.as_property().map(|property| unwrap_expr(&property.value));
-            match value {
-                Some(Expression::Identifier(id)) if id.name == "undefined" => return Ok(None),
-                Some(Expression::StringLiteral(text)) => match text.value.as_str() {
-                    Some("next") => return Ok(Some(Self::Next)),
-                    Some("vite") => return Ok(Some(Self::Vite)),
-                    _ => {}
-                },
+        match prop.as_property().map(|property| unwrap_expr(&property.value)) {
+            Some(Expression::Identifier(id)) if id.name == "undefined" => return Ok(None),
+            Some(Expression::StringLiteral(text)) => match text.value.as_str() {
+                Some("next") => return Ok(Some(Self::Next)),
+                Some("vite") => return Ok(Some(Self::Vite)),
                 _ => {}
-            }
-            Err(Diag::new(
-                span_of(prop.span()),
-                "`reactApp` in defineConfig() must be \"next\" or \"vite\", written out literally",
-            )
-            .help("remove it unless this app was imported from one of them")
-            .code(Code::Schema))
-        })
-        .map(Option::unwrap_or_default)
+            },
+            _ => {}
+        }
+        Err(Self::refused(span_of(prop.span())))
+    }
+
+    pub fn refused(span: Span) -> Diag {
+        Diag::new(
+            span,
+            "`reactApp` in defineConfig() must be \"next\" or \"vite\", written out literally",
+        )
+        .help("remove it unless this app was imported from one of them")
+        .code(Code::Schema)
     }
 }
 
-/// `defineConfig({ dir })` and `defineConfig({ browser })` from one parse of the config at `entry`,
-/// for a caller that needs both. Each is what [`Layout::from_fs`] and [`Browser::from_fs`] answer,
-/// with a `dir` error reported first.
-pub fn config_options(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<(Layout, Browser)> {
+/// `defineConfig({ dir })`, `defineConfig({ browser })` and `defineConfig({ reactApp })` from one parse of the
+/// config at `entry`. Each is what [`Layout::from_fs`], [`Browser::from_fs`] and [`ReactApp::from_fs`] answer, with
+/// a `dir` error reported first.
+pub fn config_options(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<(Layout, Browser, Option<ReactApp>)> {
     let Some(source) = read_config(fs, entry)? else {
         return Ok(Default::default());
     };
@@ -455,6 +472,7 @@ pub fn config_options(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<(Layou
         Ok((
             Layout::from_config_object(obj, span_of)?,
             Browser::from_config_object(obj, span_of)?,
+            ReactApp::from_config_object(obj, span_of)?,
         ))
     })
     .map(Option::unwrap_or_default)

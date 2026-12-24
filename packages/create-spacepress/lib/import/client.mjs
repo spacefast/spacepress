@@ -119,6 +119,8 @@ export function browserModule(plan, file, { prepare } = {}) {
   const serverOnly = module.imports.find((item) => !item.target && live(item) && SERVER_IMPORT.test(item.source));
   if (serverOnly) plan.block(at(serverOnly.dynamic ?? serverOnly.node), `browser code reaches this file, which uses ${serverOnly.source}`);
   if (module.action) plan.block(at(module.program), 'browser code calls this "use server" module. Move each function into a mutation() in sp/server.ts and call it with useMutation(api.<name>)');
+  // What a pattern names is bundled with it, so it is checked and rewritten like any other import.
+  for (const target of module.matches) if (isScript(target) && !target.endsWith('.d.ts')) browserModule(plan, target);
   for (const item of module.imports) {
     if (dropped.has(item.node)) continue;
     const node = item.dynamic ?? item.node.source;

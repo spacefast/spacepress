@@ -374,17 +374,23 @@ async function bundles(bin, stage, state) {
 /** Whatever the build read for visitors must be code the import followed and checked, whichever way it found the file. */
 export function strangers(state, stage, loaded) {
   if (loaded === undefined) return state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
-  // The import wrote `state.files` for the browser itself, from code it checked: islands, stand-ins and `.client.ts` files.
-  const written = (file) => state.files.has(file) && (/^(src\/spacepress|browser)\/|\.client\.ts$/.test(file) || [...state.islands.values()].some((item) => item.file === file));
-  const data = new Set([...state.browser.keys()].flatMap((file) => state.project.module(file).imports.map((item) => item.target).filter(Boolean)));
-  const known = new Set([...[...state.browser.keys()].map((file) => place(state, file)), ...data]);
+  const known = new Set([
+    ...[...state.browser.keys()].map((file) => place(state, file)),
+    // What the import wrote for the browser itself.
+    ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', 'sp/app/active-links.client.ts', ...[...state.islands.values()].map((item) => item.file),
+  ]);
+  // A data file counts when browser code names it, from its new place too. A script has to be in the list above.
+  for (const file of state.browser.keys()) {
+    const { imports, matches } = state.project.module(file);
+    for (const target of [...imports.map((item) => item.target), ...matches]) if (target && !isScript(target)) known.add(target);
+  }
+  for (const [to, from] of state.copies) if (known.has(from)) known.add(to);
   for (const id of new Set(loaded.split('\n').filter(Boolean))) {
     const file = relative(stage, id).split(sep).join('/');
     if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !(isScript(file) || /\.(json|cts|cjs)$/.test(file))) continue;
     // The build's own entry files, one for each island.
     if (/^(public|sp\/_generated|\.sp)\//.test(file) && !state.project.has(file)) continue;
-    // A script counts only when the import read it as browser code, and a data file when browser code names it.
-    if (written(file) || (known.has(file) && !(data.has(file) && isScript(file) && !state.browser.has(file)))) continue;
+    if (known.has(file)) continue;
     return { at: file, reason: 'the browser build reads this file, and the import didn\'t. It could hold server code. Import it by a relative path' };
   }
   return undefined;

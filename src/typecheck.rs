@@ -86,7 +86,7 @@ pub fn check(project: &Path, built: &Built) -> Report {
         .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
     let config = config(&built.layout, &roots, has_react);
     let browser_files = has_react.then_some(browser_files);
-    // The build has already refused a value it doesn't know.
+    // Compiling the project already refused a value that isn't one of the two.
     let react_app =
         crate::layout::ReactApp::from_fs(&crate::loader::Disk, &Path::new(&project).join(crate::layout::CONFIG))
             .unwrap_or_default();
@@ -360,7 +360,12 @@ fn run(
             diagnostic_file(*d).is_some_and(|source| own.contains_key(&overlay_key(source.file_name(), case_sensitive)))
         };
         errors.retain(|d| !of_own(d));
-        let declared = app_files.into_iter().filter(|file| file.ends_with(".d.ts"));
+        // Sass is for this code only: SpacePress compiles none, and an app's own declaration would clash with it.
+        let sass = tspath::combine_paths(&config_dir, &["types/spacepress/sass.d.ts"]);
+        let declared = app_files
+            .into_iter()
+            .filter(|file| file.ends_with(".d.ts"))
+            .chain([sass]);
         let config = tsrs_tsoptions::new_parsed_command_line(
             outside.options,
             own.values().cloned().chain(ambient).chain(declared).collect(),

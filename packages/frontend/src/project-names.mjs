@@ -1,17 +1,16 @@
 import { appendFile, readFile } from 'node:fs/promises';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { normalizePath } from 'vite';
 import { ResolverFactory, resolveTsconfig } from 'rolldown/experimental';
 
 const inside = (dir, file) => !path.relative(dir, file).startsWith('..') && !path.isAbsolute(path.relative(dir, file));
 
-/** `defineConfig({ reactApp })`: "next" or "vite" when the code outside the app folder came from one of them. */
-export function reactApp(root) {
-  let text;
-  try { text = readFileSync(path.join(root, 'spacepress.config.ts'), 'utf8'); } catch { return undefined; }
-  return /(?:^|[{,\s])(?:["']reactApp["']|reactApp)\s*:\s*(["'`])(next|vite)\1/.exec(text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''))?.[2];
-}
+/**
+ * `defineConfig({ reactApp })`: "next" or "vite" when the code outside the app folder came from one of them. The
+ * compiler reads the config and says so (`ReactApp::ENV` in src/layout.rs), so the two never disagree.
+ */
+export const reactApp = () => /^(next|vite)$/.exec(process.env.SP_FRONTEND_REACT_APP ?? '')?.[1];
 
 // The settings an imported app's React code was written with. `include` can leave the root itself out, so they are
 // asked for from each folder until they answer.
@@ -24,20 +23,24 @@ function settings(root) {
     try { found = resolveTsconfig(path.join(root, name)); } catch { /* the build says what is wrong with it */ }
     if (found && path.resolve(found.tsconfigFilePaths[0]) === path.resolve(file)) return { file, options: found.tsconfig.compilerOptions ?? {} };
   }
-  return { file, options: {} };
+  // Only settings for other settings files, with `references` and no files of their own, say nothing here.
+  return { file };
 }
 
 /** What `@/` means: the project's root when its own `paths` say exactly that, and `src/`. Stylesheets use it too. */
 export function projectAlias(root) {
-  const targets = reactApp(root) && settings(root)?.options.paths?.['@/*'] || [];
-  return `${targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*') ? root : path.join(root, 'src')}/`;
+  const own = reactApp() && settings(root);
+  const targets = own?.options?.paths?.['@/*'];
+  const isRoot = targets ? targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*')
+    : own && !own.options && new ResolverFactory({ tsconfig: { configFile: own.file }, extensions: [''] }).sync(root, '@/package.json').path === path.join(root, 'package.json');
+  return `${isRoot ? root : path.join(root, 'src')}/`;
 }
 
 // With `defineConfig({ reactApp })`, React code outside the app folder came with a tsconfig.json of its own. The names
-// it gives in `paths` and `baseUrl` work in the browser build too, as `spacepress check` reads them. Vite's own `tsconfigPaths` would
-// also follow a name to a declaration file, which is how the starter types `react`.
+// it gives in `paths` and `baseUrl` work in the browser build too, as `spacepress check` reads them. Vite's own
+// `tsconfigPaths` would also follow a name to a declaration file, which is how the starter types `react`.
 export function projectNames(root, appDir) {
-  const from = reactApp(root);
+  const from = reactApp();
   if (!from) return null;
   const imageObjects = from === 'next';
   const app = path.resolve(root, appDir);
@@ -167,7 +170,7 @@ function sideways(tiff) {
 
 // An import that only names types is gone from what visitors download, whichever tsconfig.json governs the file:
 // `verbatimModuleSyntax`, here or in a folder above, would keep it and bundle the server code behind it.
-export const reactTypes = (root) => reactApp(root) ? { typescript: { onlyRemoveTypeImports: false } } : {};
+export const reactTypes = () => reactApp() ? { typescript: { onlyRemoveTypeImports: false } } : {};
 
 /** Tells `create-spacepress --import` which files the browser build read, so none goes to visitors unchecked. */
 export function loadedFiles(file) {

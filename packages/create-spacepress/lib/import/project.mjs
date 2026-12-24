@@ -180,6 +180,13 @@ export class Project {
     return (name) => local?.has(name) ? undefined : outer(name);
   }
 
+  /** The files a bundler loads for `import(`./lang/${name}.json`)` or `import.meta.glob("./lang/*.json")`. */
+  matching(file, pattern) {
+    const from = pattern.startsWith('/') ? pattern.slice(1) : posix.join(posix.dirname(file), pattern);
+    const test = new RegExp(`^${from.replace(/[.+^$()|[\]\\?]/g, '\\$&').replace(/\{([^{}]*)\}/g, (_, any) => `(?:${any.replaceAll(',', '|')})`).replace(/\*\*\/|\*+/g, (star) => star === '**/' ? '(?:.*/)?' : '[^/]*')}$`);
+    return this.files.filter((name) => name !== file && test.test(name));
+  }
+
   /** The app's build gives the package `from` as `to`. */
   rename(from, to) { this.renames.set(from, to); this.cache.clear(); }
 
@@ -209,6 +216,7 @@ export class Project {
     let hooks = false;
     let handlers = false;
     const unknown = [];
+    const patterns = [];
     let jsx = false;
     let context = false;
     for (const node of program.body) {
@@ -233,11 +241,14 @@ export class Project {
       } else if (node.type === 'ImportExpression' || (node.type === 'CallExpression' && node.callee.type === 'Import')) {
         const source = node.source ?? node.arguments?.[0];
         const text = source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.type === 'StringLiteral' ? source.value : undefined;
-        if (text !== undefined) imports.push({ dynamic: source, source: text, target: this.resolve(file, text), typeOnly: false, names: ['*'] }); else unknown.push(node);
+        if (text !== undefined) imports.push({ dynamic: source, source: text, target: this.resolve(file, text), typeOnly: false, names: ['*'] }); else { unknown.push(node); if (source?.type === 'TemplateLiteral' && /^\.{1,2}\//.test(source.quasis[0].value.cooked)) patterns.push(source.quasis.map((part) => part.value.cooked).join('*')); }
+      } else if (node.type === 'CallExpression' && node.callee.property?.name === 'glob' && node.callee.object?.type === 'MetaProperty') {
+        const [first] = node.arguments;
+        for (const item of first?.type === 'ArrayExpression' ? first.elements : [first]) if (item?.type === 'StringLiteral' && !item.value.startsWith('!')) patterns.push(item.value);
       } else if (node.type === 'ClassDeclaration' && /Component$/.test(node.superClass?.name ?? node.superClass?.property?.name ?? '')) hooks = true;
     });
     const directives = program.directives.map((item) => item.value.value);
-    return { file, text, program, imports, jsx, context, loadsAny: unknown.length > 0, unknown, interactive: hooks || handlers, client: directives.includes('use client'), action: directives.includes('use server') };
+    return { file, text, program, imports, jsx, context, loadsAny: unknown.length > 0, unknown, matches: [...new Set(patterns.flatMap((pattern) => this.matching(file, pattern)))], interactive: hooks || handlers, client: directives.includes('use client'), action: directives.includes('use server') };
   }
 }
 

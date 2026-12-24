@@ -490,7 +490,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
       appType: 'custom',
       envPrefix: 'PUBLIC_',
       css: cssModules(root),
-      oxc: reactTypes(root),
+      oxc: reactTypes(),
       resolve: frontendResolve(root),
       optimizeDeps: {
         entries: [...modules.values()].map((entry) => entry.source),
@@ -1049,7 +1049,7 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, logLev
     mode: 'production',
     envPrefix: 'PUBLIC_',
     appType: 'custom',
-    oxc: { jsx: { runtime: 'automatic' }, ...reactTypes(root) },
+    oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
     css: cssModules(root),
     // The SSR plugin below resolves React to Node's instance in the project.
     resolve: frontendResolve(root, { react: false }),
@@ -1252,7 +1252,7 @@ async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
     plugins: [tailwind(), ...plugins, browserOnly(), loaded && loadedFiles(loaded)],
     // Vite builds a worker on its own, without the plugins above.
     worker: { plugins: () => [projectNames(root, appDir), loaded && loadedFiles(loaded)] },
-    oxc: { jsx: { runtime: 'automatic' }, ...reactTypes(root) },
+    oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
     css: cssModules(root),
     resolve: frontendResolve(root),
     build: {

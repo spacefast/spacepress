@@ -1813,9 +1813,20 @@ test('code the build bundled and the import never checked stops the import', asy
   assert.equal(at(state, 'parts/menu.tsx', 'lib/list.json', 'sp/components/islands/menu-island.tsx', 'src/spacepress/link.tsx', 'node_modules/react/index.js', 'public/spacepress-islands.x/entries/menu.mjs', 'app/logo.svg'), undefined);
   for (const file of ['lib/db.ts', 'lib/keys.json', 'sp/server.ts', 'sp/app/page.tsx']) assert.equal(at(state, 'parts/menu.tsx', file), file);
   assert.match(strangers(state, '/stage', undefined).reason, /doesn't say which files it bundled/);
+  // A data file moves with its page, and a pattern names many files, which are checked too.
+  const moved = plan(await app(t, { 'app/layout.tsx': layout, 'app/page.tsx': 'export default function Page() { return <p>x</p>; }', 'pages/old.tsx': 'import data from "./data.json"; export default function Old() { return <p>{data.length}</p>; }', 'pages/data.json': '[1]' }));
+  assert.deepEqual(moved.blocks, []);
+  assert.equal(at(moved, 'src/pages/old.tsx', 'src/pages/data.json'), undefined);
+  const many = (extra) => app(t, { 'parts/lang/en.json': '{}', 'parts/lang/de.json': '{}', 'parts/keys.json': '{}', 'parts/views/a.tsx': 'import Link from "next/link"; export default function A() { return <Link href="/">a</Link>; }', 'parts/menu.tsx': '"use client"; export function Menu({ l }: { l?: string }) { void import(`./lang/${l}.json`); void import(`./views/${l}.tsx`); return <p>x</p>; }', 'app/page.tsx': page, ...extra });
+  const varied = plan(await many({}));
+  assert.deepEqual(varied.blocks, []);
+  assert.equal(at(varied, 'parts/lang/en.json', 'parts/lang/de.json', 'parts/views/a.tsx', 'src/spacepress/link.tsx'), undefined);
+  assert.equal(at(varied, 'parts/keys.json'), 'parts/keys.json');
+  assert.match(reasons(plan(await many({ 'parts/views/b.tsx': 'import fs from "node:fs"; export default () => <p>{fs.readFileSync("k", "utf8")}</p>;' }))), /parts\/views\/b\.tsx:1 browser code reaches this file, which uses node:fs/);
   // The import writes this browser code itself.
   const active = plan(await app(t, { 'src/routes/__root.tsx': 'import { createRootRoute, HeadContent, Link, Outlet, Scripts } from "@tanstack/react-router"; export const Route = createRootRoute({ component: Root }); function Root() { return <html><head><HeadContent /></head><body><Link to="/" activeProps={{ className: "font-bold" }}>Home</Link><Outlet /><Scripts /></body></html>; }', 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, start));
   assert.deepEqual(active.blocks, []);
   assert.ok(active.files.has('sp/app/active-links.client.ts'));
   assert.equal(at(active, 'sp/app/active-links.client.ts'), undefined);
+  assert.equal(at(active, 'sp/components/lib/db.client.ts'), 'sp/components/lib/db.client.ts');
 });

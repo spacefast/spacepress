@@ -543,6 +543,21 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             }
         }
     }
+    // The browser build and the type check go by what is written in the config. A value worked out while the config
+    // runs would leave them without it, and an imported app's build has to know.
+    let react_app = match cfg_map.get("reactApp") {
+        None | Some(Value::Undef) => None,
+        Some(Value::Str(name)) => Some(name.to_string()),
+        Some(_) => Some(String::new()),
+    };
+    if react_app.as_deref() != ev.program().react_app.map(crate::layout::ReactApp::name) {
+        return Err(crate::layout::ReactApp::refused(span_of(
+            ev,
+            config,
+            "reactApp",
+            config_span,
+        )));
+    }
     out.schema.seed = bool_option(&cfg_map, "seed", false, span_of(ev, config, "seed", config_span))?;
     out.schema.admin = bool_option(&cfg_map, "admin", true, span_of(ev, config, "admin", config_span))?;
     out.schema.public_authors = bool_option(

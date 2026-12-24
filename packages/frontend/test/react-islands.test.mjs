@@ -406,6 +406,7 @@ test('an island that a broken package file keeps out of the HTML is named', asyn
 });
 
 test('code outside the app folder uses the project\'s own names, and images can be objects', async (t) => {
+  t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; });
   const root = await mkdtemp(fileURLToPath(new URL('../test/.own-', import.meta.url)));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const dir of ['sp/components', 'parts', 'lib', 'public']) await mkdir(path.join(root, dir), { recursive: true });
@@ -421,7 +422,7 @@ test('code outside the app folder uses the project\'s own names, and images can 
   };
   await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(root, file), text)));
   const draw = async (reactApp) => {
-    await writeFile(path.join(root, 'spacepress.config.ts'), `import { defineConfig } from "spacepress"; export default defineConfig({ name: "own"${reactApp ? `, reactApp: "${reactApp}"` : ''} });`);
+    process.env.SP_FRONTEND_REACT_APP = reactApp ?? '';
     return (await buildReactIslands({ root, dir: 'sp', logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr.k.replaceAll('<!-- -->', '');
   };
   assert.equal(await draw('next'), '<p title="string"><a data-own="">hi object 15x18</a></p>');
@@ -449,16 +450,20 @@ test('code outside the app folder uses the project\'s own names, and images can 
 test('`@/` is the project\'s root only when its own settings say exactly that', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.alias-', import.meta.url)));
   t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, 'package.json'), '{}');
   await writeFile(path.join(root, 'base.json'), '{"compilerOptions":{"paths":{"@/*":["./*"]}}}');
-  const config = (more) => writeFile(path.join(root, 'spacepress.config.ts'), `export default defineConfig({ name: "a"${more} });`);
   const alias = async (settings) => { await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify(settings)); return path.relative(root, projectAlias(root)); };
-  await config(', reactApp: "next"');
+  process.env.SP_FRONTEND_REACT_APP = 'next';
+  t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; });
   assert.equal(await alias({}), 'src');
   assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./*'] } } }), '');
   assert.equal(await alias({ extends: './base.json' }), '');
   assert.equal(await alias({ extends: './base.json', include: ['*.tsx'] }), '');
   assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./src/*', './*'] } } }), 'src');
-  await config(' /* reactApp: "next" */');
+  await writeFile(path.join(root, 'tsconfig.app.json'), '{"compilerOptions":{"composite":true}}');
+  assert.equal(await alias({ files: [], references: [{ path: './tsconfig.app.json' }], compilerOptions: { paths: { '@/*': ['./*'] } } }), '');
+  assert.equal(await alias({ files: [], references: [{ path: './tsconfig.app.json' }] }), 'src');
+  process.env.SP_FRONTEND_REACT_APP = '';
   assert.equal(await alias({ extends: './base.json' }), 'src');
 });
 

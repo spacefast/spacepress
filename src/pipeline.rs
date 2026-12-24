@@ -351,9 +351,8 @@ pub(crate) fn build_with_options(
             }
         }
         // The lock settles before anything is emitted, so a refused plugin generates nothing.
-        let reach = |name: &String| {
-            let mut reached = std::collections::BTreeSet::from([name.clone()]);
-            let mut stack = vec![name.clone()];
+        let reach = |mut stack: Vec<String>| {
+            let mut reached: std::collections::BTreeSet<_> = stack.iter().cloned().collect();
             while let Some(f) = stack.pop() {
                 for callee in c.calls.get(&f).into_iter().flatten() {
                     if reached.insert(callee.clone()) {
@@ -363,19 +362,24 @@ pub(crate) fn build_with_options(
             }
             reached
         };
-        let component = |slot: &Slot| matches!(slot, Slot::Component { .. });
-        let islands = slots.iter().filter(|(slot, _)| component(slot));
-        let blank = c.blank_react_components(&islands.map(|(_, name)| name.as_str()).collect());
+        let component = |root: &extract::Root| matches!(root.slot, Slot::Component { .. });
+        let key = |root: &extract::Root| std::rc::Rc::as_ptr(&root.closure) as usize;
+        let blank = c.blank_react_components(&roots.iter().filter(|r| component(r)).map(key).collect());
         if !blank.is_empty() {
-            for ((slot, name), root) in slots.iter().zip(&roots) {
-                // Every component file's exports compile, used or not. Only a content block has no caller.
-                let block = &(std::rc::Rc::as_ptr(&root.closure) as usize);
-                if !component(slot) || ext.block_components.contains_key(block) {
-                    let reached = reach(name);
-                    let shown = blank.iter().filter(|(function, _)| reached.contains(*function));
-                    blank_components.extend(shown.map(|(_, hint)| hint.clone()));
-                }
-            }
+            let reach_from = |keep: &dyn Fn(&extract::Root) -> bool| {
+                let kept = slots.iter().zip(&roots).filter(|(_, root)| keep(root));
+                reach(kept.map(|((_, name), _)| name.clone()).collect())
+            };
+            // Every component file's exports compile, used or not. Only a content block has no caller.
+            let used = reach_from(&|root| !component(root) || ext.block_components.contains_key(&key(root)));
+            // A client component may compile before an island and get nothing for it, wherever it is.
+            let client = reach_from(&|root| {
+                component(root) && program.modules[root.closure.func.module].is_interactivity_client()
+            });
+            let shown = blank
+                .into_iter()
+                .filter(|(name, _)| used.contains(*name) && !client.contains(*name));
+            blank_components.extend(shown.map(|(_, hint)| hint));
         }
         let mut handlers = Vec::new();
         // Each action: its ability's name, and every function its handler reaches.
@@ -389,7 +393,7 @@ pub(crate) fn build_with_options(
             if root.plugin.is_none() && action.is_none() {
                 continue;
             }
-            let reached = reach(name);
+            let reached = reach(vec![name.clone()]);
             if let Some(plugin) = root.plugin {
                 handlers.push((plugin, name.clone(), reached.clone()));
             }
@@ -1203,12 +1207,8 @@ fn components(
         });
     }
     ext.roots.splice(0..0, email_roots);
-    let mut component_roots = client_roots;
-    component_roots.extend(server_roots);
-    // React islands first: the loader keeps only their signature, so a component that renders one
-    // needs its compiled wrapper, whichever file sorts first.
-    component_roots.sort_by_key(|root| !program.modules[root.closure.func.module].react_island);
-    ext.roots.extend(component_roots);
+    ext.roots.extend(client_roots);
+    ext.roots.extend(server_roots);
     blocks
 }
 

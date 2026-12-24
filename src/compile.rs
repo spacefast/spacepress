@@ -1433,17 +1433,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     if let Slot::Email { .. } = &root.slot {
                         self.failed_email_templates.insert(closure_key(&root.closure));
                     }
-                    // What renders a refused client component fails with that error, not with one
-                    // about compiling it for the server.
-                    if self.ev_program().modules[root.closure.func.module].is_browser_component() {
-                        for mode in [DbMode::Full, DbMode::ReadOnly, DbMode::None] {
-                            self.failed_helpers
-                                .insert((self.owner(), closure_key(&root.closure), mode), d.clone());
-                        }
-                    }
-                    if !errors.iter().any(|e: &Diag| e.span == d.span && e.message == d.message) {
-                        errors.push(d.phase(crate::diag::Code::Compile));
-                    }
+                    errors.push(d.phase(crate::diag::Code::Compile));
                 }
             }
         }
@@ -1946,15 +1936,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
         )
     }
 
-    /// The compiled functions that stand for a React component and return null, each with a hint. The
-    /// loader keeps only the component's signature, and only `islands`, the compiled component
-    /// files' exports, render it.
-    pub(crate) fn blank_react_components(&self, islands: &HashSet<&str>) -> Vec<(&str, String)> {
+    /// The compiled functions that stand for a React component and return null, each with a hint: the
+    /// loader keeps only its signature. `islands` are the closures the build compiles as islands.
+    pub(crate) fn blank_react_components(&self, islands: &HashSet<usize>) -> Vec<(&str, String)> {
         let program = self.ev_program();
         let blank = self.helpers.iter().filter_map(|((_, key, _), name)| {
             let func = &self.helper_closures.get(key)?.func;
             let module = &program.modules[func.module];
-            if !module.react_island || islands.contains(name.as_str()) {
+            if !module.react_island || islands.contains(key) {
                 return None;
             }
             let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path).display();

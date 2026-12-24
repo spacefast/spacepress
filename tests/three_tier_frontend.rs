@@ -1823,6 +1823,23 @@ fn a_react_component_the_server_renders_as_nothing_gets_a_hint() {
         assert_eq!(build(&files), Ok(Vec::new()), "{files:?}");
     }
 
+    // Nor where a client component renders it. That gives nothing from a file that sorts after the
+    // caller's, however it is exported, so the hint's advice wouldn't help.
+    let tab = |import: &str| {
+        format!(
+            "\"use client\";\nimport {{ useState }} from \"react\";\nimport {import} from \"./Zebra\";\nexport function Tab() {{ const [on, setOn] = useState(false); return <div><i onClick={{() => setOn(!on)}}>x</i><Zebra /></div>; }}\n"
+        )
+    };
+    let tab_page = page("import { Tab } from \"../components/Tab\";", "<Tab />");
+    for (import, component) in [("{ Zebra }", &named), ("Zebra", &default)] {
+        let files = [
+            ("sp/components/Zebra.tsx", component.as_str()),
+            ("sp/components/Tab.tsx", &tab(import)),
+            ("sp/app/page.tsx", &tab_page),
+        ];
+        assert_eq!(build(&files), Ok(Vec::new()), "{import}");
+    }
+
     // The same mistake without React was always refused: the help names the folder.
     let refused = build(&[
         ("sp/app/api/Zebra.tsx", &named.replace("React, ", "")),
@@ -1838,50 +1855,54 @@ fn a_react_component_the_server_renders_as_nothing_gets_a_hint() {
     );
 }
 
-/// `Apple.tsx` compiles before `Counter.tsx`: it used to get a server function that returns null for
-/// the island, and so did every page.
+/// A React component is a function too: an ordinary call before its file compiles keeps the
+/// function's own signature, with its optional argument, and isn't an island.
 #[test]
-fn a_client_component_renders_a_react_island_from_a_file_that_sorts_after_it() {
+fn a_client_component_calls_a_react_component_as_a_function() {
     let tmp = tempfile::tempdir().unwrap();
-    write_config(tmp.path(), "island-order");
+    let root = tmp.path();
+    write_config(root, "calls");
     write(
-        tmp.path(),
-        "sp/components/Counter.tsx",
-        "\"use client\";\nimport React, { useState } from \"react\";\nexport function Counter() { const [n, setN] = useState(0); return <button onClick={() => setN(n + 1)}>{n}</button>; }\n",
+        root,
+        "sp/components/Zebra.tsx",
+        "\"use client\";\nimport React from \"react\";\nexport function Zebra(props?: { n1: number }) { if (!props) return null; return <b>{props.n1}</b>; }\n",
     );
     write(
-        tmp.path(),
+        root,
         "sp/components/Apple.tsx",
-        "\"use client\";\nimport { useState } from \"react\";\nimport { Counter } from \"./Counter\";\nexport function Apple() { const [open, setOpen] = useState(false); return <div><b onClick={() => setOpen(!open)}>x</b><Counter /></div>; }\n",
+        "\"use client\";\nimport { useState } from \"react\";\nimport { Zebra } from \"./Zebra\";\nexport function Apple() { const [n, setN] = useState(7); return <div><button onClick={() => setN(n + 1)}>{n}</button>{Zebra() === null ? \"Idle\" : \"Active\"}</div>; }\n",
     );
     write(
-        tmp.path(),
+        root,
         "sp/app/page.tsx",
-        "import { Apple } from \"../components/Apple\";\nexport default function Page() { return <Apple />; }\n",
+        "import { Apple } from \"../components/Apple\";\nexport default function Page() { return <main><Apple /></main>; }\n",
     );
-    let php = compile_ok(tmp.path()).functions_php;
+    let built = compile_ok(root);
+    assert_eq!(built.hints, Vec::<String>::new());
     assert!(
-        php.contains("Js::callback( \\SpacePressApp\\component__components_counter__counter_value() )"),
-        "{php}"
+        built.functions_php.contains("\\SpacePressApp\\zebra()"),
+        "{}",
+        built.functions_php
     );
 }
 
-/// A page that renders a refused client component adds no second error that blames where it is.
+/// A refused client component hides no other error in the page that renders it.
 #[test]
-fn a_refused_client_component_is_reported_once() {
+fn a_page_reports_its_own_error_beside_a_refused_component() {
     let tmp = tempfile::tempdir().unwrap();
-    write_config(tmp.path(), "refused-once");
+    let root = tmp.path();
+    write_config(root, "two-errors");
     write(
-        tmp.path(),
-        "sp/components/Counter.tsx",
-        "\"use client\";\nimport { useState } from \"react\";\nexport function Counter() { const [n, setN] = useState(0); return <b onClick={() => setN(missing)}>{n}</b>; }\n",
+        root,
+        "sp/components/Zebra.tsx",
+        "\"use client\";\nimport React from \"react\";\nexport function Zebra({ cb }: { cb?: () => void }) { return <button onClick={cb}>x</button>; }\n",
     );
     write(
-        tmp.path(),
+        root,
         "sp/app/page.tsx",
-        "import { Counter } from \"../components/Counter\";\nexport default function Page() { return <Counter />; }\n",
+        "import { Zebra } from \"../components/Zebra\";\nexport default function Page() { return <main><Zebra />{missingTitle}</main>; }\n",
     );
-    let err = compile_err(tmp.path());
-    assert_eq!(err.matches("error").count(), 1, "{err}");
-    assert!(err.contains("`missing` isn't"), "{err}");
+    let err = compile_err(root);
+    assert!(err.contains("sp/components/Zebra.tsx:3:"), "{err}");
+    assert!(err.contains("`missingTitle` isn't defined"), "{err}");
 }

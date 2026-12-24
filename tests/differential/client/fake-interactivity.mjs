@@ -58,7 +58,13 @@ async function stepped(fn, args, captured) {
     }
   }
 }
-export function store(ns, def) {
+export function store(ns, def = {}) {
+  // Asked for again, a store is the same one, with what is new merged in.
+  if (stores.has(ns)) {
+    const known = stores.get(ns);
+    for (const part of ["state", "actions", "callbacks"]) Object.defineProperties(known[part], Object.getOwnPropertyDescriptors(def[part] ?? {}));
+    return known;
+  }
   const bound = (fns) => new Proxy(fns, { get: (target, key) => (typeof target[key] === "function" ? withScope(target[key]) : target[key]) });
   const s = { state: def.state ?? {}, actions: bound(def.actions ?? {}), callbacks: bound(def.callbacks ?? {}) };
   stores.set(ns, s);

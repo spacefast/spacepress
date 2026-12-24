@@ -31,7 +31,7 @@ final class EditableTsx {
 	private const SOURCE     = '_spSource';
 
 	private static ?self $instance = null;
-	/** @var ?array{blog: int, route: string, values: array, texts: array, marks: array, evaluated: array} Only while rendering the matching editor block. */
+	/** @var ?array{blog: int, route: string, values: array, texts: array, marks: array, nonce: string, evaluated: array} Only while rendering the matching editor block. */
 	private static ?array $preview = null;
 	/** @var array<string, true> Component fields the last preview read. */
 	private static array $evaluated = array();
@@ -108,12 +108,18 @@ final class EditableTsx {
 		if ( ! isset( $args[0] ) || ! in_array( $cap, array( 'read_post', 'edit_post', 'delete_post', 'read_page', 'edit_page', 'delete_page' ), true ) ) {
 			return $caps;
 		}
-		$post = get_post( $args[0] );
-		if ( 'revision' === $post?->post_type ) {
+		$post     = get_post( $args[0] );
+		$revision = 'revision' === $post?->post_type;
+		if ( $revision ) {
 			$post = get_post( $post->post_parent );
 		}
 		if ( ! in_array( $post?->post_type, array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
 			return $caps;
+		}
+		// History can hold text its reader is not shown, so nobody moves or rewrites it. A restore asks
+		// about the document.
+		if ( $revision && str_starts_with( $cap, 'edit_' ) ) {
+			return array( 'do_not_allow' );
 		}
 		$route = get_post_meta( $post->ID, self::ROUTE_META, true );
 		if ( str_starts_with( $cap, 'delete_' ) || get_current_user_id() !== $user_id
@@ -289,13 +295,14 @@ final class EditableTsx {
 	}
 
 	/** The page with these values. The fields in `$marks` carry their path for the editor. */
-	private static function render_with( string $route, array $values, array $marks = array(), array $texts = array() ): string {
+	private static function render_with( string $route, array $values, array $marks = array(), array $texts = array(), string $nonce = '' ): string {
 		self::$preview = array(
 			'blog'      => get_current_blog_id(),
 			'route'     => $route,
 			'values'    => $values,
 			'texts'     => $texts,
 			'marks'     => $marks,
+			'nonce'     => $nonce,
 			'evaluated' => array(),
 		);
 		// Two renders of the same values must give the same generated ids.
@@ -423,7 +430,7 @@ final class EditableTsx {
 		if ( ( self::$preview['route'] ?? null ) === $route && self::$preview['blog'] === $blog ) {
 			$value = self::$preview['values'][ $key ];
 			$field = self::$preview['marks'][ $key ] ?? null;
-			return null === $field ? $value : Blocks::mark( $value, $field, $key, $displayed );
+			return null === $field ? $value : Blocks::mark( $value, $field, self::$preview['nonce'] . $key, $displayed );
 		}
 		// Every read, an unedited page's and a memoized one too: the first edit changes this render.
 		Reads::option( $self->option( $route ) );
@@ -905,6 +912,7 @@ final class EditableTsx {
 			return $data;
 		}
 		$data['post_status'] = 'private';
+		$data['post_parent'] = 0;
 		if ( ! empty( $postarr['ID'] ) ) {
 			$id       = (int) $postarr['ID'];
 			$route    = get_post_meta( $id, self::ROUTE_META, true );

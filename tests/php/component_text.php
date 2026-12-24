@@ -472,12 +472,65 @@ foreach ( array( $tale, $ids[0] ) as $id ) {
 }
 eq( 'Or the oldest revision', array( $live( $story, 'text_1' ), $live( $rating, $margin_key ) ), array( 'Zebra note', 'Zebra margin' ) );
 
+// Nor through wp-admin's bulk edit, which can name any post and give it another parent.
+require_once ABSPATH . 'wp-admin/includes/admin.php';
+$bulk    = static fn ( int $id, array $change ): array => bulk_edit_posts( $change + array( 'post_type' => 'page', '_status' => -1, 'post' => array( $id ) ) );
+$mine    = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Mine', 'post_author' => $editor ) );
+$history = static fn ( int $id ): array => array_map( static fn ( WP_Post $post ): array => array( $post->post_parent, $post->post_content, $post->post_excerpt ), wp_get_post_revisions( $id ) );
+eq( 'Bulk edit works on their own page', $bulk( $mine, array( 'post_excerpt' => 'Mine' ) )['updated'], array( $mine ) );
+foreach ( array( $tale => 'excerpt', $ids[0] => 'content' ) as $id => $part ) {
+	$was = $history( $id );
+	$one_revision = array_key_first( array_filter( $was, static fn ( array $stored ): bool => str_contains( $stored[1] . $stored[2], 'Zebra' ) ) );
+	$bulk( $one_revision, array( 'post_parent' => $mine ) );
+	$bulk( $one_revision, array( $part => 'Planted' ) );
+	eq( "A stored revision of $id stays where and as it is", $history( $id ), $was );
+	eq( 'And the other page shows none', $rest( 'GET', "pages/$mine/revisions/$one_revision", array( 'context' => 'edit' ) )->get_status(), 404 );
+	$bulk( $id, array( 'post_parent' => $mine ) );
+	eq( "The document $id gets no parent", get_post( $id )->post_parent, 0 );
+	// Even if it has one, the comparison screen shows nothing hidden.
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_parent' => $mine ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+	$diff = (string) wp_json_encode( wp_get_revision_ui_diff( $id, 0, $id ) );
+	check( 'And the comparison screen shows none of its text', '[' === $diff[0] && ! str_contains( $diff, 'Zebra' ), $diff );
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_parent' => 0 ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+}
+eq( 'All of it is still as it was', array( $live( $story, 'text_1' ), $live( $rating, $margin_key ) ), array( 'Zebra note', 'Zebra margin' ) );
+
+// A text can contain the marks that tell which text a page shows, whole or finished by the text's own mark.
+$forge = static function ( string $hidden ) use ( $name, $rating, $margin, $one, $record, $read, $save, $live, $rest, $ids ): void {
+	$heading = $name( $rating, 'heading_1' );
+	$typed   = $live( $rating, 'heading_1' ) ?? 'Rating words';
+	$mark    = \SpacePress\Content\Blocks::mark( $hidden, array( 'kind' => 'text' ), $margin, true );
+	foreach ( array( $mark, substr( $mark, 0, -strlen( "\u{2064}" ) ) ) as $forged ) {
+		eq( 'A text with a mark in it saves', $save( $record( $read( $one ), 'Rating' ), array( $heading => 'Rating ' . $forged ), $one )->get_status(), 200 );
+		$told = (string) wp_json_encode( array( $read( $one ), $rest( 'GET', "sp-tsx-text/$ids[0]/revisions", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data() ) );
+		check( 'And gets its writer no other field', ! str_contains( $told, $margin ), $told );
+	}
+	eq( 'And can be put right', $save( $record( $read( $one ), 'Rating' ), array( $heading => $typed ), $one )->get_status(), 200 );
+};
+
+// A copy read as an administrator is no use to someone who no longer is one.
+$site->actAs( 'admin' );
+$held_copy = $record( $read( $one ), 'Rating' );
+$person    = wp_get_current_user();
+$person->set_role( 'editor' );
+$late = $save( $held_copy, array( $margin => 'Planted' ), $one )->get_status();
+$person->set_role( 'administrator' );
+$seen->setValue( $self, array() ); // The next request looks again.
+eq( 'A copy from before a role change is refused', array( $late, $live( $rating, $margin_key ) ), array( 409, 'Zebra margin' ) );
+
 // An emptied text says nothing by itself, so it is not one that everybody sees.
 $site->actAs( 'admin' );
 eq( 'An administrator empties both', array( $save( $record( $read( $one ), 'Rating' ), array( $margin => '' ), $one )->get_status(), $page_save( $tale, $read( $tale ), array( $note => '' ) )->get_status() ), array( 200, 200 ) );
 wp_set_current_user( $editor );
 $told = (string) wp_json_encode( array( $read( $one ), $read( $tale ), $rest( 'GET', "sp-tsx-text/$ids[0]/revisions", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data(), $rest( 'GET', "sp-tsx-pages/$tale/revisions", array( 'context' => 'edit' ) )->get_data() ) );
 check( 'An editor still gets neither field, nor what it said', ! str_contains( $told, $margin ) && ! str_contains( $told, $note ) && ! str_contains( $told, 'Zebra' ) && ! str_contains( $told, 'Margin words' ), $told );
+$forge( '' );
+$site->actAs( 'admin' );
+eq( 'An administrator fills one again', $save( $record( $read( $one ), 'Rating' ), array( $margin => 'Zebra margin' ), $one )->get_status(), 200 );
+wp_set_current_user( $editor );
+$forge( 'Zebra margin' );
 $words_field = $name( $rating, 'heading_1' );
 eq( 'They can empty one they see', $save( $record( $read( $one ), 'Rating' ), array( $words_field => '' ), $one )->get_status(), 200 );
 eq( 'And still get it', $record( $read( $one ), 'Rating' )[ $words_field ] ?? null, '' );

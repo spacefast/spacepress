@@ -239,7 +239,7 @@ trait ComponentTexts {
 		self::$preview['evaluated'][ $name ] = true;
 		$value                               = self::$preview['texts'][ $name ] ?? $value ?? $field['default'];
 
-		return isset( self::$preview['marks'][ $name ] ) ? Blocks::mark( $value, $field, $name, $displayed ) : $value;
+		return isset( self::$preview['marks'][ $name ] ) ? Blocks::mark( $value, $field, self::$preview['nonce'] . $name, $displayed ) : $value;
 	}
 
 	/** One property of an object of texts. The object says which literal it holds. */
@@ -282,10 +282,12 @@ trait ComponentTexts {
 		}
 		$entry  = $this->entry( $route );
 		$own    = ( self::current( $page, $entry ) ? $entry['overrides'] : array() ) + array_map( static fn ( array $field ): mixed => $field['default'], $page['fields'] );
-		$render = function ( array $marks, array $texts = array() ) use ( $route, $own ): ?string {
+		// A text on the page can contain a mark that someone wrote. Nobody can write this check's marks.
+		$nonce  = bin2hex( random_bytes( 6 ) );
+		$render = function ( array $marks, array $texts = array() ) use ( $route, $own, $nonce ): ?string {
 			ob_start();
 			try {
-				return self::render_with( $route, $own, $marks, $texts );
+				return self::render_with( $route, $own, $marks, $texts, $nonce );
 			} catch ( DbError $error ) {
 				if ( $error->is_transient() ) {
 					throw $error;
@@ -338,7 +340,7 @@ trait ComponentTexts {
 			if ( null === $edited && 'text' === $field['kind'] && 1 === preg_match( '/^[\p{P}\p{S}\s]+$/u', $value ) ) {
 				continue;
 			}
-			if ( self::shows( $html, $plain, $name, $field, $value ) ) {
+			if ( self::shows( $html, $plain, $nonce . $name, $field, $value ) ) {
 				$shown[ $name ] = $value;
 			} elseif ( self::fill( $field, $value ) !== $value ) {
 				$filled[ $name ] = self::fill( $field, $value );
@@ -348,7 +350,7 @@ trait ComponentTexts {
 		$next = array() === $filled ? null : $render( $marks, $filled );
 		foreach ( null === $next ? array() : $filled as $name => $value ) {
 			[ $file, $key, $field ] = $fields[ $name ];
-			if ( self::shows( $next, Blocks::unmark( $next ), $name, $field, $value ) ) {
+			if ( self::shows( $next, Blocks::unmark( $next ), $nonce . $name, $field, $value ) ) {
 				$shown[ $name ] = $this->component_overrides( $file )[ $key ] ?? $field['default'];
 			}
 		}
@@ -357,7 +359,7 @@ trait ComponentTexts {
 
 		return $this->seen[ $id ] = array( // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its return together.
 			'values'   => $values,
-			'sections' => self::sections_of( $html, $values + $page['fields'] ),
+			'sections' => self::sections_of( $html, $values + $page['fields'], $nonce ),
 			'held'     => array_values( array_unique( array_map( static fn ( string $name ): string => $fields[ $name ][0], array_keys( $held ) ) ) ),
 			'tested'   => array_intersect_key( $tested, $page['fields'] ),
 		);
@@ -509,7 +511,7 @@ trait ComponentTexts {
 	 * The marked fields of a page by section and sentence, in reading order. The compiler groups the
 	 * fields of one file the same way (`editable_tsx::group`). Only rendering joins several files.
 	 */
-	private static function sections_of( string $html, array $fields ): array {
+	private static function sections_of( string $html, array $fields, string $nonce ): array {
 		$void  = array( 'br', 'img', 'input', 'hr', 'source', 'link', 'meta', 'wbr', 'col', 'area', 'embed', 'track' );
 		$lines = array( 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'figcaption', 'button', 'td', 'th', 'dt', 'dd' );
 		$stack = array();
@@ -529,7 +531,11 @@ trait ComponentTexts {
 			}
 			preg_match_all( '~\x{2063}[^\x{2062}\x{2064}<]*[\x{2062}\x{2064}]?~u', $token[0], $marks );
 			foreach ( $marks[0] as $mark ) {
-				$key = explode( '.', Blocks::marked_path( $mark ) )[0];
+				$path = Blocks::marked_path( $mark );
+				if ( ! str_starts_with( $path, $nonce ) ) {
+					continue;
+				}
+				$key = explode( '.', substr( $path, strlen( $nonce ) ) )[0];
 				if ( ! isset( $fields[ $key ] ) || isset( $found[ $key ] ) ) {
 					continue;
 				}
@@ -799,6 +805,7 @@ trait ComponentTexts {
 	/** Also cover PHP saves and revision restores of a shared record, which skip the REST controller. */
 	private function protect_text( array $data, array $postarr, array $sent ): array {
 		$data['post_status']  = 'private';
+		$data['post_parent']  = 0;
 		$data['post_excerpt'] = '';
 		$data['post_title']   = self::TEXT_TITLE;
 		$id                   = (int) ( $postarr['ID'] ?? 0 );
@@ -927,7 +934,8 @@ trait ComponentTexts {
 		sort( $names );
 		$claim = (string) wp_json_encode( $names );
 
-		return Rev::document( $post, $save . '|' . get_current_user_id() . '|' . $claim ) . '.' . Base64Url::encode( $claim );
+		// Someone whose role changed may no longer be shown these fields.
+		return Rev::document( $post, $save . '|' . get_current_user_id() . '|' . wp_json_encode( wp_get_current_user()->allcaps ) . '|' . $claim ) . '.' . Base64Url::encode( $claim );
 	}
 
 	private static function token_names( mixed $token ): array {
@@ -1205,7 +1213,7 @@ trait ComponentTexts {
 
 	/** wp-admin's comparison screen has no page to check the text against. */
 	public function hide_revision_text( mixed $value, string $field, mixed $revision ): mixed {
-		$parent = $revision instanceof \WP_Post ? get_post_type( $revision->post_parent ?: $revision->ID ) : null; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- The live post has no parent.
+		$parent = $revision instanceof \WP_Post ? get_post_type( 'revision' === $revision->post_type ? $revision->post_parent : $revision->ID ) : null;
 
 		return self::TEXT_TYPE === $parent || ( self::POST_TYPE === $parent && 'post_excerpt' === $field ) ? '' : $value;
 	}

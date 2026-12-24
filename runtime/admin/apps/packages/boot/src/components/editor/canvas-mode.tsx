@@ -32,7 +32,7 @@ const FIELD_STYLES = `
 		outline-offset: 3px;
 	}
 	/* The pieces of one sentence sit side by side, where wider marks would cross. */
-	body[data-sp-mark-fields] ${ FIELDS } :is(span, a, b, strong, em, i, code)[data-sp-edit]${ RESTING } {
+	body[data-sp-mark-fields] ${ FIELDS } :is(sp-text, span, a, b, strong, em, i, code)[data-sp-edit]${ RESTING } {
 		outline-offset: 0;
 	}
 	/* A text that other pages show too has the color Gutenberg gives synced patterns. */

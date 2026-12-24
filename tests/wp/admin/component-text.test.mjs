@@ -45,6 +45,10 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(closing).toHaveText('Closing words', { timeout: 40000 });
   await expect(canvas.locator('h1[data-sp-edit]')).toHaveText('Title one');
 
+  // Every section in the sidebar shows its name, with or without the mark for shared content.
+  const names = await host.getByRole('list', { name: 'Page sections' }).locator('button > span:first-child').evaluateAll((all) => all.map((name) => name.clientWidth));
+  assert.ok(names.length > 1 && names.every((width) => width > 100), `section names are ${names} px wide`);
+
   // What other pages show too is marked and named, on the page and beside it.
   const color = (field) => field.evaluate((element) => {
     const probe = element.ownerDocument.body.appendChild(element.ownerDocument.createElement('i'));
@@ -65,6 +69,12 @@ test('edit text of a shared component beside the page and sync it into its file'
   await section.getByText('Also on 2 other pages').click();
   await expect(section.getByRole('listitem')).toHaveText(others);
   if (process.env.SP_COMPONENT_SHOT) await page.screenshot({ path: process.env.SP_COMPONENT_SHOT + '.click.png', animations: 'disabled' });
+
+  // Escape closes the note, though the focus is in the canvas.
+  await closing.click();
+  await expect(note).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(note).toHaveCount(0);
 
   // One undo history, and a panel that names what else the change touches.
   await edit(closing, 'Closing typed');
@@ -171,6 +181,27 @@ test('edit text of a shared component beside the page and sync it into its file'
   await shows('/mixed/', 'Page typed');
   await expect(visitor.locator('main h2')).toHaveText('Slab accent typed');
   await expect(visitor.locator('main')).toContainText('Footer words');
+
+  // Both at once, twice. The panel saves the page as a changed record, then as the open post.
+  const answers = [];
+  mixed.on('response', (res) => {
+    if (res.request().method() === 'POST' && /sp-tsx-(pages|text)\/\d+(\?|$)/.test(res.url())) answers.push(res.status());
+  });
+  for (const round of ['one', 'two']) {
+    for (const field of [mixedCanvas.locator('main h1[data-sp-edit]'), mixedCanvas.locator('main footer [data-sp-edit]')]) {
+      await field.click();
+      await field.fill('Both ' + round);
+      await field.press('Enter');
+    }
+    await mixedHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+    await choices.locator('.entities-saved-states__save-button').click();
+    await expect(mixedHost.locator('.components-snackbar').filter({ hasText: 'Site updated.' })).toBeVisible();
+    await expect(mixedHost.getByRole('button', { name: 'Save', exact: true }).first()).toBeDisabled();
+    await expect(mixedHost.getByText('This page has changed.', { exact: false })).toHaveCount(0);
+    await shows('/mixed/', 'Both ' + round);
+    await expect(visitor.locator('main footer')).toContainText('Both ' + round);
+  }
+  assert.ok(answers.length >= 4 && answers.every((status) => status === 200), `saves were answered ${answers}`);
 
   const file = (name) => readFile(join(app, 'sp/components', name), 'utf8');
   const before = await file('closing-banner.tsx');

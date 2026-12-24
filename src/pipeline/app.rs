@@ -1266,7 +1266,7 @@ pub(super) fn register(
                 );
             }
         }
-        for method in app::METHODS {
+        for method in app::METHODS.iter().filter(|method| allowed.contains(method)) {
             match exports.get(*method) {
                 Some(Value::Closure(c)) => {
                     file.methods.insert(method.to_string(), String::new());

@@ -274,8 +274,11 @@ export function CopyButton({ text, label = "Copy", copiedLabel = "Copied", timeo
 const themeName = (label, shown, other) =>
   label.includes(shown) && !label.includes(other) ? label : `${shown}: ${label}`;
 
-// Whether the two words tell the themes apart. Without that, `aria-pressed` does.
-const wordsDiffer = (a, b) => a.trim() !== "" && b.trim() !== "" && a.trim() !== b.trim();
+// Whether the two words tell the themes apart. Without that, `aria-pressed` does. An icon is no word.
+const wordsDiffer = (...labels) => {
+  const [a, b] = labels.map((label) => (typeof label === "string" ? label.trim() : ""));
+  return a !== "" && b !== "" && a !== b;
+};
 
 export function ThemeToggle({
   defaultTheme = "system",
@@ -332,7 +335,7 @@ export function ThemeToggle({
       id: baseId,
       type: "button",
       className: join("sp-theme-toggle", className),
-      "aria-label": named ? themeName(label, shown, other) : label,
+      "aria-label": named && typeof label === "string" ? themeName(label, shown, other) : label,
       // A name that says which theme is on would announce it a second time with `aria-pressed`.
       "aria-pressed": named ? undefined : isDark,
       "data-theme": theme,

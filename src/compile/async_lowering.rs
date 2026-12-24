@@ -69,9 +69,9 @@ pub(super) struct AsyncLowering {
     pub in_jsx_component_callee: bool,
     /// Placeholder sites emitted inside function bodies, resolved in reverse emission order.
     pub deferred_sites: Vec<DeferredSite>,
-    /// A React component a client component used before the component's own file compiled: the plain
-    /// function made for it, which returns null, → its island. JSX renders the island. A call keeps
-    /// the function, with its own arguments and result.
+    /// What JSX renders for a React component's function: its island. The function is the island itself, or
+    /// the plain one, returning null, made for a client component that used it before its own file
+    /// compiled. A call keeps that function, with its own arguments and result.
     pub islands: HashMap<String, String>,
     next_id: usize,
 }
@@ -295,7 +295,8 @@ impl Compiler<'_, '_> {
                     props_php,
                     fallback_php,
                 } => {
-                    let replacement = if let Some(island) = self.async_lowering.islands.get(&callee) {
+                    let island = self.async_lowering.islands.get(&callee).filter(|i| **i != callee);
+                    let replacement = if let Some(island) = island {
                         format!("\\SpacePress\\Html::syncComponent(\\SpacePressApp\\{island}(...), {props_php})")
                     } else if !suspending.contains(&callee) {
                         match sync_targets.get(&callee) {

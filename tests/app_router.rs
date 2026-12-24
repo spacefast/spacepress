@@ -5938,6 +5938,15 @@ fn a_client_component_renders_react_components_in_either_file_order() {
                 "sp/components/Quiet.tsx",
                 "\"use client\";\nimport React from \"react\";\nexport function Quiet() { return null; }\n",
             ),
+            // Another name for a component is not that name's component.
+            (
+                "sp/components/Zoo.tsx",
+                "export { Zebra as Stripes } from \"./Zebra\";\n",
+            ),
+            (
+                "sp/components/Stripes.tsx",
+                "\"use client\";\nimport React from \"react\";\nexport default function Stripes() { return <b>Other</b>; }\n",
+            ),
             (
                 "sp/components/Middle.tsx",
                 "\"use client\";\nimport { useState } from \"react\";\nimport { Alpha } from \"./Alpha\";\nimport { Zebra } from \"./Zebra\";\nimport { Optional } from \"./Optional\";\nimport { Quiet } from \"./Quiet\";\nexport function Middle() { const [n, setN] = useState(7); return <div><i onClick={() => setN(n + 1)}>{n}</i><Alpha /><Zebra /><Zebra n1={3} />{Alpha({ n1: 4 })}<u>{Optional() === null ? \"Idle\" : \"Active\"}{Quiet() === null ? \"Idle\" : \"Active\"}</u></div>; }\n",
@@ -5979,11 +5988,10 @@ fn a_client_component_renders_react_components_in_either_file_order() {
         let button = format!("<button>{button}</button>");
         assert_eq!(html.matches(&button).count(), 1, "{button}: {html}");
     }
-    assert_eq!(
-        html.matches("data-sp-react-island=\"sandbox/Alpha\"").count(),
-        2,
-        "{html}"
-    );
+    for (island, times) in [("Alpha", 2), ("Zebra", 3), ("Stripes", 0)] {
+        let place = format!("data-sp-react-island=\"sandbox/{island}\"");
+        assert_eq!(html.matches(&place).count(), times, "{island}: {html}");
+    }
     assert!(html.contains("<u>IdleIdle</u>"), "{html}");
 }
 

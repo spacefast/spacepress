@@ -1575,10 +1575,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             );
             for mode in [DbMode::Full, DbMode::ReadOnly, DbMode::None] {
                 let used = self.helpers.entry((self.owner(), key, mode));
-                let used = used.or_insert_with(|| name.clone());
-                if *used != name {
-                    self.async_lowering.islands.insert(used.clone(), name.clone());
-                }
+                let used = used.or_insert_with(|| name.clone()).clone();
+                // A second export of the component leaves the first one's island in place.
+                self.async_lowering.islands.entry(used).or_insert_with(|| name.clone());
             }
             self.react_islands.push((component.clone(), namespace, loading, router));
             return Ok((root.slot.clone(), name));

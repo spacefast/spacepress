@@ -13,8 +13,8 @@ export const releases: Release[] = [
   {
     id: "v1-1-0",
     title: "1.1.0",
-    date: "2026-12-23",
-    dateLabel: "December 23, 2026",
+    date: "2026-12-24",
+    dateLabel: "December 24, 2026",
     compare: "v1.0.1...v1.1.0",
     changes: [
       {
@@ -40,7 +40,7 @@ export const releases: Release[] = [
       {
         topic: "Writing posts and pages",
         href: "/docs/core/queries-and-access#declarative-access-rules",
-        text: "Upgrade if an app extends both `posts` and `pages`. Creating, publishing, changing or deleting either one now also needs WordPress’s own capability for it, whatever the app’s rule allows. The same goes for restoring one from the trash and deleting one for good, also in apps that extend only one of them. An author, for example, can no longer change pages through the app.",
+        text: "Upgrade if an app extends `posts` or `pages`. Creating, publishing, changing, deleting, restoring or purging either one now always needs WordPress’s own capability for it as well as the app’s rule. An author, for example, can no longer create pages through the app.",
       },
       {
         topic: "Requests to other services",
@@ -56,6 +56,11 @@ export const releases: Release[] = [
         topic: "Page caching",
         href: "/docs/core/pages-and-islands#page-caching-on-wordpress",
         text: "Shared caches can keep public WordPress pages again, including on a site with a store. SpacePress purges a page when the records it lists change.",
+      },
+      {
+        topic: "Search",
+        href: "/docs/core/queries-and-access#search",
+        text: "Searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, matches now come oldest first, so set one if your site relies on another order.",
       },
       {
         topic: "Back and Forward",

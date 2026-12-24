@@ -338,7 +338,8 @@ final class WpTableStore implements Store, Links {
 		$table = $this->dialect->quote( $this->table( $collection ) );
 		$pk    = $this->dialect->quote( $this->schema->collection( $collection )['primaryKey'] );
 		$where = " WHERE `status` = 'scheduled' AND `publishedAt` <= ?";
-		$pks   = array_column( $this->db->run( "SELECT $pk AS pk FROM $table$where", array( $nowIso ) ), 'pk' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		// Locked, so of two requests that promote at once the second finds nothing left to do.
+		$pks = array_column( $this->db->run( "SELECT $pk AS pk FROM $table$where" . $this->dialect->writeLock(), array( $nowIso ) ), 'pk' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( array() !== $pks ) {
 			$this->db->run( "UPDATE $table SET `status` = 'published'$where", array( $nowIso ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}

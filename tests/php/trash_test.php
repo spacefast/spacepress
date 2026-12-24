@@ -172,6 +172,27 @@ eq( 'untrash to published: onPublish once, never afterCreate', $republished['hoo
 check( 'untrashed to published: read again and listed', $visible( $post ) && $listed( $post ) );
 eq( 'untrashed: the comment is still attached', $db->findFirst( 'comments', array( 'where' => array( 'id' => $comment ) ) )['postId'] ?? null, $post );
 
+// A scheduled post's cron event can be delivered twice. Only the delivery that publishes it runs onPublish.
+$due = wp_insert_post(
+	array(
+		'post_type'     => get_post_type( $post ),
+		'post_status'   => 'future',
+		'post_title'    => 'Due',
+		'post_date'     => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
+		'post_date_gmt' => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
+	)
+);
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_date_gmt' => gmdate( 'Y-m-d H:i:s', time() - 60 ) ), array( 'ID' => $due ) );
+clean_post_cache( $due );
+$delivered = $seen(
+	static function () use ( $due ): void {
+		do_action( 'publish_future_post', $due );
+		do_action( 'publish_future_post', $due );
+	}
+);
+eq( 'a due post published by its first delivery runs onPublish once', array( get_post_status( $due ), $delivered['hooks'] ), array( 'publish', array( 'onPublish' ) ) );
+check( 'core still publishes other posts', false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) );
+
 // A draft trashed from the start: nothing.
 eq(
 	'trash of a draft item: nothing',

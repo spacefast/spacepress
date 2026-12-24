@@ -225,14 +225,7 @@ final class Plugin {
 			'publish_future_post',
 			function ( int $id ): void {
 				if ( $this->unavailable() !== null && $this->is_collection_type( (string) get_post_type( $id ) ) ) {
-					remove_action( 'publish_future_post', 'check_and_publish_future_post' );
-					add_action(
-						'publish_future_post',
-						static function (): void {
-							add_action( 'publish_future_post', 'check_and_publish_future_post' );
-						},
-						PHP_INT_MAX
-					);
+					self::without_core_publish();
 					wp_schedule_single_event( time() + 60, 'publish_future_post', array( $id ) );
 				}
 			},
@@ -1523,11 +1516,47 @@ final class Plugin {
 		}
 	}
 
+	/**
+	 * Core publishes a due post without claiming it, so two cron runs can both publish it. For ours, core's
+	 * callback runs here, one request at a time, and only the one that published it goes on to
+	 * {@see promoted()}.
+	 */
 	public function promoting( mixed $post ): void {
 		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
-		if ( $this->collection_of( $id ) !== null ) {
-			$this->promoting[ $id ] = true;
+		if ( $this->collection_of( $id ) === null || false === has_action( 'publish_future_post', 'check_and_publish_future_post' ) ) {
+			return;
 		}
+		self::without_core_publish();
+		$connection = $this->connection();
+		try {
+			$connection->locked(
+				$connection->siteLockName( 'sp:publish:', (string) $id ),
+				30,
+				function () use ( $id ): void {
+					clean_post_cache( $id );
+					$due                    = 'future' === get_post_status( $id );
+					$this->promoting[ $id ] = true;
+					check_and_publish_future_post( $id );
+					if ( ! $due || 'publish' !== get_post_status( $id ) ) {
+						unset( $this->promoting[ $id ] );
+					}
+				}
+			);
+		} catch ( LockBusy ) {
+			unset( $this->promoting[ $id ] ); // The request that holds the lock is publishing it.
+		}
+	}
+
+	/** Unhook core's callback for the `publish_future_post` event that is running, and put it back after it. */
+	private static function without_core_publish(): void {
+		remove_action( 'publish_future_post', 'check_and_publish_future_post' );
+		add_action(
+			'publish_future_post',
+			static function (): void {
+				add_action( 'publish_future_post', 'check_and_publish_future_post' );
+			},
+			PHP_INT_MAX
+		);
 	}
 
 	public function promoted( mixed $post ): void {

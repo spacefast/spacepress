@@ -417,7 +417,7 @@ pub fn analyse(
         }
     }
     let app = a.namespace.split('/').next().unwrap_or_default();
-    let file = shared_file(program, &module.path);
+    let file = shared_name(program, &module.path);
     a.shared_namespace = format!("{app}/{file}");
     // The parsed module, not its text, which can spell a name with escapes (`__sp\u0053hared`).
     let source = format!("{:?}", module.body);
@@ -2826,6 +2826,25 @@ impl ReadWalk<'_> {
             Stmt::Func(f) => self.func(f, locals),
             _ => self.refuse(),
         }
+    }
+}
+
+/// [`shared_file`], with a number when files loaded before this one, or one in the project, have the same name.
+fn shared_name(program: &crate::loader::Program, path: &std::path::Path) -> String {
+    let file = shared_file(program, path);
+    if path.starts_with(&program.root) {
+        return file;
+    }
+    let own = program.modules.iter().position(|m| m.path == path);
+    let taken = program.modules.iter().enumerate().filter(|(at, m)| {
+        m.path != path
+            && (Some(*at) < own || m.path.starts_with(&program.root))
+            && m.is_browser_component()
+            && shared_file(program, &m.path) == file
+    });
+    match taken.count() {
+        0 => file,
+        n => format!("{file}#{}", n + 1),
     }
 }
 

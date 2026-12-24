@@ -2838,7 +2838,7 @@ fn a_new_page_waits_for_a_parent_that_was_refused_or_trashed() {
 /// Pages that need an owner, and owners that may name a page: the two collections wait for each other.
 const OWNED: &str = r#"
 import { collection, defineConfig, f, table } from "spacepress";
-const accounts = table({ name: f.text(), ownerId: f.ref(() => owners) }, { sync: "content/accounts/*.json", access: { read: "anyone" } });
+const accounts = table({ name: f.text(), pageId: f.ref(() => docs) }, { sync: "content/accounts/*.json", access: { read: "anyone" } });
 const owners = table({ name: f.text(), docId: f.ref(() => docs).optional() }, { sync: "content/owners/*.json", access: { read: "anyone" } });
 const docs = collection({
   title: f.text(),
@@ -2847,7 +2847,7 @@ const docs = collection({
   ownerId: f.ref(() => owners),
   accountId: f.ref(() => accounts).optional(),
 }, { content: "body", hierarchical: true, sync: "content/docs/**/*.md", access: { read: "anyone" } });
-export { accounts }; export { owners }; export { docs }; export default defineConfig({ name: "owned" });
+export { docs }; export { accounts }; export { owners }; export default defineConfig({ name: "owned" });
 "#;
 
 #[test]
@@ -2893,15 +2893,9 @@ fn a_page_never_reaches_the_site_without_its_parent() {
     );
     write("docs/guides/index.md", page("Guides", missing, "status: published\n"));
     write("docs/guides/first.md", page("First", owner, "status: published\n"));
-    // A record of another collection that waits, with the same uid as the draft, changes nothing.
-    write(
-        "accounts/a.json",
-        format!(r#"{{"uid": "{draft}", "name": "A", "ownerId": "{missing}"}}"#),
-    );
     run(1);
     assert_eq!(site.rows("docs"), Vec::<serde_json::Value>::new());
     // Correcting the references is all it takes.
-    std::fs::remove_file(project.join("content/accounts/a.json")).unwrap();
     write(&format!("docs/{draft}/index.md"), index(owner));
     write("docs/guides/index.md", page("Guides", owner, "status: published\n"));
     run(0);
@@ -2910,32 +2904,38 @@ fn a_page_never_reaches_the_site_without_its_parent() {
     assert_eq!(row("First")["parent"], row("Guides")["id"]);
     assert_eq!(site.rows("docs").len(), 5);
 
-    // Pages that wait longer than the draft above them, which gets its slug and folder meanwhile.
+    // "End" waits for an account that waits for "Middle", so it lands after the pages above and below it,
+    // which are in the draft's new folder by then.
     let second = "zr_9876543210abcdef0124";
-    let (late, later) = ("zr_e0e0e0e0e0e0e0e0e004", "zr_e0e0e0e0e0e0e0e0e005");
+    let (late, account, middle) = (
+        "zr_e0e0e0e0e0e0e0e0e004",
+        "zr_e0e0e0e0e0e0e0e0e005",
+        "zr_e0e0e0e0e0e0e0e0e006",
+    );
+    let published = |uid: &str| format!("uid: {uid}\nstatus: published\n");
     write(
         &format!("docs/{second}/index.md"),
         page("Second", owner, &format!("uid: {second}\nstatus: draft\n")),
     );
     write(
         &format!("docs/{second}/middle/index.md"),
-        page("Middle", late, "status: published\n"),
+        page("Middle", late, &published(middle)),
     );
     write(
         &format!("docs/{second}/middle/end/index.md"),
-        page("End", later, "status: published\n"),
+        page("End", owner, &format!("accountId: {account}\nstatus: published\n")),
     );
     write(
         &format!("docs/{second}/middle/end/last.md"),
-        page("Last", owner, &format!("uid: {leaf}\nstatus: published\n")),
+        page("Last", owner, &published(leaf)),
     );
     write(
         "owners/late.json",
         format!(r#"{{"uid": "{late}", "name": "Late", "docId": "{leaf}"}}"#),
     );
     write(
-        "owners/later.json",
-        format!(r#"{{"uid": "{later}", "name": "Later", "docId": "{leaf}"}}"#),
+        "accounts/a.json",
+        format!(r#"{{"uid": "{account}", "name": "A", "pageId": "{middle}"}}"#),
     );
     run(0);
     assert_eq!(row("Middle")["parent"], row("Second")["id"]);

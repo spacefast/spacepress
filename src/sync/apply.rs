@@ -423,22 +423,34 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> Files {
         let record = json!({"uid": uid, "fields": front, "body": body});
         read.insert(uid, (path, record, bytes));
     }
-    // A draft that got its slug has left the folder named by its uid, and pages below it may have too:
-    // where `index`, a file in that old folder, is now.
-    let places: IndexMap<String, String> = by_path.iter().map(|(path, uid)| (uid.clone(), path.clone())).collect();
-    let moved = |index: &str| {
-        let parts: Vec<&str> = index.split('/').collect();
-        let at = parts.iter().rposition(|part| valid_uid(part))?;
-        let folder = places.get(parts[at])?.strip_suffix(&format!("/index.{}", c.format))?;
-        Some(format!("{folder}/{}", parts[at + 1..].join("/")))
+    // A draft that got its slug leaves the folder named by its uid, and the pages below it follow as they
+    // land. Until all have, a page and its folder's index can be in either folder: compare where they end up.
+    let places: HashMap<&str, &str> = by_path
+        .iter()
+        .map(|(path, uid)| (uid.as_str(), path.as_str()))
+        .collect();
+    let settled = |path: &str| {
+        let mut path = path.to_string();
+        for _ in 0..places.len() {
+            let parts: Vec<&str> = path.split('/').collect();
+            let Some(next) = parts.iter().enumerate().rev().skip(1).find_map(|(at, part)| {
+                let folder = places.get(*part)?.strip_suffix(&format!("/index.{}", c.format))?;
+                (folder != parts[..=at].join("/")).then(|| format!("{folder}/{}", parts[at + 1..].join("/")))
+            }) else {
+                break;
+            };
+            path = next;
+        }
+        path
     };
+    let ends_up: HashMap<String, &String> = by_path.iter().map(|(path, uid)| (settled(path), uid)).collect();
     // Each file's parent is its folder's index file, by uid, as the site stores it.
     for (uid, parent) in parents {
         let value = match parent {
             None => Value::Null,
             Some(p) => match by_path
                 .get(&p)
-                .or_else(|| by_path.get(&moved(&p)?))
+                .or_else(|| ends_up.get(&settled(&p)).copied())
                 .map(String::as_str)
                 .or_else(|| layout::folder_uid(&p).filter(|draft| read.contains_key(*draft) || held.contains(*draft)))
             {

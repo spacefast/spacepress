@@ -280,8 +280,8 @@ trait ComponentTexts {
 		if ( array() === $fields ) {
 			return $none;
 		}
-		$entry  = $this->entry( $route );
-		$own    = ( self::current( $page, $entry ) ? $entry['overrides'] : array() ) + array_map( static fn ( array $field ): mixed => $field['default'], $page['fields'] );
+		$entry = $this->entry( $route );
+		$own   = ( self::current( $page, $entry ) ? $entry['overrides'] : array() ) + array_map( static fn ( array $field ): mixed => $field['default'], $page['fields'] );
 		// A text on the page can contain a mark that someone wrote. Nobody can write this check's marks.
 		$nonce  = bin2hex( random_bytes( 6 ) );
 		$render = function ( array $marks, array $texts = array() ) use ( $route, $own, $nonce ): ?string {

@@ -230,9 +230,9 @@ final class EditableTsx {
 				return '';
 			}
 		}
-		$shown  = $self->visible( $route );
-		$seen   = array_intersect_key( $known, $shown['values'] );
-		$texts  = array_intersect_key( $texts, $seen );
+		$shown = $self->visible( $route );
+		$seen  = array_intersect_key( $known, $shown['values'] );
+		$texts = array_intersect_key( $texts, $seen );
 		// Saved text can contain a mark that someone wrote. Only the marks of this render bind a field.
 		$bare_text = static function ( mixed &$value ): void {
 			$value = is_string( $value ) ? Blocks::unmark( $value ) : $value;

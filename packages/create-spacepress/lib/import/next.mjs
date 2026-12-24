@@ -464,7 +464,7 @@ function markdown(plan, file, out) {
     Object.assign(front, value);
     body = body.replace(found[0], '');
   }
-  const custom = /\.mdx$/.test(file) ? replacesElements(plan) : undefined;
+  const custom = /\.mdx?$/.test(file) ? replacesElements(plan) : undefined;
   if (custom) { plan.block(file, custom); return; }
   if (mdxRuns(body)) { plan.block(file, 'this MDX page imports code or renders components. Turn it into page.tsx, or plain Markdown'); return; }
   claimRoute(plan, `${out}/page.tsx`, file);

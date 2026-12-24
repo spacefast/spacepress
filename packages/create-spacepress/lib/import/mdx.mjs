@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { claim } from './claim.mjs';
 import { Edits, evaluate, isFunction, parseModule, tagName, unwrap, walk } from './ast.mjs';
+import { isScript } from './project.mjs';
 import { isType, loads } from './scope.mjs';
 import { atLoad } from './serverjs.mjs';
 
@@ -25,8 +26,8 @@ function prose(body) {
   if (open) return body;
   const text = kept.join('\n');
   const bare = text.replace(/`[^`\n]*`/g, '');
-  // Beside a tag, a backtick can be part of an attribute.
-  return /<[a-z/!]/i.test(bare) || kept.some((row) => /\\`|``/.test(row) || (row.split('`').length - 1) % 2) ? text : bare;
+  // Beside a tag with attributes, a backtick can be part of one.
+  return /<[a-z/!]/i.test(bare.replace(/<\/?[a-z][a-z0-9]*\s*\/?>/g, '')) || kept.some((row) => /\\`|``/.test(row) || (row.split('`').length - 1) % 2) ? text : bare;
 }
 /** Whether MDX text imports code, renders components or works something out. */
 export const mdxRuns = (body) => { const text = prose(body); return /^(import|export)\s/m.test(text) || /<[A-Z]/.test(text) || /\{/.test(text); };
@@ -43,8 +44,11 @@ function compile({ root }, text, rust) {
   if (status !== 0) throw new Error(/^\s*(?:\w*Error.*?: )(.+)$/m.exec(stderr)?.[1] ?? 'its compiler stopped');
   return stdout;
 }
+/** Every file Next.js can find as `mdx-components`: the endings it resolves, and a folder's own file. */
+const CUSTOM = /^(src\/)?mdx-components(\.(m?js|jsx|tsx?|json|wasm)|\/(index\.(m?js|jsx|tsx?|json|wasm)|package\.json))$/;
 /** Whether mdx-components leaves every element as it is. */
 function plainElements(project, file) {
+  if (!isScript(file)) return false;
   const fn = unwrap(project.scope(file)('useMDXComponents')?.node);
   if (!isFunction(fn) || fn.params.length > 1) return false;
   const value = unwrap(fn.body.type !== 'BlockStatement' ? fn.body : fn.body.body.length === 1 ? fn.body.body[0].argument : undefined);
@@ -57,7 +61,7 @@ function plainElements(project, file) {
 /** Why Markdown would lose its look, when the app's mdx-components file gives it elements of its own. */
 export function replacesElements({ project, moved }) {
   // With two of them, which one counts depends on the bundler.
-  const custom = project.files.filter((name) => /^(src\/)?mdx-components\.[jt]sx?$/.test(name));
+  const custom = project.files.filter((name) => CUSTOM.test(name));
   const own = custom.find((name) => !plainElements(project, name));
   if (own) return `${own} replaces the elements in this file. Turn it into a component`;
   for (const name of custom) {

@@ -1295,7 +1295,7 @@ test('the config Next.js reads is the one that is checked', async (t) => {
     await refuses(t, { 'package.json': manifest({ dev: `${run}next dev src`, build: `${run}next build ./src/` }), 'public/list.csv': 'x', 'app/page.tsx': page }, /public\/list\.csv Next\.js runs in src\/ here/);
   await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build src' }), 'app/page.tsx': page }, /some scripts run Next\.js in src\//);
   // An import nobody uses can still run a check.
-  for (const [load, from] of [['import "./guard.js";', './guard.js'], ['import { guard } from "./guard.js";', './guard.js'], ['export * from "./guard.js";', './guard.js'], ['import { guard } from "guard-package";', 'guard-package'], ['import "guard-package";', 'guard-package'], ['export { guard } from "guard-package";', 'guard-package'], ['import guard = require("guard-package");', 'guard-package']])
+  for (const [load, from] of [['import "./guard.js";', './guard.js'], ['import { guard } from "./guard.js";', './guard.js'], ['export * from "./guard.js";', './guard.js'], ['import { guard } from "guard-package";', 'guard-package'], ['import "guard-package";', 'guard-package'], ['export { guard } from "guard-package";', 'guard-package'], ['import guard = require("guard-package");', 'guard-package'], ['import "next/../../guard.js";', 'next/../../guard.js']])
     await refuses(t, { 'next.config.ts': `${load} export default {};`, 'guard.js': 'throw new Error("no");', 'app/page.tsx': page }, new RegExp(`next\\.config\\.ts it loads ${from} and uses nothing from it`));
   for (const load of ['import type { Own } from "./own";', 'import { type Own } from "./own";', 'import type { Own } from "guard-package";', 'import { PHASE_PRODUCTION_BUILD } from "next/constants";', 'import mdx from "@next/mdx";', 'import path from "node:path"; const root = path.resolve(".");'])
     assert.deepEqual(plan(await app(t, { 'next.config.ts': `${load} export default {};`, 'own.ts': 'export type Own = string;', 'app/page.tsx': page })).blocks, [], load);
@@ -1331,6 +1331,11 @@ test('an imported MDX file becomes a component with the elements it compiles to'
       .map(([load, from]) => [{ 'mdx-components.tsx': `${load} export function useMDXComponents() { return {}; }`, 'guard.ts': 'throw new Error("no"); export const guard = 1;' }, new RegExp(`mdx-components\\.tsx imports ${from}, and loading that may run a check`)]),
     [{ 'mdx-components.js': 'import { guard } from "guard-package"; export function useMDXComponents() { return {}; }' }, /mdx-components\.js imports guard-package/],
     [{ 'mdx-components.js': 'const { guard } = require("guard-package"); export function useMDXComponents() { return {}; }' }, /mdx-components\.js runs code when it loads/],
+    // Every file Next.js finds under that name counts.
+    ...['mdx-components.mjs', 'mdx-components/index.jsx', 'src/mdx-components/index.tsx', 'mdx-components.json'].map((name) => [{ [name]: heading.replaceAll(': any', '') }, new RegExp(`${name} replaces the elements`)]),
+    [{ 'mdx-components.mjs': 'import "./guard.js"; export const useMDXComponents = (all) => all;', 'guard.js': 'throw new Error("no");' }, /mdx-components\.mjs imports \.\/guard\.js/],
+    [{ 'mdx-components.tsx': heading, 'app/page.tsx': page, 'app/a/page.md': '# Hi\n', 'next.config.js': 'const withMDX = require("@next/mdx")({ extension: /\\.mdx?$/ }); module.exports = withMDX({ pageExtensions: ["tsx", "md", "mdx"] });' }, /a\/page\.md mdx-components\.tsx replaces the elements/],
+    [{ 'mdx-components.tsx': heading, 'app/page.tsx': page, 'pages/b.mdx': '# Hi\n' }, /pages\/b\.mdx mdx-components\.tsx replaces the elements/],
     // A backtick in an attribute opens no code.
     [{ 'app/note.mdx': '<b title="`">{process.env.KEY}</b> and <b title="`">x</b>\n' }, /imports code, renders components/],
     [{ 'app/note.mdx': '# {process.env.KEY}\n' }, /imports code, renders components/],
@@ -1338,6 +1343,7 @@ test('an imported MDX file becomes a component with the elements it compiles to'
     [{ 'app/wrap.tsx': 'export function Wrap({ of: Of }: any) { return <Of components={{}} />; }', 'app/page.tsx': 'import Note from "./note.mdx"; import { Wrap } from "./wrap"; export default function Page() { return <Wrap of={Note} />; }' }, /render <Note \/> without props/],
     [{ 'app/page.tsx': 'import * as note from "./note.mdx"; export default function Page() { return <p>{note.title}</p>; }' }, /only the content of an MDX file can be imported/],
   ]) await refuses(t, files(more), expected);
+  for (const text of ['Press <kbd>K</kbd> and type `{name}`.\n', 'Use `<Button>` here.<br/>\n\nMore\n', '<hr />\n\n`{a: 1}`\n']) assert.deepEqual(plan(await app(t, files({ 'app/page.tsx': page, 'app/a/page.mdx': text }))).blocks, [], text);
 });
 
 test('TanStack\'s default template keeps its theme script and loses only the developer panels', async (t) => {
@@ -1381,7 +1387,7 @@ test('Tailwind stays installed only for the plugins that load it', async (t) => 
   }
 });
 
-const site = (scripts, more = {}) => JSON.stringify({ name: 'demo', scripts: { dev: 'next dev', build: 'next build', start: 'next start', ...scripts }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, devDependencies: Object.fromEntries(['@graphql-codegen/cli', 'concurrently', 'contentlayer', 'convex', 'cross-env', 'dotenv-cli', 'eslint', 'kill-port', 'npm-run-all', 'prisma', 'sanity', 'serve', 'start-server-and-test', 'supabase', 'tailwindcss', 'typescript', 'velite'].map((name) => [name, '~1.0.0'])), ...more });
+const site = (scripts, more = {}) => JSON.stringify({ name: 'demo', scripts: { dev: 'next dev', build: 'next build', start: 'next start', ...scripts }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, devDependencies: Object.fromEntries(['@graphql-codegen/cli', 'concurrently', 'contentlayer', 'convex', 'cross-env', 'dotenv-cli', 'env-cmd', 'eslint', 'kill-port', 'npm-run-all', 'prisma', 'sanity', 'serve', 'start-server-and-test', 'supabase', 'tailwindcss', 'typescript', 'velite'].map((name) => [name, '~1.0.0'])), ...more });
 const tanstack = (scripts) => JSON.stringify({ name: 'demo', type: 'module', scripts: { dev: 'vite dev', build: 'vite build', ...scripts }, dependencies: start, devDependencies: { srvx: '1.0.0', typescript: '5.0.0' } });
 const gate = { 'index.js': '', 'gate.js': 'require("http");', 'guard.js': 'require("http");', 'pick.js': '' };
 
@@ -1389,24 +1395,31 @@ test('a script that starts the site is refused unless every part of it is unders
   const refused = {
     'more than plain commands': [
       { start: "echo Don\\'t stop ; node gate.js & echo it\\'s up ; next start -p 3001" }, { start: 'echo \\" ; node gate.js & echo \\" ; next start' },
-      { start: 'npm run site', site: 'next start -p 3001', presite: 'node gate.js &' }, { site: 'next start', postsite: 'node gate.js &' },
-      { start: 'npm run build && next start', build: 'node gate.js & next build' },
       { start: 'PORT="$(node pick.js)" next start' }, { start: 'PORT=$(./guard) next start' }, { start: 'PORT="`node pick.js`" next start' }, { start: 'next start -p "$(node pick.js)"' },
       { start: 'next start # node gate.js' }, { start: 'next start\nnode gate.js' }, { start: '(node gate.js &) ; next start' }, { start: "echo $'it\\'s' ; next start" },
-      { start: 'next start || node gate.js' }, { start: 'next start | node gate.js' }, { 'start:prod': 'next start; node -r ./guard.js server.js' }, { dev: 'velite dev & next dev' },
+      { start: 'next start || node gate.js' }, { start: 'next start | node gate.js' }, { dev: 'next dev |& tee log' }, { start: 'npm run go -- gate', go: 'next start &' },
       { start: 'echo "require(1)" >> node_modules/next/dist/bin/next && next start' }, { start: 'sh -c "node \\"gate.js\\" & next start"' },
     ],
     'can run any code|runs a file with node|may run': [
       ...['node .', 'node -r ./guard.js .', 'node server.cjs', 'node build/server.js', 'nodemon', 'pm2 start server.js', 'sh start.sh', 'tsx gate.ts', 'env -S node gate.js', 'node gate.js && next start', 'node -r ./guard.js node_modules/.bin/next start', 'node --import ./guard.mjs ./node_modules/next/dist/bin/next start', 'concurrently "node gate.js" "next start"', 'dotenv -- node gate.js', 'npm run-script guard', 'yarn node gate.js', 'prisma generate --schema gate.js && next start', 'prisma . && next start'].map((text) => ({ start: text, guard: 'node guard.js' })),
+      { start: 'npm run site', site: 'next start -p 3001', presite: 'node gate.js &' }, { site: 'next start', postsite: 'node gate.js &' },
+      { start: 'npm run build && next start', build: 'node gate.js & next build' },
+      // A script that starts the site through another one, or its built server, is read too.
+      { prod: 'node gate.js & npm start -- -p 3001' }, { prod: 'npm run web', preprod: 'node gate.js', web: 'npm run start' }, { prod: 'run-p start gate', gate: 'node gate.js' }, { prod: 'concurrently "npm:start" "node gate.js"' }, { serve: 'node -r ./guard.js .next/standalone/server.js' }, { 'start:prod': 'next start; node -r ./guard.js server.js' }, { start: 'next start&&node gate.js' }, { start: 'exec node gate.js' }, { start: 'node gate.js & exec next start' },
       { prestart: 'node gate.js' }, { start: 'run-p "go:*"', 'go:web': 'next start', 'go:gate': 'node gate.js' }, { start: 'pnpm go', go: 'next start', prego: 'tsx gate.ts' },
     ],
     'can load more code|gives npm the option|gives next another config': [
-      { start: "NODE_OPTIONS='-r ./guard.js' next start" }, { start: 'NODE_OPTIONS="--import ./guard.mjs" next start' }, { start: 'cross-env NODE_OPTIONS=--require=./guard.js next start' }, { dev: 'NODE_OPTIONS=--loader=./guard.js next dev' }, { start: 'npm run go --node-options="-r ./guard.js"', go: 'next start' }, { start: 'dotenv --require ./other.js -- next start' },
+      { start: "NODE_OPTIONS='-r ./guard.js' next start" }, { start: 'NODE_OPTIONS="--import ./guard.mjs" next start' }, { start: 'cross-env NODE_OPTIONS=--require=./guard.js next start' }, { dev: 'NODE_OPTIONS=--loader=./guard.js next dev' }, { start: 'npm run go --node-options="-r ./guard.js"', go: 'next start' }, { start: 'dotenv --require ./other.js -- next start' }, { prod: 'NODE_OPTIONS="-r basic-gate" npm start' }, { start: 'NODE_OPTIONS=--env_file=.env.gate next start' },
     ],
-    'can change what runs': [{ start: 'PATH=./bin next start' }, { start: 'BASH_ENV=./x next start' }],
+    'can change what runs': [{ prod: 'PATH=./bin:$PATH npm start' }, { start: 'PATH=./bin next start' }, { start: 'BASH_ENV=./x next start' }],
     "isn't a tool from this app's dependencies": [
-      ...['./start.sh', '$RUN', 'docker compose -f prod.compose.yml up -d', 'make start', 'npx unknown-gate', 'npx -c "node gate.js"', 'bun gate.js', 'bun --preload ./guard.js next start', 'caddy run'].map((text) => ({ start: text })), { dev: 'npm run clean && next dev', clean: 'rm -rf .next' },
+      ...['./start.sh', '$RUN', 'docker compose -f prod.compose.yml up -d', 'make start', 'npx unknown-gate', 'npx -c "node gate.js"', 'bun gate.js', 'bun --preload ./guard.js next start', 'caddy run', 'rm -rf app && next start', 'rm -rf .next ../other && next start', 'rm -rf $DIR && next start', 'rm --no-preserve-root dist && next start', 'mkdir -p ../bin && next start', 'mkdir -m 777 tmp && next start', 'echo $RUN && next start', 'cp gate.js node_modules/next/index.js && next start', 'docker compose up && next start', 'docker compose up -d && next start', 'docker compose --file x.yml up -d db && next start', 'docker run -d gate && next start'].map((text) => ({ start: text })), { prod: 'oauth2-proxy --upstream=http://localhost:3001 & npm start -- -p 3001' },
     ],
+    'starts the site with Docker': [{ start: 'docker compose up -d web' }],
+    // A second shell or a tool reads the value again, so it can hold another command.
+    'with spaces or shell characters': [{ start: "PORT='3001 & node gate.js' npm run web", web: 'concurrently "next start -p $PORT"' }, { start: 'cross-env PORT=$npm_package_config_port next start' }, { start: 'RUN=$OTHER next start' }],
+    'can be a command': [{ start: 'concurrently "next start -p $PORT"' }, { start: 'npm run web -- -p $PORT', web: 'next start' }],
+    'worked out when it runs': [{ start: 'next start $DIR' }, { start: 'dotenv $RUN -- next start' }],
     'which is another app': [{ start: 'next start other' }],
     'calls too many': [{ start: 'npm run start -- -p' }],
   };
@@ -1418,6 +1431,16 @@ test('a script that starts the site is refused unless every part of it is unders
   await refuses(t, { 'app/page.tsx': page, 'package.json': site({ start: 'gate && next start' }, { devDependencies: { gate: 'file:./gate' } }) }, /runs gate, which is this project's own code/);
   for (const [file, text] of [['.env', 'dotenv -- next start'], ['config/app.env', 'dotenv -e config/app.env -- next start'], ['config/app.env', 'dotenv -e=./config/app.env next start']])
     await refuses(t, { 'app/page.tsx': page, [file]: 'NODE_OPTIONS="-r ./guard.js"', 'package.json': site({ start: text }) }, /reads .*\.env, which gives Node\.js the option -r/);
+  for (const [file, text, start] of [['.env', 'NODE_OPTIONS: --require=./guard.js', 'dotenv -- next start'], ['.env', 'A="x\nNODE_OPTIONS=y"', 'dotenv -- next start'], ['settings.json', '{"NODE_OPTIONS":"--require=./guard.js"}', 'env-cmd -f settings.json next start'], ['.env-cmdrc.json', '{"prod":{"NODE_OPTIONS":"--require=./guard.js"}}', 'env-cmd -e prod next start']])
+    await refuses(t, { 'app/page.tsx': page, [file]: text, 'package.json': site({ start }) }, /holds more than plain NAME=value lines/);
+  const env = '# Local\nexport A=1\n\nB="two words" # why\nC=\nURL=postgres://a:b@c/d?e=f\n';
+  for (const [file, start] of [['.env', 'dotenv -- next start'], ['config/app.env', 'env-cmd -f config/app.env next start']]) assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, [file]: env, '.env.example': 'A: b', 'package.json': site({ start }) })).blocks, []);
+  // Next.js reads its own .env files after it has started.
+  assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, '.env': 'A: b', 'package.json': site() })).blocks, []);
+  // npm runs server.js when there is no "start".
+  const bare = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
+  await refuses(t, { 'app/page.tsx': page, 'server.js': 'require("./gate.js");', 'gate.js': '', 'package.json': bare({ dev: 'next dev' }) }, /server\.js npm runs this file for `npm start`/);
+  assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, 'lib/server.js': '', 'package.json': bare({ dev: 'next dev' }) })).blocks, []);
 
   const plain = 'const next = require("next"); const app = next({}); app.prepare();';
   for (const name of ['server.js', 'server.cjs', 'server.cts', 'bin/www.cjs']) await refuses(t, { 'app/page.tsx': page, [name]: plain }, /this file starts the app's own server/);
@@ -1433,6 +1456,9 @@ test('ordinary scripts are accepted, and one that runs the project\'s code is na
     { predev: 'convex dev --until-success', dev: 'npm-run-all --parallel dev:frontend dev:backend', 'dev:frontend': 'next dev', 'dev:backend': 'convex dev' }, { dev: 'concurrently --kill-others-on-fail "npm run dev:web" "convex dev"', 'dev:web': 'next dev' }, { dev: 'concurrently "npm:dev:*"', 'dev:web': 'next dev' },
     { start: 'serve out' }, { start: 'npx serve@latest out' }, { start: 'npm run serve', serve: 'node .next/standalone/server.js' }, { prod: 'npm run build && npm run start' }, { 'test:e2e': 'start-server-and-test start http://localhost:3000 cypress' },
     { 'docker:up': 'docker compose up -d --build', clean: 'rm -rf .next', storybook: 'storybook dev -p 6006' },
+    { dev: 'rm -rf .next && next dev' }, { dev: 'npm run clean && next dev', clean: 'rm -rf .next/cache ./out dist .turbo' }, { predev: 'mkdir -p tmp/cache && echo starting up && sleep 2' },
+    { dev: 'velite dev & next dev' }, { dev: 'npm run gen; next dev', gen: 'prisma generate' }, { dev: 'npm run gen&&next dev', gen: 'prisma generate' }, { dev: 'velite dev&next dev' }, { start: 'exec next start' }, { start: 'next start -p ${PORT-3000}' }, { start: 'PORT=${PORT:-3000} next start' }, { dev: 'next dev --turbo 2>&1' }, { dev: 'run-p --race dev:*', 'dev:web': 'next dev' },
+    { dev: 'docker compose up -d db && next dev' }, { predev: 'docker-compose up -d db redis' }, { prod: 'npm start -- -p 3001' },
   ]) {
     const state = plan(await app(t, { ...own, 'app/page.tsx': page, 'package.json': site(scripts) }));
     assert.deepEqual(state.blocks, [], JSON.stringify(scripts));
@@ -1446,13 +1472,17 @@ test('ordinary scripts are accepted, and one that runs the project\'s code is na
 });
 
 test('TanStack\'s built server may be started only when nothing else can have written it', async (t) => {
-  const files = { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', 'tsconfig.json': '{\n  "compilerOptions": {\n    "noEmit": true\n  }\n}' };
-  for (const scripts of [{ dev: 'vite dev --port 3000', preview: 'vite preview', start: 'node .output/server/index.mjs' }, { start: 'node dist/server/server.js' }, { start: 'vite start' }, { start: 'node --env-file=.env .output/server/index.mjs' }, { build: 'vite build && tsc --noEmit', start: 'pnpx srvx --prod -s ../client dist/server/server.js', types: 'tsc --extendedDiagnostics' }])
+  const files = { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', 'tsconfig.json': '{ "compilerOptions": { "strict": true, "noEmit": true } } // one line' };
+  for (const scripts of [{ dev: 'vite dev --port 3000', preview: 'vite preview', start: 'node .output/server/index.mjs' }, { start: 'node dist/server/server.js' }, { start: 'vite start' }, { start: 'node --env-file=.env .output/server/index.mjs' }, { build: 'vite build && tsc --noEmit', start: 'pnpx srvx --prod -s ../client dist/server/server.js', types: 'tsc --extendedDiagnostics' },
+    { start: 'bun .output/server/index.mjs' }, { start: 'bun run .output/server/index.mjs' }, { build: 'vite build && tsc', start: 'node .output/server/index.mjs' }, { setup: 'cp .env.example .env', 'build:email': 'esbuild emails/x.ts --outdir=emails/out', start: 'node .output/server/index.mjs' }, { build: 'vite build --mode=production --logLevel warn', start: 'node .output/server/index.mjs' }])
     assert.deepEqual(plan(await app(t, { ...files, 'package.json': tanstack(scripts) })).blocks, [], JSON.stringify(scripts));
-  for (const scripts of [{ build: 'vite build && tsc -p server', start: 'node dist/server/server.js' }, { server: 'tsc -p server', start: 'node dist/server/server.js' }, { postbuild: 'node gate.js', start: 'node .output/server/index.mjs' }, { build: 'tsc --noEmit false && vite build', start: 'node dist/server/index.js' }])
+  for (const scripts of [{ build: 'vite build && tsc -p server', start: 'node dist/server/server.js' }, { server: 'tsc -p server', start: 'node dist/server/server.js' }, { postbuild: 'node gate.js', start: 'node .output/server/index.mjs' }, { build: 'tsc --noEmit false && vite build', start: 'node dist/server/index.js' }, { build: 'tsc --noEmit=false && vite build', start: 'node dist/server/index.js' },
+    { build: 'vite build && vite build --ssr=server/server.ts --outDir=dist/server', start: 'node dist/server/server.js' }, { build: 'vite build && vite build --ssr server/server.ts --outDir dist/server', start: 'node dist/server/server.js' }, { server: 'esbuild server.ts --outdir=dist/server', start: 'node dist/server/server.js' }, { setup: 'cp server.js .output/server/index.mjs', start: 'bun .output/server/index.mjs' }])
     await refuses(t, { ...files, ...gate, 'package.json': tanstack(scripts) }, /another command may write its own code there/);
   await refuses(t, { ...files, 'package.json': tanstack({ start: 'srvx --import ./guard.js dist/server/server.js' }) }, /the "start" script/);
   await refuses(t, { ...files, 'package.json': tanstack({ dev: 'vite dev -c other.config.ts' }) }, /gives vite another config/);
+  await refuses(t, { ...files, 'package.json': tanstack({ dev: 'vite dev --config=other.config.ts' }) }, /gives vite another config/);
+  await refuses(t, { ...files, ...gate, 'package.json': tanstack({ serve: 'node -r ./guard.js .output/server/index.mjs' }) }, /the "serve" script/);
 });
 
 test('what guards the site outside the app\'s code is left to the notice every import ends with', async (t) => {
@@ -1471,10 +1501,28 @@ test('what guards the site outside the app\'s code is left to the notice every i
   assert.deepEqual(report.outside.files.sort(), Object.keys(outside).sort());
   for (const directory of [all, await app(t, { 'app/page.tsx': page })]) {
     const answer = await dry(directory);
-    assert.match(`${answer.stdout}${answer.stderr}`, /Not part of this import:\n  The site moves to WordPress\. Logins, address rules, headers and redirects set up outside the app's code don't come along.*`export const access`.*There may be others|there may be some/);
+    assert.match(`${answer.stdout}${answer.stderr}`, /Not part of this import:\n  If nginx, your host or a proxy asks visitors to log in, those pages are public after this import until you add that login again\. The site moves to WordPress\. Logins, address rules, headers and redirects set up outside the app's code don't come along.*`export const access`.*There may be others|there may be some/);
   }
+  // The files most likely to hold a login come first, however many others there are.
+  const many = await app(t, { 'app/page.tsx': page, ...Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`.github/workflows/deploy-${i}.yml`, 'x'])), 'nginx/site.conf': 'x', 'hosting/oauth2-proxy.cfg': 'x', 'web.vhost': 'x' });
+  assert.match((await dry(many)).stdout, /start-up settings: hosting\/oauth2-proxy\.cfg, nginx\/site\.conf, web\.vhost, \.github.* and 5 more\./);
   // Files main already refuses stay refused.
   for (const [name, text] of [['nginx.conf', 'server { auth_basic "Members"; }'], ['Caddyfile', 'x {\n}'], ['netlify/edge-functions/a.ts', 'export default () => {};'], ['vercel.json', '{"routes":[]}']]) await refuses(t, { 'app/page.tsx': page, [name]: text }, new RegExp(name.replace('.', '\\.')));
+});
+
+test('the report and the notice are printed before the install, so a failed one can\'t hide them', async (t) => {
+  for (const [json, npm] of [[false, 'exit 1'], [true, 'exit 1'], [true, 'exit 0'], [true, undefined]]) {
+    const directory = await app(t, { 'app/page.tsx': page, 'nginx/site.conf': 'auth_basic "Members";' });
+    const tools = join(directory, 'node_modules/tools');
+    await mkdir(tools);
+    await writeFile(join(tools, 'compiler'), '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+    if (npm) await writeFile(join(tools, 'npm'), `#!/bin/sh\necho the install ran >&2\n${npm}\n`, { mode: 0o755 });
+    // No npm at all in the last one.
+    const answer = await exec(process.execPath, [command, '--import', directory, '--allow-dirty', ...(json ? ['--json'] : [])], { env: { ...process.env, SP_BIN: join(tools, 'compiler'), PATH: npm ? `${tools}:${process.env.PATH}` : tools } }).catch((error) => error);
+    if (npm !== 'exit 0') { assert.equal(answer.code, 1); assert.match(answer.stderr, /The app was converted, but npm install failed/); }
+    if (json) { const report = JSON.parse(answer.stdout); assert.equal(report.status, 'imported'); assert.deepEqual(report.outside.files, ['nginx/site.conf']); assert.match(report.outside.text, /those pages are public/); }
+    else assert.match(answer.stdout, /is now a SpacePress app[\s\S]*Not part of this import:[\s\S]*nginx\/site\.conf[\s\S]*Installing the packages/);
+  }
 });
 
 test('a rejected MDX conversion keeps the compiler\'s own reason', async (t) => {

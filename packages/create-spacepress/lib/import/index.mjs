@@ -499,17 +499,20 @@ export async function importApp(args, version) {
     if (!flags.has('--dry-run')) {
       settle();
       report.backup = (await apply(state, root)) ? BACKUP : undefined;
-      const manager = packageManager(root);
-      report.next = `${manager} run dev`;
-      if (!flags.has('--no-install')) {
-        const code = await run(manager, ['install'], root);
-        await installed(root);
-        if (code !== 0) throw new Error(`The app was converted, but ${manager} install failed. Fix the error above and run ${manager} install. The files the import replaced are in ${BACKUP}.`);
-      }
+      report.next = `${packageManager(root)} run dev`;
     }
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}${notice}`);
+    // Last, so a failed install can't hide the report.
+    if (!flags.has('--dry-run') && !flags.has('--no-install')) {
+      const manager = packageManager(root);
+      say(`\nInstalling the packages with ${manager}...\n`);
+      const code = await run(manager, ['install'], root).catch((error) => error.message);
+      await installed(root);
+      if (code !== 0) throw new Error(`The app was converted, but ${manager} install failed${typeof code === 'string' ? `: ${code}` : ''}. Fix the error above and run ${manager} install. The report is above the install's output. The files the import replaced are in ${BACKUP}.`);
+      say(`\nInstalled. Read the report above, then run ${report.next}.\n`);
+    }
     return 0;
   } finally { settle(); await rm(scratch, { recursive: true, force: true }); }
 }

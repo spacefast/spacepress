@@ -228,7 +228,7 @@ export function nextConfig(plan) {
   let node = config(program);
   if (!node) { plan.block(file, CHANGES); return rules; }
   const { imports, text } = plan.project.module(file);
-  for (const { source, names } of loads(program)) if (!/^next(\/|$)/.test(source) && !WRAPPERS.test(source) && ![...uses(program).found].some((use) => names.includes(use.name) && use.parent.type !== 'TSImportEqualsDeclaration')) plan.block(file, `it loads ${source} and uses nothing from it. Loading it may run a check. Move that into the pages it protects, or remove the import`);
+  for (const { source, names } of loads(program)) if (!/^next(\/|$)/.test(posix.normalize(source)) && !WRAPPERS.test(source) && ![...uses(program).found].some((use) => names.includes(use.name) && use.parent.type !== 'TSImportEqualsDeclaration')) plan.block(file, `it loads ${source} and uses nothing from it. Loading it may run a check. Move that into the pages it protects, or remove the import`);
   const from = (name) => imports.find((item) => item.node?.specifiers?.some((part) => part.local.name === name))?.source ?? new RegExp(`\\b${name}\\s*=\\s*require\\(["']([^"']+)["']\\)`).exec(text)?.[1] ?? '';
   node = unwrap(node);
   // `withMDX(config)`, `wrap()(config)`, or `const withMDX = require("@next/mdx")()` before it.

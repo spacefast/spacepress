@@ -2379,7 +2379,7 @@ foreach ( $cases as $i => [$jsExpr, $php] ) {
 
 /*
  * The common cases must stay short. Each is timed against a reference that does more work, as the
- * least of 25 short runs, so a busy machine slows both sides; the margins are several times wide.
+ * least of 25 short runs, so a busy machine slows both sides.
  */
 $least   = static function ( callable $f, int $calls ): int {
 	$best = PHP_INT_MAX;

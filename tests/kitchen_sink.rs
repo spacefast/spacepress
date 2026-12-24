@@ -113,7 +113,7 @@ const NOT_USED: &[(&str, &str)] = &[
     ("page export canonical", "each kind has a single canonical route"),
     // The importer writes `kept` for a Next.js getStaticProps, and `revalidate` limits how long shared
     // caches keep a page. tests/fixtures/revalidate covers both on WordPress.
-    ("page export kept", "only an imported Next.js page has one"),
+    ("page export kept", "the Next.js importer writes it for getStaticProps"),
     (
         "page export revalidate",
         "the example's pages are purged when their data changes",

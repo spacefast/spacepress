@@ -58,14 +58,5 @@
     "files": {
       "spacepress.config.ts": "import fs from \"node:fs\";\nimport { defineConfig, query } from \"spacepress\";\nexport const bad = query({ access: \"admin\" }, async () => ({ text: fs.readFileSync(\"notes.txt\", \"utf8\") }));\nexport default defineConfig({ name: \"eval-reject-node\" });\n"
     }
-  },
-  {
-    "id": "lint-capital-p-dangit",
-    "prompt": "Lint check: lowercase-p WordPress spelling in a string literal produces a capital_P_dangit warning.",
-    "expectOk": true,
-    "expectWarningCode": "capital_P_dangit",
-    "files": {
-      "spacepress.config.ts": "import { defineConfig, query } from \"spacepress\";\nexport const greet = query({ access: \"anyone\" }, async () => ({ msg: \"Built for Wordpress\" }));\nexport default defineConfig({ name: \"eval-lint\" });\n"
-    }
   }
 ]

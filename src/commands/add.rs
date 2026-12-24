@@ -81,7 +81,7 @@ const MODULES: &[Module] = &[
         next: &[
             "spacepress build   writes the SQL for new tables to sp/_generated/migrations/ (commit it)",
             "spacepress dev     applies it to the local site",
-            "spacepress check   lints and type-checks the new files",
+            "spacepress check   compiles and type-checks the new files",
         ],
     },
     Module {

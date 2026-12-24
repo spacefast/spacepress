@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** A JavaScript DataView over a shared JsArrayBuffer. BigInt accessors are refused. */
+/** A JavaScript DataView over a shared JsArrayBuffer. */
 final class JsDataView {
 
 	private const TYPES = array(
@@ -44,31 +44,38 @@ final class JsDataView {
 	}
 
 	public static function method( string $name ): bool {
-		return ( str_starts_with( $name, 'get' ) || str_starts_with( $name, 'set' ) ) && isset( self::TYPES[ substr( $name, 3 ) ] );
+		$type = substr( $name, 3 );
+		return ( str_starts_with( $name, 'get' ) || str_starts_with( $name, 'set' ) ) && ( isset( self::TYPES[ $type ] ) || 'BigInt64' === $type || 'BigUint64' === $type );
 	}
 
 	public function call( string $name, array $a ): mixed {
 		$kind = self::TYPES[ substr( $name, 3 ) ] ?? null;
-		if ( null === $kind || ! self::method( $name ) ) {
+		if ( ! self::method( $name ) ) {
 			if ( 'toString' === $name || 'valueOf' === $name ) {
 				return JsBinary::call( $this, $name, $a ); }
-			if ( preg_match( '/^(get|set)Big(?:Int|Uint)64$/D', $name ) ) {
-				throw new JsError( 'BigInt DataView accessors are not supported', 'TypeError' ); }
 			throw new JsError( $name . ' is not a function', 'TypeError' );
 		}
-		$size   = JsTypedArray::KINDS[ $kind ][0];
+		$size   = null === $kind ? 8 : JsTypedArray::KINDS[ $kind ][0];
 		$index  = is_int( $a[0] ?? null ) && $a[0] >= 0 ? $a[0] : JsArrayBuffer::byteCount( $a[0] ?? JsUndefined::Value );
 		$write  = str_starts_with( $name, 'set' );
-		$number = $write ? Js::toNumber( array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value ) : 0;
+		$value  = array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value;
+		$number = match ( true ) {
+			! $write => 0,
+			null === $kind => (int) (string) JsBigInt::asIntN( 64, $value, true ),
+			default => Js::toNumber( $value ),
+		};
 		$little = Js::truthy( $a[ $write ? 2 : 1 ] ?? JsUndefined::Value );
 		if ( $index + $size > $this->length ) {
 			throw new JsError( 'Offset is outside the bounds of the DataView', 'RangeError' ); }
 		$at = $this->offset + $index;
 		if ( $write ) {
-			$bytes               = JsTypedArray::encode( $kind, $number );
+			$bytes               = null === $kind ? pack( 'P', $number ) : JsTypedArray::encode( $kind, $number );
 			$this->buffer->bytes = substr_replace( $this->buffer->bytes, $little ? $bytes : strrev( $bytes ), $at, $size );
 			return JsUndefined::Value;
 		}
+		if ( null === $kind ) {
+			$bits = JsBigInt::fromInt( unpack( $little ? 'P' : 'J', $this->buffer->bytes, $at )[1] );
+			return 'getBigInt64' === $name ? $bits : $bits->asN( 64, false ); }
 		if ( 'Uint32Array' === $kind && $little ) {
 			return unpack( 'V', $this->buffer->bytes, $at )[1]; }
 		if ( 'Uint8Array' === $kind ) {

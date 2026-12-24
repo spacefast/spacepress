@@ -221,7 +221,7 @@ These can also show that a hidden record exists, or name it:
 - post counts, such as those of a category or tag
 - the comments feed of a hidden page, which has a link in it where that of a missing page has none
 
-WordPress's search route, `/wp/v2/search`, finds posts and pages by their title, content and excerpt, not by fields your app added. SpacePress's own search and its API do look in those fields.
+WordPress's search route, `/wp/v2/search`, also finds posts by the searchable fields your app added, when the app sets their address with `permalinks`. A search that excludes a word, such as `tea -green`, looks only in the title, content and excerpt. If a plugin answers that search itself, only the plugin's own matches are listed.
 
 WooCommerce lists its products itself. A `read` rule on `products` doesn't change the shop's own lists.
 

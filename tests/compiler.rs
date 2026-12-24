@@ -1007,7 +1007,7 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
     rejects(
         "reject-on-imported",
         ".on() belongs to the kind's declaration, in the file that declares it",
-        "sp/hooks.ts:2:1",
+        "sp/hooks.ts:2:7",
     );
     rejects(
         "reject-after-publish-table",

@@ -12,6 +12,7 @@ mod async_lowering;
 mod classes;
 mod client;
 mod content;
+mod crypto_literals;
 mod effects;
 mod host;
 mod html;

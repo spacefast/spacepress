@@ -227,6 +227,27 @@ $scalar_children = Html::child(
 check( 'Scalar children omit data-sp-has-children and sp-slot', ! str_contains( $scalar_children, 'data-sp-has-children' ) && ! str_contains( $scalar_children, '<sp-slot' ) );
 eq( 'Scalar children preserved in data-sp-props', island_attribute( $scalar_children, 'data-sp-props' ), array( 'children' => 'hello' ) );
 
+// WordPress's router tells islands apart by `data-wp-key`: the author's `key`, and an `islandRouter`
+// island's props too, so it starts again when either changes.
+$plugin_property = new ReflectionProperty( \SpacePress\Wp\Runtime::class, 'plugin' );
+$keyed_schema    = new \SpacePress\Schema( array( 'version' => 5, 'reactIslands' => array( 'demo/Fresh' => array( 'router' => true ) ) ) );
+// Only its schema is read here. The constructor also registers the plugin with WordPress.
+$keyed_plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
+( new ReflectionProperty( $keyed_plugin, 'schema' ) )->setValue( $keyed_plugin, $keyed_schema );
+$plugin_property->setValue( null, $keyed_plugin );
+$router_key = static function ( string $namespace, int $n, ?string $key = null ): string {
+	$props = new JsObject( array( 'n' => $n ) );
+	$html  = Html::child( Islands::react( $namespace, null === $key ? $props : Islands::withKey( $props, $key ) ) );
+	eq( "$namespace keeps its key out of the props", island_attribute( $html, 'data-sp-props' ), array( 'n' => $n ) );
+	return preg_match( '/data-wp-key="([^"]+)"/', $html, $found ) === 1 ? $found[1] : '';
+};
+eq( 'An island with the same key keeps its element', $router_key( 'demo/Kept', 1, 'a' ), $router_key( 'demo/Kept', 2, 'a' ) );
+check( 'An island with another key starts again', $router_key( 'demo/Kept', 1, 'a' ) !== $router_key( 'demo/Kept', 1, 'b' ) );
+check( 'An islandRouter island with the same key and other props starts again', $router_key( 'demo/Fresh', 1, 'a' ) !== $router_key( 'demo/Fresh', 2, 'a' ) );
+check( 'An islandRouter island with another key starts again', $router_key( 'demo/Fresh', 1, 'a' ) !== $router_key( 'demo/Fresh', 1, 'b' ) );
+check( 'An islandRouter island without a key starts again with other props', $router_key( 'demo/Fresh', 1 ) !== $router_key( 'demo/Fresh', 2 ) );
+$plugin_property->setValue( null, null );
+
 // Gutenberg block render preserves Gutenberg save() SSR HTML directly with zero Node,
 // and does NOT mistake a child React island inside `$content` for the parent's own saved wrapper.
 Islands::reset();

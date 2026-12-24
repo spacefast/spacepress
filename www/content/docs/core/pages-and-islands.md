@@ -209,7 +209,8 @@ export const metadata = {
 `<Link>` navigation within one template swaps only the page and keeps the
 document, head included: the new page's title changes, and its other head tags
 (links, JSON-LD, meta tags) stay as the first page printed them until a full
-load. Crawlers load each page fully, so they always read its own head. A script
+load. A stylesheet that a script added, as CSS-in-JS libraries do, also stays on
+for later pages. One that a script turned off stays off. Crawlers load each page fully, so they always read its own head. A script
 module the next page names loads on that navigation, once per document, as a
 `"use client"` component's code does. A classic script doesn't: it runs when a
 document loads. Put behaviour a page needs after a navigation in a script
@@ -296,6 +297,36 @@ Enforce access on the destination page too.
 In a React island, write `<Link href="/notes">Notes</Link>`. It renders an
 ordinary anchor. React accepts `reloadDocument` and excludes the WordPress
 options `prefetch` and `requireAuth`.
+
+To show another page from React without loading a new document, export
+`islandRouter` from the island's file and dispatch a cancelable `sp:navigate`
+event. SpacePress cancels the event when it takes over, so load the address
+yourself when it doesn't:
+
+```tsx
+/** @jsxImportSource react */
+"use client";
+export const islandRuntime = "react";
+export const islandRouter = true;
+
+function open(href: string) {
+  const event = new CustomEvent("sp:navigate", { cancelable: true, detail: { href } });
+  if (document.dispatchEvent(event)) window.location.assign(href);
+}
+
+export function OpenNotes() {
+  return <button onClick={() => open("/notes")}>Notes</button>;
+}
+```
+
+`detail` also takes `replace: true`, to replace the history entry, and
+`scroll: false`, to keep the scroll position. An address that isn't a page of
+the app loads in full. So does one with a query name that no page of the app
+declares in `search`, because a plugin may act on it, as WooCommerce does on
+`?add-to-cart=1`. An island with `islandRouter` starts again when its props change. Any other island in the root layout keeps its state when the
+next page has the same island. If the build wrote its HTML, that HTML must have
+the same elements on both pages. Text and attributes can differ. Give an island a
+`key` to start it again when the key changes.
 
 ### Render a nested document
 

@@ -1,15 +1,26 @@
 // Stylesheets: Tailwind 3 entry files become Tailwind 4 ones, and Sass becomes the CSS it compiles to.
 import { createRequire } from 'node:module';
-import { realpathSync } from 'node:fs';
-import { join, posix, relative } from 'node:path';
+import { readdirSync, realpathSync } from 'node:fs';
+import { dirname, join, posix, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { nextFolders } from './starts.mjs';
 
-const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?/g;
+const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["'][^;]*;/g;
 export const usesTailwind3 = (text) => /@tailwind\s+(base|components|utilities)|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["']/.test(text);
+
+/** Next.js runs Tailwind 3 only through a PostCSS config. Without one, browsers pass over its lines. */
+export function runsTailwind3(project) {
+  if (!project.dependency('next') || project.manifest.postcss !== undefined) return true;
+  // It looks in the folder it runs in and every one above, as in a workspace.
+  for (let dir = nextFolders(project).includes('src') ? join(project.root, 'src') : project.root; ; dir = dirname(dir)) {
+    try { if (readdirSync(dir).some((name) => /^(postcss\.config|\.postcssrc)(\.\w+)?$/.test(name))) return true; } catch { /* a folder this user can't read */ }
+    if (dir === dirname(dir)) return false;
+  }
+}
 
 /** `config` is the path to the project's Tailwind config from this stylesheet's new place. */
 export function tailwind4(text, config) {
-  const body = text.replace(OLD, '').replace(/@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["'][^;]*;/g, '');
+  const body = text.replace(OLD, '');
   // Later @imports must still come before any rule.
   const imports = [];
   const rest = body.replace(/@(import|charset)\s[^;]+;/g, (all) => { imports.push(all); return ''; });
@@ -25,6 +36,9 @@ ${config ? `@config "${config}";\n` : ''}/* Tailwind 4 moved these names to othe
 @layer base {
   *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-gray-200, currentColor); }
   button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+  /* Tailwind 4 makes fields see-through and their placeholders half as strong as the text. */
+  input:where(:not([type="button"], [type="reset"], [type="submit"])), select, textarea { background-color: revert-layer; }
+  ::placeholder { color: var(--color-gray-400, #9ca3af); }
 }
 ${rest.replace(/^\s+/, '')}`;
 }
@@ -43,7 +57,10 @@ export function convertStyle(plan, file, out, from = posix.dirname(out)) {
     } catch (error) { plan.block(file, `Sass can't compile this stylesheet: ${error.message.split('\n')[0]}`); return ''; }
     plan.note(file, `became ${out}, the CSS it compiles to. SpacePress has no Sass step for server styles, so edit that file from now on`);
   } else if (/\.less$/.test(file)) plan.block(file, 'SpacePress builds plain CSS and Tailwind. Compile this stylesheet to .css first');
-  if (usesTailwind3(text)) {
+  if (usesTailwind3(text) && !runsTailwind3(project)) {
+    text = text.replace(OLD, '');
+    plan.note(file, 'its @tailwind lines did nothing in Next.js, because neither the project nor a folder above it has a PostCSS config. They were left out');
+  } else if (usesTailwind3(text)) {
     const config = project.files.find((name) => /^tailwind\.config\.[cm]?[jt]s$/.test(name));
     const path = config && posix.relative(from, config);
     text = tailwind4(text, path && (path.startsWith('.') ? path : `./${path}`));

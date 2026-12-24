@@ -701,7 +701,7 @@ pub struct Compiler<'a, 'p> {
     /// Compiled `"use client"` / `"use interactive"` components (generator B): namespace → analysis.
     pub islands: Vec<crate::client_component::Analysis>,
     /// Compiled Tier 3 React 19 `"use client"` islands: (component key, namespace, optional loading policy).
-    pub react_islands: Vec<(String, String, Option<String>)>,
+    pub react_islands: Vec<(String, String, Option<String>, bool)>,
     fx: Option<FnCtx>,
     /// Inferred result type of each action handler (for the typed client).
     pub action_results: HashMap<String, Ty>,
@@ -1479,7 +1479,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn island_namespace_taken(&self, namespace: &str) -> bool {
         self.islands.iter().any(|a| a.namespace == namespace)
-            || self.react_islands.iter().any(|(_, ns, _)| ns == namespace)
+            || self.react_islands.iter().any(|(_, ns, _, _)| ns == namespace)
     }
 
     fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
@@ -1502,6 +1502,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let mut loading: Option<String> = None;
+            let mut router = false;
             let mut local_inits: HashMap<&str, &Expr> = HashMap::new();
             for stmt in &module.body {
                 if let Stmt::Decl {
@@ -1533,6 +1534,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         }
                     }
                     loading = crate::client_component::parse_island_loading(resolved)?;
+                }
+                if let Stmt::Exported(inner) = stmt
+                    && let Stmt::Decl {
+                        pat: Pat::Id(var_name, _),
+                        init: Some(init),
+                        ..
+                    } = inner.as_ref()
+                    && var_name == "islandRouter"
+                {
+                    let ExprKind::Bool(on) = init.kind else {
+                        return err(init.span, "islandRouter is the literal `true` or `false`");
+                    };
+                    router = on;
                 }
             }
             let key = closure_key(&root.closure);
@@ -1566,7 +1580,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     self.async_lowering.islands.insert(used.clone(), name.clone());
                 }
             }
-            self.react_islands.push((component.clone(), namespace, loading));
+            self.react_islands.push((component.clone(), namespace, loading, router));
             return Ok((root.slot.clone(), name));
         }
         // A `"use client"` / `"use interactive"` component (Generator B): analyse before its server body compiles.
@@ -8369,7 +8383,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
-                // `key` evaluates for its effects and is then dropped, as React drops it from props.
+                // `key` evaluates for its effects and is then dropped, as React drops it from props. An island keeps it.
                 let key = match jsx.attrs.as_slice() {
                     [JsxAttr::Named { value, .. }] => {
                         let v = self.expr(value)?;
@@ -8422,7 +8436,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     )
                     .help("return JSX, a string, a number or null")
                 })?;
+                let island = matches!(self.static_receiver(callee)?, Some((_, Value::Closure(c), _))
+                    if self.ev_program().modules[c.func.module].react_island);
                 let props = match key {
+                    // An island's key goes on its element, where WordPress's router reads it.
+                    Some(key) if island => format!("\\SpacePress\\Islands::withKey({}, {key})", props.php),
                     // `[props, key][0]` evaluates both in source order and keeps the props.
                     Some(key) => format!("[{}, {key}][0]", props.php),
                     None => props.php,
@@ -8716,7 +8734,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         continue;
                     }
                     let v = self.value(value)?;
-                    let php = if name.eq_ignore_ascii_case("style") {
+                    let php = if name == "children" && !self.jsx_children_prop(&folded_tag, &v.ty, value.span) {
+                        // Evaluated, and left out.
+                        format!("[{}, null][1]", v.php)
+                    } else if name.eq_ignore_ascii_case("style") {
                         self.jsx_style_type(&v.ty, value.span)?;
                         style_of(&v.php, &v.ty)
                     } else {
@@ -8761,7 +8782,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     spread = true;
                     // A spread is narrowed to the keys its type declares, and its `style` to the
                     // properties the style's type declares: extra keys in the data are dropped.
-                    let keys: Vec<String> = fields.keys().map(|k| php_str(k)).collect();
+                    let keys: Vec<String> = fields
+                        .iter()
+                        .filter(|(k, (ty, _))| {
+                            k.as_str() != "children" || self.jsx_children_prop(&folded_tag, ty, value.span)
+                        })
+                        .map(|(k, _)| php_str(k))
+                        .collect();
                     let narrowed = format!(
                         "\\array_intersect_key(({})->p ?? [], \\array_flip([{}]))",
                         v.wrapped(),
@@ -9154,6 +9181,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         self.folded_parts.insert(php.clone(), parts);
         php
+    }
+
+    /// Whether `children` given as a prop (`<code {...props} />`) is the element's content. An element
+    /// that takes only literal text prints none of it, and neither does a value React can't render.
+    fn jsx_children_prop(&self, tag: &str, ty: &Ty, span: Span) -> bool {
+        !RAW_TEXT_TAGS.contains(&tag) && self.jsx_child_type(ty, span).is_ok()
     }
 
     /// One attribute of an intrinsic element, named in the source or set by a closed spread,

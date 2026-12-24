@@ -26,7 +26,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "test:frameworks": "node --test test/frameworks.browser.mjs",
+    "test:frameworks": "node --test test/frameworks.browser.mjs test/import-stand-ins.browser.mjs",
     "test:refresh": "node --test test/refresh.browser.mjs"
   },
   "dependencies": {

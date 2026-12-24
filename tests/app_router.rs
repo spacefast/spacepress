@@ -6767,6 +6767,183 @@ export default async function Page({ db }: PageProps) {
     );
 }
 
+/// A page's kept answer on WordPress with a stand-in CMS (tests/php/revalidate.php): the build's answer
+/// first, an old one while WP-Cron loads the next, the last good one when that fails, one refresh at
+/// a time, and a bounded number of answers for paths the build didn't list. Shared caches keep a page
+/// no longer than its answer, or than `export const revalidate` says.
+#[test]
+fn a_page_keeps_its_answer_and_refreshes_it_in_the_background() {
+    let project = fixture("revalidate", "cron");
+    build(&project);
+    let next = fixture("revalidate", "cron-next");
+    let load = next.join("sp/components/load.js");
+    let source = std::fs::read_to_string(&load).unwrap();
+    std::fs::write(
+        &load,
+        source.replace(
+            "{ kind, text, revalidate, seen }",
+            "{ kind, text: `second build: ${text}`, revalidate, seen }",
+        ),
+    )
+    .unwrap();
+    build(&next);
+    // What data/build.mjs changes when nothing else did.
+    let again = fixture("revalidate", "cron-again");
+    let page = again.join("sp/app/page.tsx");
+    let source = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, source.replace("built: 1", "built: 2")).unwrap();
+    build(&again);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/revalidate.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .arg(next.join("sp/dist/wp-content"))
+        .arg(again.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    for built in [&project, &next, &again] {
+        let _ = std::fs::remove_dir_all(built);
+    }
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A fixed page is prebuilt by itself, unless `revalidate` limits how long it may be shared.
+#[test]
+fn a_page_with_a_shared_window_is_not_prebuilt() {
+    let project = tempfile::tempdir().unwrap();
+    let page = "export default function P() { return <p>x</p>; }\n";
+    write_files(
+        project.path(),
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"fixed\" });\n",
+            ),
+            ("sp/app/a/page.tsx", &format!("export const editable = false;\n{page}")),
+            (
+                "sp/app/b/page.tsx",
+                &format!("export const editable = false;\nexport const revalidate = 20;\n{page}"),
+            ),
+        ],
+    );
+    let out = first().args(["check", "--json"]).arg(project.path()).output().unwrap();
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let plans: Vec<_> = seen["routePlan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|route| (route["prerender"].clone(), route["plan"]["window"].clone()))
+        .collect();
+    assert_eq!(plans, [(true.into(), 300.into()), (false.into(), 20.into())]);
+}
+
+/// What `export const revalidate` and `kept` refuse at build time. The answer `kept` loads is shown to
+/// everyone, so nothing in it, or in a function it calls, may tell one visitor from the next.
+#[test]
+fn revalidate_refuses_what_it_cannot_keep() {
+    let kept = |imports: &str, load: &str| {
+        format!(
+            "{imports}export const kept = {{ built: 1, until: () => 0, load: {load} }};\nexport default function P({{ kept }}: {{ kept: string | null }}) {{ return <p>{{kept}}</p>; }}\n"
+        )
+    };
+    let shown_to_all = "every visitor gets the same answer";
+    let cases = [
+        (
+            "import { get_current_user_id } from \"spacepress/server/wp\";\n",
+            "async () => String(get_current_user_id())",
+            "`get_current_user_id`",
+        ),
+        (
+            "import { abilities } from \"spacepress/server/wp\";\n",
+            "async () => JSON.stringify(await abilities.call(\"x/me\"))",
+            "abilities",
+        ),
+        (
+            "import { db } from \"spacepress/server\";\n",
+            "async () => JSON.stringify(await db.notes.list())",
+            "`db`",
+        ),
+        (
+            "import { inbox } from \"../server\";\n",
+            "async () => await inbox.readText(1)",
+            "private files",
+        ),
+        (
+            "import { useFormState } from \"spacepress/app\";\nimport { say } from \"../server\";\n",
+            "async () => JSON.stringify(useFormState(say))",
+            "`useFormState()`",
+        ),
+        (
+            "import { who } from \"../components/who.js\";\n",
+            "async () => String(await who())",
+            "`get_current_user_id`",
+        ),
+    ]
+    .map(|(imports, load, what)| (kept(imports, load), vec![what, shown_to_all]))
+    .into_iter()
+    .chain([
+        // The page's props are nowhere near it, and TypeScript says so of any it asks for.
+        (kept("", "async ({ user }: { user: { name: string } }) => user.name"), vec!["user"]),
+        (kept("", "async () => 1"), vec!["`kept.load` in app/page.tsx returns number, not text"]),
+        ("export const kept = 1;\nexport default function P() { return <p>x</p>; }\n".into(), vec!["`kept` needs `built`, a number, and two functions"]),
+        (
+            format!("export const prerender = true;\n{}", kept("", "async () => \"{}\"")),
+            vec!["and it exports `kept`"],
+        ),
+        (
+            "export const revalidate = \"soon\";\nexport default function P() { return <p>x</p>; }\n".into(),
+            vec!["not a whole number of seconds"],
+        ),
+        (
+            "export const revalidate = 5;\nexport const prerender = true;\nexport default function P() { return <p>x</p>; }\n".into(),
+            vec!["and it exports `revalidate`"],
+        ),
+    ]);
+    let check = |config: &str, source: &str| {
+        let project = tempfile::tempdir().unwrap();
+        write_files(
+            project.path(),
+            &[
+                ("spacepress.config.ts", config),
+                (
+                    "sp/server.ts",
+                    "import { collection, f, files, mutation } from \"spacepress\";\nexport const notes = collection({ title: f.text() }, { access: { read: \"anyone\" } });\nexport const inbox = files({ accept: [\"text/plain\"], maxBytes: 1000, access: { read: \"authenticated\" } });\nexport const say = mutation({ access: \"anyone\", input: { text: f.text() } }, async (_ctx, { text }) => text);\n",
+                ),
+                (
+                    "sp/components/who.js",
+                    "import { get_current_user_id } from \"spacepress/server/wp\";\nexport async function who() { return get_current_user_id(); }\n",
+                ),
+                ("sp/app/page.tsx", source),
+            ],
+        );
+        let out = first().arg("check").arg(project.path()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let config = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"refused\" });\n";
+    let fine = kept("", "async () => \"{}\"");
+    let (ok, said) = check(config, &fine);
+    assert!(ok, "{said}");
+    for (source, messages) in cases {
+        let (ok, said) = check(config, &source);
+        assert!(
+            !ok && messages.iter().all(|message| said.contains(message)),
+            "{source}\n{said}"
+        );
+    }
+    // A static site is files, which nothing refreshes.
+    let (ok, said) = check(&config.replace("name:", "output: \"static\", name:"), &fine);
+    assert!(
+        !ok && said.contains("prebuilds every page") && said.contains("and it exports `kept`"),
+        "{said}"
+    );
+}
+
 /// What a page cache holds and what a write drops from it, on WordPress with a stand-in host
 /// listening on `sp_purge_urls` (tests/php/page_caching.php). Each purge is checked beside the page as
 /// the origin renders it after the write, so every expected path is one whose content changed.

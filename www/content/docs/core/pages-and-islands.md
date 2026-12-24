@@ -1171,6 +1171,16 @@ On WordPress, Action Scheduler runs `sp_prebuild` in the background. When
 a write invalidates a prebuilt page, WordPress renders it on request until
 the replacement is ready.
 
+### Limit how long a page is shared
+
+SpacePress purges a cached page when the WordPress data it read changes. It can't see a change in an outside service. Export `revalidate` from a page that reads one, to say how many seconds shared caches may keep it:
+
+```tsx
+export const revalidate = 60;
+```
+
+The default is 300 seconds, which is also the longest. Use `0` to render the page for every visitor. A prebuilt page can't export it.
+
 ### Check a public response
 
 Request the same URL twice without cookies. Replace the example URL with a

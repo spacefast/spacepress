@@ -10,7 +10,7 @@ Build a notes site with a working form and a private account page. The starter i
 
 ## Requirements
 
-Use Node.js 22 or later and npm on macOS or Linux, on x64 or arm64. Linux needs glibc for local development. npm installs the prebuilt compiler for your platform. You can leave Docker and Rust uninstalled.
+Use Node.js 22 or later and npm on macOS or Linux, on x64 or arm64. Linux needs glibc for local development. npm installs the prebuilt compiler for your platform. Where `npx` is missing, `spacepress dev`, `wp` and `export` run the local site with Bun 1.4.4 or later instead. Building browser code still needs Node.js and npm. You can leave Docker and Rust uninstalled.
 
 ## Create and run an app
 

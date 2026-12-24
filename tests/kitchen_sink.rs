@@ -111,6 +111,13 @@ const NOT_USED: &[(&str, &str)] = &[
     ),
     // Canonical tie-breaker is only needed when two routes query the same kind.
     ("page export canonical", "each kind has a single canonical route"),
+    // The importer writes `kept` for a Next.js getStaticProps, and `revalidate` limits how long shared
+    // caches keep a page. tests/fixtures/revalidate covers both on WordPress.
+    ("page export kept", "the Next.js importer writes it for getStaticProps"),
+    (
+        "page export revalidate",
+        "the example's pages are purged when their data changes",
+    ),
     // GET and POST handlers already go through the HTTP handler compiler.
     ("page export PUT", "GET and POST exercise the handler compiler"),
     ("page export PATCH", "GET and POST exercise the handler compiler"),
@@ -803,6 +810,7 @@ fn kitchen_sink_renders_every_route_on_wordpress() {
     }
     let out = temp.path().join("wp-content");
     let build = Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
         .arg("build")
         .arg(&project)
         .arg("--out")

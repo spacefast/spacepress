@@ -2835,6 +2835,120 @@ fn a_new_page_waits_for_a_parent_that_was_refused_or_trashed() {
 /// A folder tree of Markdown syncs with a hierarchical kind: a file's folders are its parent chain
 /// and its name its slug, so neither is written in front matter; a page moved on the site moves
 /// its file, and a page that gains children becomes its folder's index file.
+/// Pages that need an owner, and owners that may name a page: the two collections wait for each other.
+const OWNED: &str = r#"
+import { collection, defineConfig, f, table } from "spacepress";
+const accounts = table({ name: f.text(), ownerId: f.ref(() => owners) }, { sync: "content/accounts/*.json", access: { read: "anyone" } });
+const owners = table({ name: f.text(), docId: f.ref(() => docs).optional() }, { sync: "content/owners/*.json", access: { read: "anyone" } });
+const docs = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  body: f.richText().optional(),
+  ownerId: f.ref(() => owners),
+  accountId: f.ref(() => accounts).optional(),
+}, { content: "body", hierarchical: true, sync: "content/docs/**/*.md", access: { read: "anyone" } });
+export { accounts }; export { owners }; export { docs }; export default defineConfig({ name: "owned" });
+"#;
+
+#[test]
+fn a_page_never_reaches_the_site_without_its_parent() {
+    let (project, site) = setup_config(OWNED, &[]);
+    let dir = project.join("content/docs");
+    let run = |code: i32| {
+        let out = sync(&project, &site, &["--only", "accounts,owners,docs"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+    };
+    let write = |path: &str, text: String| {
+        let path = project.join("content").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let row = |title: &str| {
+        let rows = site.rows("docs");
+        rows.iter()
+            .find(|r| r["title"] == title)
+            .unwrap_or_else(|| panic!("{title}: {rows:?}"))
+            .clone()
+    };
+    let (draft, owner, missing, leaf) = (
+        "zr_9876543210abcdef0123",
+        "zr_e0e0e0e0e0e0e0e0e001",
+        "zr_e0e0e0e0e0e0e0e0e002",
+        "zr_e0e0e0e0e0e0e0e0e003",
+    );
+    let page = |title: &str, owner: &str, extra: &str| format!("---\n{extra}title: {title}\nownerId: {owner}\n---\n");
+    let index = |owner: &str| page("Draft", owner, &format!("uid: {draft}\nstatus: draft\n"));
+    write("owners/a.json", format!(r#"{{"uid": "{owner}", "name": "A"}}"#));
+
+    // The parent's own reference names nothing: no page below it is created, in a draft's folder or another.
+    write(&format!("docs/{draft}/index.md"), index(missing));
+    write(
+        &format!("docs/{draft}/child/index.md"),
+        page("Child", owner, "status: published\n"),
+    );
+    write(
+        &format!("docs/{draft}/child/leaf.md"),
+        page("Leaf", owner, "status: published\n"),
+    );
+    write("docs/guides/index.md", page("Guides", missing, "status: published\n"));
+    write("docs/guides/first.md", page("First", owner, "status: published\n"));
+    // A record of another collection that waits, with the same uid as the draft, changes nothing.
+    write(
+        "accounts/a.json",
+        format!(r#"{{"uid": "{draft}", "name": "A", "ownerId": "{missing}"}}"#),
+    );
+    run(1);
+    assert_eq!(site.rows("docs"), Vec::<serde_json::Value>::new());
+    // Correcting the references is all it takes.
+    std::fs::remove_file(project.join("content/accounts/a.json")).unwrap();
+    write(&format!("docs/{draft}/index.md"), index(owner));
+    write("docs/guides/index.md", page("Guides", owner, "status: published\n"));
+    run(0);
+    assert_eq!(row("Child")["parent"], row("Draft")["id"]);
+    assert_eq!(row("Leaf")["parent"], row("Child")["id"]);
+    assert_eq!(row("First")["parent"], row("Guides")["id"]);
+    assert_eq!(site.rows("docs").len(), 5);
+
+    // Pages that wait longer than the draft above them, which gets its slug and folder meanwhile.
+    let second = "zr_9876543210abcdef0124";
+    let (late, later) = ("zr_e0e0e0e0e0e0e0e0e004", "zr_e0e0e0e0e0e0e0e0e005");
+    write(
+        &format!("docs/{second}/index.md"),
+        page("Second", owner, &format!("uid: {second}\nstatus: draft\n")),
+    );
+    write(
+        &format!("docs/{second}/middle/index.md"),
+        page("Middle", late, "status: published\n"),
+    );
+    write(
+        &format!("docs/{second}/middle/end/index.md"),
+        page("End", later, "status: published\n"),
+    );
+    write(
+        &format!("docs/{second}/middle/end/last.md"),
+        page("Last", owner, &format!("uid: {leaf}\nstatus: published\n")),
+    );
+    write(
+        "owners/late.json",
+        format!(r#"{{"uid": "{late}", "name": "Late", "docId": "{leaf}"}}"#),
+    );
+    write(
+        "owners/later.json",
+        format!(r#"{{"uid": "{later}", "name": "Later", "docId": "{leaf}"}}"#),
+    );
+    run(0);
+    assert_eq!(row("Middle")["parent"], row("Second")["id"]);
+    assert_eq!(row("End")["parent"], row("Middle")["id"]);
+    assert_eq!(row("Last")["parent"], row("End")["id"]);
+    let slug = row("Second")["slug"].as_str().unwrap().to_string();
+    assert!(dir.join(&slug).join("middle/end/last.md").exists());
+    assert!(!dir.join(second).exists());
+    let out = sync(&project, &site, &["--only", "accounts,owners,docs", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
 #[test]
 fn a_folder_tree_syncs_with_a_hierarchical_kind_both_ways() {
     let (project, site) = setup();

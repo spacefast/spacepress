@@ -423,25 +423,36 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> Files {
         let record = json!({"uid": uid, "fields": front, "body": body});
         read.insert(uid, (path, record, bytes));
     }
+    // A draft that got its slug has left the folder named by its uid, and pages below it may have too:
+    // where `index`, a file in that old folder, is now.
+    let places: IndexMap<String, String> = by_path.iter().map(|(path, uid)| (uid.clone(), path.clone())).collect();
+    let moved = |index: &str| {
+        let parts: Vec<&str> = index.split('/').collect();
+        let at = parts.iter().rposition(|part| valid_uid(part))?;
+        let folder = places.get(parts[at])?.strip_suffix(&format!("/index.{}", c.format))?;
+        Some(format!("{folder}/{}", parts[at + 1..].join("/")))
+    };
     // Each file's parent is its folder's index file, by uid, as the site stores it.
     for (uid, parent) in parents {
-        let value =
-            match parent {
-                None => Value::Null,
-                Some(p) => match by_path.get(&p).map(String::as_str).or_else(|| {
-                    layout::folder_uid(&p).filter(|draft| read.contains_key(*draft) || held.contains(*draft))
-                }) {
-                    Some(parent_uid) => Value::String(parent_uid.to_string()),
-                    None => {
-                        let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
-                        report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
-                        clean = false;
-                        read.shift_remove(&uid);
-                        held.insert(uid);
-                        continue;
-                    }
-                },
-            };
+        let value = match parent {
+            None => Value::Null,
+            Some(p) => match by_path
+                .get(&p)
+                .or_else(|| by_path.get(&moved(&p)?))
+                .map(String::as_str)
+                .or_else(|| layout::folder_uid(&p).filter(|draft| read.contains_key(*draft) || held.contains(*draft)))
+            {
+                Some(parent_uid) => Value::String(parent_uid.to_string()),
+                None => {
+                    let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
+                    report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
+                    clean = false;
+                    read.shift_remove(&uid);
+                    held.insert(uid);
+                    continue;
+                }
+            },
+        };
         if let Some((_, record, _)) = read.get_mut(&uid) {
             record["fields"]["parent"] = value;
         }
@@ -1672,24 +1683,14 @@ fn perform(
                     let mut expect_next = expect.clone();
                     // Still provisional from an earlier pass, or created now.
                     let mut identity = only_identity;
-                    let mut orphan = false;
-                    if expect == "absent" {
-                        // Without its parent a page is published at the root, so that one is only left out
-                        // while the parent, pushed before it, waits for references of its own.
-                        let parent = record["fields"]["parent"].as_str().filter(|_| c.nested());
-                        let needs = parent
-                            .filter(|parent| !report.deferred.iter().any(|d| d.uid == *parent && !d.orphan))
-                            .map(|_| "parent");
-                        match identity_push(client, name, &record, &p, needs) {
-                            Ok(digest) => {
-                                expect_next = digest;
-                                identity = true;
-                                report.identities += 1;
-                            }
-                            // When its own required references aren't there yet either, it is retried after
-                            // others land.
-                            Err(p) => orphan = needs.is_some() && p.body["pointer"] == "/parent",
-                        }
+                    // When its own required references aren't there yet either, or its parent in a folder
+                    // tree, it is retried after others land.
+                    if expect == "absent"
+                        && let Ok(digest) = identity_push(client, c, &record, &p)
+                    {
+                        expect_next = digest;
+                        identity = true;
+                        report.identities += 1;
                     }
                     report.defer(Deferred {
                         collection: name.clone(),
@@ -1698,7 +1699,6 @@ fn perform(
                         expect: expect_next,
                         local: file.map(|f| f.item.digest.clone()),
                         identity,
-                        orphan,
                     });
                 }
                 Err(p) => {
@@ -1884,15 +1884,9 @@ fn remote_digest(r: &Remote) -> Option<&str> {
 
 /// Create a record's identity with refused references set to null, one at a time as the site's generic
 /// `reference_violation` pointer names them (`/<column>`). Missing and unreadable targets receive the
-/// same treatment, except the column the record `needs`; no retry bypasses access checks. Returns the
-/// digest for the full push to expect.
-fn identity_push(
-    client: &Client,
-    name: &str,
-    record: &Value,
-    first: &Problem,
-    needs: Option<&str>,
-) -> Result<String, Problem> {
+/// same treatment; no retry bypasses access checks. A page of a folder tree keeps its parent: without it,
+/// it would be published at the root. Returns the digest for the full push to expect.
+fn identity_push(client: &Client, c: &Collection, record: &Value, first: &Problem) -> Result<String, Problem> {
     let mut identity = record.clone();
     let mut problem = Problem {
         status: first.status,
@@ -1902,16 +1896,19 @@ fn identity_push(
         let column = problem.body["pointer"]
             .as_str()
             .and_then(|p| p.strip_prefix('/'))
-            .filter(|c| !c.contains('/'))
+            .filter(|column| !column.contains('/'))
             .map(crate::unescape_pointer);
         match column {
-            Some(c) if needs != Some(c.as_ref()) && identity["fields"].get(&c).is_some_and(|v| !v.is_null()) => {
-                identity["fields"][c.as_str()] = Value::Null;
+            Some(column)
+                if !(c.nested() && column == "parent")
+                    && identity["fields"].get(&column).is_some_and(|v| !v.is_null()) =>
+            {
+                identity["fields"][column.as_str()] = Value::Null;
             }
             _ => return Err(problem),
         }
         match client.post(
-            &format!("/sync/{name}"),
+            &format!("/sync/{}", c.name),
             &json!({"record": identity, "expect": "absent"}),
         ) {
             Ok(answer) => return answer["digest"].as_str().map(String::from).ok_or(problem),

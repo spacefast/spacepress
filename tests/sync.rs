@@ -3064,6 +3064,41 @@ fn pages_left_in_a_moved_drafts_folder_keep_their_parents() {
     }
 }
 
+/// Two drafts, one below the other, both got a slug, and no page is where it ends up yet but the third.
+#[test]
+fn a_page_finds_its_parent_through_two_renamed_folders() {
+    let (project, site) = setup();
+    let dir = project.join("content/docs");
+    let (outer, inner) = ("zr_9876543210abcdef0123", "zr_9876543210abcdef0124");
+    for (path, title, uid) in [
+        ("alpha/index.md", "Outer", outer),
+        (&format!("{outer}/beta/index.md"), "Inner", inner),
+        ("alpha/beta/child/index.md", "Child", "zr_9876543210abcdef0125"),
+        (
+            &format!("{outer}/{inner}/child/leaf.md"),
+            "Leaf",
+            "zr_9876543210abcdef0126",
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            format!("---\nuid: {uid}\ntitle: {title}\nstatus: published\n---\n"),
+        )
+        .unwrap();
+    }
+    let out = sync(&project, &site, &["--only", "docs"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    let rows = site.rows("docs");
+    let row = |title: &str| rows.iter().find(|r| r["title"] == title).unwrap();
+    assert_eq!(row("Outer")["parent"], serde_json::Value::Null);
+    for (page, parent) in [("Inner", "Outer"), ("Child", "Inner"), ("Leaf", "Child")] {
+        assert_eq!(row(page)["parent"], row(parent)["id"], "{page}");
+    }
+    let _ = std::fs::remove_dir_all(&project);
+}
+
 /// A folder tree of Markdown syncs with a hierarchical kind: a file's folders are its parent chain
 /// and its name its slug, so neither is written in front matter; a page moved on the site moves
 /// its file, and a page that gains children becomes its folder's index file.

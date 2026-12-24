@@ -434,12 +434,13 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> Files {
         let mut below: Vec<&str> = Vec::new();
         let mut seen = HashSet::new();
         // The last folder named by a uid says which draft the rest of the path is below, whatever is above
-        // it: go on from where that draft's own folder is. Folders moved into each other end at `seen`.
+        // it: go on from where that draft's own folder is. Folders moved into each other end at `seen`. Only
+        // the path itself ends in a file, which is skipped.
         while let Some((at, place)) = parts
             .iter()
             .enumerate()
             .rev()
-            .skip(1)
+            .skip(usize::from(below.is_empty()))
             .find_map(|(at, part)| Some((at, *places.get(part)?)))
             && seen.insert(parts[at])
         {
@@ -542,7 +543,7 @@ fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
         if let Some(uid) = uid.filter(|_| !index.exists()) {
             if !uids.iter().any(|(of, file)| of == uid && !file.starts_with(&folder)) {
                 report.fail(format!(
-                    "{}: the folder is named by a draft that has no file: restore it here with `uid: {uid}`, or move the pages out if the draft was deleted",
+                    "{}: the folder is named by a draft whose file is missing or can't be read: repair it, restore it here with `uid: {uid}` and `status: draft`, or move the pages out if the draft was deleted",
                     report.rel(&index)
                 ));
                 hold = false;

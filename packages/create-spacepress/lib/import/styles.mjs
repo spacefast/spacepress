@@ -5,7 +5,7 @@ import { dirname, join, posix, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nextFolders } from './starts.mjs';
 
-const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?/g;
+const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["'][^;]*;/g;
 export const usesTailwind3 = (text) => /@tailwind\s+(base|components|utilities)|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["']/.test(text);
 
 /** Next.js runs Tailwind 3 only through a PostCSS config. Without one, browsers pass over its lines. */
@@ -20,7 +20,7 @@ export function runsTailwind3(project) {
 
 /** `config` is the path to the project's Tailwind config from this stylesheet's new place. */
 export function tailwind4(text, config) {
-  const body = text.replace(OLD, '').replace(/@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["'][^;]*;/g, '');
+  const body = text.replace(OLD, '');
   // Later @imports must still come before any rule.
   const imports = [];
   const rest = body.replace(/@(import|charset)\s[^;]+;/g, (all) => { imports.push(all); return ''; });

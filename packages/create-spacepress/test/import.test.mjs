@@ -230,6 +230,14 @@ test('CSS a document writes for itself moves to the site, or is named in the rep
   assert.match(print[0], /@media print \{\nnav \{ display: none \}\n\}/);
   assert.equal(print[1], false);
   assert.match((await css(`try { return { ...page, styles: [page.styles, ${style('nonce="a"')}] }; } finally { done(); }`, 'const done = () => {};'))[0], /^nav \{ display: none \}$/m);
+  // The last rule wins, so they keep the order the document returns them in.
+  const [ordered] = await css(`const show = <style dangerouslySetInnerHTML={{ __html: "nav { display: block }" }} />; const hide = ${style()}; return { ...page, styles: [hide, show] };`);
+  assert.ok(ordered.indexOf('nav { display: none }') >= 0 && ordered.indexOf('nav { display: none }') < ordered.indexOf('nav { display: block }'), ordered);
+  // The build would look for a file of the site on disk.
+  for (const [address, kept] of [['/theme.css', false], ['https://fonts.example/a.css', true]]) {
+    const [text, noted] = await css(`return { ...page, styles: <style dangerouslySetInnerHTML={{ __html: "@import url('${address}');" }} /> };`);
+    assert.deepEqual([text.includes(address), noted], [kept, !kept], address);
+  }
   for (const [code, more] of [
     ['return page;', `function Unused() { return ${style()}; }`], [`if (ctx.query.print) return { ...page, styles: ${style()} }; return page;`],
     [`return { styles: ${style()}, ...page };`], [`return { ...page, styles: ctx.query.print && ${style()} };`], [`return { ...page, styles: ${style('media={ctx.query.media}')} };`], [`return { ...page, styles: ${style('{...ctx.query}')} };`],
@@ -1449,6 +1457,12 @@ test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
   const without = plan(await app(t, files));
   assert.ok(!without.tailwind);
   assert.match(without.notes.map(({ reason }) => reason).join(), /a PostCSS config/);
+  // Tailwind's own files hold the same lines, and the package is no longer installed.
+  const imported = plan(await app(t, { ...files, 'app/globals.css': '@import "tailwindcss/base";\n@import "tailwindcss/utilities.css";\nbody { color: red; }' }));
+  const sheets = [...imported.files].filter(([name]) => name.endsWith('.css')).map(([, text]) => String(text)).join('\n');
+  assert.ok(!imported.tailwind);
+  assert.match(sheets, /body \{ color: red; \}/);
+  assert.doesNotMatch(sheets, /tailwindcss/);
   const config = 'module.exports = { plugins: { tailwindcss: {} } };';
   assert.ok(plan(await app(t, { ...files, 'postcss.config.js': config })).tailwind);
   // In a workspace, Next.js finds the one in a folder above the app.

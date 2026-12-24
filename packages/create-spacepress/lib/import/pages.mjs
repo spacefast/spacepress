@@ -457,7 +457,8 @@ function document(plan, file) {
   });
   const from = origin(plan.project, file, 'default');
   const base = (at) => { const node = nodeOf(plan.project, at.file, at.local); const value = unwrap(node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node); return isFunction(value) || /^Class/.test(value?.type ?? '') ? value : undefined; };
-  const drawn = from?.file === file ? drawnStyles(base(from)) : new Set();
+  // The CSS of each one, in the order the document returns them: the last rule wins.
+  const drawn = new Map([...(from?.file === file ? drawnStyles(base(from)) : [])].map((node) => [node, undefined]));
   walk(module.program, (node, ancestors) => {
     if (node.type !== 'JSXElement' || tagName(node) !== 'style' || ancestors.some((item) => item.type === 'JSXElement' && tagName(item) === 'Html')) return;
     // Fixed CSS moves to the site's own stylesheet. A page is in #__next here too.
@@ -465,13 +466,14 @@ function document(plan, file) {
     const css = given.dangerouslySetInnerHTML?.__html;
     const media = 'media' in given ? given.media : 'all';
     const always = /^\s*(all)?\s*$/i.test(media);
-    // Inside @media, an @import does nothing.
-    if (drawn.has(node) && !('...' in given) && !('type' in given && given.type !== 'text/css') && typeof css === 'string' && !/<\/style/i.test(css) && typeof media === 'string' && (always || !/[{};]/.test(media) && !/@(import|namespace)\b/i.test(css))) {
-      plan.fontCss.add(always ? css.trim() : `@media ${media.trim()} {\n${css.trim()}\n}`);
+    // Inside @media, an @import does nothing. One from `/` is a file of the site, which the build would look for on disk.
+    if (drawn.has(node) && !('...' in given) && !('type' in given && given.type !== 'text/css') && typeof css === 'string' && !/<\/style/i.test(css) && typeof media === 'string' && !/@import\s+(url\(\s*)?["']?\/(?!\/)/i.test(css) && (always || !/[{};]/.test(media) && !/@(import|namespace)\b/i.test(css))) {
+      drawn.set(node, always ? css.trim() : `@media ${media.trim()} {\n${css.trim()}\n}`);
       return;
     }
     plan.note(`${file}:${line(module.text, node.start)}`, 'the CSS in this <style> was left out. Put it in a stylesheet that _app imports');
   });
+  for (const css of drawn.values()) if (css) plan.fontCss.add(css);
   if (from?.spec ? !STYLES.test(from.spec) : !from?.file || !base(from)) plan.block(file, 'can\'t see what this document does, and it may check the request. Write it as one class or function, with no wrapper');
   else if (from.file && !onlyStyles(plan.project, from.file)) { let loads = false; for (const name of [file, from.file]) walk(plan.project.module(name).program, (node) => { if ((node.type === 'Identifier' && node.name === 'getInitialProps') || (/^Class/.test(node.type) && node.superClass && through2(plan.project, name, node.superClass))) loads = true; }); if (loads) plan.block(file, 'its getInitialProps does more than collect styles, and may check the request. Move that into `export const access` or getServerSideProps, then remove it'); }
   for (const name of new Set([file, from?.file].filter(Boolean))) walk(plan.project.module(name).program, (node) => { if (node.type === 'ThrowStatement') plan.block(`${name}:${line(plan.project.module(name).text, node.start)}`, 'this can stop every page from being shown, and SpacePress would drop it. Move the check into the pages it protects'); });

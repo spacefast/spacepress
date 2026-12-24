@@ -5245,7 +5245,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let default = &out.php;
             let php = match field.syntax {
                 crate::editable_tsx::EditableSyntax::ArrayLiteral => {
-                    format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default})")
+                    // A component can test what it takes.
+                    let shown = !field.prop;
+                    format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default}, {shown})")
                 }
                 // Shown as is, so emptied text keeps its mark in the editor.
                 crate::editable_tsx::EditableSyntax::JsxText | crate::editable_tsx::EditableSyntax::JsxString => {

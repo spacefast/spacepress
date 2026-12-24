@@ -153,7 +153,7 @@ export default function Studio() {
 }
 ```
 
-SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading`, `description`, `ctaHref` and `ctaLabel`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode. If you click text that is set in code, the sidebar says so.
+SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading`, `description`, `ctaHref` and `ctaLabel`. Text can also sit in markup or data that you pass to a component, such as `title={<>Open <em>daily</em></>}` or `steps={[{ title: "Book", body: "Pick a time." }]}`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode. If you click text that you can't edit, the sidebar says whether the code works it out or writes it in a way the editor doesn't support yet.
 
 Text in the component files that a page imports can be edited too, including text in a lib file such as `const COPY = { en: { title: "Hours" }, es: { title: "Horario" } }`. You can change the text the page shows you. Text in a branch that you don't see, such as another language or a note for staff, is left out until you open a page that shows it. Files that start with `"use client"` stay in code.
 

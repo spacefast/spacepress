@@ -1516,10 +1516,22 @@ fn component_text(
         .filter_map(|page| app_module(program, &page.file))
         .collect();
     let mut found = std::collections::BTreeMap::new();
+    let mut literals = std::collections::BTreeSet::new();
     let mut seen = std::collections::HashSet::new();
     while let Some(id) = pending.pop() {
         let module = &program.modules[id];
-        if !seen.insert(id) || module.is_browser_component() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if module.path.starts_with(&root)
+            && let Some(source) = crate::diag::file_source(module.file)
+        {
+            literals.extend(crate::editable_tsx::literals(
+                &source,
+                module.path.extension().is_some_and(|e| e == "tsx"),
+            ));
+        }
+        if module.is_browser_component() {
             continue;
         }
         pending.extend(imports.get(&id).into_iter().flatten().copied());
@@ -1535,6 +1547,7 @@ fn component_text(
     }
     Components {
         files: found.into_iter().collect(),
+        literals,
     }
 }
 

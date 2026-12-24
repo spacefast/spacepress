@@ -760,6 +760,16 @@ describe( 'links and fixed text on a React page', () => {
 		expect( screen.getByText( 'This text is set in the page’s code.' ) ).toBeInTheDocument();
 	} );
 
+	it.each( [
+		[ [ 'Open daily' ], 'This text is written in the code in a way that can’t be edited here yet.' ],
+		[ [], 'The code works out this text, so it can’t be edited here.' ],
+	] )( 'says why text is locked: %j', async ( tsxWritten, note ) => {
+		tsxPage = { id: 7, tsxWritten };
+		await open( {}, 'small' );
+		tsxPage = null;
+		expect( screen.getByText( note ) ).toBeInTheDocument();
+	} );
+
 	it( 'keeps the note beside its text when the preview is replaced', async () => {
 		const { container, seen } = await open( {}, 'h1' );
 		const heading = container.querySelector( 'h1' );

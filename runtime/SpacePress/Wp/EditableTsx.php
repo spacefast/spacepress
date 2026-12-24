@@ -29,6 +29,8 @@ final class EditableTsx {
 	private const REST_BASE  = 'sp-tsx-pages';
 	private const ROUTE_META = '_sp_tsx_route';
 	private const SOURCE     = '_spSource';
+	/** Hex digits per text in `editableTsxLiterals`, as in src/editable_tsx.rs. */
+	private const LITERAL = 10;
 
 	private static ?self $instance = null;
 	/** @var ?array{blog: int, route: string, values: array, texts: array, marks: array, evaluated: array} Only while rendering the matching editor block. */
@@ -42,7 +44,7 @@ final class EditableTsx {
 	/** @var array<int, array<string, array>> Overrides by blog and route or component file. */
 	private array $values = array();
 
-	private function __construct( private readonly Plugin $plugin, private readonly array $pages, private readonly array $files ) {
+	private function __construct( private readonly Plugin $plugin, private readonly array $pages, private readonly array $files, private readonly string $literals ) {
 	}
 
 	public static function register( Plugin $plugin ): void {
@@ -50,7 +52,7 @@ final class EditableTsx {
 		if ( array() === $pages || null !== self::$instance ) {
 			return;
 		}
-		$self           = new self( $plugin, $pages, $plugin->schema->app()['editableTsxFiles'] ?? array() );
+		$self           = new self( $plugin, $pages, $plugin->schema->app()['editableTsxFiles'] ?? array(), $plugin->schema->app()['editableTsxLiterals'] ?? '' );
 		self::$instance = $self;
 		add_action( 'init', array( $self, 'register_post_type' ), 4 );
 		if ( Runtime::installs() ) {
@@ -384,9 +386,9 @@ final class EditableTsx {
 		return self::value( $route, $key ) ?? $literal;
 	}
 
-	public static function list( string $route, string $key, JsArray $literal ): JsArray {
-		// The compiler only accepts a list whose values go straight into JSX.
-		$items = self::value( $route, $key, true );
+	/** `$shown`: every value goes straight into JSX. A component that takes the list can test one. */
+	public static function list( string $route, string $key, JsArray $literal, bool $shown ): JsArray {
+		$items = self::value( $route, $key, $shown );
 
 		return null === $items ? $literal : new JsArray( array_map( static fn ( $item ) => is_array( $item ) ? new JsObject( $item ) : $item, $items ) );
 	}

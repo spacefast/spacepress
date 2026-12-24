@@ -177,9 +177,10 @@ trait ComponentTexts {
 	 * The component fields whose text the page shows this viewer now, with their values, and the
 	 * page's sections in reading order. A field needs both its mark in the marked page and its text in
 	 * the plain one, which the viewer can already read. `held` names the files they would see text of,
-	 * if its edits did not wait for a sync.
+	 * if its edits did not wait for a sync. `written` has the texts on the page that the code holds as
+	 * they are.
 	 *
-	 * @return array{values: array<string, mixed>, sections: list<list<list<string>>>, held: list<string>}
+	 * @return array{values: array<string, mixed>, sections: list<list<list<string>>>, held: list<string>, written: list<string>}
 	 */
 	private function visible( string $route ): array {
 		$id = get_current_blog_id() . ':' . get_current_user_id() . ':' . $route;
@@ -191,11 +192,9 @@ trait ComponentTexts {
 			'values'   => array(),
 			'sections' => $page['sections'] ?? array(),
 			'held'     => array(),
+			'written'  => array(),
 		);
 		$fields = $this->component_fields( $page );
-		if ( array() === $fields ) {
-			return $none;
-		}
 		$entry  = $this->entry( $route );
 		$own    = ( self::current( $page, $entry ) ? $entry['overrides'] : array() ) + array_map( static fn ( array $field ): mixed => $field['default'], $page['fields'] );
 		$render = function ( array $marks, array $texts = array() ) use ( $route, $own ): ?string {
@@ -216,6 +215,10 @@ trait ComponentTexts {
 		$plain  = $render( array() );
 		if ( null === $plain || '' === $plain ) {
 			return $none;
+		}
+		$none['written'] = $this->written( $plain );
+		if ( array() === $fields ) {
+			return $this->seen[ $id ] = $none; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its return together.
 		}
 		$evaluated = self::$evaluated;
 		$specs     = array_map( static fn ( array $at ): array => $at[2], array_intersect_key( $fields, $evaluated ) );
@@ -277,7 +280,20 @@ trait ComponentTexts {
 			'values'   => $values,
 			'sections' => self::sections_of( $html, $values + $page['fields'] ),
 			'held'     => array_values( array_unique( array_map( static fn ( string $name ): string => $fields[ $name ][0], array_keys( $held ) ) ) ),
+			'written'  => $none['written'],
 		);
+	}
+
+	/**
+	 * The texts in this HTML that the code holds as they are. The code works out the others. The list
+	 * of literals stays on the server: it would confirm a guess of a text that this viewer is not shown.
+	 */
+	private function written( string $html ): array {
+		$known = array_flip( str_split( $this->literals, self::LITERAL ) );
+		$html  = (string) preg_replace( '~<(script|style)\b.*?</\1>~is', '', $html );
+		$texts = array_map( static fn ( string $text ): string => trim( html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ), preg_split( '/<[^>]*>/', $html ) ?: array() ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- The split of invalid text is false.
+
+		return array_values( array_filter( array_unique( $texts ), static fn ( string $text ): bool => '' !== $text && isset( $known[ substr( hash( 'sha256', $text ), 0, self::LITERAL ) ] ) ) );
 	}
 
 	/** Whether every text in this value is on the page. An empty one shows only by its mark. */
@@ -872,6 +888,7 @@ trait ComponentTexts {
 			'tsxFields'   => array(),
 			'tsxSections' => $seen['sections'],
 			'tsxShared'   => array(),
+			'tsxWritten'  => $seen['written'],
 			'tsxHeld'     => array_map( fn ( string $file ): string => $this->files[ $file ]['name'], $seen['held'] ),
 		);
 		$shared = array();

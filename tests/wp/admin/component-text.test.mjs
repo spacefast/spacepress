@@ -152,7 +152,9 @@ test('edit text of a shared component beside the page and sync it into its file'
   const mixedHost = mixed.frameLocator('iframe[title="Edit page"]');
   const mixedCanvas = mixedHost.frameLocator('iframe[name="editor-canvas"]');
   for (const [field, was, now] of [[mixedCanvas.locator('main h1[data-sp-edit]'), 'Page words', 'Page typed'],
-    [mixedCanvas.locator('main p[data-sp-edit]'), 'Footer words', 'Footer typed']]) {
+    [mixedCanvas.locator('main h2 mark[data-sp-edit]'), 'accent', 'accent typed'],
+    [mixedCanvas.locator('main ol b[data-sp-edit]').first(), 'Tile one', 'Tile typed'],
+    [mixedCanvas.locator('main footer [data-sp-edit]'), 'Footer words', 'Footer typed']]) {
     await expect(field).toHaveText(was, { timeout: 40000 });
     await field.click();
     await field.fill(now);
@@ -166,6 +168,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   await choices.locator('.entities-saved-states__save-button').click();
   assert.equal((await alone).status(), 200);
   await shows('/mixed/', 'Page typed');
+  await expect(visitor.locator('main h2')).toHaveText('Slab accent typed');
   await expect(visitor.locator('main')).toContainText('Footer words');
 
   const file = (name) => readFile(join(app, 'sp/components', name), 'utf8');
@@ -175,5 +178,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   });
   assert.equal(await file('closing-banner.tsx'), before.replace('Closing words', 'Closing again'));
   assert.match(await file('story.tsx'), /<h1>Story typed<\/h1>/);
+  const mixedFile = await readFile(join(app, 'sp/app/mixed/page.tsx'), 'utf8');
+  assert.ok(mixedFile.includes('<Accent>{"accent typed"}</Accent>') && mixedFile.includes('{ title: "Tile typed", body: "Body one" }'), mixedFile);
   assert.deepEqual(errors, []);
 });

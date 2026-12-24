@@ -13,6 +13,8 @@ const OWNER: &str = "file:";
 #[derive(Debug, Clone, Default)]
 pub struct Components {
     pub files: IndexMap<String, ComponentFile>,
+    /// [`literals`] of every module the editable pages import, and of those pages.
+    pub literals: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +287,16 @@ impl Walk {
     }
 }
 
+impl PropData for Walk {
+    fn extractor(&mut self) -> &mut Extractor {
+        &mut self.fields
+    }
+
+    fn other(&mut self, expr: &a::Expression<'_>) {
+        self.visit_expression(expr);
+    }
+}
+
 impl<'a> Visit<'a> for Walk {
     fn visit_variable_declaration(&mut self, decl: &a::VariableDeclaration<'a>) {
         self.fields.collect_arrays(decl);
@@ -325,11 +337,18 @@ impl<'a> Visit<'a> for Walk {
                 {
                     let expr = c.expression.to_expression();
                     let kind = classify_jsx_attr(tag, &tag.to_ascii_lowercase(), component, name);
+                    let place = self.fields.place.clone();
+                    if text && component {
+                        self.fields.place.enter_prop(tag, name, attr.span.start);
+                    }
                     if text && component && kind == Some(EditableScalarKind::Text) {
                         self.value(expr, Spot::Prop { tag, name });
+                    } else if text && component {
+                        self.data(name, expr);
                     } else {
                         self.visit_expression(expr);
                     }
+                    self.fields.place = place;
                 }
                 Some(a::JSXAttributeValue::Element(el)) => self.visit_jsx_element(el),
                 Some(a::JSXAttributeValue::Fragment(fragment)) => self.visit_jsx_fragment(fragment),

@@ -316,17 +316,19 @@ export function ThemeToggle({
   };
 
   const isDark = theme === "dark";
+  const shown = isDark ? darkLabel : lightLabel;
   return h(
     "button",
     {
       id: baseId,
       type: "button",
       className: join("sp-theme-toggle", className),
-      "aria-label": label,
+      // Voice control finds a button by the word on it, so that word is part of its name.
+      "aria-label": label.includes(shown) ? label : `${shown}: ${label}`,
       "aria-pressed": isDark,
       "data-theme": theme,
       onClick: toggle,
     },
-    h("span", { className: "sp-theme-toggle-label" }, isDark ? darkLabel : lightLabel),
+    h("span", { className: "sp-theme-toggle-label" }, shown),
   );
 }

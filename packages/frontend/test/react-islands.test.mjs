@@ -123,6 +123,7 @@ export function AllUi() {
   assert.match(html, /aria-pressed="true"/);
   assert.match(html, /data-theme="dark"/);
   assert.match(html, />Moon<\/span>/);
+  assert.match(html, /aria-label="Moon: Toggle theme"/);
 });
 
 test('buildReactIslands bundles React 19 islands (useContext + useReducer + npm + @spacepress/ui) with build-time renderToString SSR and Gutenberg block bundle', async (t) => {

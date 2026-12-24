@@ -98,6 +98,19 @@ const isMember = (node) => /^(Optional)?MemberExpression$/.test(node?.type ?? ''
 /** The name a member is read by, or undefined when it is worked out. */
 const named = ({ computed, property }) => computed ? unwrap(property).type === 'StringLiteral' ? unwrap(property).value : undefined : property.name;
 
+/**
+ * Marks an import that only names types with `import type`, or the code behind it could reach visitors. It stays as
+ * written when that file holds only types and no settings keep such an import: then there is nothing to send.
+ */
+function namesTypes(project, edits, { node, target }) {
+  if (node.importKind === 'type' || !isScript(target) || target.endsWith('.d.ts') || (!project.keepsTypeImports && project.onlyTypes(target))) return;
+  edits.replace(node.start, node.start + 'import'.length, 'import type');
+  const [first, second] = node.specifiers;
+  // `import type A, { B }` isn't TypeScript.
+  if (second?.type === 'ImportSpecifier' && first.type === 'ImportDefaultSpecifier') edits.replace(first.start, second.start, `{ default as ${first.local.name}, `);
+  for (const part of node.specifiers) if (part.importKind === 'type') edits.replace(part.start, part.imported.start, '');
+}
+
 /** Rewrites one browser module and queues the modules it imports. */
 export function browserModule(plan, file, { prepare } = {}) {
   if (plan.browser.has(file)) return;
@@ -126,8 +139,9 @@ export function browserModule(plan, file, { prepare } = {}) {
       if (plan.framework === 'Next.js' && isImage(item.target)) plan.images = true;
       if (isScript(item.target) && !item.typeOnly && !live(item) && /\.[cm]?tsx?$/.test(file) && item.node?.type === 'ImportDeclaration') {
         // TypeScript drops an import that nothing runs. Left in, a bundler could follow it.
-        if (item.node.specifiers.some((part) => mentions.has(part.local.name))) { if (item.node.importKind !== 'type' && project.keepsTypeImports) edits.replace(item.node.start, item.node.start + 'import'.length, 'import type'); } else { edits.remove(item.node); continue; }
+        if (item.node.specifiers.some((part) => mentions.has(part.local.name))) namesTypes(project, edits, item); else { edits.remove(item.node); continue; }
       } else if (isScript(item.target) && !item.typeOnly) browserModule(plan, item.target);
+      else if (item.node?.type === 'ImportDeclaration') namesTypes(project, edits, item);
       const target = isScript(item.target) ? item.typeOnly || !plan.browser.has(item.target) ? item.target : place(plan, item.target) : placeAsset(plan, item.target);
       // The build reads the project's own names too, so only a file that moved needs a new path.
       if ((item.source.startsWith('.') && here !== file) || target !== item.target || !project.names(item.source)) edits.replace(node.start, node.end, JSON.stringify(isScript(target) ? relativeImport(here, target) + renamed(item.target, target) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
-import { hosts, uses } from './scope.mjs';
+import { hosts, isType, uses } from './scope.mjs';
 import { stripFlow } from './types.mjs';
 import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, unwrap, walk } from './ast.mjs';
 
@@ -78,12 +78,25 @@ export class Project {
     this.base = baseUrl && posix.normalize(baseUrl);
     // `paths` here would replace the ones a shared config gives.
     if (!this.options.paths || this.json(file).compilerOptions?.paths) this.settings = { file, text: this.read(file), base: baseUrl ?? '.' };
-    // The build reads the settings nearest to each file, so any of them can keep an import that only names types.
-    const all = this.files.filter((name) => /(^|\/)[\w.-]*[jt]sconfig[\w.-]*\.json$/.test(name)).map((name) => { try { return this.settingsOf(name); } catch { return { verbatimModuleSyntax: true }; } });
+    // The build reads the settings nearest to each file that include it, which can be ones above the app. Any of
+    // them can keep an import that only names types.
+    const above = [];
+    for (let dir = this.root; dir !== dirname(dir);) { dir = dirname(dir); above.push(...['tsconfig.json', 'jsconfig.json'].map((name) => join(dir, name)).filter(existsSync)); }
+    const all = [...above, ...this.files.filter((name) => /(^|\/)[\w.-]*[jt]sconfig[\w.-]*\.json$/.test(name))].map((name) => { try { return this.settingsOf(name); } catch { return { verbatimModuleSyntax: true }; } });
     this.keepsTypeImports = [this.options, ...all].some((one) => one.verbatimModuleSyntax || one.preserveValueImports || (one.importsNotUsedAsValues && one.importsNotUsedAsValues !== 'remove'));
     return Object.entries(paths).flatMap(([pattern, targets]) =>
       targets.map((target) => ({ pattern, target: posix.normalize(posix.join(baseUrl ?? pathsFrom, target)) })))
       .sort((a, b) => b.pattern.length - a.pattern.length);
+  }
+
+  /** Whether a file holds only types, and so does every file it imports. A package other than React may hold code. */
+  onlyTypes(file, seen = new Set()) {
+    if (seen.has(file)) return true;
+    seen.add(file);
+    let module;
+    try { module = this.module(file); } catch { return false; }
+    return module.program.body.every((node) => isType(node) || (node.type === 'ImportDeclaration' && node.specifiers.length) || (/^Export(Named|All)Declaration$/.test(node.type) && (node.source || node.exportKind === 'type' || (node.declaration ? isType(node.declaration) : !node.specifiers.length))))
+      && module.imports.every((item) => item.node?.importKind === 'type' || (item.target ? isScript(item.target) && this.onlyTypes(item.target, seen) : item.source === 'react'));
   }
 
   /** Whether the browser build finds this name by itself: a path, or a name from the project's own settings. */

@@ -1794,7 +1794,25 @@ test('settings a tsconfig.json extends count, so a type never brings server code
     'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }',
   });
   const menu = async (settings, base = {}, name = '../lib/db', more = {}) => { const state = plan(await app(t, { ...files(name, base), 'tsconfig.json': JSON.stringify(settings), ...more })); assert.deepEqual(state.blocks, []); return state.files.get('parts/menu.tsx') ?? files(name, base)['parts/menu.tsx']; };
-  assert.match(await menu({ compilerOptions: {} }), /import \{ Db \}/);
+  // Code behind a type is never one setting away from visitors. A file with only types has none to send.
+  assert.match(await menu({ compilerOptions: {} }), /import type \{ Db \}/);
+  const written = async (line, more) => { const text = `"use client"; ${line} export function Menu({ db }: { db?: Db }) { return <p>{String(db)}</p>; }`; return (await menu({}, {}, undefined, { 'parts/menu.tsx': text, ...more })).includes(line); };
+  const named = 'import { Db } from "../lib/types";';
+  assert.ok(await written(named, { 'lib/types.ts': 'import { Other } from "./other"; export interface Db { other: Other }', 'lib/other.ts': 'export type Other = string;' }));
+  assert.ok(!await written(named, { 'lib/types.ts': 'import { Other } from "./other"; export interface Db { other: Other }', 'lib/other.ts': 'export const key = "TOPSECRET"; export type Other = string;' }));
+  assert.ok(await written(named, { 'lib/types.ts': 'import { ReactNode } from "react"; export interface Db { a: ReactNode }' }));
+  assert.ok(!await written(named, { 'lib/types.ts': 'export { Pool } from "pg"; export interface Db { a: 1 }' }));
+  const inline = { 'lib/db.ts': 'export default class Main {} export class Db {} export const db = "TOPSECRET";' };
+  const marked = async (line) => menu({}, {}, undefined, { ...inline, 'parts/menu.tsx': `"use client"; ${line} export function Menu({ db, main }: { db?: Db; main?: Main }) { return <p>{String(db ?? main)}</p>; }` });
+  assert.match(await marked('import { type Db } from "../lib/db";'), /import type \{ Db \} from/);
+  assert.match(await marked('import Main, { type Db } from "../lib/db";'), /import type \{ default as Main, Db \} from/);
+  // Vite also reads the settings above the app, for a file the app's own `include` leaves out.
+  const above = await mkdtemp(join(tmpdir(), 'spacepress-import-above-'));
+  t.after(() => rm(above, { recursive: true, force: true }));
+  await writeFile(join(above, 'tsconfig.json'), '{"compilerOptions":{"verbatimModuleSyntax":true}}');
+  const web = await app(t, { ...files('../lib/db', {}), 'lib/db.ts': 'export interface Db { a: 1 }', 'tsconfig.json': '{"include":["app/**/*"]}' });
+  await cp(web, join(above, 'web'), { recursive: true });
+  assert.match(plan(join(above, 'web')).files.get('parts/menu.tsx'), /import type \{ Db \}/);
   for (const [settings, base, more] of [
     [{ extends: './config/base' }, { verbatimModuleSyntax: true }],
     [{ extends: ['./config/base.json'], compilerOptions: { strict: true } }, { importsNotUsedAsValues: 'preserve' }],
@@ -1821,11 +1839,16 @@ test('`@/` stays only where the build reads it the same way', async (t) => {
 });
 
 test('code the build bundled and the import never checked stops the import', async (t) => {
-  const root = await app(t, { 'lib/db.ts': 'export const key = 1;', 'parts/menu.tsx': '"use client"; import Link from "next/link"; export function Menu() { return <Link href="/">x</Link>; }', 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' });
-  const state = plan(root);
+  const menu = await app(t, { 'lib/db.ts': 'export const key = 1;', 'parts/menu.tsx': '"use client"; import Link from "next/link"; export function Menu() { return <Link href="/">x</Link>; }', 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' });
+  const state = plan(menu);
   const at = (...files) => strangers(state, '/stage', files.map((file) => `/stage/${file}`).join('\n'));
   assert.equal(at('parts/menu.tsx', 'sp/components/islands/menu-island.tsx', 'src/spacepress/link.tsx', 'node_modules/react/index.js', 'public/spacepress-islands.x/entries/menu.mjs', 'app/logo.svg'), undefined);
   assert.equal(at('parts/menu.tsx', 'lib/db.ts').at, 'lib/db.ts');
   assert.equal(at('sp/server.ts').at, 'sp/server.ts');
   assert.match(strangers(state, '/stage', undefined).reason, /doesn't say which files it bundled/);
+  // The import writes this one itself, for links with an active class.
+  assert.equal(at('sp/app/active-links.client.ts').at, 'sp/app/active-links.client.ts');
+  const links = plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute, Link } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <Link to="/" activeProps={{ className: "bold" }}>Home</Link> });' }, start));
+  assert.deepEqual(links.blocks, []);
+  assert.equal(strangers(links, '/stage', '/stage/sp/app/active-links.client.ts'), undefined);
 });

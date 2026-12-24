@@ -302,7 +302,7 @@ pub(crate) fn build_with_options(
     };
     let previous_value;
     let mut personal_actions = Vec::new();
-    let compile_hints;
+    let mut blank_components = std::collections::BTreeSet::new();
     let (functions, source_files, slots, settled) = {
         let mut precision = compile::EffectPrecision::Fast;
         let (mut c, slots) = loop {
@@ -331,7 +331,6 @@ pub(crate) fn build_with_options(
         component_props = std::mem::take(&mut c.component_props);
         islands = std::mem::take(&mut c.islands);
         react_islands = std::mem::take(&mut c.react_islands);
-        compile_hints = std::mem::take(&mut c.hints);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
         for ((slot, name), root) in slots.iter().zip(&roots) {
@@ -364,6 +363,20 @@ pub(crate) fn build_with_options(
             }
             reached
         };
+        let component = |slot: &Slot| matches!(slot, Slot::Component { .. });
+        let islands = slots.iter().filter(|(slot, _)| component(slot));
+        let blank = c.blank_react_components(&islands.map(|(_, name)| name.as_str()).collect());
+        if !blank.is_empty() {
+            for ((slot, name), root) in slots.iter().zip(&roots) {
+                // Every component file's exports compile, used or not. Only a content block has no caller.
+                let block = &(std::rc::Rc::as_ptr(&root.closure) as usize);
+                if !component(slot) || ext.block_components.contains_key(block) {
+                    let reached = reach(name);
+                    let shown = blank.iter().filter(|(function, _)| reached.contains(*function));
+                    blank_components.extend(shown.map(|(_, hint)| hint.clone()));
+                }
+            }
+        }
         let mut handlers = Vec::new();
         // Each action: its ability's name, and every function its handler reaches.
         let app = crate::wordpress::abilities::kebab(&ext.schema.name);
@@ -428,7 +441,7 @@ pub(crate) fn build_with_options(
         let source_files = c.source_files();
         (std::mem::take(&mut c.output), source_files, slots, settled)
     };
-    ext.hints.extend(compile_hints);
+    ext.hints.extend(blank_components);
     drop(roots);
     drop(ev);
     let mut schema = std::mem::take(&mut ext.schema);

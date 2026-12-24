@@ -1729,66 +1729,113 @@ const withSyncEvent = (fn) => fn;
 }
 
 /// The loader keeps only a React component's signature, so one outside sp/components/, or exported
-/// only as the default, compiled to a function that returns null: the page rendered without it and nothing said why.
+/// only as the default, compiles to a function that returns null. That may be on purpose, or never
+/// shown, so the build says so and goes on.
 #[test]
-fn a_react_component_the_server_cannot_render_is_refused() {
-    let counter = |export: &str| {
+fn a_react_component_the_server_renders_as_nothing_gets_a_hint() {
+    let zebra = |export: &str| {
         format!(
-            "\"use client\";\nimport React, {{ useState }} from \"react\";\n{export} function Counter() {{ const [n, setN] = useState(0); return <button onClick={{() => setN(n + 1)}}>{{n}}</button>; }}\n"
+            "\"use client\";\nimport React, {{ useState }} from \"react\";\n{export} function Zebra() {{ const [n, setN] = useState(8); return <button onClick={{() => setN(n + 1)}}>{{n}}</button>; }}\n"
         )
     };
-    let page =
-        |import: &str| format!("{import}\nexport default function Page() {{ return <main><Counter /></main>; }}\n");
-    let project = |files: &[(&str, String)]| {
+    let page = |import: &str, body: &str| {
+        format!("{import}\nexport default function Page() {{ return <main>{body}</main>; }}\n")
+    };
+    let build = |files: &[(&str, &str)]| {
         let tmp = tempfile::tempdir().unwrap();
-        write_config(tmp.path(), "unbundled");
+        write_config(tmp.path(), "blank");
         for (path, text) in files {
             write(tmp.path(), path, text);
         }
-        tmp
+        let program = loader::load(&tmp.path().join("spacepress.config.ts")).unwrap();
+        pipeline::build(tmp.path(), &program, || Ok(pipeline::Previous::none()))
+            .map(|built| built.hints)
+            .map_err(|diags| render_diags(&diags, tmp.path()))
     };
-    let named = page("import { Counter } from \"../components/Counter\";");
-    compile_ok(
-        project(&[
-            ("sp/components/Counter.tsx", counter("export")),
-            ("sp/app/page.tsx", named),
-        ])
-        .path(),
-    );
+    let (named, default) = (zebra("export"), zebra("export default"));
+    let default_page = page("import Zebra from \"../components/Zebra\";", "<Zebra />");
 
-    for files in [
-        vec![
-            ("sp/app/api/Counter.tsx", counter("export")),
-            ("sp/app/page.tsx", page("import { Counter } from \"./api/Counter\";")),
-        ],
-        vec![
-            ("sp/components/Counter.tsx", counter("export default")),
-            (
-                "sp/app/page.tsx",
-                page("import Counter from \"../components/Counter\";"),
-            ),
-        ],
-        vec![("sp/app/page.tsx", counter("export default"))],
+    for (at, files) in [
+        (
+            "sp/app/api/Zebra.tsx",
+            vec![
+                ("sp/app/api/Zebra.tsx", named.as_str()),
+                (
+                    "sp/app/page.tsx",
+                    &page("import { Zebra } from \"./api/Zebra\";", "<Zebra />"),
+                ),
+            ],
+        ),
+        (
+            "sp/components/Zebra.tsx",
+            vec![
+                ("sp/components/Zebra.tsx", &default),
+                ("sp/app/page.tsx", &default_page),
+            ],
+        ),
+        ("sp/app/page.tsx", vec![("sp/app/page.tsx", default.as_str())]),
     ] {
-        let err = compile_err(project(&files).path());
+        let hints = build(&files).unwrap_or_else(|err| panic!("{at}: {err}"));
+        assert_eq!(hints.len(), 1, "{at}: {hints:?}");
         assert!(
-            err.contains("the server can't render the React component `Counter` from this file or export")
-                && err.contains("under sp/components/, export it by name"),
-            "{}: {err}",
-            files[0].0
+            hints[0].starts_with(&format!("{at}: `Zebra` renders nothing on the server"))
+                && hints[0].contains("under sp/components/, export it by name"),
+            "{at}: {hints:?}"
         );
     }
 
-    // The same mistake without React: the hook is refused, and the help names the folder.
-    let hook = counter("export").replace("React, ", "");
-    let err = compile_err(
-        project(&[
-            ("sp/app/api/Counter.tsx", hook),
-            ("sp/app/page.tsx", page("import { Counter } from \"./api/Counter\";")),
-        ])
-        .path(),
+    // No hint for one the server renders, or one only a React component's bundle needs, though the
+    // file between them compiles for the server too.
+    let apple = "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
+    let stage = |import: &str, child: &str| {
+        format!(
+            "\"use client\";\nimport React from \"react\";\n{import}\nexport function Stage() {{ return <section>{child}</section>; }}\n"
+        )
+    };
+    let stage_page = page("import { Stage } from \"../components/Stage\";", "<Stage />");
+    for files in [
+        vec![
+            ("sp/components/Zebra.tsx", named.as_str()),
+            (
+                "sp/app/page.tsx",
+                &page("import { Zebra } from \"../components/Zebra\";", "<Zebra />"),
+            ),
+        ],
+        vec![
+            ("sp/components/Zebra.tsx", &default),
+            ("sp/components/Apple.tsx", apple),
+            (
+                "sp/components/Stage.tsx",
+                &stage("import { Apple } from \"./Apple\";", "<Apple />"),
+            ),
+            ("sp/app/page.tsx", &stage_page),
+        ],
+        vec![
+            ("sp/components/Zebra.tsx", &default),
+            ("sp/components/Apple.tsx", apple),
+            (
+                "sp/components/Stage.tsx",
+                &stage("import Zebra from \"./Zebra\";", "<Zebra />"),
+            ),
+            ("sp/app/page.tsx", &stage_page),
+        ],
+    ] {
+        assert_eq!(build(&files), Ok(Vec::new()), "{files:?}");
+    }
+
+    // The same mistake without React was always refused: the help names the folder.
+    let refused = build(&[
+        ("sp/app/api/Zebra.tsx", &named.replace("React, ", "")),
+        (
+            "sp/app/page.tsx",
+            &page("import { Zebra } from \"./api/Zebra\";", "<Zebra />"),
+        ),
+    ])
+    .unwrap_err();
+    assert!(
+        refused.contains("`useState` only works in a client component") && refused.contains("under sp/components/"),
+        "{refused}"
     );
-    assert!(err.contains("under sp/components/"), "{err}");
 }
 
 /// `Apple.tsx` compiles before `Counter.tsx`: it used to get a server function that returns null for
@@ -1838,88 +1885,3 @@ fn a_refused_client_component_is_reported_once() {
     assert_eq!(err.matches("error").count(), 1, "{err}");
     assert!(err.contains("`missing` isn't"), "{err}");
 }
-
-/// A React entry bundles what it imports, so a component only it reaches needs no PHP wrapper, though
-/// the file between them compiles for the server too. Refused only where a page always renders it.
-#[test]
-fn a_react_component_is_refused_only_where_a_page_renders_it() {
-    let build = |stage: &str, page: &str| {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_config(root, "sandbox");
-        write(root, "sp/components/Zebra.tsx", ZEBRA);
-        write(root, "sp/components/Apple.tsx", APPLE);
-        write(root, "sp/components/Stage.tsx", stage);
-        write(root, "sp/app/page.tsx", page);
-        let program = loader::load(&root.join("spacepress.config.ts")).unwrap();
-        pipeline::build(root, &program, || Ok(pipeline::Previous::none()))
-            .map(|built| built.hints)
-            .map_err(|diags| render_diags(&diags, root))
-    };
-    let no_hints: Vec<String> = Vec::new();
-    for stage in [STAGE_THROUGH_WRAPPER, STAGE_DIRECT] {
-        assert_eq!(build(stage, STAGE_PAGE), Ok(no_hints.clone()), "{stage}");
-    }
-
-    let zebra = "the server can't render the React component `Zebra`";
-    let page = |body: &str| {
-        format!(
-            "import Zebra from \"../components/Zebra\";\nimport {{ Apple }} from \"../components/Apple\";\nimport {{ redirect }} from \"spacepress/app\";\nfunction Box({{ children }}: {{ children: JSX.Element }}) {{ return <div>{{children}}</div>; }}\nexport default function Page({{ params }}: {{ params: {{ slug?: string }} }}) {{ {body} }}\n"
-        )
-    };
-    for body in [
-        "return <main><Zebra /></main>;",
-        "return <main><Apple /></main>;",
-        "if (params.slug) { redirect(\"/\"); } const title = \"x\"; return <main>{title}<Zebra /></main>;",
-    ] {
-        let refused = build(STAGE_DIRECT, &page(body)).expect_err(body);
-        assert_eq!(refused.matches(zebra).count(), 1, "{body}: {refused}");
-    }
-    let beside_page = |file: &str| {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_config(root, "layouts");
-        write(root, "sp/components/Zebra.tsx", ZEBRA);
-        write(
-            root,
-            "sp/app/page.tsx",
-            "export default function Page() { return <p>Home</p>; }\n",
-        );
-        write(
-            root,
-            file,
-            "import Zebra from \"../components/Zebra\";\nexport default function File() { return <div><Zebra /></div>; }\n",
-        );
-        let program = loader::load(&root.join("spacepress.config.ts")).unwrap();
-        pipeline::build(root, &program, || Ok(pipeline::Previous::none()))
-            .map(|built| built.hints.len())
-            .map_err(|diags| render_diags(&diags, root))
-    };
-    let refused = beside_page("sp/app/layout.tsx").expect_err("the page's layout");
-    assert!(refused.contains(zebra), "{refused}");
-    // Only a failure shows this one.
-    assert_eq!(beside_page("sp/app/error.tsx"), Ok(1));
-
-    // It may show nothing, but the page may also work: say so without refusing the build.
-    for body in [
-        "return <main>{params.slug ? <Zebra /> : null}</main>;",
-        "if (params.slug) { return <Apple />; } return <main />;",
-        "return <Box><Zebra /></Box>;",
-        "redirect(\"/\"); return <Zebra />;",
-    ] {
-        let hints = build(STAGE_DIRECT, &page(body)).expect(body);
-        assert_eq!(hints.len(), 1, "{body}: {hints:?}");
-        assert!(
-            hints[0].starts_with("Zebra.tsx:3:16: ")
-                && hints[0].contains(zebra)
-                && hints[0].contains("export it by name"),
-            "{body}: {hints:?}"
-        );
-    }
-}
-
-const ZEBRA: &str = "\"use client\";\nimport React, { useState } from \"react\";\nexport default function Zebra() { const [n, setN] = useState(8); return <button onClick={() => setN(n + 1)}>Zebra{n}</button>; }\n";
-const APPLE: &str = "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div>Wrapper<Zebra /></div>; }\n";
-const STAGE_THROUGH_WRAPPER: &str = "\"use client\";\nimport React from \"react\";\nimport { Apple } from \"./Apple\";\nexport function Stage() { return <section>Parent<Apple /></section>; }\n";
-const STAGE_DIRECT: &str = "\"use client\";\nimport React from \"react\";\nimport Zebra from \"./Zebra\";\nexport function Stage() { return <section>Parent<Zebra /></section>; }\n";
-const STAGE_PAGE: &str = "import { Stage } from \"../components/Stage\";\nexport default function Page() { return <main><Stage /></main>; }\n";

@@ -468,7 +468,6 @@ impl FnCtx {
             jumps: Vec::new(),
             pending_labels: Vec::new(),
             conditional_depth: 0,
-            always_rendered: HashSet::new(),
             db_mode,
             access: None,
         }
@@ -601,8 +600,6 @@ impl DbMode {
 
 struct FnCtx {
     function: Span,
-    /// See [`always_rendered`].
-    always_rendered: HashSet<Span>,
     scopes: Vec<HashMap<String, Local>>,
     is_async: bool,
     /// `function*`: `yield` is legal and the body compiles to a PHP Generator.
@@ -705,11 +702,6 @@ pub struct Compiler<'a, 'p> {
     pub islands: Vec<crate::client_component::Analysis>,
     /// Compiled Tier 3 React 19 `"use client"` islands: (component key, namespace, optional loading policy).
     pub react_islands: Vec<(String, String, Option<String>)>,
-    /// Compiled function → the components in JSX that every call of it renders.
-    renders: HashMap<String, HashSet<String>>,
-    /// React components compiled for the server, where they render nothing: (function, refusal).
-    unrendered: Vec<(String, Diag)>,
-    pub hints: Vec<String>,
     fx: Option<FnCtx>,
     /// Inferred result type of each action handler (for the typed client).
     pub action_results: HashMap<String, Ty>,
@@ -945,9 +937,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             form_scope: None,
             islands: Vec::new(),
             react_islands: Vec::new(),
-            renders: HashMap::new(),
-            unrendered: Vec::new(),
-            hints: Vec::new(),
             source_files: sourcemaps::SourceFileTable::default(),
         }
     }
@@ -1134,66 +1123,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         stack.push(callee.clone());
                     }
                 }
-            }
-        }
-        errors
-    }
-
-    /// A React component the server can't render is an error where a page or layout always renders
-    /// it, and a hint where one may. A component only a React island imports is in its bundle.
-    fn check_unrendered(&mut self, roots: &[Root], out: &[(Slot, String)]) -> Vec<Diag> {
-        if self.unrendered.is_empty() {
-            return Vec::new();
-        }
-        let reach = |graph: &HashMap<String, HashSet<String>>, mut stack: Vec<String>| {
-            let mut seen: HashSet<String> = stack.iter().cloned().collect();
-            while let Some(f) = stack.pop() {
-                for callee in graph.get(&f).into_iter().flatten() {
-                    if seen.insert(callee.clone()) {
-                        stack.push(callee.clone());
-                    }
-                }
-            }
-            seen
-        };
-        // `error.tsx` is left out: only a failure shows it.
-        let app = self.schema.app.as_ref();
-        let routes = app
-            .into_iter()
-            .flat_map(|app| app.routes.iter().chain(&app.not_found).chain(&app.login));
-        let shown: HashSet<&String> = routes.flat_map(|r| r.page.iter().chain(&r.layouts)).collect();
-        let pages = out
-            .iter()
-            .filter(|(slot, _)| matches!(slot, Slot::AppPage { file } if shown.contains(file)));
-        let rendered = reach(&self.renders, pages.map(|(_, name)| name.clone()).collect());
-        // Every component file's exports are compiled. Only a block's is used without a caller.
-        let blocks: HashSet<&str> = (roots.iter())
-            .filter(|root| self.block_components.contains_key(&closure_key(&root.closure)))
-            .filter_map(|root| match &root.slot {
-                Slot::Component { name } => Some(name.as_str()),
-                _ => None,
-            })
-            .collect();
-        let used = out.iter().filter(|(slot, _)| match slot {
-            Slot::Component { name } => blocks.contains(name.as_str()),
-            _ => true,
-        });
-        let reached = reach(&self.calls, used.map(|(_, name)| name.clone()).collect());
-        let mut errors = Vec::new();
-        let mut unrendered = std::mem::take(&mut self.unrendered);
-        // One component may be compiled more than once: the error counts, and only once.
-        unrendered.sort_by_key(|(name, _)| !rendered.contains(name));
-        let mut seen = HashSet::new();
-        for (name, diag) in unrendered {
-            if !(rendered.contains(&name) || reached.contains(&name)) || !seen.insert(diag.span) {
-                continue;
-            }
-            if rendered.contains(&name) {
-                errors.push(diag.phase(crate::diag::Code::Compile));
-            } else {
-                let help = diag.help.unwrap_or_default();
-                self.hints
-                    .push(format!("{}: {}; {help}", crate::diag::site(diag.span), diag.message));
             }
         }
         errors
@@ -1526,7 +1455,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
         }
         errors.extend(self.check_queries(&out));
-        errors.extend(self.check_unrendered(roots, &out));
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -2018,6 +1946,28 @@ impl<'a, 'p> Compiler<'a, 'p> {
         )
     }
 
+    /// The compiled functions that stand for a React component and return null, each with a hint. The
+    /// loader keeps only the component's signature, and only `islands`, the compiled component
+    /// files' exports, render it.
+    pub(crate) fn blank_react_components(&self, islands: &HashSet<&str>) -> Vec<(&str, String)> {
+        let program = self.ev_program();
+        let blank = self.helpers.iter().filter_map(|((_, key, _), name)| {
+            let func = &self.helper_closures.get(key)?.func;
+            let module = &program.modules[func.module];
+            if !module.react_island || islands.contains(name.as_str()) {
+                return None;
+            }
+            let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path).display();
+            let hint = format!(
+                "{file}: `{}` renders nothing on the server from this file or export, except inside another React component; to show it, {}",
+                func.name.as_deref().unwrap_or("Component"),
+                self.client_component_place()
+            );
+            Some((name.as_str(), hint))
+        });
+        blank.collect()
+    }
+
     fn compile_function(
         &mut self,
         closure: &Rc<Closure>,
@@ -2031,16 +1981,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             .entry(closure_key(closure))
             .or_insert_with(|| closure.clone());
         let f = closure.func.clone();
-        // The loader keeps only a React island's signature: compiled as a server function, it
-        // returns null. `check_unrendered` decides whether a page would show that.
-        if self.ev_program().modules[f.module].react_island {
-            let component = f.name.as_deref().unwrap_or("Component");
-            let message = format!(
-                "the server can't render the React component `{component}` from this file or export, so it would show nothing"
-            );
-            let refusal = Diag::new(f.span, message).help(self.client_component_place());
-            self.unrendered.push((name.to_string(), refusal));
-        }
         if f.is_generator && !self.javascript_module(f.module) {
             return err_help(
                 f.span,
@@ -2069,7 +2009,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 )),
                 _ => None,
             },
-            always_rendered: always_rendered(&f),
             ..FnCtx::new(f.span, closure.env.clone(), f.module, db_mode)
         };
         if !f.type_params.is_empty() {
@@ -6631,9 +6570,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let uses_jobs = self.uses_jobs;
         let used_names = self.used_names.clone();
         // These records are read after compilation. Stage additions without copying the call graphs.
-        let unrendered_len = self.unrendered.len();
         let calls = std::mem::take(&mut self.calls);
-        let renders = std::mem::take(&mut self.renders);
         let ability_calls = std::mem::take(&mut self.ability_calls);
         let writes = std::mem::take(&mut self.writes);
         let personal = std::mem::take(&mut self.personal);
@@ -6642,11 +6579,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let async_cp = self.async_lowering.checkpoint();
         let built = build(self);
         self.async_lowering.restore_or_commit(async_cp, built.is_ok());
-        for (graph, prior) in [
-            (&mut self.calls, calls),
-            (&mut self.renders, renders),
-            (&mut self.ability_calls, ability_calls),
-        ] {
+        for (graph, prior) in [(&mut self.calls, calls), (&mut self.ability_calls, ability_calls)] {
             let added = std::mem::replace(graph, prior);
             if built.is_ok() {
                 for (caller, targets) in added {
@@ -6684,7 +6617,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.helper_values.retain(|k, _| helper_values.contains(k));
             self.data_helpers.retain(|k, _| data_helpers.contains(k));
             self.output.truncate(output_len);
-            self.unrendered.truncate(unrendered_len);
             self.uses.truncate(uses_len);
             self.wordpress_uses.truncate(wp_uses_len);
             self.uses_jobs = uses_jobs;
@@ -8542,10 +8474,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let checked = checked_function(f);
                 let fallback = format!("\\SpacePress\\Html::component({}, {props})", checked.php);
                 if let Some((callee_name, _)) = helper_name {
-                    if self.fx().always_rendered.contains(&span) {
-                        let renders = self.renders.entry(self.current.clone()).or_default();
-                        renders.insert(callee_name.clone());
-                    }
                     let token = self.async_lowering.next_token("JSX_COMP");
                     self.async_lowering
                         .deferred_sites
@@ -14776,40 +14704,6 @@ fn obj_values_ty(t: Option<&Ty>) -> Ty {
 /// `n` tabs of indentation.
 fn pad(n: usize) -> String {
     "\t".repeat(n)
-}
-
-/// The component elements in JSX that every completed call of `f` renders: in its only `return`,
-/// outside any condition, callback or other component's children. Not known, so empty, when a
-/// statement may end the call first (`redirect("/new")`).
-fn always_rendered(f: &Func) -> HashSet<Span> {
-    fn returns(stmts: &[Stmt]) -> bool {
-        stmts.iter().any(|s| {
-            matches!(s, Stmt::Return(..))
-                || (s.children().into_iter()).any(|c| matches!(c, crate::ir::StmtChild::Body(body) if returns(body)))
-        })
-    }
-    fn elements(e: &Expr, out: &mut HashSet<Span>) {
-        let ExprKind::Jsx(jsx) = &e.kind else { return };
-        match jsx.kind {
-            JsxKind::Component(_) => {
-                out.insert(e.span);
-            }
-            JsxKind::Intrinsic(_) | JsxKind::Fragment => jsx.children.iter().for_each(|child| elements(child, out)),
-        }
-    }
-    let mut out = HashSet::new();
-    match &f.body {
-        FnBody::Expr(e) => elements(e, &mut out),
-        FnBody::Block(stmts) => {
-            if let Some((Stmt::Return(Some(e), _), before)) = stmts.split_last()
-                && !returns(before)
-                && (before.iter()).all(|s| matches!(s, Stmt::Decl { .. } | Stmt::Func(_) | Stmt::If(_, _, None)))
-            {
-                elements(e, &mut out);
-            }
-        }
-    }
-    out
 }
 
 /// The function expression a declaration's whole initializer evaluates to, through type-only

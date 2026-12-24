@@ -1245,9 +1245,9 @@ function reactJsx() {
       // JSX with a key after a spread takes createElement from the package itself.
       handler: (code) => ({
         code: code
-          .replace(/(\bimport\s*\{[^{}]*\bas _(?:jsx|jsxs|jsxDEV|Fragment)\b[^{}]*\}\s*from\s*["'])spacepress(?=\/jsx-(?:dev-)?runtime["'])/g, '$1react')
-          .replace(/(\bimport\s*\{\s*createElement as _createElement\w*\s*\}\s*from\s*["'])spacepress(?=["'])/g, '$1react')
-          .replace(/(\b_\w+\s*=\s*require\(["'])spacepress(?=(?:\/jsx-(?:dev-)?runtime)?["']\))/g, '$1react'),
+          .replace(/(^\s*import\s*\{[^{}]*\bas _(?:jsx|jsxs|jsxDEV|Fragment)\b[^{}]*\}\s*from\s*["'])spacepress(?=\/jsx-(?:dev-)?runtime["'])/gm, '$1react')
+          .replace(/(^\s*import\s*\{\s*createElement as _createElement\w*\s*\}\s*from\s*["'])spacepress(?=["'])/gm, '$1react')
+          .replace(/(^\s*(?:var|let|const)\s+_\w+\s*=\s*require\(["'])spacepress(?=(?:\/jsx-(?:dev-)?runtime)?["']\))/gm, '$1react'),
         map: null,
       }),
     },

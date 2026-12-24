@@ -81,12 +81,13 @@ fn classify_dependencies(
                 _ => None,
             }
         });
-        for name in imports.chain(lazy).filter(|name| tspath::path_is_relative(name)) {
+        for name in imports.chain(lazy) {
             let Ok((target, _)) = resolver.resolve_module_name(name, &file, RESOLUTION_MODE_ESM, None) else {
                 continue;
             };
             let path = target.resolved_file_name;
-            if !target.is_resolved() || target.is_external_library_import || tspath::is_declaration_file_name(path) {
+            // A linked workspace package resolves to its own folder, and is the project's code.
+            if !target.is_resolved() || path.contains("/node_modules/") || tspath::is_declaration_file_name(path) {
                 continue;
             }
             let key = super::overlay_key(path, case_sensitive);

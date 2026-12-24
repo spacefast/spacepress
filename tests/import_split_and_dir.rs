@@ -1210,6 +1210,43 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     );
     cli_ok(&["check", root.to_str().unwrap()]);
 
+    // A component beside the pages whose props use React's types, and one in a linked workspace package.
+    let two = |name: &str| {
+        format!(
+            "import type {{ CSSProperties, ReactNode }} from \"react\";\nexport function {name}({{ children, style }}: {{ children?: ReactNode; style?: CSSProperties }}) {{ return <p className=\"two\" style={{style}}>{{children}}</p>; }}\n"
+        )
+    };
+    write(root, "sp/lib/Two.tsx", &two("Two"));
+    write(
+        root,
+        "packages/ui/package.json",
+        "{ \"name\": \"@w/ui\", \"type\": \"module\", \"exports\": \"./index.tsx\" }",
+    );
+    let linked = two("Linked").replace(
+        "<p className",
+        "<p onClick={(event) => event.currentTarget.focus()} className",
+    );
+    write(root, "packages/ui/index.tsx", &linked);
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(root.join("node_modules/@w")).unwrap();
+        std::os::unix::fs::symlink("../../packages/ui", root.join("node_modules/@w/ui")).unwrap();
+        write(
+            root,
+            "sp/components/Both.tsx",
+            "\"use client\";\nimport { Linked } from \"@w/ui\";\nimport { Two } from \"../lib/Two\";\nexport const islandRuntime = \"react\";\nexport function Both() { return <Linked><Two style={{ color: \"red\" }}><b>x</b></Two></Linked>; }\n",
+        );
+        cli_ok(&["check", root.to_str().unwrap()]);
+        write(root, "packages/ui/index.tsx", &linked.replace("className", "class"));
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("packages/ui/index.tsx"),
+            "{stderr}"
+        );
+        write(root, "packages/ui/index.tsx", &linked);
+    }
+
     // React's own types apply outside the app folder: `class` is a mistake there.
     write(root, "src/Field.tsx", &field.replace("className", "class"));
     let out = cli(&["check", root.to_str().unwrap()]);

@@ -467,7 +467,7 @@ test("workers, files without imports and code samples keep their meaning beside 
     import source from "./bare-file.tsx?raw";
     export function Sample() {
       const start = () => new Worker(new URL("./worker.tsx", import.meta.url), { type: "module" });
-      return <pre onClick={start}>{'import { jsx } from "spacepress/jsx-runtime"'}{source}</pre>;
+      return <pre onClick={start}>{'import { jsx as _jsx } from "spacepress/jsx-runtime"'}{source}</pre>;
     }
   `);
   await writeFile(path.join(root, 'sp/components/Bare.tsx'), '"use client"; import "./bare-file"; export function Bare() { return <b>bare</b>; }\n');
@@ -478,7 +478,7 @@ test("workers, files without imports and code samples keep their meaning beside 
   assert.match(manifest['demo/Sample'].ssr?.k ?? '', /spacepress\/jsx-runtime/);
   const built = (await readdir(path.join(root, 'public/spacepress-islands'), { recursive: true })).filter((file) => file.endsWith('.js'));
   const text = (await Promise.all(built.map((file) => readFile(path.join(root, 'public/spacepress-islands', file), 'utf8')))).join('\n');
-  const sample = 'import { jsx } from "spacepress/jsx-runtime"';
+  const sample = 'import { jsx as _jsx } from "spacepress/jsx-runtime"';
   assert.ok(text.includes(sample), 'a visitor reads the sample as written');
   assert.doesNotMatch(text.replaceAll(sample, ''), /(?:from|require\()\s*["'`]spacepress/);
 });

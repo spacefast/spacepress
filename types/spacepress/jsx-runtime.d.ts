@@ -10,11 +10,13 @@ export interface NativeProps<Props> { readonly [nativeProps]: Props }
 declare global {
   namespace React {
     interface AnchorHTMLAttributes<T> {}
+    interface CSSProperties {}
   }
 }
 type Anchor = React.AnchorHTMLAttributes<unknown>;
 export type ReactChild = Anchor[Extract<"children", keyof Anchor>];
 export type ReactElement = Extract<ReactChild, { type: unknown; props: unknown; key: unknown }>;
+type ReactStyle = [keyof React.CSSProperties] extends [never] ? never : React.CSSProperties;
 
 export namespace JSX {
   type LibraryManagedAttributes<C, P> = C extends NativeProps<infer Props> ? Props : P;
@@ -31,7 +33,9 @@ export namespace JSX {
   interface ElementChildrenAttribute {
     children: {};
   }
-  type Child = Element | ReactElement | string | number | bigint | boolean | null | undefined;
+  // React's own children too, for a component whose props use React's types. The compiler refuses the ones PHP
+  // can't render, such as a promise.
+  type Child = Element | ReactChild | string | number | bigint | boolean | null | undefined;
   type Children = Child | Children[];
   interface IntrinsicAttributes {
     key?: string | number;
@@ -43,7 +47,7 @@ export namespace JSX {
       [handler: `on${Capital}${string}`]: ((event: any) => unknown) | null | undefined;
       children?: Children;
       className?: string;
-      style?: Record<string, string | number | undefined>;
+      style?: Record<string, string | number | undefined> | ReactStyle;
       [attribute: string]: unknown;
     };
   }

@@ -14,6 +14,8 @@ namespace SpacePress\Wp;
  *   writes, and core's content abilities leave the type to the app's own abilities;
  * - the app's fields as post meta ({@see PostMeta}, registered with the app's other kinds);
  * - `post_link` builds each post's URL from the kind's `url` ({@see KindUrls});
+ * - pages keep core's controller and abilities until the app gives them, or one of their fields, a read
+ *   rule ({@see answers()});
  * - core's sitemap of posts leaves `post` out, since SpacePress's sitemap lists the kind ({@see Sitemap}).
  *
  * The app's access rules narrow core's capabilities and never widen them ({@see CoreAccess::mapMetaCap}).
@@ -21,6 +23,7 @@ namespace SpacePress\Wp;
 final class NativePosts {
 
 	public const TYPE = 'post';
+	private const PAGE = 'page';
 
 	public static function register( \SpacePress\Schema $schema ): void {
 		$native_templates = array();
@@ -55,14 +58,11 @@ final class NativePosts {
 				}
 			}
 		}
-		$kind = self::kind( $schema );
-		if ( null === $kind ) {
-			return;
-		}
+		$types = array_filter( array( self::TYPE, self::PAGE ), static fn ( string $type ): bool => self::answers( $schema, $type ) );
 		add_filter(
 			'register_post_type_args',
-			static function ( array $args, string $type ): array {
-				if ( self::TYPE !== $type ) {
+			static function ( array $args, string $type ) use ( $types ): array {
+				if ( ! in_array( $type, $types, true ) ) {
 					return $args;
 				}
 				return array(
@@ -73,27 +73,39 @@ final class NativePosts {
 			PHP_INT_MAX,
 			2
 		);
-		// Core registered `post` before this plugin loaded (create_initial_post_types runs again on init 0,
-		// and the filter above applies then): until then, its object already has the right controller.
-		$object = get_post_type_object( self::TYPE );
-		if ( $object instanceof \WP_Post_Type ) {
-			$object->rest_controller_class = PostsController::class;
-			$object->rest_controller       = null;
-			$object->show_in_abilities     = false;
+		// Core registered them before this plugin loaded (create_initial_post_types runs again on init 0,
+		// and the filter above applies then): until then, each object already has the right controller.
+		foreach ( $types as $type ) {
+			$object = get_post_type_object( $type );
+			if ( $object instanceof \WP_Post_Type ) {
+				$object->rest_controller_class = PostsController::class;
+				$object->rest_controller       = null;
+				$object->show_in_abilities     = false;
+			}
+		}
+		$native = array();
+		foreach ( $schema->collections() as $name => $spec ) {
+			if ( ( $spec['native'] ?? false ) && is_string( $spec['wp']['postType'] ?? null ) ) {
+				$native[ (string) $name ] = $spec['wp']['postType'];
+			}
+		}
+		if ( array() === $native ) {
+			return;
 		}
 		// A write through SpacePress's pipeline (its API, an action's `posts.update`) needs what core's
-		// own screens need: the app's rule runs after this and can only narrow it.
+		// own screens need for that post type: the app's rule runs after this and can only narrow it.
 		\SpacePress\Extensions::onWrite(
-			static function ( string $op, string $collection, array &$data, ?array $existing, ?\SpacePress\Viewer $viewer ) use ( $kind ): void {
-				if ( $collection !== $kind || null === $viewer ) {
+			static function ( string $op, string $collection, array &$data, ?array $existing, ?\SpacePress\Viewer $viewer ) use ( $native ): void {
+				if ( ! isset( $native[ $collection ] ) || null === $viewer ) {
 					return;
 				}
+				$can        = get_post_type_object( $native[ $collection ] )->cap;
 				$user       = (int) ( $viewer->user['id'] ?? 0 );
 				$id         = (int) ( $existing['id'] ?? 0 );
 				$publishing = ( $data['status'] ?? null ) === 'published' || ( $data['status'] ?? null ) === 'scheduled'
 				|| ( 'create' === $op && ! array_key_exists( 'status', $data ) );
 				$allowed    = match ( $op ) {
-					'create' => user_can( $user, 'edit_posts' ) && ( ! $publishing || user_can( $user, 'publish_posts' ) ),
+					'create' => user_can( $user, $can->edit_posts ) && ( ! $publishing || user_can( $user, $can->publish_posts ) ),
 					'update' => user_can( $user, 'edit_post', $id ) && ( ! $publishing || ( $existing['status'] ?? null ) === 'published' || user_can( $user, 'publish_post', $id ) ),
 					'delete' => user_can( $user, 'delete_post', $id ),
 					default => true,
@@ -103,6 +115,9 @@ final class NativePosts {
 				}
 			}
 		);
+		if ( null === self::kind( $schema ) ) {
+			return;
+		}
 		add_filter(
 			'wp_sitemaps_post_types',
 			static function ( array $types ): array {
@@ -245,10 +260,30 @@ final class NativePosts {
 		return $user > 0 && user_can( $user, 'delete' === $op ? 'delete_post' : 'edit_post', $id );
 	}
 
+	/**
+	 * Whether SpacePress's controller answers core's REST route of a native type: posts always, pages once
+	 * something of theirs has a read rule. It answers as SpacePress reads, so a page with a password is
+	 * not found without it; on a site without a rule core's own answers must not change.
+	 */
+	private static function answers( \SpacePress\Schema $schema, string $type ): bool {
+		foreach ( $schema->collections() as $spec ) {
+			if ( ( $spec['native'] ?? false ) && $type === ( $spec['wp']['postType'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Two variables.
+				return self::TYPE === $type || Listings::ruled( $spec ) || array_any( $spec['columns'], self::masked( ... ) );
+			}
+		}
+
+		return false;
+	}
+
+	/** Whether a field, or a sub-field inside it, has a read rule. */
+	private static function masked( array $def ): bool {
+		return isset( $def['access']['read'] ) || array_any( array_merge( $def['fields'] ?? array(), ...array_values( $def['layouts'] ?? array() ) ), self::masked( ... ) );
+	}
+
 	/** The app's name for WordPress's posts, when it exports them. */
 	public static function kind( \SpacePress\Schema $schema ): ?string {
 		foreach ( $schema->collections() as $name => $spec ) {
-			if ( $spec['native'] ?? false ) {
+			if ( ( $spec['native'] ?? false ) && self::TYPE === ( $spec['wp']['postType'] ?? null ) ) {
 				return (string) $name;
 			}
 		}

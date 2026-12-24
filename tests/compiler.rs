@@ -500,6 +500,119 @@ fn native_posts_run_on_wordpress() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// tests/php/native_rest_rules_test.php: core's REST routes, with a read rule on WordPress's posts and
+/// pages that answers yes or no, and with one that returns a filter for everyone but editors.
+#[test]
+fn core_rest_follows_the_read_rule() {
+    let run = |name: &str, rule: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sp")).unwrap();
+        std::fs::write(
+            dir.path().join("spacepress.config.ts"),
+            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"rest{name}\", admin: false, publicAuthors: true, xmlrpc: true }});\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("sp/schema.ts"),
+            format!("import {{ extend, f }} from \"spacepress\";\nexport const posts = extend(\"posts\", {{ access: {{ read: {rule}, purge: \"editor\" }} }});\nexport const pages = extend(\"pages\", {{ fields: {{ internal: f.text().optional().access({{ read: \"editor\" }}) }}, access: {{ read: {rule} }} }});\n"),
+        )
+        .unwrap();
+        // The app router answers a post's own address where there is an `sp/app/`, and the theme elsewhere.
+        if name == "members" {
+            std::fs::create_dir_all(dir.path().join("sp/app")).unwrap();
+            std::fs::write(
+                dir.path().join("sp/app/layout.tsx"),
+                "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <main>{children}</main>;\n}\n",
+            )
+            .unwrap();
+        }
+        let out = first().args(["build", "--quiet"]).arg(dir.path()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("php")
+            .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+            .env("SP_WP_THEMES", "1")
+            .arg(root().join("tests/php/native_rest_rules_test.php"))
+            .arg(dir.path().join("sp/dist/wp-content"))
+            .arg(name)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| run("members", "\"authenticated\""));
+        scope.spawn(|| {
+            run(
+                "filter",
+                "({ user }) => user?.role === \"editor\" || user?.role === \"admin\" ? true : { title: { ne: \"Hidden by app\" } }",
+            );
+        });
+    });
+}
+
+/// Builds an app of one `sp/schema.ts` and runs a test of tests/php on it.
+fn run_php_on_schema(name: &str, schema: &str, test: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sp")).unwrap();
+    std::fs::write(
+        dir.path().join("spacepress.config.ts"),
+        format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"{name}\", admin: false }});\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("sp/schema.ts"), schema).unwrap();
+    let out = first().args(["build", "--quiet"]).arg(dir.path()).output().unwrap();
+    assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = std::process::Command::new("php")
+        .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+        .arg(root().join("tests/php").join(test))
+        .arg(dir.path().join("sp/dist/wp-content"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{name}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// tests/php/native_writes_test.php: an app's rules never replace WordPress's capabilities for posts and
+/// pages, whichever of them it extends, in whatever order.
+#[test]
+fn native_writes_need_wordpress_capabilities() {
+    let kind = |name: &str, one: &str| {
+        format!(
+            "export const {name} = extend(\"{name}\", {{ access: {{ create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\" }} }});\nexport const add{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ title }}: {{ title: string }}) => {{ await db.{name}.create({{ title }}); return true; }});\n"
+        )
+    };
+    let (posts, pages) = (kind("posts", "Post"), kind("pages", "Page"));
+    let import = "import { extend, mutation } from \"spacepress\";\n";
+    std::thread::scope(|scope| {
+        for (name, kinds) in [
+            ("pagesonly", pages.clone()),
+            ("pagesfirst", format!("{pages}{posts}")),
+            ("postsfirst", format!("{posts}{pages}")),
+        ] {
+            scope.spawn(move || run_php_on_schema(name, &format!("{import}{kinds}"), "native_writes_test.php"));
+        }
+    });
+}
+
+/// tests/php/native_rule_relations_test.php: a rule that refuses posts linked to a row of a kind whose post
+/// type looks like an SQL alias holds in WordPress's lists too.
+#[test]
+fn a_negated_relation_hides_posts_from_lists() {
+    run_php_on_schema(
+        "rulerelations",
+        "import { collection, extend, f } from \"spacepress\";\nexport const q1_docs = collection({ title: f.text(), secret: f.boolean().default(false) }, { title: \"title\" });\nexport const posts = extend(\"posts\", { fields: { doc: f.ref(q1_docs).optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { NOT: { doc: { secret: true } } } } });\n",
+        "native_rule_relations_test.php",
+    );
+}
+
 #[test]
 fn taxonomy_sync_is_supported_with_persistent_term_identity() {
     let out = first()

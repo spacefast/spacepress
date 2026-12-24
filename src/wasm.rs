@@ -1110,6 +1110,79 @@ export const badGlobals = query({ access: "anyone" }, async () => {
             );
         }
         assert!(check(10, serde_json::Value::Null)["app"].is_string());
+        // So is one with a step that doesn't hold the definition a later step changes.
+        let create = |def: serde_json::Value| serde_json::json!({ "op": "createTable", "table": "items", "def": def });
+        let step = |op: &str, key: &str, value: serde_json::Value| serde_json::json!({ "op": op, "table": "items", "column": "day", key: value });
+        let date = serde_json::json!({ "type": "date" });
+        let table = create(serde_json::json!({ "columns": { "day": date } }));
+        let empty = create(serde_json::json!({ "columns": {} }));
+        let retire = step("retireColumn", "column", "day".into());
+        for (steps, kind, part) in [
+            (
+                vec![create(serde_json::json!({})), step("addColumn", "def", date.clone())],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![create(serde_json::json!({})), step("modifyColumn", "to", date.clone())],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![create("items".into()), retire.clone()],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![create("items".into()), step("unretireColumn", "to", date.clone())],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![
+                    create(serde_json::json!({ "columns": { "day": "date" } })),
+                    retire.clone(),
+                ],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![empty.clone(), step("addColumn", "def", "date".into()), retire.clone()],
+                "addColumn",
+                "def",
+            ),
+            (
+                vec![table.clone(), step("modifyColumn", "to", "date".into()), retire.clone()],
+                "modifyColumn",
+                "to",
+            ),
+            (
+                vec![empty, step("unretireColumn", "to", "date".into()), retire],
+                "unretireColumn",
+                "to",
+            ),
+            (
+                vec![
+                    table,
+                    step("updateTableMeta", "meta", serde_json::json!({ "columns": null })),
+                    step("addColumn", "def", date.clone()),
+                ],
+                "updateTableMeta",
+                "meta.columns",
+            ),
+        ] {
+            let refused = check(
+                80,
+                serde_json::json!({ "20261201000001_date01_default": { "version": 1, "ops": steps } }),
+            );
+            assert_eq!(
+                refused["check"]["diagnostics"][0]["message"],
+                format!(
+                    "migration `20261201000001_date01_default/ops.json` has a `{kind}` step whose `{part}` isn't a definition"
+                ),
+                "{refused}"
+            );
+        }
     }
 
     /// A hosted build can't download a family from the font CDN, so the host's check says so first.

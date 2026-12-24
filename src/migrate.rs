@@ -1218,9 +1218,11 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
 
     // A host can pass a history, so an entry can be anything, such as the file's text.
     if let Some((id, _)) = sorted.iter().find(|(_, doc)| !doc.is_object()) {
-        return Err(Diag::new(Span::NONE, format!("migration `{id}/ops.json` isn't a JSON object"))
-            .help("pass each migration as its parsed `ops.json`, not as text")
-            .code(Code::Schema));
+        return Err(
+            Diag::new(Span::NONE, format!("migration `{id}/ops.json` isn't a JSON object"))
+                .help("pass each migration as its parsed `ops.json`, not as text")
+                .code(Code::Schema),
+        );
     }
 
     // A site deployed by a pre-release compiler keys its revisions table as that compiler named it.
@@ -1255,6 +1257,23 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
         };
         for op in ops {
             let kind = op["op"].as_str().unwrap_or("");
+            // The steps below and the plan change tables and columns in place, so each must be an object.
+            let columns = |v: &Json| v.as_object().is_some_and(|c| c.values().all(Json::is_object));
+            let malformed = match kind {
+                "createTable" if !columns(&op["def"]["columns"]) => Some("def.columns"),
+                "addColumn" if !op["def"].is_object() => Some("def"),
+                "modifyColumn" | "unretireColumn" if !op["to"].is_object() => Some("to"),
+                "updateTableMeta" if !op["meta"].get("columns").is_none_or(columns) => Some("meta.columns"),
+                _ => None,
+            };
+            if let Some(part) = malformed {
+                return Err(Diag::new(
+                    Span::NONE,
+                    format!("migration `{id}/ops.json` has a `{kind}` step whose `{part}` isn't a definition"),
+                )
+                .help("pass each migration as the `ops.json` the compiler wrote, unchanged")
+                .code(Code::Schema));
+            }
             match kind {
                 "createTable" => {
                     let t = op["table"].as_str().unwrap_or("").to_string();
@@ -1316,7 +1335,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     };
-                    let cols = table_def["columns"].as_object_mut().expect("table columns object");
+                    let cols = table_def["columns"].as_object_mut().expect("checked when stored");
                     if cols.contains_key(&col) {
                         let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
@@ -1351,7 +1370,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     };
-                    let cols = table_def["columns"].as_object_mut().expect("table columns object");
+                    let cols = table_def["columns"].as_object_mut().expect("checked when stored");
                     let Some(current) = cols.get(&col) else {
                         let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(

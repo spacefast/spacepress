@@ -8459,7 +8459,7 @@ fn component_blocks_edit_in_the_block_editor() {
     // The preview is the component's HTML, its text props marked where they show.
     assert_eq!(
         seen["badgePreview"],
-        "<span class=\"badge\"><span data-sp-edit=\"label\">New</span><b> 3</b></span>"
+        "<span class=\"badge\"><sp-text data-sp-edit=\"label\">New</sp-text><b> 3</b></span>"
     );
     assert_eq!(seen["badgeFields"], serde_json::json!([1, 1]), "{seen}");
     assert_eq!(seen["badgeTyped"], "Fresh", "{seen}");

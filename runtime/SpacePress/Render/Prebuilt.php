@@ -50,6 +50,8 @@ final class Prebuilt {
 	public const BATCH = 50;
 	/** Changed paths one action rebuilds: Action Scheduler refuses more than 8000 characters of arguments. */
 	private const QUEUED = 20;
+	/** Changed paths remembered by name. A write that changes more prebuilt pages than this drops every file for one full build. */
+	private const MARKED = 500;
 	/**
 	 * A file older than this is not served; the next full build replaces it. What a page shows that
 	 * no write announces (an option, a menu, another plugin's data, the time) is never older.
@@ -1082,7 +1084,7 @@ final class Prebuilt {
 				$hit[ $path ] = true;
 			}
 		}
-		if ( $all ) {
+		if ( $all || count( $hit ) > self::MARKED ) {
 			self::forget();
 			return array();
 		}
@@ -1100,9 +1102,9 @@ final class Prebuilt {
 				}
 				// Remember the newest evicted timestamp. A slow render of an evicted
 				// path must still be rejected, even during a large bulk edit.
-				if ( count( $marks ) > 500 ) {
-					$floor = max( array_slice( $marks, 0, -499, true ) );
-					$marks = array( '' => $floor ) + array_slice( $marks, -499, null, true );
+				if ( count( $marks ) > self::MARKED ) {
+					$floor = max( array_slice( $marks, 0, 1 - self::MARKED, true ) );
+					$marks = array( '' => $floor ) + array_slice( $marks, 1 - self::MARKED, null, true );
 				}
 				update_option( self::MARKS, $marks, false );
 				foreach ( $files as $pair ) {

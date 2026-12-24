@@ -6873,6 +6873,8 @@ fn one_write_announces_its_purges_once() {
         json!({ "calls": [["/*"]], "in transaction": [false], "rebuilds": 0, "about": gone, "note": gone }),
         "{seen}"
     );
+    // So many changed prebuilt pages are one full build.
+    assert_eq!(seen["many prebuilt"], seen["too many"], "{seen}");
     // The index is read once the write is committed, so it holds what was recorded until then.
     assert!(once("recorded meanwhile").contains(&"/meanwhile/"), "{seen}");
     assert_eq!(

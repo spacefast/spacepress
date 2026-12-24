@@ -160,12 +160,12 @@ $out['limit'] = array(
 ) + $announced( $edit( 'Hello at last' ) ) + $copies();
 
 // The note's page comes last among more recorded URLs than the edge limit: it is still found.
-$record = static function ( int $rows ) use ( $wpdb, $reads, $seenAt ): void {
+$record = static function ( int $rows, string $url = '/many/%d/' ) use ( $wpdb, $reads, $seenAt ): void {
 	foreach ( array_chunk( range( 1, $rows ), 500 ) as $chunk ) {
 		$wpdb->query(
 			$wpdb->prepare(
 				"INSERT IGNORE INTO `$reads` (`kind`, `item`, `url`, `seenAt`) VALUES " . implode( ', ', array_fill( 0, count( $chunk ), '(%s, %s, %s, %s)' ) ),
-				...array_merge( ...array_map( static fn ( int $i ): array => array( 'notes', '*', "/many/$i/", $seenAt ), $chunk ) )
+				...array_merge( ...array_map( static fn ( int $i ): array => array( 'notes', '*', sprintf( $url, $i ), $seenAt ), $chunk ) )
 			)
 		);
 	}
@@ -181,10 +181,15 @@ $out['last found'] = isset( $marks['/notes/zeta'] );
 \SpacePress\Render\Prebuilt::build();
 $record( \SpacePress\Wp\Purges::PREBUILT_LIMIT + 1 );
 $out['too many'] = $announced( $edit( 'Hello from everywhere' ) ) + $copies();
+$wpdb->query( "DELETE FROM $reads WHERE url LIKE '/many/%'" );
+
+// More changed prebuilt pages than are remembered by name: one full build, not a queue of small ones.
+\SpacePress\Render\Prebuilt::build();
+$record( 501, '/notes/n%d/' );
+$out['many prebuilt'] = $announced( $edit( 'Hello from every note' ) ) + $copies();
+$wpdb->query( "DELETE FROM $reads WHERE url LIKE '/notes/n%'" );
 remove_filter( 'sp_nginx_static_mirror', '__return_true' );
 remove_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge' ) );
-
-$wpdb->query( "DELETE FROM $reads WHERE url LIKE '/many/%'" );
 
 // A page first recorded after the write read its rows, before its commit: purged too.
 $out['recorded meanwhile'] = $announced(

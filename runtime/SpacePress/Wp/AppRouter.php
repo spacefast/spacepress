@@ -2926,7 +2926,8 @@ final class AppRouter {
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
 		add_action( 'wp_head', array( ThemeStyles::class, 'global_styles' ), 2 );
 		\SpacePress\Render\Live::enqueue();
-		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );
+		$pages = array_filter( $this->app['routes'], static fn ( array $route ): bool => null !== ( $route['page'] ?? null ) );
+		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ), array_values( array_unique( array_merge( array(), ...array_values( array_map( $this->declared( ... ), $pages ) ) ) ) ) );
 		\SpacePress\Islands::registerClient();
 		\SpacePress\Islands::enqueue();
 		\SpacePress\Render\Ui::enqueue();

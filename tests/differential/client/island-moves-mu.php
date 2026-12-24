@@ -4,8 +4,9 @@ foreach ( array( 'init', 'wp_loaded' ) as $hook ) {
 	add_action(
 		$hook,
 		static function () use ( $hook ): void {
-			if ( isset( $_GET['act'] ) ) {
-				$option = 'acts_' . $hook . '_' . sanitize_key( $_GET['act'] );
+			$name = $_GET['act'] ?? $_GET['tab'] ?? null;
+			if ( null !== $name ) {
+				$option = 'acts_' . $hook . '_' . sanitize_key( $name );
 				update_option( $option, (int) get_option( $option, 0 ) + 1, false );
 			}
 		},
@@ -21,6 +22,18 @@ add_action(
 		}
 	},
 	30
+);
+// And one answers an app page's address itself.
+add_action(
+	'template_redirect',
+	static function (): void {
+		if ( 'taken' === ( $_GET['act'] ?? '' ) ) {
+			nocache_headers();
+			echo '<!doctype html><title>Taken</title><h1>Taken</h1>';
+			exit;
+		}
+	},
+	0
 );
 // A CDN plugin: script modules are served from an address of its own.
 add_filter( 'script_module_loader_src', static fn ( $src ) => str_contains( (string) $src, 'spacepress-islands' ) ? $src . '&cdn=1' : $src );

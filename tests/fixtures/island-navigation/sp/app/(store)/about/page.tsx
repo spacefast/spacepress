@@ -1,5 +1,8 @@
+import { f } from "spacepress";
 import { Counter } from "../../../components/Counter";
 import { Later } from "../../../components/Later";
+
+export const search = { from: f.text().optional() };
 
 export default function About() {
   return (

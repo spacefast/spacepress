@@ -986,35 +986,43 @@ if (typeof window !== "undefined") {
 `;
 }
 
-// The address the bundle gives an image or another file, for the build-time HTML.
-function builtAssets(root, manifest, inlined) {
-  return {
-    name: 'spacepress:built-assets',
-    enforce: 'pre',
-    load(id) {
-      if (/[?&](raw|worker|sharedworker)\b/.test(id)) return null;
-      const source = normalizePath(path.relative(root, id.replace(/[?#].*$/, '')));
-      const entry = manifest[source];
-      if (entry && !/\.(css|m?js)$/.test(entry.file)) return `export default ${JSON.stringify(`/${islandDirectory}/${entry.file}`)};`;
-      return inlined.has(source) ? `export default ${JSON.stringify(inlined.get(source))};` : null;
-    },
-  };
-}
+// An asset as an island imports it. `items.js` is code and `items.js?url` an address, so the query counts.
+const assetKey = (root, id) => {
+  const [file, query] = id.split(/\?(.*)/s);
+  return normalizePath(path.relative(root, file)) + (query ? `?${query}` : '');
+};
 
-// The files the bundle holds as data: URLs. They have no entry in the manifest.
-function inlinedAssets(root, inlined) {
+// Which modules of the bundle Vite made for an asset, and the data: URL of each one the bundle holds inside.
+// The others are files, which the manifest names. Only Vite's own answer is read, and nothing of it is run.
+function bundledAssets(root, assets) {
   return {
-    name: 'spacepress:inlined-assets',
+    name: 'spacepress:bundled-assets',
     enforce: 'post',
     transform(code, id) {
-      const data = /^export default (["'`])(data:.*)\1;?\s*$/s.exec(code);
-      if (data) inlined.set(normalizePath(path.relative(root, id.replace(/[?#].*$/, ''))), Function(`return ${data[1]}${data[2]}${data[1]}`)());
+      if (this.getModuleInfo(id)?.meta?.['vite:asset'] !== true) return null;
+      const data = /^export default ("data:(?:[^"\\]|\\.)*");?\s*$/.exec(code)?.[1];
+      assets.set(assetKey(root, id), data ? JSON.parse(data) : undefined);
       return null;
     },
   };
 }
 
-async function renderStaticSsr(root, islands, { manifest, inlined, logLevel }) {
+// The address the bundle gives an image or another file, for the build-time HTML.
+function builtAssets(root, manifest, assets) {
+  return {
+    name: 'spacepress:built-assets',
+    enforce: 'pre',
+    load(id) {
+      const key = assetKey(root, id);
+      if (!assets.has(key)) return null;
+      const file = manifest[key.split('?')[0]]?.file;
+      const address = assets.get(key) ?? (file && !/\.(css|m?js)$/.test(file) ? `/${islandDirectory}/${file}` : undefined);
+      return address === undefined ? null : `export default ${JSON.stringify(address)};`;
+    },
+  };
+}
+
+async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
   const ssrByNamespace = new Map();
@@ -1050,7 +1058,7 @@ async function renderStaticSsr(root, islands, { manifest, inlined, logLevel }) {
     },
     plugins: [
       tailwind(),
-      builtAssets(root, manifest, inlined),
+      builtAssets(root, manifest, assets),
       {
         name: 'spacepress:ssr-external-react',
         enforce: 'pre',
@@ -1318,10 +1326,10 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       if (!inputs.length) return { result, immutableFiles: [] };
       // Drawing takes private variables out of process.env, which a bundle build may need. So the two
       // take turns, and so do builds that run at once.
-      const inlined = new Map();
+      const assets = new Map();
       const turn = islandBuilds.then(async () => {
-        const built = await viteBuild({ root, output, inputs, plugins: [reactFields(), inlinedAssets(root, inlined)], logLevel });
-        return [built, await renderStaticSsr(root, islands, { manifest: built, inlined, logLevel })];
+        const built = await viteBuild({ root, output, inputs, plugins: [reactFields(), bundledAssets(root, assets)], logLevel });
+        return [built, await renderStaticSsr(root, islands, { manifest: built, assets, logLevel })];
       });
       islandBuilds = turn.catch(() => {});
       const [manifest, ssrByNamespace] = await turn;

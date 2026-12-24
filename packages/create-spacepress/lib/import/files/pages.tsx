@@ -2,7 +2,7 @@
 // Browser stand-ins for the Pages Router APIs this app used before SpacePress. Yours to edit or replace.
 import { Children, Component, createContext, isValidElement, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ComponentType, FormHTMLAttributes, ReactNode } from "react";
-import { address, mask, moves, navigate, type Address } from "./browser";
+import { address, entry, mask, moves, navigate, type Address } from "./browser";
 
 type Query = Record<string, string | string[] | undefined>;
 type Options = { shallow?: boolean; scroll?: boolean; locale?: string | false };
@@ -34,12 +34,25 @@ if (typeof window !== "undefined" && window.history.state?.spShown !== undefined
 /** The search the page reads: the address's own, or the one of the `href` shown at that address. */
 const search = (): string => window.history.state?.spMask ?? window.location.search;
 const plain = (path: string) => path.replace(/(.)\/$/, "$1");
+/** A `#` link adds an entry with no state, and the page still reads the search it is shown with. */
+let masked: { at: string; state: object } | undefined;
+function keepMask() {
+  const at = window.location.pathname + window.location.search;
+  const { state } = window.history;
+  if (state?.spShown === undefined && masked?.at === at && entry !== "traverse") window.history.replaceState(masked.state, "");
+  else masked = state?.spMask === undefined ? undefined : { at, state };
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", keepMask);
+  document.addEventListener("sp:navigated", () => { masked = undefined; keepMask(); });
+}
 /** Adds an address for the page that is open. SpacePress's router reads `spShown` on Back. */
 function stay(target: URL, url: string, replace: boolean, spMask?: string) {
   events.emit("routeChangeStart", url, { shallow: true });
   const { spMask: _was, ...state } = window.history.state ?? {};
   const spShown = state.spShown ?? window.location.pathname + window.location.search;
   window.history[replace ? "replaceState" : "pushState"]({ ...state, spShown, ...(spMask === undefined ? {} : { spMask }) }, "", target);
+  keepMask();
   for (const run of changed) run();
   events.emit("routeChangeComplete", url, { shallow: true });
 }
@@ -59,8 +72,9 @@ function go(href: Address, as: Address | undefined, options: Options | undefined
   const url = address(as ?? href);
   const target = new URL(url, window.location.href);
   const same = target.origin === window.location.origin && target.pathname.replace(/\/$/, "") === window.location.pathname.replace(/\/$/, "");
-  if (same && (options?.shallow || (target.hash && target.search === window.location.search))) {
-    stay(target, url, replace);
+  const inPage = Boolean(target.hash) && target.search === window.location.search;
+  if (same && (options?.shallow || inPage)) {
+    stay(target, url, replace, inPage ? window.history.state?.spMask : undefined);
   } else if (as === undefined || !mask.open?.(address(href), target.href, { replace })) navigate(target.href, { replace, scroll: options?.scroll });
   return Promise.resolve(true);
 }

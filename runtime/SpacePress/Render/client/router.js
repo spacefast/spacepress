@@ -229,7 +229,11 @@ const settleScroll = (href) => {
 // it is the script's again, also while an overtaken navigation still loads. The router's own arrive as `preload`.
 const added = new Set();
 let was = null;
-const states = () => new Map([...added].map((node) => [node, node.sheet?.disabled ?? false]));
+const states = () => {
+  // One that is put back into the page is added again.
+  for (const node of added) if (!node.isConnected) added.delete(node);
+  return new Map([...added].map((node) => [node, node.sheet?.disabled ?? false]));
+};
 new MutationObserver((changes) => {
   for (const change of changes) for (const node of change.addedNodes) {
     if (!/^(style|link)$/i.test(node.nodeName) || node.media === "preload") continue;
@@ -283,7 +287,7 @@ window.addEventListener("popstate", (event) => {
   pops++;
   if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;
   event.stopImmediatePropagation();
-  document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href } }));
+  document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href, back: true } }));
 }, { capture: true });
 
 // A React island's own links and `router.push()` ask for a page with a cancelable `sp:navigate` event
@@ -299,8 +303,13 @@ const visit = async ({ href, replace = false, scroll = true }) => {
   const left = pops;
   const current = () => latest() && pops === left;
   const load = () => (replace ? window.location.replace(href) : window.location.assign(href));
+  const { pathname, searchParams } = new URL(href);
   // WordPress's own files answer without asking the app. Signing out is one.
-  if (/\/wp-(admin|json|content|includes)(\/|$)|\.php$/.test(new URL(href).pathname)) return load();
+  if (/\/wp-(admin|json|content|includes)(\/|$)|\.php$/.test(pathname)) return load();
+  // Any plugin can act on a query name (`?add-to-cart=1`), and a page that can't be swapped in is asked for
+  // again. So only names the app's pages declare in `search` are fetched here.
+  const declared = getConfig("sp/router")?.search ?? [];
+  if ([...searchParams.keys()].some((name) => !declared.includes(name.split("[")[0]))) return load();
   try {
     const response = await fetch(href, { credentials: "same-origin", headers: { Accept: "text/html", "X-SP-Navigate": "1" } });
     const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();

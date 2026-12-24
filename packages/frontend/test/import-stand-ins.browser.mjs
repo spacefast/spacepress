@@ -26,8 +26,8 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
         plain: { href: "/next", replace: true, scroll: false }, hash: { href: "#here" }, away: { href: "https://other.test/x" }, tab: { href: "/next", target: "_blank" },
       };
       function Modal() {
-        const { query, pathname, asPath } = usePagesRouter();
-        return <><NextLink id="modal" href="/?postId=7" as="/post/7">modal</NextLink><i id="query">{[query.postId ?? "none", pathname, asPath].join(" ")}</i></>;
+        const { query, pathname, asPath, push } = usePagesRouter();
+        return <><NextLink id="modal" href="/?postId=7" as="/post/7">modal</NextLink><NextLink id="part" href="#part">part</NextLink><button id="push-part" onClick={() => push("#pushed")}>push</button><i id="query">{[query.postId ?? "none", pathname, asPath].join(" ")}</i></>;
       }
       export function Masked({ data }: any) { return <PageRoot json={JSON.stringify({ pageProps: data ? { a: 1 } : {}, route: "/", params: {} })} page={Modal} />; }
       export function View() {
@@ -86,10 +86,14 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   // A new fragment isn't Back: the move goes on.
   await click('as');
   await page.evaluate(async () => { const changed = new Promise((resolve) => addEventListener('hashchange', resolve, { once: true })); location.hash = 'part'; await changed; document.dispatchEvent(new CustomEvent('sp:navigated', { detail: { asked: 'http://site.test/post/7' } })); });
+  // SpacePress's router took Back, so there is no popstate.
+  await click('as');
+  await page.evaluate(() => { document.dispatchEvent(new CustomEvent('sp:navigated', { detail: { href: 'http://site.test/', back: true } })); });
   await click('shallow');
   assert.deepEqual(await page.evaluate(() => window.heard), [
     ['routeChangeStart', '/post/7', false], ['routeChangeError', '/post/7', true], ['routeChangeStart', '/pushed', false], ['routeChangeComplete', '/pushed', false],
     ['routeChangeStart', '/post/7', false], ['routeChangeComplete', '/post/7', false],
+    ['routeChangeStart', '/post/7', false], ['routeChangeError', '/post/7', true],
     ['routeChangeStart', '/?tab=1', true], ['routeChangeComplete', '/?tab=1', true],
   ]);
 
@@ -104,6 +108,15 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   };
   masks = true;
   assert.deepEqual(await masked('/masked'), []);
+  await shows('7 / /post/7');
+  // A new fragment keeps that query.
+  await page.click('#push-part');
+  await shows('7 / /post/7#pushed');
+  await page.click('#part');
+  await shows('7 / /post/7#part');
+  await page.goBack();
+  await shows('7 / /post/7#pushed');
+  await page.goBack();
   await shows('7 / /post/7');
   // Reloading opens the page of that address, and nothing of the other one is left.
   await page.reload();

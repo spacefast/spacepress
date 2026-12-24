@@ -1,7 +1,7 @@
 // Stylesheets: Tailwind 3 entry files become Tailwind 4 ones, and Sass becomes the CSS it compiles to.
 import { createRequire } from 'node:module';
-import { realpathSync } from 'node:fs';
-import { join, posix, relative } from 'node:path';
+import { readdirSync, realpathSync } from 'node:fs';
+import { dirname, join, posix, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nextFolders } from './starts.mjs';
 
@@ -11,9 +11,11 @@ export const usesTailwind3 = (text) => /@tailwind\s+(base|components|utilities)|
 /** Next.js runs Tailwind 3 only through a PostCSS config. Without one, browsers pass over its lines. */
 export function runsTailwind3(project) {
   if (!project.dependency('next') || project.manifest.postcss !== undefined) return true;
-  // It looks in the folder it runs in and the ones above.
-  const config = nextFolders(project).includes('src') ? /^(src\/)?(postcss\.config|\.postcssrc)(\.\w+)?$/ : /^(postcss\.config|\.postcssrc)(\.\w+)?$/;
-  return project.files.some((name) => config.test(name));
+  // It looks in the folder it runs in and every one above, as in a workspace.
+  for (let dir = nextFolders(project).includes('src') ? join(project.root, 'src') : project.root; ; dir = dirname(dir)) {
+    try { if (readdirSync(dir).some((name) => /^(postcss\.config|\.postcssrc)(\.\w+)?$/.test(name))) return true; } catch { /* a folder this user can't read */ }
+    if (dir === dirname(dir)) return false;
+  }
 }
 
 /** `config` is the path to the project's Tailwind config from this stylesheet's new place. */
@@ -57,7 +59,7 @@ export function convertStyle(plan, file, out, from = posix.dirname(out)) {
   } else if (/\.less$/.test(file)) plan.block(file, 'SpacePress builds plain CSS and Tailwind. Compile this stylesheet to .css first');
   if (usesTailwind3(text) && !runsTailwind3(project)) {
     text = text.replace(OLD, '');
-    plan.note(file, 'its @tailwind lines did nothing in Next.js, because the project has no PostCSS config. They were left out');
+    plan.note(file, 'its @tailwind lines did nothing in Next.js, because neither the project nor a folder above it has a PostCSS config. They were left out');
   } else if (usesTailwind3(text)) {
     const config = project.files.find((name) => /^tailwind\.config\.[cm]?[jt]s$/.test(name));
     const path = config && posix.relative(from, config);

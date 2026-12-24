@@ -1,5 +1,5 @@
 import { Alone } from "../../components/Alone";
 
 export default function Page() {
-  return <Alone name="first" items={["one", "two", "three"]} />;
+  return <Alone key="alone" name="first" items={["one", "two", "three"]} />;
 }

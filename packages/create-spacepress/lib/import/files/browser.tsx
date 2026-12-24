@@ -1,7 +1,8 @@
 /** @jsxImportSource react */
 // Browser stand-ins for the router, link and image APIs this app used before SpacePress.
 // WordPress serves every page. Links and the router show the next one without loading a new document, so
-// what the layout's components hold stays. Yours to edit or replace.
+// what the layout's components hold stays. An address with a query loads in full, unless a page declares
+// each of its names in `search`: a plugin may act on it. Yours to edit or replace.
 import { lazy, Suspense, createContext, createElement, useContext, useMemo, useSyncExternalStore } from "react";
 import type { AnchorHTMLAttributes, ComponentType, ImgHTMLAttributes, MouseEvent, ReactNode } from "react";
 
@@ -25,7 +26,7 @@ export const moves = new Set<(what: Step, address: string) => void>();
 const tell = (what: Step, url: URL) => { for (const run of moves) run(what, url.pathname + url.search + url.hash); };
 let cancel: (() => void) | undefined;
 /** A new fragment also fires `popstate`, and isn't Back or Forward. */
-let entry: string | undefined;
+export let entry: string | undefined;
 const entries = typeof window === "undefined" ? undefined : (window as unknown as { navigation?: EventTarget }).navigation;
 entries?.addEventListener("currententrychange", (event) => { entry = (event as Event & { navigationType?: string }).navigationType; });
 /** The Pages Router's: shows `href` at another address, when that is the page already open. */
@@ -38,7 +39,8 @@ export function navigate(href: string, { replace = false, scroll = true }: Move 
   if (!inPage && url.origin === here.origin) {
     cancel?.();
     const end = (what: Step) => { document.removeEventListener("sp:navigated", shown); window.removeEventListener("popstate", left); cancel = undefined; tell(what, url); };
-    const shown = (event: Event) => { if ((event as CustomEvent).detail?.asked === url.href) end("complete"); };
+    // `back`: SpacePress's router took Back, so `popstate` doesn't come here.
+    const shown = (event: Event) => { const { asked, back } = (event as CustomEvent).detail ?? {}; if (asked === url.href) end("complete"); else if (back) end("cancel"); };
     const left = (event: PopStateEvent) => { if (entries ? entry === "traverse" : event.state !== null) end("cancel"); };
     cancel = () => end("cancel");
     tell("start", url);

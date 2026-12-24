@@ -8381,7 +8381,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
-                // `key` evaluates for its effects and is then dropped, as React drops it from props.
+                // `key` evaluates for its effects and is then dropped, as React drops it from props. An island keeps it.
                 let key = match jsx.attrs.as_slice() {
                     [JsxAttr::Named { value, .. }] => {
                         let v = self.expr(value)?;
@@ -8434,7 +8434,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     )
                     .help("return JSX, a string, a number or null")
                 })?;
+                let island = matches!(self.static_receiver(callee)?, Some((_, Value::Closure(c), _))
+                    if self.ev_program().modules[c.func.module].react_island);
                 let props = match key {
+                    // An island's key goes on its element, where WordPress's router reads it.
+                    Some(key) if island => format!("\\SpacePress\\Islands::withKey({}, {key})", props.php),
                     // `[props, key][0]` evaluates both in source order and keeps the props.
                     Some(key) => format!("[{}, {key}][0]", props.php),
                     None => props.php,

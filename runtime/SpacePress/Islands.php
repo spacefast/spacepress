@@ -131,6 +131,11 @@ final class Islands {
 		return '' === $parts ? $namespace : $namespace . '-' . substr( hash( 'sha256', $parts ), 0, 12 );
 	}
 
+	/** An island's props with the author's `key`, which {@see react()} takes out again. */
+	public static function withKey( JsObject $props, mixed $key ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API.
+		return new JsObject( array( 'key' => $key ) + $props->p );
+	}
+
 	/** An island as the block editor saved it, with its {@see routerKey()}. */
 	public static function keyed( string $saved, string $namespace ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
 		if ( ! class_exists( \WP_HTML_Tag_Processor::class ) ) {
@@ -189,7 +194,10 @@ final class Islands {
 
 		// Pages with `islandRouter` islands show each other in place, so one with other props starts again, as
 		// on a page of its own: the router's edits to a list React drew could leave items in the wrong place.
-		$key   = $raw_props['key'] ?? ( true === ( $spec['router'] ?? null ) ? $props_json : null );
+		$key = $raw_props['key'] ?? null;
+		if ( true === ( $spec['router'] ?? null ) ) {
+			$key = Js::isNullish( $key ) ? $props_json : Js::str( $key ) . '|' . $props_json;
+		}
 		$attrs = array(
 			'data-sp-react-island' => $namespace,
 			'data-wp-key'          => self::routerKey( $namespace, null, $key ),

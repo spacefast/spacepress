@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -223,6 +223,21 @@ test('CSS a document writes for itself moves to the site, or is named in the rep
   assert.equal(reasons(state), '');
   assert.doesNotMatch(state.notes.map(({ reason }) => reason).join('\n'), /was left out/);
   assert.match(state.files.get('sp/app/document.css'), /^#__next \{ display: flex \}$/m);
+  // It applies where it did, and only when the document really prints it.
+  const css = async (code, more = '') => { const made = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': `import Document from "next/document"; ${more} export default class D extends Document { static async getInitialProps(ctx) { const page = await Document.getInitialProps(ctx); ${code} } }` }); return [made.files.get('sp/app/document.css'), made.notes.some(({ reason }) => /the CSS in this <style> was left out/.test(reason))]; };
+  const style = (attributes = '') => `<style ${attributes} dangerouslySetInnerHTML={{ __html: "nav { display: none }" }} />`;
+  const print = await css(`return { ...page, styles: <>{page.styles}${style('media="print"')}</> };`);
+  assert.match(print[0], /@media print \{\nnav \{ display: none \}\n\}/);
+  assert.equal(print[1], false);
+  assert.match((await css(`try { return { ...page, styles: [page.styles, ${style('nonce="a"')}] }; } finally { done(); }`, 'const done = () => {};'))[0], /^nav \{ display: none \}$/m);
+  for (const [code, more] of [
+    ['return page;', `function Unused() { return ${style()}; }`], [`if (ctx.query.print) return { ...page, styles: ${style()} }; return page;`],
+    [`return { styles: ${style()}, ...page };`], [`return { ...page, styles: ctx.query.print && ${style()} };`], [`return { ...page, styles: ${style('media={ctx.query.media}')} };`], [`return { ...page, styles: ${style('{...ctx.query}')} };`],
+  ]) {
+    const [text, noted] = await css(code, more);
+    assert.doesNotMatch(text, /nav \{/, code);
+    assert.equal(noted, true, code);
+  }
 });
 
 test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
@@ -1421,19 +1436,25 @@ test('islands with links load the router, and a page keeps the margin browsers g
   assert.equal(moves(plan(await app(t, link))), 1);
   assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
   // Browser code imports this stylesheet, so it comes before the site's own.
-  const margin = async (css, name = 'page.css') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes('margin: revert-layer');
+  const margin = async (css, name = 'page.css', want = 'margin: revert-layer') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes(want);
   for (const reset of ['* { box-sizing: border-box; margin: 0; }', ':where(*) { margin: 0 }', '@import "x.css"; *, p { margin-block: 0; margin-inline: 0; }']) assert.equal(await margin(reset), false, reset);
   for (const other of ['body { color: red; }', '/* * { margin: 0 } */ p { margin: 0; }', '@media print { * { margin: 0 } }', '.card { * { margin: 0 } }', '* { scroll-margin: 0; }', '* { margin-bottom: 0; }']) assert.equal(await margin(other), true, other);
   assert.equal(await margin('* { margin: 0; }', 'unused.css'), true);
+  // Browsers' margin comes back on the axis the styles leave alone.
+  assert.equal(await margin('* { margin-block: 0; }', 'page.css', ':where(body) { margin-inline: revert-layer; }'), true);
 });
 
 test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
   const files = { 'app/layout.tsx': `import "./globals.css"; ${layout}`, 'app/globals.css': '@tailwind base;\nbody { color: red; }', 'app/page.tsx': page };
   const without = plan(await app(t, files));
   assert.ok(!without.tailwind);
-  assert.match(without.notes.map(({ reason }) => reason).join(), /no PostCSS config/);
+  assert.match(without.notes.map(({ reason }) => reason).join(), /a PostCSS config/);
   const config = 'module.exports = { plugins: { tailwindcss: {} } };';
   assert.ok(plan(await app(t, { ...files, 'postcss.config.js': config })).tailwind);
+  // In a workspace, Next.js finds the one in a folder above the app.
+  const workspace = await app(t, { 'postcss.config.js': config });
+  await cp(await app(t, files), join(workspace, 'apps/web'), { recursive: true });
+  assert.ok(plan(join(workspace, 'apps/web')).tailwind);
   // Next.js reads one in src/ only when it runs there.
   const inSrc = async (dev) => { const root = await app(t, { 'src/app/layout.tsx': files['app/layout.tsx'], 'src/app/globals.css': files['app/globals.css'], 'src/app/page.tsx': page, 'src/postcss.config.js': config, 'package.json': JSON.stringify({ name: 'demo', scripts: { dev }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } }) }); await rm(join(root, 'app'), { recursive: true, force: true }); return Boolean(plan(root).tailwind); };
   assert.deepEqual([await inSrc('next dev src'), await inSrc('next dev')], [true, false]);

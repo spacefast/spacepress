@@ -70,8 +70,10 @@ final class Navigation {
 	 * processor seeds `core/router`'s `state.url`, enqueues the navigation animation styles and
 	 * prints the loading bar in the footer, as on a block theme's page. The page's HTML is final
 	 * already (compiled components print their own values), so it is not processed again.
+	 *
+	 * @param list<string> $search the query names the app's pages declare
 	 */
-	public static function enqueue( string $url ): void {
+	public static function enqueue( string $url, array $search = array() ): void {
 		if ( ! self::loads() || ! function_exists( 'wp_register_script_module' ) ) {
 			return;
 		}
@@ -98,6 +100,8 @@ final class Navigation {
 				'failed'    => __( 'Something went wrong sending this form. Reload the page to see whether it went through.' ),
 				// And when another form on the page was sent after it, whose answer is the one shown.
 				'overtaken' => __( 'Another form on this page was sent after this one, and its result is the one shown.' ),
+				// An island's `sp:navigate` shows an address in place only when its query has no other name.
+				'search'    => $search,
 			)
 		);
 		wp_interactivity_process_directives( self::region() . '</div>' );

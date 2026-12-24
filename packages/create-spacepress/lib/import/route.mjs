@@ -75,10 +75,12 @@ export function rootLayout(plan, api) {
   plan.files.set('sp/app/document.css', '');
 }
 
-/** Undoes WordPress's own `:where(body) { margin: 0 }`: a margin from the project's styles or their layers still wins. */
-const MARGIN = '/* WordPress removes the margin browsers give a page. This puts it back where your styles set none. */\n:where(body) { margin: revert-layer; }\n';
-/** `* { margin: 0 }` is as weak as that rule, and the stylesheets browser code imports come before it. */
-function resetsMargin({ project, browserStyles }) {
+/**
+ * Undoes WordPress's own `:where(body) { margin: 0 }`: a margin from the project's styles or their layers still wins.
+ * `* { margin: 0 }` is as weak as that rule, and the stylesheets browser code imports come before it, so it stays off.
+ */
+function bodyMargin({ project, browserStyles }) {
+  const left = new Set(['block', 'inline']);
   for (const file of browserStyles ?? []) {
     const css = project.read(file).replace(/\/\*[\s\S]*?\*\//g, '');
     let depth = 0;
@@ -87,17 +89,18 @@ function resetsMargin({ project, browserStyles }) {
     // Only whole rules at the top: one inside @media or another rule doesn't always apply to the body.
     for (const { 0: mark, index } of css.matchAll(/[{};]/g)) {
       if (mark === '{' && depth++ === 0) { selector = css.slice(from, index); from = index + 1; } else if (mark === '}' && --depth === 0) {
-        if (selector.split(',').some((one) => /^(\*|:where\((\*|body)\))$/.test(one.trim())) && /(^|[;\s])margin(-block|-inline)?\s*:/.test(css.slice(from, index))) return true;
+        if (selector.split(',').some((one) => /^(\*|:where\((\*|body)\))$/.test(one.trim()))) for (const [, axis] of css.slice(from, index).matchAll(/(?<![\w-])margin(?:-(block|inline))?\s*:/g)) { if (axis) left.delete(axis); else left.clear(); }
         from = index + 1;
       } else if (mark === ';' && !depth) from = index + 1;
     }
   }
-  return false;
+  const names = left.size === 2 ? ['margin'] : [...left].map((axis) => `margin-${axis}`);
+  return names.length ? `/* WordPress removes the margin browsers give a page. This puts it back where your styles set none. */\n:where(body) { ${names.map((name) => `${name}: revert-layer;`).join(' ')} }\n` : '';
 }
 
 export function finishDocument(plan) {
   if (!plan.files.has('sp/app/document.css')) return;
-  plan.files.set('sp/app/document.css', `/* WordPress wraps the page in one element. Let the body's own layout reach your markup. */\n.wp-site-blocks { display: contents; }\n${resetsMargin(plan) ? '' : MARGIN}/* A browser component sits in one more element. Your layout reaches what is in it. */\n[data-sp-react-island]:not([data-sp-loading]) { display: contents; }\n${[...plan.fontCss].map((rule) => `${rule}\n`).join('')}`);
+  plan.files.set('sp/app/document.css', `/* WordPress wraps the page in one element. Let the body's own layout reach your markup. */\n.wp-site-blocks { display: contents; }\n${bodyMargin(plan)}/* A browser component sits in one more element. Your layout reaches what is in it. */\n[data-sp-react-island]:not([data-sp-loading]) { display: contents; }\n${[...plan.fontCss].map((rule) => `${rule}\n`).join('')}`);
   if (plan.bodyClasses.length) plan.files.set('sp/document.ts', `import { wp } from "spacepress/server/wp";\n\nexport const bodyClass = wp.filter("body_class", (_ctx, classes: string[]) => [...classes, ${[...new Set(plan.bodyClasses)].map((name) => JSON.stringify(name)).join(', ')}]);\n`);
   if (plan.activeLinks) {
     plan.files.set('sp/app/active-links.client.ts', `// Marks links to the current page, as the router's activeProps did.

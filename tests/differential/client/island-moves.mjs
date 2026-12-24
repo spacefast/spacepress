@@ -14,7 +14,8 @@ const open = async (page, path) => {
   await page.evaluate(() => {
     window.mark = true;
     window.moved = 0;
-    document.addEventListener("sp:navigated", () => { window.moved++; });
+    window.backs = 0;
+    document.addEventListener("sp:navigated", ({ detail }) => { window.moved++; if (detail.back) window.backs++; });
   });
 };
 const go = (page, href) => page.evaluate((to) => !document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: to } })), href);
@@ -50,7 +51,7 @@ cases.sameByLink = async (page) => {
   await open(page, "/words/");
   await page.click("#to-styled");
   await moved(page, 1);
-  await page.waitForSelector("#made", { state: "attached" });
+  await page.waitForSelector("#made-styled", { state: "attached" });
   await page.click("#to-styled");
   await moved(page, 2);
   return [await color(page), await page.evaluate(() => window.mark)];
@@ -94,7 +95,7 @@ cases.themeAfterSlow = async (page) => {
   await slow.asked;
   await page.click("#to-styled");
   await heading(page, "Styled");
-  await page.waitForSelector("#made", { state: "attached" });
+  await page.waitForSelector("#made-styled", { state: "attached" });
   await settledFrames(page);
   await page.evaluate(() => { document.getElementById("dark").sheet.disabled = false; document.getElementById("light").sheet.disabled = true; });
   await slow.release();
@@ -117,6 +118,39 @@ cases.themeBeforeSlow = async (page) => {
   await heading(page, "Styled");
   await settled(page);
   return [await themesOff(page), await at(page)];
+};
+// A click on the page that has just been drawn, before WordPress's router says that its navigation ended.
+cases.themeAtOnce = async (page) => {
+  await open(page, "/styled/");
+  await addThemes(page);
+  await page.evaluate(() => {
+    new MutationObserver((_, observer) => {
+      if (document.querySelector("h1")?.textContent !== "Words") return;
+      observer.disconnect();
+      document.getElementById("to-styled").click();
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    document.getElementById("to-words").click();
+  });
+  await moved(page, 2);
+  await settled(page);
+  return [await themesOff(page), await color(page), await at(page)];
+};
+// A stylesheet a script took out of the page isn't held for the life of the document.
+cases.released = async (page) => {
+  await open(page, "/styled/");
+  await page.evaluate(async () => {
+    const style = document.createElement("style");
+    document.head.append(style);
+    window.gone = new WeakRef(style);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    style.remove();
+  });
+  await go(page, "/words/");
+  await moved(page, 1);
+  await settled(page);
+  const session = await page.context().newCDPSession(page);
+  await session.send("HeapProfiler.collectGarbage");
+  return page.evaluate(() => window.gone.deref() === undefined);
 };
 // Without the Navigation API, Back onto an entry `location.hash` made is still Back.
 cases.fragmentBack = async (page) => {
@@ -175,7 +209,7 @@ const back = (start, test) => async (page) => {
   return at(page);
 };
 cases.backByLink = back((page) => page.click("#to-words"), words);
-cases.backByIsland = back((page) => go(page, "/words/"), words);
+cases.backByIsland = async (page) => [await back((page) => go(page, "/words/"), words)(page), await page.evaluate(() => window.backs)];
 // The page's HTML is in, and its stylesheet isn't.
 cases.backAtStyles = back((page) => go(page, "/late/"), (address) => address.pathname.endsWith("/late.css"));
 // The page's HTML is in, and WordPress's router isn't.
@@ -194,11 +228,11 @@ cases.backAtRouter = async (page) => {
 cases.acts = async (page) => {
   const seen = {};
   const count = async (name) => (await fetch(`${url}/?acts=${name}`)).json();
-  for (const [name, path] of [["nothing", "/no-such-page/"], ["handler", "/api/hello"], ["archive", "/?tag=x&"], ["missing", "/item/9/"], ["page", "/item/1/"]]) {
+  // `/item/[id]` declares `tab`. A plugin answers `act=taken` with a page of its own.
+  for (const [name, path] of [["nothing", "/no-such-page/?tab="], ["handler", "/api/hello?tab="], ["archive", "/?tag=x&tab="], ["missing", "/item/9/?tab="], ["page", "/item/1/?tab="], ["unknown", "/item/1/?act="], ["taken", "/item/1/?act="]]) {
     await open(page, "/styled/");
-    const address = `${path}${path.includes("?") ? "" : "?"}act=${name}`;
-    await go(page, address);
-    await page.waitForFunction((want) => location.search.includes(want), `act=${name}`);
+    await go(page, path + name);
+    await page.waitForFunction((want) => location.search.endsWith(want), `=${name}`);
     await settled(page);
     seen[name] = [...await count(name), await page.evaluate(() => window.mark === true)];
   }

@@ -1,4 +1,4 @@
-// Usage: node live-rows.mjs <site url> </queue, /plain, /panels or /turns>   (served with SP_SERVE_MU=live-regions-mu.php)
+// Usage: node live-rows.mjs <site url> </queue, /plain, /panels, /turns or /react>   (served with SP_SERVE_MU=live-regions-mu.php)
 // Rows of records inside `<Live>` in Chromium (tests/app_router.rs `live_rows_*`), each with a `<Link>`,
 // a form that edits the record and one that removes it. /queue also has a component in each row, whose
 // text WordPress's router may have to draw; /plain has none; in /panels the row's form is inside it. Another visitor renames, removes and adds
@@ -189,6 +189,44 @@ const turns = async () => {
     await page.fill(".refused textarea", "mine");
     return [refused, await saved(page, page.locator(".refused"))];
   });
+  await scenario("refused text after another record's change, then cleared", async (page, [a]) => {
+    const text = () => page.inputValue(".refused textarea");
+    await page.fill(".refused textarea", "much too long");
+    await saved(page, page.locator(".refused"));
+    await rename(a, "A2");
+    await page.waitForTimeout(100);
+    await ask(page);
+    await page.waitForFunction(() => document.querySelector(".ticks").textContent.startsWith("A2"));
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    const kept = await text();
+    await page.fill(".refused textarea", "");
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    await page.fill(".refused textarea", "for D");
+    return [kept, await saved(page, page.locator(".refused"))];
+  });
+  await scenario("records ticked in a list", async (page, [a, b]) => {
+    await page.check(`.ticks [value="${b}"]`);
+    await remove(a);
+    await write({ op: "add", name: "D" });
+    await count(page, 3);
+    return (await saved(page, page.locator(".ticks"))).endsWith(`ticked ${b}`);
+  });
+  await scenario("a field outside its form", async (page) => {
+    await page.fill(".outside", "mine");
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    return saved(page, page.locator(".tied"));
+  });
+  await scenario("a component's own hidden field, after an update", async (page) => {
+    await page.locator(".rated [type=button]").click();
+    await page.waitForFunction(() => document.querySelector(".rated [name=name]").value === "4 stars");
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    await write({ op: "add", name: "E" });
+    await count(page, 5);
+    return saved(page, page.locator(".rated"));
+  });
   await scenario("a component's own hidden field, sent twice", async (page) => {
     await page.locator(".rated [type=button]").click();
     await page.waitForFunction(() => document.querySelector(".rated [name=name]").value === "4 stars");
@@ -197,7 +235,30 @@ const turns = async () => {
   });
 };
 
-const only = { "/panels": panels, "/turns": turns }[path];
+// /react: the form has a React component that writes a hidden field.
+const react = async () => {
+  await scenario("stars chosen before two updates", async (page) => {
+    const stars = (n) => page.waitForFunction((n) => document.querySelector("form [name=name]").value === n, `${n} stars`, { timeout: 10000 });
+    await page.waitForSelector("[data-sp-react-island][data-sp-hydrated='1']");
+    await page.click("form [type=button]");
+    await stars(4);
+    for (const [name, rows] of [["D", 4], ["E", 5]]) {
+      await write({ op: "add", name });
+      await ask(page);
+      await page.waitForFunction((n) => document.querySelectorAll("main li").length === n, rows, { timeout: 10000 });
+      await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    }
+    const kept = await page.inputValue("form [name=name]");
+    await page.click("form [type=button]");
+    await stars(8);
+    const answered = page.waitForResponse((r) => r.url().includes("/actions/rename"));
+    await page.click("form [type=submit]");
+    await answered;
+    return [kept, (await write({ op: "list" })).join()];
+  });
+};
+
+const only = { "/panels": panels, "/turns": turns, "/react": react }[path];
 if (only) {
   try {
     await only();

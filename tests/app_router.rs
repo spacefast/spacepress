@@ -5798,6 +5798,11 @@ fn drive_live_regions(tag: &str, script: &str, args: &[&str]) -> serde_json::Val
     require_playwright();
     let project = fixture("live-regions", tag);
     build(&project);
+    serve_live_regions(project, script, args)
+}
+
+/// Serves a built copy of the live-regions fixture to `script`, and what the script printed.
+fn serve_live_regions(project: PathBuf, script: &str, args: &[&str]) -> serde_json::Value {
     let mut server = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/serve_built.php"))
@@ -5973,7 +5978,8 @@ fn live_rows_keep_what_a_visitor_is_doing() {
 
 /// Rows keyed by their place, rows with no key, and a form about the newest record: what a visitor
 /// typed for one record is saved to that record after others come and go, also when the button or a select
-/// names it, or the action refused it first. A component's own hidden field keeps its value.
+/// names it, or the action refused it first. Ticks stay on their records, and a component's own hidden
+/// field keeps its value.
 #[test]
 fn live_forms_save_to_the_record_they_were_typed_for() {
     assert_eq!(
@@ -5987,8 +5993,85 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
             "a reply whose button names the record": "A,B,mine,D",
             "a reply to a chosen record that goes": "A,B",
             "a refused reply, corrected after a newer record": ["A,B,C", "A,B,mine,D"],
+            "refused text after another record's change, then cleared": ["much too long", "A2,B,C,for D"],
+            "records ticked in a list": true,
+            "a field outside its form": "A,B,mine,D",
+            "a component's own hidden field, after an update": "4 stars,B,C,D,E",
             "a component's own hidden field, sent twice": "4 stars,B,C",
         })
+    );
+}
+
+/// A React component in a `<Live>` form: the field it writes keeps its value while WordPress's router
+/// draws rows that come and go, and the component goes on from there.
+#[test]
+fn live_forms_keep_what_a_react_component_holds() {
+    require_playwright();
+    let project = fixture("live-regions", "react");
+    for file in ["package.json", "package-lock.json"] {
+        std::fs::copy(
+            root().join("tests/fixtures/react-islands").join(file),
+            project.join(file),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        project.join("sp/components/Stars.tsx"),
+        r#""use client";
+import { useState } from "react";
+export const islandRuntime = "react";
+export function Stars() {
+  const [stars, setStars] = useState(0);
+  return <span><input type="hidden" name="name" value={`${stars} stars`} /><button type="button" onClick={() => setStars(stars + 4)}>More</button></span>;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join("sp/app/react")).unwrap();
+    std::fs::write(
+        project.join("sp/app/react/page.tsx"),
+        r#"import { db } from "spacepress/server";
+import { Live } from "spacepress/app";
+import { rename } from "../../actions";
+import { Stars } from "../../components/Stars";
+export default async function Page() {
+  const all = await db.signatures.list({ orderBy: { id: "asc" } });
+  return (
+    <main>
+      <Live id="react">
+        <ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul>
+        <form action={rename}>
+          <input type="hidden" name="id" value={all[0]?.id ?? 0} />
+          <Stars />
+          <button type="submit">Rate</button>
+        </form>
+      </Live>
+    </main>
+  );
+}
+"#,
+    )
+    .unwrap();
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        serve_live_regions(project, "live-rows.mjs", &["/react"]),
+        serde_json::json!({ "errors": [], "stars chosen before two updates": ["4 stars", "8 stars,B,C,D,E"] })
     );
 }
 

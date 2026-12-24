@@ -12,6 +12,11 @@ export const shorten = mutation({ access: "anyone" }, async ({ db }, { id, name 
   await db.system.signatures.update(id, { name });
   return id;
 });
+// Names the records the visitor ticked.
+export const tick = mutation({ access: "anyone" }, async ({ db }, { ids }: { ids?: string[] }) => {
+  await db.system.signatures.create({ name: `ticked ${(ids ?? []).join("+")}` });
+  return 1;
+});
 export const remove = mutation({ access: "anyone" }, async ({ db }, { id }: { id: number; note?: string }) => {
   await db.system.signatures.delete(id);
   return id;

@@ -30,17 +30,21 @@ let islandEpoch = 0;
 // like any other element.
 const isRouterElement = (el) => el.getAttribute("data-wp-interactive") === "sp/router";
 
+// `form.id` is the field named "id" when the form has one.
+const idOf = (el) => el.getAttribute("id");
+
+// The roots of components that run in the browser, WordPress's and React's.
+const COMPONENTS = '[data-wp-interactive]:not([data-wp-interactive="sp/router"]), [data-sp-react-island]';
+
 // Pairs each component island under `root` with its HTML in the answer `incomingRoot`, in order.
 function rememberIslands(root, incomingRoot) {
   const queues = new Map();
-  for (const el of root.querySelectorAll("[data-wp-interactive]")) {
-    if (isRouterElement(el)) continue;
+  for (const el of root.querySelectorAll(COMPONENTS)) {
     const key = islandIdentityKey(el, islandContext(el));
     if (queues.has(key)) queues.get(key).push(el);
     else queues.set(key, [el]);
   }
-  for (const el of incomingRoot.querySelectorAll("[data-wp-interactive]")) {
-    if (isRouterElement(el)) continue;
+  for (const el of incomingRoot.querySelectorAll(COMPONENTS)) {
     const kept = queues.get(islandIdentityKey(el, el.getAttribute("data-wp-context")))?.shift();
     if (kept) serverIslands.set(kept, el);
   }
@@ -49,18 +53,22 @@ function rememberIslands(root, incomingRoot) {
 const FORM_ERROR = "data-sp-form-error"; // router.js's message on a form it couldn't send
 const FIELDS = "input:not([type=hidden]), textarea, select";
 
-// What a field holds now, and what it held when the server's HTML was loaded.
+const chosen = (options) => JSON.stringify(options.map((o) => o.value));
+
+// What a field holds now, and what it held when the server's HTML was loaded. The browser fills in what
+// the server left out: a select's first option, the middle of a range.
 function fieldState(el) {
+  if (el.tagName === "SELECT") {
+    const options = [...el.options];
+    const written = options.filter((o) => o.defaultSelected);
+    const first = el.multiple || el.size > 1 ? [] : options.filter((o) => !o.disabled).slice(0, 1);
+    return { now: chosen(options.filter((o) => o.selected)), served: chosen(written.length ? written : first) };
+  }
   if (el.type === "checkbox" || el.type === "radio") return { now: el.checked, served: el.defaultChecked };
-  const chosen = (select, on) => JSON.stringify([...select.options].filter(on).map((o) => o.value));
-  const read = (field) => (field.tagName === "SELECT" ? chosen(field, (o) => o.selected) : field.value);
-  const now = read(el);
-  const written = el.tagName === "SELECT" ? chosen(el, (o) => o.defaultSelected) : el.defaultValue;
-  if (now === written) return { now, served: written };
-  // The browser fills in what the server left out: a select's first option, the middle of a range.
+  if (el.value === el.defaultValue) return { now: el.value, served: el.value };
   const fresh = document.createElement("template");
   fresh.innerHTML = el.outerHTML;
-  return { now, served: read(fresh.content.firstElementChild) };
+  return { now: el.value, served: fresh.content.firstElementChild.value };
 }
 
 // Gives `el` the server's own state from its counterpart in the answer, then what was typed, if any.
@@ -79,12 +87,13 @@ function setField(el, from, typed) {
   }
 }
 
-// Whether `el` is the form's own, not one a component inside the form may set. SpacePress's own
-// components only show what the server wrote in them.
-const isOwn = (form, el) => {
-  const island = el.closest('[data-wp-interactive]:not([data-wp-interactive="spacepress/ui"])');
-  return !island || island === form || !form.contains(island);
+// The component in the form that may set `el`, if any. SpacePress's own components only show what the
+// server wrote in them.
+const componentOf = (form, el) => {
+  const root = el.closest('[data-sp-react-island], [data-wp-interactive]:not([data-wp-interactive="spacepress/ui"], [data-wp-interactive="sp/router"])');
+  return root && form.contains(root) ? root : null;
 };
+const isOwn = (form, el) => !componentOf(form, el);
 
 const NAMES_RECORD = /^(id|key|slug|uuid)$/;
 const NAMES_A_RECORD = /[_-]id$|[a-z]I[dD]$/;
@@ -94,7 +103,7 @@ const CHANGES_WITH_IT = /version|revision|status|state|updated|modified|etag/i;
 // What tells a form apart: `exact` is where it posts with its hidden and read-only fields and its named
 // buttons, or without any of those, the values the server gave its fields. `about` keeps only its id, or
 // without one everything that isn't a version or a status, for when the others change with the record.
-// `place` is where it is on the page and what it asks for, and `spot` the same whatever its buttons say.
+// `spot` is where it is on the page and what it asks for, however many rows of that it has.
 // The runtime's own fields (`_sp_form` counts forms down the page) and WordPress's nonce say nothing about it.
 function formRecord(form) {
   const own = (selector) => [...form.querySelectorAll(selector)].filter((el) => el.name && isOwn(form, el) && !RUNTIME_FIELD.test(el.name));
@@ -105,16 +114,17 @@ function formRecord(form) {
   const ids = [NAMES_RECORD, NAMES_A_RECORD].map((names) => all.filter(([name]) => names.test(name))).find((found) => found.length > 0);
   const action = form.getAttribute("action");
   const row = rowKey(form);
+  const asks = new Set(own("input, textarea, select, button").map((el) => `${el.type} ${el.name.replace(/\d+/g, "#")}`));
+  const path = [];
+  for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = el.parentElement) path.push(el.tagName);
   const exact = JSON.stringify([action, all, plain && row]);
-  const spot = [action, row, all.map(([name]) => name), own(FIELDS).map((el) => [el.type, el.name])];
   return {
     form,
-    named: ids !== undefined,
+    row,
     exact,
     own: JSON.stringify([exact, row]),
     about: JSON.stringify([action, ids ?? all.filter(([name]) => !CHANGES_WITH_IT.test(name))]),
-    place: JSON.stringify([spot, buttons]),
-    spot: JSON.stringify(spot),
+    spot: JSON.stringify([action, row, path, [...asks].sort()]),
   };
 }
 
@@ -143,46 +153,63 @@ function taker(list) {
 // Pairs each of the forms in an answer with the held form about the same record, as its `was`.
 function pairForms(held, next) {
   const { taken, take, same, alike } = taker(held);
-  for (const f of next) f.was = same(f);
-  for (const f of next) f.was ??= alike(f);
-  // Else the form at the same count, when as many are alike as before. Forms in one place that name records
-  // are about others now, unless there is only one: a message box that carries the last id, or a row's
-  // with an id we don't know.
-  for (const key of ["about", "place", "spot"]) {
-    const before = grouped(held, key);
-    for (const [value, forms] of grouped(next, key)) {
-      const was = before.get(value);
-      if (was?.length !== forms.length || (key !== "about" && forms.length > 1 && forms[0].named)) continue;
-      forms.forEach((f, i) => { if (!f.was && !taken.has(was[i])) f.was = take(was[i]); });
-    }
+  const [before, after] = [held, next].map((list) => ["about", "spot"].map((key) => grouped(list, key)));
+  // What a component or a chosen file holds can't be moved to another element: such a form stays in place.
+  for (const h of held) {
+    if (!h.edited || !h.fixed) continue;
+    const f = after[1].get(h.spot)?.[before[1].get(h.spot).indexOf(h)];
+    if (f && !f.was) f.was = take(h);
   }
-}
-
-// Whether the visitor has put something in the held form that isn't sent yet: typed it, had it refused
-// (the server then wrote it back into the form), or set it with a component.
-function isEdited({ form, fields }) {
-  if (form.getAttribute("data-sp-form-state") === "error" || fields.some((x) => !x.fixed && x.now !== x.served)) return true;
-  const hidden = (el) => [...el.querySelectorAll('input[type="hidden"]')].map((x) => x.value).join("\n");
-  return [...form.querySelectorAll("[data-wp-interactive]")].some((el) => serverIslands.has(el) && hidden(el) !== hidden(serverIslands.get(el)));
-}
-
-// Whether the form `next` can still hold what the form `form` does: the fields it has, the options chosen.
-function fits(form, next) {
-  const theirs = [...next.querySelectorAll(FIELDS)];
-  const picks = (el) => el.type === "checkbox" || el.type === "radio";
-  return [...form.querySelectorAll(FIELDS)].filter((el) => el.name && isOwn(form, el) && (!picks(el) || el.checked)).every((el) => {
-    const same = theirs.filter((x) => x.name === el.name && x.type === el.type && (!picks(el) || x.value === el.value));
-    if (el.tagName !== "SELECT") return same.length > 0;
-    return [...el.selectedOptions].every((o) => same.some((x) => [...x.options].some((y) => y.value === o.value)));
+  // Two forms can come to name one record: each stays where it is.
+  for (const [spot, forms] of after[1]) {
+    forms.forEach((f, i) => {
+      const was = before[1].get(spot)?.[i];
+      if (!f.was && was?.own === f.own && !taken.has(was)) f.was = take(was);
+    });
+  }
+  for (const f of next) f.was ??= same(f);
+  for (const f of next) f.was ??= alike(f);
+  // Else the form at the same count: a message box that carries the last id, a row whose version changed.
+  after.forEach((groups, n) => {
+    for (const [value, forms] of groups) {
+      const was = before[n].get(value) ?? [];
+      // Rows with other keys are other records, also when their forms share an id.
+      const one = forms.length === 1 && was.length === 1;
+      forms.forEach((f, i) => { if (!f.was && was[i] && (one || was[i].row === f.row) && !taken.has(was[i])) f.was = take(was[i]); });
+    }
   });
 }
 
-// Replaces the form `next` in an answer with the one on the page, as the server wrote it.
-function keepForm(next, form) {
+const stateOf = (component) => [...component.querySelectorAll("input, textarea, select")].map((el) => (el.type === "hidden" ? el.value : fieldState(el).now)).join("\n");
+const components = new WeakMap(); // a component in a form -> what its fields held before the visitor used it
+
+// A component may set its fields by itself when it starts. Only what changes after the visitor used it is theirs.
+function noteUse(event) {
+  if (!event.target?.closest?.("form")) return;
+  for (let el = event.target.closest(COMPONENTS); el; el = el.parentElement?.closest(COMPONENTS)) {
+    if (!components.get(el)?.used) components.set(el, { state: stateOf(el), used: event.type !== "focusin" });
+  }
+}
+
+// Whether the visitor has put something in the form that isn't sent yet: typed or chose it, set it with
+// a component, had it refused (the server then wrote it back into the form), or couldn't send it.
+function isEdited(form) {
+  if (form.querySelector(`:scope > [${FORM_ERROR}]`)) return true;
+  const own = [...form.elements].filter((el) => el.matches(FIELDS) && !el.readOnly && isOwn(form, el));
+  const texts = own.filter((el) => el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(checkbox|radio|range|color|file)$/.test(el.type)));
+  if (form.getAttribute("data-sp-form-state") === "error") return texts.length === 0 || texts.some((el) => el.value !== "");
+  return own.some((el) => (el.type === "file" ? el.value !== "" : fieldState(el).now !== fieldState(el).served))
+    || [...form.querySelectorAll(COMPONENTS)].some((el) => components.get(el)?.used && components.get(el).state !== stateOf(el));
+}
+
+const keptForms = new WeakMap(); // a form in an answer -> the form on the page it is a copy of, which stays as it is
+
+// Puts a copy of `form`, as the server wrote it, in the place of `next` in an answer.
+function keepForm(next, form, answer) {
   const copy = form.cloneNode(true);
-  const islands = (root) => [...root.querySelectorAll("[data-wp-interactive]")];
-  const live = islands(form);
-  islands(copy).forEach((el, i) => {
+  const inside = (root) => [...root.querySelectorAll(COMPONENTS)];
+  const live = inside(form);
+  inside(copy).forEach((el, i) => {
     const server = serverIslands.get(live[i]);
     if (server && copy.contains(el)) el.replaceWith(server.cloneNode(true));
   });
@@ -192,14 +219,20 @@ function keepForm(next, form) {
   // Where the form is on the page, and WordPress's nonce, are the answer's.
   if (next.hasAttribute("data-wp-key")) copy.setAttribute("data-wp-key", next.getAttribute("data-wp-key"));
   else copy.removeAttribute("data-wp-key");
-  for (const el of copy.querySelectorAll('input[type="hidden"]')) {
-    const from = RUNTIME_FIELD.test(el.name) && [...next.elements].find((x) => x.name === el.name);
-    if (from) el.setAttribute("value", from.value);
+  for (const from of next.querySelectorAll('input[type="hidden"]')) {
+    if (!RUNTIME_FIELD.test(from.name)) continue;
+    for (const el of [...copy.querySelectorAll('input[type="hidden"]'), ...form.querySelectorAll('input[type="hidden"]')]) {
+      if (el.name === from.name) el.setAttribute("value", from.value);
+    }
   }
+  // Its fields and buttons elsewhere on the page name it by its id.
+  if (idOf(next) && idOf(form)) for (const el of answer.querySelectorAll(`[form="${CSS.escape(idOf(next))}"]`)) el.setAttribute("form", idOf(form));
   next.replaceWith(copy);
+  keptForms.set(copy, form);
+  return copy;
 }
 
-const holdField = (el) => ({ el, name: el.name, type: el.type, fixed: el.readOnly === true, ...fieldState(el) });
+const holdField = (el) => ({ el, name: el.name, type: el.type, value: el.getAttribute("value"), ...fieldState(el) });
 
 // Puts back what was typed into `el`; else, with `reset`, it shows what the server sent.
 function restoreField(el, from, was, reset) {
@@ -209,7 +242,8 @@ function restoreField(el, from, was, reset) {
     return;
   }
   if (!same(from)) return;
-  const keep = same(was) && was.now !== was.served;
+  const tick = el.type === "checkbox" || el.type === "radio";
+  const keep = same(was) && was.now !== was.served && (!tick || was.value === from.value);
   if (keep || reset) setField(el, from, keep ? was.now : undefined);
 }
 
@@ -217,24 +251,33 @@ function restoreField(el, from, was, reset) {
  * Rows are patched by position, so once one goes, a form element can belong to the next record. Call
  * this before a patch, and its `restore` after: what the visitor typed, the focus and a failed submit's
  * message are then with the record they were about, or gone with it. A form the visitor has filled in
- * stays whole in `answer` when the server would now make it about something else, so it is sent for
- * the record it was filled in for. `swapped` says WordPress's router drew the region, which resets
- * fields it redraws and takes a moment, so typing in the meantime counts.
+ * stays as it is until it is sent, so it is sent for the record it was filled in for. `swapped` says
+ * WordPress's router drew the region, which resets fields it redraws and takes a moment, so typing in
+ * the meantime counts.
  */
 function holdForms(target, answer) {
   const focused = target.contains(document.activeElement) ? document.activeElement : null;
   const held = [...target.querySelectorAll("form")].map((form) => ({
     ...formRecord(form),
-    fields: [...form.querySelectorAll(FIELDS)].map((el) => ({ ...holdField(el), focused: el === focused })),
+    fields: [...form.querySelectorAll(FIELDS)].map(holdField),
+    edited: isEdited(form),
+    fixed: [...form.querySelectorAll('[type="file"]')].some((el) => el.value !== "")
+      || [...form.querySelectorAll(COMPONENTS)].some((el) => componentOf(form, el)),
     error: form.querySelector(`:scope > [${FORM_ERROR}]`),
     focus: focused ? [...form.elements].indexOf(focused) : -1,
   }));
   const next = [...answer.querySelectorAll("form")].map(formRecord);
   pairForms(held, next);
-  for (const { form, exact, was } of next) {
-    if (was && isEdited(was) && (was.exact !== exact || !fits(was.form, form))) keepForm(form, was.form);
-  }
-  const loose = [...target.querySelectorAll(FIELDS)].filter((el) => !el.form).map(holdField);
+  const served = next.map((f) => (f.was?.edited ? { ...formRecord(keepForm(f.form, f.was.form, answer)), was: f.was } : f));
+  // A field in none of the region's forms. The region may be inside a form.
+  const isLoose = (root) => (el) => !root.contains(el.closest("form")) || !el.closest("form");
+  const loose = [...target.querySelectorAll(FIELDS)].filter(isLoose(target)).map(holdField);
+  // React keeps what it wrote in its fields to itself, and WordPress's router writes the server's over it.
+  const drawn = () => [...target.querySelectorAll("[data-sp-react-island] :is(input, textarea, select)")]
+    .filter((el) => el.type !== "file").map((el) => [el, el.value, el.checked]);
+  let react = drawn();
+  let restored = false;
+  const acted = () => setTimeout(() => { if (!restored) react = drawn(); }); // once React has handled it
   const caret = () => (typeof focused?.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null);
   let range = caret();
   const address = focused && !focused.form ? focused.getAttribute("href") : null;
@@ -244,10 +287,14 @@ function holdForms(target, answer) {
     if (event.target === focused) range = caret();
   };
   document.addEventListener("input", typing, true);
-  const release = () => document.removeEventListener("input", typing, true);
+  for (const type of ["input", "click"]) document.addEventListener(type, acted, true);
+  const release = () => {
+    document.removeEventListener("input", typing, true);
+    for (const type of ["input", "click"]) document.removeEventListener(type, acted, true);
+  };
 
   const restore = (now, swapped) => {
-    const served = [...answer.querySelectorAll("form")].map((form, i) => ({ ...formRecord(form), was: next[i].was }));
+    restored = true;
     const { same, alike } = taker(served);
     const about = new Map(); // a held form -> the form about the same record now
     const shown = [...now.querySelectorAll("form")].map(formRecord);
@@ -261,11 +308,18 @@ function holdForms(target, answer) {
       const moved = was ? was.form !== form : held.some((h) => h.form === form);
       if (!moved && !swapped) continue;
       const theirs = [...from.form.querySelectorAll(FIELDS)];
-      [...form.querySelectorAll(FIELDS)].forEach((el, n) => restoreField(el, theirs[n], was?.fields[n], moved));
+      [...form.querySelectorAll(FIELDS)].forEach((el, n) => {
+        if (moved || isOwn(form, el)) restoreField(el, theirs[n], was?.fields[n], moved);
+      });
     }
     if (swapped) {
-      const theirs = [...answer.querySelectorAll(FIELDS)].filter((el) => !el.form);
-      loose.forEach((was, n) => { if (was.el.isConnected) restoreField(was.el, theirs[n], was, false); });
+      for (const [el, value, checked] of react) {
+        if (!el.isConnected) continue;
+        if (el.value !== value) el.value = value;
+        if (el.checked !== checked) el.checked = checked;
+      }
+      const theirs = [...answer.querySelectorAll(FIELDS)].filter(isLoose(answer));
+      [...now.querySelectorAll(FIELDS)].filter(isLoose(now)).forEach((el, n) => restoreField(el, theirs[n], loose.find((was) => was.el === el), false));
     }
 
     for (const h of held) if (h.error && h.error.parentNode !== (about.get(h) ?? null)) h.error.remove();
@@ -294,7 +348,7 @@ function holdForms(target, answer) {
       focused.blur(); // Its record left: typing or pressing Enter would act on another one.
     }
   };
-  return { restore, release };
+  return { restore, release, kept: served.some((f) => f.was?.edited) };
 }
 
 // Shared with client/router.js's form submit (the same object, whichever module runs first).
@@ -339,13 +393,13 @@ function existingIslands(root) {
   return existing;
 }
 
-// Whether the incoming island `el` keeps an existing island (taking it from `existing`): same
-// identity, tag, namespace and context.
+// The existing island that the incoming island `el` keeps (taking it from `existing`): same identity,
+// tag, namespace and context.
 function keepsIsland(existing, el) {
   const nextCtx = el.getAttribute("data-wp-context");
   const queue = existing.get(islandIdentityKey(el, nextCtx));
   const match = queue && queue.length > 0 ? queue.shift() : null;
-  return !!match && match.tagName === el.tagName && match.ns === el.getAttribute("data-wp-interactive") && match.ctx === nextCtx;
+  return match && match.tagName === el.tagName && match.ns === el.getAttribute("data-wp-interactive") && match.ctx === nextCtx ? match.el : null;
 }
 
 function baseWpKey(el) {
@@ -359,7 +413,7 @@ function baseWpKey(el) {
 function rowKey(el) {
   let key = "";
   for (let row = el?.closest("[data-wp-key]"); row; row = row.parentElement?.closest("[data-wp-key]")) {
-    if (!row.hasAttribute("data-wp-router-region")) key += `${baseWpKey(row)}/`;
+    if (!row.hasAttribute("data-wp-router-region") && baseWpKey(row)) key += `${baseWpKey(row)}/`;
   }
   return key;
 }
@@ -368,15 +422,15 @@ function rowKey(el) {
 const rowKeys = (root) => [...root.querySelectorAll("[data-wp-key]:not([data-wp-interactive], [data-wp-router-region])")].map(baseWpKey).join();
 
 // `Render/Ui.php` counts its components down the page, so such an id is a place, not a name.
-const isCounted = (el) => el.getAttribute("data-wp-interactive") === "spacepress/ui" && /^sp-[a-z]+-\d+$/.test(el.id);
+const isCounted = (el) => el.getAttribute("data-wp-interactive") === "spacepress/ui" && /^sp-[a-z]+-\d+$/.test(idOf(el));
 
 function islandIdentityKey(el, contextValue) {
-  if (el.id && !isCounted(el)) return `id:${el.id}`;
+  if (idOf(el) && !isCounted(el)) return `id:${idOf(el)}`;
   const row = rowKey(el.parentElement);
   const wpKey = baseWpKey(el);
   if (wpKey) return `${row}wp:${wpKey}`;
   const ns = el.getAttribute("data-wp-interactive") ?? "";
-  return `${row}island:${el.tagName}:${ns}:${contextValue ?? ""}`;
+  return `${row}island:${el.tagName}:${ns}:${contextValue ?? el.getAttribute("data-sp-props") ?? ""}`;
 }
 
 // What a component's directives write: the attribute of a `data-wp-bind--x`, and `class` or `style`.
@@ -394,6 +448,7 @@ const serverNodes = (el) => [...el.childNodes].filter((n) => n.nodeType !== 8 &&
  * added or removed, which only WordPress's router can draw. With `write` off, only answers that.
  */
 function patchComponent(live, was, next, write) {
+  if (keptForms.get(next) === live) return true;
   if (live.nodeName !== next.nodeName) return false;
   if (next.nodeType === 3) {
     // Text the server didn't change may be the component's own by now.
@@ -446,7 +501,7 @@ function needsIslandHydration(target, incomingRoot) {
 function nodeKey(node) {
   if (!node || node.nodeType !== 1) return null;
   if (node.hasAttribute(FORM_ERROR)) return FORM_ERROR;
-  if (node.id && !isCounted(node)) return `id:${node.id}`;
+  if (idOf(node) && !isCounted(node)) return `id:${idOf(node)}`;
   const liveId = node.getAttribute("data-sp-live");
   if (liveId) return `live:${liveId}`;
   const wpKey = baseWpKey(node);
@@ -484,7 +539,7 @@ function morphField(current, incoming, sync) {
     const typed = current.value !== prevDefault;
     const nextDefault = incoming.textContent ?? "";
     sync();
-    if (prevDefault !== nextDefault) {
+    if (!isDriven(incoming, "value") && prevDefault !== nextDefault) {
       current.defaultValue = nextDefault;
       if (document.activeElement !== current && !typed) current.value = nextDefault;
     }
@@ -500,10 +555,10 @@ function morphField(current, incoming, sync) {
     const prevDefaultChecked = current.hasAttribute("checked");
     const nextDefaultChecked = incoming.hasAttribute("checked");
     sync();
-    if (prevDefaultVal !== nextDefaultVal && nextDefaultVal !== null && document.activeElement !== current && !typed) {
+    if (!isDriven(incoming, "value") && prevDefaultVal !== nextDefaultVal && nextDefaultVal !== null && document.activeElement !== current && !typed) {
       current.value = nextDefaultVal;
     }
-    if (prevDefaultChecked !== nextDefaultChecked && document.activeElement !== current && !typed) {
+    if (!isDriven(incoming, "checked") && prevDefaultChecked !== nextDefaultChecked && document.activeElement !== current && !typed) {
       current.checked = nextDefaultChecked;
     }
     return true;
@@ -514,6 +569,9 @@ function morphField(current, incoming, sync) {
 }
 
 function morphElement(current, incoming) {
+  if (keptForms.get(incoming) === current) return;
+  const props = incoming.getAttribute("data-sp-props");
+  if (incoming.hasAttribute("data-sp-react-island") && current.hasAttribute("data-sp-react-island") && current.getAttribute("data-sp-props") === props) return;
   // Hydrated Interactivity API island roots keep their live DOM node, signals, and context untouched
   // when the island namespace and initial SSR context are unchanged.
   if (
@@ -642,7 +700,7 @@ function morphRegion(target, fragment) {
  * cloning the whole document. Context-changed islands receive a fresh `data-wp-key`
  * so Preact unmounts the stale instance and hydrates a fresh one with the new server context.
  */
-async function hydrateViaRouter(id, liveTarget, regionHtml) {
+async function hydrateViaRouter(id, liveTarget, regionHtml, answerHtml) {
   const hostRegion = liveTarget.closest("[data-wp-router-region]");
   if (!hostRegion) return false;
   let router;
@@ -652,9 +710,6 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
     return false;
   }
   if (!router?.actions?.navigate) return false;
-
-  // Map existing hydrated island roots in the live target so context-changed islands get remounted.
-  const existing = existingIslands(liveTarget);
 
   // Serialize only the `<head>` metadata the router inspects (title, stylesheets, interactivity data, router scripts).
   const headParts = [];
@@ -668,42 +723,52 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
   const topRegions = [...document.querySelectorAll("[data-wp-router-region]")].filter(
     (r) => !r.parentElement?.closest("[data-wp-router-region]"),
   );
-  const bodyParts = [];
-  for (const region of topRegions) {
-    const copy = region.cloneNode(true);
-    if (region === hostRegion) {
-      const targetCopy = copy.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
-      if (!targetCopy) return false;
-      // Preserve live form values outside the updated `<Live>` region.
-      const nowFields = [...region.querySelectorAll("input, textarea, option")];
-      [...copy.querySelectorAll("input, textarea, option")].forEach((fieldCopy, i) => {
-        const el = nowFields[i];
-        if (!el || el.tagName !== fieldCopy.tagName || targetCopy.contains(fieldCopy) || liveTarget.contains(el)) return;
-        if (el.tagName === "OPTION") fieldCopy.toggleAttribute("selected", el.selected);
-        else if (el.tagName === "TEXTAREA") fieldCopy.textContent = el.value;
-        else if (el.type === "checkbox" || el.type === "radio") fieldCopy.toggleAttribute("checked", el.checked);
-        else if (el.type !== "file" && el.type !== "password") fieldCopy.setAttribute("value", el.value);
-      });
-      targetCopy.innerHTML = regionHtml;
-      // Stamp a fresh `data-wp-key` on any inserted or context-changed island so Preact mounts a
-      // fresh hydrated instance with the new server context rather than keeping stale client state.
-      for (const el of targetCopy.querySelectorAll("[data-wp-interactive]")) {
-        if (!keepsIsland(existing, el)) {
-          const prevWpKey = baseWpKey(el);
-          el.setAttribute("data-wp-key", `${prevWpKey ? `${prevWpKey}::` : ""}sp-live-${++islandEpoch}`);
+  const pageWith = (html) => {
+    // Map existing hydrated island roots in the live target so context-changed islands get remounted.
+    const existing = existingIslands(liveTarget);
+    const bodyParts = [];
+    for (const region of topRegions) {
+      const copy = region.cloneNode(true);
+      if (region === hostRegion) {
+        const targetCopy = copy.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
+        if (!targetCopy) return null;
+        // Preserve live form values outside the updated `<Live>` region.
+        const nowFields = [...region.querySelectorAll("input, textarea, option")];
+        [...copy.querySelectorAll("input, textarea, option")].forEach((fieldCopy, i) => {
+          const el = nowFields[i];
+          if (!el || el.tagName !== fieldCopy.tagName || targetCopy.contains(fieldCopy) || liveTarget.contains(el)) return;
+          if (el.tagName === "OPTION") fieldCopy.toggleAttribute("selected", el.selected);
+          else if (el.tagName === "TEXTAREA") fieldCopy.textContent = el.value;
+          else if (el.type === "checkbox" || el.type === "radio") fieldCopy.toggleAttribute("checked", el.checked);
+          else if (el.type !== "file" && el.type !== "password") fieldCopy.setAttribute("value", el.value);
+        });
+        targetCopy.innerHTML = html;
+        // Stamp a fresh `data-wp-key` on any inserted or context-changed island so Preact mounts a
+        // fresh hydrated instance with the new server context rather than keeping stale client state.
+        // One that stays keeps the stamp it has: Preact would start it again without. A link or a form
+        // holds no state, and a stamp on it would start the components in it again.
+        for (const el of targetCopy.querySelectorAll("[data-wp-interactive]")) {
+          if (isRouterElement(el)) continue;
+          const kept = keepsIsland(existing, el);
+          const base = baseWpKey(el);
+          const stamp = kept ? /sp-live-\d+$/.exec(kept.getAttribute("data-wp-key") ?? "")?.[0] : `sp-live-${++islandEpoch}`;
+          if (stamp) el.setAttribute("data-wp-key", `${base ? `${base}::` : ""}${stamp}`);
         }
+        for (const el of copy.querySelectorAll("[data-sp-pending]")) {
+          el.removeAttribute("data-sp-pending");
+          if (el.tagName === "FORM") el.removeAttribute("aria-busy");
+          else el.removeAttribute("disabled");
+        }
+        copy.querySelectorAll("[data-sp-form-error]").forEach((box) => box.remove());
       }
-      for (const el of copy.querySelectorAll("[data-sp-pending]")) {
-        el.removeAttribute("data-sp-pending");
-        if (el.tagName === "FORM") el.removeAttribute("aria-busy");
-        else el.removeAttribute("disabled");
-      }
-      copy.querySelectorAll("[data-sp-form-error]").forEach((box) => box.remove());
+      bodyParts.push(copy.outerHTML);
     }
-    bodyParts.push(copy.outerHTML);
-  }
 
-  const docHtml = `<!DOCTYPE html><html><head>${headParts.join("")}</head><body>${bodyParts.join("")}</body></html>`;
+    return `<!DOCTYPE html><html><head>${headParts.join("")}</head><body>${bodyParts.join("")}</body></html>`;
+  };
+  const docHtml = pageWith(regionHtml);
+  if (docHtml === null) return false;
+  const remembered = answerHtml === undefined ? null : pageWith(answerHtml);
   await router.actions.navigate(window.location.href, {
     html: docHtml,
     force: true,
@@ -711,6 +776,8 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
     loadingAnimation: false,
     screenReaderAnnouncement: false,
   });
+  // Going back to this page shows the server's forms, not one kept for what was typed in it.
+  if (remembered) await router.actions.prefetch(window.location.href, { html: remembered, force: true });
   const refreshed = document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
   if (refreshed) snapshotIslands(refreshed, true);
   return true;
@@ -762,7 +829,7 @@ async function apply(id, region, again) {
     try {
       const redraw = needsRouter(target);
       const { scrollX, scrollY } = window;
-      const swapped = redraw && (await hydrateViaRouter(id, target, template.innerHTML));
+      const swapped = redraw && (await hydrateViaRouter(id, target, template.innerHTML, held.kept ? region : undefined));
       const shown = swapped ? find() : target;
       if (!shown) return;
       // The router goes to the address's fragment, as if the visitor had followed a link to it.
@@ -819,5 +886,11 @@ function watch(element) {
 }
 
 if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+  for (const type of ["focusin", "pointerdown", "keydown", "beforeinput", "click"]) document.addEventListener(type, noteUse, true);
+  // Sent: what its components hold now is no longer waiting.
+  document.addEventListener("sp:navigated", () => {
+    for (const el of document.querySelectorAll('form[data-sp-form-state="success"] :is([data-wp-interactive], [data-sp-react-island])')) components.delete(el);
+  });
+
   document.querySelectorAll("[data-sp-live][data-sp-live-seed]").forEach(watch);
 }

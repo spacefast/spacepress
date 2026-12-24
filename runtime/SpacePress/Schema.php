@@ -627,40 +627,30 @@ final class Schema {
 	}
 
 	/**
-	 * The fields of a unique index, from the key a duplicate names: `<column>_unique`, or `idx_` and the
-	 * columns joined by `_`; on SQLite the columns alone. Empty when they aren't columns of the kind, or
-	 * when the name can be read as more than one set of them.
+	 * The fields of the declared unique constraint whose key a duplicate names: `<column>_unique`, or
+	 * `idx_` and the columns joined by `_`; on SQLite the columns alone. Empty when no declared one has
+	 * exactly that name, or more than one does.
 	 *
 	 * @return list<string>
 	 */
-	public static function index_fields( array $columns, string $key ): array {
-		if ( 'translationGroup_locale' === $key ) { // One row per locale per group: the store names the locale.
-			return array();
-		}
-		$rest  = (string) preg_replace( array( '/^idx_/', '/__live$/' ), '', $key );
-		$names = array();
+	public static function index_fields( array $spec, string $key ): array {
+		$columns = $spec['columns'];
+		$stored  = static fn ( string $field ): string => (string) ( $columns[ $field ]['column'] ?? $field );
+		$found   = array();
 		foreach ( $columns as $name => $col ) {
-			$names[ (string) $name ] = (string) ( $col['column'] ?? $name );
-		}
-		$split = static function ( string $rest, array $found ) use ( &$split, $names ): array {
-			$sets = array();
-			foreach ( $names as $name => $column ) {
-				if ( $rest === $column ) {
-					$sets[] = array( ...$found, (string) $name );
-				} elseif ( str_starts_with( $rest, $column . '_' ) ) {
-					array_push( $sets, ...$split( substr( $rest, strlen( $column ) + 1 ), array( ...$found, (string) $name ) ) );
-				}
+			$column = $stored( (string) $name );
+			if ( ( $col['unique'] ?? false ) && in_array( $key, array( $column . '_unique', $column, $column . '__live' ), true ) ) {
+				$found[] = array( (string) $name );
 			}
-			return $sets;
-		};
-		$sets  = $split( $rest, array() );
-		if ( preg_match( '/^(?:.*__)?(.+)_unique$/', $rest, $m ) === 1 ) {
-			foreach ( array_keys( $names, $m[1], true ) as $name ) {
-				$sets[] = array( (string) $name );
+		}
+		foreach ( $spec['uniqueIndexes'] ?? array() as $fields ) {
+			$joined = implode( '_', array_map( $stored, $fields ) );
+			if ( in_array( $key, array( 'idx_' . $joined, $joined, $joined . '__live' ), true ) ) {
+				$found[] = $fields;
 			}
 		}
 
-		return 1 === count( $sets ) ? $sets[0] : array();
+		return 1 === count( $found ) ? $found[0] : array();
 	}
 
 	/** @param non-empty-list<string> $fields */

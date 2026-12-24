@@ -2352,10 +2352,11 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 		'runtime'     => \SpacePress\Schema::SERIES,
 		'collections' => array(
 			'loans' => array(
-				'primaryKey' => 'id',
-				'editor'     => false,
-				'table'      => 'sp_ix_loans',
-				'columns'    => array(
+				'primaryKey'    => 'id',
+				'editor'        => false,
+				'table'         => 'sp_ix_loans',
+				'uniqueIndexes' => array( array( 'workId', 'borrower' ) ),
+				'columns'       => array(
 					'id'       => PK,
 					'workId'   => array( 'type' => 'integer', 'column' => 'work_id' ),
 					'borrower' => array( 'type' => 'text' ),
@@ -2369,20 +2370,28 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	$db->insert( 'loans', $loan );
 	$error = problem( 'the pair is refused at its first field', fn () => $db->insert( 'loans', $loan ), 409, 'unique_violation', '/workId' );
 	eq( 'and the message names both', $error?->getMessage(), 'A row with this workId and borrower already exists' );
-	$columns = $raw['collections']['loans']['columns'];
-	eq( 'MySQL names the index', \SpacePress\Schema::index_fields( $columns, 'idx_work_id_borrower' ), array( 'workId', 'borrower' ) );
-	eq( 'SQLite names the columns, with the soft-delete marker', \SpacePress\Schema::index_fields( $columns, 'work_id_borrower__live' ), array( 'workId', 'borrower' ) );
-	$overlap = array(
-		'work'     => array( 'type' => 'text' ),
-		'id'       => PK,
-		'borrower' => array( 'type' => 'text' ),
-		'workId'   => array( 'type' => 'integer', 'column' => 'work_id' ),
+	$loans  = $raw['collections']['loans'];
+	$fields = \SpacePress\Schema::index_fields( ... );
+	eq( 'MySQL names the index', $fields( $loans, 'idx_work_id_borrower' ), array( 'workId', 'borrower' ) );
+	eq( 'SQLite names the columns, with the soft-delete marker', $fields( $loans, 'work_id_borrower__live' ), array( 'workId', 'borrower' ) );
+	eq( 'an index nobody declared names none', $fields( $loans, 'idx_work_id_shelf' ), array() );
+	$text = array( 'type' => 'text' );
+	$near = array(
+		'columns'       => array(
+			'work'     => $text,
+			'id'       => PK,
+			'borrower' => $text,
+			'workId'   => array( 'column' => 'work_id' ) + $text,
+			'sku'      => $text,
+			'idx_sku'  => array( 'unique' => true ) + $text,
+		),
+		'uniqueIndexes' => array( array( 'workId', 'borrower' ) ),
 	);
-	foreach ( array( 'idx_work_id_borrower', 'work_id_borrower__live' ) as $key ) {
-		eq( "a name two sets of columns share names none: $key", \SpacePress\Schema::index_fields( $overlap, $key ), array() );
-	}
-	eq( 'a unique column is found by its stored name', \SpacePress\Schema::index_fields( $overlap, 'work_id_unique' ), array( 'workId' ) );
-	eq( 'an index of other columns names none', \SpacePress\Schema::index_fields( $columns, 'idx_work_id_shelf' ), array() );
+	eq( 'the declared index decides between two readings of its name', $fields( $near, 'idx_work_id_borrower' ), array( 'workId', 'borrower' ) );
+	eq( 'a unique column whose name starts with idx_ is that column', array( $fields( $near, 'idx_sku_unique' ), $fields( $near, 'idx_sku__live' ) ), array( array( 'idx_sku' ), array( 'idx_sku' ) ) );
+	eq( 'a column that is not unique is never named', array( $fields( $near, 'sku' ), $fields( $near, 'sku_unique' ) ), array( array(), array() ) );
+	$near['uniqueIndexes'][] = array( 'work', 'id', 'borrower' );
+	eq( 'two declared indexes of one name name none', $fields( $near, 'idx_work_id_borrower' ), array() );
 } )();
 
 // ================================================================ relation filters respect the target's read access
@@ -5385,6 +5394,7 @@ CODE
 						'update' => array( 'role' => 'editor' ),
 						'delete' => array( 'role' => 'editor' ),
 					),
+					'uniqueIndexes' => array( array( 'shelf', 'slot' ) ),
 					'columns'    => array(
 						'id'           => array(
 							'type'          => 'integer',
@@ -5410,6 +5420,13 @@ CODE
 							'unique' => true,
 							'access' => array( 'read' => array( 'role' => 'admin' ) ),
 						),
+						// Beside a readable `code`, whose name MySQL's `idx_code_unique` also contains.
+						'idx_code'     => array(
+							'type'   => 'text',
+							'unique' => true,
+							'access' => array( 'read' => array( 'role' => 'admin' ) ),
+						),
+						'code'         => array( 'type' => 'text' ),
 						'shelf'        => array( 'type' => 'text' ),
 						'slot'         => array(
 							'type'   => 'text',
@@ -5479,7 +5496,7 @@ CODE
 		)
 	);
 	$wp->exec( 'CREATE TABLE {prefix}sp_sd_parents (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `email` VARCHAR(191) NOT NULL, `bio` LONGTEXT, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `email_unique` (`email`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
-	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `sku` VARCHAR(191), `shelf` VARCHAR(191), `slot` VARCHAR(191), `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `sku_unique` (`sku`, `_live`), UNIQUE KEY `idx_shelf_slot` (`shelf`, `slot`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
+	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `sku` VARCHAR(191), `shelf` VARCHAR(191), `slot` VARCHAR(191), `idx_code` VARCHAR(191), `code` VARCHAR(191), `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `sku_unique` (`sku`, `_live`), UNIQUE KEY `idx_shelf_slot` (`shelf`, `slot`, `_live`), UNIQUE KEY `idx_code_unique` (`idx_code`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
 	$db     = scratchDb( $sdSchema );
 	$editor = new \SpacePress\Viewer(
 		array(
@@ -5582,6 +5599,19 @@ CODE
 	$error      = problem( 'restore names both fields of an index to someone who may read them', static fn () => $again_pair( $admin ), 409, 'unique_violation', '/shelf' );
 	eq( 'with its kind', $error?->getMessage(), 'A row in sd_children with this shelf and slot already exists' );
 	problem( 'a second field the viewer may not read keeps the general answer', static fn () => $again_pair( $editor ), 409, 'reference_violation' );
+
+	// `idx_code` is restricted, and `code` beside it is not: the conflict is about the first one.
+	$coded = $db->insert( 'sd_parents', array( 'email' => 'coded@x.test' ), true )[0];
+	$db->insert( 'sd_children', array( 'parentId' => $coded['id'], 'note' => 'coded', 'idx_code' => 'C-1' ) );
+	$db->delete( 'sd_parents', array( 'id' => $coded['id'] ), true, $editor );
+	$db->insert( 'sd_children', array( 'parentId' => $taker['id'], 'note' => 'code taken', 'idx_code' => 'C-1' ) );
+	$again_code = static fn ( \SpacePress\Viewer $as ) => $db->restore( 'sd_parents', array( 'id' => $coded['id'] ), true, $as );
+	problem( 'a restricted field named idx_code is not taken for the readable code', static fn () => $again_code( $editor ), 409, 'reference_violation' );
+	problem( 'someone who may read it gets its own name', static fn () => $again_code( $admin ), 409, 'unique_violation', '/idx_code' );
+	$db->delete( 'sd_children', array( 'idx_code' => 'C-1' ) );
+	$db->purge( 'sd_children', array( 'idx_code' => 'C-1' ) );
+	$db->purge( 'sd_parents', array( 'id' => $coded['id'] ) );
+
 	$db->delete( 'sd_children', array( 'shelf' => 'A' ) );
 	$db->purge( 'sd_children', array( 'shelf' => 'A' ) );
 	$db->purge( 'sd_parents', array( 'id' => $pair['id'] ) );

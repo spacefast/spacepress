@@ -603,7 +603,7 @@ final class PostMetaShadow {
 			return $e;
 		}
 		$key    = $e->duplicateKey();
-		$fields = null === $key ? array() : Schema::index_fields( Schema::shadow_columns( $this->schema->collection( $collection ) ), $key );
+		$fields = null === $key ? array() : Schema::index_fields( $this->schema->collection( $collection ), $key );
 		if ( array() !== $fields ) {
 			return Schema::duplicate( $fields );
 		}

@@ -512,6 +512,16 @@ fn collection(out: &mut String, c: &Collection) {
     if !unique_cols.is_empty() {
         let _ = writeln!(out, "            'uniqueColumns' => [{}],", unique_cols.join(", "));
     }
+    // The fields of each unique `.index()`, so a duplicate's error can name them.
+    let unique_indexes: Vec<String> = c
+        .indexes
+        .iter()
+        .filter(|(_, unique)| *unique)
+        .map(|(fields, _)| format!("[{}]", php_strs(fields)))
+        .collect();
+    if !unique_indexes.is_empty() {
+        let _ = writeln!(out, "            'uniqueIndexes' => [{}],", unique_indexes.join(", "));
+    }
     let _ = writeln!(out, "        ],");
 }
 

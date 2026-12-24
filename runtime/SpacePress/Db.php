@@ -1644,7 +1644,7 @@ final class Db {
 	/** A failed statement as the caller's error. The store can't tell which fields a unique index is over. */
 	private function store_error( string $collection, \Throwable $e ): \Throwable {
 		$key    = $e instanceof Wp\DbError ? $e->duplicateKey() : null;
-		$fields = null === $key ? array() : Schema::index_fields( $this->schema->collection( $collection )['columns'], $key );
+		$fields = null === $key ? array() : Schema::index_fields( $this->schema->collection( $collection ), $key );
 
 		return array() === $fields ? $this->store->mapError( $e ) : Schema::duplicate( $fields );
 	}

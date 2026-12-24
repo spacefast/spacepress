@@ -41,7 +41,7 @@ fn read_tree(project: &ProjectRoot, dir: &Path) -> std::io::Result<Files> {
 
 /// The ledger's migration folders (`<id>/migration.sql` and `<id>/ops.json`), by relative path,
 /// read inside `bound`.
-fn read_migrations(bound: &Path, dir: &Path) -> std::io::Result<Files> {
+pub(crate) fn read_migrations(bound: &Path, dir: &Path) -> std::io::Result<Files> {
     let mut out = Vec::new();
     if dir.is_dir() {
         let project = ProjectRoot::new(&Disk, bound)?;

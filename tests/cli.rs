@@ -13,7 +13,9 @@ use std::process::{Child, Command, Output, Stdio};
 mod common;
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn root() -> PathBuf {
@@ -1669,145 +1671,36 @@ fn mcp_schema_reports_page_and_handler_guards() {
     mcp.finish();
 }
 
-/// `check --fix --json` fixes the files first, so the document describes the project as it now is.
+/// Released versions had a lint to fix with it, and scripts and agents still pass it.
 #[test]
-fn check_fix_json_applies_the_fixes_before_it_reports() {
+fn check_accepts_fix_and_changes_nothing() {
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("spacepress.config.ts");
     let source = format!("{CONFIG}const about = \"Built on Wordpress\";\n");
-    let mistyped = "const probe = { a: \"x\" } satisfies { a: number };\n";
-    let check = |flags: &[&str]| {
-        let out = first().arg("check").arg(project.path()).args(flags).output().unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
-        (out.status.code(), report)
-    };
     std::fs::write(&config, &source).unwrap();
-    let (code, report) = check(&["--json"]);
-    assert_eq!(code, Some(0), "{report}");
-    assert_eq!(report["warnings"].as_array().unwrap().len(), 1, "{report}");
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), source);
-
-    for flags in [["--json", "--fix"], ["--fix", "--json"]] {
-        std::fs::write(&config, &source).unwrap();
-        let (code, report) = check(&flags);
-        assert_eq!(code, Some(0), "{report}");
-        assert!(report.get("warnings").is_none(), "{report}");
-        assert_eq!(
-            std::fs::read_to_string(&config).unwrap(),
-            source.replace("Wordpress", "WordPress")
-        );
-    }
-
-    // What a fix can't repair is still reported, for the fixed text.
-    std::fs::write(&config, format!("{source}{mistyped}")).unwrap();
-    let (code, report) = check(&["--fix", "--json"]);
-    assert_eq!(code, Some(1), "{report}");
-    assert_eq!(report["typeDiagnostics"][0]["code"], "TS2322", "{report}");
-    assert!(report.get("warnings").is_none(), "{report}");
-    assert!(std::fs::read_to_string(&config).unwrap().contains("WordPress"));
-
-    // As without --json, a project that doesn't compile is reported and left as it is.
-    let broken = source.replace("title: f.text()", "title: nothing()");
-    std::fs::write(&config, &broken).unwrap();
-    let (code, report) = check(&["--fix", "--json"]);
-    assert_eq!(code, Some(1), "{report}");
-    assert_eq!(report["ok"], false, "{report}");
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
-}
-
-/// A fix that can't be written leaves its file whole, and the one JSON document names the file and
-/// the ones already changed.
-#[cfg(unix)]
-#[test]
-fn check_fix_reports_a_file_it_cannot_write_and_leaves_it_whole() {
-    use std::os::unix::fs::PermissionsExt;
-    let project = tempfile::tempdir().unwrap();
-    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    let (copy, config) = (
-        project.path().join("sp/copy.ts"),
-        project.path().join("spacepress.config.ts"),
-    );
-    std::fs::create_dir(project.path().join("sp")).unwrap();
-    let small = "export const about = \"Built on Wordpress\";\n";
-    // Over the 1 KiB a file may grow to below, as on a disk that fills up.
-    let large = format!(
-        "import {{ about }} from \"./sp/copy\";\n{CONFIG}export const lines = [about, \"Wordpress\"];\n// {}\n",
-        "x".repeat(4000)
-    );
-    let run = |flags: &str, limit: &str| {
-        let script = format!("trap '' XFSZ; ulimit -f {limit}; exec \"$0\" check \"$1\" --fix {flags}");
-        let mut command = Command::new("bash");
-        command.args(["-c", &script, env!("CARGO_BIN_EXE_spacepress")]);
-        command.arg(project.path()).output().unwrap()
-    };
-    let reset = || {
-        let _ = std::fs::remove_file(&copy);
-        std::fs::write(&copy, small).unwrap();
-        std::fs::write(&config, &large).unwrap();
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o664)).unwrap();
-    };
-    let fixed = small.replace("Wordpress", "WordPress");
-
-    for flags in ["--json", ""] {
-        reset();
-        let out = run(flags, "1");
-        assert_eq!(out.status.code(), Some(1), "{}{}", text(&out.stdout), text(&out.stderr));
-        assert_eq!(std::fs::read_to_string(&copy).unwrap(), fixed);
-        assert_eq!(mode(&copy), 0o664);
-        assert_eq!(
-            std::fs::read_to_string(&config).unwrap(),
-            large,
-            "the file is as it was"
-        );
-        let said = if flags.is_empty() {
-            assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let check = |flags: &[&str]| first().arg("check").arg(project.path()).args(flags).output().unwrap();
+    for flags in [
+        &["--json"][..],
+        &["--json", "--fix"],
+        &["--fix", "--json"],
+        &[],
+        &["--fix"],
+    ] {
+        let out = check(flags);
+        assert!(
+            out.status.success(),
+            "{flags:?}: {}{}",
+            text(&out.stdout),
             text(&out.stderr)
-        } else {
-            let report: serde_json::Value = serde_json::from_slice(&out.stdout)
-                .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
-            assert_eq!(report["schema"], "spacepress-diagnostics", "{report}");
-            assert_eq!(report["ok"], false, "{report}");
-            let diagnostic = &report["diagnostics"][0];
-            format!("{} {}", diagnostic["message"], diagnostic["help"])
-        };
-        assert!(
-            said.contains("couldn't apply lint fixes: spacepress.config.ts: "),
-            "{said}"
         );
-        assert!(said.contains("already changed: sp/copy.ts"), "{said}");
+        assert_eq!(text(&out.stderr), "", "{flags:?}");
+        if flags.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["ok"], true, "{report}");
+            assert!(report.get("warnings").is_none(), "{report}");
+        }
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), source, "{flags:?}");
     }
-
-    // A read-only file stays as its author set it.
-    reset();
-    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o444)).unwrap();
-    if std::fs::OpenOptions::new().write(true).open(&copy).is_err() {
-        let out = run("--json", "unlimited");
-        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!((out.status.code(), &report["ok"]), (Some(1), &false.into()), "{report}");
-        let message = report["diagnostics"][0]["message"].as_str().unwrap();
-        assert!(message.contains("lint fixes: sp/copy.ts: "), "{report}");
-        assert!(
-            report["diagnostics"][0]["help"].is_null(),
-            "nothing was changed: {report}"
-        );
-        assert_eq!(std::fs::read_to_string(&copy).unwrap(), small);
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), large);
-    }
-
-    // A linked file is fixed at its target: the link stays a link, and another hard link sees the fix.
-    reset();
-    std::fs::create_dir(project.path().join("sp/words")).unwrap();
-    let target = project.path().join("sp/words/copy.ts");
-    let other = project.path().join("sp/words/other.txt");
-    std::fs::rename(&copy, &target).unwrap();
-    std::fs::hard_link(&target, &other).unwrap();
-    std::os::unix::fs::symlink("words/copy.ts", &copy).unwrap();
-    let out = run("--json", "unlimited");
-    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
-    assert!(std::fs::symlink_metadata(&copy).unwrap().file_type().is_symlink());
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), fixed);
-    assert_eq!(std::fs::read_to_string(&other).unwrap(), fixed);
 }
 
 #[test]
@@ -4173,6 +4066,368 @@ fn mcp_killed_by_its_client_leaves_no_command_running() {
     assert_command_stopped(&command, std::time::Duration::from_secs(30));
 }
 
+/// The project's lock file, held as another build holds it.
+#[cfg(unix)]
+fn hold(project: &Path) -> std::fs::File {
+    use sha2::Digest;
+    let path = project.canonicalize().unwrap();
+    let name = spacepress::hex(sha2::Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let locks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sp/build-locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let file = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(locks.join(name))
+        .unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// Builds while the test holds the project, and lets go once the build waits and `meanwhile` is done.
+#[cfg(unix)]
+fn build_after_waiting(project: &Path, args: &[&OsStr], meanwhile: impl FnOnce()) -> Output {
+    let held = hold(project);
+    let mut build = waiting_build(project, args);
+    meanwhile();
+    drop(held);
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(build.stderr.as_mut().unwrap(), &mut rest).unwrap();
+    Output {
+        status: build.wait().unwrap(),
+        stdout: Vec::new(),
+        stderr: rest,
+    }
+}
+
+/// A build that has said it waits.
+#[cfg(unix)]
+fn waiting_build(project: &Path, args: &[&OsStr]) -> Child {
+    let mut command = first();
+    command.arg("build").arg(project).args(args);
+    let mut build = command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    let stderr = build.stderr.as_mut().unwrap();
+    std::io::BufReader::with_capacity(1, stderr)
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("waiting up to 30 seconds"), "{line}");
+    build
+}
+
+fn migrations(project: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(project.join("sp/_generated/migrations")).unwrap();
+    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    paths.sort();
+    paths
+}
+
+/// A build that waited reads the sources after the wait: a field reverted meanwhile is in neither
+/// the output nor the ledger.
+#[cfg(unix)]
+#[test]
+fn a_build_that_waited_publishes_the_sources_of_now() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    assert!(first().arg("build").arg(&project).output().unwrap().status.success());
+    let before = migrations(&project);
+    let config = project.join("spacepress.config.ts");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let body = "  body: f.richText";
+    let edited = source.replacen(body, &format!("  temporary: f.text().optional(),\n{body}"), 1);
+    assert_ne!(edited, source);
+    std::fs::write(&config, edited).unwrap();
+    let out = build_after_waiting(&project, &[], || {
+        // Time to read the sources, for a build that reads them before it waits.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::fs::write(&config, &source).unwrap();
+    });
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(migrations(&project), before);
+    let published = std::fs::read_to_string(project.join("sp/dist/wp-content/spacepress-deployment.json")).unwrap();
+    assert!(!published.contains("temporary"));
+}
+
+/// `spacepress dev` checks the migrations before it starts a build. One edited while that build
+/// waits is refused, not taken as dev's own.
+#[cfg(unix)]
+#[test]
+fn a_dev_build_that_waited_refuses_an_edited_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    assert!(first().arg("build").arg(&project).output().unwrap().status.success());
+    let deployment = std::fs::read(project.join("sp/dist/wp-content/spacepress-deployment.json")).unwrap();
+    let deployment: serde_json::Value = serde_json::from_slice(&deployment).unwrap();
+    let preserve = tmp.path().join("preserve.json");
+    std::fs::write(&preserve, deployment["snapshot"].to_string()).unwrap();
+    let args = [OsStr::new("--preserve-data"), preserve.as_os_str()];
+    let sql = migrations(&project)[0].join("migration.sql");
+    let edited = std::fs::read_to_string(&sql).unwrap() + "-- edited\n";
+    let out = build_after_waiting(&project, &args, || std::fs::write(&sql, &edited).unwrap());
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("the migrations changed while this build waited"),
+        "{}",
+        text(&out.stderr)
+    );
+    let out = build_after_waiting(&project, &args, || {});
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+/// A build killed while it waits, or while it reads the sources, keeps no later build waiting.
+#[cfg(unix)]
+#[test]
+fn a_killed_build_leaves_no_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    // Every path to the project is the same project.
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let held = hold(&project);
+    for path in [&project, &link, &project.join("sp/..")] {
+        let mut waiting = waiting_build(path, &[]);
+        waiting.kill().unwrap();
+        waiting.wait().unwrap();
+    }
+    held.unlock().unwrap();
+
+    // The lock comes first: once it is taken, the build has only begun to read.
+    let mut reading = first()
+        .arg("build")
+        .arg(&project)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    while held.try_lock().is_ok() {
+        held.unlock().unwrap();
+        assert!(reading.try_wait().unwrap().is_none(), "the build ended without a lock");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    reading.kill().unwrap();
+    reading.wait().unwrap();
+    assert!(!project.join("sp/_generated").exists(), "killed too late to test this");
+
+    let out = first().arg("build").arg(&project).output().unwrap();
+    let stderr = text(&out.stderr);
+    assert!(out.status.success() && !stderr.contains("waiting"), "{stderr}");
+}
+
+/// The programs a build runs know that they are inside one: a build that `php -l`, git, the Node.js
+/// version check or npm starts is refused at once, and the outer build goes on.
+#[cfg(unix)]
+#[test]
+fn a_build_started_from_inside_a_build_fails_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let tools = tmp.path().join("bin");
+    std::fs::create_dir(&tools).unwrap();
+    let real = |tool: &str| {
+        let found = Command::new("sh").args(["-c", &format!("command -v {tool}")]).output();
+        format!("exec '{}' \"$@\"", text(&found.unwrap().stdout).trim())
+    };
+    // npm fails once it has tried: this test needs no installed packages.
+    let tools_and_ends = [
+        ("php", "exit 0".to_string()),
+        ("git", real("git")),
+        ("node", real("node")),
+        ("npm", "exit 1".to_string()),
+    ];
+    for (tool, then) in tools_and_ends {
+        executable(
+            &tools.join(tool),
+            &format!(
+                "#!/bin/sh\nif mkdir '{log}' 2>/dev/null; then\n'{first}' build '{project}' > '{log}/out' 2>&1\necho \"exit $?\" >> '{log}/out'\nfi\n{then}\n",
+                log = tmp.path().join(tool).display(),
+                first = env!("CARGO_BIN_EXE_spacepress"),
+                project = project.display(),
+            ),
+        );
+    }
+    let build = || {
+        let mut command = first();
+        with_path(&mut command, &tools);
+        command.env("SP_FRONTEND_CACHE", tmp.path().join("frontend"));
+        command.arg("build").arg(&project).output().unwrap()
+    };
+    let refused = |tool: &str| {
+        let log = std::fs::read_to_string(tmp.path().join(tool).join("out")).unwrap();
+        assert!(
+            log.contains("is still running") && log.contains("exit 1") && !log.contains("waiting"),
+            "{tool}: {log}"
+        );
+    };
+    let out = build();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    refused("php");
+    refused("git");
+
+    let config = project.join("spacepress.config.ts");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let browser = source.replacen("defineConfig({", "defineConfig({\n  browser: true,", 1);
+    assert_ne!(browser, source);
+    std::fs::write(&config, browser).unwrap();
+    std::fs::create_dir_all(project.join("browser")).unwrap();
+    std::fs::write(project.join("browser/index.ts"), "export {};\n").unwrap();
+    let out = build();
+    assert!(
+        text(&out.stderr).contains("couldn't install the frontend build's packages"),
+        "{}",
+        text(&out.stderr)
+    );
+    refused("node");
+    refused("npm");
+}
+
+/// The lock belongs to SpacePress: a caller may hold the project directory while it builds.
+#[cfg(unix)]
+#[test]
+fn a_locked_project_directory_does_not_stop_its_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let held = std::fs::File::open(&project).unwrap();
+    held.lock().unwrap();
+    let out = first().arg("build").arg(&project).output().unwrap();
+    let stderr = text(&out.stderr);
+    assert!(out.status.success() && !stderr.contains("waiting"), "{stderr}");
+}
+
+/// A project path that is a named pipe is refused, not opened: opening one waits for a writer.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_not_a_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pipe = tmp.path().join("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    for name in ["build", "export"] {
+        let mut command = first();
+        command.arg(name).arg(&pipe).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > limit {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{name} still runs after 20 seconds");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(
+            text(&out.stderr).contains("Not a directory"),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+    }
+}
+
+/// Without a cache to keep the lock in, builds go on, and the locks of publication still refuse a
+/// second one.
+#[cfg(unix)]
+#[test]
+fn a_build_without_a_writable_cache_goes_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let cache = tmp.path().join("cache");
+    std::fs::write(&cache, "a file, so nothing can be created in it").unwrap();
+    let _held = hold(&project);
+    let build = |cache: &Path| {
+        let mut command = first();
+        command.arg("build").arg(&project).env("XDG_CACHE_HOME", cache);
+        command.current_dir(tmp.path()).output().unwrap()
+    };
+    // A relative cache would be a different one in each directory, and would write there.
+    for cache in [&cache, Path::new("relative")] {
+        let out = build(cache);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    assert!(!tmp.path().join("relative").exists());
+    std::fs::write(project.join("sp/.wp-plugins.build.lock"), "").unwrap();
+    let out = build(&cache);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("cannot acquire build lock"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// A cache inside the project, also through a symlink, gets no lock file: it would be read as a
+/// migration or published with the app.
+#[cfg(unix)]
+#[test]
+fn a_cache_inside_the_project_gets_no_lock_file() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let public = project.join("public");
+    std::fs::create_dir_all(&public).unwrap();
+    symlink(&public, tmp.path().join("link")).unwrap();
+    std::fs::create_dir(tmp.path().join("outside")).unwrap();
+    symlink(&public, tmp.path().join("outside/sp")).unwrap();
+    for cache in [
+        project.join("sp/_generated/migrations"),
+        public.join("cache"),
+        tmp.path().join("link"),
+        tmp.path().join("outside"),
+        tmp.path().join("missing/../my app/public"),
+    ] {
+        let mut command = first();
+        command.arg("build").arg(&project).env("XDG_CACHE_HOME", &cache);
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}: {}", cache.display(), text(&out.stderr));
+        // A ZIP holds the names of its files as they are.
+        let name = b"build-locks";
+        for (path, bytes) in tree(&project) {
+            let found = path.contains("build-locks") || bytes.windows(name.len()).any(|w| w == name);
+            assert!(!found, "{}: {path}", cache.display());
+        }
+    }
+}
+
+/// A build locks one project. When its path leads to another one after the wait, it publishes neither.
+#[cfg(unix)]
+#[test]
+fn a_build_that_waited_does_not_publish_another_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [project, other] = ["one", "two"].map(|name| {
+        std::fs::create_dir(tmp.path().join(name)).unwrap();
+        scaffold(&tmp.path().join(name))
+    });
+    let before = tree(&other);
+    let output = tmp.path().join("output");
+    let args = [OsStr::new("--out"), output.as_os_str()];
+    let out = build_after_waiting(&project, &args, || {
+        std::fs::rename(&project, tmp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&other, &project).unwrap();
+    });
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("Run it again"), "{}", text(&out.stderr));
+    assert!(tree(&other) == before, "the other project was written");
+    assert!(!output.exists());
+}
+
+/// Two first builds at once both succeed, and the project gets one migration.
+#[cfg(unix)]
+#[test]
+fn two_builds_at_once_write_one_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let build = || {
+        let mut command = first();
+        command
+            .arg("build")
+            .arg(&project)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    for build in [build(), build()] {
+        let out = build.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    assert_eq!(migrations(&project).len(), 1);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn dev_refuses_musl_before_launching_npx() {
@@ -4365,5 +4620,105 @@ fn dev_status_reports_the_failed_build_of_the_process_that_is_watching() {
         text(&sync.stderr).contains("last dev start failed"),
         "{}",
         text(&sync.stderr)
+    );
+}
+
+/// With Bun and no npm on PATH, every command that runs Studio starts the pinned one through Bun,
+/// without Bun's auto-install. A Bun that can't run it is refused first, before any download.
+#[cfg(unix)]
+#[test]
+fn the_dev_site_runs_through_bun_where_npm_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    std::fs::create_dir_all(project.join(".sp/dev")).unwrap();
+    // A site from before the state file: `dev status --json` has to ask Studio.
+    std::fs::write(project.join(".sp/dev/owner.json"), r#"{"created":true}"#).unwrap();
+    let tools = tmp.path().join("bin");
+    std::fs::create_dir(&tools).unwrap();
+    let log = tmp.path().join("ran");
+    let run = |args: &[&str], dir: &Path, check: u8| {
+        let _ = std::fs::remove_file(&log);
+        executable(
+            &tools.join("bun"),
+            &format!(
+                "#!/bin/sh\ncase \"$BUN_OPTIONS\" in *'--config=/dev/null --no-env-file') ;; *) exit 9;; esac\n[ \"$1\" = -e ] && exit {check}\necho \"$@\" >> '{}'\nexit 1\n",
+                log.display()
+            ),
+        );
+        let out = first()
+            .args(args)
+            .current_dir(dir)
+            .env("PATH", &tools)
+            .env("XDG_CACHE_HOME", tmp.path().join("cache"))
+            .output()
+            .unwrap();
+        (out, std::fs::read_to_string(&log).unwrap_or_default())
+    };
+    let commands: [&[&str]; 5] = [
+        &["dev", "--no-watch"],
+        &["dev", "status"],
+        &["dev", "status", "--json"],
+        &["dev", "stop"],
+        &["wp", "plugin", "list"],
+    ];
+    for args in commands {
+        let (_, ran) = run(args, &project, 0);
+        assert!(
+            ran.starts_with("x --bun --package wp-studio@2.7.0 node --no-install "),
+            "{args:?}: {ran}"
+        );
+        let (old, ran) = run(args, &project, 43);
+        assert!(!old.status.success());
+        assert_eq!(ran, "", "{args:?} started Studio");
+        assert!(
+            text(&old.stderr).contains("bun upgrade"),
+            "{args:?}: {}",
+            text(&old.stderr)
+        );
+    }
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"notes\", output: \"static\" });",
+    )
+    .unwrap();
+    std::fs::remove_dir_all(project.join("sp/app")).unwrap();
+    std::fs::create_dir(project.join("sp/app")).unwrap();
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function P() { return <p/>; }\n",
+    )
+    .unwrap();
+    let (export, ran) = run(&["export"], &project, 43);
+    assert_eq!((export.status.code(), ran.as_str()), (Some(1), ""));
+    assert!(text(&export.stderr).contains("bun upgrade"), "{}", text(&export.stderr));
+    // Refused before the export downloads plugins or writes the build.
+    assert!(!project.join(".sp/cache").exists() && !project.join("sp/dist").exists());
+    // `--site` runs no local Studio.
+    let (remote, ran) = run(&["export", "--site", "http://127.0.0.1:9"], &project, 43);
+    assert_eq!((remote.status.code(), ran.as_str()), (Some(1), ""));
+    assert!(
+        !text(&remote.stderr).contains("bun upgrade"),
+        "{}",
+        text(&remote.stderr)
+    );
+
+    // Nothing to ask Studio: no runtime is needed.
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::write(empty.path().join("spacepress.config.ts"), CONFIG).unwrap();
+    for args in [["dev", "status"], ["dev", "stop"]] {
+        let (out, ran) = run(&args, empty.path(), 43);
+        assert_eq!((out.status.code(), ran.as_str()), (Some(0), ""), "{args:?}");
+    }
+    std::fs::remove_file(tools.join("bun")).unwrap();
+    let neither = first()
+        .args(["dev", "--no-watch"])
+        .current_dir(&project)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    assert!(
+        text(&neither.stderr).contains("Node.js 22+ with npm (npx), or Bun 1.4.4+"),
+        "{}",
+        text(&neither.stderr)
     );
 }

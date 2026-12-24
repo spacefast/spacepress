@@ -407,7 +407,7 @@ $out       = array(
 	// Computed metadata a literal would refuse: the page fails (500) and prints none of it.
 	'computed head'       => ( static function () use ( $url, $head_of ): array {
 		$out = array();
-		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'ogImage', 'lang' ) as $case ) {
+		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'badGraphUrl', 'ogImage', 'lang' ) as $case ) {
 			$response     = fetch( "$url/head/$case/" );
 			$out[ $case ] = array(
 				$response['status'],
@@ -431,6 +431,22 @@ $out       = array(
 		$out['digits']        = $language( fetch( "$url/head/digits/" )['body'] );
 		$out['site language'] = $language( $ok );
 		$out['explicitCard'] = $card( fetch( "$url/head/bothImages/" )['body'] );
+		// openGraph.url prints og:url on a noindex page, which has no canonical (#738).
+		$out['graphUrl'] = array_column( $head_of( fetch( "$url/head/graphUrl/" )['body'] )['meta'], 1, 0 )['og:url'] ?? null;
+		return $out;
+	} )(),
+	// The `og:url` of each tests/fixtures/page-urls.json entry, literal and computed.
+	'card urls'           => ( static function () use ( $url, $head_of ): array {
+		$urls = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/fixtures/page-urls.json' ), true );
+		$out  = array();
+		foreach ( array_keys( $urls['accepted'] ) as $i ) {
+			foreach ( array( 'og-literal' => "u$i/x", 'og-computed' => "u$i" ) as $route => $at ) {
+				$out[ $route ][ $i ] = array_column( $head_of( fetch( "$url/$route/$at/" )['body'] )['meta'], 1, 0 )['og:url'] ?? null;
+			}
+		}
+		foreach ( array_keys( $urls['refused'] ) as $i ) {
+			$out['refused'][ $i ] = fetch( "$url/og-computed/u" . ( count( $urls['accepted'] ) + $i ) . '/' )['status'];
+		}
 		return $out;
 	} )(),
 	'note as editor'      => page( fetch( "$url/notes/hello/", headers: array( $cookie( 'chief' ) ) ) ),

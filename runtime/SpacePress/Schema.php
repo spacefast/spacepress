@@ -685,7 +685,7 @@ final class Schema {
 			'text', 'richText' => is_string( $v ) ? $v : throw $bad(),
 			'email' => is_string( $v ) && filter_var( $v, FILTER_VALIDATE_EMAIL ) !== false ? $v : throw $bad(),
 			'url' => is_string( $v ) && self::is_url( $v ) ? $v : throw $bad(),
-			'slug' => is_string( $v ) && strlen( $v ) <= 200 && preg_match( self::SLUG_RE, $v ) ? $v : throw $bad(),
+			'slug' => is_string( $v ) && self::isSlug( $v ) ? $v : throw $bad(),
 			'boolean' => is_bool( $v ) ? $v : throw $bad(),
 			'timestamp' => self::timestamp( $v ) ?? throw $bad(),
 			'date' => is_string( $v ) && self::is_date( $v ) ? $v : throw $bad(),
@@ -956,6 +956,10 @@ final class Schema {
 		$leap         = 0 === $y % 4 && ( 0 !== $y % 100 || 0 === $y % 400 );
 
 		return $mo >= 1 && $mo <= 12 && $d >= 1 && $d <= array( 31, $leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 )[ $mo - 1 ];
+	}
+
+	public static function isSlug( string $v ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the other public methods.
+		return strlen( $v ) <= 200 && 1 === preg_match( self::SLUG_RE, $v );
 	}
 
 	/**

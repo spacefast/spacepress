@@ -1945,7 +1945,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// Where a client component has to be for the build to compile it for the browser.
     fn client_component_place(&self) -> String {
         format!(
-            "put the component in its own \"use client\" file under {}/, export it by name, not as the default export, and import it from there",
+            "put the component in its own \"use client\" file under {}/, export it by name, not as the default export, with props JSON can hold, and import it from there",
             self.ev_program().layout.components()
         )
     }

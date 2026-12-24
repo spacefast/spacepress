@@ -767,6 +767,11 @@ fn fk_name(t: &str, col: &str) -> String {
     n.chars().take(64).collect()
 }
 
+/// MySQL refuses a name longer than 64 characters, which a column's own name may already have.
+fn ref_index_name(col: &str) -> String {
+    format!("{col}_ref_idx").chars().take(64).collect()
+}
+
 /// Every index the schema's SQL tables get, and why it exists, for `spacepress check --json`.
 pub fn index_report(snapshot: &Json) -> Json {
     let tables = tables(snapshot);
@@ -808,7 +813,7 @@ pub fn index_report(snapshot: &Json) -> Json {
                 "drafts: published rows are filtered by status and ordered by publishedAt".to_string()
             } else if name == "translationGroup_locale" {
                 "localized: one row per locale in a translation group".to_string()
-            } else if name.ends_with("_ref_idx") {
+            } else if name == ref_index_name(&ix_cols[0]) || name.ends_with("_ref_idx") {
                 let target = cols
                     .get(&ix_cols[0])
                     .and_then(|c| c["references"]["table"].as_str())
@@ -930,7 +935,7 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
         .flatten()
         .filter_map(Json::as_str)
     {
-        out.push((format!("{col}_ref_idx"), false, vec![col.to_string()]));
+        out.push((ref_index_name(col), false, vec![col.to_string()]));
     }
     let pk = cols
         .iter()
@@ -2947,6 +2952,28 @@ mod tests {
             !crate::storage::describe(&comments_schema())
                 .to_string()
                 .contains("_ref_idx")
+        );
+    }
+
+    #[test]
+    fn the_index_of_a_long_reference_column_has_a_name_mysql_accepts() {
+        let mut schema = comments_schema();
+        let columns = &mut schema.collections.get_mut("comments").unwrap().columns;
+        let long = "p".repeat(64);
+        let mut col = columns["postId"].clone();
+        col.name = long.clone();
+        columns.insert(long.clone(), col);
+        let snap = snapshot_with(&schema, &Default::default());
+        let (m1, _) = apply_step(&mut Vec::new(), &snap).unwrap().unwrap();
+        assert!(m1.sql.contains(&format!("KEY `{long}` (`{long}`)")), "{}", m1.sql);
+        let report = index_report(&snap);
+        assert!(
+            report
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|ix| ix["name"] == long.as_str() && ix["reason"] == format!("`{long}` references posts")),
+            "{report}"
         );
     }
 

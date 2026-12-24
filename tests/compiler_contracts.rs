@@ -43,7 +43,9 @@ fn project_from(project: &Path, source: &Path, siblings: &[&Path]) {
 }
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn checked(project: &Path) -> (Output, Value) {
@@ -1747,7 +1749,13 @@ fn binary_globals_refuse_shared_memory_and_typed_code_with_fixes() {
             "helper.mjs",
             "export function make(){ return new BigUint64Array(1); }",
             "`BigUint64Array` isn't supported",
-            "DataView",
+            "a DataView with getBigUint64/setBigUint64",
+        ),
+        (
+            "helper.ts",
+            "export function make(): string { return String(new BigInt64Array(1)); }",
+            "`BigInt64Array` isn't supported",
+            "a Buffer with readBigInt64BE/writeBigInt64BE",
         ),
         (
             "helper.mjs",
@@ -4151,7 +4159,7 @@ fn missing_reads_cannot_satisfy_nullable_required_arguments() {
 #[test]
 fn unsupported_native_properties_are_not_fabricated_as_undefined() {
     let tmp = tempfile::tempdir().unwrap();
-    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
+    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function call(run){try{return run();}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),call(()=>get({s:new Set()},'s').union(new Set())),call(()=>get({t:'x'},'t').bold()),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress';import {probe} from './sp/helper.js';const __probe = mutation({}, ()=>probe()); export { __probe as probe }; export default defineConfig({ name:'nativeproperties' });").unwrap();
     let content = build_wp(tmp.path());
     let result = run_probe(&content, "nativeproperties", ANONYMOUS);
@@ -4160,6 +4168,8 @@ fn unsupported_native_properties_are_not_fabricated_as_undefined() {
         json!([
             ["TypeError", "Unsupported built-in set.union"],
             ["TypeError", "Unsupported built-in array.copyWithin"],
+            ["TypeError", "Unsupported built-in set.union"],
+            ["TypeError", "Unsupported built-in string.bold"],
             "undefined",
             2,
             "undefined"
@@ -4796,6 +4806,14 @@ fn wordpress_own_abilities_match_the_registered_ones() {
             && registered["own/members-create"][0].to_string().contains("password")
     );
     assert_eq!(compiled, registered);
+    // openapi_schemas_are_the_registered_ability_schemas holds the ability's schema equal to the document's.
+    let written = &built.openapi["components"]["schemas"]["GuideInsert"]["properties"]["content"];
+    assert!(
+        written["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("WordPress block markup")
+    );
 }
 
 /// Language constructs live Zero 0.8 apps use (first#138). Each `tests/differential/language/*.ts`
@@ -5019,6 +5037,65 @@ fn commonjs_whole_receiver_refusal_uses_the_source_name() {
         "{diagnostic}"
     );
     assert!(!report.to_string().contains("%commonjs-this"), "{report}");
+}
+
+/// Compiles the expression each refusal of an ES2025 Set method suggests, and compares it with the
+/// method itself in Node, order included.
+#[test]
+fn suggested_set_expressions_match_the_native_methods() {
+    let operands = [
+        "new Set([3, 1])",
+        "new Set([7, 3, 1])",
+        "new Set([7, 3, 2, 1])",
+        "new Set([8, 9])",
+        "new Map([[3, 30], [1, 10]])",
+        "new Map([[7, 70], [3, 30], [2, 20], [1, 10]])",
+    ];
+    let mut app = String::from("import { defineConfig, mutation } from 'spacepress';\n");
+    let mut native = Vec::new();
+    for method in [
+        "union",
+        "intersection",
+        "difference",
+        "symmetricDifference",
+        "isSubsetOf",
+        "isSupersetOf",
+        "isDisjointFrom",
+    ] {
+        let report = refused(format!(
+            "import {{ defineConfig, mutation }} from 'spacepress'; export const probe = mutation({{}}, () => {{ const a = new Set([1]); const b = new Set([2]); a.{method}(b); return 1; }}); export default defineConfig({{ name: 'refused' }});"
+        ))
+        .to_string();
+        let (_, hint) = report.split_once("`b` must be a Set or Map: write `").expect(&report);
+        let suggested = hint.split('`').next().unwrap();
+        let result = if method.starts_with("is") {
+            suggested.to_string()
+        } else {
+            format!("[...{suggested}]")
+        };
+        for (i, b) in operands.iter().enumerate() {
+            app += &format!(
+                "export const {method}{i} = mutation({{}}, () => {{ const a = new Set([1, 2, 3]); const b = {b}; return {result}; }});\n"
+            );
+            native.push(format!(
+                "{method}{i}: {{ data: plain(new Set([1, 2, 3]).{method}({b})) }}"
+            ));
+        }
+    }
+    app += "export default defineConfig({ name: 'set-hints' });\n";
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("spacepress.config.ts"), app).unwrap();
+    let node = Command::new("node")
+        .arg("-e")
+        .arg(format!(
+            "const plain = value => value instanceof Set ? [...value] : value; console.log(JSON.stringify({{ {} }}))",
+            native.join(", ")
+        ))
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    assert_eq!(run_all_actions(&build_wp(tmp.path()), "set-hints", ANONYMOUS), expected);
 }
 
 #[test]
@@ -9843,5 +9920,110 @@ export default defineConfig({ name: "async-edge-cases" });
             "orderOut": ["fail", "micro", "caught"],
             "classErr": "class-unhandled",
         })
+    );
+}
+
+/// The rounding options don't apply to a bigint ICU can't hold exactly: it prints what it did before they existed.
+#[test]
+fn intl_rounding_options_leave_wide_bigints_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import {defineConfig, mutation} from 'spacepress';export const probe = mutation({}, () => [{ maximumFractionDigits: 0, roundingIncrement: 500 }, { notation: 'compact', roundingMode: 'ceil' }, { notation: 'engineering', roundingMode: 'ceil' }, { maximumSignificantDigits: 3, roundingMode: 'floor' }].map((options) => { return 1000000000000000001n.toLocaleString('en-US', options as object); }));export default defineConfig({ name: 'literals' });",
+    )
+    .unwrap();
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!([
+            "1,000,000,000,000,000,001",
+            "1,000,000T",
+            "1E18",
+            "1,000,000,000,000,000,000"
+        ])
+    );
+}
+
+/// The options may sit in an unannotated variable, whose types are plain `string` and `number`.
+#[test]
+fn intl_rounding_options_check_inline_and_in_a_variable() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import {defineConfig, mutation} from 'spacepress';
+export const probe = mutation({}, () => {
+  const mode = { maximumFractionDigits: 0, roundingMode: 'halfEven' };
+  const step = { maximumFractionDigits: 0, roundingIncrement: 5 };
+  const zeros = { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' };
+  const text = { maximumFractionDigits: 0, roundingIncrement: '5' };
+  return [
+    (12).toLocaleString('en-US', text),
+    new Intl.NumberFormat('en-US', mode).format(2.5),
+    (12).toLocaleString('en-US', step),
+    (10).toLocaleString('en-US', zeros),
+    new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' }).format(2.5),
+    (12).toLocaleString('en-US', { maximumFractionDigits: 0, roundingIncrement: 5 }),
+    (10).toLocaleString('en-US', { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' }),
+  ];
+});
+export default defineConfig({ name: 'literals' });"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(out.status.success(), "{report}");
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!(["10", "2", "10", "10", "2", "10", "10"])
+    );
+}
+
+/// A misspelled literal `Intl` option is a hint naming its place. The app still builds, because it may catch the error.
+#[test]
+fn misspelled_intl_options_are_build_hints() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import {defineConfig, mutation} from 'spacepress';
+const attempt = (f: () => unknown) => { try { return f(); } catch (e) { return (e as Error).name; } };
+const dollars = { style: 'currency', currency: 'USD' } as const;
+export const probe = mutation({}, () => [
+  attempt(() => new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'lnog' })),
+  attempt(() => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', formatMatcher: 'bad' }).format(new Date(0))),
+  attempt(() => 'a'.localeCompare('b', 'en', { sensitivity: 'bas' })),
+  attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 3 }).format(13)),
+  new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: '05' }).format(13),
+  attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 5000.5 }).format(13)),
+  new Intl.NumberFormat('en-US', { style: 'money', ...dollars }).format(13),
+  new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', style: 'short' } as object),
+]);
+export default defineConfig({ name: 'literals' });"#,
+    )
+    .unwrap();
+    let out = first().arg("build").arg(tmp.path()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let hints: Vec<&str> = stderr.lines().filter(|line| line.contains("Intl option")).collect();
+    assert_eq!(
+        hints,
+        [
+            "hint: spacepress.config.ts:5:83: `lnog` isn't a value of the Intl option `month`; did you mean `long`?",
+            "hint: spacepress.config.ts:6:84: `bad` isn't a value of the Intl option `formatMatcher`; use one of: basic, best fit",
+            "hint: spacepress.config.ts:7:61: `bas` isn't a value of the Intl option `sensitivity`; did you mean `base`?",
+            "hint: spacepress.config.ts:8:95: `3` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
+            "hint: spacepress.config.ts:10:95: `5000.5` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
+        ]
+    );
+    let content = tmp.path().join("sp/dist/wp-content");
+    assert_eq!(
+        run_probe(&content, "literals", "$fn()"),
+        json!([
+            "RangeError",
+            "1/1/1970",
+            "RangeError",
+            "RangeError",
+            "15",
+            "RangeError",
+            "$13.00",
+            "1/1/1970"
+        ])
     );
 }

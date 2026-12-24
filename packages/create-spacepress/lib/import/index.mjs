@@ -13,6 +13,7 @@ import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { outside } from './starts.mjs';
+import { loadersIn } from './pages.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { Project, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { finishDocument } from './route.mjs';
@@ -22,12 +23,25 @@ import { isTanStack, planTanStack } from './tanstack.mjs';
 const exec = promisify(execFile);
 const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
 
-export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set()) {
+/** `still` holds the pages whose getStaticProps only runs before the build, and why PHP can't run it. */
+export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set(), still = new Map()) {
+  const state = planOnce(root, forced, version, unchecked, react, still);
+  if (!state.blocks.length || !state.live.size) return state;
+  // Running a loader on the site is extra. It must not stop an app that imports without it.
+  const known = new Map(still);
+  for (const { at, reason } of state.blocks) for (const page of loadersIn(state, at.replace(/:\d+$/, ''))) if (!known.has(page)) known.set(page, reason);
+  if (known.size === still.size) for (const page of state.live) known.set(page, 'the importer can\'t follow this app\'s server code with it');
+  const next = plan(root, forced, version, unchecked, react, known);
+  if (next.blocks.length >= state.blocks.length) return state;
+  for (const [page, reason] of next.still) still.set(page, reason);
+  return next;
+}
+function planOnce(root, forced, version, unchecked, react, still) {
   const project = new Project(root);
   const blocks = new Map();
   const notes = new Map();
   const state = {
-    project, forced, version, unchecked, react, native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
+    project, forced, version, unchecked, react, still, live: new Set(), native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
     browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
@@ -358,9 +372,10 @@ async function check(root, bin, scratch, version) {
   const forced = new Set();
   const unchecked = new Set();
   const react = new Set();
+  const still = new Map();
   const why = new Map();
   for (let round = 0; ; round++) {
-    const state = plan(root, forced, version, unchecked, react);
+    const state = plan(root, forced, version, unchecked, react, still);
     if (state.blocks.length) {
       // Only when moving files to the browser would solve every problem. Any other one must be seen.
       const solvable = state.blocks.every(({ at, reason }) => state.browserFixes.has(`${at} ${reason}`));
@@ -391,6 +406,9 @@ async function check(root, bin, scratch, version) {
     }
     if (!problems.length) { const own = [...unchecked].filter((name) => state.project.has(name)); if (own.length) state.notes.push({ at: own[0], reason: `type checking is off in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), which SpacePress's stricter check refuses. They run as before. Remove // @ts-nocheck when you fix their types` }); for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
     let retry = false;
+    // A loader the compiler refuses still runs before each build.
+    for (const { file, message } of problems) for (const page of loadersIn(state, state.origins.get(file) ?? (/node_modules\//.test(file) ? file : undefined))) if (!still.has(page)) { still.set(page, message); retry = true; }
+    if (retry) continue;
     // Back to React for a component the compiler refuses, here or where a page renders it.
     for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? [])]) if (!react.has(name)) { react.add(name); retry = true; }
     if (retry) continue;
@@ -401,6 +419,7 @@ async function check(root, bin, scratch, version) {
       const from = state.origins.get(file);
       if (from && !forced.has(from) && canRunInBrowser(state, from, file)) { forced.add(from); why.set(from, message); retry = true; }
     }
+    if (!retry && state.live.size) { for (const page of state.live) still.set(page, problems[0].message); continue; }
     if (!retry || round > 12) {
       state.blocks = problems.map(({ file, line, message, help }) => ({ at: state.origins.get(file) ?? file ?? 'project', reason: `${message}${help ? ` (${help})` : ''}${file ? ` [${file}:${line}]` : ''}` }));
       return state;

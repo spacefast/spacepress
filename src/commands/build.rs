@@ -854,6 +854,13 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             }
         }
     };
+    // Before the compile writes anything: a build ends by writing the runtime beside the app.
+    if args.command == "build"
+        && let Err(error) = crate::runtime_assets::resolve_runtime_dir()
+    {
+        eprintln!("error: {error}");
+        return ExitCode::from(1);
+    }
     let compiled = if args.command == "build" {
         build_site(&project, frozen)
     } else if args.command == "check" {

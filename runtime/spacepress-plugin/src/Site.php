@@ -697,7 +697,11 @@ final class Site {
 		// Every page may render differently now: page caches and the edge purge the whole host, once,
 		// when this request ends (nothing is announced where no page cache listens).
 		if ( method_exists( \SpacePress\Wp\Purges::class, 'everything' ) ) {
-			\SpacePress\Wp\Purges::everything();
+			try {
+				\SpacePress\Wp\Purges::everything();
+			} catch ( \Throwable $error ) {
+				error_log( '[spacepress] the build is live, but page caches were not purged: ' . $error->getMessage() );
+			}
 		}
 	}
 

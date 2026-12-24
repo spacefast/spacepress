@@ -589,6 +589,10 @@ fn app_router_serves_pages_on_wordpress() {
     // A folder's capital letters are part of its address, as everywhere else on the web.
     assert_eq!(seen["api capitals"], serde_json::json!(["1", 404]));
     assert_eq!(seen["api method"], 405);
+    assert_eq!(
+        seen["api preflight"],
+        serde_json::json!([204, "https://other.example", "content-type", "", 405])
+    );
     assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
     assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
     assert_eq!(seen["body REST POST"], serde_json::json!([401, "rest_cannot_create"]));
@@ -1917,6 +1921,16 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         &[("sp/app/api/route.ts", "export const x = 1;\n")],
         "can't export `x`",
         "sp/app/api/route.ts",
+    );
+    // A page's own handlers don't include it: only a route.ts answers a preflight.
+    rejects(
+        &dir,
+        &[(
+            "sp/app/page.tsx",
+            "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
+        )],
+        "app/page.tsx can't export `OPTIONS`",
+        "sp/app/page.tsx",
     );
     rejects(
         &dir,

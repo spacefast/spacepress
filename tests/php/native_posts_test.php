@@ -877,8 +877,8 @@ eq( 'a trackback address doesn\'t name a hidden post', array( $trackback['status
 eq( 'a plugin can still rewrite the theme\'s page', $see( wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) . '?rewrite=1' ), array( 200, array( array( 'Rewritten' ), 'Rewritten' ), true ) );
 $service = static fn ( int $found, int $page = 1 ): mixed => $see( "/?s=any&found=$found&paged=$page&ids=$concealed,$open,$hello" )[1];
 eq( 'a search service whose only match is hidden finds nothing', $service( 1 ), array( array(), 0, 0 ) );
-eq( 'its one page of results counts what is shown', $service( 2 ), array( array( 'Open entry' ), 1, 1 ) );
-eq( 'on more pages its own numbers stand, the same on each', array( $service( 3 ), $service( 3, 2 ) ), array( array( array( 'Open entry' ), 3, 2 ), array( array( get_the_title( $hello ) ), 3, 2 ) ) );
+eq( 'one page of results counts what is shown', $service( 2 ), array( array( 'Open entry' ), 1, 1 ) );
+eq( 'on more pages only what can be shown is counted, the same on each', array( $service( 3 ), $service( 3, 2 ) ), array( array( array( 'Open entry', get_the_title( $hello ) ), 2, 1 ), array( array(), 2, 1 ) ) );
 eq( 'robots.txt depends on no rule', $see( '/?robots=1' ), array( 200, null, false ) );
 $titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
 sort( $titles );

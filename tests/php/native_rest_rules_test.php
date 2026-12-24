@@ -24,6 +24,33 @@ $site      = wpSite(
 			'au'   => 'author',
 			'ed'   => 'editor',
 		),
+		'muPlugins' => array( 'search' => <<<'PHP'
+<?php
+// A search service that knows no rule. It takes `-word` and pages as WordPress does.
+add_filter( 'posts_pre_query', static function ( mixed $posts, WP_Query $query ): mixed {
+	if ( ! get_option( 'test_service' ) || ! str_starts_with( (string) $query->get( 's' ), 'zebra' ) || in_array( 'attachment', (array) $query->get( 'post_type' ), true ) ) {
+		return $posts;
+	}
+	global $wpdb;
+	$where = "post_status = 'publish' AND post_type = 'post'";
+	foreach ( explode( ' ', $query->get( 's' ) ) as $word ) {
+		$like   = $wpdb->prepare( 'post_content LIKE %s', '%' . ltrim( $word, '-' ) . '%' );
+		$where .= ' AND ' . ( '-' === $word[0] ? 'NOT ' : '' ) . "($like)";
+	}
+	$all                  = array_map( 'intval', $wpdb->get_col( "SELECT ID FROM $wpdb->posts WHERE $where ORDER BY ID" ) );
+	$size                 = max( 1, (int) $query->get( 'posts_per_page' ) );
+	$query->found_posts   = count( $all );
+	$query->max_num_pages = (int) ceil( count( $all ) / $size );
+	$page                 = array_slice( $all, $size * ( max( 1, (int) $query->get( 'paged' ) ) - 1 ), $size );
+	return 'ids' === $query->get( 'fields' ) ? $page : array_map( 'get_post', $page );
+}, 10, 2 );
+add_action( 'template_redirect', static function (): void {
+	global $wp_query;
+	if ( isset( $_GET['numbers'] ) ) {
+		wp_send_json( array( wp_list_pluck( $wp_query->posts, 'post_title' ), $wp_query->found_posts, $wp_query->max_num_pages, http_response_code() ) );
+	}
+}, -100 );
+PHP ),
 	)
 );
 require_once ABSPATH . 'wp-admin/includes/taxonomy.php';
@@ -163,6 +190,155 @@ foreach ( $readers as $who ) {
 		), array( 1, 1, 1, 200, 200 ) );
 	}
 }
+
+// Over HTTP: whatever is asked of a hidden record's ID, or of a file on one, gets what an ID that isn't there gets.
+wp_set_current_user( 1 );
+$ghost = wp_insert_user( array( 'user_login' => 'ghost', 'user_pass' => 'x', 'role' => 'author' ) );
+$idle  = wp_insert_user( array( 'user_login' => 'idle', 'user_pass' => 'x', 'role' => 'author' ) );
+wp_update_post( array( 'ID' => $ids['post']['hidden'], 'post_author' => $ghost ) );
+wp_update_post( array( 'ID' => $ids['page']['hidden'], 'post_author' => $ghost ) );
+foreach ( array( 'post', 'page' ) as $type ) {
+	wp_insert_comment( array( 'comment_post_ID' => $ids[ $type ]['file'], 'comment_content' => 'Hidden by app, said of the file', 'comment_approved' => 1 ) );
+	wp_update_post( array( 'ID' => $ids[ $type ]['file'], 'comment_status' => 'open', 'post_author' => $ghost ) );
+}
+wp_set_current_user( 0 );
+$site->startServer( 2 );
+$url     = $site->url();
+$session = array( '' => array() );
+foreach ( array( 'sub', 'au', 'ed' ) as $who ) {
+	$session[ $who ] = $site->browserSession( $who );
+}
+$missing = 987654;
+$says    = static function ( string $who, string $method, string $address, int $id, ?string $body = null ) use ( $url, $session ): array {
+	$answer = wpHttp( $url . sprintf( $address, $id ), $method, $session[ $who ], null === $body ? null : sprintf( $body, $id ) );
+	// Alike but for the ID that was asked for, and what is new in every answer.
+	$same = static fn ( string $text ): string => (string) preg_replace( array( "/(?<==|(?<!\d)\/|%3D)$id(?!\d)/i", '/nonce[^,;]*/i', '/[0-9a-f]{10,}/' ), '', $text );
+
+	return array( $answer['status'], $same( $answer['headers']['location'][0] ?? '' ), $same( $answer['body'] ), $answer['headers']['cache-control'] ?? null );
+};
+foreach ( array( 0, 1 ) as $attachment_pages ) {
+	update_option( 'wp_attachment_pages_enabled', $attachment_pages );
+	foreach ( $refused as $who ) {
+		$who  = (string) $who;
+		$told = array();
+		foreach ( array( 'post' => 'posts', 'page' => 'pages' ) as $type => $base ) {
+			$query = 'post' === $type ? 'p' : 'page_id';
+			foreach ( array(
+				'hidden' => array(
+					array( 'GET', "/?$query=%d" ),
+					array( 'GET', "/?$query=%d&preview=true" ),
+					array( 'GET', "/?$query=%d&embed=1" ),
+					array( 'GET', '/?p=%d&tb=1' ),
+					array( 'GET', '/wp-trackback.php/%d' ),
+					array( 'GET', '/wp-trackback.php?x=/%d' ),
+					array( 'POST', '/wp-trackback.php/%d', 'title=A&url=http%%3A%%2F%%2Fexample.com&blog_name=B&excerpt=C' ),
+					array( 'POST', '/wp-comments-post.php', 'comment=Hello&author=A&email=a%%40example.com&comment_post_ID=%d' ),
+					array( 'POST', "/wp-json/wp/v2/$base/%d", 'title=Taken' ),
+					array( 'DELETE', "/wp-json/wp/v2/$base/%d" ),
+					array( 'GET', "/wp-json/wp/v2/$base/%d/revisions" ),
+					array( 'GET', "/wp-json/wp/v2/$base/%d/autosaves" ),
+					array( 'POST', "/wp-json/wp/v2/$base/%d/autosaves", 'content=Taken' ),
+					array( 'GET', '/wp-json/wp/v2/comments?post=%d' ),
+					array( 'POST', '/wp-json/wp/v2/comments', 'content=Hello&post=%d' ),
+					array( 'GET', '/wp-json/wp/v2/categories?post=%d' ),
+				),
+				'comment' => array(
+					array( 'GET', '/wp-json/wp/v2/comments/%d' ),
+					array( 'DELETE', '/wp-json/wp/v2/comments/%d' ),
+				),
+				'file'    => array(
+					array( 'GET', '/?attachment_id=%d' ),
+					array( 'GET', '/?p=%d' ),
+					array( 'GET', '/?attachment_id=%d&embed=1' ),
+					array( 'GET', '/?attachment_id=%d&feed=rss2' ),
+					array( 'GET', '/index.md?attachment_id=%d' ),
+					array( 'GET', '/wp-trackback.php/%d' ),
+					array( 'GET', '/wp-json/oembed/1.0/embed?url=' . str_replace( '%', '%%', rawurlencode( "$url/?attachment_id=" ) ) . '%d' ),
+					array( 'GET', '/wp-json/wp/v2/comments?post=%d' ),
+					array( 'GET', '/wp-json/wp/v2/media/%d' ),
+					array( 'POST', '/wp-comments-post.php', 'comment=Hello&comment_post_ID=%d' ),
+				),
+			) as $of => $requests ) {
+				foreach ( $requests as $asked ) {
+					[ $method, $address, $body ] = $asked + array( 2 => null );
+					$hidden = $says( $who, $method, $address, $ids[ $type ][ $of ], $body );
+					$absent = $says( $who, $method, $address, $missing, $body );
+					if ( $hidden !== $absent || $tells( $hidden ) ) {
+						$told[] = array( "$method $address", $type, $of, array( $hidden[0], $hidden[1], $hidden[3] ), array( $absent[0], $absent[1], $absent[3] ), $hidden[2] === $absent[2] ? '' : array( strlen( $hidden[2] ), strlen( $absent[2] ), substr( strip_tags( $hidden[2] ), strspn( strip_tags( $hidden[2] ) ^ strip_tags( $absent[2] ), "\0" ), 60 ) ) );
+					}
+				}
+			}
+			$named = '/' . trim( (string) wp_parse_url( get_permalink( $ids[ $type ]['hidden'] ), PHP_URL_PATH ), '/' ) . '/' . get_post( $ids[ $type ]['file'] )->post_name;
+			foreach ( array( dirname( $named ) . '/', "$named/", "$named.md", "$named/embed/", "$named/feed/" ) as $address ) {
+				$answer = wpHttp( $url . $address, headers: $session[ $who ] );
+				// WordPress answers a feed address with nothing at it with an empty feed, which names the address.
+				if ( ! in_array( $answer['status'], str_ends_with( $address, '/feed/' ) ? array( 200, 404 ) : array( 404 ), true ) || $tells( str_replace( $address, '', $answer['body'] ) ) ) {
+					$told[] = array( $address, $answer['status'], $answer['headers']['location'][0] ?? '' );
+				}
+				$absent = wpHttp( $url . str_replace( 'hidden-by-app', 'not-anywhere', $address ), headers: $session[ $who ] );
+				if ( array( $answer['status'], $answer['headers']['cache-control'] ?? null ) !== array( $absent['status'], $absent['headers']['cache-control'] ?? null ) ) {
+					$told[] = array( $address, $answer['status'], $answer['headers']['cache-control'] ?? null, $absent['status'], $absent['headers']['cache-control'] ?? null );
+				}
+			}
+		}
+		eq( ( '' === $who ? 'a visitor' : $who ) . " can't tell a hidden record, its comments or its file from nothing (attachment pages $attachment_pages)", $told, array() );
+	}
+	$file = $ids['post']['file'];
+	eq( "an editor still opens the file (attachment pages $attachment_pages)", array( $says( 'ed', 'GET', '/?attachment_id=%d', $file )[0], $says( 'ed', 'GET', '/wp-json/wp/v2/comments?post=%d', $file )[0], $tells( $says( 'ed', 'GET', '/wp-json/wp/v2/comments?post=%d', $file )[2] ) ), array( 301, 200, true ) );
+}
+$comments = static fn (): int => (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->comments" );
+$count    = $comments();
+eq( 'whoever may read a record comments on it through the form', array( wpHttp( "$url/wp-comments-post.php", 'POST', $session['ed'], 'comment=From+an+editor&comment_post_ID=' . $ids['post']['hidden'] )['status'], $comments() ), array( 302, $count + 1 ) );
+
+// An author who wrote only hidden records is like one who wrote nothing.
+foreach ( $refused as $who ) {
+	$who     = (string) $who;
+	$nothing = str_replace( array( 'idle', "author-$idle" ), '', wp_json_encode( array_slice( $says( $who, 'GET', '/?author=%d', $idle ), 0, 3 ) ) );
+	eq( ( '' === $who ? 'a visitor' : $who ) . ' finds no author of hidden records alone', array(
+		str_contains( wpHttp( "$url/wp-json/wp/v2/users", headers: $session[ $who ] )['body'], 'ghost' ),
+		str_replace( array( 'ghost', "author-$ghost" ), '', wp_json_encode( array_slice( $says( $who, 'GET', '/?author=%d', $ghost ), 0, 3 ) ) ) === $nothing,
+		str_contains( wpHttp( "$url/wp-sitemap-users-1.xml", headers: $session[ $who ] )['body'], 'ghost' ),
+	), array( false, true, false ) );
+}
+check( 'an editor finds them', str_contains( wpHttp( "$url/wp-json/wp/v2/users", headers: $session['ed'] )['body'], 'ghost' ) );
+
+// Words of a hidden record can't be tested by the numbers of a search service.
+if ( ! $members ) {
+	wp_set_current_user( 1 );
+	$zebra = array();
+	foreach ( range( 1, 5 ) as $n ) {
+		$zebra[] = $make( 'post', 3 === $n ? 'Hidden by app' : "Zebra $n", array( 'post_name' => "zebra-$n", 'post_content' => 3 === $n ? 'zebra acquisition' : 'zebra' ) );
+	}
+	wp_set_current_user( 0 );
+	update_option( 'posts_per_page', 2 );
+	update_option( 'test_service', 1 );
+	$numbers = static fn ( string $query, string $who = '' ): mixed => json_decode( wpHttp( "$url/?numbers=1&s=$query", headers: $session[ $who ] )['body'], true );
+	$rest    = static function ( string $query, string $who = '' ) use ( $url, $session ): array {
+		$answer = wpHttp( "$url/wp-json/wp/v2/search?subtype=post&search=$query", headers: $session[ $who ] );
+		return array( $answer['status'], $answer['headers']['x-wp-total'][0] ?? null, $answer['headers']['x-wp-totalpages'][0] ?? null, array_column( json_decode( $answer['body'], true ), 'title' ) );
+	};
+	foreach ( array( '', '&paged=2', '&paged=3' ) as $page ) {
+		eq( "a search answers alike with and without the hidden word$page", array( $numbers( "zebra+-acquisition$page" ), $numbers( "zebra+acquisition$page" ) ), array( $numbers( "zebra+-nowhere$page" ), $numbers( "zebra+nowhere$page" ) ) );
+	}
+	eq( 'the pages hold the readable matches, all of them', array( $numbers( 'zebra' ), $numbers( 'zebra&paged=2' ) ), array( array( array( 'Zebra 1', 'Zebra 2' ), 4, 2, 200 ), array( array( 'Zebra 4', 'Zebra 5' ), 4, 2, 200 ) ) );
+	foreach ( array( '', '&page=2', '&page=3' ) as $page ) {
+		eq( "so does core's search route$page", array( $rest( "zebra+-acquisition&per_page=2$page" ), $rest( "zebra+acquisition&per_page=2$page" ) ), array( $rest( "zebra+-nowhere&per_page=2$page" ), $rest( "zebra+nowhere&per_page=2$page" ) ) );
+	}
+	eq( 'with its totals', $rest( 'zebra&per_page=2&page=2' ), array( 200, '4', '2', array( 'Zebra 4', 'Zebra 5' ) ) );
+	eq( 'an editor gets what the service gives', array( $numbers( 'zebra', 'ed' )[1], $rest( 'zebra+acquisition', 'ed' )[1] ), array( 5, '1' ) );
+	update_option( 'test_service', 0 );
+	update_option( 'posts_per_page', 10 );
+	foreach ( $zebra as $id ) {
+		wp_delete_post( $id, true );
+	}
+}
+
+// The `purge` rule decides about a permanent delete, whoever may read: only the system by default.
+$gone = $make( 'page', 'To be deleted' );
+eq( 'without a purge rule, a page is not deleted for good', array( $says( 'ed', 'DELETE', '/wp-json/wp/v2/pages/%d?force=true', $gone )[0], $says( 'ed', 'DELETE', '/wp-json/wp/v2/pages/%d', $gone )[0] ), array( 403, 200 ) );
+$gone = $make( 'post', 'To be deleted too' );
+eq( 'with one for editors, a post is', array( $says( 'au', 'DELETE', '/wp-json/wp/v2/posts/%d?force=true', $gone )[0], $says( 'ed', 'DELETE', '/wp-json/wp/v2/posts/%d?force=true', $gone )[0] ), array( 403, 200 ) );
+wp_cache_flush();
 
 // The block editor and the Site Editor, for an editor.
 [ $status, $data ] = $ask( 'ed', 'POST', '/wp/v2/pages', array( 'title' => 'Written', 'content' => 'First', 'status' => 'draft', 'parent' => $of_pages['open'], 'menu_order' => 7, 'meta' => array( 'internal' => 'Note to self' ) ) );

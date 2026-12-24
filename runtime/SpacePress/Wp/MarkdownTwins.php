@@ -818,6 +818,11 @@ final class MarkdownTwins {
 			return $readable && KindUrls::published( $post );
 		}
 
+		// A file has the twin of what a signed-out visitor may open, as the record it is attached to.
+		if ( ! Listings::admits( $post, new \SpacePress\Viewer( null ) ) ) {
+			return false;
+		}
+
 		// The router answers the installer's untouched sample page with a 404.
 		return null === AppRouter::instance() || ! Editing::untouched_starter_page( $post );
 	}

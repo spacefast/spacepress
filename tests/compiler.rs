@@ -509,18 +509,28 @@ fn core_rest_follows_the_read_rule() {
         std::fs::create_dir_all(dir.path().join("sp")).unwrap();
         std::fs::write(
             dir.path().join("spacepress.config.ts"),
-            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"rest{name}\", admin: false }});\n"),
+            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"rest{name}\", admin: false, publicAuthors: true }});\n"),
         )
         .unwrap();
         std::fs::write(
             dir.path().join("sp/schema.ts"),
-            format!("import {{ extend, f }} from \"spacepress\";\nexport const posts = extend(\"posts\", {{ access: {{ read: {rule} }} }});\nexport const pages = extend(\"pages\", {{ fields: {{ internal: f.text().optional().access({{ read: \"editor\" }}) }}, access: {{ read: {rule} }} }});\n"),
+            format!("import {{ extend, f }} from \"spacepress\";\nexport const posts = extend(\"posts\", {{ access: {{ read: {rule}, purge: \"editor\" }} }});\nexport const pages = extend(\"pages\", {{ fields: {{ internal: f.text().optional().access({{ read: \"editor\" }}) }}, access: {{ read: {rule} }} }});\n"),
         )
         .unwrap();
+        // The app router answers a post's own address where there is an `sp/app/`, and the theme elsewhere.
+        if name == "members" {
+            std::fs::create_dir_all(dir.path().join("sp/app")).unwrap();
+            std::fs::write(
+                dir.path().join("sp/app/layout.tsx"),
+                "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <main>{children}</main>;\n}\n",
+            )
+            .unwrap();
+        }
         let out = first().args(["build", "--quiet"]).arg(dir.path()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let out = std::process::Command::new("php")
             .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+            .env("SP_WP_THEMES", "1")
             .arg(root().join("tests/php/native_rest_rules_test.php"))
             .arg(dir.path().join("sp/dist/wp-content"))
             .arg(name)

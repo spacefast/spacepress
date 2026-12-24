@@ -40,7 +40,7 @@ final class Rest {
 		if ( ! $post instanceof \WP_Post || 'attachment' !== $post->post_type ) {
 			return $response;
 		}
-		if ( Listings::withholds_file( $post ) ) {
+		if ( ! Listings::admits( $post ) ) {
 			return new \WP_Error( 'rest_post_invalid_id', __( 'Invalid post ID.' ), array( 'status' => 404 ) );
 		}
 		$allowed = call_user_func( $handler['permission_callback'], $request );

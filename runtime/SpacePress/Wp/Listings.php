@@ -41,6 +41,10 @@ final class Listings {
 	/** The cache group whose last change stands for the rows of the app's own tables. */
 	private const ROWS = 'sp_rows';
 
+	/** How many readable matches of a plugin's a visitor the rule restricts can page through, and how often it is asked for them. */
+	private const MATCHES = 100;
+	private const BATCHES = 10;
+
 	/** The query argument with which a REST route asks for what its reader may read. */
 	private const VISIBLE = 'sp_visible';
 
@@ -52,6 +56,10 @@ final class Listings {
 	private static bool $answering = false;
 	/** A query of this class's own, or of a rule being asked: it sees every row. */
 	private static bool $trusted = false;
+	/** @var ?\WeakMap<\WP_Query, int> how many readable records a plugin's answer has ({@see known()}) */
+	private static ?\WeakMap $totals = null;
+	/** A plugin is asked for its matches: {@see matches()} looks at them. */
+	private static bool $asking = false;
 	/** WP_Embed asks for an embed next, which it stores for every visitor ({@see embed()}). */
 	private static bool $storing = false;
 	/** @var list<array{0: array<string, array{ids: list<int|string>, listed: bool}>, 1: list<string>}> what conditions read before any render recorded it: the main query's */
@@ -93,6 +101,7 @@ final class Listings {
 		add_filter( 'posts_pre_query', array( self::class, 'request' ), PHP_INT_MAX, 2 );
 		add_filter( 'posts_request_ids', array( self::class, 'ids_request' ), PHP_INT_MAX, 2 );
 		add_filter( 'the_posts', array( self::class, 'namesakes' ), PHP_INT_MAX, 2 );
+		add_filter( 'found_posts', array( self::class, 'total' ), PHP_INT_MAX, 2 );
 		$adjacent = static fn ( mixed $where ): mixed => is_string( $where ) ? $where . self::condition( 'p' ) : $where;
 		add_filter( 'get_previous_post_where', $adjacent, PHP_INT_MAX );
 		add_filter( 'get_next_post_where', $adjacent, PHP_INT_MAX );
@@ -102,7 +111,10 @@ final class Listings {
 		foreach ( array( 'rest_post_search_query', 'rest_comment_query', 'rest_attachment_query' ) as $hook ) {
 			add_filter( $hook, static fn ( mixed $args ): mixed => is_array( $args ) ? array( self::VISIBLE => true ) + $args : $args, PHP_INT_MAX );
 		}
-		add_filter( 'rest_request_before_callbacks', array( self::class, 'terms_of' ), PHP_INT_MAX, 3 );
+		add_filter( 'rest_request_before_callbacks', array( self::class, 'asked_of' ), PHP_INT_MAX, 3 );
+		add_filter( 'rest_request_after_callbacks', array( self::class, 'refused' ), PHP_INT_MAX, 3 );
+		add_action( 'pre_user_query', array( self::class, 'authors' ), PHP_INT_MAX );
+		add_filter( 'get_usernumposts', array( self::class, 'author_total' ), PHP_INT_MAX, 4 );
 		add_filter( 'rest_prepare_nav_menu_item', array( self::class, 'menu_item' ), PHP_INT_MAX, 2 );
 		add_filter( 'is_post_embeddable', array( self::class, 'embeddable' ), PHP_INT_MAX, 2 );
 		add_filter( 'embed_oembed_html', array( self::class, 'embed' ), PHP_INT_MAX, 2 );
@@ -116,15 +128,20 @@ final class Listings {
 		);
 		add_filter( 'pre_oembed_result', array( self::class, 'oembed' ), PHP_INT_MAX, 2 );
 		add_filter( 'block_core_breadcrumbs_items', array( self::class, 'breadcrumbs' ), PHP_INT_MAX );
-		// After AppRouter::claim() (1): what is left is a post the theme renders at its own address.
-		add_action( 'template_redirect', array( self::class, 'own_page' ), 2 );
+		// First: WordPress decides next whether the address has anything at it.
+		add_filter( 'pre_handle_404', array( self::class, 'own_page' ), PHP_INT_MIN, 2 );
 		if ( array_any( self::$kinds, self::computed( ... ) ) ) {
 			// After what answers a request itself, a download or a redirect: what is left is the theme's page.
 			add_action( 'template_redirect', array( self::class, 'unshared' ), PHP_INT_MAX, 0 );
 		}
 		// Nor does a redirect from an address without a post name one the visitor may not read.
 		add_filter( 'old_slug_redirect_post_id', static fn ( mixed $id ): mixed => self::hides( (int) $id ) ? 0 : $id, PHP_INT_MAX );
-		add_filter( 'redirect_canonical', static fn ( mixed $url ): mixed => is_string( $url ) && is_404() && self::hides( self::named( $url ) ) ? false : $url, PHP_INT_MAX );
+		add_filter( 'redirect_canonical', array( self::class, 'canonical' ), PHP_INT_MAX );
+		// wp-trackback.php takes a post's ID from its own address, redirects to the post and takes comments on it.
+		add_action( 'wp', array( self::class, 'trackback' ), PHP_INT_MAX, 0 );
+		// So does the comment form's handler, which says whether comments are closed.
+		add_action( 'comment_closed', array( self::class, 'comment_on' ), PHP_INT_MIN );
+		add_action( 'pre_comment_on_post', array( self::class, 'comment_on' ), PHP_INT_MIN );
 		// A rule can filter by rows of the app's own tables, whose writes WordPress's caches don't see.
 		\SpacePress\Extensions::onWritten(
 			static function ( string $op, string $collection ): void {
@@ -277,7 +294,7 @@ final class Listings {
 	private static function of( \WP_Query $query ): string {
 		$types = array_values( array_filter( (array) $query->get( 'post_type' ), is_string( ... ) ) );
 		$any   = in_array( 'any', $types, true );
-		// The one post an address names is decided where its page is: AppRouter::claim(), own_page().
+		// The one post an address names is own_page()'s to decide, unless an app page serves the address.
 		// A name asked for in several post types can find several.
 		if ( $query->is_main_query() && $query->is_singular() && count( $types ) < 2 && ! $any ) {
 			return '';
@@ -286,10 +303,7 @@ final class Listings {
 		$asked = true === $query->get( self::VISIBLE );
 		$posts = $GLOBALS['wpdb']->posts;
 		if ( $asked && array( 'attachment' ) === $types ) {
-			// As core hides the files of a private post, but not from whoever uploaded them.
-			$sql = self::condition( 'sp_on', null, true );
-
-			return '' === $sql ? '' : $GLOBALS['wpdb']->prepare( ' AND (%i.post_author = %d OR ', $posts, get_current_user_id() ) . self::on( "$posts.post_parent", $sql ) . ')';
+			return self::files( $posts );
 		}
 
 		return self::condition( $posts, $any || array() === $types || in_array( '', $types, true ) ? null : $types, $asked );
@@ -312,7 +326,7 @@ final class Listings {
 	 * plugin found (a search service) are checked in one query.
 	 */
 	public static function request( mixed $posts, mixed $query = null ): mixed {
-		if ( ! $query instanceof \WP_Query || ( ! is_array( $posts ) && ! $query->get( 'suppress_filters' ) ) ) {
+		if ( self::$asking || ! $query instanceof \WP_Query || ( ! is_array( $posts ) && ! $query->get( 'suppress_filters' ) ) ) {
 			return $posts;
 		}
 		$sql = self::of( $query );
@@ -329,19 +343,71 @@ final class Listings {
 				$query->request = $request;
 			}
 		}
-		if ( ! is_array( $posts ) || array() === $posts ) {
+		if ( ! is_array( $posts ) ) {
 			return $posts;
 		}
-		$kept = self::readable( $posts, $sql );
-		if ( count( $kept ) < count( $posts ) && (int) $query->found_posts <= count( $posts ) && (int) $query->max_num_pages < 2 && (int) $query->get( 'paged' ) < 2 ) {
-			// The plugin found no more than these, so the numbers are known, and a search whose only match
-			// is hidden says so to nobody. On more pages only the plugin knows how many are left: changing
-			// its numbers by what this page lost would drop the last page and differ from page to page.
-			$query->found_posts   = min( (int) $query->found_posts, count( $kept ) );
-			$query->max_num_pages = min( (int) $query->max_num_pages, count( $kept ) );
+
+		return self::known( $posts, $query, $sql );
+	}
+
+	/**
+	 * What a plugin found, as far as the visitor may know it. Its totals count hidden records, and a
+	 * short page shows that some were left out: asking for one word at a time would tell which words
+	 * those hold. So the plugin is asked from its first match on, until MATCHES readable ones are found
+	 * or it has no more, and the page and the numbers come from those alone. Nothing past them is listed.
+	 *
+	 * @param array<mixed> $posts the page the plugin gave
+	 * @return array<mixed>
+	 */
+	private static function known( array $posts, \WP_Query $query, string $sql ): array {
+		$size  = (int) $query->get( 'posts_per_page' );
+		$page  = max( 1, (int) $query->get( 'paged' ) );
+		$from  = is_numeric( $query->get( 'offset' ) ) ? absint( $query->get( 'offset' ) ) : max( 0, $size ) * ( $page - 1 );
+		$whole = $size <= 0 || ( 0 === $from && count( $posts ) < $size && (int) $query->found_posts <= count( $posts ) );
+		$kept  = $whole ? self::readable( $posts, $sql ) : self::matches( $query, $sql );
+
+		$query->found_posts          = count( $kept );
+		$query->max_num_pages        = $size > 0 ? (int) ceil( count( $kept ) / $size ) : min( 1, count( $kept ) );
+		self::$totals              ??= new \WeakMap();
+		self::$totals[ $query ]      = count( $kept );
+
+		return $whole ? $kept : array_slice( $kept, $from, $size );
+	}
+
+	/** @return array<mixed> the first readable records the plugin that answers this query finds */
+	private static function matches( \WP_Query $query, string $sql ): array {
+		$vars = $query->query_vars;
+		$kept = $seen = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Two empty lists.
+		$want = max( self::MATCHES, (int) $query->get( 'posts_per_page' ) );
+		try {
+			self::$asking = true;
+			for ( $page = 1; $page <= self::BATCHES && count( $kept ) < $want; $page++ ) {
+				$query->query_vars = array( 'posts_per_page' => $want, 'paged' => $page, 'offset' => '' ) + $vars; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- One query's paging.
+				$batch             = apply_filters_ref_array( 'posts_pre_query', array( null, &$query ) );
+				$new               = array();
+				foreach ( is_array( $batch ) ? $batch : array() as $post ) {
+					$id = (int) ( is_object( $post ) ? $post->ID ?? 0 : $post );
+					if ( ! isset( $seen[ $id ] ) ) {
+						$seen[ $id ] = true;
+						$new[]       = $post;
+					}
+				}
+				array_push( $kept, ...self::readable( $new, $sql ) );
+				if ( array() === $new || (int) $query->found_posts <= count( $seen ) ) {
+					break;
+				}
+			}
+		} finally {
+			self::$asking      = false;
+			$query->query_vars = $vars;
 		}
 
-		return $kept;
+		return array_slice( $kept, 0, $want );
+	}
+
+	/** `found_posts`, last: for a query of ids WordPress counts a plugin's answer itself, by another query's rows. */
+	public static function total( mixed $found, mixed $query = null ): mixed {
+		return $query instanceof \WP_Query && ! self::$asking ? self::$totals[ $query ] ?? $found : $found;
 	}
 
 	/**
@@ -394,7 +460,7 @@ final class Listings {
 
 	/** `pre_get_comments`: WordPress caches comments by the query's arguments, so the condition joins them. */
 	public static function comments( \WP_Comment_Query $query ): void {
-		$sql = self::condition( 'sp_on', null, true === ( $query->query_vars[ self::VISIBLE ] ?? null ) );
+		$sql = self::on( $GLOBALS['wpdb']->comments, true === ( $query->query_vars[ self::VISIBLE ] ?? null ) );
 		if ( '' !== $sql ) {
 			$query->query_vars['cache_domain'] = ( $query->query_vars['cache_domain'] ?? 'core' ) . ':' . md5( $sql . wp_cache_get_last_changed( 'posts' ) );
 		}
@@ -403,27 +469,39 @@ final class Listings {
 	/** `comments_clauses`: Latest Comments names the post each comment is on. */
 	public static function comment_clauses( mixed $clauses, mixed $query = null ): mixed {
 		global $wpdb;
-		$sql = is_array( $clauses ) ? self::condition( 'sp_on', null, $query instanceof \WP_Comment_Query && true === ( $query->query_vars[ self::VISIBLE ] ?? null ) ) : '';
+		$sql = is_array( $clauses ) ? self::on( $wpdb->comments, $query instanceof \WP_Comment_Query && true === ( $query->query_vars[ self::VISIBLE ] ?? null ) ) : '';
 		if ( '' !== $sql ) {
 			$where            = trim( (string) ( $clauses['where'] ?? '' ) );
-			$clauses['where'] = ( '' === $where ? '' : "($where) AND " ) . self::on( "{$wpdb->comments}.comment_post_ID", $sql );
+			$clauses['where'] = ( '' === $where ? '' : "($where) AND " ) . $sql;
 		}
 
 		return $clauses;
 	}
 
-	/** SQL: what is on post `$column` is on one that `$sql` lets through, there called `sp_on`, or on none. */
-	private static function on( string $column, string $sql ): string {
-		$posts = $GLOBALS['wpdb']->posts;
+	/** SQL: a comment is on a record its reader may open, or on none. Empty when they may open every one. */
+	private static function on( string $comments, bool $asked ): string {
+		$sql = self::condition( 'sp_on', null, $asked );
 
-		return "(EXISTS (SELECT 1 FROM $posts sp_on WHERE sp_on.ID = $column$sql) OR NOT EXISTS (SELECT 1 FROM $posts sp_post WHERE sp_post.ID = $column))";
+		return '' === $sql ? '' : self::each( "$comments.comment_post_ID", 'sp_on', $sql . self::files( 'sp_on', $asked ) );
 	}
 
-	/** Whether a file is attached to a record its reader may not read, as {@see of()} decides for the list. */
-	public static function withholds_file( \WP_Post $file ): bool {
-		$user = get_current_user_id();
+	/**
+	 * SQL for a query on the posts table, there called `$alias`: a file only when its reader may open the
+	 * record it is attached to, or uploaded it, as core hides the files of a private post.
+	 */
+	public static function files( string $alias, bool $asked = true ): string {
+		$sql = self::condition( 'sp_of', null, $asked );
+		if ( '' === $sql ) {
+			return '';
+		}
+		$user = (int) ( self::viewer()?->user['id'] ?? 0 );
 
-		return ( 0 === $user || $user !== (int) $file->post_author ) && self::hides( (int) $file->post_parent ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Two variables.
+		return " AND ($alias.post_type <> 'attachment'" . ( $user > 0 ? " OR $alias.post_author = $user" : '' ) . ' OR ' . self::each( "$alias.post_parent", 'sp_of', $sql ) . ')';
+	}
+
+	/** SQL: `$sql` holds for post `$column`, or there is none. One lookup by its key for each row: for an EXISTS, MySQL reads the whole table first. */
+	private static function each( string $column, string $alias, string $sql ): string {
+		return "COALESCE((SELECT CASE WHEN 1=1$sql THEN 1 ELSE 0 END FROM {$GLOBALS['wpdb']->posts} $alias WHERE $alias.ID = $column), 1) = 1";
 	}
 
 	/** `rest_prepare_nav_menu_item`: whoever can edit posts can list these. An item without a label of its own has the record's title. */
@@ -443,22 +521,103 @@ final class Listings {
 		return $response;
 	}
 
-	/** `rest_request_before_callbacks`: core lists the terms of any published post (`?post=`), whoever may read it. */
-	public static function terms_of( mixed $response, mixed $handler, mixed $request ): mixed {
+	/** The core controller that answers a REST request. */
+	private static function controller( mixed $handler ): mixed {
 		$check = is_array( $handler ) ? $handler['permission_callback'] ?? null : null;
-		if ( null !== $response || ! $request instanceof \WP_REST_Request || ! is_array( $check ) || ! ( $check[0] ?? null ) instanceof \WP_REST_Terms_Controller
-			|| ! in_array( $request->get_method(), array( 'GET', 'HEAD' ), true ) || ! self::hides( absint( is_scalar( $request['post'] ) ? $request['post'] : 0 ) ) ) {
-			return $response;
-		}
 
-		return new \WP_Error( 'rest_forbidden_context', __( 'Sorry, you are not allowed to view terms for this post.' ), array( 'status' => rest_authorization_required_code() ) );
+		return is_array( $check ) ? $check[0] ?? null : null;
 	}
 
-	private static function admits( \WP_Post $post ): bool {
+	/** `rest_request_before_callbacks`: a hidden record's comments and terms, and a comment on one, are asked for as of an ID that isn't there. */
+	public static function asked_of( mixed $response, mixed $handler, mixed $request ): mixed {
+		if ( null !== $response || ! $request instanceof \WP_REST_Request ) {
+			return $response;
+		}
+		$controller = self::controller( $handler );
+		$asked      = $request['post'] ?? null;
+		$reads      = in_array( $request->get_method(), array( 'GET', 'HEAD' ), true );
+		if ( $controller instanceof \WP_REST_Comments_Controller ) {
+			if ( ! empty( $asked ) ) {
+				$as_missing = static fn ( mixed $id ): mixed => self::hides( absint( $id ) ) ? PHP_INT_MAX : $id;
+				$request->set_param( 'post', is_array( $asked ) ? array_map( $as_missing, $asked ) : $as_missing( $asked ) );
+			}
+			$comment = $reads ? get_comment( absint( $request->get_url_params()['id'] ?? 0 ) ?: null ) : null; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- 0 is no comment.
+			if ( $comment instanceof \WP_Comment && isset( $request->get_url_params()['id'] ) && self::hides( (int) $comment->comment_post_ID ) ) {
+				return new \WP_Error( 'rest_comment_invalid_id', __( 'Invalid comment ID.' ), array( 'status' => 404 ) );
+			}
+		} elseif ( $reads && $controller instanceof \WP_REST_Terms_Controller && is_scalar( $asked ) && self::hides( absint( $asked ) ) ) {
+			return new \WP_Error( 'rest_post_invalid_id', __( 'Invalid post ID.' ), array( 'status' => 400 ) );
+		}
+
+		return $response;
+	}
+
+	/**
+	 * `rest_request_after_callbacks`: core refuses to change a published record or a comment on it, or to
+	 * show its revisions, with an answer that says it is there. Only a refusal changes, so nobody loses a right.
+	 */
+	public static function refused( mixed $response, mixed $handler, mixed $request ): mixed {
+		$data = is_wp_error( $response ) ? $response->get_error_data() : null;
+		if ( ! $request instanceof \WP_REST_Request || ! in_array( is_array( $data ) ? $data['status'] ?? null : null, array( 401, 403 ), true ) ) {
+			return $response;
+		}
+		$url        = $request->get_url_params();
+		$id         = absint( $url['parent'] ?? $url['id'] ?? 0 );
+		$reads      = in_array( $request->get_method(), array( 'GET', 'HEAD' ), true );
+		$controller = self::controller( $handler );
+		$comment    = $id > 0 && $controller instanceof \WP_REST_Comments_Controller ? get_comment( $id ) : null;
+		$post       = $controller instanceof \WP_REST_Comments_Controller ? (int) ( $comment->comment_post_ID ?? 0 ) : $id;
+		if ( ! self::hides( $post ) || ! is_post_publicly_viewable( $post ) ) {
+			return $response;
+		}
+		$missing = match ( true ) {
+			null !== $comment => array( 'rest_comment_invalid_id', __( 'Invalid comment ID.' ) ),
+			$reads && $controller instanceof \WP_REST_Revisions_Controller => array( 'rest_post_invalid_parent', __( 'Invalid post parent ID.' ) ),
+			// To read one, the rule's own refusal is the same for every ID.
+			! $reads && ( $controller instanceof \WP_REST_Posts_Controller || $controller instanceof \WP_REST_Revisions_Controller ) => array( 'rest_post_invalid_id', __( 'Invalid post ID.' ) ),
+			default => null,
+		};
+
+		return null === $missing ? $response : new \WP_Error( $missing[0], $missing[1], array( 'status' => 404 ) );
+	}
+
+	/** `pre_user_query`: where core lists the authors of published records, of ones the reader may open. */
+	public static function authors( \WP_User_Query $query ): void {
+		global $wpdb;
+		$types = $query->get( 'has_published_posts' );
+		if ( ! $types || is_admin() ) {
+			return;
+		}
+		$types = true === $types ? array_values( get_post_types( array( 'public' => true ) ) ) : array_values( (array) $types );
+		$sql   = self::condition( 'sp_by', $types, true );
+		if ( '' !== $sql ) {
+			$query->query_where .= " AND {$wpdb->users}.ID IN (SELECT sp_by.post_author FROM {$wpdb->posts} sp_by WHERE sp_by.post_status = 'publish' AND " . $wpdb->prepare( 'sp_by.post_type IN (' . implode( ',', array_fill( 0, count( $types ), '%s' ) ) . ')', $types ) . "$sql)"; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- One placeholder for each type.
+		}
+	}
+
+	/** `get_usernumposts`: how many of an author's records the reader may open. */
+	public static function author_total( mixed $count, mixed $user = 0, mixed $types = 'post', mixed $public = false ): mixed {
+		global $wpdb;
+		$sql = is_admin() ? '' : self::condition( 'sp_by', array_values( (array) $types ), true );
+
+		return '' === $sql ? $count : (string) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} sp_by " . get_posts_by_author_sql( $types, true, (int) $user, (bool) $public ) . $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Core's own condition and the compiled one.
+	}
+
+	/** Whether the visitor may open a record at its own address. A file is as open as the record it is attached to. */
+	public static function admits( \WP_Post $post, ?Viewer $viewer = null ): bool {
+		if ( array() === self::$kinds ) {
+			return true;
+		}
+		$viewer ??= self::viewer();
+		if ( 'attachment' === $post->post_type ) {
+			$on   = $post->post_parent > 0 ? get_post( $post->post_parent ) : null;
+			$user = (int) ( $viewer->user['id'] ?? 0 );
+
+			return ! $on instanceof \WP_Post || 'attachment' === $on->post_type || ( $user > 0 && (int) $post->post_author === $user ) || self::admits( $on, $viewer );
+		}
 		if ( ! isset( self::$kinds[ $post->post_type ] ) ) {
 			return true;
 		}
-		$viewer = self::viewer();
 		if ( null !== Plugin::instance()->unavailable() && self::computed( self::$kinds[ $post->post_type ] ) ) {
 			return false; // As in allowed().
 		}
@@ -488,7 +647,9 @@ final class Listings {
 	/** Whether an address is that of a post the visitor may not read. The page then depends on the kind's rule. */
 	private static function conceals( mixed $url ): bool {
 		$id   = is_string( $url ) ? self::named( $url ) : 0;
-		$kind = $id > 0 ? self::$kinds[ (string) get_post_type( $id ) ] ?? null : null;
+		$post = $id > 0 ? get_post( $id ) : null;
+		$post = $post instanceof \WP_Post && 'attachment' === $post->post_type && $post->post_parent > 0 ? get_post( $post->post_parent ) : $post;
+		$kind = $post instanceof \WP_Post ? self::$kinds[ $post->post_type ] ?? null : null;
 		if ( null === $kind ) {
 			return false;
 		}
@@ -515,28 +676,66 @@ final class Listings {
 		return is_array( $items ) ? array_values( array_filter( $items, static fn ( mixed $item ): bool => ! is_array( $item ) || ! self::conceals( $item['url'] ?? null ) ) ) : $items;
 	}
 
-	/** `template_redirect`: a post the visitor may not read is the theme's 404, and no redirect names it. */
-	public static function own_page(): void {
-		$shown = is_singular() && ! is_feed() ? get_queried_object() : null;
-		if ( ! $shown instanceof \WP_Post || self::admits( $shown ) ) {
-			return;
+	/** `redirect_canonical`: no address a visitor guesses leads to one they may not open, nor to an author of such records alone. */
+	public static function canonical( mixed $url ): mixed {
+		if ( ! is_string( $url ) || 1 === preg_match( '/[?&](?:p|page_id|attachment_id)=\d/', $url ) ) {
+			return $url; // An ID is what the visitor asked with.
 		}
-		self::withdraw();
-		remove_action( 'template_redirect', 'redirect_canonical' );
-		remove_action( 'template_redirect', 'wp_old_slug_redirect' );
-		status_header( 404 );
-		nocache_headers();
+		$told = is_404() ? self::hides( self::named( $url ) )
+			: is_author() && isset( $_GET['author'] ) && 0 === (int) count_user_posts( (int) get_query_var( 'author' ), get_post_types( array( 'public' => true ) ), true ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Which address was asked for.
+
+		return $told ? false : $url;
 	}
 
-	/** The main query found a post the visitor may not read: nothing that prints the 404 can name it. */
-	public static function withdraw(): void {
-		global $wp_query, $post;
-		$wp_query->set_404();
-		$wp_query->posts             = array();
-		$wp_query->post              = null;
-		$wp_query->post_count        = 0;
-		$wp_query->queried_object    = null;
-		$wp_query->queried_object_id = 0;
-		$post                        = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress set it to the post this address names.
+	/** `wp`: to wp-trackback.php, a hidden record is an ID that isn't there: it has no address and takes no trackback. */
+	public static function trackback(): void {
+		if ( ! get_query_var( 'tb' ) ) {
+			return; // is_trackback() is false once WordPress has found nothing at the address.
+		}
+		$none = static fn ( mixed $link, mixed $post = null ): mixed => self::hides( (int) ( $post instanceof \WP_Post ? $post->ID : $post ) ) ? '' : $link;
+		foreach ( array( 'post_link', 'page_link', 'post_type_link', 'attachment_link' ) as $hook ) {
+			add_filter( $hook, $none, PHP_INT_MAX, 2 );
+		}
+		add_filter( 'pings_open', static fn ( mixed $open, mixed $post = 0 ): mixed => $open && ! self::hides( (int) $post ), PHP_INT_MAX, 2 );
+	}
+
+	/** The comment form: a comment on a hidden record ends as core ends one on an ID that isn't there. */
+	public static function comment_on( mixed $post ): void {
+		if ( ! self::hides( (int) $post ) ) {
+			return;
+		}
+		if ( 'wp-comments-post.php' === ( $GLOBALS['pagenow'] ?? null ) ) {
+			exit;
+		}
+		wp_die( esc_html__( 'Invalid post ID.' ), '', array( 'response' => 404 ) );
+	}
+
+	/**
+	 * `pre_handle_404`: the main query found a record the visitor may not open. It found nothing, then,
+	 * and WordPress does with the address, its feed, its embed and its preview what it does with one that
+	 * has nothing at it. A page of the app's reads its own record.
+	 */
+	public static function own_page( mixed $handled, mixed $query = null ): mixed {
+		if ( ! $query instanceof \WP_Query || ! $query->is_singular() || true === AppRouter::instance()?->owns_request() ) {
+			return $handled;
+		}
+		$shown = $query->get_queried_object();
+		foreach ( array( 'p', 'page_id', 'attachment_id' ) as $id ) {
+			if ( self::hides( (int) $query->get( $id ) ) ) {
+				$query->set( $id, PHP_INT_MAX ); // redirect_canonical() looks the ID up again.
+			}
+		}
+		if ( ! $shown instanceof \WP_Post || self::admits( $shown ) ) {
+			return $handled;
+		}
+		$query->posts             = array();
+		$query->post              = null;
+		$query->post_count        = 0;
+		$query->comments          = array();
+		$query->comment_count     = 0;
+		$query->queried_object    = null;
+		$query->queried_object_id = 0;
+
+		return $handled;
 	}
 }

@@ -183,13 +183,21 @@ The `read` rule of a collection, and of WordPress's own posts and pages, also co
 - embeds of a post from the same site, a post's `/embed/` page and its oEmbed answer
 - WordPress's REST API, including search, comments, media and the terms of a post
 
-Each visitor sees the records the rule lets them read, and counts and page numbers match. If a plugin answers a list itself, such as an external search service, hidden records are left out of each page, but the plugin's own total and page count can still include them. Filter by the rule in that service if the numbers matter. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
+Each visitor sees the records the rule lets them read, and counts and page numbers match. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
+
+If a plugin answers a list itself, such as an external search service, its own total and page count aren't used, because they would count hidden records. SpacePress asks the plugin for its first matches and lists and counts only the ones the visitor may read. It stops at 100 of those, or at the page size if that is larger, and after ten requests to the plugin. A long result can therefore end early and show a lower total than the service has. Filter by the rule in the service itself if visitors need every match.
+
+A hidden record answers like one that doesn't exist: its own address and ID, its comments and comment form, trackbacks, and the attachment page of a file attached to it. The user who uploaded a file can still open its attachment page. WordPress's lists of authors leave out an author when the visitor can't read any of their records.
 
 A page below a hidden parent page is left out of `get_pages()` lists too, because WordPress builds those from the top page down.
 
 When the rule is a function, archives and other pages your theme renders stay out of shared caches. Pages in `sp/app/` and WordPress pages inside its layout can still be shared, and a write to a record the rule looks at purges them.
 
 This filter doesn't apply in wp-admin, scheduled jobs, WP-CLI, or plugin code that runs before WordPress has parsed the request. wp-admin's post lists, SpacePress's API and WordPress's REST routes check the rule themselves.
+
+Other parts of wp-admin don't check it. Users who can sign in to wp-admin and write posts can see the title and address of a hidden record on the dashboard, in the classic editor's link dialog and in "Find Posts". Authors can also see its files in the media library, and over XML-RPC if the site has it on.
+
+A `read` rule takes no other permission away. Deleting a post or page for good, with `force=true` in REST or from the trash in wp-admin, needs a `purge` rule such as `purge: "editor"`, because only the system can purge by default. Moving one to the trash doesn't.
 
 Once pages or one of their fields has a `read` rule, `/wp/v2/pages` answers as `/wp/v2/posts` does. A page the reader may not read is not found, and so is a page with a password unless the request has it. Fields with their own `read` rule are left out. Without a rule, WordPress's own answers don't change.
 
@@ -200,7 +208,7 @@ These can also show that a hidden record exists, or name it:
 - the address of a page below a hidden page, which contains the hidden page's slug
 - the file of an attachment, for whoever has its address
 - the days marked in the Calendar block
-- post counts, such as those of a category, tag or author
+- post counts, such as those of a category or tag
 
 WooCommerce lists its products itself. A `read` rule on `products` doesn't change the shop's own lists.
 

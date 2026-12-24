@@ -690,21 +690,35 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ pages
 
+	/** Whether an app page serves this request, whatever WordPress's query found: not a feed, an embed or a trackback of it. */
+	public function owns_request(): bool {
+		$path = is_feed() || is_embed() || is_trackback() ? null : $this->path();
+
+		return null !== $path && ! $this->reserved( $path ) && $this->owns( $this->match_path( \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) ) );
+	}
+
+	/**
+	 * Whether the page of a matched route serves the query. The one at `/` is the front page's alone,
+	 * and one for a kind at the site root is for that kind's items.
+	 *
+	 * @param ?array{route: array<string, mixed>, params: array<string, string|list<string>>} $match
+	 */
+	private function owns( ?array $match ): bool {
+		return null !== ( $match['route']['page'] ?? null )
+			&& ( '/' !== $match['route']['pattern'] || is_front_page() || is_home() )
+			&& ( ! $this->root_kind( $match['route'] ) || $this->root_item_queried( $match['route'] ) );
+	}
+
 	public function claim(): void {
 		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) ) {
 			return;
 		}
 		if ( is_embed() ) {
 			// WordPress prints a post's title and excerpt here, outside the layouts.
-			$post   = get_queried_object();
-			$viewer = CoreAccess::viewer();
-			if ( $post instanceof \WP_Post && ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) || MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) ) {
-				Listings::withdraw();
+			$post = get_queried_object();
+			if ( $post instanceof \WP_Post && ( null === CoreAccess::viewer() || MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) ) {
 				$this->notFound();
 			}
-			return;
-		}
-		if ( is_robots() || is_trackback() || is_favicon() ) {
 			return;
 		}
 		$path = $this->path();
@@ -726,12 +740,8 @@ final class AppRouter {
 		}
 		// WordPress resolved a native Page or singular post without a matching `sp/app/` route:
 		// wrap its content in the app's React layout (`_sp_page_layout` or `pageLayout`).
-		$unrouted_singular = is_singular() && ! is_404() && (
-			null === $page
-			|| ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) )
-			|| ( $this->root_kind( $match['route'] ) && ! $this->root_item_queried( $match['route'] ) )
-		);
-		if ( $unrouted_singular ) {
+		// Listings has taken out a post the visitor may not read.
+		if ( is_singular() && ! is_404() && ! $this->owns( $match ) ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
 				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
@@ -741,8 +751,7 @@ final class AppRouter {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
 				$viewer = CoreAccess::viewer();
-				if ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) ) {
-					Listings::withdraw();
+				if ( null === $viewer ) {
 					$this->notFound();
 				}
 				// Core normally canonicalizes these requests later on template_redirect.
@@ -1409,7 +1418,10 @@ final class AppRouter {
 			return false;
 		}
 		$types = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
-		return array() === $types || null === get_page_by_path( $trimmed, OBJECT, $types );
+		$there = array() === $types ? null : get_page_by_path( $trimmed, OBJECT, $types );
+
+		// A published record its rule hides from visitors gets the headers of an address with nothing at it.
+		return null === $there || ( 'publish' === $there->post_status && ! Listings::admits( $there, $viewer ) );
 	}
 
 	/** Core purges the canonical address when a public post is published or moves here. */

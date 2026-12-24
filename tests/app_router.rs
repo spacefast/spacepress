@@ -3564,6 +3564,7 @@ export const typo = state.values.emial;
         }),
         "{seen}"
     );
+    assert_eq!(seen["go"], serde_json::json!([303, 302, "/other/"]), "{seen}");
     assert_eq!(
         seen["unchecked"],
         serde_json::json!("Subscribed bo@example.test for 1 (weekly: false)")
@@ -5379,6 +5380,60 @@ fn refuses_comments_without_the_kind_option() {
         "sp/app/page.tsx:3:",
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `redirect()` and `notFound()` stop a page's render. An action or an HTTP handler that calls one,
+/// itself or through a helper, answers 500 and loses its writes, so the check says so. It is a hint: the
+/// call can sit in a branch only a page takes, and such an app keeps building.
+#[test]
+fn hints_at_page_only_calls_in_actions_and_handlers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let page = "import { leave } from \"../lib/leave\";\nexport default function P() { leave(); return <p/>; }\n";
+    let leave = "import { redirect } from \"spacepress/app\";\nexport function leave() { redirect(\"/thanks\"); }\n";
+    let action = |body: &str| {
+        format!(
+            "import {{ mutation }} from \"spacepress\";\nimport {{ notFound, redirect }} from \"spacepress/app\";\nimport {{ leave }} from \"./lib/leave\";\nexport const send = mutation({{ access: \"anyone\" }}, () => {{ {body} }});\n"
+        )
+    };
+    let shared = [("sp/app/page.tsx", page), ("sp/lib/leave.ts", leave)];
+    let with = |file: &'static str, source: &str, message: &str, at: &str| {
+        let mut files = shared.to_vec();
+        files.push((file, source));
+        let out = check_project(dir, &files);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{message}: still builds:\n{stderr}");
+        assert!(
+            stderr.contains(message) && stderr.contains(&format!("--> {at}")),
+            "expected {message:?} at {at} in:\n{stderr}"
+        );
+    };
+    let inside = "`redirect()` only works while a page renders, and `send` is an action";
+    with(
+        "sp/server.ts",
+        &action("redirect(\"/thanks\");"),
+        inside,
+        "sp/server.ts",
+    );
+    with("sp/server.ts", &action("leave();"), inside, "sp/lib/leave.ts");
+    with(
+        "sp/server.ts",
+        "import { mutation } from \"spacepress\";\nimport { redirect } from \"spacepress/app\";\nfunction done(onPage: boolean) { if (onPage) redirect(\"/thanks\"); }\nexport const send = mutation({ access: \"anyone\" }, () => { done(false); });\n",
+        &format!("hint: {inside}"),
+        "sp/server.ts",
+    );
+    with(
+        "sp/server.ts",
+        &action("notFound();"),
+        "throw `new HttpError(404, \"not_found\"",
+        "sp/server.ts",
+    );
+    with(
+        "sp/app/api/go/route.ts",
+        "import { redirect } from \"spacepress/app\";\nexport const access = \"anyone\";\nexport async function POST() { redirect(\"/thanks\"); return { status: 200, body: \"\" }; }\n",
+        "return { status: 303, headers: { location: \"/thanks\" } }",
+        "sp/app/api/go/route.ts",
+    );
 }
 
 /// What a form with an action can't be is a build error at the line, with the fix.

@@ -300,6 +300,7 @@ pub(crate) fn build_with_options(
         }
     };
     let previous_value;
+    let page_only_calls: Vec<String>;
     let mut personal_actions = Vec::new();
     let mut blank_components = std::collections::BTreeSet::new();
     let (functions, source_files, slots, settled) = {
@@ -429,6 +430,12 @@ pub(crate) fn build_with_options(
             }
         }
         let prev = previous().map_err(|d| vec![d])?;
+        // A hint: the call can sit in a branch the action never takes, and earlier releases built it.
+        page_only_calls = c
+            .halts_outside_pages(&slots)
+            .iter()
+            .map(|d| diag::render_as_hint(d, root))
+            .collect();
         let settled = crate::plugins::settle(&ext.uses, &c.uses, &handlers, plugin_lock.as_ref(), prev.frozen)
             .map_err(|d| vec![d.phase(diag::Code::Compile)])?;
         previous_value = prev;
@@ -446,6 +453,7 @@ pub(crate) fn build_with_options(
         (std::mem::take(&mut c.output), source_files, slots, settled)
     };
     ext.hints.extend(blank_components);
+    ext.hints.extend(page_only_calls);
     drop(roots);
     drop(ev);
     for (span, hint) in compile_hints {

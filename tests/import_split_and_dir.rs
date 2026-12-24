@@ -1180,7 +1180,7 @@ fn own_react_code_is_checked_by_the_projects_own_settings() {
             "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"own\"{more} }});\n"
         )
     };
-    write("spacepress.config.ts", &config(", imageImports: \"object\""));
+    write("spacepress.config.ts", &config(", reactApp: \"next\""));
     let settings = |strict: bool| {
         format!(
             "{{ \"compilerOptions\": {{ \"strict\": {strict}, \"baseUrl\": \".\", \"paths\": {{ \"next/link\": [\"./lib/link.tsx\"], \"@parts/*\": [\"./parts/*\"] }} }} }}"
@@ -1242,17 +1242,17 @@ fn own_react_code_is_checked_by_the_projects_own_settings() {
     write("sp/app/page.tsx", &page("const same = (x) => x;\nsame(first);"));
     let answer = check();
     assert_eq!(codes(&answer), ["sp/app/page.tsx TS7006"], "{answer}");
-    // Settings for SpacePress's own code, as the starter's are, change nothing: a file says that it is React.
-    // Ones that leave out the DOM or ask for more than SpacePress does don't fail the check either.
+    // Settings that leave out the DOM, or ask for more than a build needs, don't fail the check.
     write("sp/app/page.tsx", &page(""));
     let hero = std::fs::read_to_string(root.join("parts/Hero.tsx")).unwrap();
-    let plain = "const unused = 1;\nexport default function Hero({ label }: { label: string }) { return <b>{label}{document.title}</b>; }\n";
-    for (first, more) in [
-        ("/** @jsxImportSource react */\n", "\"jsxImportSource\": \"spacepress\""),
-        ("", "\"lib\": [\"ES2022\"], \"noUnusedLocals\": true"),
-        ("", "\"lib\": [\"DOM\", \"ESNext\"]"),
+    write(
+        "parts/Hero.tsx",
+        "const unused = 1;\nexport default function Hero({ label }: { label: string }) { return <b>{label}{document.title}</b>; }\n",
+    );
+    for more in [
+        "\"lib\": [\"ES2022\"], \"noUnusedLocals\": true",
+        "\"lib\": [\"DOM\", \"ESNext\"]",
     ] {
-        write("parts/Hero.tsx", &format!("{first}{plain}"));
         write(
             "tsconfig.json",
             &format!("{{ \"compilerOptions\": {{ \"strict\": true, {more} }} }}"),
@@ -1268,8 +1268,26 @@ fn own_react_code_is_checked_by_the_projects_own_settings() {
     assert_eq!(codes(&check()), Vec::<String>::new());
     write("parts/Hero.tsx", &hero);
     write("tsconfig.json", &settings(false));
-    // Without the setting, an image is its address there too.
+    // In an app from Vite, an image is its address there too.
     write("sp/app/page.tsx", &page(""));
-    write("spacepress.config.ts", &config(""));
+    write("spacepress.config.ts", &config(", reactApp: \"vite\""));
     assert_eq!(codes(&check()), ["parts/Hero.tsx TS2339"]);
+    // Without `reactApp`, the project's settings are never read: a file says that it is React, and is checked strictly.
+    write("spacepress.config.ts", &config(""));
+    write(
+        "parts/Hero.tsx",
+        "/** @jsxImportSource react */\nconst answer = (r: { ok: true } | { ok: false; error: string }) => { if (!r.ok) return r.error; return \"\"; };\nexport default function Hero({ label }: { label: string }) { return <b>{label}{answer({ ok: true })}</b>; }\n",
+    );
+    write(
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"strict\": false, \"baseUrl\": \"./nowhere\" } }",
+    );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    write("spacepress.config.ts", &config(", reactApp: \"other\""));
+    assert!(
+        check()["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`reactApp` in defineConfig() must be")
+    );
 }

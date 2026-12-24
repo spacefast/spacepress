@@ -1862,11 +1862,12 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    */
   browser?: boolean | Record<string, string>;
   /**
-   * What an imported image is in React code outside the app folder. `"url"` (the default): its address.
-   * `"object"`: `{ src, width, height }`, as in Next.js. In the app folder, `import logo from "./logo.svg?meta"`
-   * gives the object. Written out literally: the build reads it before compiling.
+   * The React code outside the app folder was written for Next.js or for Vite, such as TanStack Start.
+   * `create-spacepress --import` sets it. That code keeps the `paths`, `baseUrl` and strictness of your own
+   * `tsconfig.json`, and in `"next"` an imported image is `{ src, width, height }`. Written out literally:
+   * the build reads it before compiling.
    */
-  imageImports?: "url" | "object";
+  reactApp?: "next" | "vite";
   /**
    * `"server"` (the default): `sp/app/` pages render on WordPress per request, and a page that
    * exports `prerender = true` is prebuilt. `"static"`: every page is prebuilt, and `spacepress export`

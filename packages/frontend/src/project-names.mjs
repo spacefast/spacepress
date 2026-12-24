@@ -1,43 +1,51 @@
 import { appendFile, readFile } from 'node:fs/promises';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { normalizePath } from 'vite';
 import { ResolverFactory, resolveTsconfig } from 'rolldown/experimental';
 
 const inside = (dir, file) => !path.relative(dir, file).startsWith('..') && !path.isAbsolute(path.relative(dir, file));
 
-// The settings of React code that isn't SpacePress's: a tsconfig.json for SpacePress's own JSX describes the app
-// folder, and changes nothing here.
+/** `defineConfig({ reactApp })`: "next" or "vite" when the code outside the app folder came from one of them. */
+export function reactApp(root) {
+  let text;
+  try { text = readFileSync(path.join(root, 'spacepress.config.ts'), 'utf8'); } catch { return undefined; }
+  return /(?:^|[{,\s])(?:["']reactApp["']|reactApp)\s*:\s*(["'`])(next|vite)\1/.exec(text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''))?.[2];
+}
+
+// The settings an imported app's React code was written with. `include` can leave the root itself out, so they are
+// asked for from each folder until they answer.
 function settings(root) {
   const file = ['tsconfig.json', 'jsconfig.json'].map((name) => path.join(root, name)).find(existsSync);
   if (!file) return undefined;
-  // `include` can leave the root itself out, so the settings are asked for from each folder until they answer.
   const folders = ['', ...readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'node_modules').map((entry) => entry.name)];
-  let options = {};
-  for (const folder of folders) {
+  for (const name of folders.flatMap((folder) => ['.tsx', '.ts', '.jsx', '.js'].map((end) => path.join(folder, `settings${end}`)))) {
     let found;
-    try { found = resolveTsconfig(path.join(root, folder, 'settings.ts')); } catch { /* the build says what is wrong with it */ }
-    if (found && path.resolve(found.tsconfigFilePaths[0]) === path.resolve(file)) { options = found.tsconfig.compilerOptions ?? {}; break; }
+    try { found = resolveTsconfig(path.join(root, name)); } catch { /* the build says what is wrong with it */ }
+    if (found && path.resolve(found.tsconfigFilePaths[0]) === path.resolve(file)) return { file, options: found.tsconfig.compilerOptions ?? {} };
   }
-  return options.jsxImportSource === 'spacepress' ? undefined : { file, options };
+  return { file, options: {} };
 }
 
 /** What `@/` means: the project's root when its own `paths` say exactly that, and `src/`. Stylesheets use it too. */
 export function projectAlias(root) {
-  const targets = settings(root)?.options.paths?.['@/*'] ?? [];
+  const targets = reactApp(root) && settings(root)?.options.paths?.['@/*'] || [];
   return `${targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*') ? root : path.join(root, 'src')}/`;
 }
 
-// React code outside the app folder came with a tsconfig.json of its own. The names it gives in `paths` and
-// `baseUrl` work in the browser build too, as `spacepress check` reads them. Vite's own `tsconfigPaths` would
+// With `defineConfig({ reactApp })`, React code outside the app folder came with a tsconfig.json of its own. The names
+// it gives in `paths` and `baseUrl` work in the browser build too, as `spacepress check` reads them. Vite's own `tsconfigPaths` would
 // also follow a name to a declaration file, which is how the starter types `react`.
-export function projectNames(root, appDir, { imageObjects = false } = {}) {
+export function projectNames(root, appDir) {
+  const from = reactApp(root);
+  if (!from) return null;
+  const imageObjects = from === 'next';
   const app = path.resolve(root, appDir);
   const configFile = settings(root)?.file;
   const resolver = configFile && app !== root ? new ResolverFactory({
     tsconfig: { configFile },
     // The order in which `create-spacepress --import` looks for a file.
-    extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts', '.json'],
+    extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts'],
     conditionNames: ['import', 'browser', 'module', 'default'],
   }) : undefined;
   const own = (importer) => {
@@ -156,6 +164,10 @@ function sideways(tiff) {
   for (let i = 0, count = u16(start); i < count && start + 14 + i * 12 <= tiff.length; i++) if (u16(start + 2 + i * 12) === 0x0112) return u16(start + 10 + i * 12) >= 5;
   return false;
 }
+
+// An import that only names types is gone from what visitors download, whichever tsconfig.json governs the file:
+// `verbatimModuleSyntax`, here or in a folder above, would keep it and bundle the server code behind it.
+export const reactTypes = (root) => reactApp(root) ? { typescript: { onlyRemoveTypeImports: false } } : {};
 
 /** Tells `create-spacepress --import` which files the browser build read, so none goes to visitors unchecked. */
 export function loadedFiles(file) {

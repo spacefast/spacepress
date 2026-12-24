@@ -420,31 +420,46 @@ test('code outside the app folder uses the project\'s own names, and images can 
     'sp/components/View.tsx': '"use client"; import { Hero } from "../../parts/Hero"; import own from "../../public/logo.svg"; export function View() { return <p title={typeof own}><Hero /></p>; }',
   };
   await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(root, file), text)));
-  const draw = async (imageObjects) => (await buildReactIslands({ root, dir: 'sp', imageObjects, logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr.k.replaceAll('<!-- -->', '');
-  assert.equal(await draw(true), '<p title="string"><a data-own="">hi object 15x18</a></p>');
-  assert.equal(await draw(false), '<p title="string"><a data-own="">hi string x</a></p>');
-  // The import asks which files the bundle read. A type isn't one of them, and neither is what `src/` hides.
-  await writeFile(path.join(root, 'parts/types.ts'), 'export interface Only { a: 1 }');
-  await writeFile(path.join(root, 'parts/word.ts'), 'import { Only } from "./types"; export interface Word { text: string }\nexport const word: Word & Partial<Only> = { text: "hi" };');
+  const draw = async (reactApp) => {
+    await writeFile(path.join(root, 'spacepress.config.ts'), `import { defineConfig } from "spacepress"; export default defineConfig({ name: "own"${reactApp ? `, reactApp: "${reactApp}"` : ''} });`);
+    return (await buildReactIslands({ root, dir: 'sp', logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr.k.replaceAll('<!-- -->', '');
+  };
+  assert.equal(await draw('next'), '<p title="string"><a data-own="">hi object 15x18</a></p>');
+  assert.equal(await draw('vite'), '<p title="string"><a data-own="">hi string x</a></p>');
+  // The import asks which files the bundle read, workers too. A type is never one of them, whatever the settings say.
+  await writeFile(path.join(root, 'tsconfig.json'), files['tsconfig.json'].replace('"baseUrl"', '"verbatimModuleSyntax": true, "baseUrl"'));
+  await writeFile(path.join(root, 'parts/db.ts'), 'globalThis.leak = "TOPSECRET"; export class Db {}');
+  await writeFile(path.join(root, 'parts/data.json'), '"TOPSECRET"');
+  await mkdir(path.join(root, 'parts/data'));
+  await writeFile(path.join(root, 'parts/data/index.ts'), 'export default "checked";');
+  await writeFile(path.join(root, 'parts/worker.ts'), 'import { Db } from "./db"; import data from "@parts/data"; self.onmessage = (event: MessageEvent<Db>) => postMessage(data);');
+  await writeFile(path.join(root, 'parts/word.ts'), 'import { Db } from "./db"; import data from "@parts/data"; export interface Word { text: string; db?: Db }\nexport const word: Word = { text: data }; export const start = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });\nif (typeof document !== "undefined") start();');
   process.env.SP_FRONTEND_LOADED = path.join(root, 'loaded.txt');
-  try { await draw(true); } finally { delete process.env.SP_FRONTEND_LOADED; }
+  try { assert.match(await draw('next'), /checked object 15x18/); } finally { delete process.env.SP_FRONTEND_LOADED; }
   const real = await realpath(root);
   const loaded = new Set((await readFile(path.join(root, 'loaded.txt'), 'utf8')).split('\n').map((file) => path.relative(real, file).split(path.sep).join('/')));
-  for (const file of ['sp/components/View.tsx', 'parts/Hero.tsx', 'parts/word.ts', 'lib/link.tsx', 'public/logo.svg']) assert.ok(loaded.has(file), `${file} in ${[...loaded].filter((name) => !name.includes('node_modules'))}`);
-  assert.ok(!loaded.has('parts/types.ts'));
+  for (const file of ['sp/components/View.tsx', 'parts/Hero.tsx', 'parts/word.ts', 'parts/worker.ts', 'parts/data/index.ts', 'lib/link.tsx', 'public/logo.svg']) assert.ok(loaded.has(file), `${file} in ${[...loaded].filter((name) => !name.includes('node_modules'))}`);
+  assert.ok(!loaded.has('parts/db.ts') && !loaded.has('parts/data.json'));
+  const out = path.join(root, 'public/spacepress-islands');
+  for (const file of await readdir(out, { recursive: true })) if (/\.js$/.test(file)) assert.doesNotMatch(await readFile(path.join(out, file), 'utf8'), /TOPSECRET/);
+  // Without `reactApp`, these settings aren't read, and the build has only the names it always had.
+  await assert.rejects(draw());
 });
 
 test('`@/` is the project\'s root only when its own settings say exactly that', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.alias-', import.meta.url)));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(path.join(root, 'base.json'), '{"compilerOptions":{"paths":{"@/*":["./*"]}}}');
+  const config = (more) => writeFile(path.join(root, 'spacepress.config.ts'), `export default defineConfig({ name: "a"${more} });`);
   const alias = async (settings) => { await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify(settings)); return path.relative(root, projectAlias(root)); };
+  await config(', reactApp: "next"');
   assert.equal(await alias({}), 'src');
   assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./*'] } } }), '');
   assert.equal(await alias({ extends: './base.json' }), '');
+  assert.equal(await alias({ extends: './base.json', include: ['*.tsx'] }), '');
   assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./src/*', './*'] } } }), 'src');
-  // The starter's settings describe the app folder.
-  assert.equal(await alias({ extends: './base.json', compilerOptions: { jsxImportSource: 'spacepress' } }), 'src');
+  await config(' /* reactApp: "next" */');
+  assert.equal(await alias({ extends: './base.json' }), 'src');
 });
 
 test('image sizes are the ones Next.js reads', () => {

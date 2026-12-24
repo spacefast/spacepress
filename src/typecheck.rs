@@ -10,8 +10,8 @@
 //!   (`<dir>/_generated/`) from the build that just ran, so a stale or missing `_generated/` on disk
 //!   does not change the result.
 //!
-//! React code outside the app folder, which islands import, came with settings of its own: its files are
-//! checked as strictly as the project's `tsconfig.json` asks, with its `paths` and `baseUrl`
+//! With `reactApp` in the config, React code outside the app folder, which islands import, came with settings
+//! of its own: its files are checked as strictly as the project's `tsconfig.json` asks, with its `paths` and `baseUrl`
 //! ([`own_options`]). The app folder never reads that file.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,11 +86,13 @@ pub fn check(project: &Path, built: &Built) -> Report {
         .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
     let config = config(&built.layout, &roots, has_react);
     let browser_files = has_react.then_some(browser_files);
-    // The build has already refused a value that isn't one of the two.
-    let images = crate::layout::image_objects(&crate::loader::Disk, &Path::new(&project).join(crate::layout::CONFIG))
-        .unwrap_or_default();
-    let app =
-        (!built.layout.is_root()).then(|| overlay.key(&tspath::combine_paths(&project, &[built.layout.root()])) + "/");
+    // The build has already refused a value it doesn't know.
+    let react_app =
+        crate::layout::ReactApp::from_fs(&crate::loader::Disk, &Path::new(&project).join(crate::layout::CONFIG))
+            .unwrap_or_default();
+    let images = react_app == Some(crate::layout::ReactApp::Next);
+    let app = (react_app.is_some() && !built.layout.is_root())
+        .then(|| overlay.key(&tspath::combine_paths(&project, &[built.layout.root()])) + "/");
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     std::thread::Builder::new()
         .name("typecheck".into())
@@ -430,10 +432,6 @@ fn own_options(
     let (parsed, _) = tsrs_tsoptions::get_parsed_command_line_of_config_file(&file, None, None, host, None);
     let parsed = parsed?;
     let own = parsed.compiler_options()?;
-    // These settings describe SpacePress's own code, as the starter's do.
-    if own.jsx_import_source == "spacepress" {
-        return None;
-    }
     let base = app.compiler_options()?;
     let absolute = |options: &tsrs_core::CompilerOptions| {
         let from = if options.base_url.is_empty() {
@@ -466,7 +464,7 @@ fn own_options(
         let from = tspath::get_normalized_absolute_path(&own.base_url, project);
         paths.entry("*".to_string()).or_insert(Some(vec![format!("{from}/*")]));
     }
-    // They can make this check milder and never stricter, so a project that passed before still does.
+    // What changes the meaning of its types. Rules such as `noUnusedLocals` never decided whether it ran.
     let options = tsrs_core::CompilerOptions {
         paths: Some(Arc::new(paths)),
         // Newer language features they name, beside the ones and the DOM every file here has.

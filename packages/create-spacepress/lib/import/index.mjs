@@ -105,7 +105,7 @@ function output(state) {
   if (state.googleShim) files.set(GOOGLE_SHIM, `${state.unchecked.has(GOOGLE_SHIM) ? '// @ts-nocheck\n' : ''}${googleShimSource}`);
   if (state.pagesShim) files.set(PAGES_SHIM, `${state.unchecked.has(PAGES_SHIM) ? '// @ts-nocheck\n' : ''}${pagesShimSource}`);
   const name = (project.manifest.name ?? basename(project.root)).replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'site';
-  const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.images ? { imageImports: 'object' } : {}) };
+  const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.islands.size ? { reactApp: state.framework === 'Next.js' ? 'next' : 'vite' } : {}) };
   files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${source(options)});\n`);
   if (state.tailwind) files.set('browser/index.ts', '// Turns on the browser build, which compiles Tailwind. Import browser code from pages instead.\nexport {};\n');
   const react = state.islands.size > 0;
@@ -373,14 +373,19 @@ async function bundles(bin, stage, state) {
 
 /** Whatever the build read for visitors must be code the import followed and checked, whichever way it found the file. */
 export function strangers(state, stage, loaded) {
-  const known = new Set([...[...state.browser.keys()].map((file) => place(state, file)), ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', ...[...state.islands.values()].map((item) => item.file)]);
   if (loaded === undefined) return state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
+  // The import wrote `state.files` for the browser itself, from code it checked: islands, stand-ins and `.client.ts` files.
+  const written = (file) => state.files.has(file) && (/^(src\/spacepress|browser)\/|\.client\.ts$/.test(file) || [...state.islands.values()].some((item) => item.file === file));
+  const data = new Set([...state.browser.keys()].flatMap((file) => state.project.module(file).imports.map((item) => item.target).filter(Boolean)));
+  const known = new Set([...[...state.browser.keys()].map((file) => place(state, file)), ...data]);
   for (const id of new Set(loaded.split('\n').filter(Boolean))) {
     const file = relative(stage, id).split(sep).join('/');
-    if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !isScript(file) || known.has(file)) continue;
+    if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !(isScript(file) || /\.(json|cts|cjs)$/.test(file))) continue;
     // The build's own entry files, one for each island.
     if (/^(public|sp\/_generated|\.sp)\//.test(file) && !state.project.has(file)) continue;
-    return { at: file, reason: 'the browser build reads this file, and the import had found another one or only a type there. It could hold server code. Import it by a relative path, or mark a type import with `import type`' };
+    // A script counts only when the import read it as browser code, and a data file when browser code names it.
+    if (written(file) || (known.has(file) && !(data.has(file) && isScript(file) && !state.browser.has(file)))) continue;
+    return { at: file, reason: 'the browser build reads this file, and the import didn\'t. It could hold server code. Import it by a relative path' };
   }
   return undefined;
 }

@@ -96,7 +96,7 @@ export async function startFrontend(project, managed, { site, local, host, liste
   const { serveFrontend } = await import(module);
   const server = await serveFrontend({
     // The app directory as the compiler resolved it (src/commands/dev.rs).
-    root: project, dir: process.env.SP_FRONTEND_DIR, host, site, frameworks: settings.frameworks, imageObjects: settings.imageObjects, entries: Object.fromEntries(entries),
+    root: project, dir: process.env.SP_FRONTEND_DIR, host, site, frameworks: settings.frameworks, entries: Object.fromEntries(entries),
     // The port of the last start, so a proxy pointed at it stays right; another when it is taken.
     port: managed.owner.frontendPort ?? 0,
     // The local Rust listener serves Vite on the site origin, including its HMR socket.

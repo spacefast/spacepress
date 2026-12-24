@@ -402,29 +402,46 @@ impl Browser {
     }
 }
 
-/// `defineConfig({ imageImports: "object" })`: React code outside the app folder imports an image as
-/// `{ src, width, height }`, as Next.js gives it, and not as its address. Read before the browser build.
-pub fn image_objects(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<bool> {
-    let Some(source) = read_config(fs, entry)? else {
-        return Ok(false);
-    };
-    with_config_object(entry, &source, |obj, span_of| {
-        let Some(prop) = obj.properties.iter().find(|prop| has_config_key(prop, "imageImports")) else {
-            return Ok(false);
+/// `defineConfig({ reactApp })`: the React code outside the app folder was written for another framework.
+/// `create-spacepress --import` sets it. That code then keeps the names and the strictness of the project's
+/// own `tsconfig.json`, and what an imported image is. Without it nothing outside is read differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactApp {
+    /// An imported image is `{ src, width, height }`.
+    Next,
+    /// An imported image is its address.
+    Vite,
+}
+
+impl ReactApp {
+    /// The browser build reads it from the text too (packages/frontend/src/project-names.mjs), so it is a literal.
+    pub fn from_fs(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Option<Self>> {
+        let Some(source) = read_config(fs, entry)? else {
+            return Ok(None);
         };
-        match prop.as_property().map(|property| unwrap_expr(&property.value)) {
-            Some(Expression::StringLiteral(value)) if value.value.as_str() == Some("object") => Ok(true),
-            Some(Expression::StringLiteral(value)) if value.value.as_str() == Some("url") => Ok(false),
-            Some(Expression::Identifier(id)) if id.name == "undefined" => Ok(false),
-            _ => Err(Diag::new(
+        with_config_object(entry, &source, |obj, span_of| {
+            let Some(prop) = obj.properties.iter().find(|prop| has_config_key(prop, "reactApp")) else {
+                return Ok(None);
+            };
+            let value = prop.as_property().map(|property| unwrap_expr(&property.value));
+            match value {
+                Some(Expression::Identifier(id)) if id.name == "undefined" => return Ok(None),
+                Some(Expression::StringLiteral(text)) => match text.value.as_str() {
+                    Some("next") => return Ok(Some(Self::Next)),
+                    Some("vite") => return Ok(Some(Self::Vite)),
+                    _ => {}
+                },
+                _ => {}
+            }
+            Err(Diag::new(
                 span_of(prop.span()),
-                "`imageImports` in defineConfig() must be \"url\" or \"object\", written out literally",
+                "`reactApp` in defineConfig() must be \"next\" or \"vite\", written out literally",
             )
-            .help("remove it to import an image as its address")
-            .code(Code::Schema)),
-        }
-    })
-    .map(Option::unwrap_or_default)
+            .help("remove it unless this app was imported from one of them")
+            .code(Code::Schema))
+        })
+        .map(Option::unwrap_or_default)
+    }
 }
 
 /// `defineConfig({ dir })` and `defineConfig({ browser })` from one parse of the config at `entry`,

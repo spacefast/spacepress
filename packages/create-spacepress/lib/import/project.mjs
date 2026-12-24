@@ -1,6 +1,5 @@
 // The source project on disk: its files, its import aliases and what each module imports.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
 import { hosts, uses } from './scope.mjs';
@@ -48,6 +47,8 @@ export class Project {
   has(file) { return this.known.has(file); }
   dependency(name) { return this.manifest.dependencies?.[name] ?? this.manifest.devDependencies?.[name]; }
 
+  above(dir) { const up = dirname(dir); return up === dir ? [] : [up, ...this.above(up)]; }
+
   /** A settings file with everything it extends, as TypeScript reads it. Paths are from the project's root. */
   settingsOf(file, seen = new Set()) {
     const path = resolve(this.root, file);
@@ -56,12 +57,12 @@ export class Project {
     try { config = jsonc(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); }
     const dir = dirname(path);
     const own = config.compilerOptions ?? {};
-    const near = (to) => relative(this.root, resolve(dir, to)).split(sep).join('/') || '.';
+    const near = (to) => relative(this.root, resolve(dir, to.replace('${configDir}', this.root))).split(sep).join('/') || '.';
     const above = [config.extends ?? []].flat().map((name) => {
       const local = /^\.{0,2}[\\/]|^[a-z]:/i.test(name);
-      const tries = local ? [name, `${name}.json`].map((one) => resolve(dir, one)) : [name, `${name}.json`, `${name}/tsconfig.json`].flatMap((one) => { try { return [createRequire(path).resolve(one)]; } catch { return []; } });
-      if (!local) tries.push(...[name, `${name}.json`, `${name}/tsconfig.json`].map((one) => join(this.root, 'node_modules', one)));
-      const found = tries.find((one) => { try { return statSync(one).isFile(); } catch { return false; } });
+      const near = local ? [resolve(dir, name)] : [dir, ...this.above(dir)].map((from) => join(from, 'node_modules', name));
+      const tries = near.flatMap((one) => [one, `${one}.json`, join(one, 'tsconfig.json')]);
+      const found = tries.find((one) => { try { return /\.json$/.test(one) && statSync(one).isFile(); } catch { return false; } });
       if (!found) throw new ImportError(`${file}: can't find "${name}", which it extends. Install the app's dependencies first`);
       return this.settingsOf(found, new Set([...seen, path]));
     });
@@ -78,11 +79,8 @@ export class Project {
     this.base = baseUrl && posix.normalize(baseUrl);
     // `paths` here would replace the ones a shared config gives.
     if (!this.options.paths || this.json(file).compilerOptions?.paths) this.settings = { file, text: this.read(file), base: baseUrl ?? '.' };
-    // The build reads the settings nearest to each file, so any of them can keep an import that only names types.
-    const all = this.files.filter((name) => /(^|\/)[\w.-]*[jt]sconfig[\w.-]*\.json$/.test(name)).map((name) => { try { return this.settingsOf(name); } catch { return { verbatimModuleSyntax: true }; } });
-    this.keepsTypeImports = [this.options, ...all].some((one) => one.verbatimModuleSyntax || one.preserveValueImports || (one.importsNotUsedAsValues && one.importsNotUsedAsValues !== 'remove'));
     return Object.entries(paths).flatMap(([pattern, targets]) =>
-      targets.map((target) => ({ pattern, target: posix.normalize(posix.join(baseUrl ?? pathsFrom, target)) })))
+      targets.map((target) => ({ pattern, target: posix.normalize(target.startsWith('${configDir}') ? `.${target.slice(12)}` : posix.join(baseUrl ?? pathsFrom, target)) })))
       .sort((a, b) => b.pattern.length - a.pattern.length);
   }
 

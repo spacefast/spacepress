@@ -123,10 +123,9 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (dropped.has(item.node)) continue;
     const node = item.dynamic ?? item.node.source;
     if (item.target) {
-      if (plan.framework === 'Next.js' && isImage(item.target)) plan.images = true;
       if (isScript(item.target) && !item.typeOnly && !live(item) && /\.[cm]?tsx?$/.test(file) && item.node?.type === 'ImportDeclaration') {
-        // TypeScript drops an import that nothing runs. Left in, a bundler could follow it.
-        if (item.node.specifiers.some((part) => mentions.has(part.local.name))) { if (item.node.importKind !== 'type' && project.keepsTypeImports) edits.replace(item.node.start, item.node.start + 'import'.length, 'import type'); } else { edits.remove(item.node); continue; }
+        // TypeScript drops an import that nothing runs, and so does the build (`reactTypes` in packages/frontend).
+        if (!item.node.specifiers.some((part) => mentions.has(part.local.name))) { edits.remove(item.node); continue; }
       } else if (isScript(item.target) && !item.typeOnly) browserModule(plan, item.target);
       const target = isScript(item.target) ? item.typeOnly || !plan.browser.has(item.target) ? item.target : place(plan, item.target) : placeAsset(plan, item.target);
       // The build reads the project's own names too, so only a file that moved needs a new path.

@@ -27,7 +27,7 @@ pub(super) struct Outside {
     pub options: P<CompilerOptions>,
     /// Its `jsxImportSource`.
     pub jsx: String,
-    /// It imports an image as `{ src, width, height }` (`imageImports`).
+    /// It imports an image as `{ src, width, height }` (`reactApp: "next"`).
     pub images: bool,
 }
 

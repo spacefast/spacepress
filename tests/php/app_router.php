@@ -476,6 +476,12 @@ $out       = array(
 		return array( $r['status'], json_decode( $r['body'], true )['code'] ?? null, $r['headers']['cache-control'][0] ?? null, str_contains( $r['body'], 'origin.example.test' ) );
 	} )(),
 	'api method'          => fetch( "$url/api/notes", 'DELETE' )['status'],
+	// A route.ts answers a browser's preflight, so another site may send it JSON; without one it is a 405.
+	'api preflight'       => ( static function () use ( $url ): array {
+		$ask = array( 'Origin: https://other.example', 'Access-Control-Request-Method: POST', 'Access-Control-Request-Headers: content-type' );
+		$r   = fetch( "$url/api/echo", 'OPTIONS', $ask );
+		return array( $r['status'], $r['headers']['access-control-allow-origin'][0] ?? null, $r['headers']['access-control-allow-headers'][0] ?? null, $r['body'], fetch( "$url/api/notes", 'OPTIONS', $ask )['status'] );
+	} )(),
 	'home POST'           => array( $home_post['status'], json_decode( $home_post['body'], true )['code'] ?? null ),
 	'query REST POST'     => array( $rest_query_post['status'], json_decode( $rest_query_post['body'], true )['code'] ?? null ),
 	'body REST POST'      => array( $rest_body_post['status'], json_decode( $rest_body_post['body'], true )['code'] ?? null ),

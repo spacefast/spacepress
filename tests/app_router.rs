@@ -5907,6 +5907,86 @@ fn react_islands_hydrate_server_rendered_views() {
     );
 }
 
+/// A client component gets the island of a React component it renders, whichever file sorts first. An
+/// ordinary call from the earlier file keeps the function's own arguments and null result, and one
+/// from the later file still places the island.
+#[test]
+fn a_client_component_renders_react_components_in_either_file_order() {
+    let project = fixture("react-islands", "order");
+    for dir in ["browser", "sp"] {
+        std::fs::remove_dir_all(project.join(dir)).unwrap();
+    }
+    let button = |name: &str| {
+        format!(
+            "\"use client\";\nimport React, {{ useState }} from \"react\";\nexport function {name}({{ n1 = 8 }}: {{ n1?: number }}) {{ const [n, setN] = useState(n1); return <button onClick={{() => setN(n + 1)}}>{name}{{n}}</button>; }}\n"
+        )
+    };
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"sandbox\" });\n",
+            ),
+            ("sp/components/Alpha.tsx", &button("Alpha")),
+            ("sp/components/Zebra.tsx", &button("Zebra")),
+            (
+                "sp/components/Optional.tsx",
+                "\"use client\";\nimport React from \"react\";\nexport function Optional(props?: { n1: number }) { if (!props) return null; return <b>{props.n1}</b>; }\n",
+            ),
+            (
+                "sp/components/Quiet.tsx",
+                "\"use client\";\nimport React from \"react\";\nexport function Quiet() { return null; }\n",
+            ),
+            (
+                "sp/components/Middle.tsx",
+                "\"use client\";\nimport { useState } from \"react\";\nimport { Alpha } from \"./Alpha\";\nimport { Zebra } from \"./Zebra\";\nimport { Optional } from \"./Optional\";\nimport { Quiet } from \"./Quiet\";\nexport function Middle() { const [n, setN] = useState(7); return <div><i onClick={() => setN(n + 1)}>{n}</i><Alpha /><Zebra /><Zebra n1={3} />{Alpha({ n1: 4 })}<u>{Optional() === null ? \"Idle\" : \"Active\"}{Quiet() === null ? \"Idle\" : \"Active\"}</u></div>; }\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "import { Middle } from \"../components/Middle\";\nimport { Zebra } from \"../components/Zebra\";\nexport default function Page() { return <main><Middle /><Zebra n1={5} /></main>; }\n",
+            ),
+        ],
+    );
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg("require $argv[1]; $site = wpSite('react-order', array('wpContent' => $argv[2])); $site->startServer(); echo wpGet($site->url() . '/')['body']; $site->destroy();")
+        .arg(root().join("tests/php/wp.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(project);
+    let html = String::from_utf8_lossy(&out.stdout);
+    for button in ["Alpha<!-- -->8", "Zebra<!-- -->8", "Zebra<!-- -->3", "Zebra<!-- -->5"] {
+        let button = format!("<button>{button}</button>");
+        assert_eq!(html.matches(&button).count(), 1, "{button}: {html}");
+    }
+    assert_eq!(
+        html.matches("data-sp-react-island=\"sandbox/Alpha\"").count(),
+        2,
+        "{html}"
+    );
+    assert!(html.contains("<u>IdleIdle</u>"), "{html}");
+}
+
 /// The record's browser check: compiled client components on a real WordPress page, in Chromium
 /// with `SCRIPT_DEBUG` (the Interactivity runtime's development build, the one that warns).
 /// Hydration changes nothing in the server HTML, the runtime logs no warnings, a click calls the

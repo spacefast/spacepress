@@ -1560,9 +1560,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 php_str(&namespace),
             );
             for mode in [DbMode::Full, DbMode::ReadOnly, DbMode::None] {
-                self.helpers
-                    .entry((self.owner(), key, mode))
-                    .or_insert_with(|| name.clone());
+                let used = self.helpers.entry((self.owner(), key, mode));
+                let used = used.or_insert_with(|| name.clone());
+                if *used != name {
+                    self.async_lowering.islands.insert(used.clone(), name.clone());
+                }
             }
             self.react_islands.push((component.clone(), namespace, loading));
             return Ok((root.slot.clone(), name));

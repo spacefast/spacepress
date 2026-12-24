@@ -3033,7 +3033,7 @@ fn visit_direct_children(e: &Expr, go: &mut dyn FnMut(&Expr)) {
 }
 
 /// Every expression a statement holds, including inside nested function bodies.
-fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
     if let Stmt::Func(func) = s {
         func_exprs(func, f);
     }

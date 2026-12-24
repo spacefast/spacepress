@@ -1382,7 +1382,7 @@ fn refuses_stylesheets_it_cannot_copy_with_a_fix() {
         (
             "@value brand: red;\n",
             "`@value` isn't supported in CSS modules",
-            "sp/app/x.module.css:1:8",
+            "sp/app/x.module.css:1:1",
         ),
     ] {
         rejects(
@@ -7653,7 +7653,7 @@ fn imported_stylesheets_and_images_serve_from_the_app_plugin() {
     );
     assert_eq!(
         css("about", 1),
-        ".page_title{font-size:2rem}.page_card .page_title{color:#1f4d3a}@media (width>=40rem){.page_card{padding:1rem}}"
+        ".page_title{font-size:2rem}.page_card .page_title{color:#1f4d3a}@media (min-width:40rem){.page_card{padding:1rem}}"
     );
     assert_eq!(
         css("about", 2),
@@ -7857,6 +7857,98 @@ fn css_modules_compose_across_files_and_import_packages() {
     let compiled = compile_sources(project, work.path());
     let hosted = glob_files(&compiled, &card);
     assert_eq!(hosted, [card_css], "{card} in {}", compiled.display());
+}
+
+/// An author can't edit a stylesheet in node_modules. What browsers skip in one doesn't stop the
+/// build, and a warning says where it is.
+#[test]
+fn a_package_stylesheet_with_css_browsers_skip_builds_with_a_warning() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    write_files(
+        project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"skips\", admin: false });\n",
+            ),
+            (
+                "node_modules/old-ui/package.json",
+                r#"{"name":"old-ui","version":"1.0.0"}"#,
+            ),
+            (
+                "node_modules/old-ui/old.css",
+                "code { font-family: monospace, monospace }\n@media (min-width: 0\\0) { .ie { top: 0 } }\n.a { *zoom: 1; margin: 10 20 };\n.b { top: 1px }\n.c { top: 2px }\n",
+            ),
+            (
+                "sp/app/site.css",
+                "@import \"old-ui/old.css\";\n.site { top: 0 }\n@import \"./late.css\";\n",
+            ),
+            ("sp/app/late.css", ".late { top: 3px }\n"),
+            // Each stylesheet that imports the package reads it. One warning is enough.
+            (
+                "sp/app/page.tsx",
+                "import \"./site.css\";\nimport \"old-ui/old.css\";\nexport default function P() { return <p>Hi</p>; }\n",
+            ),
+        ],
+    );
+    let out = first().arg("build").arg(project).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    for warning in [
+        "warning: node_modules/old-ui/old.css:2:8: `(min-width: 0\\0)` isn't CSS SpacePress knows",
+        "warning: node_modules/old-ui/old.css:3:6: `*zoom: 1` isn't a declaration browsers read",
+        "warning: node_modules/old-ui/old.css:4:1: `.b` follows a `;`",
+    ] {
+        assert_eq!(stderr.matches(warning).count(), 1, "{warning} in:\n{stderr}");
+    }
+    let assets = project.join("sp/dist/wp-content/plugins/spacepress-app-skips/sp/app/assets");
+    let site = std::fs::read_dir(assets)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with("site-"))
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(site).unwrap(),
+        "code{font-family:monospace,monospace}@media (min-width: 0\\0){.ie{top:0}}.a{margin:10 20}.c{top:2px}.site{top:0}.late{top:3px}"
+    );
+}
+
+/// An inline style can use an animation's written name only while the output has it.
+#[test]
+fn an_inline_style_with_a_renamed_animation_gets_a_warning() {
+    let build = |second: &'static str| {
+        let project = tempfile::tempdir().unwrap();
+        write_files(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"spins\", admin: false });\n",
+                ),
+                (
+                    "sp/app/a.module.css",
+                    "@keyframes spin { to { rotate: 1turn } }\n.a { top: 0 }\n",
+                ),
+                ("sp/app/b.module.css", second),
+                (
+                    "sp/app/page.tsx",
+                    "import a from \"./a.module.css\";\nimport b from \"./b.module.css\";\nexport default function P() {\n  return <p className={a.a}><b className={b.b} style={{ animation: \"spin 1s linear infinite\" }}>Hi</b></p>;\n}\n",
+                ),
+            ],
+        );
+        let out = first().arg("build").arg(project.path()).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        stderr
+    };
+    let same = build("@keyframes spin { to { rotate: 1turn } }\n.b { top: 0 }\n");
+    assert!(!same.contains("warning"), "{same}");
+    let different = build("@keyframes spin { to { rotate: 2turn } }\n.b { top: 0 }\n");
+    assert!(
+        different.contains("warning: sp/app/page.tsx:4:68: `@keyframes spin` of sp/app/b.module.css is named `spin2`"),
+        "{different}"
+    );
 }
 
 /// A plugin can't reach the app's styles from CSS, as it can't through an import.

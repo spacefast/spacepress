@@ -1,10 +1,8 @@
 //! Edits to CSS text, for what Lightning CSS's tree can't express.
 
-use std::ops::Range;
-
 /// The end of the comment, string, unquoted `url(...)` or escape that starts at `i`. Punctuation
 /// inside one is not syntax.
-pub(crate) fn opaque(css: &str, i: usize) -> Option<usize> {
+fn opaque(css: &str, i: usize) -> Option<usize> {
     let bytes = css.as_bytes();
     let until = |start: usize, close: u8| {
         let mut end = start;
@@ -85,11 +83,6 @@ pub(crate) fn image_set_urls(css: String) -> String {
 /// written. Both names have the same length, so locations hold.
 const LEGACY: (&str, &str) = ("linear-gradient(", "linear-gradien_(");
 
-/// The author's name for the function in an error message.
-pub(crate) fn name_legacy_gradients(message: &str) -> String {
-    message.replace("linear-gradien_", "linear-gradient")
-}
-
 pub(crate) fn hide_legacy_gradients(css: &str) -> String {
     swap_legacy(css, LEGACY.0, LEGACY.1)
 }
@@ -123,38 +116,4 @@ fn swap_legacy(css: &str, from: &str, to: &str) -> String {
         i += 1;
     }
     out
-}
-
-/// The bytes to skip for an error at `offset` that every browser skips too: a `*zoom: 1`
-/// declaration, which spoke only to IE 7, or a `;` after the last rule.
-pub(crate) fn ignored(text: &str, offset: usize) -> Option<Range<usize>> {
-    // Blank what isn't syntax, so the punctuation left is.
-    let mut code = text.as_bytes().to_vec();
-    let mut i = 0;
-    while i < code.len() {
-        match opaque(text, i) {
-            Some(end) => {
-                code[i..end].fill(b' ');
-                i = end;
-            }
-            None => i += 1,
-        }
-    }
-    let delimiter = |b: &u8| matches!(b, b';' | b'{' | b'}');
-    let start = code[..offset].iter().rposition(delimiter).map_or(0, |i| i + 1);
-    let end = code[offset..]
-        .iter()
-        .position(delimiter)
-        .map_or(code.len(), |i| offset + i);
-    let declaration = code[start..end].trim_ascii_start().strip_prefix(b"*");
-    if let Some(colon) = declaration.and_then(|d| d.iter().position(|b| *b == b':')) {
-        let property = declaration?[..colon].trim_ascii_end();
-        if !property.is_empty() && property.iter().all(|b| b.is_ascii_alphabetic() || *b == b'-') {
-            return Some(start..end);
-        }
-    }
-    let last_rule = code.iter().rposition(|b| *b == b'}')? + 1;
-    let tail = &code[last_rule..];
-    let stray = tail.contains(&b';') && tail.iter().all(|b| *b == b';' || b.is_ascii_whitespace());
-    stray.then_some(last_rule..text.len())
 }

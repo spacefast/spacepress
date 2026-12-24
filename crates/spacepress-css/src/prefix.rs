@@ -115,7 +115,12 @@ fn unprefixed(property: &Property<'_>) -> bool {
 
 /// `property`, after its prefixed forms if a target browser needs one.
 fn prefixed(property: Property<'static>) -> Vec<Property<'static>> {
-    if matches!(property, Property::Custom(_)) {
+    // The minifier drops a repeated family, and `monospace, monospace` is how a page asks browsers
+    // for its own font size instead of 13px.
+    if matches!(
+        property,
+        Property::Custom(_) | Property::Font(_) | Property::FontFamily(_)
+    ) {
         return vec![property];
     }
     let rule: StyleRule<'static> = StyleRule {

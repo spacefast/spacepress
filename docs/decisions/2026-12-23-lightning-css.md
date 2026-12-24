@@ -12,6 +12,8 @@ The Rust crate has no stable release, so its version is exact and an upgrade nee
 
 The static exporter still finds `@font-face` rules with `oxc-css-parser`. It edits the original bytes, and Lightning CSS doesn't keep them.
 
-Three limits come with the parser. A selector it refuses fails the build, even one a browser would skip; `li::before::marker` is valid and has to be written nested. In a custom property it drops the `+` of `1+1` and keeps six digits of a number.
+Lightning CSS stops at CSS it can't read, and its error recovery also drops the valid declarations before it. Published stylesheets have such CSS, and their users can't edit them. `src/prepare.rs` therefore walks each file first, with the tokenizer Lightning CSS uses. It leaves out what browsers skip and warns with the place. It keeps what Lightning CSS can't read but a browser may, like `li::before::marker` or `(min-width:0\0)`, and puts the author's text back after printing. Custom properties, `@supports` conditions and numbers without a unit go the same way, because Lightning CSS changes what they mean. A local `@import` after other rules is inlined where it is, as the old bundler did. A remote one there never loads, so it is left out with a warning.
+
+Nesting is written out for browsers without it, and each `&` becomes the selector around it. A stylesheet whose nested selectors would take more than 8 MB is refused with the place. So are brackets more than 64 deep, because Lightning CSS reads each level on the stack.
 
 A plugin's approved browser entry is a hash that covers its stylesheets as built. This changes their bytes, so a plugin whose island imports CSS needs its `plugins.lock.json` entry approved again after the upgrade.

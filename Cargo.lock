@@ -2428,7 +2428,9 @@ dependencies = [
 name = "spacepress-css"
 version = "0.1.0"
 dependencies = [
+ "cssparser 0.37.0",
  "getrandom 0.3.4",
+ "indexmap",
  "lightningcss",
  "parcel_selectors",
 ]

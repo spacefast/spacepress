@@ -7,7 +7,9 @@
 
 mod bundle;
 mod modules;
+mod nesting;
 mod prefix;
+mod prepare;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -42,7 +44,8 @@ pub const TARGETS: Targets = Targets {
         opera: None,
         samsung: None,
     }),
-    include: Features::empty(),
+    // The author's `(min-width: 600px)` works in browsers older than these too.
+    include: Features::MediaRangeSyntax,
     exclude: Features::LightDark.union(Features::DirSelector),
 };
 
@@ -61,14 +64,31 @@ pub struct Refusal {
     pub help: &'static str,
 }
 
+/// CSS that browsers skip, or that only some may read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub at: At,
+    pub message: String,
+}
+
+/// The `@keyframes` rules of one name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keyframes {
+    pub name: String,
+    /// The rules as printed, to tell whether two stylesheets define the same animation. None when a
+    /// condition around one decides if it applies.
+    pub css: Option<String>,
+}
+
 /// A bundled stylesheet.
 #[derive(Debug, Clone)]
 pub struct Stylesheet {
     sheet: StyleSheet<'static>,
+    held: prepare::Held,
     /// A CSS module's class names, in source order.
     pub classes: Vec<String>,
-    /// The names of the `@keyframes` rules, in source order.
-    pub keyframes: Vec<String>,
+    /// The `@keyframes` rules, in source order.
+    pub keyframes: Vec<Keyframes>,
     /// Names a custom property uses, like `fade` in `--enter: fade 1s`. Whoever reads the property
     /// may mean an animation, so a `@keyframes` rule with such a name should keep it.
     pub pinned: Vec<String>,
@@ -76,6 +96,8 @@ pub struct Stylesheet {
     pub composes: Vec<Composition>,
     /// For each `@font-face` rule, the URLs the host gave its files.
     pub font_faces: Vec<Vec<String>>,
+    /// What the output leaves out or doesn't know, in every file read.
+    pub warnings: Vec<Warning>,
 }
 
 impl Stylesheet {
@@ -92,7 +114,8 @@ impl Stylesheet {
                 ..Default::default()
             })
             .expect("prints parsed CSS");
-        text::image_set_urls(text::show_legacy_gradients(&printed.code))
+        let css = text::image_set_urls(text::show_legacy_gradients(&printed.code));
+        self.held.restore(&css)
     }
 }
 

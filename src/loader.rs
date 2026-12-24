@@ -475,6 +475,8 @@ pub struct Program {
     /// "tailwindcss"`), so the compiler never reads them as CSS it copies.
     frontend: bool,
     discover_styles: bool,
+    /// What the stylesheets it reads have that browsers skip.
+    pub(crate) warnings: Vec<(Span, String)>,
 }
 
 /// One `sp/wp-hooks/` file: `sp/wp-hooks/<hook>.ts`, or `sp/wp-hooks/<hook>/<file>.ts`.
@@ -1162,6 +1164,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         react_islands_manifest,
         frontend,
         discover_styles,
+        warnings: Vec::new(),
         modules: Vec::new(),
         resolved: HashMap::new(),
         entry: 0,
@@ -1399,7 +1402,9 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     }
     if diagnostics.is_empty() {
         // Name CSS module classes before any import of one is bound.
-        crate::assets::finish(&mut program.assets);
+        let renamed = crate::assets::finish(&mut program.assets);
+        let missed = missed_animations(&program, &renamed);
+        program.warnings.extend(missed);
         Ok(program)
     } else {
         Err(diagnostics)
@@ -2258,6 +2263,13 @@ fn bundle_css(
     let file = source.file;
     let sheet = spacepress_css::bundle(&mut host, source, module)?;
     let inlined = host.inlined;
+    for warning in &sheet.warnings {
+        let warning = (css_span(warning.at), warning.message.clone());
+        // Each stylesheet that imports a file reads it.
+        if !has_warning(program, &warning) {
+            program.warnings.push(warning);
+        }
+    }
     // One preload per `@font-face`, preferring woff2.
     let mut preloads: Vec<crate::assets::FontPreload> = Vec::new();
     for face in &sheet.font_faces {
@@ -2284,6 +2296,62 @@ fn bundle_css(
         preloads,
         inlined,
     })
+}
+
+fn has_warning(program: &Program, warning: &(Span, String)) -> bool {
+    let place = |span: Span| (diag::position(span, &program.root), span.start);
+    program
+        .warnings
+        .iter()
+        .any(|known| known.1 == warning.1 && place(known.0) == place(warning.0))
+}
+
+/// Inline styles that name an animation as its module wrote it, when the output has another name.
+fn missed_animations(program: &Program, renamed: &[crate::assets::RenamedKeyframes]) -> Vec<(Span, String)> {
+    use crate::ir::{ExprKind, Prop, PropKey};
+    let mut found = Vec::new();
+    if renamed.is_empty() {
+        return found;
+    }
+    for module in &program.modules {
+        let imported: Vec<_> = renamed
+            .iter()
+            .filter(|keyframes| {
+                program
+                    .resolved
+                    .iter()
+                    .any(|((from, _), to)| *from == module.id && *to == keyframes.module)
+            })
+            .collect();
+        if imported.is_empty() {
+            continue;
+        }
+        let mut check = |e: &Expr| {
+            let ExprKind::Object(props) = &e.kind else { return };
+            for prop in props {
+                let Prop::KV(PropKey::Static(key), value) = prop else {
+                    continue;
+                };
+                let ExprKind::Str(text) = &value.kind else { continue };
+                if key != "animation" && key != "animationName" {
+                    continue;
+                }
+                let named = |name: &str| text.split([' ', ',']).any(|word| word == name);
+                for keyframes in imported.iter().filter(|keyframes| named(&keyframes.name)) {
+                    let (name, output) = (&keyframes.name, &keyframes.output);
+                    let source = &program.assets[&keyframes.module].source;
+                    found.push((
+                        value.span,
+                        format!("`@keyframes {name}` of {source} is named `{output}` in the output, because another stylesheet has a different `{name}`. Read the name from the module's import: `styles.{name}`"),
+                    ));
+                }
+            }
+        };
+        for stmt in &module.body {
+            crate::client_component::stmt_exprs(stmt, &mut |e| crate::client_component::visit_deep(e, &mut check));
+        }
+    }
+    found
 }
 
 struct BundledCss {

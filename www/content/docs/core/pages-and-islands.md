@@ -260,8 +260,10 @@ else puts on the page:
 
 `styles.card` is then the names of all three classes. `composes` works in a rule
 for one class. The rules of the file it names load first, so `.card` can override
-them. `@keyframes` keep their names unless another stylesheet uses the same one.
-Read the name from the module when you need it in a `style` prop.
+them. `@keyframes` keep their names, unless another stylesheet has a different
+animation with the same name. Then one gets a number, like `spin2`. Read the name
+from the module when you need it in a `style` prop: `styles.spin`. The build warns
+when a `style` prop that it can read has the old name.
 
 `@import` inlines a file beside the stylesheet or one an installed package has,
 such as `@import "modern-normalize"`. Inside a module, the imported
@@ -270,7 +272,8 @@ classes are renamed too. A remote `@import` stays a link. Files that
 
 SpacePress writes CSS for Chrome and Edge 111, Firefox 114 and Safari 16.4, the
 browsers Vite targets by default. It rewrites nesting and adds the prefixes they
-need. Tailwind needs the [frontend build](#separate-browser-entries). Sass, Less
+need. What browsers skip, such as a `*zoom: 1` hack in an old package, is left out
+with a warning that names the file and line. Tailwind needs the [frontend build](#separate-browser-entries). Sass, Less
 and `@value` aren't supported.
 
 ## Run a browser module on a page

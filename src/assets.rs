@@ -579,8 +579,13 @@ impl Asset {
         preloads: Vec<FontPreload>,
     ) -> Self {
         let classes = match kind {
-            Kind::CssModule => sheet.classes.iter().chain(&sheet.keyframes),
-            _ => [].iter().chain(&[]),
+            Kind::CssModule => sheet
+                .classes
+                .iter()
+                .chain(sheet.keyframes.iter().map(|keyframes| &keyframes.name))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
         };
         Asset {
             kind,
@@ -590,7 +595,7 @@ impl Asset {
             text: None,
             meta: None,
             preloads,
-            classes: classes.map(|name| (name.clone(), name.clone())).collect(),
+            classes: classes.into_iter().map(|name| (name.clone(), name)).collect(),
             sheet: Some(sheet),
             composes_from: IndexMap::new(),
             inlined: Vec::new(),
@@ -683,13 +688,21 @@ fn unique(name: String, taken: &mut HashSet<String>) -> String {
     free
 }
 
+/// A CSS module's `@keyframes` rule that has another name in the output.
+pub(crate) struct RenamedKeyframes {
+    pub module: usize,
+    pub name: String,
+    pub output: String,
+}
+
 /// Names every CSS module's classes and prints every stylesheet, once the whole program is loaded.
 ///
 /// Two modules may give a class the same output name (`a/note.module.css` and `b/note.module.css`
 /// both define `.title`). The later one, in source-path order, takes a numbered name
 /// (`note_title2`). `@keyframes` keep the name they are written with, so an inline `style` can use
-/// it, unless another stylesheet already has it and no custom property here mentions it.
-pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) {
+/// it, unless another stylesheet has a different animation of that name and no custom property here
+/// mentions it. Returns the names that changed.
+pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) -> Vec<RenamedKeyframes> {
     let mut order: Vec<usize> = assets
         .iter()
         .filter(|(_, asset)| asset.sheet.is_some())
@@ -698,12 +711,21 @@ pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) {
     order.sort_by(|a, b| (&assets[a].source, a).cmp(&(&assets[b].source, b)));
 
     let mut taken_classes = HashSet::new();
-    let mut taken_keyframes: HashSet<String> = assets
-        .values()
-        .filter(|asset| asset.kind == Kind::Css)
+    // The rules each name has. Two stylesheets with the same ones can share it.
+    let mut animations: HashMap<String, Option<&str>> = HashMap::new();
+    let plain = order
+        .iter()
+        .map(|id| &assets[id])
+        .filter(|asset| asset.kind == Kind::Css);
+    for keyframes in plain
         .filter_map(|asset| asset.sheet.as_ref())
-        .flat_map(|sheet| sheet.keyframes.iter().cloned())
-        .collect();
+        .flat_map(|sheet| &sheet.keyframes)
+    {
+        let css = keyframes.css.as_deref();
+        let shared = animations.entry(keyframes.name.clone()).or_insert(css);
+        *shared = shared.filter(|shared| Some(*shared) == css);
+    }
+    let mut renamed = Vec::new();
     let mut names: HashMap<usize, spacepress_css::Names> = HashMap::new();
     for id in &order {
         let asset = &assets[id];
@@ -719,13 +741,30 @@ pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) {
         let keyframes = sheet
             .keyframes
             .iter()
-            .map(|name| {
-                let output = if sheet.pinned.contains(name) {
-                    taken_keyframes.insert(name.clone());
+            .map(|keyframes| {
+                let name = &keyframes.name;
+                let css = keyframes.css.as_deref();
+                let same = |output: &String| {
+                    animations
+                        .get(output)
+                        .is_none_or(|other| css.is_some() && *other == css)
+                };
+                let output = if sheet.pinned.contains(name) || same(name) {
                     name.clone()
                 } else {
-                    unique(name.clone(), &mut taken_keyframes)
+                    let output = (2..)
+                        .map(|n| format!("{name}{n}"))
+                        .find(same)
+                        .expect("a number is free");
+                    renamed.push(RenamedKeyframes {
+                        module: *id,
+                        name: name.clone(),
+                        output: output.clone(),
+                    });
+                    output
                 };
+                let shared = animations.entry(output.clone()).or_insert(css);
+                *shared = shared.filter(|shared| Some(*shared) == css);
                 (name.clone(), output)
             })
             .collect();
@@ -757,6 +796,7 @@ pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) {
         asset.bytes = sheet.css(names.get(&id).unwrap_or(&Default::default())).into_bytes();
         asset.file = output_name(&asset.source, asset.kind, &asset.bytes, "css");
     }
+    renamed
 }
 
 /// Adds the output names of `class` in module `id`: its own, then each class it composes.
@@ -1120,6 +1160,28 @@ mod tests {
             "{}",
             css(&b)
         );
+    }
+
+    #[test]
+    fn stylesheets_share_the_name_of_the_same_animation() {
+        let spin = "@keyframes spin { to { rotate: 1turn } }";
+        let [a, b, c, d] = finished([
+            ("sp/app/a.module.css", spin),
+            ("sp/app/b.module.css", "@keyframes  spin{to{rotate:1turn}}"),
+            ("sp/app/c.module.css", "@keyframes spin { to { rotate: 2turn } }"),
+            ("sp/app/d.module.css", "@keyframes spin { to { rotate: 2turn } }"),
+        ]);
+        let names = [&a, &b, &c, &d].map(|asset| asset.classes["spin"].as_str());
+        assert_eq!(names, ["spin", "spin", "spin2", "spin2"]);
+        // One that a condition turns on isn't the same as one that always applies.
+        let [_, b] = finished([
+            ("sp/app/a.css", spin),
+            (
+                "sp/app/b.module.css",
+                "@media print { @keyframes spin { to { rotate: 1turn } } }",
+            ),
+        ]);
+        assert_eq!(b.classes["spin"], "spin2");
     }
 
     #[test]

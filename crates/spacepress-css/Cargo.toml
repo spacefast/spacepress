@@ -7,6 +7,9 @@ description = "Bundles, scopes and minifies the stylesheets a SpacePress app imp
 publish = false
 
 [dependencies]
+# The tokenizer Lightning CSS uses, for what it can't read. See src/prepare.rs.
+cssparser = "0.37"
+indexmap = "2.15.0"
 # Pre-1.0 releases change the API, so the version is exact. No default features: the bundler needs
 # threads and a file system, which the browser compiler doesn't have.
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["into_owned", "visitor"] }

@@ -1,5 +1,5 @@
 use crate::{At, Composed, Host, Names, Refusal, Source, Stylesheet, bundle};
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
 /// A project in memory. `url(...)` files and emitted stylesheets are recorded.
 #[derive(Default)]
@@ -71,14 +71,25 @@ fn refused(text: &'static str, module: bool) -> (String, usize) {
     (refusal.message, refusal.at.offset)
 }
 
+/// The CSS, and what each warning is about.
+fn warned(text: &'static str) -> (String, Vec<&'static str>) {
+    let sheet = read(&[("a.css", text)], false).1.unwrap();
+    let places = sheet.warnings.iter().map(|warning| {
+        let quoted = warning.message.split('`').nth(1).unwrap();
+        let place = &text[warning.at.offset..];
+        assert!(place.starts_with(quoted), "{text}: {quoted} at {place}");
+        &place[..quoted.len()]
+    });
+    (sheet.css(&Names::default()), places.collect())
+}
+
 /// A module's CSS with every class and animation prefixed `x_`.
 fn scoped(text: &'static str) -> (Vec<String>, String) {
     let sheet = read(&[("a.css", text)], true).1.unwrap();
-    let prefix =
-        |names: &[String]| -> HashMap<String, String> { names.iter().map(|n| (n.clone(), format!("x_{n}"))).collect() };
+    let prefix = |name: &String| (name.clone(), format!("x_{name}"));
     let names = Names {
-        classes: prefix(&sheet.classes),
-        keyframes: prefix(&sheet.keyframes),
+        classes: sheet.classes.iter().map(prefix).collect(),
+        keyframes: sheet.keyframes.iter().map(|k| prefix(&k.name)).collect(),
     };
     (sheet.classes.clone(), sheet.css(&names))
 }
@@ -89,7 +100,7 @@ fn minifies_without_changing_what_the_css_means() {
         css(
             "/* header */\n:root { --ink: #112233; }\n.a > .b, .c .d { content: \"a  b\"; width: calc(100% - 2rem); }\n.parent :hover { color: #ffffff; }\n#aabbcc { color: #aabbcc; }\n.café { color: red; }\n"
         ),
-        ":root{--ink:#123}.a>.b,.c .d{content:\"a  b\";width:calc(100% - 2rem)}.parent :hover{color:#fff}#aabbcc{color:#abc}.café{color:red}"
+        ":root{--ink:#112233}.a>.b,.c .d{content:\"a  b\";width:calc(100% - 2rem)}.parent :hover{color:#fff}#aabbcc{color:#abc}.café{color:red}"
     );
     // License comments stay.
     assert!(css("/*! MIT, Ada */\n.a { color: red }").contains("MIT, Ada"));
@@ -107,6 +118,11 @@ fn writes_css_the_target_browsers_read() {
     // Rewriting these would ignore the page's color-scheme and dir attributes.
     assert_eq!(css(".a{color:light-dark(red,#00f)}"), ".a{color:light-dark(red,#00f)}");
     assert_eq!(css(".a:dir(rtl){color:red}"), ".a:dir(rtl){color:red}");
+    assert!(
+        crate::TARGETS
+            .exclude
+            .contains(lightningcss::targets::Features::DirSelector)
+    );
 }
 
 #[test]
@@ -125,7 +141,7 @@ fn inlines_local_imports_in_order_with_their_conditions() {
     );
     assert_eq!(
         sheet.unwrap().css(&Names::default()),
-        "@layer base,page;@media screen{@supports (display:grid){@layer base{.reset{top:1px}}}}.c{top:3px}.b{top:2px}.a{top:0}"
+        "@layer base,page;@media screen{@supports (display: grid){@layer base{.reset{top:1px}}}}.c{top:3px}.b{top:2px}.a{top:0}"
     );
 }
 
@@ -292,7 +308,7 @@ fn refuses_css_it_would_get_wrong_at_the_place() {
             ".a { .b { composes: ".len(),
         ),
         (":global .a { top: 0 }", true, "needs its selector in parentheses", 0),
-        ("@value brand: red;", true, "`@value` isn't supported", 7),
+        ("@value brand: red;", true, "`@value` isn't supported", 0),
         (
             ".é { top: 0 }\n.a { background: url(./missing.png) }",
             false,
@@ -304,11 +320,6 @@ fn refuses_css_it_would_get_wrong_at_the_place() {
         assert!(found.contains(message), "{text}: {found}");
         assert!(offset.abs_diff(at) <= 1, "{text}: {offset}, not {at}");
     }
-    assert!(
-        refused(".a { top: 0 }\n@import \"./b.css\";", false)
-            .0
-            .contains("must come before")
-    );
     assert!(refused(".a { top: 0 }\n}", false).0.starts_with("invalid CSS"));
     let (_, cycle) = read(
         &[("a.css", "@import \"./b.css\";"), ("b.css", "@import \"./a.css\";")],
@@ -344,6 +355,8 @@ fn declarations_keep_their_order_and_stay_apart() {
         ".a{overflow:hidden;overflow-block:auto}",
         ".a{border-image:none}",
         ".a{-webkit-mask:url(/a.png);mask:url(/b.png)}",
+        // Not `none`: another rule can name the animation.
+        ".a{animation:.5s ease-out both}",
     ] {
         assert_eq!(css(text), text);
     }
@@ -366,18 +379,256 @@ fn a_registered_property_brings_its_initial_file() {
     assert!(out.contains("hashed-p.png"), "{out}");
 }
 
+/// Published stylesheets have all of these, and an author can't edit a package.
 #[test]
-fn skips_only_what_every_browser_skips() {
-    assert_eq!(
-        css(".a { /* IE7; */ *display: inline; *zoom:1 /* a; b */; top: 0 }"),
-        ".a{top:0}"
+fn skips_what_browsers_skip_with_a_warning() {
+    for (text, out, skipped) in [
+        (".a { #zoom: 1; top: 0 }", ".a{top:0}", "#zoom: 1"),
+        (
+            ".a { /* IE7; */ *display: inline; top: 0 }",
+            ".a{top:0}",
+            "*display: inline",
+        ),
+        (".a { color: red !ie; top: 0 }", ".a{top:0}", "color: red !ie"),
+        (
+            ".a { background: url(a b); top: 0 }",
+            ".a{top:0}",
+            "background: url(a b)",
+        ),
+        // Browsers read `; .b` as one selector.
+        (
+            ".a { top: 0 }; .b { top: 1px } .c { top: 2px }",
+            ".a{top:0}.c{top:2px}",
+            ".b",
+        ),
+        (
+            ".a { top: 0 } [data-b]: { top: 1px } .c { top: 2px }",
+            ".a{top:0}.c{top:2px}",
+            "[data-b]:",
+        ),
+        (".a:after .b { top: 0 } .c { top: 2px }", ".c{top:2px}", ".a:after .b"),
+        (
+            "::slotted(a):hover { top: 0 } .c { top: 2px }",
+            ".c{top:2px}",
+            "::slotted(a):hover",
+        ),
+        (
+            "@media print { border: none; .a { top: 0 } }",
+            "@media print{.a{top:0}}",
+            "border: none",
+        ),
+        (
+            "@keyframes a { x { top: 1px } to { top: 0 } }",
+            "@keyframes a{to{top:0}}",
+            "x",
+        ),
+    ] {
+        assert_eq!(warned(text), (out.to_string(), vec![skipped]));
+    }
+    assert_eq!(warned(".a { top: 0 };\n"), (".a{top:0}".into(), vec![]));
+    // One warning for each kind, with the number of others.
+    let (_, sheet) = read(
+        &[("a.css", ".a { *zoom: 1; *top: 0 }\n.b { *zoom: 1 }\n\n.c { *zoom: 1 }")],
+        false,
     );
-    assert_eq!(css(".a { top: 0 };\n"), ".a{top:0}");
-    // Here browsers drop the next rule, which the author can't have meant.
-    refused(".a { top: 0 }; .b { top: 0 }", false);
-    let (message, offset) = refused("@media print { @import \"./print.css\"; }", false);
-    assert!(message.contains("inside another rule"), "{message}");
-    assert_eq!(offset, "@media print { ".len());
+    let warnings = sheet.unwrap().warnings;
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].message.ends_with("(also on lines 1, 2, 4)"));
+}
+
+#[test]
+fn keeps_css_it_does_not_know_as_written() {
+    for text in [
+        "@media screen and (min-width:0\\0) and (min-resolution: +72dpi){.a{top:0}}",
+        "@media (not(hover)){.a{top:0}}",
+        "@supports (a:b) and (c:d) or (e:f){.a{top:0}}",
+        "@property a{syntax:\"*\";inherits:false}",
+    ] {
+        let (out, warnings) = warned(text);
+        assert_eq!((out.as_str(), warnings.len()), (text, 1));
+    }
+    // Browsers read these, so there is nothing to warn about.
+    for text in [
+        "li::before::marker{top:0}",
+        ".a::part(x):state(y),::picker(select)::before{top:0}",
+        "@supports (-moz-appearance:none){.a{top:0}}",
+        "@font-palette-values --x{font-family:a,b;base-palette:dark}",
+        "@view-transition{navigation:auto;types:a b}",
+    ] {
+        assert_eq!(warned(text), (text.to_string(), vec![]));
+    }
+    // Only the query it can't read.
+    assert_eq!(
+        css("@media (min-width: 0\\0), (min-width: 600px) { .a { top: 0 } }"),
+        "@media (min-width: 0\\0),(min-width:600px){.a{top:0}}"
+    );
+    let (classes, out) = scoped(".a .b::slotted(.c)::before::marker { top: 0 }");
+    assert_eq!(classes, ["a", "b", "c"]);
+    assert_eq!(out, ".x_a .x_b::slotted(.x_c)::before::marker{top:0}");
+}
+
+/// The compiler always inlined an `@import` after other rules, though browsers skip one.
+#[test]
+fn inlines_a_late_import_where_it_is() {
+    let files = |text| {
+        [
+            ("a.css", text),
+            ("b.css", ".b { background: url(./b.png) }"),
+            ("far.css", "@import url(https://fonts.example/a.css);\n.far { top: 0 }"),
+        ]
+    };
+    let inlined = |text| {
+        let sheet = read(&files(text), false).1.unwrap();
+        (sheet.css(&Names::default()), sheet.warnings)
+    };
+    let (out, warnings) = inlined(".a { top: 0 }\n@import \"./b.css\" print;\n.c { top: 1px }");
+    assert_eq!(
+        out,
+        ".a{top:0}@media print{.b{background:url(./hashed-b.png)}}.c{top:1px}"
+    );
+    assert_eq!(warnings, []);
+    let (out, _) = inlined("@media print { @import \"./b.css\"; .a { top: 0 } }");
+    assert_eq!(out, "@media print{.b{background:url(./hashed-b.png)}.a{top:0}}");
+
+    let (out, _) = inlined(".a { @import \"./b.css\"; top: 0 }");
+    assert_eq!(out, ".a .b{background:url(./hashed-b.png)}.a{top:0}");
+    let nested = [
+        ("a.css", ".a { @media print { @import \"./b.css\"; } }"),
+        (
+            "b.css",
+            "ul.c:hover > li#d::before, &.e { top: 0 }\n@supports (top: 0) { .f + .g { top: 0 } }",
+        ),
+    ];
+    assert_eq!(
+        read(&nested, false).1.unwrap().css(&Names::default()),
+        "@media print{.a ul.c:hover>li#d:before,.a.e{top:0}@supports (top:0){.a .f+.g{top:0}}}"
+    );
+    let (out, _) = inlined(".a { top: 0 };\n@import \"./b.css\";");
+    assert_eq!(out, ".a{top:0}.b{background:url(./hashed-b.png)}");
+
+    // There is no place for a remote one.
+    let text = ".a { top: 0 }\n@import \"https://fonts.example/a.css\";";
+    let (out, warnings) = inlined(text);
+    assert_eq!((out.as_str(), warnings[0].at.offset), (".a{top:0}", 14));
+    let (out, warnings) = inlined(".a { top: 0 }\n@import \"./far.css\";");
+    assert_eq!((out.as_str(), warnings[0].at.offset), (".a{top:0}.far{top:0}", 14));
+
+    let (_, cycle) = read(&[("a.css", ".a { top: 0 }\n@import \"./a.css\";")], false);
+    assert_eq!(cycle.unwrap_err().at.offset, 14);
+}
+
+/// `monospace, monospace` gives code the page's font size: with one name, browsers use 13px.
+#[test]
+fn a_repeated_font_family_stays() {
+    for text in [
+        "code{font-family:monospace,monospace}",
+        "code{font:1em monospace,monospace}",
+    ] {
+        assert_eq!(css(text), text);
+    }
+}
+
+/// Safari before 16.4 and Chrome before 104 skip a whole block with `(width>=600px)`.
+#[test]
+fn media_queries_keep_min_and_max_width() {
+    let text = "@media (min-width:600px){.a{top:0}}@media (max-width:599.98px){.a{top:1px}}";
+    assert_eq!(css(text), text);
+}
+
+/// Browsers ignore each of these, and Lightning CSS reads them as pixels.
+#[test]
+fn a_length_without_a_unit_stays_without_effect() {
+    for text in [
+        ".a{margin:10 20;padding:12;font-size:30;border:2 solid red;letter-spacing:.4}",
+        ".a{margin:10px 20!important}",
+        "@media (min-width:100){.a{top:0}}",
+        "@container (min-width:100){.a{top:0}}",
+        "@property --p{syntax:\"<length>\";inherits:false;initial-value:10}",
+    ] {
+        assert_eq!(css(text), text);
+    }
+    // Here a number is right.
+    assert_eq!(
+        css(".a { margin: 0 10px; line-height: 1.50; flex: 1 1 0px; tab-size: 4 }"),
+        ".a{margin:0 10px;line-height:1.5;flex:1 1 0;tab-size:4}"
+    );
+}
+
+#[test]
+fn a_custom_property_keeps_its_text() {
+    let text = ".a{--time:700ms;--max:2147483647;--sum:1px + 2px;--ink:#AABBCC;--none:;--space: ;--json:{\"a\":[1.50]};--on:1!important}";
+    let (out, warnings) = warned(text);
+    // Lightning CSS prints an `!important` declaration last, as it was.
+    assert_eq!((out.as_str(), warnings), (text, vec![]));
+    assert_eq!(
+        css(".a { --bg: url(./a.png)  50%/2.50px /* x */ , url(b.png); }"),
+        ".a{--bg:url(./hashed-a.png) 50%/2.50px , url(./hashed-b.png)}"
+    );
+}
+
+/// 26 of these were 369 MB. Main left nesting as written, so its size never grew.
+#[test]
+fn nested_rules_that_grow_without_end_are_refused() {
+    let nested = |depth: usize| -> &'static str {
+        format!(".a {{\n{}top: 0{}", "& & {\n".repeat(depth), "}".repeat(depth + 1)).leak()
+    };
+    let (message, offset) = refused(nested(26), false);
+    assert!(message.contains("8 MB without nesting"), "{message}");
+    let text = nested(26);
+    assert!(text[offset..].starts_with("& & {") && offset > 100, "{offset}");
+    assert!(css(nested(10)).len() < 10_000);
+    // Each level writes the list around it twice.
+    let list = format!(".a, .b {{{}top: 0{}", "&.c, &.d {".repeat(24), "}".repeat(25)).leak();
+    assert!(refused(list, false).0.contains("without nesting"));
+
+    let implicit = format!(".a, .b {{{}top: 0{}", ".c, .d {".repeat(26), "}".repeat(27)).leak();
+    assert!(refused(implicit, false).0.contains("without nesting"));
+    // The deepest that is read, on a test's stack of 2 MB.
+    css(format!("{}top: 0{}", ".a {".repeat(64), "}".repeat(64)).leak());
+    css(format!(".a {{ width: {}1px{} }}", "calc(".repeat(63), ")".repeat(63)).leak());
+    css(format!("{}.a{} {{ top: 0 }}", ":not(".repeat(64), ")".repeat(64)).leak());
+
+    let (message, _) = refused(format!("{}{}", ".a {".repeat(5000), "}".repeat(5000)).leak(), false);
+    assert!(message.contains("nested more than"), "{message}");
+}
+
+#[test]
+fn thousands_of_hacks_are_read_once() {
+    let text: &'static str = format!(".a {{ {} top: 0 }}", "*zoom: 1;\n".repeat(20_000)).leak();
+    let started = std::time::Instant::now();
+    assert_eq!(css(text), ".a{top:0}");
+    // A second pass for each took minutes.
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+/// An error in text that moved is still reported where the author wrote it.
+#[test]
+fn a_place_after_rewritten_css_is_the_authors() {
+    let text = ".a { --x: 1px   +   2px /* long comment */; *zoom: 1; margin: 1 }\n@media (min-width: 0\\0) { .é { background: url(./missing.png) } }";
+    let (message, offset) = refused(text, false);
+    assert_eq!(message, "can't find ./missing.png");
+    assert!(text[offset..].starts_with("url(./missing"), "{}", &text[offset..]);
+}
+
+#[test]
+fn what_the_end_of_a_file_leaves_open_is_closed() {
+    assert_eq!(css(".a { content: \"x"), ".a{content:\"x\"}");
+    assert_eq!(
+        css("@media print { .a { --x: calc(1px"),
+        "@media print{.a{--x:calc(1px)}}"
+    );
+    assert_eq!(css(".a { top: 0 } /* x"), ".a{top:0}");
+}
+
+/// Two stylesheets can only share a name for the same animation.
+#[test]
+fn keyframes_can_be_compared() {
+    let rules = |text| read(&[("a.css", text)], false).1.unwrap().keyframes;
+    let spin = rules("@keyframes spin { to { rotate: 1turn; --x: 1 } }");
+    assert_eq!(spin, rules("@keyframes  spin{to{rotate:1turn;--x:1}}"));
+    assert_ne!(spin, rules("@keyframes spin { to { rotate: 1turn; --x: 2 } }"));
+    let conditional = rules("@media print { @keyframes spin { to { top: 0 } } }");
+    assert_eq!((conditional[0].name.as_str(), &conditional[0].css), ("spin", &None));
 }
 
 #[test]
@@ -500,13 +751,4 @@ fn a_later_prefixed_longhand_keeps_the_shorthand_s_prefix() {
         out.find("-webkit-mask-size:").unwrap(),
     );
     assert!(shorthand < longhand, "{out}");
-}
-
-#[test]
-fn an_error_names_the_function_the_author_wrote() {
-    let (message, _) = refused("@media -webkit-linear-gradient(top) { .a { top: 0 } }", false);
-    assert!(
-        message.contains("-webkit-linear-gradient") && !message.contains("gradien_"),
-        "{message}"
-    );
 }

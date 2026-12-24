@@ -1,9 +1,10 @@
 //! Reading a stylesheet and everything it imports into one rule list.
 
 use crate::{
-    At, Refusal, Stylesheet,
+    At, Refusal, Stylesheet, Warning,
     modules::{self, Composed},
-    text,
+    nesting,
+    prepare::{Held, LateImport, Prepared, Read, held_number, prepare},
 };
 use lightningcss::{
     css_modules,
@@ -18,7 +19,11 @@ use lightningcss::{
     visit_types,
     visitor::{Visit, VisitTypes, Visitor},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    path::{Path, PathBuf},
+};
 
 /// A stylesheet's text, and the number the host reports its errors under.
 #[derive(Debug, Clone)]
@@ -60,21 +65,26 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         stack: Vec::new(),
         font_faces: Vec::new(),
         notices: Vec::new(),
+        held: Held::default(),
+        mentioned: HashSet::new(),
+        warnings: Vec::new(),
     };
     let (rules, _) = bundler.read(source)?;
     let Bundler {
         texts,
         font_faces,
         notices,
+        held,
+        mentioned,
+        warnings,
         ..
     } = bundler;
     let mut sheet = printable(rules, texts.len());
     sheet.license_comments = notices;
-    let modules::Locals {
-        classes,
-        keyframes,
-        mentioned,
-    } = modules::locals(&mut sheet, module);
+    let modules::Locals { classes, mut keyframes } = modules::locals(&mut sheet, module);
+    for css in keyframes.iter_mut().filter_map(|keyframes| keyframes.css.as_mut()) {
+        *css = held.restore(css);
+    }
     // After the names are read: a rule that only composes is dropped, and its class stays exported.
     let composes = if module {
         modules::take_composes(&mut sheet, &texts).map_err(H::refuse)?
@@ -83,7 +93,8 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
     };
     let pinned = keyframes
         .iter()
-        .filter(|name| mentioned.contains(name))
+        .map(|keyframes| &keyframes.name)
+        .filter(|name| mentioned.contains(*name))
         .cloned()
         .collect();
     for composition in &composes {
@@ -101,11 +112,13 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
     }
     Ok(Stylesheet {
         sheet,
+        held,
         classes,
         keyframes,
         pinned,
         composes,
         font_faces,
+        warnings,
     })
 }
 
@@ -117,35 +130,6 @@ fn printable(rules: Vec<CssRule<'static>>, sources: usize) -> StyleSheet<'static
     )
 }
 
-/// A file as it was parsed. Lightning CSS's locations hold its index.
-pub(crate) struct Read {
-    pub file: u32,
-    pub path: PathBuf,
-    pub text: String,
-}
-
-/// The place of a zero-based line and one-based UTF-16 column, after any space before the token.
-pub(crate) fn at(file: u32, text: &str, line: u32, column: u32) -> At {
-    let mut start = 0;
-    for _ in 0..line {
-        let Some(end) = text[start..].find(['\n', '\r', '\x0c']) else {
-            break;
-        };
-        start += end + if text[start + end..].starts_with("\r\n") { 2 } else { 1 };
-    }
-    let mut units = column.saturating_sub(1) as usize;
-    let mut offset = start;
-    for c in text[start..].chars() {
-        if units == 0 {
-            break;
-        }
-        units = units.saturating_sub(c.len_utf16());
-        offset += c.len_utf8();
-    }
-    offset += text[offset..].len() - text[offset..].trim_start().len();
-    At { file, offset }
-}
-
 struct Bundler<'h, H> {
     host: &'h mut H,
     module: bool,
@@ -153,6 +137,10 @@ struct Bundler<'h, H> {
     stack: Vec<PathBuf>,
     font_faces: Vec<Vec<String>>,
     notices: Vec<CowArcStr<'static>>,
+    held: Held,
+    /// Every name in a custom property.
+    mentioned: HashSet<String>,
+    warnings: Vec<Warning>,
 }
 
 enum Import {
@@ -169,12 +157,11 @@ impl<H: Host> Bundler<'_, H> {
     /// A stylesheet's rules with its local imports inlined, and whether any remote `@import` is left.
     fn read(&mut self, source: Source) -> Result<(Vec<CssRule<'static>>, bool), H::Error> {
         let index = self.texts.len();
-        let (text, mut sheet) = parse(&source, index as u32, self.module).map_err(H::refuse)?;
-        self.texts.push(Read {
-            file: source.file,
-            path: source.path.clone(),
-            text,
-        });
+        let Prepared { read, late, warnings } =
+            prepare(&source, self.module, &mut self.held, &mut self.mentioned).map_err(H::refuse)?;
+        let mut sheet = parse(&read, index as u32, self.module).map_err(H::refuse)?;
+        self.texts.push(read);
+        self.warnings.extend(warnings);
         self.notices.append(&mut sheet.license_comments);
         self.stack.push(source.path.clone());
 
@@ -185,21 +172,13 @@ impl<H: Host> Bundler<'_, H> {
                 rules.push(rule);
                 continue;
             };
-            let place = at(source.file, &self.texts[index].text, rule.loc.line, rule.loc.column);
+            let place = self.texts[index].at(rule.loc.line, rule.loc.column);
             let href = rule.url.to_string();
             if is_remote(&href) {
                 imports.push((rules.len(), Import::Remote(rule)));
                 continue;
             }
-            let child = self.host.import(&source.path, &href, place)?;
-            if self.stack.contains(&child.path) {
-                return Err(H::refuse(Refusal {
-                    at: place,
-                    message: format!("circular CSS `@import` involving {}", self.host.name(&child.path)),
-                    help: "remove the cycle between the imported stylesheets",
-                }));
-            }
-            let (inner, remote) = self.read(child.clone())?;
+            let (child, inner, remote) = self.import(&source.path, &href, place)?;
             imports.push((
                 rules.len(),
                 Import::Local {
@@ -209,6 +188,18 @@ impl<H: Host> Bundler<'_, H> {
                     remote,
                 },
             ));
+        }
+        let mut late_rules = HashMap::new();
+        for (mark, LateImport { rule, at }) in late {
+            let (_, mut inner, remote) = self.import(&source.path, &rule.url, at)?;
+            if remote {
+                inner.retain(|rule| !matches!(rule, CssRule::Import(_)));
+                self.warnings.push(Warning {
+                    at,
+                    message: format!("`@import \"{}\"` comes after other rules, and that file has a remote `@import`. Browsers skip one there, so it is left out: move this `@import` to the top of the file", rule.url),
+                });
+            }
+            late_rules.insert(mark, wrap(rule, inner));
         }
         self.stack.pop();
 
@@ -220,6 +211,13 @@ impl<H: Host> Bundler<'_, H> {
             in_font_face: false,
             place: None,
         })?;
+        if !late_rules.is_empty() {
+            let Ok(()) = own.visit(&mut Inline {
+                rules: late_rules,
+                in_style: false,
+            });
+        }
+        nesting::check(&own.rules, &self.texts).map_err(H::refuse)?;
         let mut own = own.rules.0.into_iter();
 
         let last_remote = imports.iter().rposition(|(_, import)| match import {
@@ -250,7 +248,10 @@ impl<H: Host> Bundler<'_, H> {
                         // The emitted file isn't part of the module, so nothing would rename these.
                         if self.module && !modules::locals(&mut sheet, true).classes.is_empty() {
                             return Err(H::refuse(Refusal {
-                                at: at(source.file, &source.text, 0, 1),
+                                at: At {
+                                    file: source.file,
+                                    offset: 0,
+                                },
                                 message: format!(
                                     "{} has classes, and a remote `@import` comes after it",
                                     self.host.name(&source.path)
@@ -260,11 +261,13 @@ impl<H: Host> Bundler<'_, H> {
                         }
                         let sheet = Stylesheet {
                             sheet,
+                            held: self.held.clone(),
                             classes: Vec::new(),
                             keyframes: Vec::new(),
                             pinned: Vec::new(),
                             composes: Vec::new(),
                             font_faces: Vec::new(),
+                            warnings: Vec::new(),
                         };
                         rule.url = self.host.emit(&source, sheet.css(&Default::default()))?.into();
                         out.push(CssRule::Import(rule));
@@ -276,6 +279,59 @@ impl<H: Host> Bundler<'_, H> {
         }
         out.extend(own);
         Ok((out, last_remote.is_some()))
+    }
+
+    /// Finds and reads the local stylesheet `href` names in `from`.
+    #[allow(clippy::type_complexity)]
+    fn import(&mut self, from: &Path, href: &str, at: At) -> Result<(Source, Vec<CssRule<'static>>, bool), H::Error> {
+        let child = self.host.import(from, href, at)?;
+        if self.stack.contains(&child.path) {
+            return Err(H::refuse(Refusal {
+                at,
+                message: format!("circular CSS `@import` involving {}", self.host.name(&child.path)),
+                help: "remove the cycle between the imported stylesheets",
+            }));
+        }
+        let (rules, remote) = self.read(child.clone())?;
+        Ok((child, rules, remote))
+    }
+}
+
+/// Puts the rules of late imports where their marks are.
+struct Inline {
+    rules: HashMap<usize, Vec<CssRule<'static>>>,
+    /// Whether the marks are inside a style rule.
+    in_style: bool,
+}
+
+impl Visitor<'static> for Inline {
+    type Error = Infallible;
+
+    fn visit_types(&self) -> VisitTypes {
+        visit_types!(RULES)
+    }
+
+    fn visit_rule_list(&mut self, rules: &mut CssRuleList<'static>) -> Result<(), Infallible> {
+        for mut rule in std::mem::take(&mut rules.0) {
+            let mark = match &rule {
+                CssRule::Unknown(unknown) => held_number(&unknown.name),
+                _ => None,
+            };
+            if let Some(inlined) = mark.and_then(|mark| self.rules.remove(&mark)) {
+                let mut inlined = CssRuleList(inlined);
+                if self.in_style {
+                    nesting::nest(&mut inlined);
+                }
+                rules.0.append(&mut inlined.0);
+                continue;
+            }
+            let around = self.in_style;
+            self.in_style |= matches!(rule, CssRule::Style(_));
+            rule.visit_children(self)?;
+            self.in_style = around;
+            rules.0.push(rule);
+        }
+        Ok(())
     }
 }
 
@@ -308,47 +364,25 @@ fn wrap(import: ImportRule<'static>, rules: Vec<CssRule<'static>>) -> Vec<CssRul
     rules
 }
 
-fn is_remote(href: &str) -> bool {
+pub(crate) fn is_remote(href: &str) -> bool {
     let href = href.to_ascii_lowercase();
     href.starts_with("http://") || href.starts_with("https://") || href.starts_with("//")
 }
 
-/// Parses a file. The returned text has the same byte offsets as the source.
-fn parse(source: &Source, index: u32, module: bool) -> Result<(String, StyleSheet<'static>), Refusal> {
-    // A byte order mark would join the first selector.
-    let mut text = match source.text.strip_prefix('\u{feff}') {
-        Some(rest) => text::hide_legacy_gradients(&format!("   {rest}")),
-        None => text::hide_legacy_gradients(&source.text),
-    };
-    loop {
-        let refusal = match parse_text(&text, source.file, index, module) {
-            Ok(sheet) => return Ok((text, sheet)),
-            Err(refusal) => refusal,
-        };
-        let Some(range) = text::ignored(&text, refusal.at.offset) else {
-            return Err(refusal);
-        };
-        let blank: String = text[range.clone()]
-            .bytes()
-            .map(|b| if b == b'\n' || b == b'\r' { b as char } else { ' ' })
-            .collect();
-        text.replace_range(range, &blank);
-    }
-}
-
-fn parse_text(text: &str, file: u32, index: u32, module: bool) -> Result<StyleSheet<'static>, Refusal> {
+/// Parses a file that [`prepare`] wrote.
+fn parse(read: &Read, index: u32, module: bool) -> Result<StyleSheet<'static>, Refusal> {
     let options = ParserOptions {
         source_index: index,
         css_modules: module.then(css_modules::Config::default),
         ..Default::default()
     };
-    match StyleSheet::parse(text, options) {
+    match StyleSheet::parse(&read.text, options) {
         Ok(sheet) => Ok(sheet.into_owned()),
         Err(error) => {
             let (line, column) = error.loc.as_ref().map_or((0, 1), |loc| (loc.line, loc.column));
             let (message, help) = explain(&error.kind);
             Err(Refusal {
-                at: at(file, text, line, column),
+                at: read.at(line, column),
                 message,
                 help,
             })
@@ -356,7 +390,7 @@ fn parse_text(text: &str, file: u32, index: u32, module: bool) -> Result<StyleSh
     }
 }
 
-fn explain(error: &ParserError<'_>) -> (String, &'static str) {
+pub(crate) fn explain(error: &ParserError<'_>) -> (String, &'static str) {
     match error {
         ParserError::SelectorError(SelectorError::AmbiguousCssModuleClass(name)) => (
             format!("`:{name}` needs its selector in parentheses"),
@@ -366,12 +400,8 @@ fn explain(error: &ParserError<'_>) -> (String, &'static str) {
             "`@value` isn't supported in CSS modules".into(),
             "use a custom property (`--brand: #1f4d3a`), or export the value from TypeScript",
         ),
-        ParserError::UnexpectedImportRule => (
-            "`@import` must come before every other rule".into(),
-            "move it to the top of this stylesheet: browsers ignore a later one",
-        ),
         other => (
-            text::name_legacy_gradients(&format!("invalid CSS: {other}")),
+            format!("invalid CSS: {other}"),
             "fix the CSS syntax error in this stylesheet",
         ),
     }
@@ -398,24 +428,14 @@ impl<'i, H: Host> Visitor<'i> for Urls<'_, H> {
         if self.in_font_face {
             self.font_faces.push(Vec::new());
         }
-        match rule {
-            // Lightning CSS doesn't offer a visitor this value.
-            CssRule::Property(property) => {
-                let loc = property.loc;
-                if let Some(value) = &mut property.initial_value {
-                    self.place = Some(at(self.read.file, &self.read.text, loc.line, loc.column));
-                    value.visit(self)?;
-                    self.place = None;
-                }
+        // Lightning CSS doesn't offer a visitor this value.
+        if let CssRule::Property(property) = rule {
+            let loc = property.loc;
+            if let Some(value) = &mut property.initial_value {
+                self.place = Some(self.read.at(loc.line, loc.column));
+                value.visit(self)?;
+                self.place = None;
             }
-            CssRule::Unknown(unknown) if unknown.name.eq_ignore_ascii_case("import") => {
-                return Err(H::refuse(Refusal {
-                    at: at(self.read.file, &self.read.text, unknown.loc.line, unknown.loc.column),
-                    message: "browsers ignore an `@import` inside another rule".into(),
-                    help: "move it to the top of the stylesheet with its condition: `@import \"./print.css\" print;`",
-                }));
-            }
-            _ => {}
         }
         rule.visit_children(self)?;
         self.in_font_face = false;
@@ -437,7 +457,7 @@ impl<'i, H: Host> Visitor<'i> for Urls<'_, H> {
         if !is_relative(&url.url) {
             return Ok(());
         }
-        let own = || at(self.read.file, &self.read.text, url.loc.line - 1, url.loc.column);
+        let own = || self.read.at(url.loc.line - 1, url.loc.column);
         let place = self.place.unwrap_or_else(own);
         let target = self.host.url(&self.read.path, &url.url, place)?;
         if self.in_font_face
@@ -451,7 +471,7 @@ impl<'i, H: Host> Visitor<'i> for Urls<'_, H> {
 }
 
 /// Whether a `url(...)` target names a file beside the stylesheet: no scheme, host or leading slash.
-fn is_relative(target: &str) -> bool {
+pub(crate) fn is_relative(target: &str) -> bool {
     let scheme = target.split_once(':').is_some_and(|(scheme, _)| {
         scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))

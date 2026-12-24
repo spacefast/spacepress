@@ -1,9 +1,7 @@
 //! CSS modules: which names a file defines, what it composes, and renaming both.
 
-use crate::{
-    At, Refusal,
-    bundle::{Read, at},
-};
+use crate::{At, Keyframes, Refusal, prepare::Read};
+use indexmap::{IndexMap, IndexSet};
 use lightningcss::{
     properties::{
         Property, PropertyId,
@@ -13,7 +11,8 @@ use lightningcss::{
     },
     rules::{CssRule, CssRuleList, keyframes::KeyframesName},
     selector::{Component, PseudoClass, PseudoElement, Selector},
-    stylesheet::StyleSheet,
+    stylesheet::{PrinterOptions, StyleSheet},
+    traits::ToCss,
     visit_types,
     visitor::{Visit, VisitTypes, Visitor},
 };
@@ -61,8 +60,6 @@ enum Name {
     Keyframes,
     /// A name an animation uses.
     Animation,
-    /// A name in a custom property, which may be an animation's.
-    Custom,
 }
 
 /// Calls `rename` with each name a module may change, in source order.
@@ -109,24 +106,24 @@ impl<F: FnMut(Name, &str) -> Option<String>> Walk<F> {
     }
 
     /// The names in a value kept as tokens, including those in functions and `var()` fallbacks.
-    fn tokens(&mut self, list: &mut TokenList<'_>, kind: Name) {
+    fn tokens(&mut self, list: &mut TokenList<'_>) {
         for token in &mut list.0 {
             match token {
                 TokenOrValue::AnimationName(name) => self.animation(name),
                 TokenOrValue::Token(Token::Ident(name) | Token::String(name)) => {
-                    if let Some(renamed) = (self.rename)(kind, name) {
+                    if let Some(renamed) = (self.rename)(Name::Animation, name) {
                         *name = renamed.into();
                     }
                 }
-                TokenOrValue::Function(function) => self.tokens(&mut function.arguments, kind),
+                TokenOrValue::Function(function) => self.tokens(&mut function.arguments),
                 TokenOrValue::Var(var) => {
                     if let Some(fallback) = &mut var.fallback {
-                        self.tokens(fallback, kind);
+                        self.tokens(fallback);
                     }
                 }
                 TokenOrValue::Env(env) => {
                     if let Some(fallback) = &mut env.fallback {
-                        self.tokens(fallback, kind);
+                        self.tokens(fallback);
                     }
                 }
                 _ => {}
@@ -187,9 +184,8 @@ impl<'i, F: FnMut(Name, &str) -> Option<String>> Visitor<'i> for Walk<F> {
                     PropertyId::Animation(_) | PropertyId::AnimationName(_)
                 ) =>
             {
-                self.tokens(&mut unparsed.value, Name::Animation);
+                self.tokens(&mut unparsed.value);
             }
-            Property::Custom(custom) => self.tokens(&mut custom.value, Name::Custom),
             _ => {}
         }
         property.visit_children(self)
@@ -200,31 +196,49 @@ fn walk(sheet: &mut StyleSheet<'static>, rename: impl FnMut(Name, &str) -> Optio
     let Ok(()) = sheet.visit(&mut Walk { rename });
 }
 
-/// The names a stylesheet defines or mentions, each once, in source order.
+/// The names a stylesheet defines, each once, in source order.
 #[derive(Default)]
 pub(crate) struct Locals {
     /// Of a module only.
     pub classes: Vec<String>,
-    pub keyframes: Vec<String>,
-    /// Every name in a custom property.
-    pub mentioned: Vec<String>,
+    pub keyframes: Vec<Keyframes>,
 }
 
 pub(crate) fn locals(sheet: &mut StyleSheet<'static>, module: bool) -> Locals {
-    let mut found = Locals::default();
+    let mut classes: IndexSet<String> = IndexSet::new();
+    let mut keyframes: IndexMap<String, usize> = IndexMap::new();
     walk(sheet, |kind, name| {
-        let names = match kind {
-            Name::Class if module => &mut found.classes,
-            Name::Keyframes => &mut found.keyframes,
-            Name::Custom => &mut found.mentioned,
-            _ => return None,
-        };
-        if !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
+        match kind {
+            Name::Class if module && !classes.contains(name) => {
+                classes.insert(name.to_string());
+            }
+            Name::Keyframes => *keyframes.entry(name.to_string()).or_default() += 1,
+            _ => {}
         }
         None
     });
-    found
+    let mut printed: HashMap<&str, (usize, String)> = HashMap::new();
+    for rule in &sheet.rules.0 {
+        let CssRule::Keyframes(rule) = rule else { continue };
+        let name = match &rule.name {
+            KeyframesName::Ident(ident) => &*ident.0,
+            KeyframesName::Custom(string) => string,
+        };
+        let (count, css) = printed.entry(name).or_default();
+        *count += 1;
+        *css += &rule.to_css_string(PrinterOptions::default()).unwrap_or_default();
+    }
+    let keyframes = keyframes.into_iter().map(|(name, count)| {
+        let css = printed.remove(&*name).filter(|(top, _)| *top == count);
+        Keyframes {
+            css: css.map(|(_, css)| css),
+            name,
+        }
+    });
+    Locals {
+        keyframes: keyframes.collect(),
+        classes: classes.into_iter().collect(),
+    }
 }
 
 pub(crate) fn rename(sheet: &mut StyleSheet<'static>, names: &Names) {
@@ -234,7 +248,6 @@ pub(crate) fn rename(sheet: &mut StyleSheet<'static>, names: &Names) {
     walk(sheet, |kind, name| match kind {
         Name::Class => names.classes.get(name).cloned(),
         Name::Keyframes | Name::Animation => names.keyframes.get(name).cloned(),
-        Name::Custom => None,
     });
 }
 
@@ -283,21 +296,21 @@ impl<'i> Visitor<'i> for TakeComposes<'_> {
             CssRule::NestedDeclarations(nested) => (&mut nested.declarations, None, nested.loc),
             _ => return rule.visit_children(self),
         };
-        let Read { file, path, text } = &self.texts[loc.source_index as usize];
+        let read = &self.texts[loc.source_index as usize];
         for list in [&mut declarations.declarations, &mut declarations.important_declarations] {
             for property in list.iter() {
                 let Property::Composes(composes) = property else {
                     // A value the parser can't read stays as tokens.
                     if property.property_id().name().eq_ignore_ascii_case("composes") {
                         return Err(Refusal {
-                            at: at(*file, text, loc.line, loc.column),
+                            at: read.at(loc.line, loc.column),
                             message: "can't read a `composes` value in this rule".into(),
                             help: "write class names separated by spaces, then `from \"./other.module.css\"` or `from global`; repeat `composes` for another file",
                         });
                     }
                     continue;
                 };
-                let place = at(*file, text, composes.loc.line - 1, composes.loc.column);
+                let place = read.at(composes.loc.line - 1, composes.loc.column);
                 let classes: Option<Vec<_>> = selectors
                     .filter(|_| !self.nested)
                     .and_then(|selectors| selectors.0.iter().map(single_class).collect());
@@ -310,7 +323,7 @@ impl<'i> Visitor<'i> for TakeComposes<'_> {
                 };
                 self.found.extend(classes.into_iter().map(|class| Composition {
                     class,
-                    names: composed(composes, path),
+                    names: composed(composes, &read.path),
                     at: place,
                 }));
             }

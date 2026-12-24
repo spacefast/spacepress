@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { chromium } from "playwright-core";
-import { chromiumPath } from "./chromium.mjs";
+import { chromiumPath, signIn } from "./chromium.mjs";
 
 const [url] = process.argv.slice(2);
 const browser = await chromium.launch({ executablePath: chromiumPath() });
@@ -10,9 +10,7 @@ try {
   const viewport = { width: 1360, height: 910 };
   const login = await browser.newPage();
   await login.goto(url + "/wp-login.php");
-  await login.fill("#user_login", "admin");
-  await login.fill("#user_pass", "spacepress-test-admin");
-  await Promise.all([login.waitForURL(/wp-admin/, { waitUntil: "commit" }), login.click("#wp-submit")]);
+  await signIn(login);
   const storageState = await login.context().storageState();
   await login.close();
   const page = await browser.newPage({

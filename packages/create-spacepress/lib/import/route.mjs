@@ -10,6 +10,13 @@ export const paramsType = (dir) => {
   return found.length ? `{ ${found.join('; ')} }` : '{}';
 };
 
+/** The attributes of a tag for the <head>, or undefined when one isn't fixed. */
+export function headTag(plan, file, element) {
+  const values = Object.fromEntries(element.openingElement.attributes.map((item) => [item.name?.name ?? '...', !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, plan.project.scopeAt(file, item))]));
+  delete values.key;
+  return Object.values(values).includes(undefined) || Object.hasOwn(values, '...') ? undefined : values;
+}
+
 /** The SpacePress document has no `<html>` or `<body>` of its own: their classes go on WordPress's body. */
 export function stripDocument(plan, api, file) {
   const { edits, module } = api;
@@ -35,8 +42,8 @@ export function stripDocument(plan, api, file) {
         }
         // A component here draws no visible tag. It works the same at the start of the page.
         if (/^[A-Z]/.test(tagName(child)) && !child.children.length) { (api.fromHead ??= []).push(child); continue; }
-        const values = Object.fromEntries(child.openingElement.attributes.map((item) => [item.name?.name ?? '...', !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, plan.project.scopeAt(file, item))]));
-        if (Object.values(values).includes(undefined) || values['...']) { api.block(child, 'move this <head> tag into the layout\'s metadata'); continue; }
+        const values = headTag(plan, file, child);
+        if (!values) { api.block(child, 'move this <head> tag into the layout\'s metadata'); continue; }
         // Next.js prints this beside the tags from its metadata, and SpacePress prints one.
         if (tagName(child) === 'meta' && /robots|bot\b/i.test(values.name)) { api.block(child, 'move these robots rules into the metadata of the layout and its pages, so each page has one set'); continue; }
         if (tagName(child) === 'link') (api.headValues ??= { meta: [], links: [] }).links.push({ ...values, crossOrigin: values.crossOrigin });
@@ -54,6 +61,9 @@ export function stripDocument(plan, api, file) {
       const name = item.name?.name;
       if (['suppressHydrationWarning', 'key'].includes(name)) continue;
       const value = item.value?.type === 'StringLiteral' ? item.value.value : evaluate(item.value?.expression, plan.project.scopeAt(file, item)) ?? joinedClasses(item.value?.expression, plan.project.scopeAt(file, item));
+      // Next.js's root layout keeps them where they are, worked out for each request if they have to be.
+      const place = api.document && { className: `${tag}Class`, ...(tag === 'html' ? { lang: 'lang' } : {}) }[name];
+      if (place && item.value) { api.document[place] = typeof value === 'string' ? { value } : { node: item.value.expression }; continue; }
       if (name === 'className' && typeof value === 'string') plan.bodyClasses.push(...value.split(/\s+/).filter(Boolean));
       else if (name === 'lang' && typeof value === 'string') { if (!/^en\b/i.test(value)) plan.note(api.where(item), `set the site language to "${value}" in WordPress (Settings → General). WordPress prints <html lang>`); }
       else api.block(item, `<${tag}> can only keep a fixed className and lang. WordPress prints this element`);
@@ -153,44 +163,6 @@ function robots(plan, item, where) {
     plan.note(where, 'robots.googleBot preview limits were left out');
   }
   return { index, follow };
-}
-
-const text = (value) => value instanceof Code || typeof value === 'string';
-/** Next.js's `metadata` object as SpacePress's. */
-export function nextMetadata(plan, value, where) {
-  const out = {};
-  const image = (from, to) => {
-    const first = [from.images ?? []].flat()[0];
-    if (!first) return;
-    if (text(first)) to.image = first;
-    else { to.image = first.url; if (first.width && to !== out.twitter) to.imageWidth = first.width; if (first.height && to !== out.twitter) to.imageHeight = first.height; if (first.alt) to.imageAlt = first.alt; }
-  };
-  const lost = [];
-  for (const [key, item] of Object.entries(value)) {
-    if (item === undefined || item === null) continue;
-    if (key === 'title') out.title = text(item) ? item : item.absolute ?? { default: item.default, ...(item.template ? { template: item.template } : {}) };
-    else if (key === 'description' && text(item)) out.description = item;
-    else if (key === 'openGraph' && !(item instanceof Code)) {
-      out.openGraph = {};
-      for (const [from, to] of Object.entries({ title: 'title', description: 'description', type: 'type', siteName: 'siteName', locale: 'locale' })) if (text(item[from])) out.openGraph[to] = item[from];
-      image(item, out.openGraph);
-    } else if (key === 'twitter' && !(item instanceof Code)) {
-      out.twitter = {};
-      for (const name of ['card', 'site', 'title', 'description']) if (text(item[name])) out.twitter[name] = item[name];
-      image(item, out.twitter);
-    } else if (key === 'robots') {
-      out.robots = robots(plan, item, where);
-    } else if (key === 'alternates' && item.canonical && Object.keys(item).length === 1 && !/^\.\/?$/.test(item.canonical)) out.canonical = item.canonical;
-    else if (key === 'icons' && !(item instanceof Code)) {
-      const icons = text(item) || Array.isArray(item) ? { icon: item } : item;
-      out.links = Object.entries({ icon: 'icon', shortcut: 'icon', apple: 'apple-touch-icon' }).flatMap(([name, rel]) => [icons[name] ?? []].flat().map((icon) => text(icon) ? { rel, href: icon } : { rel, href: icon.url, type: icon.type, sizes: icon.sizes }));
-    } else if (key === 'manifest' && text(item)) (out.links ??= []).push({ rel: 'manifest', href: item });
-    else if (key === 'metadataBase' || (key === 'alternates' && /^\.\/?$/.test(item.canonical ?? ''))) continue;
-    else if (key === 'other' && (item instanceof Code || Object.keys(item).some((name) => /robots|bot/i.test(name)))) plan.block(where, 'put robots rules in metadata.robots');
-    else lost.push(key);
-  }
-  if (lost.length) plan.note(where, `metadata ${lost.join(', ')} has no SpacePress field and was left out`);
-  return out;
 }
 
 /** TanStack's `head()` result as SpacePress metadata. `style(name)` takes imported stylesheets. */

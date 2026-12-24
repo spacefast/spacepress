@@ -2340,7 +2340,7 @@ final class AppRouter {
 	public static function head( array $metadata, string $path = '/' ): array {
 		if ( in_array( 'next', array_column( $metadata, 'merge' ), true ) ) {
 			// Each layer's links, scripts and JSON-LD still add up.
-			$above = self::head( array_map( static fn ( array $meta ): array => array_intersect_key( $meta, array_flip( array( 'lang', 'links', 'scripts', 'jsonLd' ) ) ), $metadata ) );
+			$above = self::head( array_map( static fn ( array $meta ): array => array_intersect_key( $meta, array_flip( array( 'lang', 'links', 'scripts', 'jsonLd', 'meta', 'htmlClass', 'bodyClass' ) ) ), $metadata ) );
 			return HeadFields::next( array_map( self::resolve_metadata_assets( ... ), $metadata ), $above, SiteMeta::defaults()['openGraph']['image'] ?? null, $path );
 		}
 		$link_canonical = null;
@@ -2372,7 +2372,11 @@ final class AppRouter {
 					}
 					continue;
 				}
-				if ( 'scripts' === $key && is_array( $value ) ) {
+				if ( ( 'htmlClass' === $key || 'bodyClass' === $key ) && is_string( $value ) ) {
+					$out[ $key ] = trim( ( $out[ $key ] ?? '' ) . ' ' . $value );
+					continue;
+				}
+				if ( ( 'scripts' === $key || 'meta' === $key ) && is_array( $value ) ) {
 					// Each layout's scripts and the page's all appear, each once, layouts' first.
 					$out[ $key ] = self::once( array( ...( $out[ $key ] ?? array() ), ...array_values( $value ) ) );
 					continue;
@@ -2724,12 +2728,16 @@ final class AppRouter {
 		}
 		$meta( 'name', 'theme-color', $head['themeColor'] ?? null );
 		$out .= $head['tags'] ?? HeadFields::tags( $head );
+		foreach ( is_array( $head['meta'] ?? null ) ? $head['meta'] : array() as $tag ) {
+			$attribute = isset( $tag['property'] ) ? 'property' : 'name';
+			$out      .= HeadFields::meta( $attribute, (string) ( $tag[ $attribute ] ?? '' ), $tag['content'] ?? null, $tag['media'] ?? null );
+		}
 		foreach ( is_array( $head['links'] ?? null ) ? $head['links'] : array() as $link ) {
 			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['rel'] || '' === $link['href'] ) {
 				continue;
 			}
 			$attributes = '';
-			foreach ( array( 'type', 'hreflang', 'title', 'sizes', 'as' ) as $name ) {
+			foreach ( array( 'type', 'hreflang', 'title', 'sizes', 'as', 'media', 'color', 'fetchpriority' ) as $name ) {
 				if ( is_string( $link[ $name ] ?? null ) && '' !== $link[ $name ] ) {
 					$attributes .= ' ' . $name . '="' . esc_attr( $link[ $name ] ) . '"';
 				}
@@ -3085,6 +3093,10 @@ final class AppRouter {
 			);
 		}
 		$attributes = get_language_attributes();
+		if ( is_string( $head['htmlClass'] ?? null ) && '' !== $head['htmlClass'] ) {
+			$attributes .= ' class="' . esc_attr( $head['htmlClass'] ) . '"';
+		}
+		$body_class = array( 'spacepress-app', ...preg_split( '/\s+/', is_string( $head['bodyClass'] ?? null ) ? $head['bodyClass'] : '', -1, PREG_SPLIT_NO_EMPTY ) );
 		echo "<!DOCTYPE html>\n<html " . $attributes . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
 		echo \SpacePress\Render\ContentImages::STYLE . "\n";
@@ -3118,7 +3130,7 @@ final class AppRouter {
 			3
 		);
 		wp_head();
-		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
+		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( $body_class ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
 		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n" . Navigation::ready();
 		wp_footer();

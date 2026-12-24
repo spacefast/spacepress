@@ -2044,10 +2044,10 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
     for (metadata, message) in [
         (
             "{ links: [{ rel: \"alternate\" }] }",
-            "`metadata.links` must be a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }",
+            "`metadata.links` must be a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin?, media?, color?, fetchpriority? }",
         ),
         (
-            "{ links: [{ rel: \"alternate\", href: \"/es/\", media: \"print\" }] }",
+            "{ links: [{ rel: \"alternate\", href: \"/es/\", integrity: \"x\" }] }",
             "`metadata.links` must be a list of",
         ),
         ("{ jsonLd: \"{}\" }", "`metadata.jsonLd` must be a JSON-LD object"),
@@ -2098,7 +2098,7 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "{ openGraph: { imageWidth: \"1200\" } }",
             "`metadata.openGraph` must be",
         ),
-        ("{ openGraph: { determiner: \"the\" } }", "`metadata.openGraph` must be"),
+        ("{ openGraph: { determined: \"the\" } }", "`metadata.openGraph` must be"),
         ("{ openGraph: { url: 1 } }", "`metadata.openGraph` must be"),
         (
             "{ openGraph: { url: \"about\" } }",
@@ -2117,15 +2117,20 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "`metadata.openGraph.url` must be a path on this site",
         ),
         ("{ twitter: { card: 1 } }", "`metadata.twitter` must be { card?, site?"),
-        ("{ twitter: { creator: \"@a\" } }", "`metadata.twitter` must be"),
+        ("{ twitter: { author: \"@a\" } }", "`metadata.twitter` must be"),
         (
             "{ robots: { maxImagePreview: \"huge\" } }",
             "`metadata.robots` must be { index?: boolean",
         ),
-        ("{ robots: { noarchive: true } }", "`metadata.robots` must be"),
+        ("{ robots: { noindex: true } }", "`metadata.robots` must be"),
+        ("{ robots: { googleBot: { hide: true } } }", "`metadata.robots` must be"),
+        ("{ keywords: () => \"a\" }", "`metadata.keywords` must be plain data"),
+        ("{ merge: \"deep\" }", "`metadata.merge` must be \"next\""),
+        ("{ meta: [{ content: \"a\" }] }", "`metadata.meta` must be a list of"),
+        ("{ bodyClass: [\"a\"] }", "`metadata.bodyClass` must be a string"),
         ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
         ("{ lang: [\"en\", \"es\"] }", "`metadata.lang` must be a string"),
-        ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
+        ("{ themeColor: 1 }", "`metadata.themeColor` must be a string"),
         ("{ modified: \"last week\" }", "`metadata.modified` must be a date"),
         ("{ modified: \"2026-02-30\" }", "`metadata.modified` must be a date"),
         (

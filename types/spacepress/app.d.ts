@@ -170,6 +170,11 @@ export interface Metadata {
   pagination?: { previous?: string | URL | null; next?: string | URL | null };
   /** Any other `<meta name>`, one tag for each value. Robots rules belong in `robots`. */
   other?: Record<string, OneOrMany<string | number>>;
+  /** Classes for `<html>` and `<body>`. A page's join its layouts'. */
+  htmlClass?: string;
+  bodyClass?: string;
+  /** More `<meta>` tags. Each layout's and the page's all appear, each once. */
+  meta?: ({ content: string; media?: string } & ({ name: string } | { property: string }))[];
   /**
    * In the root layout: `"next"` joins a page's metadata with its layouts' as Next.js does. Each field a file
    * sets replaces the whole field above it, where SpacePress joins `openGraph`, `twitter` and `robots` key by key.
@@ -248,6 +253,9 @@ export interface MetadataLink {
   sizes?: string;
   as?: string;
   crossorigin?: "" | "anonymous" | "use-credentials";
+  media?: string;
+  color?: string;
+  fetchpriority?: "high" | "low" | "auto";
 }
 
 /** A classic (non-module) script in `metadata.scripts`. */

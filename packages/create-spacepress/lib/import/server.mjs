@@ -57,7 +57,7 @@ export function styleFile(plan, file) {
 }
 
 /** The file and name a re-export leads to. */
-function origin(project, file, name, seen = new Set()) {
+export function origin(project, file, name, seen = new Set()) {
   if (seen.has(file) || !isScript(file)) return { file, name };
   seen.add(file);
   for (const { node, target } of project.module(file).imports) {
@@ -412,6 +412,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   function onceMoved() { const found = uses(program).found.filter((use) => api.once.names.has(use.name) && !use.type); return found.every((use) => /^JSX(Opening|Closing)Element$/.test(use.parent.type)) && found.filter((use) => use.parent.type === 'JSXOpeningElement').length === api.once.scripts.length; }
   function frameworkImport(node, spec, specifiers, typeOnly) {
     edits.remove(node);
+    // Next.js's own types for the head have the same fields here.
+    if (spec === 'next') for (const { imported, local } of specifiers) if (/^(Metadata|Viewport)$/.test(imported?.name)) types.add(imported.name === local.name ? local.name : `${imported.name} as ${local.name}`);
     if (typeOnly || spec === 'next' || spec === 'server-only') return;
     for (const specifier of specifiers) {
       // A type, so it never counts as used by code that runs.
@@ -749,7 +751,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   api.lateTail = api.tail && typeof api.tail === 'function' ? api.tail() : '';
   let body = edits.render().replace(/^\/\/\/ <reference [^\n]*\n/gm, '');
   const imports = [];
-  if (types.size) imports.push(`import type { ${[...types].sort().join(', ')} } from "spacepress/app";`);
+  const named = [...types].filter((name) => !/^(Metadata|Viewport)\b/.test(name) || new RegExp(`\\b${name.split(' ').at(-1)}\\b`).test(body + api.lateTail));
+  if (named.length) imports.push(`import type { ${named.sort().join(', ')} } from "spacepress/app";`);
   if (app.size) imports.push(`import { ${[...app].sort().join(', ')} } from "spacepress/app";`);
   body = `${[...imports, ...head].join('\n')}${imports.length || head.length ? '\n' : ''}${body.replace(/^\s*(["'])use (server|client)\1;?\s*/, '')}`;
   plan.files.set(out, body.replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]+$/gm, ''));

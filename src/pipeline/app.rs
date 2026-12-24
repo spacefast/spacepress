@@ -1756,9 +1756,12 @@ const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "ima
 const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, imageAlt? }, each a string";
 const ROBOTS_SHAPE: &str =
     "{ index?: boolean, follow?: boolean, maxImagePreview?: \"none\" | \"standard\" | \"large\" }";
-const LINK_KEYS: &[&str] = &["rel", "href", "type", "hreflang", "title", "sizes", "as", "crossorigin"];
+const LINK_KEYS: &[&str] = &[
+    "rel", "href", "type", "hreflang", "title", "sizes", "as", "crossorigin", "media", "color", "fetchpriority",
+];
 const LINK_SHAPE: &str =
-    "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }, each a string";
+    "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin?, media?, color?, fetchpriority? }, each a string";
+const META_SHAPE: &str = "a list of { name or property: string, content: string, media? }";
 const SCRIPTS_SHAPE: &str = "a list of script module URLs (imported self-contained `.js?url` / `.mjs?url` assets, paths on this site such as `/playground.js` for a file in public/, or https:// URLs), or classic scripts: `{ inline: string }` (runs in <head> before the page paints; no `</script` or `<!--` in it) or `{ src: string, strategy?: \"blocking\" | \"defer\" | \"async\" }`";
 const JSON_LD_SHAPE: &str = "a JSON-LD object (`{ \"@context\": \"https://schema.org\", \"@graph\": [...] }`), or a list of them, holding only strings, numbers, booleans, null, arrays and objects";
 const STRATEGIES: &[&str] = &["blocking", "defer", "async"];
@@ -1987,6 +1990,21 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             }
             ("robots", _) => robots_rules(v).ok_or_else(|| bad(ROBOTS_SHAPE))?,
             ("merge", Value::Str(how)) if &**how == "next" => serde_json::Value::String("next".into()),
+            ("htmlClass" | "bodyClass", Value::Str(names)) => serde_json::Value::String(names.to_string()),
+            ("htmlClass" | "bodyClass", _) => return Err(bad("a string of class names")),
+            ("meta", Value::Array(items)) => serde_json::Value::Array(
+                items
+                    .borrow()
+                    .iter()
+                    .map(|item| match item {
+                        Value::Object(tag) if tag.borrow().contains_key("name") || tag.borrow().contains_key("property") => {
+                            strings(tag, &["name", "property", "content", "media"], &[], &[], &["content"], &[], META_SHAPE)
+                        }
+                        _ => Err(bad(META_SHAPE)),
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            ("meta", _) => return Err(bad(META_SHAPE)),
             ("merge", _) => return Err(bad("\"next\", in the root layout")),
             ("viewport", Value::Object(_)) | ("themeColor", Value::Object(_) | Value::Array(_)) => {
                 plain_data(v, 0).ok_or_else(|| bad("a string, or plain data"))?

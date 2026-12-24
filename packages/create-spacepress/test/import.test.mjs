@@ -89,12 +89,58 @@ test('islands get fixed props as one literal, which the build can render, and re
   assert.match(page, /<Like n=\{n\} \/>/);
 });
 
-test('metadata keeps its meaning, and what has no field is reported', async (t) => {
-  const state = plan(await app(t, { 'app/layout.tsx': `export const metadata = { title: { default: "A", template: "%s - A" }, robots: { index: false }, twitter: { card: "summary", images: ["/t.png"] }, keywords: ["x"] };\n${layout}`, 'app/page.tsx': 'const NAME = "Zed"; export const metadata = { title: `Hello ${NAME}` }; export default function Page() { return <p>x</p>; }' }));
+test('metadata keeps every field, in the form the app wrote it', async (t) => {
+  const state = plan(await app(t, { 'app/layout.tsx': `import type { Metadata, Viewport } from "next"; export const metadata: Metadata = { metadataBase: new URL("https://a.example"), title: { default: "A", template: "%s - A" }, robots: { index: false }, twitter: { card: "summary", images: ["/t.png"] }, keywords: ["x"], icons: { other: [{ rel: "me", url: "/me" }] } };\nexport const viewport: Viewport = { themeColor: "#000" };\n${layout}`, 'app/page.tsx': 'const NAME = "Zed"; export const metadata = { title: `Hello ${NAME}` }; export default function Page() { return <p>x</p>; }' }));
   assert.deepEqual(state.blocks, []);
-  assert.match(state.files.get('sp/app/layout.tsx'), /title: \{ default: "A", template: "%s - A" \}, robots: \{ index: false \}, twitter: \{ card: "summary", image: "\/t\.png" \}/);
-  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{ title: "Hello Zed" \}/);
-  assert.ok(state.notes.some(({ reason }) => /keywords/.test(reason)));
+  assert.match(state.files.get('sp/app/layout.tsx'), /metadata = \{ metadataBase: "https:\/\/a\.example", title: \{ default: "A", template: "%s - A" \}, robots: \{ index: false \}, twitter: \{ card: "summary", images: \["\/t\.png"\] \}, keywords: \["x"\], icons: \{ other: \[\{ rel: "me", url: "\/me" \}\] \}, viewport: \{ themeColor: "#000" \}, lang: "en", merge: "next" \} satisfies Metadata;/);
+  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{ title: "Hello Zed" \} satisfies Metadata;/);
+  assert.ok(!state.notes.some(({ reason }) => /metadata/.test(reason)));
+  // Code that builds it stays code, with the query it reads and a viewport of its own.
+  const code = 'import type { Metadata, Viewport } from "next"; import { share } from "./share"; type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ q?: string }> }; export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> { const { id } = await params; const { q } = await searchParams; const meta: Metadata = { title: q ? q : id }; if (id === "x") return {}; if (q) meta.robots = { index: false }; return { ...meta, openGraph: share(id), ...(q ? {} : { keywords: "k" }) }; } export const generateViewport = (): Viewport => ({ width: 1 }); export default function Page() { return <p>x</p>; }';
+  const built = plan(await app(t, { 'app/a/[id]/page.tsx': code, 'app/a/[id]/share.ts': 'import { Metadata } from "next"; export const share = (id: string, more: Metadata["openGraph"] = {}): Metadata["openGraph"] => ({ url: id, ...more });' }));
+  assert.deepEqual(built.blocks, []);
+  const text = built.files.get('sp/app/a/[id]/page.tsx');
+  assert.match(text, /async function generateMetadata\(\{ params, searchParams \}: \{ params: \{ id: string \}; searchParams: \{ "q"\?: string \} \}\): Promise<Metadata>/);
+  assert.match(text, /search = \{ "q": f\.text\(\)\.optional\(\) \}/);
+  assert.match(text, /export async function metadata\(\{ params, search \}: \{ params: \{ id: string \}; search: \{ "q": string \| null \} \}\) \{\n {2}return \{ \.\.\.\(await generateMetadata\(\{ params, searchParams: \{ "q": search\["q"\] \?\? undefined \} \}\)\), viewport: generateViewport\(\) \};/);
+  assert.match([...built.files].find(([file]) => /share\.ts$/.test(file))[1], /import type \{ Metadata \} from "spacepress\/app"/);
+  await refuses(t, { 'app/page.tsx': `export async function generateMetadata(_: {}, parent: any) { return { title: (await parent).title }; } ${page}` }, /can't read what the layouts above it set/);
+});
+
+test('the root layout keeps the classes and head tags it writes itself', async (t) => {
+  const root = (html, before = '', inside = '') => ({ 'app/layout.tsx': `export default async function Layout({ children, params }: { children: React.ReactNode; params: Promise<{}> }) { ${before} return <html ${html}><body className="b">${inside}{children}</body></html>; }`, 'app/page.tsx': page });
+  const fixed = plan(await app(t, root('lang="de" className="a"', '', '<link rel="alternate" type="application/rss+xml" href="/rss.xml" />')));
+  assert.deepEqual(fixed.blocks, []);
+  assert.match(fixed.files.get('sp/app/layout.tsx'), /metadata = \{ lang: "de", htmlClass: "a", bodyClass: "b", links: \[\{ rel: "alternate", type: "application\/rss\+xml", href: "\/rss\.xml" \}\], merge: "next" \}/);
+  assert.ok(!fixed.files.get('sp/app/layout.tsx').includes('<link'));
+  const worked = plan(await app(t, { ...root('lang="en" className={dark ? "dark" : undefined}', 'const mode = pick(); const other = 1; const dark = mode === "dark";'), 'app/layout.tsx': `import { pick } from "./pick"; ${root('lang="en" className={dark ? "dark" : undefined}', 'const mode = pick(); const other = 1; const dark = mode === "dark";')['app/layout.tsx']}`, 'app/pick.ts': 'export const pick = () => "dark" as string;' }));
+  assert.deepEqual(worked.blocks, []);
+  assert.match(worked.files.get('sp/app/layout.tsx'), /function documentClasses\(\) \{\n {2}const mode = pick\(\);\n {2}const dark = mode === "dark";\n {2}return \{ lang: "en", htmlClass: dark \? "dark" : undefined, bodyClass: "b" \};\n\}/);
+  await refuses(t, root('className={dark}', 'let dark = "a"; dark += "b";'), /Work the class out in one const/);
+  await refuses(t, root('data-x={1 + 1}'), /can only keep a fixed className and lang/);
+  // A tag that isn't always there, or that hides the page.
+  await refuses(t, root('lang="en"', 'const on = true;', '{on && <link rel="alternate" href="/a" />}'), /has to be there on every request/);
+  await refuses(t, root('lang="en"', '', '<meta name="robots" content="noindex" />'), /write this <meta> in the page's metadata/);
+});
+
+test('a layout or page can be a component from another file, in the browser too', async (t) => {
+  const shell = '"use client"; import { usePathname } from "next/navigation"; export default function Shell({ children }: { children?: React.ReactNode }) { return <main title={usePathname()}>{children}</main>; }';
+  const pages = { 'app/page.tsx': page, 'app/a/page.tsx': page };
+  for (const text of ['import Shell from "../../parts/Shell"; export default Shell;', 'export { default } from "../../parts/Shell";']) {
+    const state = plan(await app(t, { ...pages, 'parts/Shell.tsx': shell, 'app/a/layout.tsx': text }));
+    assert.deepEqual(state.blocks, []);
+    assert.match(state.files.get('sp/app/a/layout.tsx'), /return <ShellIsland json="\{\}">\{children\}<\/ShellIsland>;/);
+  }
+  const own = plan(await app(t, { ...pages, 'app/a/layout.tsx': shell }));
+  assert.deepEqual(own.blocks, []);
+  assert.match(own.files.get('sp/app/a/layout.tsx'), /<LayoutIsland json="\{\}">\{children\}<\/LayoutIsland>/);
+  const server = plan(await app(t, { ...pages, 'parts/Shell.tsx': 'export default function Shell({ children }: { children: React.ReactNode }) { return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell"; export const metadata = { title: "A" };' }));
+  assert.deepEqual(server.blocks, []);
+  assert.match(server.files.get('sp/app/a/layout.tsx'), /import Component from "\.\.\/\.\.\/components\/parts\/Shell";[^]*return <Component>\{children\}<\/Component>;/);
+  // One that can hold the page back, or that needs more than the page.
+  await refuses(t, { ...pages, 'parts/Shell.tsx': 'export default function Shell({ children }: { children: React.ReactNode }) { if (Math.random() > 2) return null; return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /always shows its children/);
+  await refuses(t, { ...pages, 'parts/Shell.tsx': 'import { redirect } from "next/navigation"; export default function Shell({ children }: { children: React.ReactNode }) { redirect("/login"); return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /it may protect the pages below it/);
+  await refuses(t, { ...pages, 'parts/Shell.tsx': '"use client"; export default function Shell({ children, user }: any) { return <main>{children}{user}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /this component reads user/);
 });
 
 test('the command changes nothing when it refuses, and says what to do', async (t) => {
@@ -295,10 +341,11 @@ test('a prop is fixed only when nothing can change it', async (t) => {
 test('search engine rules are carried over exactly or refused', async (t) => {
   const meta = async (code, files = {}) => { const state = plan(await app(t, { 'app/page.tsx': `${code}\n${page}`, ...files })); return state.files.get('sp/app/page.tsx') + reasons(state); };
   assert.match(await meta('export async function generateMetadata() { const post = { draft: true }; return { robots: { index: !post.draft } }; }'), /robots: \{ index: !post\.draft \}/);
-  assert.match(await meta('export const metadata = { robots: "noindex, nofollow" };'), /robots: \{ index: false, follow: false \}/);
-  assert.match(await meta('export const metadata = { robots: { googleBot: { index: false } } };'), /can't be carried over exactly/);
-  assert.match(await meta('export const metadata = { robots: { nosnippet: true } };'), /can't be carried over exactly/);
-  assert.match(await meta('export async function generateMetadata() { const meta: any = { title: "a" }; if (true) meta.robots = { index: false }; return meta; }'), /changes it after it is made/);
+  assert.match(await meta('export const metadata = { robots: "noindex, nofollow" };'), /robots: "noindex, nofollow"/);
+  assert.match(await meta('export const metadata = { robots: { googleBot: { index: false } } };'), /robots: \{ googleBot: \{ index: false \} \}/);
+  assert.match(await meta('export const metadata = { robots: { nosnippet: true } };'), /robots: \{ nosnippet: true \}/);
+  assert.match(await meta('export const metadata = { other: { robots: "noindex" } };'), /other: \{ robots: "noindex" \}/);
+  assert.match(await meta('export async function generateMetadata() { const meta: any = { title: "a" }; if (true) meta.robots = { index: false }; return meta; }'), /if \(true\) meta\.robots = \{ index: false \}; return meta;/);
   assert.match(await meta('export { metadata } from "./seo";', { 'app/seo.ts': 'export const metadata = { robots: { index: false } };' }), /write this export in the file itself/);
   await refuses(t, { 'next.config.mjs': 'export default { pageExtensions: ["tsx", "ts", "js", "md", "mdx"] };', 'app/page.mdx': 'export const metadata = { title: "A", robots: { index: false } };\n\n# Hi\n' }, /robots can't be written in Markdown/);
 });
@@ -382,7 +429,6 @@ test('variants of the same mistakes are refused too', async (t) => {
   const head = (meta) => ({ ...start1, 'src/routes/index.tsx': `import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ loader: async () => ({ draft: true }), head: ({ loaderData }) => ({ meta: ${meta} }), component: () => <p>x</p> });` });
   await refuses(t, head('[{ title: "A" }, loaderData?.draft ? { name: "robots", content: "noindex" } : {}]'), /head tags depend on the request|can't read/, start);
   await refuses(t, head('[{ title: "A" }, ...(loaderData.draft ? [{ name: "robots", content: "noindex" }] : [])]'), /head tags depend on the request|can't read/, start);
-  await refuses(t, { 'app/page.tsx': `export const metadata = { other: { robots: "noindex" } }; ${page}` }, /put robots rules in metadata\.robots/);
   for (const server of ['server: options', 'server: { handlers: { GET: { middleware: [], handler: () => new Response("") } } }'])
     await refuses(t, { ...start1, 'src/routes/index.tsx': `import { createFileRoute } from "@tanstack/react-router"; const options = { handlers: {} }; export const Route = createFileRoute("/")({ ${server} });` }, /middleware|plain object/, start);
 

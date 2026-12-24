@@ -311,7 +311,7 @@ final class HeadFields {
 	 * @return array<string, mixed>
 	 */
 	public static function next( array $layers, array $above, ?string $image, string $path ): array {
-		$out      = array_intersect_key( $above, array_flip( array( 'lang', 'links', 'scripts', 'jsonLd' ) ) );
+		$out      = array_intersect_key( $above, array_flip( array( 'lang', 'links', 'scripts', 'jsonLd', 'meta', 'htmlClass', 'bodyClass' ) ) );
 		$titles   = array(
 			'title'     => array( '', null ),
 			'openGraph' => array( '', null ),
@@ -357,7 +357,7 @@ final class HeadFields {
 				} elseif ( 'alternates' === $key ) {
 					// An address in it is settled here: a page's own `metadataBase` doesn't reach its layouts'.
 					$out['alternates'] = self::alternates( self::fields( $value ), self::base( $base ), $path );
-				} elseif ( ! in_array( $key, array( 'title', 'openGraph', 'twitter', 'links', 'scripts', 'jsonLd', 'merge', 'beside', 'themeColor', 'colorScheme' ), true ) ) {
+				} elseif ( ! in_array( $key, array( 'title', 'openGraph', 'twitter', 'links', 'scripts', 'jsonLd', 'meta', 'htmlClass', 'bodyClass', 'lang', 'merge', 'beside', 'themeColor', 'colorScheme' ), true ) ) {
 					$out[ $key ] = $value;
 				}
 			}
@@ -395,7 +395,7 @@ final class HeadFields {
 			'rules' => $rules,
 			'index' => ! isset( self::directives( $rules )['noindex'] ),
 		);
-		return array_intersect_key( $out, array_flip( array( 'lang', 'links', 'scripts', 'jsonLd', 'title', 'description', 'canonical', 'viewport', 'robots', 'modified', 'icons', 'tags' ) ) );
+		return array_intersect_key( $out, array_flip( array( 'lang', 'links', 'scripts', 'jsonLd', 'meta', 'htmlClass', 'bodyClass', 'title', 'description', 'canonical', 'viewport', 'robots', 'modified', 'icons', 'tags' ) ) );
 	}
 
 	/** @return array{0: string, 1: ?string} a title, and the template it leaves for the folders below */
@@ -569,7 +569,7 @@ final class HeadFields {
 		return str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' ) ? home_url( $url ) : $url;
 	}
 
-	private static function meta( string $attribute, string $name, mixed $content, mixed $media = null ): string {
+	public static function meta( string $attribute, string $name, mixed $content, mixed $media = null ): string {
 		$content = self::text( $content );
 		$media   = self::text( $media );
 		return '' === $content ? '' : '<meta ' . $attribute . '="' . esc_attr( $name ) . '" content="' . esc_attr( $content ) . '"' . ( '' === $media ? '' : ' media="' . esc_attr( $media ) . '"' ) . ">\n";

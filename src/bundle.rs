@@ -2334,7 +2334,9 @@ pub(crate) fn compile_tree(
         }
     }
     let built = pipeline::build(Path::new(&name), &program, || {
-        pipeline::Previous::from_entries(prev_entries)
+        let mut previous = pipeline::Previous::from_entries(prev_entries)?;
+        previous.accepted = true;
+        Ok(previous)
     })
     .map_err(|mut d| d.remove(0))?;
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {

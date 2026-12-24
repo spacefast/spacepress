@@ -559,6 +559,14 @@ impl Compiler<'_, '_> {
         if !matches!(name, "notFound" | "headings" | "blocks" | "footnotes" | "apiReference") {
             self.route_opaque(name);
         }
+        let halt = match name {
+            "redirect" => Some("redirect"),
+            "notFound" => Some("notFound"),
+            _ => None,
+        };
+        if let Some(call) = halt {
+            self.halts.entry(self.current.clone()).or_default().push((span, call));
+        }
         match name {
             "useFormState" => self.use_form_state(args, span),
             "headings" | "blocks" | "footnotes" | "apiReference" => self.content_call(name, args, span),

@@ -89,6 +89,9 @@ pub struct Previous {
     pub snapshot: serde_json::Value,
     /// Refuse any plugin grant `sp/_generated/plugins.lock.json` doesn't already hold (CI, `--frozen`).
     pub frozen: bool,
+    /// Whether this compiles sources a host accepted earlier (a rollback, a rebuild). What a later
+    /// compiler refuses in new source is then a hint, so an accepted version still builds.
+    pub accepted: bool,
 }
 
 impl Previous {
@@ -101,6 +104,7 @@ impl Previous {
             folded,
             snapshot,
             frozen: false,
+            accepted: false,
         }
     }
 
@@ -115,6 +119,7 @@ impl Previous {
             folded,
             snapshot,
             frozen: false,
+            accepted: false,
         })
     }
 }
@@ -301,6 +306,7 @@ pub(crate) fn build_with_options(
         }
     };
     let previous_value;
+    let mut page_only_calls: Vec<String> = Vec::new();
     let mut personal_actions = Vec::new();
     let mut blank_components = std::collections::BTreeSet::new();
     let (functions, source_files, slots, settled) = {
@@ -429,6 +435,12 @@ pub(crate) fn build_with_options(
             }
         }
         let prev = previous().map_err(|d| vec![d])?;
+        let halts = c.halts_outside_pages(&slots);
+        if prev.accepted {
+            page_only_calls = halts.iter().map(|d| diag::render(d, root)).collect();
+        } else if !halts.is_empty() {
+            return Err(halts);
+        }
         let settled = crate::plugins::settle(&ext.uses, &c.uses, &handlers, plugin_lock.as_ref(), prev.frozen)
             .map_err(|d| vec![d.phase(diag::Code::Compile)])?;
         previous_value = prev;
@@ -446,6 +458,7 @@ pub(crate) fn build_with_options(
         (std::mem::take(&mut c.output), source_files, slots, settled)
     };
     ext.hints.extend(blank_components);
+    ext.hints.extend(page_only_calls);
     drop(roots);
     drop(ev);
     let mut schema = std::mem::take(&mut ext.schema);

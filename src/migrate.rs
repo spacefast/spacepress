@@ -1372,7 +1372,12 @@ fn malformed_part(kind: &str, op: &Json) -> Option<String> {
         let flags = ["editor", "drafts", "auth", "softDelete", "localized", "system"].map(|key| (key, FLAG));
         parts(def, at, &[], &flags)
             .or_else(|| {
-                let lists = [("existingTable", TEXT), ("queried", TEXTS), ("indexes", INDEXES)];
+                let lists = [
+                    ("existingTable", TEXT),
+                    ("queried", TEXTS),
+                    ("refIndexed", TEXTS),
+                    ("indexes", INDEXES),
+                ];
                 parts(def, at, &[], &lists)
             })
             .or_else(|| {
@@ -1408,6 +1413,8 @@ fn malformed_part(kind: &str, op: &Json) -> Option<String> {
                 ("removeIndexes", INDEXES),
                 ("addQueried", TEXTS),
                 ("removeQueried", TEXTS),
+                ("addRefIndexed", TEXTS),
+                ("removeRefIndexed", TEXTS),
             ];
             parts(op, "", &[("table", TEXT), ("meta", Json::is_object)], &[])
                 .or_else(|| parts(meta, "meta", &[], &changes))
@@ -2969,6 +2976,15 @@ mod tests {
             .unwrap();
         assert!(m3.sql.contains("DROP INDEX `postId_ref_idx`"), "{}", m3.sql);
         assert!(m3.sql.contains("ADD CONSTRAINT `sp_comments_postId_fk`"), "{}", m3.sql);
+    }
+
+    /// The list a table keeps its reference indexes in is checked like the others an `ops.json` holds.
+    #[test]
+    fn a_step_with_a_malformed_reference_index_list_is_refused() {
+        for (key, list) in [("addRefIndexed", json!([1])), ("refIndexed", json!("postId"))] {
+            let step = json!({ "op": "updateTableMeta", "table": "comments", "meta": { key: list } });
+            assert_eq!(malformed_part("updateTableMeta", &step), Some(format!("meta.{key}")));
+        }
     }
 
     #[test]

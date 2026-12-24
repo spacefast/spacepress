@@ -346,7 +346,7 @@ impl<'p> Analyzer<'p> {
         let mutated = Rc::clone(
             self.mutated
                 .entry(key)
-                .or_insert_with(|| Rc::new(scan_mutated_in_body(&f.body))),
+                .or_insert_with(|| Rc::new(scan_mutated_in_func(f))),
         );
         Frame::new(is_root, closure.env.clone(), mutated)
     }
@@ -2076,10 +2076,20 @@ fn has_object_prop(expr: &Expr, name: &str) -> bool {
         .any(|p| matches!(p, Prop::KV(PropKey::Static(k), _) if k == name))
 }
 
-fn scan_mutated_in_body(body: &FnBody) -> HashSet<String> {
+fn scan_mutated_in_func(f: &Func) -> HashSet<String> {
     let mut out = HashSet::new();
-    scan_mutated_body_into(body, &mut out);
+    scan_mutated_func(f, &mut out);
     out
+}
+
+fn scan_mutated_func(f: &Func, out: &mut HashSet<String>) {
+    for param in &f.params {
+        scan_mutated_pat(&param.pat, out);
+        if let Some(default) = &param.default {
+            scan_mutated_expr(default, out);
+        }
+    }
+    scan_mutated_body_into(&f.body, out);
 }
 
 fn scan_mutated_body_into(body: &FnBody, out: &mut HashSet<String>) {
@@ -2131,7 +2141,7 @@ fn scan_mutated_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
                 scan_mutated_expr(e, out);
             }
         }
-        Stmt::Func(f) => scan_mutated_body_into(&f.body, out),
+        Stmt::Func(f) => scan_mutated_func(f, out),
         Stmt::Expr(e) | Stmt::Throw(e) => scan_mutated_expr(e, out),
         Stmt::Return(Some(e), _) => scan_mutated_expr(e, out),
         Stmt::If(test, yes, no) => {
@@ -2266,7 +2276,7 @@ fn scan_mutated_expr(expr: &Expr, out: &mut HashSet<String>) {
             scan_mutated_expr(target, out);
         }
         ExprKind::Yield { arg: Some(e), .. } => scan_mutated_expr(e, out),
-        ExprKind::Func(f) => scan_mutated_body_into(&f.body, out),
+        ExprKind::Func(f) => scan_mutated_func(f, out),
         ExprKind::Class(c) => {
             for field in &c.fields {
                 if let Some(init) = &field.init {
@@ -2274,17 +2284,17 @@ fn scan_mutated_expr(expr: &Expr, out: &mut HashSet<String>) {
                 }
             }
             if let Some(ctor) = &c.constructor {
-                scan_mutated_body_into(&ctor.body, out);
+                scan_mutated_func(ctor, out);
             }
             for (_, _, m) in &c.methods {
-                scan_mutated_body_into(&m.body, out);
+                scan_mutated_func(m, out);
             }
             for acc in &c.accessors {
-                scan_mutated_body_into(&acc.func.body, out);
+                scan_mutated_func(&acc.func, out);
             }
             for sm in &c.symbol_methods {
                 scan_mutated_expr(&sm.key, out);
-                scan_mutated_body_into(&sm.func.body, out);
+                scan_mutated_func(&sm.func, out);
             }
         }
         _ => {

@@ -4158,6 +4158,19 @@ fn a_local_plugin_packages_actions_and_jobs_need_no_export() {
     assert!(found[0].0.contains("`lost` is a job but isn't exported"), "{found:?}");
 }
 
+/// While locales are off, a localized field says so itself: advice to add `locales` would only lead to
+/// the refusal of that key.
+#[test]
+fn a_localized_field_says_locales_are_off() {
+    let found = diagnostics_of(&[(
+        "sp/schema.ts",
+        "import { collection, f } from \"spacepress\";\nexport const items = collection({ title: f.text().localized() }, { title: \"title\" });\n",
+    )]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "localized fields are turned off for now");
+    assert!(found[0].2.contains("remove `.localized()`"), "{found:?}");
+}
+
 /// An app may name a kind after any type the client declares or uses, such as `hubs` for the client's
 /// internal `Hub`. The app's type keeps its name, and the client keeps its meaning. The names come from
 /// the client itself, so a type added to it is covered here without a change. The

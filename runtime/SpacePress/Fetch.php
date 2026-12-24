@@ -227,7 +227,7 @@ final class Fetch {
 		return JsJobs::async(
 			static function () use ( $url, $method, $headers, $body, $redirect, $hosts, $signal, $deadline, $max ): FetchResponse {
 				if ( self::has_dot_segment( $url ) ) {
-					throw self::refuse( 'sp_fetch_path_denied', 'fetch() paths cannot hold "." or ".." between slashes. Write the path out, and pass values through encodeURIComponent().' );
+					throw self::refuse( 'sp_fetch_path_denied', 'fetch() paths cannot hold "." or ".." between slashes. Write the path out, and check values that may be "." or "..".' );
 				}
 				for ( $hop = 0; ; $hop++ ) {
 					if ( null !== $signal && $signal->aborted ) {
@@ -274,12 +274,12 @@ final class Fetch {
 	}
 
 	/**
-	 * Whether a segment of the path is `.` or `..` once decoded. Some services resolve those and some don't, so
+	 * Whether a segment of the path is `.` or `..` once decoded, with or without a `;` parameter. Some services resolve those and some don't, so
 	 * the app can't know what it asks for. Only the app's own address is checked: a redirect is the service's word.
 	 */
 	private static function has_dot_segment( string $url ): bool {
 		$path = preg_match( '~\A[a-z][a-z0-9+.-]*://[^/?#]*([^?#]*)~i', $url, $parts ) ? rawurldecode( $parts[1] ) : '';
-		return 1 === preg_match( '~(?:\A|[/\\\\])\.\.?(?:[/\\\\]|\z)~', $path );
+		return 1 === preg_match( '~(?:\A|[/\\\\])\.\.?(?:;[^/\\\\]*)?(?:[/\\\\]|\z)~', $path );
 	}
 
 	/**

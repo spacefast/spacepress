@@ -581,7 +581,7 @@ try {
 		curl_setopt( $curl, CURLOPT_PROXY, '' );
 		return json_decode( (string) curl_exec( $curl ), true )['path'];
 	};
-	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '?q=/%2e%2e/b', '/é', '/.well-known/b', '/v1..2/b', '/a/%2ex/b' ) as $at => $written ) {
+	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '?q=/%2e%2e/b', '/é', '/.well-known/b', '/v1..2/b', '/a/%2ex/b', '/a;v=1/b', '/a/...;x/b', '/a/..x;y/b' ) as $at => $written ) {
 		eq( "fetch() leaves an address that needs nothing to cURL ($at)", $sent( "$test_origin/echo$written" ), $plain( "$test_origin/echo$written" ) );
 	}
 	// Beside something to encode, every other byte stays.
@@ -602,7 +602,7 @@ try {
 			return (string) ( $e->errorCode ?? $e->getMessage() );
 		}
 	};
-	foreach ( array( '/a/..', '/a/.', '/a/../b', '/a/./b', '/a/%2e%2e/b', '/a/.%2E/b', '/a/..%2Fb', '/a/b%2F..', '/a/..\\b', '/a/..%5Cb', '/a/..?q=1', '/a/..#b' ) as $written ) {
+	foreach ( array( '/a/..', '/a/.', '/a/../b', '/a/./b', '/a/%2e%2e/b', '/a/.%2E/b', '/a/..%2Fb', '/a/b%2F..', '/a/..\\b', '/a/..%5Cb', '/a/..?q=1', '/a/..#b', '/a/..;/b', '/a/%2e%2e;x=1/b', '/a/..;x' ) as $written ) {
 		eq( "fetch() refuses a path that holds $written", $outcome( "$test_origin/echo$written" ), 'sp_fetch_path_denied' );
 	}
 	foreach ( array( 'relative' => '', 'full' => $test_origin ) as $kind => $base ) {

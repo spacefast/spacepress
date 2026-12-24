@@ -57,4 +57,8 @@ export const searches = mutation({}, () => [
   searchField({ text: "🦀" }, "🦀"),
   searchField(JSON.parse('{"text":["needle"]}') as { text: string }, "needle"),
 ]);
+export const typedBytes = mutation({}, () => {
+  const bytes = new Uint8Array([3, 1, 2]);
+  return [[...bytes.sort()], [...bytes.copyWithin(0, 1)], bytes.constructor.name];
+});
 export default defineConfig({ name: "language-native-projections" });

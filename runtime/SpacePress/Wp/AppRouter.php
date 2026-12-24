@@ -178,6 +178,9 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ matching
 
+	/** @var ?array{0: string, 1: array{0: ?string, 1: string, 2: array<string, string>}} the last address asked about, and the answer */
+	private static ?array $here = null;
+
 	/**
 	 * Where this request is, as the browser's `location.pathname` has it: the path below the home URL without a last
 	 * slash, the pattern of its route (`*` when there is none), and what the address has for each of its names.
@@ -185,6 +188,16 @@ final class AppRouter {
 	 * @return array{0: ?string, 1: string, 2: array<string, string>}
 	 */
 	public static function current(): array {
+		// One request can also render another page, such as a Markdown copy, under that page's own address.
+		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		if ( ( self::$here[0] ?? null ) !== $uri ) {
+			self::$here = array( $uri, self::locate() );
+		}
+		return self::$here[1];
+	}
+
+	/** @return array{0: ?string, 1: string, 2: array<string, string>} */
+	private static function locate(): array {
 		$path = self::$instance?->path();
 		// In a site below a folder, the browser's path has that folder too.
 		if ( null === $path || '' !== self::homePath() ) {

@@ -117,6 +117,20 @@ test('server code takes only the types of a file with hooks', async (t) => {
   await refuses(t, files('export type Row = { id: typeof LIMIT };'), /this type uses LIMIT/);
 });
 
+test('server code reads a dynamic() component as a plain import', async (t) => {
+  const parts = { 'app/card.tsx': 'export default function Card() { return <b>card</b>; }', 'app/tab.tsx': '"use client"; import { useId } from "react"; export function Tab() { return <i id={useId()} />; }' };
+  const page = (line, use) => ({ ...parts, 'app/page.tsx': `import dynamic from "next/dynamic"; import { getImageProps } from "next/image"; ${line} export default function Page() { const { props } = getImageProps({ src: "/a.png", alt: "", width: 1, height: 2 }); return <main>${use}<img {...props} /></main>; }` });
+  const state = plan(await app(t, page('const Card = dynamic(() => import("./card")); const Tab = dynamic(() => import("./tab").then((mod) => mod.Tab), { loading: () => <p>Wait</p> });', '<Card /><Tab />')));
+  assert.deepEqual(state.blocks, []);
+  const text = state.files.get('sp/app/page.tsx');
+  assert.match(text, /import Card from "\.\.\/components\/app\/card";/);
+  assert.match(text, /<main><Card \/><TabIsland json=\{"\{\}"\} \/>/);
+  assert.match(text, /import \{ getImageProps \} from "\.\.\/components\/image-props"/);
+  assert.ok(!/dynamic|Wait/.test(text));
+  await refuses(t, page('const Tab = dynamic(() => import("./tab").then((mod) => mod.Tab), { ssr: false });', '<Tab />'), /only runs in the browser has to be loaded from a "use client" file/);
+  await refuses(t, page('const name = "./card"; const Card = dynamic(() => import(name));', '<Card />'), /so the import knows which file it is/);
+});
+
 test('the root layout keeps the classes and head tags it writes itself', async (t) => {
   const root = (html, before = '', inside = '') => ({ 'app/layout.tsx': `export default async function Layout({ children, params }: { children: React.ReactNode; params: Promise<{}> }) { ${before} return <html ${html}><body className="b">${inside}{children}</body></html>; }`, 'app/page.tsx': page });
   const fixed = plan(await app(t, root('lang="de" className="a"', '', '<link rel="alternate" type="application/rss+xml" href="/rss.xml" />')));

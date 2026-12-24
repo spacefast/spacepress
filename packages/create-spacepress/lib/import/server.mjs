@@ -28,6 +28,9 @@ const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: num
 const IMAGE = new Set(['src', 'alt', 'width', 'height', 'sizes', 'priority', 'loading', 'decoding', 'className', 'id', 'style', 'key']);
 const LINK = new Set(['href', 'className', 'id', 'title', 'rel', 'target', 'aria-current', 'key']);
 const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
+/** `getImageProps()` for server code. */
+const IMAGE_HELPER = 'sp/components/image-props.ts';
+const imagePropsSource = readFileSync(new URL('./files/image-props.ts', import.meta.url), 'utf8');
 const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _sep, char) => char.toUpperCase());
 
 export const serverPath = (file) => `sp/components/${file.replace(/^src\//, '').replace(/\.(jsx?|mjs|mts)$/, (ext) => ext.endsWith('x') ? '.tsx' : '.ts')}`;
@@ -291,8 +294,10 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
 
   // An import nothing runs is a type, whether or not it says so.
   const live = liveNames(program, dropped);
-  for (const item of traced(module)) {
+  const later = lazy(module);
+  for (const item of traced({ imports: [...module.imports.filter((one) => !later.some(({ source }) => source.node === one.dynamic && one.dynamic)), ...later.map(({ item }) => item)] })) {
     const { node, source: spec, target } = item;
+    if (item.statement && dropped.has(item.statement)) continue;
     if (node?.type === 'ImportDeclaration' && !target && !FRAMEWORK.test(spec) && spec !== 'react' && node.specifiers.length && !node.specifiers.some((part) => live.has(part.local.name))) item.typeOnly = true;
     if (node && !target && /\.css$/.test(spec) && !dropped.has(node)) {
       // The compiler reads a package's `exports`. Bundlers also find the file itself.
@@ -353,7 +358,12 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       edits.replace(node.start, src.end, () => text.slice(node.start, src.start).replace(/^import(\s+type\b)?/, 'import type') + JSON.stringify(relativeImport(out, typesOf(plan, target))));
       continue;
     }
-    if (target) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
+    if (target) {
+      edits.replace(src.start, src.end, JSON.stringify(importLocal(target)));
+      if (item.statement) edits.replace(node.start, node.end, () => `import ${clause(specifiers[0])} from ${edits.render(src.start, src.end)};`);
+      continue;
+    }
+    if (item.statement) { edits.replace(node.start, node.end, `import ${clause(specifiers[0])} from ${JSON.stringify(spec)};`); continue; }
     if (DEVTOOLS.test(spec)) {
       if (item.typeOnly) { edits.remove(node); continue; }
       const odd = specifiers.find((part) => part.importKind !== 'type' && !PANELS.has(part.imported?.name) || uses(program).found.some((use) => use.name === part.local.name && !use.type && !/^JSX(Opening|Closing)Element$/.test(use.parent.type)));
@@ -378,6 +388,39 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     if (!FRAMEWORK.test(spec)) continue;
     frameworkImport(node, spec, specifiers, item.typeOnly);
   }
+  /**
+   * `const Card = dynamic(() => import("./card"))` waits for the file, and a page made in PHP has it already. So each is
+   * read as a plain import. A loading state is never shown.
+   */
+  function lazy({ imports, program: { body } }) {
+    const local = imports.find((item) => item.source === 'next/dynamic' && !item.typeOnly)?.node?.specifiers?.find((part) => part.type === 'ImportDefaultSpecifier')?.local.name;
+    if (!local) return [];
+    return body.flatMap((statement) => {
+      const [one, ...more] = (statement.type === 'VariableDeclaration' && statement.kind === 'const' && statement.declarations) || [];
+      const call = unwrap(one?.init);
+      if (more.length || one?.id.type !== 'Identifier' || call?.type !== 'CallExpression' || call.callee.name !== local) return [];
+      const [first, options] = call.arguments.map(unwrap);
+      const from = first?.type === 'ObjectExpression' ? unwrap(property(first, 'loader')?.value) : first;
+      const ssr = property(first?.type === 'ObjectExpression' ? first : options, 'ssr');
+      if (ssr && evaluate(ssr.value, project.scopeAt(file, ssr.value)) !== true) { block(statement, 'a component that only runs in the browser has to be loaded from a "use client" file, in Next.js too. Move this line there'); return []; }
+      const { at, name } = isFunction(from) && !from.params.length ? loaded(unwrap(from.body)) : {};
+      const item = at && imports.find((one) => one.dynamic === at);
+      if (!item || !name) return [];
+      const specifier = name === 'default' ? { type: 'ImportDefaultSpecifier', local: one.id } : { type: 'ImportSpecifier', local: one.id, imported: { name } };
+      return [{ source: { node: at }, item: { ...item, dynamic: undefined, statement, names: [name], node: { type: 'ImportDeclaration', start: statement.start, end: statement.end, source: at, specifiers: [specifier] } } }];
+    });
+  }
+  /** `import("./tabs")` or `import("./tabs").then((mod) => mod.Tab)`: where, and the name taken from it. */
+  function loaded(node) {
+    if (node?.type === 'ImportExpression' || (node?.type === 'CallExpression' && node.callee.type === 'Import')) return { at: node.source ?? node.arguments[0], name: 'default' };
+    if (node?.type !== 'CallExpression' || node.callee.type !== 'MemberExpression' || node.callee.property.name !== 'then') return {};
+    const { at } = loaded(unwrap(node.callee.object));
+    const pick = unwrap(node.arguments[0]);
+    const body = isFunction(pick) ? unwrap(pick.body) : undefined;
+    const from = body?.type === 'ObjectExpression' && body.properties.length === 1 ? unwrap(property(body, 'default')?.value) : body;
+    return from?.type === 'MemberExpression' && !from.computed && from.object.name && from.object.name === pick.params[0]?.name ? { at, name: from.property.name } : {};
+  }
+  function clause(specifier) { return specifier.type === 'ImportDefaultSpecifier' ? specifier.local.name : `{ ${specifier.imported.name === specifier.local.name ? '' : `${specifier.imported.name} as `}${specifier.local.name} }`; }
   /** An index file that only passes browser components on is skipped: each import names the real file. */
   function traced({ imports }) {
     return imports.flatMap((item) => {
@@ -423,6 +466,11 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     for (const specifier of specifiers) {
       // A type, so it never counts as used by code that runs.
       if (spec === 'next/image' && specifier.imported?.name === 'StaticImageData') { head.push(IMAGE_DATA.replace('StaticImageData', specifier.local.name)); continue; }
+      if (spec === 'next/image' && specifier.imported?.name === 'getImageProps') {
+        plan.files.set(IMAGE_HELPER, imagePropsSource);
+        head.push(`import { getImageProps${specifier.local.name === 'getImageProps' ? '' : ` as ${specifier.local.name}`} } from ${JSON.stringify(relativeImport(out, IMAGE_HELPER))};`);
+        continue;
+      }
       if (spec === 'next/image' && specifier.imported?.name === 'ImageProps') { head.push(IMAGE_PROPS.replace('ImageProps', specifier.local.name)); continue; }
       if (api.used && !api.used.has(specifier.local.name)) continue;
       const name = specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.imported?.name;
@@ -624,9 +672,10 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     walk(program, (node) => { if (node.type === 'JSXElement' && tagName(node) === local) uses.push(node); });
     if (uses.length && project.has(item.target) && uses.every(plain) && native(plan, item.target, item.name, styleFile)) item.used = false;
   }
+  const waited = new Set(later.map(({ item }) => item.statement));
   walk(program, (node, ancestors) => {
     const [parent] = ancestors;
-    if (dropped.has(node)) return false;
+    if (dropped.has(node) || waited.has(node)) return false;
     environment(node, text, edits, block, PRODUCTION);
     if (node.type === 'Identifier' && settings.has(node.name) && !(parent?.type === 'MemberExpression' && parent.property === node) && !(parent?.type === 'ObjectProperty' && parent.key === node)) {
       const init = settings.get(node.name);
@@ -701,6 +750,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
 
   function call(node, parent) {
     const { callee } = node;
+    if (callee.name && callee.name === names.dynamic) { block(node, 'write this as `const Name = dynamic(() => import("./file"))` at the top of the file, so the import knows which file it is'); return; }
     if (callee.name && callee.name === names.cache) { edits.replace(node.start, node.end, () => edits.render(node.arguments[0].start, node.arguments[0].end)); return; }
     if (callee.name && callee.name === names.notFound) { app.add('notFound'); if (node.arguments.length) edits.replace(node.arguments[0].start, node.arguments.at(-1).end, ''); }
     else if (callee.name && [names.redirect, names.permanentRedirect].includes(callee.name)) {

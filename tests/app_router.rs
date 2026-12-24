@@ -5985,9 +5985,9 @@ fn react_islands_survive_navigation() {
         serde_json::json!({
             // Stylesheets that scripts added keep the state the scripts gave them.
             "sameByIsland": ["rgb(1, 2, 3)", true], "sameByLink": ["rgb(1, 2, 3)", true], "form": ["rgb(1, 2, 3)", true],
-            "theme": ["dark", "dark", "dark"],
+            "theme": ["dark", "dark", "dark"], "themeAfterSlow": ["light", "/styled Styled"], "themeBeforeSlow": ["dark", "/styled Styled"],
             // Back wins until the page is shown, and a new fragment or address isn't Back.
-            "fragment": "/words Words", "address": "/words Words", "addressByLink": "/words Words",
+            "fragment": "/words Words", "fragmentBack": "/styled#a Styled", "address": "/words Words", "addressByLink": "/words Words",
             "backByLink": "/styled?t=1 Styled", "backByIsland": "/styled?t=1 Styled",
             "backAtStyles": "/styled?t=1 Styled", "backAtRouter": "/styled?t=1 Styled",
             // Plugins act on each address once (`init`, `wp_loaded`), and only app pages stay in the document.

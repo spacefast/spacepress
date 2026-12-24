@@ -33,8 +33,9 @@ const hold = async (page, test) => {
 /** What was still to happen has happened: nothing loads, and the page has drawn many times since. */
 const settled = async (page) => {
   await page.waitForLoadState("networkidle");
-  await page.evaluate(async () => { for (let frame = 0; frame < 40; frame++) await new Promise((resolve) => requestAnimationFrame(resolve)); });
+  await settledFrames(page);
 };
+const settledFrames = (page) => page.evaluate(async () => { for (let frame = 0; frame < 40; frame++) await new Promise((resolve) => requestAnimationFrame(resolve)); });
 const color = (page) => page.$eval("#styled", (el) => getComputedStyle(el).color);
 const words = (address) => address.pathname.startsWith("/words");
 
@@ -63,13 +64,15 @@ cases.form = async (page) => {
   }
   return [await color(page), await page.evaluate(() => window.mark)];
 };
+const addThemes = (page) => page.evaluate(() => {
+  for (const id of ["dark", "light"]) document.head.append(Object.assign(document.createElement("style"), { id, textContent: `:root { --${id}: 1; }` }));
+  document.getElementById("dark").sheet.disabled = true;
+});
+const themesOff = (page) => page.evaluate(() => ["dark", "light"].filter((id) => document.getElementById(id).sheet.disabled).join());
 cases.theme = async (page) => {
   await open(page, "/styled/");
-  await page.evaluate(() => {
-    for (const id of ["dark", "light"]) document.head.append(Object.assign(document.createElement("style"), { id, textContent: `:root { --${id}: 1; }` }));
-    document.getElementById("dark").sheet.disabled = true;
-  });
-  const off = () => page.evaluate(() => ["dark", "light"].filter((id) => document.getElementById(id).sheet.disabled).join());
+  await addThemes(page);
+  const off = () => themesOff(page);
   const seen = [];
   await page.click("#to-words");
   await heading(page, "Words");
@@ -81,6 +84,53 @@ cases.theme = async (page) => {
   await heading(page, "Words");
   seen.push(await off());
   return seen;
+};
+// A slow page that another one overtook answers after the visitor has switched the theme.
+cases.themeAfterSlow = async (page) => {
+  await open(page, "/words/");
+  await addThemes(page);
+  const slow = await hold(page, (address) => address.pathname.startsWith("/alone"));
+  await page.click("#to-alone");
+  await slow.asked;
+  await page.click("#to-styled");
+  await heading(page, "Styled");
+  await page.waitForSelector("#made", { state: "attached" });
+  await settledFrames(page);
+  await page.evaluate(() => { document.getElementById("dark").sheet.disabled = false; document.getElementById("light").sheet.disabled = true; });
+  await slow.release();
+  await settled(page);
+  return [await themesOff(page), await at(page)];
+};
+// The overtaken page answers first, and the page that is shown keeps its stylesheets.
+cases.themeBeforeSlow = async (page) => {
+  await open(page, "/words/");
+  await addThemes(page);
+  const first = await hold(page, (address) => address.pathname.startsWith("/alone"));
+  const second = await hold(page, (address) => address.pathname.startsWith("/styled"));
+  await page.click("#to-alone");
+  await first.asked;
+  await page.click("#to-styled");
+  await second.asked;
+  await first.release();
+  await settledFrames(page);
+  await second.release();
+  await heading(page, "Styled");
+  await settled(page);
+  return [await themesOff(page), await at(page)];
+};
+// Without the Navigation API, Back onto an entry `location.hash` made is still Back.
+cases.fragmentBack = async (page) => {
+  await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+  await open(page, "/styled/");
+  await page.evaluate(() => { location.hash = "a"; });
+  await page.evaluate(() => new Promise((resolve) => { addEventListener("hashchange", resolve, { once: true }); location.hash = "b"; }));
+  const next = await hold(page, words);
+  await go(page, "/words/");
+  await next.asked;
+  await page.goBack({ waitUntil: "commit" }).catch(() => {});
+  await next.release();
+  await settled(page);
+  return at(page);
 };
 cases.fragment = async (page) => {
   await open(page, "/styled/");

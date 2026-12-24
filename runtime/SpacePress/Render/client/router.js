@@ -225,12 +225,11 @@ const settleScroll = (href) => {
 
 // WordPress's router turns off every stylesheet the next page's HTML doesn't name, also the ones scripts
 // added (CSS-in-JS, a lazy component's CSS), and turns on every one it knew the page with. So each one a
-// script added gets back the state it had when the navigation started. The router's own arrive as `preload`.
+// script added gets back the state it had when the navigation started, until a page is shown: from then on
+// it is the script's again, also while an overtaken navigation still loads. The router's own arrive as `preload`.
 const added = new Set();
 let was = null;
-const remember = () => {
-  was ??= new Map([...added].map((node) => [node, node.sheet?.disabled ?? false]));
-};
+const states = () => new Map([...added].map((node) => [node, node.sheet?.disabled ?? false]));
 new MutationObserver((changes) => {
   for (const change of changes) for (const node of change.addedNodes) {
     if (!/^(style|link)$/i.test(node.nodeName) || node.media === "preload") continue;
@@ -238,20 +237,20 @@ new MutationObserver((changes) => {
     was?.set(node, node.sheet?.disabled ?? false);
   }
 }).observe(document.head, { childList: true });
-const restoreStyles = () => {
+const restoreStyles = (done) => {
   for (const [{ sheet, isConnected }, disabled] of was ?? []) if (sheet && isConnected) sheet.disabled = disabled;
-  if (!loading) was = null;
+  if (done) was = null;
 };
 // Navigations WordPress's router is loading: it has to see Back to give them up.
 let loading = 0;
 const show = async (actions, href, options) => {
-  remember();
+  was = states();
   loading++;
   try {
     await actions.navigate(href, options);
   } finally {
     loading--;
-    restoreStyles();
+    restoreStyles(!core.state.navigating);
   }
 };
 // The address of the page WordPress's router shows. It has no page for an address an island added with
@@ -259,8 +258,8 @@ const show = async (actions, href, options) => {
 let shown = pagePath(window.location.href);
 const core = store("core/router");
 watch(() => {
-  if (core.state.navigating) remember();
-  else restoreStyles();
+  if (core.state.navigating) was ??= states();
+  else restoreStyles(true);
 });
 let moved = false;
 watch(() => {
@@ -268,15 +267,18 @@ watch(() => {
   // The first value is the server's own spelling of this page's address.
   if (moved && url) shown = pagePath(url);
   moved = true;
-  restoreStyles();
+  restoreStyles(true);
 });
 // A new fragment (`location.hash = "a"`) also fires `popstate`, and isn't Back or Forward.
 let entry = null;
 window.navigation?.addEventListener("currententrychange", (event) => {
   entry = event.navigationType;
 });
+// Without the Navigation API its entry has no state at first. WordPress's own marks it, so Back to it has one.
+const { wpInteractivityId } = window.history.state ?? {};
 let pops = 0;
 window.addEventListener("popstate", (event) => {
+  if (!window.navigation && event.state === null) window.history.replaceState({ wpInteractivityId }, "");
   if (window.navigation ? entry !== "traverse" : event.state === null) return;
   pops++;
   if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;

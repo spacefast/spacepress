@@ -53,9 +53,10 @@ final class Requirements {
 
 	/**
 	 * Every requirement of this plugin's compiler with what the site has. `ok` for a plugin means
-	 * installed at the pinned version or newer and active.
+	 * installed at the pinned version or newer and active; `runs` means active at a version the runtime
+	 * mounts with, which can be older than the pin.
 	 *
-	 * @return list<array{id: string, label: string, required: string, found: ?string, ok: bool, optional: bool, plugin: bool}>
+	 * @return list<array{id: string, label: string, required: string, found: ?string, ok: bool, runs: bool, optional: bool, plugin: bool}>
 	 */
 	public static function checks(): array {
 		$pins      = self::pins();
@@ -67,6 +68,7 @@ final class Requirements {
 				'required' => $pins['wordpress'],
 				'found'    => $wordpress,
 				'ok'       => version_compare( $wordpress, $pins['wordpress'], '>=' ),
+				'runs'     => version_compare( $wordpress, $pins['wordpress'], '>=' ),
 				'optional' => false,
 				'plugin'   => false,
 			),
@@ -76,6 +78,7 @@ final class Requirements {
 				'required' => $pins['php'],
 				'found'    => PHP_VERSION,
 				'ok'       => version_compare( PHP_VERSION, $pins['php'], '>=' ),
+				'runs'     => version_compare( PHP_VERSION, $pins['php'], '>=' ),
 				'optional' => false,
 				'plugin'   => false,
 			),
@@ -85,6 +88,7 @@ final class Requirements {
 				'required' => 'enabled',
 				'found'    => class_exists( \ZipArchive::class ) ? 'enabled' : null,
 				'ok'       => class_exists( \ZipArchive::class ),
+				'runs'     => class_exists( \ZipArchive::class ),
 				'optional' => false,
 				'plugin'   => false,
 			),
@@ -98,6 +102,7 @@ final class Requirements {
 				'required' => $pin['version'],
 				'found'    => null === $found ? null : $found['version'] . ( $found['active'] ? '' : ' (inactive)' ),
 				'ok'       => null !== $found && $found['active'] && version_compare( $found['version'], $pin['version'], '>=' ),
+				'runs'     => null !== $found && $found['active'] && version_compare( $found['version'], $pin['minimum'] ?? $pin['version'], '>=' ),
 				'optional' => in_array( $slug, self::OPTIONAL, true ),
 				'plugin'   => true,
 			);
@@ -111,12 +116,13 @@ final class Requirements {
 	}
 
 	/**
-	 * The requirements every app needs that the site does not meet, of `$checks` (default {@see checks()}).
+	 * What stops every app from running here, of `$checks` (default {@see checks()}). An active plugin
+	 * between the runtime's minimum and the pin is not missing: {@see installMissing()} updates it.
 	 *
-	 * @return list<array{id: string, label: string, required: string, found: ?string, ok: bool, optional: bool, plugin: bool}>
+	 * @return list<array{id: string, label: string, required: string, found: ?string, ok: bool, runs: bool, optional: bool, plugin: bool}>
 	 */
 	public static function missing( ?array $checks = null ): array {
-		return array_values( array_filter( $checks ?? self::checks(), static fn ( array $check ): bool => ! $check['ok'] && ! $check['optional'] ) );
+		return array_values( array_filter( $checks ?? self::checks(), static fn ( array $check ): bool => ! $check['runs'] && ! $check['optional'] ) );
 	}
 
 	/** True when the server and the plugins every app needs are there. */

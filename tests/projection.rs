@@ -926,6 +926,29 @@ export default async function Home() {{
     }
 }
 
+/// A parameter's default runs with the arguments too, and can assign what the receiver reads after them.
+#[test]
+fn a_parameter_default_that_assigns_rows_keeps_their_columns() {
+    let page = r#"
+import { db } from "spacepress/server";
+
+export default async function Home() {
+  const others = await db.posts.list({ limit: 2 });
+  let rows = await db.posts.list({ limit: 1 });
+  const read = (): string => rows.map((p) => p.excerpt).join(",");
+  const set = (q: number = ((rows = others), 1)): number => q;
+  const text = ({ show: (n: number): string => `${read()} ${n}` }).show(set());
+  return <main>{text}|{others.length}</main>;
+}
+"#;
+    let php = build_php(&[("spacepress.config.ts", BASE_CONFIG), ("sp/app/page.tsx", page)]);
+    let calls = seam_calls(&php);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for (_, args) in calls {
+        assert!(!args.contains("'columns'") || args.contains("'excerpt'"), "{args}");
+    }
+}
+
 /// A call used as a condition is compiled for its value, and once more to see if it is a type guard.
 /// With nothing to narrow, the second compile doubled the work for every callback nested in another.
 #[test]

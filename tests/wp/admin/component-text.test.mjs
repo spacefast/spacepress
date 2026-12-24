@@ -45,6 +45,10 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(closing).toHaveText('Closing words', { timeout: 40000 });
   await expect(canvas.locator('h1[data-sp-edit]')).toHaveText('Title one');
 
+  // Every section in the sidebar shows its name, with or without the mark for shared content.
+  const names = await host.getByRole('list', { name: 'Page sections' }).locator('button > span:first-child').evaluateAll((all) => all.map((name) => name.clientWidth));
+  assert.ok(names.length > 1 && names.every((width) => width > 100), `section names are ${names} px wide`);
+
   // What other pages show too is marked and named, on the page and beside it.
   const color = (field) => field.evaluate((element) => {
     const probe = element.ownerDocument.body.appendChild(element.ownerDocument.createElement('i'));

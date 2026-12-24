@@ -96,6 +96,16 @@ describe("content that other pages show too", () => {
     expect(within(own!).queryByRole("img", { name: "Shared content" })).toBeNull();
     expect(within(whole!).getByRole("img", { name: "Shared content" })).toBeInTheDocument();
   });
+
+  it("is not marked where a change shows on this page alone", () => {
+    // The page can use one branch of a shared file, such as one language, that no other page shows.
+    const alone = { ...shared, where: "Only on this page", pages: [], alone: true };
+    const list = (heading: typeof shared) => <SectionFields {...props} fields={{ ...fields, heading_2: { ...fields.heading_2!, shared: heading }, plans: { ...fields.plans!, shared: alone } }} />;
+    const { rerender } = render(list(alone));
+    expect(screen.queryByRole("img", { name: "Shared content" })).toBeNull();
+    rerender(list(shared));
+    expect(screen.getByRole("img", { name: "Shared content" })).toBeInTheDocument();
+  });
 });
 
 it("says when saved edits wait because the code changed, even with nothing else to edit", () => {

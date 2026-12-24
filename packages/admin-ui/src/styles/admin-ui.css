@@ -1547,6 +1547,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 }
 
 .sp-ui-content-outline small {
+  grid-column: 1;
   color: var(--sp-muted-fg);
   font-size: 12px;
 }

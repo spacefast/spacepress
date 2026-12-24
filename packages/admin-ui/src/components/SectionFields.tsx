@@ -15,7 +15,7 @@ export type ContentField = {
   required?: string[];
   minItems?: number;
   /** Content that other pages show too. A change here changes them. */
-  shared?: { id?: number; name: string; where: string; pages: string[]; all?: { where: string; pages: string[] } };
+  shared?: { id?: number; name: string; where: string; pages: string[]; alone?: boolean; all?: { where: string; pages: string[] } };
 };
 
 type Values = Record<string, unknown>;
@@ -272,7 +272,7 @@ export function SectionFields({ fields, sections, required, values, held, active
 
   if (current === null || !groups[current]) {
     const needle = query.trim().toLowerCase();
-    const rows = groups.map((lines, index) => ({ index, shared: lines.flat().every((key) => fields[key]?.shared), ...describeSection(lines, fields, values, index) }))
+    const rows = groups.map((lines, index) => ({ index, shared: lines.flat().every((key) => fields[key]?.shared) && lines.flat().some((key) => !fields[key]!.shared!.alone), ...describeSection(lines, fields, values, index) }))
       .filter((row) => row.search.includes(needle));
     return (
       <div ref={root} className="sp-ui-content">

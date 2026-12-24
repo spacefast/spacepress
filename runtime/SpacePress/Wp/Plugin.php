@@ -37,10 +37,8 @@ final class Plugin {
 	private array $before = array();
 	/** @var array<int, array{string, array}> post id → [collection, row] captured before an editor delete */
 	private array $deleting = array();
-	/** @var array<int, bool> posts WP cron is publishing right now (`publish_future_post`) => whether `onPublish` is still to run */
+	/** @var array<int, true> posts WP cron is publishing right now (`publish_future_post`) */
 	private array $promoting = array();
-	/** @var array<int, int> posts core must not publish => how many `publish_future_post` events run for them, one inside another */
-	private static array $withheld = array();
 	/** @var array<int, list<string>> post id → columns fillEditorDefaults generated in this save */
 	private array $filled = array();
 	/** @var array<string, int> `--drop` confirmations for this process's migration (SchemaCheck) */
@@ -221,12 +219,20 @@ final class Plugin {
 		);
 		// A scheduled SpacePress post that falls due while storage is behind publishes once it has caught
 		// up: put its cron event back a minute instead of letting core publish it now.
-		// Only this post is withheld from core, so others in the same cron run still publish.
+		// Core's callback is unhooked for this one event and restored right after it, so other posts
+		// in the same cron run still publish.
 		add_action(
 			'publish_future_post',
 			function ( int $id ): void {
 				if ( $this->unavailable() !== null && $this->is_collection_type( (string) get_post_type( $id ) ) ) {
-					self::withhold_core_publish( $id );
+					remove_action( 'publish_future_post', 'check_and_publish_future_post' );
+					add_action(
+						'publish_future_post',
+						static function (): void {
+							add_action( 'publish_future_post', 'check_and_publish_future_post' );
+						},
+						PHP_INT_MAX
+					);
 					wp_schedule_single_event( time() + 60, 'publish_future_post', array( $id ) );
 				}
 			},
@@ -1517,98 +1523,16 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * Core publishes a due post without claiming it, so two cron runs can both publish it. Ours is
-	 * published here, one request at a time, and only the one that published it goes on to
-	 * {@see promoted()}. Core's callback runs next and finds nothing left to do.
-	 */
 	public function promoting( mixed $post ): void {
-		$id   = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
-		$core = false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) || array() !== self::$withheld;
-		// Withheld at priority 0 while storage is behind.
-		if ( ! $core || $this->unavailable() !== null || $this->collection_of( $id ) === null ) {
-			return;
-		}
-		// A callback of this post's event delivered it again: what the outer delivery decided stands.
-		if ( isset( $this->promoting[ $id ] ) ) {
-			return;
-		}
-		if ( isset( self::$withheld[ $id ] ) ) {
-			self::withhold_core_publish( $id );
-			return;
-		}
-		$connection = $this->connection();
-		try {
-			$connection->locked(
-				$connection->siteLockName( 'sp:publish:', (string) $id ),
-				5,
-				function () use ( $id ): void {
-					clean_post_cache( $id );
-					$due                    = 'future' === get_post_status( $id );
-					$this->promoting[ $id ] = true;
-					check_and_publish_future_post( $id );
-					if ( ! $due || 'publish' !== get_post_status( $id ) ) {
-						unset( $this->promoting[ $id ] );
-					}
-				}
-			);
-		} catch ( LockBusy ) {
-			// The request that holds the lock is publishing it, or stopped before it could.
-			unset( $this->promoting[ $id ] );
-			self::withhold_core_publish( $id );
-			clean_post_cache( $id );
-			if ( 'future' === get_post_status( $id ) && ! wp_next_scheduled( 'publish_future_post', array( $id ) ) ) {
-				// This delivery used up the post's event. The next one comes after an abandoned lock expires.
-				$later = 5 * MINUTE_IN_SECONDS + (int) ini_get( 'max_execution_time' );
-				wp_schedule_single_event( time() + $later, 'publish_future_post', array( $id ) );
-			}
-		}
-	}
-
-	/**
-	 * Keep core from publishing post $id in the `publish_future_post` event that is running for it. A
-	 * callback of that event can deliver another post's event, which core still publishes.
-	 */
-	private static function withhold_core_publish( int $id ): void {
-		if ( array() === self::$withheld ) {
-			if ( ! remove_action( 'publish_future_post', 'check_and_publish_future_post' ) ) {
-				return;
-			}
-			add_action( 'publish_future_post', array( self::class, 'publish_unless_withheld' ) );
-			add_action( 'publish_future_post', array( self::class, 'end_withholding' ), PHP_INT_MAX );
-		}
-		self::$withheld[ $id ] = ( self::$withheld[ $id ] ?? 0 ) + 1;
-	}
-
-	/** Core's callback, while a post is withheld from it. */
-	public static function publish_unless_withheld( mixed $post ): void {
-		if ( ! isset( self::$withheld[ (int) ( $post instanceof \WP_Post ? $post->ID : $post ) ] ) ) {
-			check_and_publish_future_post( $post );
-		}
-	}
-
-	/** The event of a withheld post is over: put core's callback back once none is left. */
-	public static function end_withholding( mixed $post ): void {
 		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
-		if ( ( self::$withheld[ $id ] ?? 0 ) > 1 ) {
-			--self::$withheld[ $id ];
-			return;
-		}
-		unset( self::$withheld[ $id ] );
-		if ( array() === self::$withheld ) {
-			remove_action( 'publish_future_post', array( self::class, 'publish_unless_withheld' ) );
-			remove_action( 'publish_future_post', array( self::class, 'end_withholding' ), PHP_INT_MAX );
-			add_action( 'publish_future_post', 'check_and_publish_future_post' );
+		if ( $this->collection_of( $id ) !== null ) {
+			$this->promoting[ $id ] = true;
 		}
 	}
 
 	public function promoted( mixed $post ): void {
 		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
-		if ( false === ( $this->promoting[ $id ] ?? null ) ) {
-			return; // Delivered again from its own `onPublish`.
-		}
 		if ( isset( $this->promoting[ $id ] ) && ( $collection = $this->collection_of( $id ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			$this->promoting[ $id ] = false;
 			// Promotion runs no write hooks but `onPublish`; watchers still need to see the row appear.
 			$db = $this->app()->db;
 			$db->current( static fn () => \SpacePress\Realtime\Module::promoted( $collection, array( $id ) ) );

@@ -17,7 +17,8 @@ use SpacePress\Viewer;
  * as the handler of `type=post` and answers each part from its owner:
  *
  * - the post types core searches (posts, pages, other plugins' public types), by core's own handler
- *   (or whichever handler had `post` before), without the ones their read rule hides ({@see Listings});
+ *   (or whichever handler had `post` before), without the ones their read rule hides ({@see Listings}),
+ *   and with those only SpacePress's index finds, in the same query ({@see indexed()});
  * - each kind with a `url` (its items have public addresses to link to), by SpacePress's read pipeline as
  *   the current reader, with `search` on SpacePress's search index ({@see Index}). The read rule, a filter
  *   it returns, the store's guards and field access decide what is found, exactly as for
@@ -35,6 +36,8 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 
 	/** @var array<string, string> post type => kind, for the kinds this handler searches */
 	private array $kinds = array();
+	/** @var array<string, string> the same for WordPress's own posts and pages, which core's results hold already */
+	private array $native = array();
 	/** @var array<int, bool> First items of the last search => whether the reader may read the title */
 	private array $found = array();
 	private \WP_REST_Post_Search_Handler $posts;
@@ -54,7 +57,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 					}
 				}
 				$self = new self( $plugin, null === $at ? null : $handlers[ $at ] );
-				if ( array() === $self->kinds ) {
+				if ( array() === $self->kinds && array() === $self->native ) {
 					return $handlers;
 				}
 				null === $at ? $handlers[] = $self : $handlers[ $at ] = $self;
@@ -71,10 +74,13 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		// A backend-only site (`frontend: false`) has no public pages to link to.
 		if ( $plugin->schema->frontend() !== false ) {
 			foreach ( $plugin->schema->collections() as $name => $spec ) {
-				// As the site-wide search: a kind with a searchable field and an API list. WordPress's own
-				// posts are in core's results already, under their read rule ({@see Listings}).
-				if ( ! ( $spec['native'] ?? false ) && is_string( $spec['url'] ?? null ) && isset( $spec['wp']['postType'] ) && Index::fields( $spec ) !== array() && ( $spec['api']['list'] ?? true ) ) {
-					$this->kinds[ (string) $spec['wp']['postType'] ] = (string) $name;
+				// As the site-wide search: a kind with a searchable field and an API list.
+				if ( is_string( $spec['url'] ?? null ) && isset( $spec['wp']['postType'] ) && Index::fields( $spec ) !== array() && ( $spec['api']['list'] ?? true ) ) {
+					if ( $spec['native'] ?? false ) {
+						$this->native[ (string) $spec['wp']['postType'] ] = (string) $name;
+					} else {
+						$this->kinds[ (string) $spec['wp']['postType'] ] = (string) $name;
+					}
 				}
 			}
 		}
@@ -95,7 +101,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		if ( null !== $this->core && ( $any || array() !== $core_types ) ) {
 			$sub = clone $request;
 			$sub->set_param( \WP_REST_Search_Controller::PROP_SUBTYPE, $any ? array( \WP_REST_Search_Controller::TYPE_ANY ) : $core_types );
-			$result = $this->core->search_items( $sub );
+			$result = $this->indexed( $sub );
 			$ids    = array_values( (array) ( $result[ self::RESULT_IDS ] ?? array() ) );
 			$total  = (int) ( $result[ self::RESULT_TOTAL ] ?? 0 );
 			if ( array() === $ids && $page > 1 ) {
@@ -103,7 +109,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 				// when a page is empty): ask for one row to learn how many there are.
 				$sub->set_param( 'page', 1 );
 				$sub->set_param( 'per_page', 1 );
-				$total = (int) ( $this->core->search_items( $sub )[ self::RESULT_TOTAL ] ?? 0 );
+				$total = (int) ( $this->indexed( $sub )[ self::RESULT_TOTAL ] ?? 0 );
 			}
 		}
 
@@ -168,6 +174,45 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 			self::RESULT_IDS   => $ids,
 			self::RESULT_TOTAL => $total,
 		);
+	}
+
+	/**
+	 * Core's search, where a post also matches when SpacePress's index finds the words in a field the reader
+	 * may read, under the kind's own read rule and guards. The words' condition alone gets the alternative:
+	 * the ones for the type, the status and a password hold for every match.
+	 */
+	private function indexed( \WP_REST_Request $request ): array {
+		$viewer = CoreAccess::viewer();
+		$posts  = $GLOBALS['wpdb']->posts;
+		$index  = '';
+		$asks   = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
+		foreach ( $asks ? $this->native : array() as $type => $kind ) {
+			try {
+				if ( KindUrls::patternReadable( $this->plugin->schema->collection( $kind ), $viewer ) ) {
+					$found  = $this->plugin->db()->compileClauses( $kind, $posts, array( 'search' => $request['search'] ) + Index::everyLocale( $kind ), $viewer );
+					$index .= " OR ($posts.post_type = '$type'" . KindUrls::scoped( $type, $found, $this->plugin->connection() ) . ')';
+				}
+			} catch ( HttpError $e ) {
+				$index .= $e->status >= 500 ? throw $e : ''; // The reader may not read the kind, or the text is too long.
+			}
+		}
+		if ( '' === $index ) {
+			return $this->core->search_items( $request );
+		}
+		// WordPress's caches don't see the index change.
+		$args   = static fn ( mixed $args ): mixed => is_array( $args ) ? array( 'sp_index' => true, 'cache_results' => false ) + $args : $args; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- Two flags.
+		$locked = is_user_logged_in() ? '' : " AND ($posts.post_password = '') ";
+		$either = static fn ( mixed $search, mixed $query ): mixed => true === $query->get( 'sp_index' ) && str_starts_with( $search, ' AND (' ) && str_ends_with( $search, $locked )
+			? ' AND (' . substr( $search, 5, strlen( $search ) - 5 - strlen( $locked ) ) . $index . ')' . $locked
+			: $search;
+		add_filter( 'rest_post_search_query', $args, PHP_INT_MAX );
+		add_filter( 'posts_search', $either, PHP_INT_MIN, 2 ); // First: on WordPress's own text.
+		try {
+			return $this->core->search_items( $request );
+		} finally {
+			remove_filter( 'rest_post_search_query', $args, PHP_INT_MAX );
+			remove_filter( 'posts_search', $either, PHP_INT_MIN );
+		}
 	}
 
 	/** Published items, narrowed by core's `include` and `exclude`. */

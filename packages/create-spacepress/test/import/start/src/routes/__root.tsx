@@ -21,7 +21,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <body className="p-2">
         <nav>
           <Link to="/" activeProps={{ className: "font-bold" }} activeOptions={{ exact: true }}>Home</Link>{" "}
-          <Link to="/posts" activeProps={{ className: "font-bold" }}>Posts</Link>
+          <Link to="/posts" className="underline" activeProps={{ className: "underline font-bold" }}>Posts</Link>
         </nav>
         {children}
         <Scripts />

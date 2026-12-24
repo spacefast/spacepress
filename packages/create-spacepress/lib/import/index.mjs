@@ -1,5 +1,6 @@
 // `create-spacepress --import`: turns a Next.js or TanStack Start app into a SpacePress app.
-// Everything is planned and compiled in a temporary copy. The project changes only if that works.
+// Everything is planned and compiled in a temporary copy. The project changes only if that works. Planning runs the
+// app's own Sass and MDX packages, so an import, or a dry run, trusts them as the app's build does.
 import { execFile, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, rmSync } from 'node:fs';
@@ -11,15 +12,16 @@ import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
+import { outside } from './starts.mjs';
 import { loadersIn } from './pages.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
-import { Project, isScript, isStyle, relativeImport } from './project.mjs';
+import { Project, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
 
 const exec = promisify(execFile);
-const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
+const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
 
 /** `still` holds the pages whose getStaticProps only runs before the build, and why PHP can't run it. */
 export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set(), still = new Map()) {
@@ -119,6 +121,11 @@ function output(state) {
   customServers(state);
   const manifest = structuredClone(project.manifest);
   const used = packagesInUse(state);
+  // A browser file keeps the panel it imports.
+  for (const file of state.browser.keys()) if (project.module(file).imports.some((item) => item.source === '@tanstack/react-devtools')) used.add('@tanstack/react-devtools');
+  // Tailwind's plugins load it from beside them.
+  const needsTailwind = (dep) => { try { return Boolean(manifestAt(join(project.root, 'node_modules', dep)).peerDependencies?.tailwindcss); } catch { return false; } };
+  if (state.tailwind && Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).some((dep) => !FRAMEWORK_PACKAGES.test(dep) && needsTailwind(dep))) used.add('tailwindcss');
   for (const key of ['dependencies', 'devDependencies']) for (const dep of Object.keys(manifest[key] ?? {})) if (FRAMEWORK_PACKAGES.test(dep) && !used.has(dep)) delete manifest[key][dep];
   // The build brings Tailwind 4. A config that imports Tailwind's types keeps a matching copy.
   if (state.tailwind3) for (const key of ['dependencies', 'devDependencies']) if (manifest[key]?.tailwindcss) manifest[key].tailwindcss = '^4';
@@ -225,18 +232,18 @@ function named({ project }, file, candidates) {
 }
 
 /** A server or script of the app's own that starts the framework stops working without it. */
+const OWN_SERVER = 'this file starts the app\'s own server, and may check requests. Move what it does into the app, then delete it';
 function customServers(state) {
   const { project } = state;
   const removed = new Set(state.remove);
   for (const file of project.files) {
+    // Node's own CommonJS files aren't part of the app's code, so only their text is read.
+    if (/\.c[jt]s$/.test(file) && !/\.config\./.test(file) && /(\brequire\(\s*|\bfrom\s+)["'`](next|vinxi|nitro)["'`]/.test(project.read(file))) state.block(file, OWN_SERVER);
     if (removed.has(file) || state.browser.has(file) || !isScript(file) || /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec|config)\./.test(file)) continue;
     let imports;
     try { ({ imports } = project.module(file)); } catch { continue; }
-    if (imports.some((item) => !item.typeOnly && !item.target && /^(next$|next\/dist\/|vinxi|nitro|@tanstack\/react-start\/server)/.test(item.source)) || (/\brequire\(\s*["']next["']/.test(project.read(file)))) state.block(file, 'this file starts the app\'s own server, and may check requests. Move what it does into the app, then delete it');
+    if (imports.some((item) => !item.typeOnly && !item.target && /^(next$|next\/dist\/|vinxi|nitro|@tanstack\/react-start\/server)/.test(item.source)) || (/\brequire\(\s*["']next["']/.test(project.read(file)))) state.block(file, OWN_SERVER);
   }
-  const start = project.manifest.scripts?.start ?? '';
-  const own = start.split(/\s+/).map((word) => word.replace(/^\.\//, '')).find((word) => project.has(word) && isScript(word));
-  if (own) state.block(own, `the "start" script runs this file. Move what it does into the app, then delete it`);
 }
 
 function packagesInUse(state) {
@@ -259,7 +266,7 @@ function scripts(state, before) {
     let last = '';
     for (const part of command.split(/(\s*(?:&&|\|\||;|\||(?<!>)&(?![>\d]))\s*)/)) {
       if (/^\s*(&&|\|\||;|\||&)\s*$/.test(part)) { last = part; continue; }
-      const found = /^((?:[A-Z_]\w*=\S+\s+|cross-env\s+|(?:npx|pnpm|bunx|yarn)\s+(?:exec\s+)?)*)(next|vite|vinxi|tsr|tsc|node)(?=\s|$)\s*(.*)$/.exec(part.trim());
+      const found = /^((?:[A-Z_]\w*=\S+\s+|cross-env\s+|(?:npx|pnpm|bunx|yarn|bun)\s+(?:(?:exec|run|--bun)\s+)*)*)(next|vite|vinxi|tsr|tsc|node)(?=\s|$)\s*(.*)$/.exec(part.trim());
       let now = part;
       if (found) {
         const [, , tool, rest] = found;
@@ -301,11 +308,14 @@ async function compiler(scratch, version) {
   return join(home, 'node_modules/.bin/spacepress');
 }
 
-/** The packages the converted app will see. Tailwind 3 is left out, as the import replaces it. */
+/** The packages the converted app will see. Tailwind 3 and its build steps are left out, as the import replaces them. Its plugins stay. */
 async function modules(from, to, tailwind3) {
   if (!tailwind3) { await symlink(from, to); return; }
   await mkdir(to);
   for (const name of await readdir(from)) if (!['tailwindcss', '@tailwindcss', '.bin'].includes(name)) await symlink(join(from, name), join(to, name));
+  if (!existsSync(join(from, '@tailwindcss'))) return;
+  await mkdir(join(to, '@tailwindcss'));
+  for (const name of await readdir(join(from, '@tailwindcss'))) if (!/^(postcss|vite|node|cli|oxide.*)$/.test(name)) await symlink(join(from, '@tailwindcss', name), join(to, '@tailwindcss', name));
 }
 
 /** Reads names from a CommonJS package's own object. Node can't always tell its names before it runs, as Next.js's bundler did. */
@@ -424,10 +434,11 @@ async function check(root, bin, scratch, version) {
  */
 function canRunInBrowser(state, file, out) {
   const { project } = state;
+  if (!state.isomorphic || !isScript(file)) return false;
   const module = project.module(file);
   // Next.js server files never reach the browser, so none may start to. TanStack Start sends its
   // components there already.
-  if (!state.isomorphic || !module.jsx || module.client) return false;
+  if (!module.jsx || module.client) return false;
   if (out.startsWith('sp/app/') && !out.endsWith('/page.tsx')) return false;
   const seen = new Set();
   const safe = (name) => {
@@ -456,7 +467,8 @@ const run = (command, args, cwd) => new Promise((done, fail) => { const child = 
 export const usage = `Import a Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
-  --dry-run       Report what would change and write nothing
+  --dry-run       Report what would change and write nothing. It still runs the
+                  app's own Sass and MDX compilers, which the plan needs
   --no-install    Skip your package manager's install, which runs package scripts as usual
   --allow-dirty   Import with uncommitted changes
   --json          Print the report as JSON
@@ -497,26 +509,30 @@ export async function importApp(args, version) {
       if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
       throw new Error(`The importer failed on code it didn't expect: ${error.message}. Nothing was changed. Please report this with ${error.stack.split('\n')[1]?.trim()}`);
     }
-    const report = { framework: state.framework, status: state.blocks.length ? 'refused' : flags.has('--dry-run') ? 'dry-run' : 'imported', pages: state.routes.map((route) => route.path).sort(), browserComponents: [...state.islands.keys()].map((key) => key.split('#').slice(0, 2).join('#')), problems: state.blocks, notes: state.notes, removed: state.remove };
+    const report = { framework: state.framework, status: state.blocks.length ? 'refused' : flags.has('--dry-run') ? 'dry-run' : 'imported', pages: state.routes.map((route) => route.path).sort(), browserComponents: [...state.islands.keys()].map((key) => key.split('#').slice(0, 2).join('#')), problems: state.blocks, notes: state.notes, removed: state.remove, outside: outside(state.project) };
+    const notice = `\nNot part of this import:\n  ${report.outside.text}\n`;
     if (state.blocks.length) {
       if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-      say(`\nThis ${state.framework} app can't be imported yet. Nothing was changed.\n\n${state.blocks.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}\nFix ${state.blocks.length === 1 ? 'this' : 'these'} and run the command again, or give this list to your coding agent.\n`);
+      say(`\nThis ${state.framework} app can't be imported yet. Nothing was changed.\n\n${state.blocks.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}\nFix ${state.blocks.length === 1 ? 'this' : 'these'} and run the command again, or give this list to your coding agent.\n${notice}`);
       return 2;
     }
     if (!flags.has('--dry-run')) {
       settle();
       report.backup = (await apply(state, root)) ? BACKUP : undefined;
-      const manager = packageManager(root);
-      report.next = `${manager} run dev`;
-      if (!flags.has('--no-install')) {
-        const code = await run(manager, ['install'], root);
-        await installed(root);
-        if (code !== 0) throw new Error(`The app was converted, but ${manager} install failed. Fix the error above and run ${manager} install. The files the import replaced are in ${BACKUP}.`);
-      }
+      report.next = `${packageManager(root)} run dev`;
     }
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}`);
+    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}${notice}`);
+    // Last, so a failed install can't hide the report.
+    if (!flags.has('--dry-run') && !flags.has('--no-install')) {
+      const manager = packageManager(root);
+      say(`\nInstalling the packages with ${manager}...\n`);
+      const code = await run(manager, ['install'], root).catch((error) => error.message);
+      await installed(root);
+      if (code !== 0) throw new Error(`The app was converted, but ${manager} install failed${typeof code === 'string' ? `: ${code}` : ''}. Fix the error above and run ${manager} install. The report is above the install's output. The files the import replaced are in ${BACKUP}.`);
+      say(`\nInstalled. Read the report above, then run ${report.next}.\n`);
+    }
     return 0;
   } finally { settle(); await rm(scratch, { recursive: true, force: true }); }
 }

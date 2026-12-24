@@ -3,12 +3,18 @@ import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { join, posix, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { nextFolders } from './starts.mjs';
 
 const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?/g;
 export const usesTailwind3 = (text) => /@tailwind\s+(base|components|utilities)|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["']/.test(text);
 
 /** Next.js runs Tailwind 3 only through a PostCSS config. Without one, browsers pass over its lines. */
-export const runsTailwind3 = (project) => !project.dependency('next') || project.manifest.postcss !== undefined || project.files.some((name) => /^(postcss\.config|\.postcssrc)(\.\w+)?$/.test(name));
+export function runsTailwind3(project) {
+  if (!project.dependency('next') || project.manifest.postcss !== undefined) return true;
+  // It looks in the folder it runs in and the ones above.
+  const config = nextFolders(project).includes('src') ? /^(src\/)?(postcss\.config|\.postcssrc)(\.\w+)?$/ : /^(postcss\.config|\.postcssrc)(\.\w+)?$/;
+  return project.files.some((name) => config.test(name));
+}
 
 /** `config` is the path to the project's Tailwind config from this stylesheet's new place. */
 export function tailwind4(text, config) {

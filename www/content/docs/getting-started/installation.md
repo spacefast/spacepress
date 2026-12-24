@@ -61,7 +61,9 @@ The importer moves App Router and TanStack pages, layouts, loaders and API route
 
 Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails or you stop the import, your files are put back. To undo a finished import, run `npx create-spacepress@latest --undo-import`. It stops if you've edited the converted files since. Files a build or a later install wrote move to `.spacepress-import-kept/`, in case some are yours. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
 
-Add `--dry-run` to see the report without changing anything. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
+**The importer checks your app's code and its `package.json` scripts, not your hosting.** Logins, address rules, headers and redirects in Docker, Kubernetes, nginx, a shell script, a folder above the app or your host's dashboard don't come along. Set them up again with [`export const access`](/docs/core/pages-and-islands) or on the new host. If nginx, your host or a proxy asks visitors to log in, those pages are public after the import until you add that login again. Start scripts are checked in the forms people normally write, not against every way a shell or tool can run something else. Every import and dry run gives this reminder and names the files that look like hosting settings. A few well-known ones, such as a root `nginx.conf`, `Caddyfile` or `vercel.json` with rules, are refused.
+
+Add `--dry-run` to see the report without changing your project. A dry run isn't free of side effects: like an import, it runs your app's own Sass and MDX packages to compile those files, so use it on code you trust. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
 
 | In your app | In SpacePress |
 |---|---|
@@ -75,10 +77,13 @@ Add `--dry-run` to see the report without changing anything. WordPress serves it
 | `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
 | `next/font` | Bundled fonts in `spacepress.config.ts` |
 | Fixed `redirects` and `rewrites` between your own pages | Pages under `sp/app/` |
+| TanStack's `ScriptOnce` in `<head>` | An inline script in `metadata`. TanStack's developer panels are left out, except the `InProd` ones, which are refused |
 | Tailwind, CSS, CSS modules and Sass | Stylesheets. Tailwind 3 becomes Tailwind 4 and keeps your config. Sass that server code imports becomes the CSS it compiles to |
 
 These need your changes before the import can run:
 
+- **Start scripts the importer can't fully read.** What runs before Next.js may check visitors. So `dev`, `start` and any other `package.json` script that starts the site, also through another script, may only hold plain commands: Next.js's or TanStack's own command, your other scripts, tools from your dependencies such as `prisma generate`, and a few harmless ones such as `rm -rf .next`. Your own files, other shell commands and Node options that load code are refused. So is a root `server.js` without a `start` script, because npm runs it. Move other steps into a script that doesn't start the site.
+- **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements, runs code when it loads or imports anything but types.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
@@ -86,7 +91,6 @@ These need your changes before the import can run:
 - **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
 - **Build plugins.** Babel plugins that write code, such as Relay's or Linaria's, and Turbopack loaders. SpacePress runs neither. Babel steps that only remove types are fine, and so is a Turbopack alias that gives one package another's name.
 - **Parallel routes, `getInitialProps` and React 17 or older.** Change these in your app first.
-- **`ScriptOnce` and the devtools in TanStack's default template.** Its blank template (`--blank`) imports as it is. In the default one, move the theme script into a `.client.ts` file and remove the devtools from `__root.tsx`.
 
 React components reach the first HTML in two ways:
 

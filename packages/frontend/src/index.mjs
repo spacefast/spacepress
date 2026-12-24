@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
@@ -91,6 +91,41 @@ function frontendResolve(root, { react = true } = {}) {
     dedupe: ['react', 'react-dom', 'preact', 'vue'],
   };
 }
+
+// Vite hashes a CSS module's compiled text, which Tailwind writes differently for the build and for the
+// HTML drawn ahead of it. The class names come from what is written instead: the module and the files it
+// names, its place, and the app's config. They are the same on every machine, and two apps on one site
+// share a name only when they share the styles too.
+function cssModules(root) {
+  const read = (file) => { try { return readFileSync(file, 'utf8').replace(/\r\n/g, '\n'); } catch { return ''; } };
+  // `@reference "../theme.css"` changes what `@apply` means, as an import or a Tailwind config does.
+  const written = (file, seen = new Set()) => {
+    if (seen.has(file)) return '';
+    seen.add(file);
+    const text = read(file);
+    const near = [...text.matchAll(/(?:(?:@(?:reference|import|config|plugin|use|forward)|\bfrom|\bimport)\s*(?:url\(\s*)?|\brequire\(\s*)["']?(\.[^"')\s]+)/g)].map(([, name]) => path.resolve(path.dirname(file), name));
+    return [text, ...near.flatMap((name) => [...['', '.css', '.scss', '.js', '.cjs', '.mjs', '.ts', '/index.js', '/index.ts'].map((end) => name + end), path.join(path.dirname(name), `_${path.basename(name)}.scss`)]).filter((name) => existsSync(name)).map((name) => written(name, seen))].join('\n');
+  };
+  let project;
+  try { project = JSON.parse(read(path.join(root, 'package.json'))).name; } catch { /* it has none */ }
+  // It names the app, and WordPress keeps each one in a folder of that name, so two on a site differ here.
+  const config = read(path.join(root, 'spacepress.config.ts'));
+  return {
+    modules: {
+      generateScopedName(name, id) {
+        const [file, query = ''] = id.split('?');
+        const own = normalizePath(path.relative(root, file));
+        // A package can be installed anywhere, and the build's own files sit in a cache folder.
+        const place = /.*(?:^|\/)node_modules\/(.*)/.exec(normalizePath(file))?.[1] ?? (own.startsWith('../') || path.isAbsolute(own) ? path.basename(file) : own);
+        // A .vue file can hold several modules.
+        const parts = [config, project, place, /(?:^|&)index=(\d+)/.exec(query)?.[1], written(file)];
+        return `_${name}_${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8)}`;
+      },
+    },
+  };
+}
+/** Whether a module couldn't be read or found, and didn't only fail while it ran, as one that needs a window does. */
+const unreadable = (error) => error?.name === 'SyntaxError' || /^(MODULE_NOT_FOUND|ERR_(\w*MODULE\w*|UNSUPPORTED\w*|PACKAGE\w*|UNKNOWN_FILE\w*|INVALID_PACKAGE\w*|LOAD_URL))/.test(error?.code ?? '') || Boolean(error?.plugin ?? error?.pluginCode) || /^(Failed to (load|resolve|parse)|Cannot find (module|package))|does not provide an export named/.test(error?.message ?? '');
 
 async function statIfPresent(file, inspect = lstat) {
   try {
@@ -453,8 +488,14 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
       publicDir: false,
       appType: 'custom',
       envPrefix: 'PUBLIC_',
+      css: cssModules(root),
       resolve: frontendResolve(root),
-      optimizeDeps: { entries: [...modules.values()].map((entry) => entry.source) },
+      optimizeDeps: {
+        entries: [...modules.values()].map((entry) => entry.source),
+        // Vite bundles each package whole here, so a broken file that no page uses must not stop it. The
+        // build still refuses a page that uses one.
+        rolldownOptions: { shimMissingExports: true },
+      },
       plugins: [tailwind(), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }),
         ...await frameworkPlugins(root, frameworks), {
           name: 'spacepress:dev-launchers',
@@ -945,13 +986,6 @@ if (typeof window !== "undefined") {
 `;
 }
 
-// CSS module class names from the file and the name alone: the bundle and the build-time HTML come from
-// two Vite runs, whose stylesheets can differ in their bytes.
-const cssModules = (root) => ({ modules: { generateScopedName: (name, file) => {
-  const source = normalizePath(path.relative(root, file.replace(/[?#].*$/, '')));
-  return `_${name}_${createHash('sha256').update(`${source}#${name}`).digest('hex').slice(0, 8)}`;
-} } });
-
 // The address the bundle gives an image or another file, for the build-time HTML.
 function builtAssets(root, manifest, inlined) {
   return {
@@ -1068,7 +1102,9 @@ async function renderStaticSsr(root, islands, { manifest, inlined, logLevel }) {
           }
         }
       } catch (error) {
-        unseen(island, error);
+        // Node reads a whole package, where the browser build skips the files a page doesn't use.
+        if (unreadable(error)) console.warn(`${island.source} isn't in the HTML until its JavaScript runs, because Node.js can't load a file it imports: ${error.message.split('\n')[0]}`);
+        else unseen(island, error);
       }
       return [island.namespace, rendered];
     }));
@@ -1209,7 +1245,12 @@ async function viteBuild({ root, output, inputs, plugins, logLevel }) {
       outDir: output,
       manifest: true,
       reportCompressedSize: false,
-      rolldownOptions: { input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])) },
+      rolldownOptions: {
+        input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])),
+        // Reads only the files behind the names a page imports from a package without side effects, as
+        // webpack and Turbopack do. A broken file the page never uses then doesn't fail the build.
+        experimental: { lazyBarrel: true },
+      },
     },
   });
   const manifestFile = path.join(output, '.vite', 'manifest.json');

@@ -12,6 +12,7 @@ import { paramsType, tanstackMetadata } from './route.mjs';
 import { atLoad, contextKeys, draws, loadEffects, mayMatter, origin, serverScript, through, writeScripts } from './serverjs.mjs';
 import { declared, reachable, uses } from './scope.mjs';
 import { claim, claimRoute } from './claim.mjs';
+import { replacesElements } from './mdx.mjs';
 
 
 /** Compiles an MDX page that uses components, with the project's own MDX. Returns whether it could. */
@@ -84,6 +85,8 @@ export function planPages(plan, files, markdown) {
     if (/%[0-9a-f]{2}/i.test(route) || route.split('/').some((part) => /^[_.(@]/.test(part))) { plan.block(file, 'SpacePress folders can\'t use this name. Rename it'); continue; }
     if (/\.mdoc$/.test(file)) { plan.block(file, 'this Markdoc page has no automatic SpacePress equivalent. Turn it into plain Markdown, or a page in JavaScript'); continue; }
     if (/^api(\/|$)/.test(name(file))) { api(plan, file, route); continue; }
+    const custom = /\.mdx?$/.test(file) && replacesElements(plan);
+    if (custom) { plan.block(file, custom); continue; }
     if (/\.mdx$/.test(file) && mdxPage(plan, file)) { plan.routes.push({ path: `/${route}`, file }); page(plan, file, route, app, `${posix.join('sp/app', route)}/page.tsx`); continue; }
     if (/\.mdx?$/.test(file)) { plan.routes.push({ path: `/${route}`, file }); markdown(plan, file, posix.join('sp/app', route)); continue; }
     if (name(file) !== '404') plan.routes.push({ path: `/${route}`, file });

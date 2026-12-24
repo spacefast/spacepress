@@ -11,10 +11,15 @@ final class Platform {
 	public const MARIADB   = '10.11';
 	/** The SQLite Database Integration plugin (WordPress Playground, sites without a MySQL server). */
 	public const SQLITE  = '3.2.1';
+	/**
+	 * What `spacepress push` installs and doctor asks for. The runtime refuses to mount only below `minimum`
+	 * (default: `version`), so a host that updates its own plugins later than SpacePress keeps serving.
+	 */
 	public const PLUGINS = array(
 		'secure-custom-fields' => array(
-			'version' => '6.9.7',
-			'sha256'  => '5b10edab948f64b84d44d81a29fd5794a2573205e0d5e7ea9538024fc93ff52c',
+			'version' => '6.9.14',
+			'sha256'  => '00d177b0cfd64dbc40601e4030a1e505b005ba6c7979a13924c883a7264ff111',
+			'minimum' => '6.9.7',
 		),
 		'action-scheduler'     => array(
 			'version' => '4.2.0',
@@ -29,8 +34,9 @@ final class Platform {
 			'sha256'  => '4d1b0f8e5d82e24876c2b4e86f119122e28a8dbaf76dfde495173226c3356f37',
 		),
 		'polylang'             => array(
-			'version' => '3.9',
-			'sha256'  => '6a8b939d5209090e33600114f6f6dae03513688856514734118613c5147c68c2',
+			'version' => '3.9.3',
+			'sha256'  => '7174182164b6a1cbedf19f961af733c11342b252c5d9de82b19245c92e8554f6',
+			'minimum' => '3.9',
 		),
 	);
 	/** versions() keys that differ from the plugin slug (also `runtime.wp` in the schema description). */
@@ -112,6 +118,11 @@ final class Platform {
 		return class_exists( 'Akismet' ) && method_exists( 'Akismet', 'get_api_key' ) && '' !== (string) \Akismet::get_api_key();
 	}
 
+	/** The oldest version of a platform plugin the runtime mounts with. */
+	public static function minimum( string $slug ): string {
+		return self::PLUGINS[ $slug ]['minimum'] ?? self::PLUGINS[ $slug ]['version'];
+	}
+
 	/** @return list<string> Every unmet platform row, rather than the first failure. */
 	public static function problems( bool $localized = false ): array {
 		$versions = self::required_versions();
@@ -119,9 +130,9 @@ final class Platform {
 			'wordpress' => self::WORDPRESS,
 			'php'       => self::PHP,
 		);
-		foreach ( self::PLUGINS as $slug => $spec ) {
+		foreach ( array_keys( self::PLUGINS ) as $slug ) {
 			if ( 'polylang' !== $slug || $localized ) {
-				$required[ $slug ] = $spec['version'];
+				$required[ $slug ] = self::minimum( $slug );
 			}
 		}
 		$problems = array();
@@ -134,7 +145,7 @@ final class Platform {
 		// SpacePress calls Polylang's language model where 3.7 put it (PLL()->model->languages), not the
 		// older names Polylang forwards for compatibility: a Polylang without it can't add a locale.
 		if ( $localized && null !== $versions['polylang'] && function_exists( 'PLL' ) && ! Polylang::hasLanguageModel() ) {
-			$problems[] = 'polylang ' . self::PLUGINS['polylang']['version'] . '+ with PLL()->model->languages is required (found ' . $versions['polylang'] . ')';
+			$problems[] = 'polylang ' . self::minimum( 'polylang' ) . '+ with PLL()->model->languages is required (found ' . $versions['polylang'] . ')';
 		}
 		$database = $versions['database'];
 		$minimum  = match ( $database['kind'] ) {

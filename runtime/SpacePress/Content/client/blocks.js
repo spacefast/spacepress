@@ -368,6 +368,25 @@
 				setShared(null);
 			}, [isSelected]);
 
+			// A click leaves the focus in the canvas, where the popovers it opened never hear Escape.
+			useEffect(() => {
+				if (!link && !item && !locked) return;
+				const doc = container.current.ownerDocument;
+				const escape = (event) => {
+					if (event.key !== 'Escape' || event.isComposing) return;
+					// The text being typed ends with the same key.
+					if (!event.target.isContentEditable) {
+						event.preventDefault();
+						event.stopPropagation();
+					}
+					setLink(null);
+					setItem(null);
+					setLocked(null);
+				};
+				doc.addEventListener('keydown', escape, true);
+				return () => doc.removeEventListener('keydown', escape, true);
+			}, [link, item, locked]);
+
 			// The preview's HTML is placed by hand, so React never re-renders over a prop being typed.
 			useLayoutEffect(() => {
 				const node = container.current;

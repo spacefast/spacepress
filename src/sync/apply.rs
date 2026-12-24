@@ -1160,13 +1160,13 @@ impl Types {
 
     /// Said once: why the edits could not be checked, or not completely.
     fn unchecked(&mut self) -> Option<String> {
-        // The types of a package that isn't installed take anything.
-        let missing = || self.known.iter().flatten().find(|error| error.contains(" TS2307 "));
+        // A type that is missing, for whatever reason, takes anything. The project has an error then.
+        let before = || self.known.as_ref()?.first()?.lines().next();
         let reason = match &self.built {
             Some(Err(reason)) => format!("weren't type-checked, because the project doesn't compile: {reason}"),
             _ => format!(
-                "weren't completely type-checked: {}",
-                missing()?.split_once(" TS2307 ")?.1
+                "weren't completely type-checked, because the project had type errors before: {}",
+                before()?
             ),
         };
         (!std::mem::replace(&mut self.told, true)).then_some(reason)
@@ -1231,7 +1231,7 @@ impl Types {
             let errors = report.diagnostics.into_iter().filter(|d| d.severity == "error");
             errors
                 .map(|d| {
-                    let id = format!("{:?} {} {}", d.file, d.code, d.message);
+                    let id = format!("{}: {} {}", d.file.as_deref().unwrap_or_default(), d.code, d.message);
                     (id, d.file.as_ref().map(|file| project.join(file)), d.to_string())
                 })
                 .collect()
@@ -2706,7 +2706,7 @@ mod tests {
             .collect();
         // Two edits that need each other fit.
         assert_eq!(refused, [false, false, false, true, false], "{:?}", types.refused);
-        assert!(types.unchecked().is_none());
+        assert!(types.unchecked().is_some_and(|reason| reason.contains("old.ts")));
         // An edit is not refused for an error that the edit of another file causes in it.
         let both = [edit(&word, "New", "Sale"), edit(&same, "SAME:", "/* more */ SAME:")];
         let mut types = Types::default();
@@ -2719,6 +2719,25 @@ mod tests {
         assert_eq!(refused, [true, false], "{:?}", types.refused);
         let alone = Types::default().error(project, &edits[1].0, &edits[1].1);
         assert!(alone.is_some_and(|error| error.contains("same.ts")));
+
+        std::fs::remove_file(&old).unwrap();
+        let mut types = Types::default();
+        assert!(types.error(project, &kind, &edits[3].1).is_some());
+        assert_eq!(types.unchecked(), None);
+        // A package without the type, as well as one that is missing.
+        write("node_modules/near/index.d.ts", "export type Other = \"x\";\n");
+        write(
+            "node_modules/near/package.json",
+            "{ \"name\": \"near\", \"types\": \"index.d.ts\" }",
+        );
+        let near = write(
+            "sp/lib/near.ts",
+            "import type { Near } from \"near\";\nexport const NEAR: Near = \"near\";\n",
+        );
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        assert!(types.unchecked().is_some_and(|reason| reason.contains("near.ts")));
+        std::fs::remove_file(near).unwrap();
 
         write(
             "sp/lib/far.ts",

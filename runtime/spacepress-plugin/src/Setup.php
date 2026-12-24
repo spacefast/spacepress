@@ -126,7 +126,7 @@ final class Setup {
 		echo '<h2>1. What SpacePress needs</h2>';
 		echo '<table class="widefat striped" style="max-width:820px"><thead><tr><th>Requirement</th><th>Needs</th><th>This site</th><th></th></tr></thead><tbody>';
 		foreach ( $checks as $check ) {
-			$state = $check['ok'] ? 'Ready' : ( $check['optional'] ? 'Only for apps with locales' : ( $check['plugin'] ? 'Not installed' : 'Not met' ) );
+			$state = $check['ok'] ? 'Ready' : ( $check['runs'] ? 'Update available' : ( $check['optional'] ? 'Only for apps with locales' : ( $check['plugin'] ? 'Not installed' : 'Not met' ) ) );
 			printf( '<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>', esc_html( $check['label'] ), esc_html( $check['required'] . ( 'enabled' === $check['required'] ? '' : ' or newer' ) ), esc_html( $check['found'] ?? 'missing' ), esc_html( $state ) );
 		}
 		echo '</tbody></table>';

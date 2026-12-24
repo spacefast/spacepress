@@ -610,6 +610,10 @@ pub(crate) fn build_with_options(
             Ok(mut block) => {
                 block.react_island = react_island_by_component.get(&component).cloned();
                 (block.styles, block.preloads) = crate::assets::styles_and_preloads(program, &[module]);
+                // An island brings its own when it renders.
+                block
+                    .styles
+                    .retain(|style| !style.starts_with(crate::schema::ISLAND_STYLES));
                 if let Some(fspan) = func_span {
                     block_closures.insert(fspan, block.name.clone());
                 }

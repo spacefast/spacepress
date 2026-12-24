@@ -360,8 +360,12 @@ test('files the import did not convert survive it', async (t) => {
   await refuses(t, { 'app/page.tsx': page, 'app/layout.tsx': `import "./g.css"; ${layout}`, 'app/g.css': '@import "tailwindcss";', 'browser/index.ts': 'mine()' }, /browser\/index\.ts the import needs to write this file/);
   const shared = plan(await app(t, { 'app/page.tsx': 'import styles from "./x.module.css"; import { users } from "../lib/schema"; import { B } from "./b"; export default function Page() { return <p className={styles.a}>{users}<B /></p>; }', 'app/b.tsx': '"use client"; import styles from "./x.module.css"; export function B() { return <b className={styles.a} />; }', 'app/x.module.css': '.a{}', 'lib/schema.ts': 'export const users = "u";', 'drizzle.config.ts': 'export default { schema: "./lib/schema.ts" };' }));
   assert.deepEqual(shared.blocks, []);
-  assert.ok(!shared.remove.includes('app/x.module.css') && !shared.remove.includes('lib/schema.ts'), shared.remove.join());
+  assert.ok(!shared.remove.includes('lib/schema.ts'), shared.remove.join());
   assert.ok(shared.remove.includes('app/page.tsx'));
+  // A stylesheet both sides use becomes one file, so its classes have the same names on both.
+  assert.match(shared.files.get('sp/app/page.tsx'), /from "\.\.\/components\/app\/x\.module\.css"/);
+  assert.match(shared.browser.get('app/b.tsx'), /from "\.\.\/sp\/components\/app\/x\.module\.css"/);
+  assert.ok(shared.remove.includes('app/x.module.css'));
   const directory = await app(t, { 'app/page.tsx': page });
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'demo', scripts: { dev: 'next dev -p 4000', build: 'prisma generate && next build', start: 'next start', check: 'biome check', ship: 'npm publish --tag next' }, dependencies: { next: '16.0.0', react: '19.0.0' } }));
   const state = plan(directory);
@@ -1504,13 +1508,10 @@ test('islands with links load the router, and a page keeps the margin browsers g
   const moves = (state) => [...state.files].filter(([file, text]) => file.startsWith('sp/components/islands/') && /export const islandRouter = true;/.test(text)).length;
   assert.equal(moves(plan(await app(t, link))), 1);
   assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
-  // Browser code imports this stylesheet, so it comes before the site's own.
-  const margin = async (css, name = 'page.css', want = 'margin: revert-layer') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes(want);
-  for (const reset of ['* { box-sizing: border-box; margin: 0; }', ':where(*) { margin: 0 }', '@import "x.css"; *, p { margin-block: 0; margin-inline: 0; }']) assert.equal(await margin(reset), false, reset);
-  for (const other of ['body { color: red; }', '/* * { margin: 0 } */ p { margin: 0; }', '@media print { * { margin: 0 } }', '.card { * { margin: 0 } }', '* { scroll-margin: 0; }', '* { margin-bottom: 0; }']) assert.equal(await margin(other), true, other);
-  assert.equal(await margin('* { margin: 0; }', 'unused.css'), true);
-  // Browsers' margin comes back on the axis the styles leave alone.
-  assert.equal(await margin('* { margin-block: 0; }', 'page.css', ':where(body) { margin-inline: revert-layer; }'), true);
+  // It is the first stylesheet, so any margin the project sets wins, in browser code's styles too.
+  const state = plan(await app(t, { 'app/layout.tsx': `import "./site.css"; ${layout}`, 'app/site.css': '* { margin: 0 }', 'app/page.tsx': page }));
+  assert.match(state.files.get('sp/app/document.css'), /:where\(body\) \{ margin: revert-layer; \}/);
+  assert.match(state.files.get('sp/app/layout.tsx'), /^[^]*?import "\.\/document\.css";[^]*site\.css/);
 });
 
 test('Tailwind lines that did nothing in Next.js are left out', async (t) => {

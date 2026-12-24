@@ -15219,7 +15219,7 @@ fn logical_result_type(op: LogOp, left: &Ty, right: &Ty) -> Ty {
 /// make it a string or an array at run time, and PHP would call the PHP function a string names
 /// (`"system"`, `"SpacePress\\Db::..."`) with the arguments the program passes.
 /// The fields `...(on ? { a } : {})` or `...(on && { a })` may add: each one is optional unless every
-/// object has it. None when a part isn't an object, or a boolean, which adds nothing.
+/// object has it. None when a part isn't an object, a boolean or empty text, which add nothing.
 fn spread_union(ty: &Ty) -> Option<IndexMap<String, (Ty, bool)>> {
     let Ty::Union(parts) = ty else { return None };
     let mut objects = Vec::new();
@@ -15228,6 +15228,8 @@ fn spread_union(ty: &Ty) -> Option<IndexMap<String, (Ty, bool)>> {
         match part {
             Ty::Obj(fields) | Ty::ObjLiteral(fields) => objects.push(fields),
             Ty::Bool | Ty::BoolLit(_) | Ty::FreshBoolLit(_) => nothing = true,
+            // What `...(query && { a })` is when the text is empty.
+            Ty::StrLit(text) | Ty::FreshStrLit(text) if text.is_empty() => nothing = true,
             _ => return None,
         }
     }

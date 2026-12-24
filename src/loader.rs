@@ -828,6 +828,8 @@ pub(crate) struct FrontendInputs {
     pub imports: Vec<(String, String)>,
     /// The authored plain stylesheets, sorted.
     pub styles: Vec<String>,
+    /// `assets::shared_styles`.
+    pub shared: serde_json::Value,
 }
 
 #[cfg(feature = "cli")]
@@ -841,6 +843,7 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     Ok(FrontendInputs {
         islands,
         imports,
+        shared: crate::assets::shared_styles(&program),
         styles: authored_styles(program),
     })
 }

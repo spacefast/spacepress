@@ -60,6 +60,7 @@ function planOnce(root, forced, version, unchecked, react, still, named) {
   contexts(state);
   finishDocument(state);
   references(state);
+  sharedStyles(state);
   if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${[...state.unrendered].slice(0, 4).join(', ')}${state.unrendered.size > 4 ? ', …' : ''}) run as React with values known only at request time, so they appear once their JavaScript runs. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
   if (state.native.size) state.note([...state.native.values()][0].file, `${state.native.size} browser component${state.native.size === 1 ? '' : 's'} (${[...state.native.values()].slice(0, 4).map((item) => item.id).join(', ')}${state.native.size > 4 ? ', …' : ''}) now compile${state.native.size === 1 ? 's' : ''} to PHP and WordPress's Interactivity API, so ${state.native.size === 1 ? 'its' : 'their'} HTML has the request's data and needs no React`);
   if (state.env.size) state.note('.env', `browser code reads renamed variables: ${[...state.env].join(', ')}. Rename them where you set them`);
@@ -98,6 +99,24 @@ function contexts(state) {
       .replace('\nexport const islandRuntime', `${imports}\nexport const islandRuntime`)
       .replace(`  return ${item.body};`, `  // The build renders this alone, so it adds the layout's providers. In the browser they are already around it.\n  if (typeof window === "undefined") return ${first};\n  return ${item.body};`));
     state.unchecked.add(item.file);
+  }
+}
+
+/** A stylesheet that server code uses too is one file for both, in sp/. So both get the same class names, and a page links it once. */
+function sharedStyles(state) {
+  if (!state.styles.size) return;
+  for (const [file, text] of state.browser) {
+    if (!text) continue;
+    const edits = new Edits(text);
+    const here = place(state, file);
+    for (const { source: from } of parseModule(text, here).body) {
+      if (!from?.value.match(/\.(css|s[ac]ss)$/)) continue;
+      const to = state.styles.get(state.project.locate(here, from.value) ?? '') ?? state.styles.get(state.project.locate(file, from.value) ?? '');
+      if (!to) continue;
+      const path = relative(dirname(here), to).split(sep).join('/');
+      edits.replace(from.start, from.end, JSON.stringify(path.startsWith('.') ? path : `./${path}`));
+    }
+    if (edits.list.length) state.browser.set(file, edits.render());
   }
 }
 

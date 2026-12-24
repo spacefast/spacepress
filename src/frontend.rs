@@ -626,6 +626,8 @@ impl Drop for FrontendLock {
 pub(crate) struct Prepared {
     _lock: FrontendLock,
     pub islands: Vec<crate::loader::ReactIslandInput>,
+    /// `assets::shared_styles`, for the islands' own build.
+    pub shared: serde_json::Value,
 }
 
 pub(crate) fn prepare_build(project: &Path) -> std::result::Result<Option<Prepared>, Vec<Diag>> {
@@ -650,6 +652,7 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         islands: react_islands,
         imports,
         styles,
+        shared,
     } = crate::loader::frontend_inputs(project)?;
     crate::loader::merge_browser_entries(&mut browser, &imports).map_err(one)?;
     // The last import can disappear without its source file being deleted. Rebuild the
@@ -669,11 +672,15 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         react_islands
     } else {
         if !react_islands.is_empty() || stale_islands {
-            react_islands_with(project, layout.root(), &react_islands, &module).map_err(one)?;
+            react_islands_with(project, layout.root(), &react_islands, &shared, &module).map_err(one)?;
         }
         Vec::new()
     };
-    let prepared = Prepared { _lock: guard, islands };
+    let prepared = Prepared {
+        _lock: guard,
+        islands,
+        shared,
+    };
     // Dev serves the entries it found at startup. A page edit can change that set while
     // the server is running, so refresh its launchers before the compiler reads metadata.
     let discovered = !imports.is_empty();
@@ -736,19 +743,22 @@ pub(crate) fn build_react_islands(
     project: &Path,
     dir: &str,
     islands: &[crate::loader::ReactIslandInput],
+    shared: &serde_json::Value,
 ) -> Result<()> {
-    react_islands_with(project, dir, islands, &Module::default())
+    react_islands_with(project, dir, islands, shared, &Module::default())
 }
 
 fn react_islands_with(
     project: &Path,
     dir: &str,
     islands: &[crate::loader::ReactIslandInput],
+    shared: &serde_json::Value,
     module: &Module,
 ) -> Result<()> {
     let input = serde_json::to_vec(&serde_json::json!({
         "dir": dir,
         "islands": islands,
+        "styles": shared,
         "module": module.url()?,
     }))
     .expect("react island inputs are JSON");
@@ -758,7 +768,7 @@ fn react_islands_with(
 import { readFileSync } from 'node:fs';
 const payload = JSON.parse(readFileSync(0, 'utf8'));
 const { buildReactIslands } = await import(payload.module);
-await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, logLevel: 'warn' });
+await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, styles: payload.styles, logLevel: 'warn' });
 "#,
     )?;
     let (status, write) = run_with_stdin(node, &input, "the React islands build")?;

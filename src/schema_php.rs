@@ -720,6 +720,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             if let Some(loading) = &island.loading {
                 extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
             }
+            if !island.styles.is_empty() {
+                extra.push_str(&format!(", 'styles' => [{}]", php_strs(&island.styles)));
+            }
             if island.router {
                 extra.push_str(", 'router' => true");
             }
@@ -877,7 +880,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 opt(&r.handler),
                 php_strs(&r.layouts),
                 opt(&r.error),
-                php_strs(&r.styles),
+                php_strs(&schema.linked_styles(&r.styles)),
                 php_str(r.editing_owner()),
                 if r.prerender { ", 'prerender' => true" } else { "" }
             )
@@ -928,7 +931,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]{plan}]",
                     pl.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
                     opt(&pl.error),
-                    pl.styles.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
+                    schema.linked_styles(&pl.styles).iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
                     guards.join(", ")
                 )
             }

@@ -1426,6 +1426,33 @@ pub struct AppRoute {
     pub editable_tsx: bool,
 }
 
+/// Stands for the stylesheets of the islands in a file, which are known once the browser build has run.
+pub const ISLAND_STYLES: &str = "island:";
+
+impl Schema {
+    /// A route's stylesheets in link order, each once, with every island's own where its file is imported.
+    pub fn linked_styles(&self, styles: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for style in styles {
+            let found = match style.strip_prefix(ISLAND_STYLES) {
+                None => vec![style],
+                Some(source) => self
+                    .react_islands
+                    .values()
+                    .filter(|island| island.source == source)
+                    .flat_map(|island| &island.styles)
+                    .collect(),
+            };
+            for style in found {
+                if !out.contains(style) {
+                    out.push(style.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
 impl AppRoute {
     /// The pattern has no `:param` or `*rest` segment: the route serves one URL.
     pub fn is_literal(&self) -> bool {
@@ -1622,6 +1649,12 @@ pub struct ReactIslandLink {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactIsland {
+    /// The island's file, from the project's root.
+    #[serde(default)]
+    pub source: String,
+    /// Its stylesheets in import order: `/spacepress-islands/…`, or a file of `assets::DIR` that pages use too.
+    #[serde(default)]
+    pub styles: Vec<String>,
     /// Hashed ES module launcher URLs under `/spacepress-islands/...` for frontend hydration.
     #[serde(default)]
     pub scripts: Vec<String>,

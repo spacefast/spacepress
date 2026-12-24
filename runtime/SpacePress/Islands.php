@@ -699,6 +699,7 @@ final class Islands {
 		}
 
 		// Tier 3 React 19 islands bundled under `public/spacepress-islands/`.
+		$styles        = array();
 		$react_islands = $plugin->schema->reactIslands();
 		foreach ( array_keys( self::$used_react ) as $namespace ) {
 			$island = $react_islands[ $namespace ] ?? null;
@@ -710,8 +711,14 @@ final class Islands {
 				wp_register_script_module( $handle, $url, array(), null );
 				wp_enqueue_script_module( $handle );
 			}
+			array_push( $styles, ...array_filter( $island['styles'] ?? array(), is_string( ... ) ) );
 			foreach ( is_array( $island['links'] ?? null ) ? $island['links'] : array() as $link ) {
 				if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) ) {
+					continue;
+				}
+				// An app built before islands had `styles`.
+				if ( 'stylesheet' === $link['rel'] && str_starts_with( $link['href'], '/' ) ) {
+					$styles[] = $link['href'];
 					continue;
 				}
 				$href = str_starts_with( $link['href'], '/' )
@@ -726,6 +733,10 @@ final class Islands {
 					);
 				}
 			}
+		}
+		// The page links them in its own order. This adds the ones of an island it got some other way, after its own.
+		if ( array() !== $styles ) {
+			Assets::enqueue( array_values( array_unique( $styles ) ) );
 		}
 		if ( array() !== self::$react_links ) {
 			static $links_hooked = false;

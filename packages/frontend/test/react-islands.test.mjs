@@ -347,7 +347,7 @@ test('the build-time HTML names the classes and files the bundle has', async (t)
   } finally { console.warn = warn; }
   const html = manifest['demo/Card'].ssr.k;
   const [, classes] = /class="([^"]+)"/.exec(html);
-  const sheet = await readFile(path.join(root, 'public', manifest['demo/Card'].links.find((link) => link.rel === 'stylesheet').href), 'utf8');
+  const sheet = await readFile(path.join(root, 'public', manifest['demo/Card'].styles[0]), 'utf8');
   assert.equal(classes.split(' ').length, 2);
   for (const name of classes.split(' ')) assert.ok(sheet.includes(`.${name}`), `${name} is in ${sheet}`);
   const [first, second] = [...html.matchAll(/src="([^"]+)"/g)].map((found) => found[1]);
@@ -391,6 +391,26 @@ test('the HTML drawn at build time uses the class names of the built stylesheet'
   // Neither app has a name of its own, and only the theme behind `@apply` differs.
   assert.notEqual(await cssModuleName(t, { name: 'site' }), await cssModuleName(t, { name: 'site', theme: ' @theme { --text-lg: 3rem; }' }));
   assert.notEqual(await cssModuleName(t, { name: 'site', css: 'own-size', plugin: '1rem' }), await cssModuleName(t, { name: 'site', css: 'own-size', plugin: '2rem' }));
+});
+
+test('each island names its stylesheets in import order, and shares the compiler\'s', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.style-order-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = async (name, content) => { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); };
+  await file('package.json', '{"name":"order","private":true,"type":"module"}');
+  for (const [name, text] of [['base.css', '.base { color: red }'], ['more.css', '.more { color: blue }'], ['card.module.css', '.card { color: red }'], ['a.module.css', '.a { color: red }'], ['b.css', '.b { color: red }'], ['list.module.css', '.item { color: red } @keyframes in { to { top: 0 } }']]) await file(`sp/components/${name}`, text);
+  await file('sp/components/Card.tsx', 'import s from "./card.module.css"; export const Card = () => <i className={s.card} />;');
+  await file('sp/components/A.tsx', 'import "./base.css"; import "./more.css"; import { Card } from "./Card"; import s from "./a.module.css"; import list from "./list.module.css"; export function A() { return <p className={s.a + " " + list.item}><Card /></p>; }');
+  await file('sp/components/B.tsx', 'import "./base.css"; import "./more.css"; import "./b.css"; import { Card } from "./Card"; export function B() { return <Card />; }');
+  const island = (name) => ({ id: `island-${name.toLowerCase()}`, namespace: `order/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] });
+  const made = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [island('A'), island('B')], styles: { 'sp/components/list.module.css': { file: 'list-1.css', classes: { item: 'list_item' } } } });
+  const { A, B } = { A: made['order/A'], B: made['order/B'] };
+  assert.equal(A.source, 'sp/components/A.tsx');
+  const rules = async (list) => Promise.all(list.map(async (href) => href.startsWith('/') ? [...(await readFile(path.join(root, 'public', href), 'utf8')).matchAll(/\._?([a-z]+)[^{]*\{/g)].map(([, name]) => name).join() : href));
+  assert.deepEqual(await rules(A.styles), ['base,more', 'card', 'a', 'list-1.css']);
+  assert.deepEqual(await rules(B.styles), ['base,more', 'b', 'card']);
+  assert.match(A.ssr.k, /class="_a_\w+ list_item"/);
+  assert.ok(![...A.links, ...B.links].some(({ rel }) => rel === 'stylesheet'));
 });
 
 test('two CSS modules outside the app keep apart when only a file they import differs', async (t) => {

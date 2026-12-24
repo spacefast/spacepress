@@ -97,7 +97,8 @@ function frontendResolve(root, { react = true } = {}) {
 // HTML drawn ahead of it. The class names come from what is written instead: the module and the files it
 // names, its place, and the app's config. They are the same on every machine, and two apps on one site
 // share a name only when they share the styles too.
-function cssModules(root) {
+// `shared` has the stylesheets PHP pages use too, with the names and the file the compiler gave them.
+function cssModules(root, shared = {}) {
   const read = (file) => { try { return readFileSync(file, 'utf8').replace(/\r\n/g, '\n'); } catch { return ''; } };
   // `@reference "../theme.css"` changes what `@apply` means, as an import or a Tailwind config does.
   const written = (file, seen = new Set()) => {
@@ -116,6 +117,8 @@ function cssModules(root) {
       generateScopedName(name, id) {
         const [file, query = ''] = id.split('?');
         const own = normalizePath(path.relative(root, file));
+        // The compiler renames classes only.
+        if (shared[own]) return shared[own].classes[name] ?? name;
         // A package can be installed anywhere, and the build's own files sit in a cache folder.
         const place = /.*(?:^|\/)node_modules\/(.*)/.exec(normalizePath(file))?.[1] ?? (own.startsWith('../') || path.isAbsolute(own) ? path.basename(file) : own);
         // A .vue file can hold several modules.
@@ -994,6 +997,62 @@ const assetKey = (root, id) => {
   return normalizePath(path.relative(root, file)) + (query ? `?${query}` : '');
 };
 
+const stylesheet = /\.(css|scss|sass|less|styl)(?:$|\?(?!.*(?:raw|url|inline)))/;
+
+// The stylesheets each entry needs, in the order it imports them, as Next.js links them. Vite puts a stylesheet
+// in the file of whichever chunk its importer lands in, so one that two islands share could come too early or too
+// late. Here sheets share a file only when they follow each other everywhere, and one that PHP pages use too is
+// alone, since the page links the compiler's copy.
+function styleOrder(root, shared) {
+  const lists = new Map();
+  const group = new Map();
+  const files = new Map();
+  const own = (id) => normalizePath(path.relative(root, id.split('?')[0]));
+  return {
+    /** Entry's file → its stylesheets, as `/spacepress-islands/…` or the compiler's own file name. */
+    of: (entry) => [...new Set((lists.get(entry) ?? []).map((id) => shared[own(id)]?.file ?? files.get(group.get(id))).filter(Boolean))],
+    name: (id) => group.get(id) ?? null,
+    plugin: {
+      name: 'spacepress:style-order',
+      buildEnd() {
+        for (const entry of this.getModuleIds()) {
+          if (!this.getModuleInfo(entry)?.isEntry) continue;
+          const seen = new Set();
+          const list = [];
+          const pending = [entry];
+          while (pending.length) {
+            const id = pending.pop();
+            if (seen.has(id)) continue;
+            seen.add(id);
+            if (stylesheet.test(id)) list.push(id); else pending.push(...[...(this.getModuleInfo(id)?.importedIds ?? [])].reverse());
+          }
+          lists.set(entry, list);
+        }
+        // What comes right after a sheet, when that is the same sheet everywhere.
+        const next = new Map();
+        const before = new Map();
+        for (const list of lists.values()) list.forEach((id, i) => {
+          for (const [links, other] of [[next, list[i + 1]], [before, list[i - 1]]]) links.set(id, links.has(id) && links.get(id) !== other ? null : other);
+        });
+        let count = 0;
+        for (const id of next.keys()) {
+          const from = before.get(id);
+          if (from && next.get(from) === id && !shared[own(id)] && !shared[own(from)]) continue;
+          const name = `styles-${count++}`;
+          for (let at = id; at;) {
+            group.set(at, name);
+            const to = next.get(at);
+            at = to && before.get(to) === at && !shared[own(to)] && !shared[own(at)] ? to : undefined;
+          }
+        }
+      },
+      generateBundle(_options, bundle) {
+        for (const item of Object.values(bundle)) if (item.type === 'asset' && item.fileName.endsWith('.css')) for (const name of item.names) files.set(name.replace(/\.css$/, ''), `/${islandDirectory}/${item.fileName}`);
+      },
+    },
+  };
+}
+
 // Which modules of the bundle Vite made for an asset, and the data: URL of each one the bundle holds inside.
 // The others are files, which the manifest names. Only Vite's own answer is read, and nothing of it is run.
 function bundledAssets(root, assets) {
@@ -1024,7 +1083,7 @@ function builtAssets(root, manifest, assets) {
   };
 }
 
-async function renderStaticSsr(root, islands, { appDir, manifest, assets, logLevel }) {
+async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared, logLevel }) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
   const ssrByNamespace = new Map();
@@ -1050,7 +1109,7 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, logLev
     envPrefix: 'PUBLIC_',
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
-    css: cssModules(root),
+    css: cssModules(root, shared),
     // The SSR plugin below resolves React to Node's instance in the project.
     resolve: frontendResolve(root, { react: false }),
     ssr: {
@@ -1240,7 +1299,7 @@ function browserOnly() {
 }
 
 // One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
-async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
+async function viteBuild({ root, output, inputs, plugins, appDir, shared, groups, logLevel }) {
   const loaded = process.env.SP_FRONTEND_LOADED && loadedFiles(process.env.SP_FRONTEND_LOADED);
   await build({
     root,
@@ -1253,7 +1312,7 @@ async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
     // Vite builds a worker on its own, without the plugins above.
     worker: { plugins: () => [projectNames(root, appDir), loaded?.plugin] },
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
-    css: cssModules(root),
+    css: cssModules(root, shared),
     resolve: frontendResolve(root),
     build: {
       outDir: output,
@@ -1265,6 +1324,7 @@ async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
         // Reads only the files behind the names a page imports from a package without side effects, as
         // webpack and Turbopack do. A broken file the page never uses then doesn't fail the build.
         experimental: { lazyBarrel: true },
+        ...(groups ? { output: { codeSplitting: { groups: [{ debugName: 'stylesheets', test: stylesheet, name: groups, minSize: 0 }] } } } : {}),
       },
     },
   });
@@ -1292,7 +1352,8 @@ const frontendLeftovers = ['.frontend-'];
  * optionally runs build-time `renderToString` SSR for static-prop call sites, and writes
  * `<dir>/_generated/react-islands.json`.
  */
-export async function buildReactIslands({ root = process.cwd(), dir, islands = [], logLevel = 'warn' } = {}) {
+export async function buildReactIslands({ root = process.cwd(), dir, islands = [], styles, logLevel = 'warn' } = {}) {
+  const shared = styles ?? {};
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const header = '{"generatedBy":"spacepress-frontend","islands":';
@@ -1334,9 +1395,10 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       // Drawing takes private variables out of process.env, which a bundle build may need. So the two
       // take turns, and so do builds that run at once.
       const assets = new Map();
+      const order = styleOrder(root, shared);
       const turn = islandBuilds.then(async () => {
-        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets)], appDir, logLevel });
-        return [built, await renderStaticSsr(root, islands, { appDir, manifest: built, assets, logLevel })];
+        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets), order.plugin], appDir, shared, groups: order.name, logLevel });
+        return [built, await renderStaticSsr(root, islands, { appDir, manifest: built, assets, shared, logLevel })];
       });
       islandBuilds = turn.catch(() => {});
       const [manifest, ssrByNamespace] = await turn;
@@ -1352,9 +1414,13 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       for (const [index, island] of islands.entries()) {
         const [clientMeta, blockMeta] = metadata[index];
         launchers.push(clientMeta.launcher);
+        const linked = order.of(normalizePath(path.resolve(root, islandEntries.get(island.namespace).clientRel)));
         const entry = {
+          source: normalizePath(island.source),
           scripts: clientMeta.scripts,
-          links: clientMeta.links,
+          // The page links the stylesheets, in its own order.
+          links: clientMeta.links.filter(({ rel }) => rel !== 'stylesheet'),
+          styles: linked,
         };
         if (blockMeta) {
           launchers.push(blockMeta.launcher);

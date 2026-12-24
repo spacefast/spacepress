@@ -185,9 +185,14 @@ The `read` rule of a collection, and of WordPress's own posts and pages, also co
 
 Each visitor sees the records the rule lets them read, and counts and page numbers match. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
 
-If a plugin answers a list itself, such as an external search service, its own total and page count aren't used, because they would count hidden records. SpacePress asks the plugin for its first matches and lists and counts only the ones the visitor may read. It stops at 100 of those, or at the page size if that is larger, and after ten requests to the plugin. A long result can therefore end early and show a lower total than the service has. Filter by the rule in the service itself if visitors need every match.
+If a plugin answers a list itself, such as an external search service, its own total and page count aren't used, because they would count hidden records. SpacePress asks the plugin for its first matches and lists and counts only the ones the visitor may read. It stops at 100 of those, or at the page size if that is larger, and after ten more requests to the plugin on top of its first answer. A long result can therefore end early and show a lower total than the service has.
 
-A hidden record answers like one that doesn't exist: its own address and ID, its comments and comment form, trackbacks, and the attachment page of a file attached to it. The user who uploaded a file can still open its attachment page. On a site where a rule can hide posts, pages or a collection's records, shared caches don't keep the 404 of an address WordPress has nothing at. WordPress's lists of authors leave out an author when the visitor can't read any of their records.
+- A plugin that answers a query only once is taken at its first answer: the readable records on that page are listed, and the total counts no later page.
+- A plugin that reads the page number from the address instead of from the query has no second page for a visitor under a rule.
+
+This doesn't make such a search safe for secret words. From how long an answer takes, or from the total of a search with around 100 matches, a visitor can sometimes still tell that a hidden record contains a word. Filter by the rule in the service itself if hidden text has to stay secret, or if visitors need every match.
+
+Where WordPress answers for a post or page, a hidden record gets the answer of one that doesn't exist: at its own address and ID, for its comments and comment form, for trackbacks, and on the attachment page of a file attached to it. An `sp/app/` route of your own, such as `/notes/[slug]`, answers 404 for both, but their cache headers differ, because only a missing record's 404 may be shared for a short time. The user who uploaded a file can still open its attachment page. On a site where a rule can hide posts, pages or a collection's records, shared caches don't keep the 404 of an address WordPress has nothing at. WordPress's lists of authors leave out an author when the visitor can't read any of their records. Scheduled jobs, WP-CLI and a plugin's own REST routes still count all of them.
 
 A page below a hidden parent page is left out of `get_pages()` lists too, because WordPress builds those from the top page down.
 
@@ -209,6 +214,7 @@ These can also show that a hidden record exists, or name it:
 - the file of an attachment, for whoever has its address
 - the days marked in the Calendar block
 - post counts, such as those of a category or tag
+- the comments feed of a hidden page, which has a link in it where that of a missing page has none
 
 WooCommerce lists its products itself. A `read` rule on `products` doesn't change the shop's own lists.
 

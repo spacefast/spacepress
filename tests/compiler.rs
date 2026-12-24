@@ -509,7 +509,7 @@ fn core_rest_follows_the_read_rule() {
         std::fs::create_dir_all(dir.path().join("sp")).unwrap();
         std::fs::write(
             dir.path().join("spacepress.config.ts"),
-            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"rest{name}\", admin: false, publicAuthors: true }});\n"),
+            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"rest{name}\", admin: false, publicAuthors: true, xmlrpc: true }});\n"),
         )
         .unwrap();
         std::fs::write(

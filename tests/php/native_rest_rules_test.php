@@ -27,7 +27,7 @@ $site      = wpSite(
 		'muPlugins' => array( 'search' => <<<'PHP'
 <?php
 // A search service that knows no rule. It takes `-word` and pages as WordPress does.
-add_filter( 'posts_pre_query', static function ( mixed $posts, WP_Query $query ): mixed {
+$service = static function ( mixed $posts, WP_Query $query ) use ( &$service ): mixed {
 	if ( ! get_option( 'test_service' ) || ! str_starts_with( (string) $query->get( 's' ), 'zebra' ) || in_array( 'attachment', (array) $query->get( 'post_type' ), true ) ) {
 		return $posts;
 	}
@@ -42,8 +42,19 @@ add_filter( 'posts_pre_query', static function ( mixed $posts, WP_Query $query )
 	$query->found_posts   = count( $all );
 	$query->max_num_pages = (int) ceil( count( $all ) / $size );
 	$page                 = array_slice( $all, $size * ( max( 1, (int) $query->get( 'paged' ) ) - 1 ), $size );
+	if ( 'once' === get_option( 'test_service' ) ) {
+		remove_filter( 'posts_pre_query', $service );
+	}
 	return 'ids' === $query->get( 'fields' ) ? $page : array_map( 'get_post', $page );
-}, 10, 2 );
+};
+add_filter( 'posts_pre_query', $service, 10, 2 );
+// What a job, or a plugin's own route, finds out about an author.
+$author = static fn (): array => array(
+	(int) count_user_posts( (int) get_option( 'test_author' ) ),
+	in_array( (string) get_option( 'test_author' ), array_map( 'strval', get_users( array( 'has_published_posts' => array( 'post' ), 'fields' => 'ID' ) ) ), true ),
+);
+add_action( 'test_job', static fn () => update_option( 'test_seen', $author() ) );
+add_action( 'rest_api_init', static fn () => register_rest_route( 'test/v1', '/author', array( 'callback' => $author, 'permission_callback' => '__return_true' ) ) );
 add_action( 'template_redirect', static function (): void {
 	global $wp_query;
 	if ( isset( $_GET['numbers'] ) ) {
@@ -300,7 +311,48 @@ foreach ( $refused as $who ) {
 		str_contains( wpHttp( "$url/wp-sitemap-users-1.xml", headers: $session[ $who ] )['body'], 'ghost' ),
 	), array( false, true, false ) );
 }
+foreach ( $refused as $who ) {
+	$who  = (string) $who;
+	$user = static function ( int $id ) use ( $url, $session, $who ): array {
+		$answer = wpHttp( "$url/wp-json/wp/v2/users/$id", headers: $session[ $who ] );
+		return array( $answer['status'], $answer['headers']['allow'] ?? null, $answer['body'] );
+	};
+	eq( ( '' === $who ? 'a visitor' : $who ) . ' gets one of them like an author without records', $user( $ghost ), $user( $idle ) );
+	if ( '' !== $who ) {
+		wp_set_current_user( $site->userId( $who ) );
+		$found = wp_get_ability( 'core/users-query' )->execute( array( 'where' => array( 'ids' => array( $ghost ) ) ) );
+		eq( "$who doesn't find them through the users ability", is_array( $found ) ? $found['users'] : $found, array() );
+		wp_set_current_user( 0 );
+	}
+}
 check( 'an editor finds them', str_contains( wpHttp( "$url/wp-json/wp/v2/users", headers: $session['ed'] )['body'], 'ghost' ) );
+
+// A job sees the real numbers, as does a plugin's route: one could remove whoever wrote nothing.
+update_option( 'test_author', $ghost );
+wp_schedule_single_event( time() - 1, 'test_job' );
+wpHttp( "$url/wp-cron.php" );
+wp_cache_flush();
+eq( 'a scheduled job finds the author of hidden records', get_option( 'test_seen' ), array( 1, true ) );
+eq( "and so does a plugin's route", json_decode( wpHttp( "$url/wp-json/test/v1/author" )['body'], true ), array( 1, true ) );
+
+// XML-RPC, by the post's ID and by its address.
+$call = static function ( string $who, int|string $post ) use ( $site, $url ): array {
+	$password = substr( $site->appPassword( $who ), strlen( $who ) + 1 );
+	$answer   = wpHttp( "$url/xmlrpc.php", 'POST', array( 'Content-Type: text/xml' ), ( new IXR_Request( 'wp.newComment', array( 1, $who, $password, $post, array( 'content' => "Sent by $who to $post" ) ) ) )->getXml() );
+	$message  = new IXR_Message( $answer['body'] );
+	$message->parse();
+	return 'fault' === $message->messageType ? array( $message->faultCode, $message->faultString ) : array( 'stored' );
+};
+require_once ABSPATH . WPINC . '/class-IXR.php';
+wp_set_current_user( 1 );
+$lone = $make( 'post', 'Hidden by app', array( 'post_name' => 'hidden-by-app-alone', 'comment_status' => 'open' ) );
+wp_set_current_user( 0 );
+$count = $comments();
+foreach ( array_filter( $refused ) as $who ) {
+	eq( "$who can't comment on a hidden post over XML-RPC", array( $call( $who, $ids['post']['hidden'] ), $call( $who, get_permalink( $lone ) ), $comments() ), array( $call( $who, $missing ), $call( $who, "$url/not-anywhere/" ), $count ) );
+}
+eq( 'an editor can', array( $call( 'ed', $lone ), $comments() ), array( array( 'stored' ), $count + 1 ) );
+wp_delete_post( $lone, true );
 
 // Words of a hidden record can't be tested by the numbers of a search service.
 if ( ! $members ) {
@@ -326,6 +378,10 @@ if ( ! $members ) {
 	}
 	eq( 'with its totals', $rest( 'zebra&per_page=2&page=2' ), array( 200, '4', '2', array( 'Zebra 4', 'Zebra 5' ) ) );
 	eq( 'an editor gets what the service gives', array( $numbers( 'zebra', 'ed' )[1], $rest( 'zebra+acquisition', 'ed' )[1] ), array( 5, '1' ) );
+	// One that answers only the first time it is asked: the page it gave is what there is.
+	update_option( 'test_service', 'once' );
+	eq( 'a service that answers once still finds something', array( $numbers( 'zebra' ), $numbers( 'zebra&paged=2' ) ), array( array( array( 'Zebra 1', 'Zebra 2' ), 2, 1, 200 ), array( array( 'Zebra 4' ), 3, 2, 200 ) ) );
+	eq( "also in core's search route", $rest( 'zebra&per_page=2&page=2' ), array( 200, '3', '2', array( 'Zebra 4' ) ) );
 	update_option( 'test_service', 0 );
 	update_option( 'posts_per_page', 10 );
 	foreach ( $zebra as $id ) {

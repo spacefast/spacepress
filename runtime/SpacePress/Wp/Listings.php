@@ -60,6 +60,8 @@ final class Listings {
 	private static ?\WeakMap $totals = null;
 	/** A plugin is asked for its matches: {@see matches()} looks at them. */
 	private static bool $asking = false;
+	/** WordPress's own users routes or its users ability look for authors ({@see seeking()}). */
+	private static bool $seeking = false;
 	/** WP_Embed asks for an embed next, which it stores for every visitor ({@see embed()}). */
 	private static bool $storing = false;
 	/** @var list<array{0: array<string, array{ids: list<int|string>, listed: bool}>, 1: list<string>}> what conditions read before any render recorded it: the main query's */
@@ -113,6 +115,19 @@ final class Listings {
 		}
 		add_filter( 'rest_request_before_callbacks', array( self::class, 'asked_of' ), PHP_INT_MAX, 3 );
 		add_filter( 'rest_request_after_callbacks', array( self::class, 'refused' ), PHP_INT_MAX, 3 );
+		add_filter( 'rest_request_before_callbacks', static fn ( mixed $response, mixed $handler, mixed $request ): mixed => self::seeking( $response, $request, array( 'GET', 'HEAD' ) ), PHP_INT_MIN, 3 );
+		add_filter( 'rest_request_after_callbacks', array( self::class, 'sought' ), PHP_INT_MAX );
+		// Core asks once more for the Allow header, whatever the method was.
+		add_filter( 'rest_post_dispatch', static fn ( mixed $response, mixed $server, mixed $request ): mixed => self::seeking( $response, $request ), PHP_INT_MIN, 3 );
+		add_filter( 'rest_post_dispatch', array( self::class, 'sought' ), PHP_INT_MAX );
+		add_action(
+			'wp_before_execute_ability',
+			static function ( mixed $name ): void {
+				self::$seeking = 'core/users-query' === $name;
+			},
+			PHP_INT_MAX
+		);
+		add_filter( 'wp_ability_execute_result', array( self::class, 'sought' ), PHP_INT_MIN );
 		add_action( 'pre_user_query', array( self::class, 'authors' ), PHP_INT_MAX );
 		add_filter( 'get_usernumposts', array( self::class, 'author_total' ), PHP_INT_MAX, 4 );
 		add_filter( 'rest_prepare_nav_menu_item', array( self::class, 'menu_item' ), PHP_INT_MAX, 2 );
@@ -142,6 +157,17 @@ final class Listings {
 		// So does the comment form's handler, which says whether comments are closed.
 		add_action( 'comment_closed', array( self::class, 'comment_on' ), PHP_INT_MIN );
 		add_action( 'pre_comment_on_post', array( self::class, 'comment_on' ), PHP_INT_MIN );
+		// And XML-RPC, which takes an ID or an address.
+		add_action(
+			'xmlrpc_call',
+			static function ( mixed $method, mixed $args = null ): void {
+				if ( 'wp.newComment' === $method ) {
+					self::comment_on( is_numeric( $args[3] ) ? $args[3] : self::named( (string) $args[3] ) );
+				}
+			},
+			PHP_INT_MIN,
+			2
+		);
 		// A rule can filter by rows of the app's own tables, whose writes WordPress's caches don't see.
 		\SpacePress\Extensions::onWritten(
 			static function ( string $op, string $collection ): void {
@@ -166,13 +192,14 @@ final class Listings {
 
 	/** Whether a query made now is part of what a visitor is shown. */
 	private static function rendering(): bool {
-		// WordPress stores the embed it builds in `pre_oembed_result` for every visitor: embed() decides.
-		if ( self::$trusted || doing_filter( 'pre_oembed_result' ) || wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) || get_current_blog_id() !== self::$site ) {
-			return false;
-		}
-
-		return ( self::$answering || null !== Seam::viewer() || Reads::recording() || doing_filter( 'the_content' ) || null !== \WP_Block_Supports::$block_to_render )
+		return self::visited() && ( self::$answering || null !== Seam::viewer() || Reads::recording() || doing_filter( 'the_content' ) || null !== \WP_Block_Supports::$block_to_render )
 			&& true !== Plugin::instance()?->connection()->busy();
+	}
+
+	/** Whether a query made now can be for a visitor at all: not for a job, a command, another site or this class. */
+	private static function visited(): bool {
+		// WordPress stores the embed it builds in `pre_oembed_result` for every visitor: embed() decides.
+		return ! self::$trusted && ! doing_filter( 'pre_oembed_result' ) && ! wp_doing_cron() && ! ( defined( 'WP_CLI' ) && WP_CLI ) && get_current_blog_id() === self::$site;
 	}
 
 	/** @param callable(): mixed $read */
@@ -369,18 +396,23 @@ final class Listings {
 		$page  = max( 1, (int) $query->get( 'paged' ) );
 		$from  = is_numeric( $query->get( 'offset' ) ) ? absint( $query->get( 'offset' ) ) : max( 0, $size ) * ( $page - 1 );
 		$whole = $size <= 0 || ( 0 === $from && count( $posts ) < $size && (int) $query->found_posts <= count( $posts ) );
-		$kept  = $whole ? self::readable( $posts, $sql ) : self::matches( $query, $sql );
+		$first = $whole ? null : self::matches( $query, $sql );
+		$kept  = null === $first ? self::readable( $posts, $sql ) : array_slice( $first, $from, $size );
+		$found = count( $first ?? $kept );
+		if ( null === $first && ! $whole && $found > 0 ) {
+			$found += $from; // The plugin answers once, so this page is all there is to go by.
+		}
 
-		$query->found_posts     = count( $kept );
-		$query->max_num_pages   = $size > 0 ? (int) ceil( count( $kept ) / $size ) : min( 1, count( $kept ) );
+		$query->found_posts     = $found;
+		$query->max_num_pages   = $size > 0 ? (int) ceil( $found / $size ) : min( 1, $found );
 		self::$totals         ??= new \WeakMap();
-		self::$totals[ $query ] = count( $kept );
+		self::$totals[ $query ] = $found;
 
-		return $whole ? $kept : array_slice( $kept, $from, $size );
+		return $kept;
 	}
 
-	/** @return array<mixed> the first readable records the plugin that answers this query finds */
-	private static function matches( \WP_Query $query, string $sql ): array {
+	/** @return ?array<mixed> the first readable records the plugin that answers this query finds, or null when it doesn't answer again */
+	private static function matches( \WP_Query $query, string $sql ): ?array {
 		$vars = $query->query_vars;
 		$kept = $seen = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Two empty lists.
 		$want = max( self::MATCHES, (int) $query->get( 'posts_per_page' ) );
@@ -407,7 +439,7 @@ final class Listings {
 			$query->query_vars = $vars;
 		}
 
-		return array_slice( $kept, 0, $want );
+		return array() === $seen ? null : array_slice( $kept, 0, $want );
 	}
 
 	/** `found_posts`, last: for a query of ids WordPress counts a plugin's answer itself, by another query's rows. */
@@ -587,15 +619,34 @@ final class Listings {
 		return null === $missing ? $response : new \WP_Error( $missing[0], $missing[1], array( 'status' => 404 ) );
 	}
 
+	/**
+	 * Core's users routes start to look for authors: to them, one of hidden records alone is none. Other
+	 * REST routes see every row, as for posts.
+	 *
+	 * @param ?list<string> $methods the methods it is for, or null for all
+	 */
+	private static function seeking( mixed $response, mixed $request, ?array $methods = null ): mixed {
+		self::$seeking = $request instanceof \WP_REST_Request && 1 === preg_match( '#^/wp/v2/users(/|$)#i', $request->get_route() ) && ( null === $methods || in_array( $request->get_method(), $methods, true ) );
+
+		return $response;
+	}
+
+	/** They are done. */
+	public static function sought( mixed $response ): mixed {
+		self::$seeking = false;
+
+		return $response;
+	}
+
 	/** `pre_user_query`: where core lists the authors of published records, of ones the reader may open. */
 	public static function authors( \WP_User_Query $query ): void {
 		global $wpdb;
 		$types = $query->get( 'has_published_posts' );
-		if ( ! $types || is_admin() ) {
+		if ( ! $types ) {
 			return;
 		}
 		$types = true === $types ? array_values( get_post_types( array( 'public' => true ) ) ) : array_values( (array) $types );
-		$sql   = self::condition( 'sp_by', $types, true );
+		$sql   = self::condition( 'sp_by', $types, self::$seeking && self::visited() );
 		if ( '' !== $sql ) {
 			$query->query_where .= " AND {$wpdb->users}.ID IN (SELECT sp_by.post_author FROM {$wpdb->posts} sp_by WHERE sp_by.post_status = 'publish' AND " . $wpdb->prepare( 'sp_by.post_type IN (' . implode( ',', array_fill( 0, count( $types ), '%s' ) ) . ')', $types ) . "$sql)"; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- One placeholder for each type.
 		}
@@ -604,7 +655,7 @@ final class Listings {
 	/** `get_usernumposts`: how many of an author's records the reader may open. */
 	public static function author_total( mixed $count, mixed $user = 0, mixed $types = 'post', mixed $public_only = false ): mixed {
 		global $wpdb;
-		$sql = is_admin() ? '' : self::condition( 'sp_by', array_values( (array) $types ), true );
+		$sql = self::condition( 'sp_by', array_values( (array) $types ), self::$seeking && self::visited() );
 
 		return '' === $sql ? $count : (string) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} sp_by " . get_posts_by_author_sql( $types, true, (int) $user, (bool) $public_only ) . $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Core's own condition and the compiled one.
 	}

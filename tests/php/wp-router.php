@@ -128,10 +128,10 @@ if ( ( 'GET' === $method || 'HEAD' === $method ) && ! str_contains( $decoded, '.
 		}
 	}
 }
-// wp-login.php, wp-trackback.php and wp-admin's screens run as their own files, as a web server runs them: they boot
+// wp-login.php, xmlrpc.php, wp-trackback.php and wp-admin's screens run as their own files, as a web server runs them: they boot
 // through wp-load.php, which needs a wp-config.php, so they run from the site's WP-CLI root (core
 // linked in, with a wp-config.php that defines this site).
-if ( preg_match( '#^/(wp-login\.php|wp-trackback\.php(?=/|$)|wp-admin/(?:[a-z0-9-]+\.php)?)(?:$|(?<=trackback\.php)/)#', $path, $m ) === 1 ) {
+if ( preg_match( '#^/(wp-login\.php|xmlrpc\.php|wp-trackback\.php(?=/|$)|wp-admin/(?:[a-z0-9-]+\.php)?)(?:$|(?<=trackback\.php)/)#', $path, $m ) === 1 ) {
 	require __DIR__ . '/wp.php';
 	$root = wpCliRoot( $dir );
 	$file = 'wp-admin/' === $m[1] ? 'wp-admin/index.php' : $m[1];

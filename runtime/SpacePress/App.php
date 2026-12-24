@@ -134,15 +134,15 @@ final class App {
 
 	/**
 	 * Run a matched route in one transaction. `$user` is the resolved caller (null: anonymous);
-	 * a `signature` route verifies the raw body instead and always runs anonymously. A GET or HEAD
-	 * route's transaction starts at its first write (Db::reading()): most only read.
+	 * a `signature` route verifies the raw body instead and always runs anonymously. The transaction
+	 * of a GET, HEAD or OPTIONS route starts at its first write (Db::reading()): most only read.
 	 *
 	 * @return array{int, array<string, string>, string|\Closure}
 	 */
 	public function serveRoute( array $match, string $method, string $path, string $query, string $body, array $headers, ?array $user, string $url ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.matchFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$headers = array_change_key_case( $headers, CASE_LOWER );
 		try {
-			$run      = in_array( $method, array( 'GET', 'HEAD' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
+			$run      = in_array( $method, array( 'GET', 'HEAD', 'OPTIONS' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
 			$response = $run(
 				function () use ( $match, $method, $path, $query, $body, $headers, $user, $url ): array {
 					$route  = $match['route'];

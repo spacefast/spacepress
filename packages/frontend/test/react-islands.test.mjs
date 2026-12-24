@@ -433,14 +433,16 @@ test('code outside the app folder uses the project\'s own names, and images can 
   await writeFile(path.join(root, 'parts/data.json'), '"TOPSECRET"');
   await mkdir(path.join(root, 'parts/data'));
   await writeFile(path.join(root, 'parts/data/index.ts'), 'export default "checked";');
-  await writeFile(path.join(root, 'parts/worker.ts'), 'import { Db } from "./db"; import data from "@parts/data"; self.onmessage = (event: MessageEvent<Db>) => postMessage(data);');
-  await writeFile(path.join(root, 'parts/word.ts'), 'import { Db } from "./db"; import data from "@parts/data"; export interface Word { text: string; db?: Db }\nexport const word: Word = { text: data }; export const start = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }); export const raw = new URL("./raw.cts", import.meta.url).href;\nif (typeof document !== "undefined") start();');
+  await writeFile(path.join(root, 'parts/worker.ts'), 'import { Db } from "./db"; import data from "@parts/data"; self.onmessage = (event: MessageEvent<Db>) => postMessage([data, new URL("./tiny.cts", import.meta.url).href]);');
+  await writeFile(path.join(root, 'parts/word.ts'), 'import { Db } from "./db"; import data from "@parts/data"; export interface Word { text: string; db?: Db }\nexport const word: Word = { text: data }; export const start = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }); export const raw = [new URL("./raw.cts", import.meta.url).href, new URL("./small", import.meta.url).href];\nif (typeof document !== "undefined") start();');
+  await writeFile(path.join(root, 'parts/small.ts'), '// small');
+  await writeFile(path.join(root, 'parts/tiny.cts'), '// tiny');
   await writeFile(path.join(root, 'parts/raw.cts'), `// ${'x'.repeat(9000)}`);
   process.env.SP_FRONTEND_LOADED = path.join(root, 'loaded.txt');
   try { assert.match(await draw('next'), /checked object 15x18/); } finally { delete process.env.SP_FRONTEND_LOADED; }
   const real = await realpath(root);
   const loaded = new Set((await readFile(path.join(root, 'loaded.txt'), 'utf8')).split('\n').map((file) => path.relative(real, file).split(path.sep).join('/')));
-  for (const file of ['sp/components/View.tsx', 'parts/Hero.tsx', 'parts/word.ts', 'parts/worker.ts', 'parts/raw.cts', 'parts/data/index.ts', 'lib/link.tsx', 'public/logo.svg']) assert.ok(loaded.has(file), `${file} in ${[...loaded].filter((name) => !name.includes('node_modules'))}`);
+  for (const file of ['sp/components/View.tsx', 'parts/Hero.tsx', 'parts/word.ts', 'parts/worker.ts', 'parts/raw.cts', 'parts/small.ts', 'parts/tiny.cts', 'parts/data/index.ts', 'lib/link.tsx', 'public/logo.svg']) assert.ok(loaded.has(file), `${file} in ${[...loaded].filter((name) => !name.includes('node_modules'))}`);
   assert.ok(!loaded.has('parts/db.ts') && !loaded.has('parts/data.json'));
   const out = path.join(root, 'public/spacepress-islands');
   for (const file of await readdir(out, { recursive: true })) if (/\.js$/.test(file)) assert.doesNotMatch(await readFile(path.join(out, file), 'utf8'), /TOPSECRET/);

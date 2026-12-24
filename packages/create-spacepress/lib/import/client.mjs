@@ -212,15 +212,20 @@ export function browserModule(plan, file, { prepare } = {}) {
     if (dropped.has(node)) return false;
     if (posix.dirname(here) !== posix.dirname(file) && (node.source ?? (node.callee?.type === 'Import' ? node.arguments[0] : undefined))?.type === 'TemplateLiteral' && /^\.{1,2}\//.test((node.source ?? node.arguments[0]).quasis[0].value.cooked) && (node.source ?? node.arguments[0]).expressions.length) plan.block(at(node), `this works out which file to load, and the import moves this file to ${here}. Move that code to a file outside pages/`);
     if (node.type === 'CallExpression' && node.callee.name === 'require') plan.block(at(node), 'browser code loads this with require(). Use import instead');
-    if (node.type === 'TSImportEqualsDeclaration' && node.moduleReference.type === 'TSExternalModuleReference' && node.importKind !== 'type') plan.block(at(node), 'browser code loads this with require(). Use import instead');
+    if (node.type === 'TSImportEqualsDeclaration' && node.moduleReference.type === 'TSExternalModuleReference' && node.importKind !== 'type' && [...uses(module.program).found].some((use) => use.name === node.id.name && !use.type && use.parent !== node)) plan.block(at(node), 'browser code loads this with require(). Use import instead');
     // `new Worker(new URL("../lib/w.js", import.meta.url))`
-    if (node.type === 'NewExpression' && node.callee.name === 'URL' && fixedText(node.arguments[0]) !== undefined && !/^([a-z][\w+.-]*:|\/)/i.test(fixedText(node.arguments[0])) && node.arguments[1] && /^import\.meta\.url$/.test(module.text.slice(node.arguments[1].start, node.arguments[1].end))) {
+    if (node.type === 'NewExpression' && node.callee.name === 'URL' && /^(?!#|\?|\/\/|[a-z][\w+.-]*:)./is.test(fixedText(node.arguments[0]) ?? '') && node.arguments[1] && /^import\.meta\.url$/.test(module.text.slice(unwrap(node.arguments[1]).start, unwrap(node.arguments[1]).end))) {
       const [first] = node.arguments;
       const [, path, query] = /^([^?#]*)(.*)$/s.exec(fixedText(first));
-      const target = posix.join(posix.dirname(file), path);
+      const target = path.startsWith('/') ? path.slice(1) : posix.join(posix.dirname(file), path);
+      // The build also finds a file without its extension, by an alias or from the project's root.
+      const found = project.has(target) && !path.startsWith('/') ? undefined : [target, path].map((one) => project.locate(file, one)).find((one) => one && isCode(one));
+      if (found) { plan.block(at(node), `the browser gets ${found} by this address. Write it as a relative path with its extension, so the import can check that file`); return false; }
+      if (path.startsWith('/')) return false;
       if (!project.has(target)) { if (here !== file) edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), target)) + query)); return false; }
       if (isCode(target)) browserModule(plan, target);
       const to = isCode(target) ? place(plan, target) : placeAsset(plan, target);
+      if (!isCode(target)) plan.addressed.add(target);
       if (here !== file || to !== target) edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), to)) + query));
       return false;
     }

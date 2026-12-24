@@ -42,7 +42,7 @@ function planOnce(root, forced, version, unchecked, react, still, named) {
   const notes = new Map();
   const state = {
     project, forced, version, unchecked, react, still, live: new Set(), native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
-    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), stands: new Set(), names: new Map(), serverCode: new Map(), bodyClasses: [], routes: [],
+    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), stands: new Set(), addressed: new Set(), names: new Map(), serverCode: new Map(), bodyClasses: [], routes: [],
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
@@ -218,7 +218,8 @@ function removable(state) {
     const file = queue.pop();
     for (const target of mentions(state, file)) keep(file, target);
     if (!state.browser.has(file)) for (const target of named(state, file, remove)) keep(file, target);
-    else for (const target of project.module(file).matches) keep(file, target);
+    // A page that moves to another folder may name none, and its loader's files have been carried over.
+    else if (dirname(place(state, file)) === dirname(file)) for (const target of project.module(file).matches) keep(file, target);
     if (isStyle(file)) for (const [, path] of project.read(file).matchAll(/["'(]([^"'()\s]+\.\w+)["')]/g)) { const target = project.locate(file, path.startsWith('.') ? path : `./${path}`); if (target) keep(file, target); }
   }
   return [...remove];
@@ -387,6 +388,7 @@ export function strangers(state, stage, loaded) {
     ...[...state.browser.keys()].map((file) => place(state, file)),
     // What the import wrote for the browser itself.
     ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', 'sp/app/active-links.client.ts', ...[...state.islands.values()].map((item) => item.file),
+    ...state.addressed,
   ]);
   const named = new Set();
   // A data file counts when browser code names it, from its new place too. Code has to be in the list above.

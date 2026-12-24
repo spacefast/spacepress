@@ -1241,7 +1241,7 @@ function browserOnly() {
 
 // One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
 async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
-  const loaded = process.env.SP_FRONTEND_LOADED;
+  const loaded = process.env.SP_FRONTEND_LOADED && loadedFiles(process.env.SP_FRONTEND_LOADED);
   await build({
     root,
     configFile: false,
@@ -1249,9 +1249,9 @@ async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
     base: './',
     publicDir: false,
     envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins, browserOnly(), loaded && loadedFiles(root, loaded)],
+    plugins: [tailwind(), ...plugins, browserOnly(), loaded?.plugin],
     // Vite builds a worker on its own, without the plugins above.
-    worker: { plugins: () => [projectNames(root, appDir), loaded && loadedFiles(root, loaded)] },
+    worker: { plugins: () => [projectNames(root, appDir), loaded?.plugin] },
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
     css: cssModules(root),
     resolve: frontendResolve(root),
@@ -1259,6 +1259,7 @@ async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
       outDir: output,
       manifest: true,
       reportCompressedSize: false,
+      ...(loaded ? { assetsInlineLimit: loaded.inlined } : {}),
       rolldownOptions: {
         input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])),
         // Reads only the files behind the names a page imports from a package without side effects, as

@@ -1849,6 +1849,17 @@ test('code the build bundled and the import never checked stops the import', asy
   // A file given to visitors by its address is checked too, however that address is written.
   for (const address of ['"../lib/db.cjs"', '`../lib/db.cjs`', '"../lib/db.cjs?v=1"']) assert.match(reasons(plan(await app(t, { 'lib/db.cjs': 'module.exports = require("node:fs");', 'parts/menu.tsx': `"use client"; export function Menu() { return <p>{String(new URL(${address}, import.meta.url))}</p>; }`, 'app/page.tsx': page }))), /lib\/db\.cjs:1 browser code loads this with require/, address);
   assert.match(reasons(plan(await app(t, { 'lib/k.ts': 'import fs = require("node:fs"); export const k = () => fs.readFileSync("k", "utf8");', 'parts/menu.tsx': '"use client"; import { k } from "../lib/k"; export function Menu() { return <p>{k()}</p>; }', 'app/page.tsx': page }))), /lib\/k\.ts:1 browser code loads this with require/);
+  const linked = async (address, more = {}) => plan(await app(t, { 'tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./*"]}}}', 'lib/w.ts': 'export const w = 1;', 'lib/d.json': '{}', 'parts/menu.tsx': `"use client"; export function Menu() { return <p>{String(new URL(${address}))}</p>; }`, 'app/page.tsx': page, ...more }));
+  for (const address of ['"../lib/w", import.meta.url', '"/lib/w.ts", import.meta.url', '"@/lib/w.ts", import.meta.url', '"../lib/w?inline", import.meta.url as string']) assert.match(reasons(await linked(address)), /parts\/menu\.tsx:1 the browser gets lib\/w\.ts by this address/, address);
+  for (const address of ['"../lib/w.ts", import.meta.url as string', '"https://a.test/lib/w.ts", import.meta.url', '"/nothing/here", import.meta.url', '"#x", import.meta.url', '"?a=1", import.meta.url', '"../lib/d.json", import.meta.url']) assert.deepEqual((await linked(address)).blocks, [], address);
+  assert.equal(at(await linked('"../lib/w.ts", import.meta.url as string'), 'lib/w.ts'), undefined);
+  assert.equal(at(await linked('"../lib/d.json", import.meta.url'), 'lib/d.json'), undefined);
+  // A type taken with require() is gone from the build.
+  assert.deepEqual((await linked('"#x", import.meta.url', { 'parts/menu.tsx': '"use client"; import db = require("../lib/db"); export function Menu({ d }: { d?: db.Db }) { return <p>{String(d)}</p>; }', 'lib/db.ts': 'export class Db {}' })).blocks, []);
+  // Two pages share a file, one of them only on the server. It goes with the page that moves.
+  const shared = plan(await app(t, { 'pages/lang/en.json': '{}', 'pages/a.tsx': 'import en from "./lang/en.json"; export default function A() { return <p>{String(en)}</p>; }', 'pages/b.tsx': 'export default function B() { return <p>x</p>; } export async function getStaticProps({ locale }: any) { return { props: { a: (await import(`./lang/${locale}.json`)).default } }; }' }));
+  assert.deepEqual(shared.blocks, []);
+  assert.ok(shared.remove.includes('pages/lang/en.json') && shared.copies.get('src/pages/lang/en.json') === 'pages/lang/en.json', shared.remove.join());
   // What a followed file imports is unknown until that file is checked, so the followed ones come first.
   const chain = await many({ 'parts/views/a.tsx': 'import { f } from "../../lib/f"; export default function A() { return <p>{f}</p>; }', 'lib/f.ts': 'export const f = 1;', 'lib/g.ts': 'export const g = 1;' });
   assert.deepEqual(strangers(plan(chain), '/stage', '/stage/lib/f.ts\n/stage/lib/g.ts\n/stage/parts/views/a.tsx').follow, ['parts/views/a.tsx']);

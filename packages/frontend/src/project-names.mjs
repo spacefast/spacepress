@@ -1,5 +1,5 @@
-import { appendFile, readFile } from 'node:fs/promises';
-import { existsSync, readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { appendFileSync, existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { normalizePath } from 'vite';
 import { ResolverFactory, resolveTsconfig } from 'rolldown/experimental';
@@ -180,18 +180,19 @@ function sideways(tiff) {
 // `verbatimModuleSyntax`, here or in a folder above, would keep it and bundle the server code behind it.
 export const reactTypes = () => reactApp() ? { typescript: { onlyRemoveTypeImports: false } } : {};
 
-/** Tells `create-spacepress --import` which files the browser build read, so none goes to visitors unchecked. */
-export function loadedFiles(root, file) {
+/**
+ * Tells `create-spacepress --import` which files the browser build read, so none goes to visitors unchecked. A module is
+ * one, and so is a file that `new URL("./file", import.meta.url)` hands over as it is: Vite asks `inlined` about each.
+ */
+export function loadedFiles(file) {
+  const add = (names) => appendFileSync(file, names.map((name) => `${name}\n`).join(''));
   return {
-    name: 'spacepress:loaded-files',
-    async buildEnd() {
-      const names = [...this.getModuleIds()].map((id) => (id.startsWith(prefix) ? id.slice(prefix.length, -'.mjs'.length) : id.replace(/^\0/, '')).split('?')[0]).filter((id) => path.isAbsolute(id));
-      await appendFile(file, `${names.join('\n')}\n`);
-    },
-    // `new URL("./file", import.meta.url)` hands the file to visitors as it is, without loading it as a module.
-    async generateBundle(_, bundle) {
-      const names = Object.values(bundle).flatMap((item) => item.type === 'asset' ? item.originalFileNames ?? [] : []);
-      if (names.length) await appendFile(file, `${names.map((name) => path.resolve(root, name)).join('\n')}\n`);
+    inlined: (name) => { add([name]); return undefined; },
+    plugin: {
+      name: 'spacepress:loaded-files',
+      buildEnd() {
+        add([...this.getModuleIds()].map((id) => (id.startsWith(prefix) ? id.slice(prefix.length, -'.mjs'.length) : id.replace(/^\0/, '')).split('?')[0]).filter((id) => path.isAbsolute(id)));
+      },
     },
   };
 }

@@ -1494,8 +1494,7 @@ impl<'p> Analyzer<'p> {
             for v in &arg_vals {
                 self.taint_val(v);
             }
-            let vc = self.eval_expr(callee);
-            self.taint_val(&vc);
+            self.taint_callee(callee);
             return Val::Other;
         }
 
@@ -1508,8 +1507,7 @@ impl<'p> Analyzer<'p> {
             {
                 return self.call_local_fn(&lf.func, lf.decl_scope, arg_vals);
             }
-            let vc = self.eval_expr(callee);
-            self.taint_val(&vc);
+            self.taint_callee(callee);
             return Val::Other;
         }
 
@@ -1526,12 +1524,21 @@ impl<'p> Analyzer<'p> {
         }
 
         // Unknown / external / builtin / JS-module / client-island callee: BAIL OUT on all tracked args!
-        let vc = self.eval_expr(callee);
-        self.taint_val(&vc);
+        self.taint_callee(callee);
         for v in &arg_vals {
             self.taint_val(v);
         }
         Val::Other
+    }
+
+    /// The function a call can't follow escapes. A method's receiver was evaluated before the
+    /// arguments and holds no query, so neither does the method. Evaluating it again would double
+    /// the work for every call in a chain (`text.trim().replace(...).replace(...)`).
+    fn taint_callee(&mut self, callee: &Expr) {
+        if !matches!(callee.kind, ExprKind::Member { .. }) {
+            let v = self.eval_expr(callee);
+            self.taint_val(&v);
+        }
     }
 
     fn eval_and_taint_args(&mut self, args: &[ArrEl]) {

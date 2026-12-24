@@ -859,3 +859,69 @@ export default async function Home() {
         calls[3]
     );
 }
+
+/// Every call in a method chain is the receiver of the next one. The pass once read each receiver
+/// twice, so its work doubled with every call and an ordinary run of `.replace()` never finished.
+#[test]
+fn long_method_chains_are_read_once() {
+    let calls: String = (0..60).map(|i| format!(".replace(\"{i}\", \"x\")")).collect();
+    let page = format!(
+        r#"
+import {{ db }} from "spacepress/server";
+
+export default async function Home() {{
+  const posts = await db.posts.list({{ limit: 5 }});
+  return <main>{{posts.map((p) => <h2>{{p.title{calls}}}</h2>)}}</main>;
+}}
+"#
+    );
+    let (done, built) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let php = build_php(&[("spacepress.config.ts", BASE_CONFIG), ("sp/app/page.tsx", &page)]);
+            let _ = done.send(php);
+        })
+        .unwrap();
+    let php = built
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("a page with 60 chained calls compiles");
+    let calls = seam_calls(&php);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    // The column read at the start of the chain is still the one the query keeps.
+    assert!(calls[0].1.contains("'title'"), "{calls:?}");
+    assert!(!calls[0].1.contains("'body'"), "{calls:?}");
+}
+
+/// A helper called through its own method runs after the arguments, so it can read rows one of
+/// them has just stored. Those queries must keep every column the helper reads.
+#[test]
+fn a_helper_called_as_a_receiver_keeps_columns_of_rows_its_arguments_assign() {
+    for call in [
+        "read.call(undefined, (rows = await db.posts.list({ limit: 2 })).length)",
+        "({ read }).read((rows = await db.posts.list({ limit: 2 })).length)",
+        "[1].map(read).concat(String((rows = await db.posts.list({ limit: 2 })).length)).join(\"-\")",
+    ] {
+        let page = format!(
+            r#"
+import {{ db }} from "spacepress/server";
+
+export default async function Home() {{
+  let rows = await db.posts.list({{ limit: 1 }});
+  const read = (_: number) => rows.map((p) => p.excerpt).join(",");
+  const text = {call};
+  return <main>{{text}}</main>;
+}}
+"#
+        );
+        let php = build_php(&[("spacepress.config.ts", BASE_CONFIG), ("sp/app/page.tsx", &page)]);
+        let calls = seam_calls(&php);
+        assert_eq!(calls.len(), 2, "{call}: {calls:?}");
+        for (_, args) in calls {
+            assert!(
+                !args.contains("'columns'") || args.contains("'excerpt'"),
+                "{call}: {args}"
+            );
+        }
+    }
+}

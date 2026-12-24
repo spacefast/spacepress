@@ -235,3 +235,33 @@ export function exportPassphrase() {
 export function legacyEncryptedKey(input) {
   try { return createPrivateKey({ key: input.pem, passphrase: "secret" }).type; } catch { return "refused"; }
 }
+
+export function encryptedExports() {
+  const written = [rsaPrivate, ecPrivate, edPrivate].map((plain) => {
+    const key = createPrivateKey(plain);
+    return ["aes-128-cbc", "aes-192-cbc", "AES-256-CBC", "aes256", "des-ede3-cbc"].flatMap((cipher) => [
+      [key.export({ ...pem("pkcs8"), cipher, passphrase: "secret" }), "secret"],
+      [key.export({ ...pem("pkcs8"), cipher, passphrase: "" }), ""],
+    ]).concat([
+      [key.export({ ...pem("pkcs8"), cipher: "aes-256-cbc", passphrase: Buffer.from("a\0b") }), "a\0b"],
+      [key.export({ ...pem("pkcs8"), cipher: "aes-256-cbc", passphrase: "736563726574", encoding: "hex" }), "secret"],
+      [key.export({ ...pem("pkcs8"), cipher: "aes-256-cbc", passphrase: "p".repeat(1024) }), "p".repeat(1024)],
+    ]);
+  });
+  const pair = generateKeyPairSync("ec", { namedCurve: "P-256", publicKeyEncoding: pem("spki"), privateKeyEncoding: { ...der("pkcs8"), cipher: "aes-256-cbc", passphrase: "secret" } });
+  const opened = createPrivateKey({ key: pair.privateKey, ...der("pkcs8"), passphrase: "secret" });
+  return { written, pair: [pair.publicKey, pair.privateKey.toString("base64")], opens: createPublicKey(opened).equals(createPublicKey(pair.publicKey)) };
+}
+
+export function encryptedExportErrors() {
+  const key = createPrivateKey(rsaPrivate), ec = createPrivateKey(ecPrivate), both = { cipher: "aes-256-cbc", passphrase: "secret" };
+  return [
+    caught(() => key.export({ ...pem("pkcs8"), passphrase: "secret" })), caught(() => key.export({ ...pem("pkcs8"), cipher: "aes-256-cbc" })),
+    caught(() => key.export({ ...pem("pkcs8"), cipher: null, passphrase: "secret" })), caught(() => key.export({ ...pem("pkcs8"), ...both, passphrase: null })),
+    caught(() => key.export({ ...pem("pkcs8"), ...both, passphrase: 1 })), caught(() => key.export({ ...pem("pkcs8"), ...both, cipher: 1 })),
+    caught(() => key.export({ ...pem("pkcs8"), ...both, cipher: "nope" })), caught(() => key.export({ ...jwk, ...both })),
+    caught(() => key.export({ ...der("pkcs1"), ...both })), caught(() => ec.export({ ...der("sec1"), ...both })),
+    key.export({ ...pem("pkcs8"), cipher: null }) === key.export(pem("pkcs8")), key.export({ ...jwk, cipher: "aes-256-cbc" }).kty,
+    createPublicKey(rsaPublic).export({ ...pem("spki"), ...both }) === createPublicKey(rsaPublic).export(pem("spki")),
+  ];
+}

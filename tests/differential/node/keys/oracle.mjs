@@ -81,6 +81,22 @@ export function check(name, input, expected, actual) {
       // SpacePress doesn't read the PEM format with Proc-Type and DEK-Info headers.
       assert.deepEqual([expected, actual], ["private", "refused"]);
       break;
+    case "encryptedExports": {
+      // The text differs each time, so Node opens what PHP wrote, and only with the passphrase.
+      assert.equal(actual.written.flat().length, expected.written.flat().length);
+      for (const [index, plain] of [rsaPrivate, ecPrivate, edPrivate].entries()) {
+        for (const [text, passphrase] of actual.written[index]) {
+          assert.match(text, /^-----BEGIN ENCRYPTED PRIVATE KEY-----\n/);
+          assert.equal(createPrivateKey({ key: text, passphrase }).equals(createPrivateKey(plain)), true);
+          assert.throws(() => createPrivateKey({ key: text, passphrase: "wrong" }));
+        }
+      }
+      const [publicKey, der] = actual.pair;
+      const key = createPrivateKey({ key: from64(der), format: "der", type: "pkcs8", passphrase: "secret" });
+      assert.equal(createPublicKey(key).equals(createPublicKey(publicKey)), true);
+      assert.equal(actual.opens, true);
+      break;
+    }
     default:
       assert.deepEqual(actual, expected);
   }

@@ -2675,8 +2675,12 @@ fn crypto_literals_that_always_fail_are_build_hints() {
             "public exponent 65537",
         ),
         (
-            "c.generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 's' } })",
-            "can't export an encrypted private key",
+            "c.generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-gcm', passphrase: 's' } })",
+            "no cipher for exported keys `aes-256-gcm`; did you mean `aes-256-cbc`?",
+        ),
+        (
+            "c.generateKeyPairSync('ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'sec1', format: 'pem', cipher: 'aes-256-cbc', passphrase: 's' } })",
+            "can't encrypt an exported `sec1` key; use the type `pkcs8`",
         ),
         (
             "await crypto.subtle.digest('SHA265', k)",
@@ -2722,7 +2726,6 @@ fn crypto_literals_that_always_fail_are_build_hints() {
         let named = message.split('`').nth(1).unwrap_or(message.split(' ').next().unwrap());
         let named = match named {
             "public" => "3",
-            "can't" => "aes-256-cbc",
             name => name,
         };
         assert!(literal.starts_with(named), "{call}: {hint}");
@@ -2743,6 +2746,7 @@ fn crypto_literals_that_always_fail_are_build_hints() {
         // Options the operation ignores.
         "c.createCipheriv('aes-256-cbc', k, k, { authTagLength: 7 }); c.publicEncrypt({ key: 'key', padding: 1, oaepHash: 'sha265' }, k)",
         "await crypto.subtle.sign({ name: 'HMAC', hash: 'SHA265' }, k, k)",
+        "c.generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'AES-256-CBC', passphrase: 's' } })",
         "await crypto.subtle.encrypt({ name: 'AES-GCM', iv: k, tagLength: 128.5 }, k, k)",
         "await crypto.subtle.digest({ name: 'sha-256' }, k); await crypto.subtle.generateKey({ name: 'hmac', hash: { name: 'SHA-1' } }, true, ['sign'])",
     ]);

@@ -294,7 +294,7 @@ AES-128 and AES-256 in CBC and GCM modes. A GCM decipher releases bytes at final
 
 ### node-crypto-keys
 
-KeyObject imports and exports RSA, P-256, P-384, and Ed25519 keys. RSA key generation supports up to 4096 bits and uses public exponent 65537. OpenSSL 3.2 or later is required for PKCS#1 v1.5 private decryption. Private keys protected by a passphrase import from encrypted PEM and DER, except the legacy PEM format with Proc-Type and DEK-Info headers. For Ed25519 this needs PHP built with OpenSSL 3 or later. Encrypted private key exports and custom OAEP labels are unavailable.
+KeyObject imports and exports RSA, P-256, P-384, and Ed25519 keys. RSA key generation supports up to 4096 bits and uses public exponent 65537. OpenSSL 3.2 or later is required for PKCS#1 v1.5 private decryption. Private keys protected by a passphrase import from encrypted PEM and DER, except the legacy PEM format with Proc-Type and DEK-Info headers. For Ed25519 this needs PHP built with OpenSSL 3 or later. Private keys export encrypted as PKCS#8 with AES-CBC or des-ede3-cbc and a passphrase of up to 1,024 bytes. Custom OAEP labels are unavailable.
 
 [Test `node_keys_match_node_through_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 

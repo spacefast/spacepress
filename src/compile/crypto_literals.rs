@@ -50,6 +50,7 @@ const CIPHERS: &[&str] = &[
     "aes256",
     "aes128",
 ];
+const EXPORT_CIPHERS: &[&str] = &["aes-256-cbc", "aes-192-cbc", "aes-128-cbc", "des-ede3-cbc"];
 const CURVES: &[&str] = &["P-256", "P-384", "prime256v1", "secp384r1"];
 const KEY_TYPES: &[&str] = &["rsa", "ec", "ed25519"];
 const WEB_HASHES: &[&str] = &["SHA-256", "SHA-384", "SHA-512", "SHA-1"];
@@ -174,14 +175,25 @@ fn key_pair(kind: Option<&Expr>, options: Option<&Expr>) -> Result<()> {
             "remove `publicExponent`",
         );
     }
-    match option(option(options, "privateKeyEncoding"), "cipher") {
-        Some(e) if matches!(e.kind, ExprKind::Str(_)) => err_help(
-            e.span,
-            "SpacePress can't export an encrypted private key",
-            "export it without `cipher` and `passphrase`, and encrypt the result with createCipheriv(\"aes-256-gcm\", ...)",
-        ),
-        _ => Ok(()),
+    let encoding = option(options, "privateKeyEncoding");
+    // Without `format: "pem"` or `"der"` the cipher may not be read.
+    if !matches!(text(option(encoding, "format")), Some("pem" | "der")) {
+        return Ok(());
     }
+    let cipher = option(encoding, "cipher");
+    if let (Some(_), Some(e), Some(kind @ ("pkcs1" | "sec1"))) =
+        (text(cipher), option(encoding, "type"), text(option(encoding, "type")))
+    {
+        return err_help(
+            e.span,
+            format!("SpacePress can't encrypt an exported `{kind}` key"),
+            "use the type `pkcs8`",
+        );
+    }
+    name(cipher, "cipher for exported keys", EXPORT_CIPHERS, |text| {
+        let text = text.to_lowercase();
+        EXPORT_CIPHERS.contains(&text.as_str()) || ["aes128", "aes192", "aes256", "des3"].contains(&text.as_str())
+    })
 }
 
 /// A GCM tag length in units of `1 / unit` bytes: Node counts bytes, Web Crypto counts bits and drops a

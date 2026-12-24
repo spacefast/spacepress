@@ -182,7 +182,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		$posts  = $GLOBALS['wpdb']->posts;
 		$index  = '';
 		// The index knows no excluded words (`-word`): with one, WordPress's search answers alone.
-		$asks   = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && 1 !== preg_match( '/(?:^|[\s",+])-[^\s",+]/', $request['search'] ) && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
+		$asks = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && 1 !== preg_match( '/(?:^|[\s",+])-[^\s",+]/', $request['search'] ) && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
 		foreach ( $asks ? $this->native : array() as $type => $kind ) {
 			try {
 				if ( KindUrls::patternReadable( $this->plugin->schema->collection( $kind ), $viewer ) ) {

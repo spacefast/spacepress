@@ -301,7 +301,8 @@ foreach ( array( 'post', 'sp_notes' ) as $type ) {
 		eq( "$type: a draft '$title' publishes, and a taken address is made unique", array_slice( $publish( "$route/$draft", array( 'status' => 'publish' ) ), 0, 2 ), array( 200, "$want-2" ) );
 	}
 	[$s, $slug, $id] = $publish( $route, array( 'title' => '🎉', 'status' => 'publish' ) );
-	check( "$type: a title with nothing to spell gets the post's id", 201 === $s && str_starts_with( (string) $slug, (string) $id ), array( $s, $slug, $id ) );
+	// WordPress adds a suffix to a post named by a number alone, which could be a year in an address.
+	eq( "$type: a title with nothing to spell gets the post's id", array( $s, $slug ), array( 201, 'post' === $type ? "$id-2" : (string) $id ) );
 	// Trashed, its address is freed; restored, it has it back.
 	wp_trash_post( $id );
 	eq( "$type: a trashed post frees its address", get_post_field( 'post_name', $id ), "{$slug}__trashed" );
@@ -311,8 +312,25 @@ foreach ( array( 'post', 'sp_notes' ) as $type ) {
 	// An imported post keeps the encoded address it has when it is edited.
 	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
 	clean_post_cache( $id );
+	// So do an encoded address and one with an underscore, which the app would not make now.
+	foreach ( array( sanitize_title( '古い投稿' ), 'old_name' ) as $old ) {
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $old ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+		wp_trash_post( $id );
+		eq( "$type: trashed, $old is free", get_post_field( 'post_name', $id ), "{$old}__trashed" );
+		add_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10, 3 );
+		wp_untrash_post( $id );
+		remove_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status' );
+		eq( "$type: restored, it is $old again", array( get_post_status( $id ), get_post_field( 'post_name', $id ) ), array( 'publish', $old ) );
+	}
+	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
 	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
 }
+// SpacePress's own writes keep the name of the file or route they are for.
+$own = \SpacePress\Wp\EditorSave::asSystem( static fn () => wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'My page', 'post_name' => 'my_page', 'post_status' => 'publish' ), true ), 'post' );
+eq( 'a write of SpacePress\'s own keeps its slug', is_int( $own ) ? get_post_field( 'post_name', $own ) : $own, 'my_page' );
+wp_delete_post( (int) $own, true );
 // A post type the app has no collection for is WordPress's own to name.
 register_post_type( 'plain', array( 'public' => false ) );
 $plain = wp_insert_post( array( 'post_type' => 'plain', 'post_title' => '犬の散歩', 'post_status' => 'publish' ), true );

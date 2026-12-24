@@ -94,11 +94,19 @@ final class EditorSave {
 		return true;
 	}
 
+	/** Whether the post is stored under $slug, or was until it was trashed (core then adds `__trashed`). */
+	private static function has_slug( int $id, string $slug ): bool {
+		$stored = get_post_field( 'post_name', $id, 'raw' );
+
+		return $slug === $stored || ( 'trash' === get_post_status( $id ) && wp_truncate_slug( $slug, 191 ) . '__trashed' === $stored );
+	}
+
 	/**
 	 * The slug of a save in WordPress. One WordPress made that isn't a SpacePress slug (percent-encoded
-	 * for `犬の散歩`, or with an underscore) becomes the one the API makes from the same title. A title with
-	 * nothing to spell, like an emoji, gets the post's id, as WordPress gives an untitled post. A slug
-	 * the post already has is its address, so it stays.
+	 * for `犬の散歩`, or with an underscore) is spelled in Latin letters, as the API spells a title. One with
+	 * nothing to spell, like an emoji, becomes the post's id, as WordPress names an untitled post. A slug
+	 * the post already has, or had when it was trashed, is its address, so it stays. SpacePress's own
+	 * writes name their Pages after files and routes, and keep those names.
 	 *
 	 * Native collision resolution must not reveal competing slugs before save authorization.
 	 */
@@ -108,7 +116,8 @@ final class EditorSave {
 		$owner    = null === $plugin ? null : CoreAccess::collection( $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $override && null !== $owner && '' !== $slug && ! \SpacePress\Schema::isSlug( $slug )
 			&& isset( $plugin->schema->collection( $owner )['slug'] )
-			&& ( 0 === $postId || get_post_field( 'post_name', $postId, 'raw' ) !== $slug ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			&& ! self::system_matches( $postType, $postId > 0 ? $postId : null, false ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			&& ( 0 === $postId || ! self::has_slug( $postId, $slug ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$spelled = \SpacePress\Db::slugify( rawurldecode( $slug ) );
 			if ( '' === $spelled && 0 === $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				return ''; // Core asks again once the post has an id.

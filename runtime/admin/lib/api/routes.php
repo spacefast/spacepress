@@ -22,7 +22,7 @@ $sp_admin_routes = array();
  * @param string      $path             The route path (e.g., '/settings/general').
  * @param string|null $content_module   The module ID for the route content (JavaScript module). Can be null for route-only configurations.
  * @param string|null $route_module Optional. The script ID for route configuration (loader, beforeLoad, etc.).
- * @param bool        $before_load  Optional. Whether the route module exports a beforeLoad handler that must run at boot.
+ * @param bool        $before_load  Optional. Whether the route module exports a beforeLoad handler. The module loads with its route either way.
  * @param array|null  $static_data  Optional. Static route data available at boot.
  * @param int|null    $gc_time      Optional. TanStack Router gcTime (milliseconds) for loader cache eviction.
  *                                  SpacePress Admin-only: not present in Gutenberg's routing framework. Remove when migrating to Gutenberg.

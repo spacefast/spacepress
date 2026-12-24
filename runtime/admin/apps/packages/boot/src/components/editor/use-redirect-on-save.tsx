@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useNavigate } from '@wordpress/route';
 import { useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
+import { entityEditorPath } from './entity-path';
 
 /**
  * Hook that redirects to the edit URL when a new post is saved for the first time.
@@ -15,8 +16,7 @@ import { store as coreStore } from '@wordpress/core-data';
  */
 export function useRedirectOnSave(
 	postType: string,
-	postId: string,
-	entityEditorPath: ( postType: string, postId: string ) => string
+	postId: string
 ) {
 	const navigate = useNavigate();
 	const newRecord = useRef< string | null >( null );
@@ -49,5 +49,5 @@ export function useRedirectOnSave(
 				replace: true,
 			} );
 		}
-	}, [ postStatus, postType, postId, navigate, entityEditorPath ] );
+	}, [ postStatus, postType, postId, navigate ] );
 }

@@ -20,6 +20,13 @@ import './popover-compatibility.scss';
 import './legacy-wpds-compatibility.scss';
 import './legacy-admin-ui-bridge.scss';
 
+declare global {
+	interface Window {
+		/** Resolves with the block in view once a prepared editor is shown (runtime/admin/lib/inplace.php). */
+		spPrepared?: Promise< number | null >;
+	}
+}
+
 const { RouterProvider } = unlock( routePrivateApis );
 apiFetch.use( embedPostAuthor );
 
@@ -66,18 +73,6 @@ async function init(
 	// after the embed flag, because embed mode always clears it.
 	configureReturnPath( context );
 
-	// Only import route modules that have beforeLoad handlers (must run at boot).
-	// Other route modules are deferred and lazy-loaded on navigation.
-	routes = await Promise.all(
-		routes.map( async ( routeItem: Route ) => {
-			if ( routeItem.route_module && routeItem.before_load ) {
-				const { route } = await loadAdminModule( routeItem.route_module );
-				return { ...routeItem, ...route };
-			}
-			return routeItem;
-		} )
-	);
-
 	routes.forEach( dispatch( spAdminStore ).registerRoute );
 
 	menuItems.forEach( ( menuItem ) => {
@@ -123,6 +118,14 @@ async function init(
 	}
 	if ( dashboardContext ) {
 		void dispatch( spAdminStore ).setDashboardContext( dashboardContext );
+		// Loaded before its page showed it (runtime/admin/prepare-editor.js): only now is
+		// it known which section the reader was at.
+		const { inplace } = dashboardContext;
+		if ( inplace ) {
+			void window.spPrepared?.then( ( block ) => {
+				if ( block !== null ) void dispatch( spAdminStore ).setDashboardContext( { ...dashboardContext, inplace: { ...inplace, block } } );
+			} );
+		}
 	}
 
 	// We need to apply different view transitions for Safari, because it

@@ -23,7 +23,6 @@ jest.mock( '@spacepress-admin/lazy-editor', () => ( {
 	withEditor: ( component: unknown ) => component,
 	withStylesId: ( component: unknown ) => component,
 } ) );
-jest.mock( '@spacepress-admin/schema', () => ( { entityEditorPath: () => '/types/page/edit/42' } ) );
 jest.mock( '@wordpress/route', () => ( { useLinkProps: () => ( {} ), useNavigate: () => jest.fn() } ) );
 jest.mock( '../use-navigate-to-entity', () => ( { useNavigateToEntity: () => ( {} ) } ) );
 jest.mock( '../use-redirect-on-save', () => ( { useRedirectOnSave: () => {} } ) );

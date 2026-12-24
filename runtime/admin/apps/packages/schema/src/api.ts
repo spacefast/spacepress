@@ -276,13 +276,3 @@ export async function list(
 export function recordPath(c: Collection, row: Row): string {
 	return `/collections/${c.name}/${encodeURIComponent(String(row[c.primaryKey]))}`;
 }
-
-/** Resolve editor navigation through the active SpacePress adapter or the native WordPress routes. */
-export function entityEditorPath(postType: string, postId: string): string {
-	const collection = Object.entries(bootstrap().native).find(
-		([, value]) => value.postType === postType
-	)?.[0];
-	return collection
-		? `/collections/${encodeURIComponent(collection)}/${encodeURIComponent(postId)}`
-		: `/types/${encodeURIComponent(postType)}/edit/${encodeURIComponent(postId)}`;
-}

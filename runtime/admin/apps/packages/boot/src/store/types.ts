@@ -107,8 +107,7 @@ export interface Route {
 	route_module?: string;
 	/**
 	 * Whether the route module exports a beforeLoad handler.
-	 * When true, the route module is imported at boot time (static).
-	 * When false/absent, the route module is lazy-loaded on navigation.
+	 * The module is loaded with its route either way.
 	 */
 	before_load?: boolean;
 	/**

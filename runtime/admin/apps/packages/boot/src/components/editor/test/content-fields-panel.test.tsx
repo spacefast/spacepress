@@ -5,7 +5,6 @@ import { store as editorStore } from '@wordpress/editor';
 import { getPlugin } from '@wordpress/plugins';
 import '../content-fields-panel';
 import { useRedirectOnSave } from '../use-redirect-on-save';
-import { entityEditorPath } from '@spacepress-admin/schema';
 
 
 // Keep the real editor, entity and field draft stores. Stand in for the
@@ -60,7 +59,7 @@ it('shows create fields and validates them against the same Gutenberg auto-draft
 	await dispatch(editorStore).setEditedPost('post', 9);
 	const Panel = getPlugin('spacepress-admin-content-fields').render;
 	function Editor() {
-		useRedirectOnSave('post', '9', entityEditorPath);
+		useRedirectOnSave('post', '9');
 		return <Panel />;
 	}
 	const { rerender } = render(<Editor />);

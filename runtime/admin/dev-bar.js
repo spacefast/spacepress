@@ -25,9 +25,15 @@
 	root.append( style, nav );
 	document.body.append( host );
 
-	function openEditor( url ) {
-		const dialog = document.createElement( 'dialog' );
-		const frame = document.createElement( 'iframe' );
+	/** `prepared` has the frame that prepare-editor.js loaded for this page. */
+	function openEditor( url, prepared ) {
+		const dialog = prepared?.dialog ?? document.createElement( 'dialog' );
+		const frame = prepared?.frame ?? document.createElement( 'iframe' );
+		// The section in view when Edit was clicked. A frame loaded earlier could not know it.
+		const show = () => frame.contentWindow.postMessage( {
+			type: 'spacepress:show',
+			block: url.searchParams.has( 'block' ) ? Number( url.searchParams.get( 'block' ) ) : null,
+		}, location.origin );
 		dialog.setAttribute( 'aria-label', 'Edit page' );
 		frame.title = 'Edit page';
 		// Keep an exit if login expires, the editor fails, or a link opens a different screen.
@@ -46,7 +52,7 @@
 			update();
 		};
 		url.searchParams.set( 'embed', '1' );
-		frame.src = url.href;
+		if ( ! prepared ) frame.src = url.href;
 		let dirty = false;
 		function close() {
 			if ( dirty && ! window.confirm( 'Leave without saving your changes?' ) ) return;
@@ -67,6 +73,8 @@
 		}
 		function receive( event ) {
 			if ( event.source !== frame.contentWindow || event.origin !== location.origin ) return;
+			// It was still loading when it was shown, or was reloaded since.
+			if ( event.data?.type === 'spacepress:prepared' ) show();
 			if ( event.data?.type === 'spacepress:dirty' ) dirty = event.data.dirty === true;
 			if ( event.data?.type === 'spacepress:close-editor' ) close();
 		}
@@ -75,9 +83,29 @@
 			event.preventDefault();
 			close();
 		};
-		dialog.append( frame, back );
-		root.append( dialog );
+		// A frame that is moved loads again.
+		if ( prepared ) {
+			dialog.append( back );
+		} else {
+			dialog.append( frame, back );
+			root.append( dialog );
+		}
 		dialog.showModal();
+		if ( prepared ) {
+			show();
+			frame.onload();
+		}
+	}
+
+	/** Loads the editor while the page is read. Returns what hands it over, or null, on the click. */
+	function prepare( links, control, signal ) {
+		const module = links.prepare && import( links.prepare ).then(
+			( { prepareEditor } ) => signal.aborted ? null : prepareEditor( { links, root, control, signal } ),
+			() => null
+		);
+		let ready;
+		void module?.then( ( take ) => { ready = take; } );
+		return async () => ready ? ready() : null;
 	}
 
 	function link( label, href ) {
@@ -112,9 +140,13 @@
 			button.textContent = 'Edit';
 			button.dataset.edit = '';
 			nav.append( button );
+			const take = prepare( links, button, request.signal );
 			button.onclick = async () => {
 				button.disabled = true;
 				try {
+					// Its page needs nothing that the launch below would create.
+					const prepared = await take();
+					if ( prepared ) return openEditor( new URL( prepared.frame.src ), prepared );
 					const result = await fetch( links.launch, {
 						method: 'POST',
 						signal: request.signal,
@@ -146,9 +178,13 @@
 		const a = link( 'Edit', edit.href );
 		a.dataset.edit = '';
 		if ( ! links.inplace || edit.origin !== location.origin ) return;
-		a.onclick = ( event ) => {
+		const take = prepare( links, a, request.signal );
+		let opening = false;
+		a.onclick = async ( event ) => {
 			if ( event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ) return;
 			event.preventDefault();
+			if ( opening ) return;
+			opening = true;
 			const content = document.querySelector( '.wp-block-post-content' ) ?? document.getElementById( 'main-deck' );
 			const blocks = Array.from( content?.children ?? [] );
 			const active = blocks.findIndex( ( block ) => block.matches( '.slide.is-active' ) );
@@ -158,7 +194,9 @@
 			} );
 			edit.searchParams.set( 'inplace', '1' );
 			if ( index >= 0 ) edit.searchParams.set( 'block', String( index ) );
-			openEditor( edit );
+			const prepared = await take();
+			if ( path === location.pathname ) openEditor( edit, prepared );
+			opening = false;
 		};
 	}
 	// A dev site may be rebuilding. A failed lookup simply leaves the toolbar empty.

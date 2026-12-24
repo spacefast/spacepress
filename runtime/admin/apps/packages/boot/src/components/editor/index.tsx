@@ -22,6 +22,7 @@ import { useNavigateToEntity } from './use-navigate-to-entity';
 import useIconLabelsPreference from './use-icon-labels-preference';
 import { useRedirectOnSave } from './use-redirect-on-save';
 import { useStaleSaveNotice } from './use-stale-save-notice';
+import { entityEditorPath } from './entity-path';
 
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs */
 const { Editor, FullscreenMode, BackButton, PreferencesModal } =
@@ -104,13 +105,10 @@ function SiteEditor( {
 	postId,
 	isPreview = false,
 	editLink: requestedEditLink,
-	entityEditorPath,
-}: SiteEditorProps & {
-	entityEditorPath: ( postType: string, postId: string ) => string;
-} ) {
+}: SiteEditorProps ) {
 	const editLink = requestedEditLink ?? entityEditorPath(postType, postId);
 	useIconLabelsPreference();
-	useRedirectOnSave( postType, postId, entityEditorPath );
+	useRedirectOnSave( postType, postId );
 	useStaleSaveNotice( postType, postId );
 	const navigate = useNavigate();
 	const iframeBodyRef = useRef< HTMLElement >();
@@ -160,8 +158,7 @@ function SiteEditor( {
 			postType,
 			postId,
 		},
-		isPreview,
-		entityEditorPath
+		isPreview
 	);
 	// Gutenberg can restore a legacy template preference after mounting.
 	// Both preview and edit display the document inside the app layout.
@@ -234,15 +231,8 @@ function SiteEditor( {
 }
 
 const LazySiteEditor = lazy( async () => {
-	const [ { withEditor, withStylesId }, { entityEditorPath } ] =
-		await Promise.all( [
-			import( '@spacepress-admin/lazy-editor' ),
-			import( '@spacepress-admin/schema' ),
-		] );
-	function BoundSiteEditor( props: SiteEditorProps ) {
-		return <SiteEditor { ...props } entityEditorPath={ entityEditorPath } />;
-	}
-	return { default: withStylesId( withEditor( BoundSiteEditor ) ) };
+	const { withEditor, withStylesId } = await import( '@spacepress-admin/lazy-editor' );
+	return { default: withStylesId( withEditor( SiteEditor ) ) };
 } );
 
 export default LazySiteEditor;

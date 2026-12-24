@@ -615,13 +615,17 @@ trait ComponentTexts {
 
 	/** Prepares the files whose text this editor sees on the page. */
 	private function provision( string $route, int $page_id ): void {
+		foreach ( $this->unprovisioned( $route ) as $file ) {
+			Migrator::locked( $this->plugin->connection(), $this->option( self::FILE . $file ), fn () => $this->provision_file( $file, $page_id ) );
+		}
+	}
+
+	/** @return list<string> The files whose text this editor sees on the page and could not save yet. */
+	private function unprovisioned( string $route ): array {
 		$fields = $this->component_fields( $this->pages[ $route ] );
 		$files  = array_unique( array_map( static fn ( string $name ): string => $fields[ $name ][0], array_keys( $this->visible( $route )['values'] ) ) );
-		foreach ( $files as $file ) {
-			if ( ! $this->provisioned( $file ) ) {
-				Migrator::locked( $this->plugin->connection(), $this->option( self::FILE . $file ), fn () => $this->provision_file( $file, $page_id ) );
-			}
-		}
+
+		return array_values( array_filter( $files, fn ( string $file ): bool => ! $this->provisioned( $file ) ) );
 	}
 
 	private function provision_file( string $file, int $page_id ): void {

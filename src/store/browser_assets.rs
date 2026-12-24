@@ -100,7 +100,10 @@ impl BrowserAssets {
                 || path.starts_with("spacepress-runtime/sp/Content/client/")
                 || matches!(
                     path.as_str(),
-                    "spacepress-admin/routes.js" | "spacepress-admin/dev-bar.js" | "spacepress-admin/classic-screen.js"
+                    "spacepress-admin/routes.js"
+                        | "spacepress-admin/dev-bar.js"
+                        | "spacepress-admin/prepare-editor.js"
+                        | "spacepress-admin/classic-screen.js"
                 ))
                 || !safe_file(path)
             {

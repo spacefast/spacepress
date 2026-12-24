@@ -262,7 +262,7 @@ function withContentModule(
 const createRouteTree = ( routes: Route[] = [] ) => {
 	const tanstackRoutes: AnyRoute[] = routes.map( ( _route ) => {
 		const routeModuleName = _route.route_module;
-		// Deferred routes: route module not yet imported, lazy-load everything on navigation.
+		// Import a route module when its route is opened, so a screen loads no other screen's code.
 		// The import is cached by the JS runtime, so beforeLoad and loader share it.
 		const tanstackRoute: AnyRoute =
 			routeModuleName && ! _route.beforeLoad && ! _route.loader

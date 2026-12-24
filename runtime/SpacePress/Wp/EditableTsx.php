@@ -572,6 +572,15 @@ final class EditableTsx {
 		return $id;
 	}
 
+	/** Whether {@see ensure_post()} would write nothing, so the editor can be loaded before anyone asks for it. */
+	public static function opened( string $route ): bool {
+		$self = self::$instance;
+		$id   = self::post_id( $route );
+
+		return null !== $id && array() === $self->unprovisioned( $route )
+			&& $self->own_texts( $self->pages[ $route ] ) === get_post( $id )->post_excerpt;
+	}
+
 	private function open( string $route ): ?int {
 		// Another editor may have created the post while we waited for the lease.
 		wp_cache_delete( 'alloptions', 'options' );

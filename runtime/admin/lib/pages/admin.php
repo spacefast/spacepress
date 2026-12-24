@@ -237,13 +237,20 @@ $sp_admin_preload_paths = array(
 	// Current user object (loaded by the root route loader).
 	'/wp/v2/users/me',
 	// `baseURL` + `baseURLParams` of the `__unstableBase` entity (loaded by the root route loader).
+	// The same fields in the same order as core-data asks for, or the preload is never used.
 	'/?_fields=' . implode(
 		',',
 		array(
 			'description',
+			'generate_animated_image_subsizes',
 			'gmt_offset',
 			'home',
+			'image_max_bit_depth',
+			'image_sizes',
+			'image_size_threshold',
+			'image_strip_meta',
 			'name',
+			'site_icon',
 			'site_icon_url',
 			'site_logo',
 			'timezone_string',
@@ -260,6 +267,9 @@ $sp_admin_preload_data = array_reduce(
 	'rest_preload_api_request',
 	array()
 );
+if ( null !== $sp_admin_context['inplace'] ) {
+	$sp_admin_preload_data = sp_admin_preload_inplace( $sp_admin_context['inplace'], $sp_admin_preload_data );
+}
 
 wp_add_inline_script(
 	'wp-api-fetch',
@@ -283,6 +293,14 @@ $boot_dependencies = array(
 	),
 );
 
+if ( null !== $sp_admin_context['inplace'] ) {
+	// The boot module imports it as soon as the route is known.
+	$boot_dependencies[] = array(
+		'import' => 'static',
+		'id'     => '@spacepress-admin/lazy-editor',
+	);
+}
+
 $sp_admin_matched_route = sp_admin_match_route( $sp_admin_routes, $sp_admin_initial_route['path'] );
 $sp_admin_matched_path  = is_array( $sp_admin_matched_route ) ? ( $sp_admin_matched_route['path'] ?? null ) : null;
 
@@ -291,7 +309,7 @@ foreach ( $sp_admin_routes as $route ) {
 	$is_initial_route = null !== $sp_admin_matched_path && ( $route['path'] ?? null ) === $sp_admin_matched_path;
 	if ( isset( $route['route_module'] ) ) {
 		$boot_dependencies[] = array(
-			'import' => ( ! empty( $route['before_load'] ) || $is_initial_route ) ? 'static' : 'dynamic',
+			'import' => $is_initial_route ? 'static' : 'dynamic',
 			'id'     => $route['route_module'],
 		);
 	}
@@ -393,6 +411,12 @@ wp_enqueue_script_module( 'spacepress-admin-boot' );
 		html.sp-admin-theme-light { color-scheme: light; }
 	</style>
 <?php
+if ( null !== $sp_admin_context['inplace'] ) {
+	if ( $sp_admin_context['inplace']['prepare'] ) {
+		sp_admin_print_prepared_guard();
+	}
+	sp_admin_print_inplace_requests( $sp_admin_context['inplace'] );
+}
 
 global $hook_suffix;
 

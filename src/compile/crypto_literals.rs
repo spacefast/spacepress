@@ -181,9 +181,8 @@ fn key_pair(kind: Option<&Expr>, options: Option<&Expr>) -> Result<()> {
         return Ok(());
     }
     let cipher = option(encoding, "cipher");
-    if let (Some(_), Some(e), Some(kind @ ("pkcs1" | "sec1"))) =
-        (text(cipher), option(encoding, "type"), text(option(encoding, "type")))
-    {
+    let kind = option(encoding, "type");
+    if let (Some(_), Some(e), Some(kind @ ("pkcs1" | "sec1"))) = (text(cipher), kind, text(kind)) {
         return err_help(
             e.span,
             format!("SpacePress can't encrypt an exported `{kind}` key"),

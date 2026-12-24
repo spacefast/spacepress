@@ -261,6 +261,8 @@ export function encryptedExportErrors() {
     caught(() => key.export({ ...pem("pkcs8"), ...both, passphrase: 1 })), caught(() => key.export({ ...pem("pkcs8"), ...both, cipher: 1 })),
     caught(() => key.export({ ...pem("pkcs8"), ...both, cipher: "nope" })), caught(() => key.export({ ...jwk, ...both })),
     caught(() => key.export({ ...der("pkcs1"), ...both })), caught(() => ec.export({ ...der("sec1"), ...both })),
+    ...[{ cipher: "aes-256-cbc" }, { cipher: 1 }].map((options) => caught(() => generateKeyPairSync("ed25519", { privateKeyEncoding: { ...jwk, ...options } }))),
+    generateKeyPairSync("ed25519", { privateKeyEncoding: { ...jwk, cipher: null } }).privateKey.kty,
     key.export({ ...pem("pkcs8"), cipher: null }) === key.export(pem("pkcs8")), key.export({ ...jwk, cipher: "aes-256-cbc" }).kty,
     createPublicKey(rsaPublic).export({ ...pem("spki"), ...both }) === createPublicKey(rsaPublic).export(pem("spki")),
   ];

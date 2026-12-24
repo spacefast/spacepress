@@ -5,8 +5,8 @@
     "classic-editor": { "min": "1.6.7", "below": "2" },
     "gutenberg": { "min": "24.6.0", "below": "24.6.1" },
     "mcp-adapter": { "min": "0.7.1", "below": "0.8" },
-    "polylang": { "min": "3.9", "below": "4" },
-    "secure-custom-fields": { "min": "6.9.7", "below": "7" },
+    "polylang": { "min": "3.9.3", "below": "4" },
+    "secure-custom-fields": { "min": "6.9.14", "below": "7" },
     "two-factor": { "min": "0.17.0", "below": "0.18" }
   }
 }

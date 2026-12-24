@@ -1009,7 +1009,7 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
     rejects(
         "reject-on-imported",
         ".on() belongs to the kind's declaration, in the file that declares it",
-        "sp/hooks.ts:2:1",
+        "sp/hooks.ts:2:7",
     );
     rejects(
         "reject-after-publish-table",
@@ -4147,6 +4147,46 @@ fn php_case(runtime: &Path, app: &Path, case: &str, args: serde_json::Value) -> 
         .unwrap()
 }
 
+/// MySQL refuses a table whose text default is longer than its VARCHAR. A LONGTEXT column, or a field
+/// kept in post meta, holds any default, so those get no hint.
+#[test]
+fn a_table_default_longer_than_its_column_gets_a_hint() {
+    let check = |schema: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            format!("import {{ collection, defineConfig, f, table }} from \"spacepress\";\n{schema}\nexport default defineConfig({{ name: \"defaults\" }});\n"),
+        )
+        .unwrap();
+        let out = first().arg("check").arg(tmp.path()).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{schema}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let output = check("export const a = table({ code: f.text().max(3).default(\"abcd\") });");
+    assert!(
+        output.contains("spacepress.config.ts:2:")
+            && output.contains("`code` defaults to \"abcd\", which is longer than its `.max(3)`"),
+        "{output}"
+    );
+    for schema in [
+        "export const a = table({ code: f.text().max(3).default(\"abc\") });",
+        "export const a = table({ code: f.text().max(3).default(\"abcd\") }, { existingTable: \"legacy_codes\" });",
+        "export const a = table({ code: f.text().max(200).default(\"x\".repeat(201)) });",
+        "export const a = collection({ title: f.text(), code: f.text().max(3).default(\"abcd\") }, { title: \"title\" });",
+    ] {
+        let output = check(schema);
+        assert!(!output.contains("is longer than its"), "{schema}\n{output}");
+    }
+}
+
 /// Locales are turned off for apps: only the test suite's SPACEPRESS_LOCALES=1 (.cargo/config.toml) keeps them.
 #[test]
 fn locales_are_turned_off() {
@@ -4159,6 +4199,95 @@ fn locales_are_turned_off() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("locales are turned off for now"), "{stderr}");
+}
+
+/// The diagnostics `check --json` reports for a project of these files, as (message, file:line, help).
+fn diagnostics_of(files: &[(&str, &str)]) -> Vec<(String, String, String)> {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"demo\" });\n";
+    for (file, source) in [("spacepress.config.ts", config)].iter().chain(files) {
+        let path = tmp.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    let out = first()
+        .env_remove("SPACEPRESS_LOCALES")
+        .args(["check", "--json"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let at = &d["location"];
+            (
+                text(&d["message"]),
+                format!("{}:{}", text(&at["file"]), at["line"]),
+                text(&d["help"]),
+            )
+        })
+        .collect()
+}
+
+/// A mistake inside an exported kind is one error on its own line. The export was never reached, so
+/// a second error saying the kind isn't exported would be false.
+#[test]
+fn a_mistake_in_an_exported_kind_is_one_error_where_it_is_written() {
+    let schema = "import { f, table } from \"spacepress\";\nexport const items = table({\n  name: f.text(),\n}, { access: { read: \"anyone\" } })\n  .index([\"name\"])\n  .index([\"nope\"]);\n";
+    let found = diagnostics_of(&[("sp/schema.ts", schema)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "`.index()` names `nope`, which is not a field of this kind");
+    assert_eq!(found[0].1, "sp/schema.ts:6");
+
+    let kind = |field: &str| {
+        format!("import {{ f, table }} from \"spacepress\";\nexport const items = table({{ {field}: f.text() }});\n")
+    };
+    let found = diagnostics_of(&[("sp/a.ts", &kind("name")), ("sp/b.ts", &kind("size"))]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "`items` names two things: at sp/a.ts:2 and here");
+    assert!(
+        found[0].2.contains("`items`") && !found[0].2.contains("<name>"),
+        "{found:?}"
+    );
+}
+
+/// A plugin's own package may live in the project. Its actions and jobs are named by the keys of
+/// `definePlugin()`, so no export is asked for; one no plugin lists still needs it.
+#[test]
+fn a_local_plugin_packages_actions_and_jobs_need_no_export() {
+    let config = "import { defineConfig } from \"spacepress\";\nimport { x } from \"./sp/plugins/x/index.ts\";\nexport default defineConfig({ name: \"demo\", use: [x] });\n";
+    let plugin = "import { definePlugin, job, mutation } from \"spacepress\";\nexport const x = definePlugin({\n  name: \"x\",\n  actions: { ping: mutation({ access: \"anyone\" }, () => { return \"pong\"; }) },\n  jobs: { tick: job(async () => {}) },\n});\n";
+    let package = "{\"name\":\"x-plugin\",\"version\":\"1.0.0\"}";
+    let files = |index: &str| {
+        diagnostics_of(&[
+            ("spacepress.config.ts", config),
+            ("sp/plugins/x/index.ts", index),
+            ("sp/plugins/x/package.json", package),
+        ])
+    };
+    let found = files(plugin);
+    assert!(found.is_empty(), "{found:?}");
+    let stray = format!("{plugin}const lost = job(async () => {{}});\n");
+    let found = files(&stray);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].0.contains("`lost` is a job but isn't exported"), "{found:?}");
+}
+
+/// While locales are off, a localized field says so itself: advice to add `locales` would only lead to
+/// the refusal of that key.
+#[test]
+fn a_localized_field_says_locales_are_off() {
+    let found = diagnostics_of(&[(
+        "sp/schema.ts",
+        "import { collection, f } from \"spacepress\";\nexport const items = collection({ title: f.text().localized() }, { title: \"title\" });\n",
+    )]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "localized fields are turned off for now");
+    assert!(found[0].2.contains("remove `.localized()`"), "{found:?}");
 }
 
 /// An app may name a kind after any type the client declares or uses, such as `hubs` for the client's

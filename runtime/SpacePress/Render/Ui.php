@@ -436,31 +436,49 @@ final class Ui {
 		$storage_key = self::str_prop( $props['storageKey'] ?? null, 'sp-theme' );
 		$light_label = self::str_prop( $props['lightLabel'] ?? null, 'Light' );
 		$dark_label  = self::str_prop( $props['darkLabel'] ?? null, 'Dark' );
-		$aria_label  = self::str_prop( $props['label'] ?? null, 'Toggle theme' );
+		$label       = self::str_prop( $props['label'] ?? null, 'Toggle theme' );
+		// The word on the button, and the other theme's.
+		[$shown, $other] = 'dark' === $initial ? array( $dark_label, $light_label ) : array( $light_label, $dark_label );
+		$words           = array( Js::trim( $shown ), Js::trim( $other ) );
+		if ( in_array( '', $words, true ) || $words[0] === $words[1] ) {
+			// The words don't tell the themes apart, so `aria-pressed` does.
+			$state = array(
+				'aria-label'                 => $label,
+				'aria-pressed'               => 'dark' === $initial ? 'true' : 'false',
+				'data-wp-bind--aria-pressed' => 'state.isDarkAttr',
+			);
+		} else {
+			// Voice control finds a button by the word on it, so that word is part of its name. A label with
+			// both themes' words doesn't say which one is on. The name does, so `aria-pressed` would announce
+			// it a second time.
+			$state = array(
+				'aria-label'               => str_contains( $label, $shown ) && ! str_contains( $label, $other ) ? $label : "$shown: $label",
+				'data-wp-bind--aria-label' => 'state.themeName',
+			);
+		}
 
 		return Html::element(
 			'button',
 			array(
-				'id'                         => $base_id,
-				'type'                       => 'button',
-				'class'                      => self::join_classes( 'sp-theme-toggle', self::opt_str( $props['className'] ?? null ) ),
-				'aria-label'                 => $aria_label,
-				'aria-pressed'               => 'dark' === $initial ? 'true' : 'false',
-				'data-theme'                 => $initial,
-				'data-wp-interactive'        => self::NAMESPACE,
-				'data-wp-context'            => self::context_json(
+				'id'                       => $base_id,
+				'type'                     => 'button',
+				'class'                    => self::join_classes( 'sp-theme-toggle', self::opt_str( $props['className'] ?? null ) ),
+				...$state,
+				'data-theme'               => $initial,
+				'data-wp-interactive'      => self::NAMESPACE,
+				'data-wp-context'          => self::context_json(
 					array(
 						'theme'        => $initial,
 						'defaultTheme' => $default_theme,
 						'storageKey'   => $storage_key,
 						'lightLabel'   => $light_label,
 						'darkLabel'    => $dark_label,
+						'label'        => $label,
 					)
 				),
-				'data-wp-init'               => 'callbacks.initTheme',
-				'data-wp-on--click'          => 'actions.toggleTheme',
-				'data-wp-bind--aria-pressed' => 'state.isDarkAttr',
-				'data-wp-bind--data-theme'   => 'context.theme',
+				'data-wp-init'             => 'callbacks.initTheme',
+				'data-wp-on--click'        => 'actions.toggleTheme',
+				'data-wp-bind--data-theme' => 'context.theme',
 			),
 			Html::element(
 				'span',
@@ -468,7 +486,7 @@ final class Ui {
 					'class'        => 'sp-theme-toggle-label',
 					'data-wp-text' => 'state.themeLabel',
 				),
-				'dark' === $initial ? $dark_label : $light_label
+				$shown
 			)
 		);
 	}

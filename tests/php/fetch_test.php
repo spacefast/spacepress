@@ -581,13 +581,16 @@ try {
 		curl_setopt( $curl, CURLOPT_PROXY, '' );
 		return json_decode( (string) curl_exec( $curl ), true )['path'];
 	};
-	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '?q=/%2e%2e/b', '/é', '/.well-known/b', '/v1..2/b', '/a/%2ex/b', '/a;v=1/b', '/a/...;x/b', '/a/..x;y/b' ) as $at => $written ) {
+	foreach ( array( '//b/?a[]=1&b={c|d}', "/%zz/%20/it's?q=it's", '/%252e%252e%5Cb', '?q=../b', '?q=/%2e%2e/b', '/.well-known/b', '/v1..2/b', '/a/%2ex/b', '/a;v=1/b', '/a/...;x/b', '/a/..x;y/b' ) as $at => $written ) {
 		eq( "fetch() leaves an address that needs nothing to cURL ($at)", $sent( "$test_origin/echo$written" ), $plain( "$test_origin/echo$written" ) );
 	}
 	// Beside something to encode, every other byte stays.
 	foreach ( array(
 		'/a b?q=c d'           => '/a%20b?q=c%20d',
 		'/é "x"'               => '/%C3%A9%20"x"',
+		'/é/日本?q=ü'           => '/%C3%A9/%E6%97%A5%E6%9C%AC?q=%C3%BC',
+		'/%C3%A9/é'            => '/%C3%A9/%C3%A9',
+		'/f/é?sig=a%2fb%2Bc=='  => '/f/%C3%A9?sig=a%2fb%2Bc==',
 		"/a\tb\n"              => '/a%09b%0A',
 		'/a/b\\c'              => '/a/b%5Cc',
 		'/a/%252e%252e/%20b c' => '/a/%252e%252e/%20b%20c',
@@ -616,7 +619,8 @@ try {
 	}
 	eq( 'a download and its redirect are asked for as written', $asked, array( '/echo/a/%2e%2e/b', '/echo/a/%2e%2e/b' ) );
 	$encoded = ( new ReflectionMethod( Fetch::class, 'encoded' ) )->invoke( ... );
-	eq( 'a host with other letters is written as DNS has it', $encoded( null, 'https://bücher.example:8443/a/ü' ), 'https://xn--bcher-kva.example:8443/a/ü' );
+	eq( 'a host with other letters is written as DNS has it', $encoded( null, 'https://bücher.example:8443/a/ü' ), 'https://xn--bcher-kva.example:8443/a/%C3%BC' );
+	eq( 'an escape an address already has stays, beside a letter too', $encoded( null, 'https://a.example/%c3%a9/é?s=%2f' ), 'https://a.example/%c3%a9/%C3%A9?s=%2f' );
 	eq( 'a \\ in the host stays, and is refused', $code( $encoded( null, 'https://public.example\\@é.example/ x' ) ), 'sp_fetch_credentials_denied' );
 
 	// The download proxy uses the same pinned transport, but verifies the full file before responding.

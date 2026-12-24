@@ -99,6 +99,8 @@ pub enum Slot {
         file: String,
         part: KeptPart,
     },
+    /// The default export of `app/proxy.ts`, which runs before anything else reads the request.
+    AppProxy,
     /// `export async function POST(req, ctx)` in a `sp/app/` page or `route.ts`.
     AppHandler {
         file: String,
@@ -4498,7 +4500,7 @@ fn bool_option(o: &IndexMap<String, Value>, key: &str, default: bool, span: Span
     }
 }
 
-fn plain_json(v: &Value, span: Span, what: &str) -> Result<Json> {
+pub(crate) fn plain_json(v: &Value, span: Span, what: &str) -> Result<Json> {
     fn validate(v: &Value, span: Span, what: &str) -> Result<()> {
         match v {
             Value::Null | Value::Undef | Value::Bool(_) | Value::Num(_) | Value::Str(_) => Ok(()),

@@ -784,7 +784,7 @@ final class PublicFiles {
 		$etag      = '"' . dechex( $size ) . '-' . dechex( (int) filemtime( $file ) ) . '"';
 		$headers   = array(
 			'Content-Type'                => self::TYPES[ $extension ] ?? 'application/octet-stream',
-			'Cache-Control'               => $target['immutable'] ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+			'Cache-Control'               => \SpacePress\Render\Cache::asked() ? \SpacePress\Render\Cache::PRIVATE : ( $target['immutable'] ? 'public, max-age=31536000, immutable' : 'public, max-age=300' ),
 			'ETag'                        => $etag,
 			'X-Content-Type-Options'      => 'nosniff',
 			'Access-Control-Allow-Origin' => '*',

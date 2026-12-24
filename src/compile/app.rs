@@ -555,7 +555,7 @@ impl Compiler<'_, '_> {
 
     /// `notFound()` and `redirect(url, status?)`: they never return.
     pub(super) fn app_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        self.kept_refuses(span, &format!("`{name}()`"))?;
+        self.apart_refuses(span, &format!("`{name}()`"))?;
         if !matches!(name, "notFound" | "headings" | "blocks" | "footnotes" | "apiReference") {
             self.route_opaque(name);
         }

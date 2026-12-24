@@ -284,6 +284,11 @@ final class Schema {
 		return ( $this->raw['trailingSlash'] ?? true ) !== false;
 	}
 
+	/** Whether the config says how addresses end. */
+	public function trailing_slash_set(): bool {
+		return isset( $this->raw['trailingSlash'] );
+	}
+
 	public function auth(): array {
 		return $this->raw['auth'] ?? array(
 			'collection' => null,

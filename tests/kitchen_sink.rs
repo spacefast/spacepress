@@ -28,6 +28,7 @@ use oxc_span::SourceType;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+const PROXY: &str = "tests/fixtures/proxy uses them; tests/app_router.rs asks the site";
 const REQUEST_RULES: &str = "tests/fixtures/request-rules uses them; tests/app_router.rs asks the site";
 
 /// The modules an app imports from, with the file that declares each.
@@ -85,6 +86,9 @@ const NOT_USED: &[(&str, &str)] = &[
         "it bundles browser entries with Vite; tests/fixtures/react-islands uses it",
     ),
     // Rules that run before every page; the example's own addresses don't need any.
+    // What a proxy passes on, and the cookies a page reads.
+    ("spacepress/server::headers", PROXY),
+    ("spacepress/server::cookies", PROXY),
     ("defineConfig.headers", REQUEST_RULES),
     ("defineConfig.redirects", REQUEST_RULES),
     ("defineConfig.rewrites", REQUEST_RULES),

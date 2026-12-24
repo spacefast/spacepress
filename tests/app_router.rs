@@ -9222,12 +9222,12 @@ fn a_root_catch_all_leaves_reserved_paths_alone() {
     }
 }
 
-/// Runs `script` against a built project and returns the JSON it prints.
-fn ask(script: &str, project: &Path, requests: &serde_json::Value) -> serde_json::Value {
+/// Serves a built project on WordPress and asks it. `requests` are [path, header, method].
+fn ask(project: &Path, requests: &serde_json::Value) -> serde_json::Value {
     use std::io::Write;
     let mut child = Command::new("php")
         .args(["-d", "memory_limit=512M"])
-        .arg(root().join("tests/php").join(script))
+        .arg(root().join("tests/php/ask.php"))
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .stdin(std::process::Stdio::piped())
@@ -9291,35 +9291,242 @@ fn request_rules_answer_as_nextjs_does() {
         ("/plans/hidden", "X-SP-Navigate: 1", 307, "/fixed", "", ""),
         ("/nothing/else", "", 404, "", "", "Page not found"),
     ];
-    let asked = cases
-        .iter()
-        .map(|c| serde_json::json!([c.0, if c.1.is_empty() { vec![] } else { vec![c.1] }]));
-    let seen = ask("request_rules.php", &project, &asked.collect());
+    let lists = [
+        "/llms.txt",
+        "/wp-sitemap.xml",
+        "/wp-sitemap-spacepress-app-pages-1.xml",
+        "/markdown-export.json",
+        "/wp-json/wp/v2/search?search=hidden",
+        "/wp-json/wp/v2/pages?per_page=100",
+    ];
+    let asked = cases.iter().map(|case| serde_json::json!([case.0, case.1, "GET"]));
+    let asked = asked.chain(lists.iter().map(|path| serde_json::json!([path, "", "GET"])));
+    let seen = ask(&project, &asked.collect());
     for (path, header, status, location, slug, text) in cases {
         let got = &seen[format!("{path} {header}").trim()];
-        let is = |i: usize| got[i].as_str().unwrap_or_default();
-        assert_eq!(got[0], status, "{path} {header}: {got}");
-        assert_eq!((is(1), is(2)), (location, slug), "{path} {header}: {got}");
-        assert!(is(5).contains(text), "{path} {header}: {got}");
-        // Next.js answers a redirect from its rules without the headers other rules set.
+        let sent = |name: &str| got["headers"][name].as_str().unwrap_or_default();
+        assert_eq!(got["status"], status, "{path} {header}: {got}");
         assert_eq!(
-            is(3),
-            if location.is_empty() { "DENY" } else { "" },
+            (sent("location"), sent("x-slug")),
+            (location, slug),
             "{path} {header}: {got}"
         );
+        assert!(got["text"].as_str().unwrap().contains(text), "{path} {header}: {got}");
+        // Next.js answers a redirect from its rules without the headers other rules set.
+        let framed = if location.is_empty() { "DENY" } else { "" };
+        assert_eq!(sent("x-frame-options"), framed, "{path} {header}: {got}");
     }
     // A page whose rules read a header or a cookie is one visitor's. Others stay shared.
-    assert_eq!(seen["/fixed"][4], "private", "{seen}");
-    assert_eq!(seen["/blog/x"][4], "private", "{seen}");
-    assert_eq!(seen["/"][4], "public", "{seen}");
-    assert_eq!(seen["/fixed"][6], "/fixed", "{seen}");
-    let lists = seen["lists"].as_str().unwrap();
-    assert!(lists.contains("/fixed"), "{lists}");
+    let cache = |path: &str| {
+        seen[path]["headers"]["cache-control"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+    };
+    assert_eq!(
+        [cache("/fixed"), cache("/blog/x"), cache("/")],
+        ["private", "private", "public"]
+    );
+    assert_eq!(seen["/fixed"]["canonical"], "/fixed");
+    let listed: String = lists.iter().map(|path| seen[path]["body"].as_str().unwrap()).collect();
+    assert!(listed.contains("/fixed"), "{listed}");
     assert!(
-        !lists.contains("plans/hidden") && !lists.contains("hidden plan"),
-        "{lists}"
+        !listed.contains("plans/hidden") && !listed.contains("hidden plan"),
+        "{listed}"
     );
     let _ = std::fs::remove_dir_all(&project);
+}
+
+/// `app/proxy.ts` may be where an app checks who sees a page. A page it keeps closed must not leave by any other
+/// address, copy or list, and what it changes reaches the pages it lets through.
+#[test]
+fn a_proxy_runs_for_every_way_a_page_leaves() {
+    let project = fixture("proxy", "serve");
+    build(&project);
+    let closed = [
+        ("/members", ""),
+        ("/members/", ""),
+        ("//members", ""),
+        ("/%6Dembers", ""),
+        ("/MEMBERS", ""),
+        ("/index.php/members", ""),
+        ("/first", ""),
+        ("/members.md", ""),
+        ("/%6dembers.md", ""),
+        ("/m.md", ""),
+        ("/members", "Accept: text/markdown"),
+        ("/members", "X-SP-Navigate: 1"),
+        ("/members", "X-Original-URL: /open"),
+        ("/members?preview=true", ""),
+        ("/members/feed", ""),
+        ("/members/embed", ""),
+        ("/members/page/2", ""),
+        ("/members/notes", ""),
+        ("/members/notes.md", ""),
+        ("/members/list.txt", ""),
+        ("/?pagename=members", ""),
+        ("/?page_id={id}", ""),
+        ("/?p={id}", ""),
+        ("/?p={id}&embed=1", ""),
+        ("/?s=secret", ""),
+        ("/?feed=rss2&s=secret", ""),
+        ("/feed", ""),
+        ("/llms.txt", ""),
+        ("/robots.txt", ""),
+        ("/wp-sitemap.xml", ""),
+        ("/wp-sitemap-spacepress-app-pages-1.xml", ""),
+        ("/wp-sitemap-posts-page-1.xml", ""),
+        ("/markdown-export.json", ""),
+        ("/wp-json/wp/v2/pages?per_page=100", ""),
+        ("/wp-json/wp/v2/pages/{id}", ""),
+        ("/wp-json/wp/v2/pages/{id}?format=md", ""),
+        ("/wp-json/wp/v2/search?search=secret", ""),
+        ("/wp-json/oembed/1.0/embed?url=http%3A%2F%2F127.0.0.1%2Fmembers", ""),
+        ("/__sp/og/members", ""),
+    ];
+    let open = [
+        // path, header, method, status, the text, and one header the answer has
+        (
+            "/members",
+            "Cookie: x=1; pass=yes",
+            "GET",
+            200,
+            "secret plan",
+            ("x-both", "proxy"),
+        ),
+        (
+            "/members/notes",
+            "Cookie: pass=yes",
+            "GET",
+            200,
+            "Secret notes",
+            ("x-rule", "1"),
+        ),
+        (
+            "/members/list.txt",
+            "Cookie: pass=yes",
+            "GET",
+            200,
+            "secret file",
+            ("cache-control", "private, no-store, max-age=0"),
+        ),
+        ("/", "", "GET", 200, "front", ("x-both", "proxy")),
+        // The proxy runs before the config's rewrites, as in Next.js, so it decides for /m here.
+        ("/m", "", "GET", 200, "secret plan", ("x-both", "proxy")),
+        (
+            "/open",
+            "",
+            "GET",
+            200,
+            "open",
+            ("set-cookie", "a=1; Path=/ + b=2; Path=/"),
+        ),
+        ("/open.txt", "", "GET", 200, "open file", ("x-both", "rule")),
+        ("/saved", "", "GET", 200, "saved", ("x-both", "proxy")),
+        (
+            "/seen",
+            "Cookie: c=caf%C3%A9; a=old",
+            "GET",
+            200,
+            "theme=light a=1 c=café d=false n=3 from=null",
+            ("x-rule", "1"),
+        ),
+        ("/alias", "", "GET", 200, "from=alias", ("x-rule", "1")),
+        ("/teapot", "", "GET", 418, "no coffee", ("x-pot", "1")),
+        ("/broken", "", "GET", 500, "Internal Server Error", ("x-rule", "1")),
+        ("/nowhere", "", "GET", 404, "Page not found", ("x-both", "proxy")),
+        ("/api/echo", "", "GET", 200, "{\"theme\":null}", ("x-both", "rule")),
+        ("/wp-login.php", "", "GET", 200, "", ("x-both", "")),
+    ];
+    let asked = closed
+        .iter()
+        .map(|(path, header)| serde_json::json!([path, header, "GET"]));
+    let asked = asked.chain(open.iter().map(|c| serde_json::json!([c.0, c.1, c.2])));
+    let seen = ask(&project, &asked.collect());
+    let secrets = ["secret plan", "secret notes", "secret file"];
+    let leaks: Vec<String> = closed
+        .iter()
+        .map(|(path, header)| format!("{path} {header}").trim().to_string())
+        .filter(|name| {
+            let body = seen[name]["body"].as_str().unwrap().to_lowercase();
+            secrets.iter().any(|secret| body.contains(secret))
+        })
+        .collect();
+    assert!(leaks.is_empty(), "these show a closed page: {leaks:#?}");
+    let gate = &seen["/members"];
+    assert_eq!(
+        (&gate["status"], &gate["headers"]["location"]),
+        (&307.into(), &"/open?next=%2Fmembers".into())
+    );
+    for (path, header, _, status, text, (name, value)) in open {
+        let got = &seen[format!("{path} {header}").trim()];
+        assert_eq!(got["status"], status, "{path}: {got}");
+        assert!(got["text"].as_str().unwrap().contains(text), "{path}: {got}");
+        assert_eq!(
+            got["headers"][name].as_str().unwrap_or_default(),
+            value,
+            "{path} {name}: {got}"
+        );
+        // What the proxy answers depends on the visitor.
+        let shared = got["headers"]["cache-control"]
+            .as_str()
+            .is_some_and(|cache| cache.starts_with("public"));
+        assert!(!shared || path == "/open.txt", "{path}: {got}");
+    }
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// A proxy runs before WordPress is there, so what it can't use is refused, and so is a second one.
+#[test]
+fn refuses_a_proxy_it_cannot_run() {
+    let dir = std::env::temp_dir().join(format!("spacepress-proxy-reject-{}", std::process::id()));
+    let config = (
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"x\" });",
+    );
+    let page = ("sp/app/page.tsx", "export default function Page() { return <p>x</p>; }");
+    for (file, text, message) in [
+        (
+            "sp/app/a/proxy.ts",
+            "export default function proxy() {}",
+            "works only at the root",
+        ),
+        (
+            "sp/app/proxy.ts",
+            "export const matcher = \"/a\";",
+            "needs a function as its default export",
+        ),
+        ("sp/app/proxy.ts", "export default () => ({ rewrite: 1 });", "returns"),
+        (
+            "sp/app/proxy.ts",
+            "export const matcher = \"a\"; export default function proxy() {}",
+            "must start with `/`",
+        ),
+        (
+            "sp/app/proxy.ts",
+            "export const config = {}; export default function proxy() {}",
+            "can't export `config`",
+        ),
+        (
+            "sp/app/proxy.ts",
+            "import { headers } from \"spacepress/server\"; export default function proxy() { headers(); }",
+            "can't use `headers()`",
+        ),
+        (
+            "sp/app/proxy.ts",
+            "import { db } from \"spacepress/server\"; export default async function proxy() { await db.posts.list(); }",
+            "can't use `db`",
+        ),
+        (
+            "sp/app/middleware.ts",
+            "export default function middleware() {}",
+            "name it proxy.ts",
+        ),
+    ] {
+        rejects(&dir, &[config, page, (file, text)], message, file);
+    }
 }
 
 /// A query name the front page declares in `search` is the page's, even one WordPress also reads

@@ -127,6 +127,7 @@ final class MarkdownTwins {
 		if ( function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel();
 		}
+		$uri   = RequestRules::rewritten( $uri );
 		$path  = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
 		$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
 		$html  = ( self::html_path( $path ) ?? $path ) . ( '' !== $query ? '?' . $query : '' );

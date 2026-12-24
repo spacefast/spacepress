@@ -715,7 +715,7 @@ final class AppRouter {
 				$path,
 				$query,
 				(string) file_get_contents( 'php://input' ),
-				$headers,
+				isset( $headers['if-range'] ) ? array( 'if-range' => $headers['if-range'] ) + RequestRules::seen() : RequestRules::seen(),
 				$user,
 				$url,
 			)
@@ -886,11 +886,11 @@ final class AppRouter {
 	 * @param array<string, string|list<string>> $params
 	 */
 	private function renders( array $route, array $params, string $path, Viewer $viewer ): bool {
-		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
+		if ( ! $this->page_allowed( $route['guards'], $viewer ) || RequestRules::hides( $this->plugin, $this, $path, false ) ) {
 			return false;
 		}
 		try {
-			return Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ) );
+			return RequestRules::within( $this->plugin, $this, $path, false, fn (): bool => Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ) ) );
 		} catch ( Halt $halt ) {
 			return null !== $halt->location;
 		} catch ( \Throwable ) {
@@ -1000,7 +1000,7 @@ final class AppRouter {
 				return true;
 			},
 			function () use ( $route, $page, $params, $source, $viewer, $fonts ): ?array {
-				$head = $this->page_head( $route, $params, $source, $viewer );
+				$head = RequestRules::within( $this->plugin, $this, $source, true, fn (): ?array => $this->page_head( $route, $params, $source, $viewer ) );
 				if ( null === $head ) {
 					return null;
 				}
@@ -1590,7 +1590,7 @@ final class AppRouter {
 				continue;
 			}
 			// Only pages that render: the twin's heading is the page's title.
-			$twin = $this->twin( home_url( $route['pattern'] ) );
+			$twin = RequestRules::within( $this->plugin, $this, (string) $route['pattern'], true, fn (): ?array => $this->twin( home_url( $route['pattern'] ) ) );
 			if ( null === $twin || 200 !== $twin[0] ) {
 				continue;
 			}
@@ -1616,7 +1616,7 @@ final class AppRouter {
 		$level = ob_get_level();
 		ob_start();
 		try {
-			return Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) );
+			return RequestRules::within( $this->plugin, $this, $path, true, fn (): ?array => Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) ) );
 		} catch ( \Throwable ) {
 			return null;
 		} finally {
@@ -1705,7 +1705,7 @@ final class AppRouter {
 			try {
 				$this->plugin->app();
 				$props = self::page_props( $match['params'], $viewer );
-				$html  = self::signed_out( fn (): string => \SpacePress\Islands::apart( fn (): string => Seam::asViewer( $viewer, fn (): array => $this->render( array( 'slot' => Html::raw( $mark ) ), $this->layouts( $route ), $props ) )[1] ) );
+				$html  = RequestRules::within( $this->plugin, $this, $path ?? '/', true, fn (): string => self::signed_out( fn (): string => \SpacePress\Islands::apart( fn (): string => Seam::asViewer( $viewer, fn (): array => $this->render( array( 'slot' => Html::raw( $mark ) ), $this->layouts( $route ), $props ) )[1] ) ) );
 
 				$this->withheld[ $key ] = ! str_contains( $html, $mark );
 			} catch ( Halt ) {
@@ -1853,7 +1853,7 @@ final class AppRouter {
 			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
 		}
 		$route = $match['route'];
-		if ( RequestRules::hides( $this->plugin, $this, $path ) ) {
+		if ( RequestRules::hides( $this->plugin, $this, $path, false ) ) {
 			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
 		}
 		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
@@ -1880,11 +1880,15 @@ final class AppRouter {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
 					self::with_kept( $page, $props, $path );
-					return Seam::asViewer(
-						$viewer,
-						function () use ( $page, $layouts, $props, $match ): string {
-							return \SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() )[1];
-						}
+					return RequestRules::within(
+						$this->plugin,
+						$this,
+						$path,
+						false,
+						fn (): string => Seam::asViewer(
+							$viewer,
+							fn (): string => \SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() )[1]
+						)
 					);
 				}
 			);

@@ -145,7 +145,7 @@ const MISNAMED: &[(&str, &str)] = &[
     ),
     (
         "middleware.ts",
-        "protect a section with `export const access` in its layout.tsx",
+        "name it proxy.ts, at the root of sp/app/. To protect one section, write `export const access` in its layout.tsx",
     ),
     ("not-found.ts", "name it not-found.tsx"),
     ("error.ts", "name it error.tsx"),
@@ -408,6 +408,19 @@ fn walk(
     } else {
         error
     };
+    // `app/proxy.ts` runs before every address, so there is one, at the root.
+    if has(PROXY) {
+        if root {
+            table.files.push(rel(&dir.join(PROXY)));
+        } else {
+            diags.push(located(
+                fs,
+                &dir.join(PROXY),
+                format!("{PROXY} works only at the root of sp/app/"),
+                "move it to sp/app/proxy.ts and choose its addresses with `export const matcher`",
+            ));
+        }
+    }
     // Pages only the root may hold, each with one URL of its own.
     for (name, help) in [
         (
@@ -679,6 +692,7 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "PATCH",
             "DELETE",
         ],
+        PROXY => &["default", "matcher"],
         "opengraph-image.tsx" => &["default", "maxAge"],
         "layout.tsx" => &["default", "metadata", "access", "pageLayout"],
         "not-found.tsx" | "error.tsx" | "login.tsx" => &["default", "metadata"],
@@ -695,6 +709,9 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
+
+/// `app/proxy.ts`: a function that runs before every request its `matcher` fits.
+pub const PROXY: &str = "proxy.ts";
 
 /// The methods a route file may answer. `OPTIONS` is `route.ts`'s alone ([`allowed_exports`]): a browser's
 /// preflight asks it before another site's script may send JSON.
@@ -732,6 +749,7 @@ pub const TYPES: &[&str] = &[
     "JsonLd",
     "RouteRequest",
     "RouteResponse",
+    "ProxyResult",
     "Access",
     "Guard",
     "SearchParams",

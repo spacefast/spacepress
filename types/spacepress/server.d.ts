@@ -98,6 +98,19 @@ export declare const bytes: {
 };
 
 /**
+ * The request's headers, as `sp/app/proxy.ts` left them, in pages, layouts, `metadata`, routes and what they call.
+ * A page that reads them is never shared between visitors.
+ */
+export declare function headers(): Headers;
+
+/** The request's cookies, with the ones `sp/app/proxy.ts` just set. Reading one keeps the page out of shared caches. */
+export declare function cookies(): {
+  get(name: string): { name: string; value: string } | undefined;
+  getAll(): { name: string; value: string }[];
+  has(name: string): boolean;
+};
+
+/**
  * Read up to 256 KiB, 4096 records and 65536 cells using PHP's permissive CSV quoting.
  * A blank record contains one empty string. Invalid delimiters and limit violations throw HttpError (422, invalid_input).
  */

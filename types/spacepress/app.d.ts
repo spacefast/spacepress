@@ -1,10 +1,26 @@
 // "spacepress/app": pages, layouts and HTTP routes under <dir>/app/ (docs/spec/rendering.md §2–§4).
 // The native compiler lowers these helpers to PHP. Link also renders in React.
 /// <reference path="./assets.d.ts" />
-import type { AccessCtx, Action, f, FieldsConfig, KindOrderBy, KindRow, KindWhere, KindWith, LoopableKind, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
+import type { AccessCtx, Action, f, FieldsConfig, KindOrderBy, KindRow, KindWhere, KindWith, LoopableKind, ReadOnlyDb, RouteRequest, RouteResponse, User, WebResponse } from "./index.d.ts";
 import type { JSX, NativeProps, ReactChild } from "./jsx-runtime.d.ts";
 
 export type { RouteRequest, RouteResponse };
+
+/**
+ * What `sp/app/proxy.ts` returns. It runs before every request that its `export const matcher` fits (all of
+ * them without one), before pages, files and Markdown copies. A Response, or an object with a `status`, is the
+ * answer: `{ status: 307, headers: { location: "/login" } }`. Anything else lets the request go on.
+ */
+export type ProxyResult = WebResponse | void | null | {
+  status?: number;
+  /** Response headers, also when the request goes on. As pairs, one name can come twice, such as `set-cookie`. */
+  headers?: Record<string, string> | [string, string][];
+  body?: string;
+  /** Shows another address of this site here. */
+  rewrite?: string;
+  /** All the headers `headers()`, `cookies()` and route handlers read instead of the visitor's. */
+  requestHeaders?: Record<string, string>;
+};
 
 /**
  * The app's routes, by id (the folder below `sp/app/`) → the params its folders bind.

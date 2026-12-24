@@ -567,8 +567,8 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     if let Some(rules) = &schema.requests {
         let _ = writeln!(out, "    'requests' => {},", php_json(rules));
     }
-    if schema.trailing_slash == Some(false) {
-        out.push_str("    'trailingSlash' => false,\n");
+    if let Some(slash) = schema.trailing_slash {
+        let _ = writeln!(out, "    'trailingSlash' => {slash},");
     }
     if let Some(r) = &schema.retention {
         let _ = writeln!(out, "    'retention' => {},", retention_php(r));

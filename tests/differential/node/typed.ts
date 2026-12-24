@@ -49,6 +49,22 @@ export const typedScalarResults = mutation({}, () => {
   return [digest, random.length, uuid.length, equal, length];
 });
 
+// RFC 6238: the counter is a 64-bit big-endian BigInt.
+export const typedOneTimeCode = mutation({}, () => {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(1111111109 / 30)));
+  const mac = createHmac("sha1", "12345678901234567890").update(counter).digest();
+  const at = (mac.readUInt8(19) as number) & 0xf;
+  return ((mac.readUInt32BE(at) as number) & 0x7fffffff) % 100000000;
+});
+
+// UUIDv7: a 48-bit millisecond timestamp.
+export const typedTimestampId = mutation({}, () => {
+  const id = Buffer.alloc(16, 1);
+  const end = id.writeUIntBE(1766518000000, 0, 6) as number;
+  return [end, id.toString("hex") as string, id.readUIntBE(0, 6) as number];
+});
+
 export const typedWebCrypto = mutation({}, async () => {
   const data: Uint8Array = new TextEncoder().encode("payload");
   const digest: ArrayBuffer = await crypto.subtle.digest("SHA-256", data);

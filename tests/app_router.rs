@@ -5807,6 +5807,113 @@ fn refuses_pagination_without_its_numbers() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A React component PHP renders as nothing doesn't stop a page that works: one it is hidden on, one
+/// that redirects first, one whose layout replaces it, and one a React entry renders in full, also
+/// through a file that compiles for PHP too.
+#[test]
+fn pages_answer_with_a_react_component_php_renders_as_nothing() {
+    let project = fixture("react-islands", "blank");
+    for dir in ["browser", "sp"] {
+        std::fs::remove_dir_all(project.join(dir)).unwrap();
+    }
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"sandbox\" });\n",
+            ),
+            (
+                "sp/components/Zebra.tsx",
+                "\"use client\";\nimport React, { useState } from \"react\";\nexport default function Zebra({ show = true }: { show?: boolean }) { const [n, setN] = useState(8); if (!show) return null; return <button onClick={() => setN(n + 1)}>Zebra{n}</button>; }\n",
+            ),
+            (
+                "sp/components/Apple.tsx",
+                "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div>Wrapper<Zebra /></div>; }\n",
+            ),
+            (
+                "sp/components/Stage.tsx",
+                "\"use client\";\nimport React from \"react\";\nimport { Apple } from \"./Apple\";\nimport Zebra from \"./Zebra\";\nexport function Stage() { return <section>Parent<Apple /><Zebra /></section>; }\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "import { Stage } from \"../components/Stage\";\nimport Zebra from \"../components/Zebra\";\nexport default function Page() { return <main><h1>Working</h1><Stage /><Zebra show={false} /></main>; }\n",
+            ),
+            (
+                "sp/app/moved/page.tsx",
+                "import { redirect } from \"spacepress/app\";\nimport Zebra from \"../../components/Zebra\";\nconst moved = true;\nexport default function Moved() { if (moved) redirect(\"/\"); return <main><Zebra /></main>; }\n",
+            ),
+            (
+                "sp/app/closed/layout.tsx",
+                "export default function Closed() { return <main>Maintenance</main>; }\n",
+            ),
+            (
+                "sp/app/closed/page.tsx",
+                "import Zebra from \"../../components/Zebra\";\nexport default function Page() { return <main><Zebra /></main>; }\n",
+            ),
+        ],
+    );
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let types = root().join("tests/host-types/node_modules/@types/react");
+    assert!(types.is_dir(), "run npm ci --prefix tests/host-types");
+    for package in ["@types/react", "csstype"] {
+        let from = root().join("tests/host-types/node_modules").join(package);
+        common::copy_tree(&from, &project.join("node_modules").join(package), &[]);
+    }
+    for command in ["build", "check"] {
+        let out = first()
+            .arg(command)
+            .arg(&project)
+            .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let hint = "hint: sp/components/Zebra.tsx: `Zebra` renders nothing on the server";
+        assert!(
+            out.status.success() && stderr.matches(hint).count() == 1,
+            "{command}: {stderr}"
+        );
+    }
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg("require $argv[1]; $site = wpSite('react-blank', array('wpContent' => $argv[2])); $site->startServer(); $out = array(); foreach (array('/', '/moved/', '/closed/') as $path) { $page = wpGet($site->url() . $path); preg_match('~<main.*</main>~s', $page['body'], $main); $out[] = array($page['status'], str_replace($site->url(), '', (string) $page['location']), $main[0] ?? ''); } echo json_encode($out, JSON_UNESCAPED_SLASHES); $site->destroy();")
+        .arg(root().join("tests/php/wp.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(project);
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    use serde_json::json;
+    let home = seen[0][2].as_str().unwrap();
+    assert_eq!(seen[0][0], 200, "{seen}");
+    assert!(home.starts_with("<main><h1>Working</h1>"), "{seen}");
+    assert!(
+        home.contains(
+            "<section>Parent<div>Wrapper<button>Zebra<!-- -->8</button></div><button>Zebra<!-- -->8</button></section>"
+        ),
+        "{seen}"
+    );
+    assert_eq!(home.matches("<button>").count(), 2, "{seen}");
+    assert_eq!(seen[1], json!([302, "/", ""]), "{seen}");
+    assert_eq!(seen[2], json!([200, "", "<main>Maintenance</main>"]), "{seen}");
+}
+
 /// A React island over a page PHP renders (G4 of the spacefast.com rebuild): `browser` in the
 /// config builds the entry with the Vite the compiler ships, with no `@spacepress/frontend` in the
 /// project, and bundles the project's own npm dependency (Motion). The page prints a pure view

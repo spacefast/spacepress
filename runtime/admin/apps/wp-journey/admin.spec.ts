@@ -78,6 +78,7 @@ test('Identity tabs support keyboard navigation and preserve the application dra
 
 test('normal WordPress login reaches the shipped admin and root navigation', async ({
 	page,
+	request,
 }) => {
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
@@ -158,8 +159,16 @@ test('normal WordPress login reaches the shipped admin and root navigation', asy
 	await expect(developer).not.toBeChecked();
 	await expect(classic).toHaveCount(0);
 	if (subdir) {
+		// The installer's own post isn't listed, so the list needs one of the site's.
+		const title = `Listed post ${Date.now()}`;
+		const created = await request.post(`${site}/wp-json/wp/v2/posts`, {
+			headers: authHeaders('admin'),
+			data: { title, status: 'publish' },
+		});
+		expect(created.status(), await created.text()).toBe(201);
 		await page.goto(`${site}/wp-admin/new/types/post/list/all`);
 		await expect(page.getByRole('table')).toBeVisible();
+		await expect(page.getByRole('row').filter({ hasText: title })).toBeVisible();
 	}
 	expect(errors).toEqual([]);
 });

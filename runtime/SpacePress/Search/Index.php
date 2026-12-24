@@ -43,8 +43,13 @@ final class Index {
 	public const MAX_TERMS = 8;
 	/** Rows a kind's rebuild indexes per job run before it queues the next run. */
 	public const BATCH = 200;
-	/** The option that records which searchable fields each kind was last indexed with. */
+	/** The option that records what each kind was last indexed with ({@see shape()}). */
 	private const SHAPE = 'sp_search_shape';
+	/**
+	 * Raise it when stored entries may be wrong and need one rebuild of every kind.
+	 * 1: runtimes before it left a restored row without entries.
+	 */
+	private const REVISION = 1;
 
 	private static bool $registered = false;
 
@@ -79,14 +84,21 @@ final class Index {
 			add_action( 'user_register', static fn ( int $id ) => self::user( $id ), PHP_INT_MAX );
 			add_action( 'profile_update', static fn ( int $id ) => self::user( $id ), PHP_INT_MAX );
 			add_action( 'deleted_user', static fn ( int $id ) => self::user( $id ), PHP_INT_MAX );
+			// A delete, or a rebuild while the post was in the trash, removed its entries, and an untrash
+			// reports nothing when the post comes back as a draft.
+			add_action( 'untrashed_post', static fn ( int $id ) => self::stored( \SpacePress\Wp\CoreAccess::collection( (string) get_post_type( $id ) ), $id ), PHP_INT_MAX );
 		}
 	}
 
 	/** A WordPress user changed outside the pipeline: their member entries, from the user as stored now. */
 	public static function user( int $id ): void {
-		$plugin     = \SpacePress\Wp\Plugin::instance();
-		$collection = $plugin?->schema->auth()['collection'] ?? null;
-		// A user written before this build's migration ran (activation, a refused build) is
+		self::stored( \SpacePress\Wp\Plugin::instance()?->schema->auth()['collection'] ?? null, $id );
+	}
+
+	/** The entries of a row that WordPress wrote outside the pipeline, from the row as stored now. */
+	private static function stored( ?string $collection, int $id ): void {
+		$plugin = \SpacePress\Wp\Plugin::instance();
+		// A row written before this build's migration ran (activation, a refused build) is
 		// indexed by the rebuild that follows the migration, not now.
 		if ( null === $collection || $plugin->unavailable() !== null || ! $plugin->migrated() ) {
 			return;
@@ -184,7 +196,9 @@ final class Index {
 
 			return;
 		}
-		if ( 'update' === $op && null !== $previous && ! self::changed( $fields, $row, $previous ) ) {
+		// A restore is reported as an update of the deleted row, whose entries the delete removed.
+		$restored = isset( $previous['deletedAt'] ) && ! isset( $row['deletedAt'] );
+		if ( 'update' === $op && null !== $previous && ! $restored && ! self::changed( $fields, $row, $previous ) ) {
 			return; // no searchable field changed: the row's entries already hold this text
 		}
 		self::refresh( $collection, $spec, $id, $fields );
@@ -352,13 +366,16 @@ final class Index {
 		return ( is_array( $previous ) ? $previous : array() ) !== self::shape( $plugin->schema->collections() );
 	}
 
-	/** @return array<string, list<string>> each searchable kind's fields */
+	/** @return array<string, array{revision: int, fields: list<string>}> what each searchable kind is indexed with */
 	private static function shape( array $collections ): array {
 		$shape = array();
 		foreach ( $collections as $name => $spec ) {
 			$fields = self::fields( $spec );
 			if ( array() !== $fields ) {
-				$shape[ (string) $name ] = $fields;
+				$shape[ (string) $name ] = array(
+					'revision' => self::REVISION,
+					'fields'   => $fields,
+				);
 			}
 		}
 
@@ -389,11 +406,11 @@ final class Index {
 		}
 		db()->transaction(
 			static function () use ( $shape, $previous ): void {
-				foreach ( $shape as $kind => $fields ) {
+				foreach ( $shape as $kind => $indexed ) {
 					// A kind with no rows yet (a new kind, a new site) has nothing to index: its rows are
 					// indexed as they are written.
-					if ( ( $previous[ $kind ] ?? null ) !== $fields && db()->count( $kind, null, null, self::everyLocale( $kind ) ) > 0 ) {
-						$generation = self::generation( $kind, $fields );
+					if ( ( $previous[ $kind ] ?? null ) !== $indexed && db()->count( $kind, null, null, self::everyLocale( $kind ) ) > 0 ) {
+						$generation = self::generation( $kind, $indexed['fields'] );
 						Jobs::enqueue(
 							self::JOB,
 							array(

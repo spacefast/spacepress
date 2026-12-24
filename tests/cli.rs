@@ -2514,23 +2514,35 @@ export default defineConfig({ name: "static-api", output: "static" });
     .unwrap();
     let built = first().arg("build").arg(&project).output().unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", text(&built.stderr));
-    // The operations, from the document the pages read.
-    let openapi: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(project.join("sp/_generated/openapi.json")).unwrap()).unwrap();
-    let operations = openapi["paths"]
-        .as_object()
-        .unwrap()
-        .values()
-        .flat_map(|item| item.as_object().unwrap().keys())
-        .filter(|method| ["get", "post", "put", "patch", "delete"].contains(&method.as_str()))
-        .count();
-    assert!(operations > 10, "{operations}");
     // A hosted site for the export to render from: the static samples call its API.
     let (_served, served) = Served::start(
         &project.join("sp/dist/wp-content"),
         &["chief=editor"],
         &[("SP_WP_THEMES", "1")],
     );
+    // The operations, from the document the pages read: the site's own, without the posts, users and
+    // menus this app never asked for.
+    let document = ureq::get(format!(
+        "{}/wp-json/spacepress/v1/openapi.json",
+        served["url"].as_str().unwrap()
+    ))
+    .call()
+    .unwrap()
+    .body_mut()
+    .read_to_string()
+    .unwrap();
+    let openapi: serde_json::Value = serde_json::from_str(&document).unwrap();
+    let paths = openapi["paths"].as_object().unwrap();
+    assert!(
+        paths.contains_key("/notes") && !paths.contains_key("/posts"),
+        "{document}"
+    );
+    let operations = paths
+        .values()
+        .flat_map(|item| item.as_object().unwrap().keys())
+        .filter(|method| ["get", "post", "put", "patch", "delete"].contains(&method.as_str()))
+        .count();
+    assert!(operations > 10, "{operations}");
     let exported = first()
         .arg("export")
         .arg(&project)

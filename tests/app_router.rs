@@ -6048,6 +6048,7 @@ fn react_islands_hydrate_server_rendered_views() {
         .arg(root().join("tests/php/serve_built.php"))
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
+        .env("SP_WP_POSTS", "1")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();

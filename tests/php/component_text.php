@@ -450,6 +450,29 @@ $total = static function ( array $query ) use ( $rest ): array {
 	$list = $rest( 'GET', 'sp-tsx-text', $query + array( 'context' => 'edit', 'status' => 'private' ) );
 	return array( (int) $list->get_headers()['X-WP-Total'], count( $list->get_data() ) );
 };
+// A role that may edit and publish pages, but not open private ones.
+add_role( 'helper', 'Helper', array( 'read' => true, 'edit_pages' => true, 'publish_pages' => true, 'edit_others_pages' => true, 'edit_published_pages' => true ) );
+wp_set_current_user( wp_insert_user( array( 'user_login' => 'helper', 'user_pass' => 'x', 'role' => 'helper' ) ) );
+$found = static fn ( string $word ): int => (int) ( $rest( 'GET', 'sp-tsx-pages', array( 'context' => 'edit', 'status' => 'private', 'search' => $word ) )->get_headers()['X-WP-Total'] ?? 0 );
+eq( 'The number of matches tells them nothing about a document they cannot open', $found( 'sp-tsx' ), 0 );
+$pages_of = new ReflectionProperty( EditableTsx::class, 'pages' );
+$story_id = $route( '/story/' ) ?? array_search( '/story', array_column( $app['editableTsx'], 'path', 'route' ), true );
+$closed   = ( new ReflectionClass( EditableTsx::class ) )->newInstanceWithoutConstructor();
+$pages_of->setValue( $closed, array( $story_id => array( 'open' => false ) + $app['editableTsx'][ $story_id ] ) );
+( new ReflectionProperty( EditableTsx::class, 'files' ) )->setValue( $closed, array() );
+( new ReflectionProperty( EditableTsx::class, 'plugin' ) )->setValue( $closed, $site->plugin() );
+$running  = new ReflectionProperty( EditableTsx::class, 'instance' );
+$editing  = $running->getValue();
+$own_edit = get_option( 'sp_words_tsx_' . hash( 'sha256', (string) $story_id ) );
+update_option( 'sp_words_tsx_' . hash( 'sha256', (string) $story_id ), array( 'save' => 'x', 'overrides' => array( 'text_1' => 'Own edit' ) ) + $own_edit, true );
+$running->setValue( null, $closed );
+$got = array( count( EditableTsx::changes( 0 )['records'] ) );
+wp_set_current_user( $editor );
+$got[] = count( EditableTsx::changes( 0 )['records'] );
+$running->setValue( null, $editing );
+update_option( 'sp_words_tsx_' . hash( 'sha256', (string) $story_id ), $own_edit, true );
+eq( 'Nor do they get the saved edits of a page that does not opt in, and an editor does', $got, array( 0, 1 ) );
+check( 'An editor finds the documents they can open', $found( 'sp-tsx' ) > 0 );
 $listed = $total( array() );
 eq( 'Nor counted', $listed[0], $listed[1] );
 eq( 'Nor found by its number', $total( array( 'include' => array( $ids[1] ) ) ), array( 0, 0 ) );
@@ -520,7 +543,7 @@ foreach ( array( $tale => 'post_excerpt', $ids[0] => 'post_content' ) as $id => 
 eq( 'All of it is still as it was', array( $live( $story, 'text_1' ), $live( $rating, $margin_key ) ), array( 'Zebra note', 'Zebra margin' ) );
 
 // A text can contain the marks that tell which text a page shows, whole or finished by the text's own mark.
-$forge = static function ( string $hidden ) use ( $name, $rating, $margin, $one, $record, $read, $save, $live, $rest, $ids ): void {
+$forge = static function ( string $hidden ) use ( $name, $rating, $margin, $one, $record, $read, $save, $live, $rest, $ids, $preview, $shared ): void {
 	$heading = $name( $rating, 'heading_1' );
 	$typed   = $live( $rating, 'heading_1' ) ?? 'Rating words';
 	$mark    = \SpacePress\Content\Blocks::mark( $hidden, array( 'kind' => 'text' ), $margin, true );
@@ -528,6 +551,10 @@ $forge = static function ( string $hidden ) use ( $name, $rating, $margin, $one,
 		eq( 'A text with a mark in it saves', $save( $record( $read( $one ), 'Rating' ), array( $heading => 'Rating ' . $forged ), $one )->get_status(), 200 );
 		$told = (string) wp_json_encode( array( $read( $one ), $rest( 'GET', "sp-tsx-text/$ids[0]/revisions", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data() ) );
 		check( 'And gets its writer no other field', ! str_contains( $told, $margin ), $told );
+		$opened = $read( $one );
+		$canvas = $preview( $one, parse_blocks( $opened['content']['raw'] )[0]['attrs'] + $shared( $opened ) );
+		$path   = substr( \SpacePress\Content\Blocks::mark( 'x', array( 'kind' => 'url' ), $margin ), 1 + strlen( "\u{2063}" ), -strlen( "\u{2064}" ) );
+		check( 'Nor binds a part of the canvas to one', str_contains( $canvas, "\u{2063}" ) && ! str_contains( $canvas, $path ), $canvas );
 	}
 	eq( 'And can be put right', $save( $record( $read( $one ), 'Rating' ), array( $heading => $typed ), $one )->get_status(), 200 );
 };
@@ -792,6 +819,17 @@ $schema   = new \SpacePress\Schema( array( 'name' => 'words' ) );
 $plugin   = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
 ( new ReflectionProperty( $plugin, 'schema' ) )->setValue( $plugin, $schema );
 $instance->setValue( null, null );
+// Such a build starts without the hooks of this one.
+$hooks = array_map( static fn ( WP_Hook $hook ): WP_Hook => clone $hook, $GLOBALS['wp_filter'] );
+foreach ( $hooks as $hook => $known ) {
+	foreach ( $known->callbacks as $priority => $callbacks ) {
+		foreach ( $callbacks as $callback ) {
+			if ( is_array( $callback['function'] ) && $callback['function'][0] instanceof EditableTsx ) {
+				remove_filter( $hook, $callback['function'], $priority );
+			}
+		}
+	}
+}
 EditableTsx::register( $plugin );
 $left = $changes();
 check( 'Also once no page can be edited, with the edits of every file', EditableTsx::can_export() && isset( $left['components/moved.tsx'], $left[ $banner ], $left[ $words ] ) && array( true ) === array_unique( array_column( $left, 'gone' ) ), $left );
@@ -815,6 +853,12 @@ eq( 'In parts of the asked size, each once', $pull( true, 2 ), array( 2, array_k
 eq( 'And an earlier CLI is told to update', $pull( false, 50 ), array( 'tsx_sync_required' ) );
 wp_set_current_user( $editor );
 eq( 'But not to an editor', EditableTsx::can_export(), false );
+foreach ( array( $tale, $ids[0] ) as $id ) {
+	$old = array_key_first( array_filter( wp_get_post_revisions( $id ), static fn ( WP_Post $post ): bool => str_contains( $post->post_content . $post->post_excerpt, 'Zebra' ) ) );
+	$got = (string) wp_json_encode( array( wp_get_revision_ui_diff( $id, 0, $old ), apply_filters( 'xmlrpc_prepare_post', array( 'post_content' => get_post( $old )->post_content, 'post_excerpt' => get_post( $old )->post_excerpt ), get_post( $old, ARRAY_A ), array() ) ) );
+	check( "Whom the build still keeps from the old text of $id", null !== $old && ! str_contains( $got, 'Zebra' ), $got );
+	eq( 'And from its document', array( current_user_can( 'read_post', $id ), current_user_can( 'edit_post', $id ), current_user_can( 'delete_post', $id ) ), array( false, false, false ) );
+}
 $site->actAs( 'admin' );
 $none = static fn ( array $options ): array => array_filter( $options, static fn ( string $name ): bool => ! str_starts_with( $name, 'sp_words_tsx_' ), ARRAY_FILTER_USE_KEY );
 add_filter( 'alloptions', $none );
@@ -822,6 +866,7 @@ eq( 'And with nothing left there is nothing to export', EditableTsx::can_export(
 remove_filter( 'alloptions', $none );
 delete_option( $option( 'components/moved.tsx' ) );
 $instance->setValue( null, $was );
+$GLOBALS['wp_filter'] = $hooks;
 
 // Last, because core stops keeping revisions for the rest of a request that autosaves.
 $site->actAs( 'admin' );

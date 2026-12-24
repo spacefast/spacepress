@@ -46,16 +46,14 @@ final class EditableTsx {
 	}
 
 	public static function register( Plugin $plugin ): void {
-		if ( null !== self::$instance && array() !== self::$instance->pages ) {
+		if ( null !== self::$instance ) {
 			return;
 		}
 		$pages          = $plugin->schema->app()['editableTsx'] ?? array();
 		$self           = new self( $plugin, $pages, $plugin->schema->app()['editableTsxFiles'] ?? array() );
 		self::$instance = $self;
-		// Without an editable page, only {@see changes()} has something to do: edits an earlier build left.
-		if ( array() === $pages ) {
-			return;
-		}
+		// Also without an editable page: documents of an earlier build can hold text for staff only, and
+		// nothing else keeps it from an editor.
 		add_action( 'init', array( $self, 'register_post_type' ), 4 );
 		if ( Runtime::installs() ) {
 			add_action( 'init', array( self::class, 'install' ), 5 );
@@ -69,6 +67,7 @@ final class EditableTsx {
 		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $self, 'validate_save' ), 10, 2 );
 		add_filter( 'rest_pre_insert_' . self::TEXT_TYPE, array( $self, 'validate_text' ), 10, 2 );
 		add_filter( 'rest_' . self::TEXT_TYPE . '_query', array( $self, 'list_texts' ), PHP_INT_MAX );
+		add_filter( 'rest_' . self::POST_TYPE . '_query', array( $self, 'list_pages' ), PHP_INT_MAX );
 		add_filter( 'post_search_columns', array( $self, 'search_columns' ), PHP_INT_MAX, 3 );
 		add_action( 'pre_get_posts', array( $self, 'search_order' ), PHP_INT_MAX );
 		add_filter( '_wp_post_revision_field_post_content', array( $self, 'hide_revision_text' ), 10, 3 );
@@ -1060,8 +1059,11 @@ final class EditableTsx {
 			$route = (string) $route;
 			$entry = $self->entry( $route );
 			$open  = self::is_open( $page );
-			// Nobody can open the document of a page that no longer opts in, and its history with it.
-			if ( ! self::pending( $page, $entry ) || ( $open ? ! self::can_access( $route, $entry['post'] ) : $history ) ) {
+			// Nobody can open the document of a page that no longer opts in, and its history with it. Its
+			// edits go to whoever could open it before: a page can hold a text that it shows to staff only.
+			if ( ! self::pending( $page, $entry ) || ( $open
+				? ! self::can_access( $route, $entry['post'] )
+				: $history || ! current_user_can( 'edit_private_pages' ) || ! current_user_can( 'read_private_pages' ) ) ) {
 				continue;
 			}
 			$post      = get_post( $entry['post'] );

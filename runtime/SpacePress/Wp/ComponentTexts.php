@@ -909,6 +909,16 @@ trait ComponentTexts {
 				$ids[] = $this->entry( self::FILE . $file )['post'];
 			}
 		}
+
+		return self::only_listed( $args, $ids );
+	}
+
+	public function list_pages( array $args ): array {
+		return self::only_listed( $args, array_filter( array_map( static fn ( int|string $route ): ?int => self::post_id( (string) $route ), array_keys( $this->pages ) ) ) );
+	}
+
+	/** @param list<int> $ids */
+	private static function only_listed( array $args, array $ids ): array {
 		if ( ! empty( $args['post__in'] ) ) {
 			$ids = array_intersect( array_map( intval( ... ), $args['post__in'] ), $ids );
 		}

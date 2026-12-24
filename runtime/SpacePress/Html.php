@@ -309,6 +309,22 @@ final class Html {
 		return new self( static fn (): string => self::child( $component( $props ) ) );
 	}
 
+	/** `<Component {...props} />` for a component from a JavaScript package, which can hold any value. */
+	public static function dynamicComponent( mixed $component, mixed $props ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Html camelCase naming.
+		return self::component( static fn ( mixed $props ): mixed => Js::dynamicCall( $component, new JsArray( array( $props ) ) ), $props );
+	}
+
+	/**
+	 * A JSON-LD `<script>`. In JSON a `<` stands only inside a string, where `\u003C` says the same, so
+	 * no value can close the element or open a comment.
+	 *
+	 * @param array<string, mixed> $attributes
+	 */
+	public static function jsonLd( array $attributes, mixed $json ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Html camelCase naming.
+		$text = Js::isNullish( $json ) ? '' : str_replace( '<', '\u003C', Js::str( $json ) );
+		return new self( '<script' . self::attributes( $attributes, false, 'script' ) . '>' . $text . '</script>' );
+	}
+
 	/** Replacement map for {@see self::escape()}. */
 	private const ESCAPE = array(
 		'&' => '&amp;',

@@ -2965,6 +2965,11 @@ fn parse(
         } else {
             Default::default()
         },
+        jsx_calls: if installed_source(root, path) && !react_island {
+            crate::lower::jsx_runtime(&ret.program)
+        } else {
+            Default::default()
+        },
         ..Lowerer::new(file, module)
     };
     let (body, errors) = if react_island {

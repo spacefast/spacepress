@@ -8452,6 +8452,112 @@ fn an_installed_component_library_supplies_blocks_styles_and_islands() {
     );
 }
 
+/// A published package holds its markup as calls to `react/jsx-runtime`. A component from one that needs
+/// no browser renders in PHP, with the values the page has, and a JSON-LD block keeps its text.
+#[test]
+fn a_packages_compiled_markup_and_json_ld_render_in_php() {
+    let project = |package: &str, page: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            ("spacepress.config.ts", "export default {};\n"),
+            ("node_modules/facts/package.json", r#"{"name":"facts","version":"1.0.0","exports":{".":{"import":"./index.mjs"}}}"#),
+            ("node_modules/facts/index.mjs", package),
+            ("sp/components/Page.tsx", page),
+        ] {
+            let path = tmp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        tmp
+    };
+    let refused = |package: &str, page: &str, message: &str| {
+        let tmp = project(package, page);
+        let out = first().arg("check").arg(tmp.path()).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{message}: {stderr}");
+        assert!(stderr.contains(message), "{message}: {stderr}");
+    };
+    let package = r#"import { Fragment, jsx, jsxs as jsxs2 } from "react/jsx-runtime";
+const safe = (data) => JSON.stringify(data).replace(/<\/script>/gi, "\\u003C/script>");
+function Block({ data, id }) {
+  if (data == null) return null;
+  return /* @__PURE__ */ jsx("script", { type: "application/ld+json", id, dangerouslySetInnerHTML: { __html: safe(data) } }, id);
+}
+export function Facts({ items, name }) {
+  return jsx(Block, { data: { "@type": "FAQPage", name, items: items.map((item) => ({ "@type": "Question", ...item })) }, id: "facts" });
+}
+export const List = ({ items, children }) => jsxs2("ul", { className: "list", children: [items.map((item) => jsx("li", { children: item }, item)), jsx(Fragment, { children })] });
+"#;
+    let page = r#"import { Facts, List } from "facts";
+export function Page({ name, show, raw }: { name: string; show: boolean; raw: string }) {
+  return (
+    <main>
+      {show && <Facts name={name} items={[{ q: "Why?" }]} />}
+      <List items={["a", name]}><b>{name}</b></List>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ name }) }} />
+      <script type="application/ld+json">{raw}</script>
+    </main>
+  );
+}
+"#;
+    let tmp = project(package, page);
+    let program = spacepress::loader::load(&tmp.path().join("spacepress.config.ts")).unwrap();
+    let built =
+        spacepress::pipeline::build(tmp.path(), &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
+    let functions = tmp.path().join("functions.php");
+    std::fs::write(&functions, &built.functions_php).unwrap();
+    let render = |show: bool| {
+        let out = Command::new("php")
+            .args(["-r", r#"require $argv[1]; require $argv[2];
+                $name = 'A </script><!--<b>& é';
+                echo SpacePress\Html::child(SpacePressApp\component__components_page__page(new SpacePress\JsObject(['name' => $name, 'show' => '1' === $argv[3], 'raw' => '{"a":"</SCRIPT >"}'])));"#])
+            .arg(root().join("runtime/SpacePress/bootstrap.php"))
+            .arg(&functions)
+            .arg(if show { "1" } else { "0" })
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let name = r"A \u003C/script>\u003C!--\u003Cb>& é";
+    let text = "A &lt;/script&gt;&lt;!--&lt;b&gt;&amp; é";
+    let rest = format!(
+        r#"<ul class="list"><li>a</li><li>{text}</li><b>{text}</b></ul><script type="application/ld+json">{{"name":"{name}"}}</script><script type="application/ld+json">{{"a":"\u003C/SCRIPT >"}}</script></main>"#
+    );
+    assert_eq!(
+        render(true),
+        format!(
+            r#"<main><script type="application/ld+json" id="facts">{{"@type":"FAQPage","name":"{name}","items":[{{"@type":"Question","q":"Why?"}}]}}</script>{rest}"#
+        )
+    );
+    assert_eq!(render(false), format!("<main>{rest}"));
+
+    // Only a block that says it is JSON-LD, and nothing else, keeps its text.
+    let own = |tag: &str| {
+        format!("export function Page({{ a, more }}: {{ a: string; more: {{ type?: string }} }}) {{ return <p title={{a + more.type}}>{tag}</p>; }}\n")
+    };
+    for tag in [
+        r#"<script dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="text/javascript" dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="application/ld+json" type="module" dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="application/ld+json" {...more} dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type={a} dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="application/ld+json" src="/a.js" dangerouslySetInnerHTML={{ __html: a }} />"#,
+    ] {
+        refused("export const x = 1;", &own(tag), "a component can't render `<script>`");
+    }
+    // Markup a package makes in any other way isn't read back.
+    let facts = "import { Facts } from \"facts\";\nexport function Page({ a }: { a: string }) { return <Facts a={a} />; }\n";
+    for (package, message) in [
+        (r#"import { jsx } from "react/jsx-runtime"; export const Facts = (props) => jsx("p", props);"#, "whose props aren't written out"),
+        (r#"import { jsx } from "react/jsx-runtime"; const make = jsx; export const Facts = ({ a }) => make("p", { children: a });"#, "react/jsx-runtime"),
+        (r#"import { jsx } from "react/jsx-runtime"; export const Facts = ({ a }) => jsx("p", { dangerouslySetInnerHTML: { __html: a } });"#, "`dangerouslySetInnerHTML` isn't supported"),
+        (r#"import { jsx } from "react/jsx-runtime"; import { useState } from "react"; export const Facts = ({ a }) => jsx("p", { children: useState(a)[0] });"#, "react"),
+    ] {
+        refused(package, facts, message);
+    }
+}
+
 /// A package hoisted out of the project (a workspace's `node_modules` one folder up) builds the same
 /// output and the same plugin lock wherever the checkout sits: islands and lock files are named by
 /// package, not by path.

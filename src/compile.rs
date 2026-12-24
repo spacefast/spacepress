@@ -8457,6 +8457,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.async_lowering.in_jsx_component_callee = prev_in_jsx;
                 let f = f?;
                 let f = self.finish_value(f, callee.span)?;
+                // A component from a JavaScript package: what it returns is checked when it renders.
+                if f.ty == Ty::Dynamic {
+                    let props = self.value(props_expr)?;
+                    let props = match jsx.attrs.as_slice() {
+                        [JsxAttr::Named { value, .. }] => {
+                            let key = self.expr(value)?;
+                            format!("[{}, {}][0]", props.php, self.finish_value(key, value.span)?.php)
+                        }
+                        _ => props.php,
+                    };
+                    return Ok(Out::atom(
+                        format!("\\SpacePress\\Html::dynamicComponent({}, {props})", f.php),
+                        Ty::Html,
+                    ));
+                }
                 let Ty::Fn(params, ret) = f.ty.clone() else {
                     return err_help(
                         callee.span,
@@ -8684,6 +8699,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // Browsers lowercase tag names, so every tag rule matches the lowercased name
         // (docs/decisions/2026-11-08-tsx-to-php.md, "Contexts text escaping can't make safe").
         let folded_tag = tag.to_ascii_lowercase();
+        if folded_tag == "script"
+            && let Some(text) = json_ld_text(jsx)
+        {
+            return self.json_ld_element(jsx, text);
+        }
         // React hoists or preloads these into the document head, which a fragment of a page can't
         // reproduce; workstream 6's root layout owns the head.
         if matches!(
@@ -9264,6 +9284,39 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         self.folded_parts.insert(php.clone(), parts);
         php
+    }
+
+    /// `<script type="application/ld+json">`: data for search engines, which no browser runs. The
+    /// runtime escapes every `<` in it, so its text can't end the element.
+    fn json_ld_element(&mut self, jsx: &Jsx, text: &Expr) -> Result<Out> {
+        let mut entries = Vec::new();
+        for attr in &jsx.attrs {
+            let JsxAttr::Named { name, value, span } = attr else {
+                unreachable!("json_ld_text() refuses a spread")
+            };
+            if name == "dangerouslySetInnerHTML" {
+                continue;
+            }
+            let literal = match &value.kind {
+                ExprKind::Str(text) => Some(text.as_str()),
+                _ => None,
+            };
+            self.jsx_attribute_rule("script", name, literal, value, *span)?;
+            let v = self.value(value)?;
+            entries.push(format!("{} => {}", php_str(name), v.php));
+        }
+        let v = self.value(text)?;
+        if !(v.ty == Ty::Dynamic || assignable(&v.ty, &Ty::union([Ty::Str, Ty::Undefined, Ty::Null]))) {
+            return err_help(
+                text.span,
+                format!("JSON-LD is text, not {}", v.ty.describe()),
+                "write `JSON.stringify(value)`",
+            );
+        }
+        Ok(Out::atom(
+            format!("\\SpacePress\\Html::jsonLd([{}], {})", entries.join(", "), v.php),
+            Ty::Html,
+        ))
     }
 
     /// Whether `children` given as a prop (`<code {...props} />`) is the element's content. An element
@@ -16543,6 +16596,44 @@ fn safe_data_media_url(tag: &str, attr: &str, url: &str) -> bool {
         "video" => is_video,
         "source" => is_image || is_audio || is_video,
         _ => false,
+    }
+}
+
+/// The text of a JSON-LD block: a `<script>` whose `type` is written out as `application/ld+json`, whose
+/// text is one value, and that loads nothing. A spread could change any of that.
+fn json_ld_text(jsx: &Jsx) -> Option<&Expr> {
+    let mut typed = false;
+    let mut html = None;
+    for attr in &jsx.attrs {
+        let JsxAttr::Named { name, value, .. } = attr else {
+            return None;
+        };
+        match (name.to_ascii_lowercase().as_str(), &value.kind) {
+            ("type", ExprKind::Str(text)) if name == "type" && !typed => {
+                typed = text.trim().eq_ignore_ascii_case("application/ld+json");
+                if !typed {
+                    return None;
+                }
+            }
+            ("type" | "src" | "children", _) => return None,
+            ("dangerouslysetinnerhtml", ExprKind::Object(props))
+                if name == "dangerouslySetInnerHTML" && html.is_none() =>
+            {
+                let [Prop::KV(PropKey::Static(key), text)] = props.as_slice() else {
+                    return None;
+                };
+                if key != "__html" {
+                    return None;
+                }
+                html = Some(text);
+            }
+            ("dangerouslysetinnerhtml", _) => return None,
+            _ => {}
+        }
+    }
+    match (typed, html, jsx.children.as_slice()) {
+        (true, Some(text), []) | (true, None, [text]) => Some(text),
+        _ => None,
     }
 }
 

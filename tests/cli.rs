@@ -13,7 +13,9 @@ use std::process::{Child, Command, Output, Stdio};
 mod common;
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn root() -> PathBuf {
@@ -4062,6 +4064,368 @@ fn mcp_killed_by_its_client_leaves_no_command_running() {
     assert!(Command::new("kill").arg(server.to_string()).status().unwrap().success());
     mcp.child.wait().unwrap();
     assert_command_stopped(&command, std::time::Duration::from_secs(30));
+}
+
+/// The project's lock file, held as another build holds it.
+#[cfg(unix)]
+fn hold(project: &Path) -> std::fs::File {
+    use sha2::Digest;
+    let path = project.canonicalize().unwrap();
+    let name = spacepress::hex(sha2::Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let locks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sp/build-locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let file = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(locks.join(name))
+        .unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// Builds while the test holds the project, and lets go once the build waits and `meanwhile` is done.
+#[cfg(unix)]
+fn build_after_waiting(project: &Path, args: &[&OsStr], meanwhile: impl FnOnce()) -> Output {
+    let held = hold(project);
+    let mut build = waiting_build(project, args);
+    meanwhile();
+    drop(held);
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(build.stderr.as_mut().unwrap(), &mut rest).unwrap();
+    Output {
+        status: build.wait().unwrap(),
+        stdout: Vec::new(),
+        stderr: rest,
+    }
+}
+
+/// A build that has said it waits.
+#[cfg(unix)]
+fn waiting_build(project: &Path, args: &[&OsStr]) -> Child {
+    let mut command = first();
+    command.arg("build").arg(project).args(args);
+    let mut build = command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    let stderr = build.stderr.as_mut().unwrap();
+    std::io::BufReader::with_capacity(1, stderr)
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("waiting up to 30 seconds"), "{line}");
+    build
+}
+
+fn migrations(project: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(project.join("sp/_generated/migrations")).unwrap();
+    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    paths.sort();
+    paths
+}
+
+/// A build that waited reads the sources after the wait: a field reverted meanwhile is in neither
+/// the output nor the ledger.
+#[cfg(unix)]
+#[test]
+fn a_build_that_waited_publishes_the_sources_of_now() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    assert!(first().arg("build").arg(&project).output().unwrap().status.success());
+    let before = migrations(&project);
+    let config = project.join("spacepress.config.ts");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let body = "  body: f.richText";
+    let edited = source.replacen(body, &format!("  temporary: f.text().optional(),\n{body}"), 1);
+    assert_ne!(edited, source);
+    std::fs::write(&config, edited).unwrap();
+    let out = build_after_waiting(&project, &[], || {
+        // Time to read the sources, for a build that reads them before it waits.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::fs::write(&config, &source).unwrap();
+    });
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(migrations(&project), before);
+    let published = std::fs::read_to_string(project.join("sp/dist/wp-content/spacepress-deployment.json")).unwrap();
+    assert!(!published.contains("temporary"));
+}
+
+/// `spacepress dev` checks the migrations before it starts a build. One edited while that build
+/// waits is refused, not taken as dev's own.
+#[cfg(unix)]
+#[test]
+fn a_dev_build_that_waited_refuses_an_edited_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    assert!(first().arg("build").arg(&project).output().unwrap().status.success());
+    let deployment = std::fs::read(project.join("sp/dist/wp-content/spacepress-deployment.json")).unwrap();
+    let deployment: serde_json::Value = serde_json::from_slice(&deployment).unwrap();
+    let preserve = tmp.path().join("preserve.json");
+    std::fs::write(&preserve, deployment["snapshot"].to_string()).unwrap();
+    let args = [OsStr::new("--preserve-data"), preserve.as_os_str()];
+    let sql = migrations(&project)[0].join("migration.sql");
+    let edited = std::fs::read_to_string(&sql).unwrap() + "-- edited\n";
+    let out = build_after_waiting(&project, &args, || std::fs::write(&sql, &edited).unwrap());
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("the migrations changed while this build waited"),
+        "{}",
+        text(&out.stderr)
+    );
+    let out = build_after_waiting(&project, &args, || {});
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+/// A build killed while it waits, or while it reads the sources, keeps no later build waiting.
+#[cfg(unix)]
+#[test]
+fn a_killed_build_leaves_no_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    // Every path to the project is the same project.
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let held = hold(&project);
+    for path in [&project, &link, &project.join("sp/..")] {
+        let mut waiting = waiting_build(path, &[]);
+        waiting.kill().unwrap();
+        waiting.wait().unwrap();
+    }
+    held.unlock().unwrap();
+
+    // The lock comes first: once it is taken, the build has only begun to read.
+    let mut reading = first()
+        .arg("build")
+        .arg(&project)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    while held.try_lock().is_ok() {
+        held.unlock().unwrap();
+        assert!(reading.try_wait().unwrap().is_none(), "the build ended without a lock");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    reading.kill().unwrap();
+    reading.wait().unwrap();
+    assert!(!project.join("sp/_generated").exists(), "killed too late to test this");
+
+    let out = first().arg("build").arg(&project).output().unwrap();
+    let stderr = text(&out.stderr);
+    assert!(out.status.success() && !stderr.contains("waiting"), "{stderr}");
+}
+
+/// The programs a build runs know that they are inside one: a build that `php -l`, git, the Node.js
+/// version check or npm starts is refused at once, and the outer build goes on.
+#[cfg(unix)]
+#[test]
+fn a_build_started_from_inside_a_build_fails_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let tools = tmp.path().join("bin");
+    std::fs::create_dir(&tools).unwrap();
+    let real = |tool: &str| {
+        let found = Command::new("sh").args(["-c", &format!("command -v {tool}")]).output();
+        format!("exec '{}' \"$@\"", text(&found.unwrap().stdout).trim())
+    };
+    // npm fails once it has tried: this test needs no installed packages.
+    let tools_and_ends = [
+        ("php", "exit 0".to_string()),
+        ("git", real("git")),
+        ("node", real("node")),
+        ("npm", "exit 1".to_string()),
+    ];
+    for (tool, then) in tools_and_ends {
+        executable(
+            &tools.join(tool),
+            &format!(
+                "#!/bin/sh\nif mkdir '{log}' 2>/dev/null; then\n'{first}' build '{project}' > '{log}/out' 2>&1\necho \"exit $?\" >> '{log}/out'\nfi\n{then}\n",
+                log = tmp.path().join(tool).display(),
+                first = env!("CARGO_BIN_EXE_spacepress"),
+                project = project.display(),
+            ),
+        );
+    }
+    let build = || {
+        let mut command = first();
+        with_path(&mut command, &tools);
+        command.env("SP_FRONTEND_CACHE", tmp.path().join("frontend"));
+        command.arg("build").arg(&project).output().unwrap()
+    };
+    let refused = |tool: &str| {
+        let log = std::fs::read_to_string(tmp.path().join(tool).join("out")).unwrap();
+        assert!(
+            log.contains("is still running") && log.contains("exit 1") && !log.contains("waiting"),
+            "{tool}: {log}"
+        );
+    };
+    let out = build();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    refused("php");
+    refused("git");
+
+    let config = project.join("spacepress.config.ts");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let browser = source.replacen("defineConfig({", "defineConfig({\n  browser: true,", 1);
+    assert_ne!(browser, source);
+    std::fs::write(&config, browser).unwrap();
+    std::fs::create_dir_all(project.join("browser")).unwrap();
+    std::fs::write(project.join("browser/index.ts"), "export {};\n").unwrap();
+    let out = build();
+    assert!(
+        text(&out.stderr).contains("couldn't install the frontend build's packages"),
+        "{}",
+        text(&out.stderr)
+    );
+    refused("node");
+    refused("npm");
+}
+
+/// The lock belongs to SpacePress: a caller may hold the project directory while it builds.
+#[cfg(unix)]
+#[test]
+fn a_locked_project_directory_does_not_stop_its_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let held = std::fs::File::open(&project).unwrap();
+    held.lock().unwrap();
+    let out = first().arg("build").arg(&project).output().unwrap();
+    let stderr = text(&out.stderr);
+    assert!(out.status.success() && !stderr.contains("waiting"), "{stderr}");
+}
+
+/// A project path that is a named pipe is refused, not opened: opening one waits for a writer.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_not_a_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pipe = tmp.path().join("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    for name in ["build", "export"] {
+        let mut command = first();
+        command.arg(name).arg(&pipe).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > limit {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{name} still runs after 20 seconds");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(
+            text(&out.stderr).contains("Not a directory"),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+    }
+}
+
+/// Without a cache to keep the lock in, builds go on, and the locks of publication still refuse a
+/// second one.
+#[cfg(unix)]
+#[test]
+fn a_build_without_a_writable_cache_goes_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let cache = tmp.path().join("cache");
+    std::fs::write(&cache, "a file, so nothing can be created in it").unwrap();
+    let _held = hold(&project);
+    let build = |cache: &Path| {
+        let mut command = first();
+        command.arg("build").arg(&project).env("XDG_CACHE_HOME", cache);
+        command.current_dir(tmp.path()).output().unwrap()
+    };
+    // A relative cache would be a different one in each directory, and would write there.
+    for cache in [&cache, Path::new("relative")] {
+        let out = build(cache);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    assert!(!tmp.path().join("relative").exists());
+    std::fs::write(project.join("sp/.wp-plugins.build.lock"), "").unwrap();
+    let out = build(&cache);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("cannot acquire build lock"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// A cache inside the project, also through a symlink, gets no lock file: it would be read as a
+/// migration or published with the app.
+#[cfg(unix)]
+#[test]
+fn a_cache_inside_the_project_gets_no_lock_file() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let public = project.join("public");
+    std::fs::create_dir_all(&public).unwrap();
+    symlink(&public, tmp.path().join("link")).unwrap();
+    std::fs::create_dir(tmp.path().join("outside")).unwrap();
+    symlink(&public, tmp.path().join("outside/sp")).unwrap();
+    for cache in [
+        project.join("sp/_generated/migrations"),
+        public.join("cache"),
+        tmp.path().join("link"),
+        tmp.path().join("outside"),
+        tmp.path().join("missing/../my app/public"),
+    ] {
+        let mut command = first();
+        command.arg("build").arg(&project).env("XDG_CACHE_HOME", &cache);
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}: {}", cache.display(), text(&out.stderr));
+        // A ZIP holds the names of its files as they are.
+        let name = b"build-locks";
+        for (path, bytes) in tree(&project) {
+            let found = path.contains("build-locks") || bytes.windows(name.len()).any(|w| w == name);
+            assert!(!found, "{}: {path}", cache.display());
+        }
+    }
+}
+
+/// A build locks one project. When its path leads to another one after the wait, it publishes neither.
+#[cfg(unix)]
+#[test]
+fn a_build_that_waited_does_not_publish_another_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [project, other] = ["one", "two"].map(|name| {
+        std::fs::create_dir(tmp.path().join(name)).unwrap();
+        scaffold(&tmp.path().join(name))
+    });
+    let before = tree(&other);
+    let output = tmp.path().join("output");
+    let args = [OsStr::new("--out"), output.as_os_str()];
+    let out = build_after_waiting(&project, &args, || {
+        std::fs::rename(&project, tmp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&other, &project).unwrap();
+    });
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("Run it again"), "{}", text(&out.stderr));
+    assert!(tree(&other) == before, "the other project was written");
+    assert!(!output.exists());
+}
+
+/// Two first builds at once both succeed, and the project gets one migration.
+#[cfg(unix)]
+#[test]
+fn two_builds_at_once_write_one_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let build = || {
+        let mut command = first();
+        command
+            .arg("build")
+            .arg(&project)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    for build in [build(), build()] {
+        let out = build.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    assert_eq!(migrations(&project).len(), 1);
 }
 
 #[cfg(target_os = "linux")]

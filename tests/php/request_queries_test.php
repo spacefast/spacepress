@@ -62,6 +62,16 @@ foreach ( $soon as $option ) {
 	delete_option( $option );
 }
 
+// A persistent object cache keeps that a missing option is missing, so it is not asked for the two again.
+get_option( $soon[0] );
+get_option( $soon[1] );
+$cache      = $GLOBALS['wp_object_cache'];
+$misses     = $cache->cache_misses;
+$persistent = wp_using_ext_object_cache( true );
+$public     = \SpacePress\Render\RoutePlan::sitePublic();
+wp_using_ext_object_cache( $persistent );
+eq( 'a persistent object cache that knows both are missing is not asked again', array( $public, $cache->cache_misses - $misses ), array( true, 0 ) );
+
 // The option belongs to a network: a single site has none to look up.
 ( new \ReflectionProperty( \SpacePress\Render\Prebuilt::class, 'plugin' ) )->setValue( null, $wp->plugin() );
 $build_id = new \ReflectionMethod( \SpacePress\Render\Prebuilt::class, 'build_id' );

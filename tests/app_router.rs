@@ -5837,6 +5837,7 @@ fn live_rows(path: &str, more: serde_json::Value) {
     let mut want = serde_json::json!({
         "errors": [],
         "rows": { "named": true, "renamed": true, "removed": true, "added": true, "left": "C,D" },
+        "a form sent after rows came and went": true,
         "typed text and caret follow the record": ["for B", "for C", "B2 note"],
         "a record added above": [true, "", "for A", "for C", "A note"],
         "a focused link": "B B",
@@ -5882,6 +5883,21 @@ fn live_rows_keep_what_a_visitor_is_doing() {
             "text a component wrote": "local time",
             "two links clicked in turn": ["/panels/2/", "A,B,C,D"],
             "focus moved on during an update": "hello",
+        })
+    );
+}
+
+/// Rows keyed by their place, rows with no key, and a form about the newest record: what a visitor
+/// typed for one record is saved to that record after others come and go.
+#[test]
+fn live_forms_save_to_the_record_they_were_typed_for() {
+    assert_eq!(
+        drive_live_regions("turns", "live-rows.mjs", &["/turns"]),
+        serde_json::json!({
+            "errors": [],
+            "typed for B in .placed, A removed": "mine,C",
+            "typed for B in .shown, A removed": "mine,C",
+            "a reply to the newest, and a newer one arrives": ["A,B,mine,D", "A,B,mine,next"],
         })
     );
 }

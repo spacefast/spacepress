@@ -310,7 +310,7 @@ final class Html {
 					return $html;
 				}
 
-				return $tag[0] . ' data-wp-key="' . substr( hash_hmac( 'sha256', Js::str( $key ), function_exists( 'wp_salt' ) ? wp_salt( 'nonce' ) : '' ), 0, 16 ) . '"' . substr( $html, strlen( $tag[0] ) );
+				return $tag[0] . ' data-wp-key="' . substr( hash_hmac( 'sha256', 'live-key|' . Js::str( $key ), function_exists( 'wp_salt' ) ? wp_salt( 'nonce' ) : '' ), 0, 16 ) . '"' . substr( $html, strlen( $tag[0] ) );
 			}
 		);
 	}

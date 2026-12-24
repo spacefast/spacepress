@@ -1,4 +1,4 @@
-// Usage: node live-rows.mjs <site url> </queue, /plain or /panels>   (served with SP_SERVE_MU=live-regions-mu.php)
+// Usage: node live-rows.mjs <site url> </queue, /plain, /panels or /turns>   (served with SP_SERVE_MU=live-regions-mu.php)
 // Rows of records inside `<Live>` in Chromium (tests/app_router.rs `live_rows_*`), each with a `<Link>`,
 // a form that edits the record and one that removes it. /queue also has a component in each row, whose
 // text WordPress's router may have to draw; /plain has none; in /panels the row's form is inside it. Another visitor renames, removes and adds
@@ -132,9 +132,41 @@ const panels = async () => {
   });
 };
 
-if (path === "/panels") {
+// /turns: text typed for one record is saved to it, whatever tells the rows apart.
+const turns = async () => {
+  const count = (page, n) => ask(page).then(() => page.waitForFunction((n) => document.querySelectorAll(".shown li").length === n, n, { timeout: 10000 })).then(() => page.evaluate(() => globalThis[Symbol.for("sp/forms")].live));
+  const saved = async (page, form) => {
+    const answered = page.waitForResponse((r) => r.url().includes("/actions/rename"));
+    await form.locator("button").click();
+    await answered;
+    return (await write({ op: "list" })).join();
+  };
+  for (const list of [".placed", ".shown"]) {
+    await scenario(`typed for B in ${list}, A removed`, async (page, [a]) => {
+      await page.locator(`${list} li`).nth(1).locator("[name=name]").fill("mine");
+      await remove(a);
+      await count(page, 2);
+      const forms = page.locator(`${list} form`);
+      const at = await forms.evaluateAll((all) => all.findIndex((f) => f.elements.name.value === "mine"));
+      return saved(page, forms.nth(at));
+    });
+  }
+  await scenario("a reply to the newest, and a newer one arrives", async (page) => {
+    await page.fill(".newest textarea", "mine");
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    const first = await saved(page, page.locator(".newest"));
+    // Sent, the form is about the newest record again.
+    await page.waitForFunction(() => !document.querySelector(".newest [name=name]").value && !document.querySelector("[data-sp-pending]"));
+    await page.fill(".newest textarea", "next");
+    return [first, await saved(page, page.locator(".newest"))];
+  });
+};
+
+const only = { "/panels": panels, "/turns": turns }[path];
+if (only) {
   try {
-    await panels();
+    await only();
     process.stdout.write(JSON.stringify(out));
   } finally {
     await browser.close();
@@ -160,6 +192,15 @@ try {
     await form(page, 0, "remove").locator("button").click();
     await answered;
     return { named, renamed, removed, added, left: (await write({ op: "list" })).join() };
+  });
+  await scenario("a form sent after rows came and went", async (page, [a]) => {
+    await remove(a);
+    await write({ op: "add", name: "D" });
+    await shows(page, "B,C,D");
+    await form(page, 0, "rename").locator("[name=name]").fill("B2");
+    await form(page, 0, "rename").locator("button").click();
+    await page.waitForFunction(() => document.querySelector("li.row a").textContent === "B2" && !document.querySelector("[data-sp-pending]"));
+    return fresh(page);
   });
   await scenario("typed text and caret follow the record", async (page, [a, b]) => {
     await note(page, 2).fill("for C");

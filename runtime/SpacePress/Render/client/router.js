@@ -200,7 +200,7 @@ const settle = (form, html) => {
     } else if (el.type === "checkbox" || el.type === "radio") {
       el.defaultChecked = from.defaultChecked;
       el.checked = from.defaultChecked;
-    } else if (el.type !== "file" && el.type !== "hidden") {
+    } else if (el.type !== "file") {
       el.defaultValue = from.defaultValue;
       el.value = from.defaultValue;
     }

@@ -49,35 +49,6 @@ function rememberIslands(root, incomingRoot) {
 const FORM_ERROR = "data-sp-form-error"; // router.js's message on a form it couldn't send
 const FIELDS = "input:not([type=hidden]), textarea, select";
 
-// Whether `el` is the form's own, not part of a component inside the form.
-const isOwn = (form, el) => {
-  const island = el.closest("[data-wp-interactive]");
-  return !island || island === form || !form.contains(island);
-};
-
-// Names for the record a form acts on. `exact` is where it posts, the hidden fields its author wrote and
-// its named buttons. `about` keeps only the ones that name the record, for when the others change with
-// it: its id, or without one everything that isn't a version or a status. The runtime's own fields
-// (`_sp_form` counts forms down the page) and WordPress's nonce say nothing about it.
-const NAMES_RECORD = /^(id|key|slug|uuid)$|[_-]id$|[a-z]I[dD]$/;
-const CHANGES_WITH_IT = /version|revision|status|state|updated|modified|etag/i;
-function formRecord(form) {
-  const pairs = [...form.querySelectorAll('input[type="hidden"], button[name], input[type="submit"][name]')]
-    .filter((el) => isOwn(form, el) && !/^_(sp_|wp)/.test(el.name))
-    .map((el) => [el.name, el.getAttribute("value")]);
-  const action = form.getAttribute("action");
-  const named = pairs.filter(([name]) => /^(id|key|slug|uuid)$/.test(name));
-  const ids = named.length > 0 ? named : pairs.filter(([name]) => NAMES_RECORD.test(name));
-  return {
-    form,
-    row: rowKey(form),
-    action,
-    named: named.length > 0,
-    exact: JSON.stringify([action, pairs]),
-    about: JSON.stringify([action, ids.length > 0 ? ids : pairs.filter(([name]) => !CHANGES_WITH_IT.test(name))]),
-  };
-}
-
 // What a field holds now, and what the server gave it.
 function fieldState(el) {
   if (el.tagName === "SELECT") {
@@ -104,17 +75,54 @@ function setField(el, from, typed) {
   }
 }
 
-const holdField = (el) => ({ el, name: el.name, type: el.type, ...fieldState(el) });
+// Whether `el` is the form's own, not one a component inside the form may set. SpacePress's own
+// components only show what the server wrote in them.
+const isOwn = (form, el) => {
+  const island = el.closest('[data-wp-interactive]:not([data-wp-interactive="spacepress/ui"])');
+  return !island || island === form || !form.contains(island);
+};
 
-// Puts back what was typed into `el`; a field nobody edited shows what the server sent.
-function restoreField(el, from, was, reset) {
+const NAMES_RECORD = /^(id|key|slug|uuid)$/;
+const NAMES_A_RECORD = /[_-]id$|[a-z]I[dD]$/;
+const CHANGES_WITH_IT = /version|revision|status|state|updated|modified|etag/i;
+
+// What tells a form apart: `exact` is where it posts with its hidden and read-only fields and its named
+// buttons, or without any of those, the values the server gave its fields. `about` keeps only its id, or
+// without one everything that isn't a version or a status, for when the others change with the record.
+// `place` is where it is on the page and what it asks for. The runtime's own fields (`_sp_form` counts forms down the page)
+// and WordPress's nonce say nothing about it.
+function formRecord(form) {
+  const own = (selector) => [...form.querySelectorAll(selector)].filter((el) => el.name && isOwn(form, el) && !/^_(sp_|wp)/.test(el.name));
+  const hidden = own('input[type="hidden"]').map((el) => ({ el, name: el.name, value: el.getAttribute("value") }));
+  const fixed = [...hidden, ...own('input[readonly]:not([type="hidden"])')].map((x) => [x.name, x.value]);
+  const buttons = own('button[name], input[type="submit"][name]').map((el) => [el.name, el.getAttribute("value")]);
+  const plain = fixed.length + buttons.length === 0;
+  const all = plain ? own(FIELDS).map((el) => [el.name, fieldState(el).served]) : [...fixed, ...buttons];
+  const ids = [NAMES_RECORD, NAMES_A_RECORD].map((names) => all.filter(([name]) => names.test(name))).find((found) => found.length > 0);
+  const action = form.getAttribute("action");
+  const row = rowKey(form);
+  return {
+    form,
+    row,
+    hidden,
+    plain,
+    exact: JSON.stringify([action, all, plain && row]),
+    about: JSON.stringify([action, ids ?? all.filter(([name]) => !CHANGES_WITH_IT.test(name))]),
+    place: JSON.stringify([action, row, all.map(([name]) => name), buttons, own(FIELDS).map((el) => [el.type, el.name])]),
+  };
+}
+
+const holdField = (el) => ({ el, name: el.name, type: el.type, fixed: el.readOnly === true, ...fieldState(el) });
+
+// Puts back what was typed into `el`, or with `hold` whatever it held; else it shows what the server sent.
+function restoreField(el, from, was, reset, hold) {
   const same = (a) => !!a && a.name === el.name && a.type === el.type;
   if (el.type === "file") {
     if (reset) el.value = ""; // a chosen file can't be moved
     return;
   }
   if (!same(from)) return;
-  const keep = same(was) && was.now !== was.served;
+  const keep = same(was) && (hold || was.now !== was.served);
   if (keep || reset) setField(el, from, keep ? was.now : undefined);
 }
 
@@ -157,18 +165,19 @@ function holdForms(target) {
         left.delete(was);
       }
     };
-    const only = (list, about) => (list.filter((x) => x.about === about).length === 1 ? list.find((x) => x.about === about) : undefined);
-    // The author's `key` says which row a form is in, whatever the form itself carries.
-    pair((f) => (f.row === "" ? undefined : [...left].find((h) => h.form === f.form && h.row === f.row)));
+    const only = (list, key, value) => {
+      const found = list.filter((x) => x[key] === value);
+      return found.length === 1 ? found[0] : undefined;
+    };
     pair((f) => [...left].find((h) => h.form === f.form && h.exact === f.exact));
     pair((f) => [...left].find((h) => h.exact === f.exact));
-    pair((f) => only(forms.filter((x) => !owner.has(x)), f.about) && only([...left], f.about));
-    // The region's one form for an action that names no record: a message box that carries a last id.
-    const alone = (list, f) => {
-      const same = list.filter((x) => !x.named && x.row === "" && x.action === f.action);
-      return same.length === 1 ? same[0] : undefined;
-    };
-    pair((f) => (alone(forms, f) === f && left.has(alone(held, f)) ? alone(held, f) : undefined));
+    pair((f) => [...left].find((h) => h.form === f.form && h.about === f.about));
+    pair((f) => only(forms.filter((x) => !owner.has(x)), "about", f.about) && only([...left], "about", f.about));
+    // The one form in this place: a message box that carries the last id, or a row's with an id we don't know.
+    pair((f) => {
+      const was = only(forms, "place", f.place) && only(held, "place", f.place);
+      return left.has(was) ? was : undefined;
+    });
 
     const served = [...answer.querySelectorAll("form")].map(formRecord);
     for (const f of forms) {
@@ -177,10 +186,18 @@ function holdForms(target) {
       const was = owner.get(f);
       // The element is another record's now, or the record has another element.
       const moved = was ? was.form !== f.form : held.some((h) => h.form === f.form);
-      if (!from || !(moved || swapped)) continue;
+      // Typed text is sent with the values it was typed for, so it can't reach another record.
+      const hold = !!was && was.exact !== f.exact && was.fields.some((x) => !x.fixed && x.now !== x.served);
+      if (hold) {
+        f.hidden.forEach(({ el, name }, n) => {
+          const then = was.hidden[n];
+          if (then?.name === name && then.value !== null) el.setAttribute("value", then.value);
+        });
+      }
+      if (!from || !(moved || swapped || hold)) continue;
       const theirs = [...from.form.querySelectorAll(FIELDS)];
       [...f.form.querySelectorAll(FIELDS)].forEach((el, n) => {
-        restoreField(el, theirs[n], was?.fields[n], moved);
+        restoreField(el, theirs[n], was?.fields[n], moved, hold && (was.plain || el.readOnly === true));
       });
     }
     if (swapped) {
@@ -285,6 +302,9 @@ function rowKey(el) {
   return key;
 }
 
+// The rows under `root`, in order. A component's own key names the component.
+const rowKeys = (root) => [...root.querySelectorAll("[data-wp-key]:not([data-wp-interactive], [data-wp-router-region])")].map(baseWpKey).join();
+
 // `Render/Ui.php` counts its components down the page, so such an id is a place, not a name.
 const isCounted = (el) => el.getAttribute("data-wp-interactive") === "spacepress/ui" && /^sp-[a-z]+-\d+$/.test(el.id);
 
@@ -353,7 +373,7 @@ function needsRedraw(target, incomingRoot) {
  * island root or changes `data-wp-context` (or namespace) on an existing hydrated island root.
  * When false, targeted in-place DOM morphing handles the update with zero router overhead.
  */
-export function needsIslandHydration(target, incomingRoot) {
+function needsIslandHydration(target, incomingRoot) {
   if (!target || !incomingRoot || typeof incomingRoot.querySelectorAll !== "function") return false;
   const incomingIslands = [...incomingRoot.querySelectorAll("[data-wp-interactive]")];
   if (incomingIslands.length === 0) return false;
@@ -546,15 +566,6 @@ function morphChildren(currentParent, incomingParent) {
   }
 }
 
-/** Patch ONLY the targeted `[data-sp-live]` element in place with updated fragment HTML. */
-export function patchRegion(target, regionHtml) {
-  const template = document.createElement("template");
-  template.innerHTML = regionHtml;
-  const needsHydration = needsIslandHydration(target, template.content);
-  morphRegion(target, template.content);
-  return { needsHydration };
-}
-
 // Morph an already-parsed fragment into the region (morphChildren imports nodes, so the fragment stays reusable).
 function morphRegion(target, fragment) {
   snapshotIslands(target);
@@ -647,7 +658,8 @@ async function apply(id, region, again) {
   const template = document.createElement("template");
   template.innerHTML = region;
   const find = () => document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
-  const needsRouter = (target) => needsIslandHydration(target, template.content) || needsRedraw(target, template.content);
+  // A row that came or went goes through the router too: it compares the next page with what it drew last.
+  const needsRouter = (target) => rowKeys(target) !== rowKeys(template.content) || needsIslandHydration(target, template.content) || needsRedraw(target, template.content);
   const { pathname, search } = window.location;
   let waited = false;
   // Coordinate with in-flight form submits (client/router.js) so a stale region answer never

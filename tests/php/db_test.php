@@ -6490,6 +6490,43 @@ CODE
 	);
 	$conn->run( "DROP TABLE IF EXISTS `$date_tbl`" );
 	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $date_id . '%' ) );
+
+	// Two committed steps: optional columns with rows, then required ones, whose NULL rows are filled first.
+	$date_later = '20261201000002_date02_required';
+	mkdir( "$date_dir/$date_later", 0755, true );
+	file_put_contents(
+		"$date_dir/$date_id/migration.sql",
+		"CREATE TABLE `{prefix}sp_date_probe` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`day` CHAR(10),\n\t`at` CHAR(24),\n\t`due` CHAR(24) DEFAULT '2026-01-31T09:00:00+02:00',\n\t`note` LONGTEXT,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
+	);
+	( new \SpacePress\Wp\Migrator( $conn, $date_dir, $wp->plugin()->schema ) )->migrate();
+	$conn->run( "INSERT INTO `$date_tbl` (`id`) VALUES (1)" );
+	$fill = static fn ( string $column, string $type, string $value ): string => "UPDATE `{prefix}sp_date_probe` SET `$column` = '$value' WHERE `$column` IS NULL;\n--> statement-breakpoint\nALTER TABLE `{prefix}sp_date_probe` MODIFY COLUMN `$column` $type DEFAULT " . ( 'LONGTEXT' === $type ? "('$value')" : "'$value'" ) . ' NOT NULL;';
+	file_put_contents(
+		"$date_dir/$date_later/migration.sql",
+		implode(
+			"\n--> statement-breakpoint\n",
+			array(
+				$fill( 'day', 'CHAR(10)', '1970-01-01T00:00:00.000Z' ),
+				$fill( 'at', 'CHAR(24)', '2026-01-31T09:00:00.123456Z' ),
+				$fill( 'note', 'LONGTEXT', '2026-01-31T09:00:00+02:00' ),
+			)
+		)
+	);
+	( new \SpacePress\Wp\Migrator( $conn, $date_dir, $wp->plugin()->schema ) )->migrate();
+	eq(
+		'rows filled before a column becomes required get a value that fits it, and text keeps its own',
+		$conn->run( "SELECT `day`, `at`, `due`, `note` FROM `$date_tbl`" ),
+		array(
+			array(
+				'day'  => '1970-01-01',
+				'at'   => '2026-01-31T09:00:00.123Z',
+				'due'  => '2026-01-31T07:00:00.000Z',
+				'note' => '2026-01-31T09:00:00+02:00',
+			),
+		)
+	);
+	$conn->run( "DROP TABLE IF EXISTS `$date_tbl`" );
+	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ? OR `id` LIKE ?', array( $date_id . '%', $date_later . '%' ) );
 	exec( 'rm -rf ' . escapeshellarg( $date_dir ) );
 
 	// 2b. Crash-recovery MUST refuse incompatible existing objects (missing PK, wrong column width/default, wrong FK rule).

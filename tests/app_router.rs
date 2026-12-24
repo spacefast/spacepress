@@ -589,6 +589,10 @@ fn app_router_serves_pages_on_wordpress() {
     // A folder's capital letters are part of its address, as everywhere else on the web.
     assert_eq!(seen["api capitals"], serde_json::json!(["1", 404]));
     assert_eq!(seen["api method"], 405);
+    assert_eq!(
+        seen["api preflight"],
+        serde_json::json!([204, "https://other.example", "content-type", "", 405])
+    );
     assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
     assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
     assert_eq!(seen["body REST POST"], serde_json::json!([401, "rest_cannot_create"]));
@@ -633,6 +637,10 @@ fn app_router_serves_pages_on_wordpress() {
     );
     // /llms.txt lists the app's public static pages that render, titled from their twins.
     let llms = seen["llms"].as_str().unwrap();
+    assert!(
+        !llms.contains("Hello world!") && !llms.contains("Sample Page"),
+        "the installer's own post and page aren't the site's: {llms}"
+    );
     let pages = llms
         .split("## Site pages\n\n")
         .nth(1)
@@ -1918,6 +1926,19 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         "can't export `x`",
         "sp/app/api/route.ts",
     );
+    // A page's own handlers don't include it: only a route.ts answers a preflight.
+    let preflight = [(
+        "sp/app/page.tsx",
+        "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
+    )];
+    rejects(
+        &dir,
+        &preflight,
+        "app/page.tsx can't export `OPTIONS`",
+        "sp/app/page.tsx",
+    );
+    let out = String::from_utf8_lossy(&check_project(&dir, &preflight).stderr).into_owned();
+    assert!(!out.contains("no `access`"), "one error for one mistake:\n{out}");
     rejects(
         &dir,
         &[(
@@ -2961,11 +2982,22 @@ fn client_components_compile_to_interactivity_stores() {
             .arg(plugin.join("sp/app/client").join(file))
             .arg(root().join("tests/differential/client").join(script))
             .arg(plugin.join("sp/app/client/spacepress-client.js"))
+            .env(
+                "SP_SECOND_STORE",
+                plugin
+                    .join("sp/app/client")
+                    .join(islands["clients/BasketTotal"]["file"].as_str().unwrap()),
+            )
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
     };
+    // `sharedState` is the module's: a change one component makes shows in the other one of its file.
+    assert_eq!(
+        drive("clients/BasketAdd", "basket.mjs"),
+        serde_json::json!(["2 in the basket", "4 in the basket"])
+    );
     let like = drive("clients/LikeButton", "likebutton.mjs");
     assert_eq!(like["label1"], "1 like");
     assert_eq!(like["busyDuring"], serde_json::json!([true]));

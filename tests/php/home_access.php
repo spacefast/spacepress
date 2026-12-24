@@ -6,7 +6,8 @@ declare(strict_types=1);
  * The home page while its access rule changes (tests/app_router.rs `a_home_page_keeps_answering_when_its_access_changes`):
  * builds of one app installed over each other on one WordPress site. Prints, for each build, what `/` answers
  * a signed-out visitor and a subscriber, WordPress's front page setting, and whether the sitemap lists `/`.
- * From the build named `posts page` on, the site has one, and the number of posts it lists is printed too.
+ * From the build named `posts page` on, the site has one, and the number of posts it lists is printed too. For
+ * `no home page` it also prints what the posts page's plain address answers.
  *
  *   SP_WP_THEMES=1 php tests/php/home_access.php <name>=<wp-content> ...
  */
@@ -58,6 +59,11 @@ foreach ( $builds as $name => $dir ) {
 	);
 	if ( (int) $option( 'page_for_posts' ) > 0 ) {
 		$out[ $name ]['news'] = substr_count( wpHttp( $site->url() . '/news/' )['body'], '>Entry ' );
+		if ( 'no home page' !== $name ) {
+			continue;
+		}
+		$plain                = wpHttp( $site->url() . '/?page_id=' . $option( 'page_for_posts' ) );
+		$out[ $name ]['plain'] = array( $plain['status'], str_replace( $site->url(), '', $plain['headers']['location'][0] ?? '' ) );
 	}
 	$site->stopServer();
 }

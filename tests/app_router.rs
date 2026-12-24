@@ -10309,6 +10309,7 @@ fn a_home_page_keeps_answering_when_its_access_changes() {
     let mut gone = with_news(guarded.clone(), json!(["page", null]));
     gone["guest"] = json!([404, false, false]);
     gone["reader"] = json!([404, false]);
+    gone["plain"] = json!([301, "/news/"]);
     assert_eq!(
         json_after_notices(&stdout),
         json!({

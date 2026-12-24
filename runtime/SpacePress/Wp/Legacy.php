@@ -45,15 +45,15 @@ final class Legacy
             break;
         }
         // Compiler SQL quotes identifiers with backticks and defaults with single quotes.
-        // Skip quoted values so app data that resembles a table or constraint stays intact. Possessive, so
-        // a long value doesn't use up PCRE's stack.
+		// Skip quoted values so app data that resembles a table or constraint stays intact. Possessive, so
+		// a long value doesn't use up PCRE's stack.
         $pattern = <<<'REGEX'
 ~'[^'\\]*+(?:(?:''|\\.)[^'\\]*+)*+'(*SKIP)(*F)|(`\{prefix\}|\b(?:CONSTRAINT|DROP FOREIGN KEY)\s+`)tp_~s
 REGEX;
-        $renamed = preg_replace($pattern, '${1}sp_', $statement)
-            ?? throw new \RuntimeException('Cannot read a committed migration: ' . preg_last_error_msg());
+		$renamed = preg_replace( $pattern, '${1}sp_', $statement )
+			?? throw new \RuntimeException( 'Cannot read a committed migration: ' . preg_last_error_msg() );
 
-        return $header . $renamed;
+		return $header . $renamed;
     }
 
     /**

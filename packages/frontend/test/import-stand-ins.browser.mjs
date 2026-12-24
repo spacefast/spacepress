@@ -14,6 +14,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   await writeFiles(root, {
     'package.json': '{"name":"stand-ins","private":true,"type":"module"}',
     'sp/components/View.tsx': `"use client";
+      import { useState } from "react";
       import { NextImage, NextLink, useRouter } from "../../src/spacepress/browser";
       import { PageRoot, usePagesRouter } from "../../src/spacepress/pages";
       const links: Record<string, any> = {
@@ -30,6 +31,13 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
         return <><NextLink id="modal" href="/?postId=7" as="/post/7">modal</NextLink><NextLink id="part" href="#part">part</NextLink><button id="push-part" onClick={() => push("#pushed")}>push</button><i id="query">{[query.postId ?? "none", pathname, asPath].join(" ")}</i></>;
       }
       export function Masked({ data }: any) { return <PageRoot json={JSON.stringify({ pageProps: data ? { a: 1 } : {}, route: "/", params: {} })} page={Modal} />; }
+      export function Photo() {
+        const [loads, add] = useState(0);
+        const [later, show] = useState(-1);
+        return <><NextImage ref={() => {}} id="photo" src="/photo.svg" width={9} height={9} alt="" data-loads={loads} onLoad={() => add((n) => n + 1)} />
+          <button id="more" onClick={() => show(0)}>more</button>
+          {later < 0 ? null : <NextImage ref={() => {}} id="later" src="/photo.svg" width={9} height={9} alt="" data-loads={later} onLoad={() => show((n) => n + 1)} />}</>;
+      }
       export function View() {
         const router = useRouter(); const pages = usePagesRouter();
         return <>{Object.entries(links).map(([id, props]) => <NextLink key={id} id={id} {...props as any}>{id}</NextLink>)}
@@ -43,7 +51,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
       }`,
   });
   await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files', import.meta.url)), path.join(root, 'src/spacepress'), { recursive: true });
-  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['View', 'Masked'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: 'sp/components/View.tsx', exportName: name, ssrCases: [] })) });
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['View', 'Masked', 'Photo'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: 'sp/components/View.tsx', exportName: name, ssrCases: name === 'Photo' ? [{ key: 'k', props: {}, hasChildren: false }] : [] })) });
   let masks = false;
   const browser = await playwright().chromium.launch({ executablePath: chromiumPath() });
   t.after(() => browser.close());
@@ -52,6 +60,8 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
     const { pathname, hostname, search } = new URL(route.request().url());
     if (pathname.startsWith('/spacepress-islands/')) return route.fulfill({ contentType: 'text/javascript', body: await readFile(path.join(root, 'public', pathname)) });
     if (pathname === '/masked' || pathname === '/post/7' && masks) return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><div data-sp-react-island="demo/Masked" data-sp-props='{"data":${search === '?data'}}'></div><script type="module" src="${manifest['demo/Masked'].scripts[0]}"></script>` });
+    if (pathname === '/photo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' });
+    if (pathname === '/photo') return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><div data-sp-react-island="demo/Photo" data-sp-props="{}" data-sp-ssr="1">${manifest['demo/Photo'].ssr.k}</div>` });
     if (pathname === '/a.png') return route.fulfill({ status: 404 });
     return route.fulfill({ contentType: 'text/html', body: pathname === '/' && hostname === 'site.test' ? `<!doctype html><body><div data-sp-react-island="demo/View" data-sp-props="{}"></div><script type="module" src="${manifest['demo/View'].scripts[0]}"></script>` : '<!doctype html><p>loaded</p>' });
   });
@@ -127,6 +137,16 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   assert.deepEqual(await masked('/masked?data'), ['http://site.test/post/7']);
 
   masks = false;
+
+  // An image that loaded before React started still tells the app, once. So does one from the browser's cache.
+  await page.goto('http://site.test/photo');
+  await page.waitForFunction(() => document.querySelector('#photo').complete);
+  await page.addScriptTag({ type: 'module', url: manifest['demo/Photo'].scripts[0] });
+  await page.waitForFunction(() => document.querySelector('#photo').dataset.loads !== '0');
+  await page.click('#more');
+  await page.waitForFunction(() => document.querySelector('#later')?.dataset.loads > 0);
+  await page.evaluate(async () => { for (let frame = 0; frame < 30; frame++) await new Promise((resolve) => requestAnimationFrame(resolve)); });
+  assert.deepEqual(await page.$$eval('#photo, #later', (all) => all.map((image) => image.dataset.loads)), ['1', '1']);
 
   // With no router on the page, the browser loads the address.
   await page.goto('http://site.test/');

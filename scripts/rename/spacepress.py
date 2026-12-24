@@ -41,7 +41,7 @@ SHORT = re.compile(
 VENDOR_SHORT = re.compile(rb"(?<![A-Za-z0-9])(?:TP(?=_(?:IDENTITY_)?VENDOR_)|(?<=_)tp(?=_(?:runtime|identity)_vendor_))")
 
 SKIP_PREFIXES = ("runtime/admin/build/", "runtime/identity/build/")
-BRAND_ONLY = re.compile(r"(^|/)vendor-prefixed/|^migrate/src/zero/client08/|^crates/oxc-browserslist/src/|(^|/)(package-lock\.json|pnpm-lock\.yaml|bun\.lock|Cargo\.lock|composer\.lock)$")
+BRAND_ONLY = re.compile(r"(^|/)vendor-prefixed/|^migrate/src/zero/client08/|^crates/(oxc-browserslist|icu_normalizer)/src/|(^|/)(package-lock\.json|pnpm-lock\.yaml|bun\.lock|Cargo\.lock|composer\.lock)$")
 UPSTREAM = re.compile(r"^runtime/admin/upstream-metadata/(?!adapter-originals/)|^runtime/admin/upstream-inventory\.json$")
 # Exact spots where `tp` is not this project's prefix: another repository's file name, or a test that
 # feeds an arbitrary string to a parser.

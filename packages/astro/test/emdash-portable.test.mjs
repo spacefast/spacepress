@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveBlockRenderer } from "../src/emdash/portable/components/blocks.ts";
 import { buildHtmlBlockFrame, htmlBlockFrameSrc } from "../src/emdash/portable/utils/html-block.ts";
+import { sanitizeContent } from "../src/emdash/portable/utils/sanitize.ts";
 
 test("block renderers come from own properties only", () => {
   const hero = () => "hero";
@@ -28,4 +29,21 @@ test("an isolated frame is a data: URL that carries no page URL", () => {
   assert.match(src, /^data:text\/html;charset=utf-8,/);
   assert.doesNotMatch(src, /[<>"]/);
   assert.equal(decodeURIComponent(src.slice(src.indexOf(",") + 1)), frame);
+});
+
+test("sanitized content embeds only the listed iframe hosts, as a browser resolves them", () => {
+  for (const src of ["https://www.youtube.com/embed/x", "//www.youtube.com/embed/x", "https://player.vimeo.com/video/1"]) {
+    assert.match(sanitizeContent(`<iframe src="${src}"></iframe>`), new RegExp(`src="${src}"`), src);
+  }
+  // A browser reads the backslash as a slash, so every one of these loads evil.example.
+  for (const src of [
+    "https://evil.example/embed/x",
+    "//evil.example\\@www.youtube.com/embed/x",
+    "https://evil.example\\@www.youtube.com/embed/x",
+    "\\\\evil.example\\@www.youtube.com/embed/x",
+    "/\\evil.example\\@www.youtube.com/embed/x",
+  ]) {
+    assert.equal(new URL(src, "https://site.example/").hostname, "evil.example", src);
+    assert.doesNotMatch(sanitizeContent(`<iframe src="${src}"></iframe>`), /evil\.example/, src);
+  }
 });

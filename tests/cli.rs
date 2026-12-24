@@ -4364,15 +4364,19 @@ fn a_build_without_a_writable_cache_goes_on() {
     let cache = tmp.path().join("cache");
     std::fs::write(&cache, "a file, so nothing can be created in it").unwrap();
     let _held = hold(&project);
-    let build = || {
+    let build = |cache: &Path| {
         let mut command = first();
-        command.arg("build").arg(&project).env("XDG_CACHE_HOME", &cache);
-        command.output().unwrap()
+        command.arg("build").arg(&project).env("XDG_CACHE_HOME", cache);
+        command.current_dir(tmp.path()).output().unwrap()
     };
-    let out = build();
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    // A relative cache would be a different one in each directory, and would write there.
+    for cache in [&cache, Path::new("relative")] {
+        let out = build(cache);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    assert!(!tmp.path().join("relative").exists());
     std::fs::write(project.join("sp/.wp-plugins.build.lock"), "").unwrap();
-    let out = build();
+    let out = build(&cache);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         text(&out.stderr).contains("cannot acquire build lock"),

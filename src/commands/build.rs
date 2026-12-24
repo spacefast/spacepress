@@ -414,7 +414,8 @@ pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
 fn build_lock(project: &Path) -> Option<std::fs::File> {
     use sha2::{Digest, Sha256};
     let project = project.canonicalize().ok().filter(|project| project.is_dir())?;
-    let locks = crate::frontend::user_cache()?.join("sp/build-locks");
+    let cache = crate::frontend::user_cache().filter(|cache| cache.is_absolute())?;
+    let locks = cache.join("sp/build-locks");
     crate::frontend::private_dir(&locks).ok()?;
     let name = crate::hex(Sha256::digest(project.as_os_str().as_encoded_bytes()));
     crate::frontend::lock_file(&locks.join(name)).ok()

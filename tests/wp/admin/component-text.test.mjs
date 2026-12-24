@@ -60,7 +60,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   await closing.click();
   assert.equal(await color(closing), true);
   // An administrator can open the guarded page, so it is named too.
-  const others = ['/members/', '/story/'];
+  const others = ['/built/', '/members/', '/plain/', '/story/'];
   const note = host.locator('.sp-inline-shared');
   await expect(note).toHaveText('Closing banner · Also on 4 other pages');
   await note.getByRole('button', { name: 'Also on 4 other pages', exact: true }).click();

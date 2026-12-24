@@ -52,9 +52,9 @@ final class Blocks {
 	private static array $registered = array();
 
 	/**
-	 * Each nested filter invocation owns its token until WordPress finishes sanitizing the block.
+	 * Each nested filter invocation owns its tokens until WordPress finishes sanitizing the block.
 	 *
-	 * @var list<?string>
+	 * @var list<?array<string, string>>
 	 */
 	private static array $kses_tokens = array();
 
@@ -838,7 +838,7 @@ final class Blocks {
 		return false;
 	}
 
-	/** Mask plain ampersands only in declared attributes of our own blocks. */
+	/** Keep plain text in declared attributes of our own blocks from being escaped as HTML. */
 	public static function capture_kses_attrs( mixed $content ): mixed {
 		self::$kses_tokens[] = null;
 		if ( ! is_string( $content ) || ! str_contains( $content, 'wp:' ) || ! has_filter( current_filter(), 'wp_filter_post_kses', 10 ) ) {
@@ -862,69 +862,81 @@ final class Blocks {
 		$normalized = str_contains( $normalized, '--->' )
 			? (string) preg_replace_callback( '%<!--(.*?)--->%', static fn ( array $m ): string => '<!--' . rtrim( $m[1], '-' ) . '-->', $normalized )
 			: $normalized;
-		$token      = '__SP_AMP_' . bin2hex( random_bytes( 16 ) ) . '__';
-		$changed    = false;
-		$blocks     = self::mask_kses_amps( parse_blocks( $normalized ), $all, $token, $changed );
-		if ( ! $changed ) {
+		$tokens     = array();
+		$blocks     = self::mask_kses_text( parse_blocks( $normalized ), $all, $tokens );
+		if ( array() === $tokens ) {
 			return $content;
 		}
-		self::$kses_tokens[ array_key_last( self::$kses_tokens ) ] = $token;
+		self::$kses_tokens[ array_key_last( self::$kses_tokens ) ] = $tokens;
 		return wp_slash( serialize_blocks( $blocks ) );
 	}
 
-	/** Restore only our token, leaving every other change made by WordPress intact. */
+	/** Restore only our tokens, leaving every other change made by WordPress intact. */
 	public static function restore_kses_attrs( mixed $content ): mixed {
-		$token = array_pop( self::$kses_tokens );
-		if ( null === $token || ! is_string( $content ) ) {
+		$tokens = array_pop( self::$kses_tokens );
+		if ( null === $tokens || ! is_string( $content ) ) {
 			return $content;
 		}
-		return str_replace( $token, wp_slash( '\u0026' ), $content );
+		// As the block serializer writes them, without the brackets and quotes around the value.
+		return strtr( $content, array_map( static fn ( string $text ): string => wp_slash( substr( serialize_block_attributes( array( $text ) ), 2, -2 ) ), $tokens ) );
 	}
 
 	/**
-	 * @param list<array>          $blocks
-	 * @param array<string, array> $all
+	 * @param list<array>           $blocks
+	 * @param array<string, array>  $all
+	 * @param array<string, string> $tokens Token → the text it stands for.
 	 * @return list<array>
 	 */
-	private static function mask_kses_amps( array $blocks, array $all, string $token, bool &$changed ): array {
+	private static function mask_kses_text( array $blocks, array $all, array &$tokens ): array {
 		foreach ( $blocks as $i => $block ) {
 			$name = $block['blockName'] ?? null;
 			if ( is_string( $name ) && isset( self::$registered[ $name ], $all[ $name ] ) && is_array( $block['attrs'] ?? null ) ) {
-				$declared = $all[ $name ]['attributes'] ?? array();
-				foreach ( $block['attrs'] as $key => $value ) {
-					if ( isset( $declared[ $key ] ) ) {
-						$blocks[ $i ]['attrs'][ $key ] = self::mask_amps_value( $value, $token, $changed );
-					}
+				$live = EditableTsx::live( $name );
+				foreach ( array_intersect_key( $block['attrs'], $all[ $name ]['attributes'] ?? array() ) as $key => $value ) {
+					$blocks[ $i ]['attrs'][ $key ] = self::mask_text( $value, $live[ $key ] ?? null, $tokens );
 				}
 			}
 			if ( array() !== ( $block['innerBlocks'] ?? array() ) ) {
-				$blocks[ $i ]['innerBlocks'] = self::mask_kses_amps( $block['innerBlocks'], $all, $token, $changed );
+				$blocks[ $i ]['innerBlocks'] = self::mask_kses_text( $block['innerBlocks'], $all, $tokens );
 			}
 		}
 		return $blocks;
 	}
 
-	private static function mask_amps_value( mixed $value, string $token, bool &$changed ): mixed {
-		if ( is_string( $value ) ) {
-			if ( str_contains( $value, '&' ) ) {
-				// Without `<`, no HTML tag or URL attribute can exist, so every `&` is plain text.
-				// When `<` is present, leave named and numeric (with or without `;`) character
-				// references unmasked so `wp_kses()` still catches entity-obfuscated protocols.
-				$replaced = str_contains( $value, '<' )
-					? (string) preg_replace( '/&(?![A-Za-z][A-Za-z0-9]*;|#[0-9]+;?|#[xX][0-9a-fA-F]+;?)/', $token, $value )
-					: str_replace( '&', $token, $value );
-				if ( $replaced !== $value ) {
-					$changed = true;
-				}
-				return $replaced;
+	/** @param mixed $live What this place already holds. Its author could write it, whoever saves it again. */
+	private static function mask_text( mixed $value, mixed $live, array &$tokens ): mixed {
+		if ( is_array( $value ) ) {
+			$masked = array();
+			foreach ( $value as $key => $item ) {
+				$masked[ is_string( $key ) ? self::mask_text( $key, null, $tokens ) : $key ] = self::mask_text( $item, $live[ $key ] ?? null, $tokens );
 			}
+			return $masked;
+		}
+		if ( ! is_string( $value ) || false === strpbrk( $value, '&<>' ) ) {
 			return $value;
 		}
-		if ( is_array( $value ) ) {
-			foreach ( $value as $k => $v ) {
-				$value[ $k ] = self::mask_amps_value( $v, $token, $changed );
-			}
+		// A tag starts with `<` and one of these. Without one, every `<`, `>` and `&` is plain text. What
+		// follows the value, or a control character that KSES removes, could still complete one.
+		if ( $value === $live || 1 !== preg_match( '~<(?:[a-z/!?]|\z)|[\x00-\x08\x0b\x0c\x0e-\x1f]~i', $value ) ) {
+			return self::kses_token( $value, $tokens );
 		}
-		return $value;
+		// Leave named and numeric (with or without `;`) character references unmasked so `wp_kses()`
+		// still catches entity-obfuscated protocols.
+		return (string) preg_replace_callback(
+			'/&(?![A-Za-z][A-Za-z0-9]*;|#[0-9]+;?|#[xX][0-9a-fA-F]+;?)/',
+			static function () use ( &$tokens ): string {
+				return self::kses_token( '&', $tokens );
+			},
+			$value
+		);
+	}
+
+	private static function kses_token( string $text, array &$tokens ): string {
+		$known = array_search( $text, $tokens, true );
+		if ( false === $known ) {
+			$known            = '__SP_TEXT_' . bin2hex( random_bytes( 16 ) ) . '__';
+			$tokens[ $known ] = $text;
+		}
+		return $known;
 	}
 }

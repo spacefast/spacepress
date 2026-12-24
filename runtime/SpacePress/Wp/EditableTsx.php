@@ -72,6 +72,7 @@ final class EditableTsx {
 		add_filter( '_wp_post_revision_field_post_content', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( '_wp_post_revision_field_post_excerpt', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( 'get_the_excerpt', array( $self, 'hide_excerpt' ), PHP_INT_MAX, 2 );
+		add_filter( 'the_excerpt_export', static fn ( string $excerpt ): string => $self->hide_excerpt( $excerpt, get_post() ), PHP_INT_MAX );
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 2 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
@@ -330,6 +331,11 @@ final class EditableTsx {
 		} finally {
 			self::$edited = self::$edited || $outer;
 		}
+	}
+
+	/** Whether the page being rendered has used an edited value so far. */
+	public static function shows_edits(): bool {
+		return self::$edited && ! self::$from_code;
 	}
 
 	/** The status of a stop that the router answers with a redirect or a missing page, not an error. */
@@ -708,6 +714,10 @@ final class EditableTsx {
 			if ( null !== $broken ) {
 				return $broken;
 			}
+			if ( self::has_route( $route ) && null === $request['content'] && null === $request->get_param( Rev::FIELD ) ) {
+				// Without the revision of a copy, only a render tells which text the answer may hold.
+				$this->answering[ $id ] = array_keys( $this->visible( $route )['values'] );
+			}
 
 			$failed   = static function ( \Throwable $error ) use ( $id ): void {
 				error_log( '[spacepress] TSX page ' . $id . ' committed but a callback failed: ' . $error::class );
@@ -745,8 +755,10 @@ final class EditableTsx {
 		if ( ! isset( $prepared->post_content ) ) {
 			$expected = $request->get_param( Rev::FIELD );
 			$given    = self::token_names( $expected );
-			// Without the revision of a copy, only a render tells which text the answer may hold.
-			if ( self::token( get_post( $prepared->ID ), $this->save_id( $route ), $given ) === $expected ) {
+			if ( null !== $expected ) {
+				if ( self::token( get_post( $prepared->ID ), $this->save_id( $route ), $given ) !== $expected ) {
+					return self::stale();
+				}
 				$this->answering[ $prepared->ID ] = $given;
 			}
 			return $prepared;
@@ -763,7 +775,7 @@ final class EditableTsx {
 			&& self::token( get_post( $prepared->ID ), $this->save_id( $route ), $given ) !== $expected;
 		// An older copy can also lack a field. Reloading is what helps there.
 		if ( $stale && ( null !== $attrs || null !== $expected ) ) {
-			return new \WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.' ), array( 'status' => 409 ) );
+			return self::stale();
 		}
 		// Exactly the component text this copy was read with: more was never shown, less was lost.
 		if ( $autosave ) {
@@ -783,6 +795,10 @@ final class EditableTsx {
 		$prepared->post_excerpt = $this->own_texts( $page, $texts );
 
 		return $prepared;
+	}
+
+	private static function stale(): \WP_Error {
+		return new \WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.' ), array( 'status' => 409 ) );
 	}
 
 	/**

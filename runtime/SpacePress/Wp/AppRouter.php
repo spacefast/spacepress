@@ -1680,7 +1680,7 @@ final class AppRouter {
 					Seam::asViewer(
 						$viewer,
 						function () use ( $page, $layouts, $props, $match ): void {
-							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => EditableTsx::with_edits( fn () => $this->render_region( $page, $layouts, $props ) ), $props->p['search'] ?? null, $page['search'] ?? array() );
+							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => $this->region_as_shown( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() );
 						}
 					);
 				}
@@ -2021,6 +2021,21 @@ final class AppRouter {
 		$props = self::page_props( $params, $viewer );
 		$slot  = Html::raw( '<div data-sp-page-slot></div>' );
 		return Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( $slot, $this->layouts( $route ), $props ) ) );
+	}
+
+	/**
+	 * A page that fails with its edits is shown as its code has it, all of it. The failure can be in a
+	 * part that the region alone never runs, so a region with edits also renders the rest.
+	 */
+	private function region_as_shown( array $page, array $layouts, JsObject $props ): void {
+		EditableTsx::with_edits(
+			function () use ( $page, $layouts, $props ): void {
+				$this->render_region( $page, $layouts, $props );
+				if ( EditableTsx::shows_edits() ) {
+					\SpacePress\Render\Live::apart( fn () => $this->render_once( $page, $layouts, $props, true ) );
+				}
+			}
+		);
 	}
 
 	/**

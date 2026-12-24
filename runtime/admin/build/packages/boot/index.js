@@ -1141,7 +1141,7 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 		outline-offset: 3px;
 	}
 	/* The pieces of one sentence sit side by side, where wider marks would cross. */
-	body[data-sp-mark-fields] ${ya} :is(span, a, b, strong, em, i, code)[data-sp-edit]${Bb} {
+	body[data-sp-mark-fields] ${ya} :is(sp-text, span, a, b, strong, em, i, code)[data-sp-edit]${Bb} {
 		outline-offset: 0;
 	}
 	/* A text that other pages show too has the color Gutenberg gives synced patterns. */

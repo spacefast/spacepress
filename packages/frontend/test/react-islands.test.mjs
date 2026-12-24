@@ -446,14 +446,31 @@ test('code outside the app folder uses the project\'s own names, and images can 
   const draw = async (imageObjects) => (await buildReactIslands({ root, dir: 'sp', imageObjects, logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr.k.replaceAll('<!-- -->', '');
   assert.equal(await draw(true), '<p title="string"><a data-own="">hi object 15x18</a></p>');
   assert.equal(await draw(false), '<p title="string"><a data-own="">hi string x</a></p>');
+  // A package under one of these names can still be installed. The HTML comes from the project's file too.
+  await mkdir(path.join(root, 'node_modules/next'), { recursive: true });
+  await writeFile(path.join(root, 'node_modules/next/package.json'), '{"name":"next","version":"1.0.0"}');
+  await writeFile(path.join(root, 'node_modules/next/link.js'), 'module.exports = () => "the package";');
+  assert.equal(await draw(false), '<p title="string"><a data-own="">hi string x</a></p>');
+  // JSX, `export from` and a name after other characters are read the same way.
+  await writeFile(path.join(root, 'lib/again.jsx'), '/* 🦊 é */ export { default as Again } from "next/link"; export const mark = <i />;');
+  await writeFile(path.join(root, 'sp/components/View.tsx'), '"use client"; import { Again, mark } from "../../lib/again.jsx"; export function View() { return <p><Again>{mark}</Again></p>; }');
+  assert.equal(await draw(false), '<p><a data-own=""><i></i></a></p>');
+  // In the app folder the name is the package.
+  await writeFile(path.join(root, 'sp/components/View.tsx'), '"use client"; import Link from "next/link"; export function View() { return <p><Link /></p>; }');
+  assert.equal(await draw(false), '<p>the package</p>');
+  await writeFile(path.join(root, 'sp/components/View.tsx'), files['sp/components/View.tsx']);
   // The import asks which files the bundle read. A type isn't one of them, and neither is what `src/` hides.
   await writeFile(path.join(root, 'parts/types.ts'), 'export interface Only { a: 1 }');
+  // A worker is a build of its own, with the same names and the same list.
+  await writeFile(path.join(root, 'lib/worker.ts'), 'import { word } from "@parts/word"; postMessage(word.text);');
+  await writeFile(path.join(root, 'parts/Hero.tsx'), files['parts/Hero.tsx'].replace('return <Link>', 'const start = () => new Worker(new URL("../lib/worker.ts", import.meta.url), { type: "module" }); return <Link onClick={start}>'));
+  await writeFile(path.join(root, 'tsconfig.json'), files['tsconfig.json'].replace('{ "comp', '{ "include": ["next-env.d.ts", "**/*.tsx"], "comp'));
   await writeFile(path.join(root, 'parts/word.ts'), 'import { Only } from "./types"; export interface Word { text: string }\nexport const word: Word & Partial<Only> = { text: "hi" };');
   process.env.SP_FRONTEND_LOADED = path.join(root, 'loaded.txt');
   try { await draw(true); } finally { delete process.env.SP_FRONTEND_LOADED; }
   const real = await realpath(root);
   const loaded = new Set((await readFile(path.join(root, 'loaded.txt'), 'utf8')).split('\n').map((file) => path.relative(real, file).split(path.sep).join('/')));
-  for (const file of ['sp/components/View.tsx', 'parts/Hero.tsx', 'parts/word.ts', 'lib/link.tsx', 'public/logo.svg']) assert.ok(loaded.has(file), `${file} in ${[...loaded].filter((name) => !name.includes('node_modules'))}`);
+  for (const file of ['sp/components/View.tsx', 'parts/Hero.tsx', 'parts/word.ts', 'lib/link.tsx', 'lib/worker.ts', 'public/logo.svg']) assert.ok(loaded.has(file), `${file} in ${[...loaded].filter((name) => !name.includes('node_modules'))}`);
   assert.ok(!loaded.has('parts/types.ts'));
 });
 
@@ -466,6 +483,13 @@ test('`@/` is the project\'s root only when its own settings say exactly that', 
   assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./*'] } } }), '');
   assert.equal(await alias({ extends: './base.json' }), '');
   assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./src/*', './*'] } } }), 'src');
+  // Which files the settings are for changes nothing.
+  const paths = { compilerOptions: { paths: { '@/*': ['./*'] } } };
+  await writeFile(path.join(root, 'tsconfig.app.json'), '{"compilerOptions":{"composite":true}}');
+  for (const more of [{ include: ['**/*.js', '**/*.jsx'] }, { include: ['next-env.d.ts', '**/*.tsx'] }, { include: ['src/app/**/*.ts'] }, { files: [], references: [{ path: './tsconfig.app.json' }] }]) {
+    assert.equal(await alias({ ...paths, ...more }), '', JSON.stringify(more));
+    assert.equal(await alias({ compilerOptions: { ...paths.compilerOptions, jsxImportSource: 'spacepress' }, ...more }), 'src', JSON.stringify(more));
+  }
   // The starter's settings describe the app folder.
   assert.equal(await alias({ extends: './base.json', compilerOptions: { jsxImportSource: 'spacepress' } }), 'src');
 });

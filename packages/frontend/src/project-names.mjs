@@ -1,8 +1,8 @@
 import { appendFile, readFile } from 'node:fs/promises';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { normalizePath } from 'vite';
-import { ResolverFactory, resolveTsconfig } from 'rolldown/experimental';
+import { normalizePath, parseSync } from 'vite';
+import { ResolverFactory, TsconfigCache, resolveTsconfig } from 'rolldown/experimental';
 
 const inside = (dir, file) => !path.relative(dir, file).startsWith('..') && !path.isAbsolute(path.relative(dir, file));
 
@@ -11,14 +11,9 @@ const inside = (dir, file) => !path.relative(dir, file).startsWith('..') && !pat
 function settings(root) {
   const file = ['tsconfig.json', 'jsconfig.json'].map((name) => path.join(root, name)).find(existsSync);
   if (!file) return undefined;
-  // `include` can leave the root itself out, so the settings are asked for from each folder until they answer.
-  const folders = ['', ...readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'node_modules').map((entry) => entry.name)];
   let options = {};
-  for (const folder of folders) {
-    let found;
-    try { found = resolveTsconfig(path.join(root, folder, 'settings.ts')); } catch { /* the build says what is wrong with it */ }
-    if (found && path.resolve(found.tsconfigFilePaths[0]) === path.resolve(file)) { options = found.tsconfig.compilerOptions ?? {}; break; }
-  }
+  // Asked for a file that isn't code, so neither `include` nor `references` changes the answer.
+  try { options = resolveTsconfig(path.join(root, 'settings'), new TsconfigCache(file))?.tsconfig.compilerOptions ?? {}; } catch { /* the build says what is wrong with it */ }
   return options.jsxImportSource === 'spacepress' ? undefined : { file, options };
 }
 
@@ -28,18 +23,28 @@ export function projectAlias(root) {
   return `${targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*') ? root : path.join(root, 'src')}/`;
 }
 
+/** Finds the project file behind a name from its own `paths` and `baseUrl`, and nothing for a package or a type. */
+function projectFiles(root) {
+  const configFile = settings(root)?.file;
+  if (!configFile) return () => undefined;
+  const resolver = new ResolverFactory({
+    tsconfig: { configFile },
+    // The order in which `create-spacepress --import` looks for a file.
+    extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts', '.json'],
+    conditionNames: ['import', 'browser', 'module', 'default'],
+  });
+  return (name, dir = root) => {
+    const found = /^(\.|\/|[a-z]+:)/i.test(name) ? undefined : resolver.sync(dir, name).path;
+    return found && !/[\\/]node_modules[\\/]|\.d\.[cm]?ts$/.test(found) ? normalizePath(found) : undefined;
+  };
+}
+
 // React code outside the app folder came with a tsconfig.json of its own. The names it gives in `paths` and
 // `baseUrl` work in the browser build too, as `spacepress check` reads them. Vite's own `tsconfigPaths` would
 // also follow a name to a declaration file, which is how the starter types `react`.
 export function projectNames(root, appDir, { imageObjects = false } = {}) {
   const app = path.resolve(root, appDir);
-  const configFile = settings(root)?.file;
-  const resolver = configFile && app !== root ? new ResolverFactory({
-    tsconfig: { configFile },
-    // The order in which `create-spacepress --import` looks for a file.
-    extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts', '.json'],
-    conditionNames: ['import', 'browser', 'module', 'default'],
-  }) : undefined;
+  const projectFile = projectFiles(root);
   const own = (importer) => {
     const file = importer?.split('?')[0];
     return app !== root && file && path.isAbsolute(file) && inside(root, file) && !inside(app, file) && !/[\\/](node_modules|\.sp|spacepress-islands|spacepress-assets)[\\/]/.test(file);
@@ -50,16 +55,26 @@ export function projectNames(root, appDir, { imageObjects = false } = {}) {
     async resolveId(id, importer) {
       if (id.startsWith('\0') || !own(importer)) return null;
       const [name, query] = id.split(/\?(.*)/s);
-      let file;
-      if (resolver && !/^(\.|\/|[a-z]+:)/i.test(name)) {
-        const found = resolver.sync(path.dirname(importer.split('?')[0]), name).path;
-        if (found && !/[\\/]node_modules[\\/]|\.d\.[cm]?ts$/.test(found)) file = normalizePath(found);
-      }
+      let file = projectFile(name, path.dirname(importer.split('?')[0]));
       if (imageObjects && query === undefined && image.test(name)) {
         file ??= (await this.resolve(id, importer, { skipSelf: true }))?.id.split('?')[0];
         if (file) return `${prefix}${file}.mjs`;
       }
       return file ? file + (query === undefined ? '' : `?${query}`) : null;
+    },
+    // To draw the HTML, Vite's server loads an installed package before it asks a plugin. Without this the HTML would
+    // come from the `next/link` in node_modules, and the bundle from the project's own.
+    transform(code, id) {
+      if (this.environment?.config.consumer !== 'server' || !own(id) || !/\.[cm]?[jt]sx?$/.test(id)) return null;
+      const { staticImports, staticExports, dynamicImports } = parseSync(id, code, { lang: /\.[cm]?ts$/.test(id) ? 'ts' : 'tsx' }).module;
+      const names = [...staticImports, ...staticExports.flatMap(({ entries }) => entries), ...dynamicImports].flatMap(({ moduleRequest }) => moduleRequest ?? []);
+      let out = code;
+      for (const { start, end } of [...new Map(names.map((name) => [name.start, name])).values()].sort((x, y) => y.start - x.start)) {
+        const name = /^(["'])(.*)\1$/s.exec(code.slice(start, end))?.[2];
+        const file = name && !name.includes('?') && projectFile(name, path.dirname(id));
+        if (file) out = out.slice(0, start) + JSON.stringify(file) + out.slice(end);
+      }
+      return out === code ? null : { code: out, map: null };
     },
     async load(id) {
       if (!id.startsWith(prefix)) return null;

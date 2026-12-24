@@ -384,7 +384,7 @@ export async function buildFrontend({
   return publishFrontend({
     root, appDir, inputs: [...inputs], frameworks, compilerEntries,
     pageImports: pageImports && requested.length > 0, logLevel, imageObjects,
-    plugins: [projectNames(root, appDir, { imageObjects }), ...await frameworkPlugins(root, frameworks)],
+    names: () => projectNames(root, appDir, { imageObjects }), plugins: await frameworkPlugins(root, frameworks),
   });
 }
 
@@ -1228,8 +1228,8 @@ async function publishStaged({ appDir, publicDir, generated, directory, metadata
 }
 
 // Page code always finds `window`, so a branch for when there is none is server code: the build leaves it
-// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and Vite
-// builds workers without these plugins.
+// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and
+// viteBuild leaves this out of its plugins.
 function browserOnly() {
   return {
     name: 'spacepress:browser-only',
@@ -1242,7 +1242,9 @@ function browserOnly() {
 }
 
 // One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
-async function viteBuild({ root, output, inputs, plugins, logLevel }) {
+// `names` makes the plugin for the project's own names. A worker is a build of its own and needs another one.
+async function viteBuild({ root, output, inputs, names, plugins, logLevel }) {
+  const shared = () => [...(names ? [names()] : []), ...(process.env.SP_FRONTEND_LOADED ? [loadedFiles(process.env.SP_FRONTEND_LOADED)] : [])];
   await build({
     root,
     configFile: false,
@@ -1250,7 +1252,8 @@ async function viteBuild({ root, output, inputs, plugins, logLevel }) {
     base: './',
     publicDir: false,
     envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins, browserOnly(), ...(process.env.SP_FRONTEND_LOADED ? [loadedFiles(process.env.SP_FRONTEND_LOADED)] : [])],
+    plugins: [tailwind(), ...shared(), ...plugins, browserOnly()],
+    worker: { plugins: shared },
     oxc: { jsx: { runtime: 'automatic' } },
     css: cssModules(root),
     resolve: frontendResolve(root),
@@ -1334,7 +1337,7 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       const assets = new Map();
       const turn = islandBuilds.then(async () => {
         const names = () => projectNames(root, appDir, { imageObjects });
-        const built = await viteBuild({ root, output, inputs, plugins: [names(), reactFields(), bundledAssets(root, assets)], logLevel });
+        const built = await viteBuild({ root, output, inputs, names, plugins: [reactFields(), bundledAssets(root, assets)], logLevel });
         return [built, await renderStaticSsr(root, islands, { manifest: built, assets, names: names(), logLevel })];
       });
       islandBuilds = turn.catch(() => {});
@@ -1370,7 +1373,7 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
   }));
 }
 
-async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntries, pageImports, logLevel, imageObjects, plugins }) {
+async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntries, pageImports, logLevel, imageObjects, names, plugins }) {
   return withGeneratedLock(root, appDir, assetDirectory, async ({ publicDir, generated }) => {
     const output = await publishStaged({
       appDir, publicDir, generated, directory: assetDirectory, metadataName: 'frontend.ts', leftovers: frontendLeftovers,
@@ -1381,7 +1384,7 @@ async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntri
         const result = {};
         if (!inputs.length) return { result, immutableFiles: [] };
         const sources = uniqueInputs(inputs);
-        const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), plugins, logLevel });
+        const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), names, plugins, logLevel });
         const launchers = [];
         await mkdir(path.join(output, 'entrypoints'));
         for (const [name, file] of inputs) {

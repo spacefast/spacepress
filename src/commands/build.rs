@@ -12,8 +12,7 @@ pub(super) fn compile(project: &Path) -> Result<crate::schema::Schema, Diag> {
 
 /// Runs the whole pipeline in memory.
 pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
-    let (program, generated) = load(project)?;
-    build_program(project, &program, &generated, frozen)
+    build_program(project, &load(project)?, frozen)
 }
 
 /// Browser entries and stylesheets feed the compiler. React islands can instead
@@ -33,14 +32,14 @@ fn build_site_with(
 ) -> Result<(Built, Option<crate::frontend::Prepared>), Vec<Diag>> {
     let frontend = crate::frontend::prepare_build(project)?;
     let islands = frontend.as_ref().map_or(&[][..], |assets| assets.islands.as_slice());
-    let (program, generated) = if islands.is_empty() {
+    let program = if islands.is_empty() {
         load(project)?
     } else {
-        (loader::load_for_islands(project)?, Default::default())
+        loader::load_for_islands(project)?
     };
     crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())
         .map_err(|d| vec![d])?;
-    let mut built = build_program(project, &program, &generated, frozen)?;
+    let mut built = build_program(project, &program, frozen)?;
     crate::assets::require_browser_imports(
         &program,
         &built.schema,
@@ -75,8 +74,8 @@ fn build_site_with(
 }
 
 /// The project's program: its `spacepress.config.ts`, or the site SpacePress writes for a folder of
-/// Markdown files with none (`crate::markdown_site`), with the paths it wrote.
-fn load(project: &Path) -> Result<(loader::Program, std::collections::BTreeSet<PathBuf>), Vec<Diag>> {
+/// Markdown files with none (`crate::markdown_site`).
+fn load(project: &Path) -> Result<loader::Program, Vec<Diag>> {
     crate::markdown_site::load(std::rc::Rc::new(loader::Disk), project)
 }
 
@@ -85,20 +84,12 @@ fn first(diagnostics: Vec<Diag>) -> Diag {
 }
 
 /// The in-memory pipeline over this project's last snapshot, migration numbering and plugin lock.
-/// `generated` files are SpacePress's own, never on disk: no lint warning (or `--fix`) names them.
-fn build_program(
-    project: &Path,
-    program: &loader::Program,
-    generated: &std::collections::BTreeSet<PathBuf>,
-    frozen: bool,
-) -> Result<Built, Vec<Diag>> {
-    let mut built = pipeline::build(project, program, || {
+fn build_program(project: &Path, program: &loader::Program, frozen: bool) -> Result<Built, Vec<Diag>> {
+    pipeline::build(project, program, || {
         let mut previous = read_previous(project, &program.layout)?;
         previous.frozen = frozen;
         Ok(previous)
-    })?;
-    built.lint_warnings.retain(|w| !generated.contains(&w.path));
-    Ok(built)
+    })
 }
 
 /// A build that ships its synced files as the seed checks them, so a file the seed would refuse
@@ -720,7 +711,7 @@ fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
         return build(project, frozen); // Generated Markdown site.
     }
     let program = loader::load_for_check(std::rc::Rc::new(loader::Disk), &entry)?;
-    build_program(project, &program, &Default::default(), frozen)
+    build_program(project, &program, frozen)
 }
 
 /// What `spacepress check --json` answers: the `spacepress-diagnostics` envelope, and the build when it has
@@ -748,9 +739,6 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
                 envelope["ok"] = false.into();
             }
         }
-        if !built.lint_warnings.is_empty() {
-            envelope["warnings"] = serde_json::to_value(&built.lint_warnings).expect("lint warnings serialize");
-        }
         if let Some(app) = &built.schema.app {
             envelope["routePlan"] = serde_json::Value::Array(
                 app.routes
@@ -776,39 +764,6 @@ fn seeded(project: &Path, built: Built) -> Result<Built, Vec<Diag>> {
     check_seed(project, &built).map(|()| built).map_err(|d| vec![d])
 }
 
-fn emit_lint_warnings(warnings: &[crate::lint::Warning]) {
-    for w in warnings {
-        eprintln!("warning[{}]: {}:{}:{}: {}", w.rule, w.file, w.line, w.column, w.message);
-    }
-    if !warnings.is_empty() {
-        eprintln!("  = help: run `spacepress check --fix` to auto-fix");
-    }
-}
-
-/// Applies `spacepress check --fix`'s fixes. Returns whether a file changed, so the project needs
-/// another check, or the failure as a diagnostic that names the files already changed.
-fn fix_lint(warnings: &[crate::lint::Warning]) -> Result<bool, Diag> {
-    let (fixes, files) = crate::lint::apply_fixes(warnings).map_err(|e| {
-        let failed = Diag::new(
-            diag::Span::NONE,
-            format!("couldn't apply lint fixes: {}: {}", e.file, e.error),
-        );
-        if e.changed.is_empty() {
-            failed
-        } else {
-            failed.help(format!("already changed: {}", e.changed.join(", ")))
-        }
-    })?;
-    if fixes > 0 {
-        eprintln!(
-            "fixed {fixes} lint warning{} in {files} file{}",
-            if fixes == 1 { "" } else { "s" },
-            if files == 1 { "" } else { "s" }
-        );
-    }
-    Ok(fixes > 0)
-}
-
 /// CI never approves a plugin grant: the committed lock is the only one.
 pub(crate) fn frozen(flag: bool) -> bool {
     flag || std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false")
@@ -822,19 +777,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     let frozen = frozen(args.frozen);
     if args.command == "check" && args.json {
-        let (mut envelope, mut built) = check(&project, frozen, true);
-        if args.fix
-            && let Some(compiled) = &built
-        {
-            match fix_lint(&compiled.lint_warnings) {
-                Ok(true) => (envelope, built) = diag::isolated(|| check(&project, frozen, true)),
-                Ok(false) => {}
-                Err(failed) => {
-                    envelope = serde_json::to_value(diag::envelope(&[failed], &project))
-                        .expect("diagnostic envelope serializes");
-                }
-            }
-        }
+        let (envelope, built) = check(&project, frozen, true);
         println!("{envelope}");
         return if built.is_some() && envelope["ok"] == true {
             ExitCode::SUCCESS
@@ -877,7 +820,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
         ExitCode::from(1)
     };
-    let (mut built, _frontend) =
+    let (built, _frontend) =
         match compiled.and_then(|(built, frontend)| seeded(&project, built).map(|built| (built, frontend))) {
             Ok(b) => b,
             Err(diagnostics) => {
@@ -890,19 +833,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                 return fail(&diagnostics, render);
             }
         };
-    if args.command == "check" && args.fix {
-        match fix_lint(&built.lint_warnings) {
-            Ok(true) => {
-                built =
-                    match diag::isolated(|| check_source(&project, frozen).and_then(|built| seeded(&project, built))) {
-                        Ok(b) => b,
-                        Err(diagnostics) => return fail(&diagnostics, diag::render),
-                    };
-            }
-            Ok(false) => {}
-            Err(failed) => return fail(&[failed], diag::render),
-        }
-    }
     report(&[]);
     for line in &built.plugin_changes {
         eprintln!("{line}");
@@ -910,7 +840,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     for w in &built.unsupported_plugins {
         eprintln!("warning: {w}");
     }
-    emit_lint_warnings(&built.lint_warnings);
     if built.schema.seed && built.schema.collections.values().all(|c| c.sync.is_none()) {
         eprintln!(
             "warning: `seed: true` imports the files of synced or seeded kinds, and no kind has `seed` or `sync`: nothing is seeded. Add `seed: \"content/<kind>/*.md\"` or `sync: \"content/<kind>/*.md\"` to a kind, or remove `seed`."

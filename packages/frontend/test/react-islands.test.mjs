@@ -426,3 +426,31 @@ test('an island that a broken package file keeps out of the HTML is named', asyn
     assert.match(said[0], /sp\/components\/Kit\.tsx isn't in the HTML until its JavaScript runs/);
   }
 });
+
+test("a React island needs no JSX comment beside the starter's tsconfig.json", async (t) => {
+  const starter = await readFile(new URL('../../create-spacepress/template/tsconfig.json', import.meta.url), 'utf8');
+  assert.equal(JSON.parse(starter).compilerOptions.jsxImportSource, 'spacepress');
+  for (const installed of [false, true]) {
+    const root = await mkdtemp(fileURLToPath(new URL('../test/.jsx-source-', import.meta.url)));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await mkdir(path.join(root, 'sp/components'), { recursive: true });
+    await writeFile(path.join(root, 'tsconfig.json'), starter);
+    if (installed) await cp(fileURLToPath(new URL('../../../types/spacepress', import.meta.url)), path.join(root, 'node_modules/spacepress'), { recursive: true });
+    await writeFile(path.join(root, 'sp/components/Name.tsx'), 'export function Name({ children }: { children: string }) { return <><b>{children}</b></>; }\n');
+    await writeFile(path.join(root, 'sp/components/Hello.tsx'), `
+      "use client";
+      import { useState } from "react";
+      import { Name } from "./Name";
+      export const islandRuntime = "react";
+      export function Hello() { const [name] = useState("Ada"); const rest = { id: "x" }; return <p {...rest} key="p"><Name>{name}</Name></p>; }
+    `);
+    const manifest = await buildReactIslands({
+      root, dir: 'sp', logLevel: 'silent',
+      islands: [{
+        id: 'island-hello', namespace: 'demo/Hello', source: 'sp/components/Hello.tsx', exportName: 'Hello',
+        ssrCases: [{ key: 'k', props: {}, hasChildren: false }],
+      }],
+    });
+    assert.equal(manifest['demo/Hello'].ssr?.k, '<p id="x"><b>Ada</b></p>', `spacepress installed: ${installed}`);
+  }
+});

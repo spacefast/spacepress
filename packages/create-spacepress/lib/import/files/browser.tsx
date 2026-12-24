@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 // Browser stand-ins for the router, link and image APIs this app used before SpacePress.
 // WordPress serves every page. Links and the router show the next one without loading a new document, so
 // what the layout's components hold stays. An address with a query loads in full, unless a page declares

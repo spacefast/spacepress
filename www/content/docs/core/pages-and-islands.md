@@ -310,7 +310,6 @@ event. SpacePress cancels the event when it takes over, so load the address
 yourself when it doesn't:
 
 ```tsx
-/** @jsxImportSource react */
 "use client";
 export const islandRuntime = "react";
 export const islandRouter = true;
@@ -769,11 +768,10 @@ npm install react@19 react-dom@19
 npm install --save-dev @types/react@19 @types/react-dom@19
 ```
 
-You can also select the React runtime explicitly. Keep the JSX comment in the starter so Vite uses the React JSX runtime for this file.
+You can also select the React runtime explicitly.
 
 ```tsx
 // sp/components/Counter.tsx
-/** @jsxImportSource react */
 "use client";
 import { useState } from "react";
 

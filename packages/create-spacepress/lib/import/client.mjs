@@ -239,8 +239,8 @@ export function browserModule(plan, file, { prepare } = {}) {
     }
   });
   const text = edits.render();
-  // This project also has SpacePress's JSX, so each React file says which one it uses.
-  const jsx = module.jsx && !/@jsx(ImportSource|Runtime)/.test(text) ? `/** @jsxImportSource ${plan.jsxSource ?? 'react'} */\n` : '';
+  // React files use React's JSX. One from another source, such as Emotion's, says so.
+  const jsx = module.jsx && plan.jsxSource && plan.jsxSource !== 'react' && !/@jsx(ImportSource|Runtime)/.test(text) ? `/** @jsxImportSource ${plan.jsxSource} */\n` : '';
   plan.browser.set(file, `${plan.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${jsx}${text}`);
   if (here !== file) plan.moved.add(file);
 }

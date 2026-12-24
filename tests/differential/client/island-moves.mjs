@@ -135,6 +135,23 @@ cases.themeAtOnce = async (page) => {
   await settled(page);
   return [await themesOff(page), await color(page), await at(page)];
 };
+// Back on the page that has just been drawn, before WordPress's router says that its navigation ended.
+cases.themeBackAtOnce = async (page) => {
+  await open(page, "/styled/");
+  await addThemes(page);
+  await page.evaluate(() => {
+    new MutationObserver((_, observer) => {
+      if (document.querySelector("h1")?.textContent !== "Words") return;
+      observer.disconnect();
+      history.back();
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    document.getElementById("to-words").click();
+  });
+  await moved(page, 1);
+  await heading(page, "Styled");
+  await settled(page);
+  return [await themesOff(page), await at(page)];
+};
 // A stylesheet a script took out of the page isn't held for the life of the document.
 cases.released = async (page) => {
   await open(page, "/styled/");
@@ -196,22 +213,25 @@ cases.addressByLink = async (page) => {
   await heading(page, "Words");
   return at(page);
 };
-const back = (start, test) => async (page) => {
+/** `reloads`: WordPress's router gives up the page it is loading on Back, and loads this address again, as it has no page for it. */
+const back = (start, test, reloads = false) => async (page) => {
   await open(page, "/styled/");
   await shallow(page, "?t=1");
   await shallow(page, "?t=2");
   const next = await hold(page, test);
   await start(page);
   await next.asked;
+  const document = reloads ? page.waitForEvent("domcontentloaded") : null;
   await page.goBack({ waitUntil: "commit" }).catch(() => {});
   await next.release();
+  await document;
   await settled(page);
   return at(page);
 };
-cases.backByLink = back((page) => page.click("#to-words"), words);
+cases.backByLink = back((page) => page.click("#to-words"), words, true);
 cases.backByIsland = async (page) => [await back((page) => go(page, "/words/"), words)(page), await page.evaluate(() => window.backs)];
 // The page's HTML is in, and its stylesheet isn't.
-cases.backAtStyles = back((page) => go(page, "/late/"), (address) => address.pathname.endsWith("/late.css"));
+cases.backAtStyles = back((page) => go(page, "/late/"), (address) => address.pathname.endsWith("/late.css"), true);
 // The page's HTML is in, and WordPress's router isn't.
 cases.backAtRouter = async (page) => {
   const router = await hold(page, (address) => address.pathname.includes("/interactivity-router/index"));

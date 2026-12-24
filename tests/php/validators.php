@@ -92,6 +92,8 @@ PHP;
 $site = wpSite(
 	'validators',
 	array(
+		// Every kind is on, so the document is the built one, byte for byte.
+		'posts'     => true,
 		'wpContent' => $argv[1],
 		'users'     => array( 'chief' => 'editor' ),
 		'muPlugins' => array( 'swap' => $swap ),

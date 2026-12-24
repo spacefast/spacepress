@@ -4913,6 +4913,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let mut fields: IndexMap<String, (Ty, bool)> = IndexMap::new();
                 let mut map_values = Vec::new();
                 let mut is_map = false;
+                // A spread of a value whose keys are known only when it runs.
+                let mut dynamic = false;
                 // TypeScript types `this` in an object literal's methods as the literal itself.
                 // Methods with an inferred `this` compile after every other property (creating a
                 // function evaluates nothing, so this keeps JavaScript's order), typed by the
@@ -4970,7 +4972,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             let v = self.expr(x)?;
                             let shape = match v.ty.non_null() {
                                 Ty::Instance(_, fields) => *fields,
-                                ty => ty,
+                                ty => spread_union(&ty).map_or(ty, Ty::Obj),
                             };
                             match shape {
                                 Ty::Obj(f) | Ty::ObjLiteral(f) => {
@@ -4994,6 +4996,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                 Ty::Map(t) => {
                                     is_map = true;
                                     map_values.push(*t);
+                                }
+                                Ty::Dynamic => {
+                                    dynamic = true;
+                                    parts.push(format!("\\SpacePress\\Js::dynamicObject(['s', {}])->p", v.php));
+                                    continue;
                                 }
                                 other => {
                                     return err(x.span, format!("can't spread {} into an object", other.describe()));
@@ -5038,7 +5045,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                 }
                 let has_spread = props.iter().any(|p| matches!(p, Prop::Spread(_)));
-                let ty = if is_map {
+                let ty = if dynamic {
+                    Ty::Dynamic
+                } else if is_map {
                     Ty::Map(Box::new(Ty::union(
                         fields.values().map(|(t, _)| t.clone()).chain(map_values),
                     )))
@@ -15209,6 +15218,30 @@ fn logical_result_type(op: LogOp, left: &Ty, right: &Ty) -> Ty {
 /// it is called. The type checker says it is a function, but a type assertion or parsed JSON can
 /// make it a string or an array at run time, and PHP would call the PHP function a string names
 /// (`"system"`, `"SpacePress\\Db::..."`) with the arguments the program passes.
+/// The fields `...(on ? { a } : {})` or `...(on && { a })` may add: each one is optional unless every
+/// object has it. None when a part isn't an object, or a boolean, which adds nothing.
+fn spread_union(ty: &Ty) -> Option<IndexMap<String, (Ty, bool)>> {
+    let Ty::Union(parts) = ty else { return None };
+    let mut objects = Vec::new();
+    let mut nothing = false;
+    for part in parts {
+        match part {
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => objects.push(fields),
+            Ty::Bool | Ty::BoolLit(_) | Ty::FreshBoolLit(_) => nothing = true,
+            _ => return None,
+        }
+    }
+    let mut out: IndexMap<String, (Ty, bool)> = IndexMap::new();
+    for (name, _) in objects.iter().flat_map(|fields| fields.iter()) {
+        if !out.contains_key(name) {
+            let found: Vec<_> = objects.iter().filter_map(|fields| fields.get(name)).collect();
+            let optional = nothing || found.len() < objects.len() || found.iter().any(|(_, optional)| *optional);
+            out.insert(name.clone(), (Ty::union(found.iter().map(|(ty, _)| ty.clone())), optional));
+        }
+    }
+    (!objects.is_empty()).then_some(out)
+}
+
 fn checked_function(f: Out) -> Out {
     Out::atom(format!("\\SpacePress\\Js::callback({})", f.php), f.ty)
 }

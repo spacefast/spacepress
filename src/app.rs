@@ -727,6 +727,7 @@ pub const TYPES: &[&str] = &[
     "PageProps",
     "LayoutProps",
     "Metadata",
+    "Viewport",
     "MetadataLink",
     "MetadataScript",
     "JsonLd",

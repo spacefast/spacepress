@@ -350,7 +350,7 @@ final class AppRouter {
 	}
 
 	private function file( ?string $path ): ?array {
-		return null === $path ? null : ( $this->app['files'][ $path ] ?? null );
+		return isset( $this->app['files'][ $path ] ) ? $this->app['files'][ $path ] + array( 'path' => $path ) : null;
 	}
 
 	/** The app owns its /feed subtree and explicit pages at a collection's feed addresses. */
@@ -387,7 +387,7 @@ final class AppRouter {
 	 * @return list<array<string, mixed>>
 	 */
 	private function layouts( array $route ): array {
-		return array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] ?? array() );
+		return array_map( $this->file( ... ), $route['layouts'] ?? array() );
 	}
 
 	/** Whether a layout is a root layout: `app/layout.tsx`, or one below route groups only (`app/(site)/layout.tsx`). */
@@ -1763,7 +1763,7 @@ final class AppRouter {
 		$route   = $match['route'];
 		$page    = $this->file( $route['page'] );
 		$search  = $this->declared( $route );
-		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] );
+		$layouts = $this->layouts( $route );
 		try {
 			$rendered = Reads::during(
 				function () use ( $match, $route, $page, $layouts, $viewer, $url, $visit ): ?array {
@@ -2008,14 +2008,19 @@ final class AppRouter {
 		$shaped = \SpacePress\Render\ContentImages::active( true );
 		try {
 			$metadata = array();
+			// Next.js prints what it can of any value. SpacePress's own rules refuse one a literal couldn't hold.
+			$next = in_array( 'next', array_map( static fn ( ?array $file ): mixed => is_array( $file['metadata'] ?? null ) ? $file['metadata']['merge'] ?? null : null, $layouts ), true );
 			foreach ( array( ...$layouts, $page ) as $file ) {
 				$meta = $file['metadata'] ?? null;
 				if ( is_array( $meta ) && isset( $meta['fn'] ) ) {
 					\SpacePress\App::ensureFunction( (string) $meta['fn'] );
 					$fn   = '\\SpacePressApp\\' . $meta['fn'];
 					$meta = self::metadata_value( $fn( $props ) );
+					$next = $next || ( is_array( $meta ) && 'next' === ( $meta['merge'] ?? null ) );
+					$meta = $next || ! is_array( $meta ) ? $meta : self::checked_metadata( $meta );
 				}
-				$metadata[] = is_array( $meta ) ? $meta : array();
+				$beside     = isset( $file['path'], $page['path'] ) && $file !== $page && dirname( $file['path'] ) === dirname( $page['path'] );
+				$metadata[] = ( is_array( $meta ) ? $meta : array() ) + ( $beside ? array( 'beside' => true ) : array() );
 				foreach ( $file['browser'] ?? array() as $entry ) {
 					$metadata[] = $entry;
 				}
@@ -2041,7 +2046,7 @@ final class AppRouter {
 			if ( ! $wrap ) {
 				$body = explode( $mark, $body )[1] ?? throw Halt::notFoundSignal();
 			}
-			$head = self::head( $metadata );
+			$head = self::head( $metadata, $this->path() ?? '/' );
 			if ( isset( $page['imagePath'] ) ) {
 				self::image_metadata( $head, $metadata, $page['imagePath'] );
 			}
@@ -2193,6 +2198,11 @@ final class AppRouter {
 			}
 			$meta['jsonLd'] = array_map( static fn ( JsObject $document ): mixed => Js::jsonTree( $document ), $list );
 		}
+		return $meta;
+	}
+
+	/** Refuses a computed `metadata` that a literal one couldn't hold. */
+	private static function checked_metadata( array $meta ): array {
 		foreach ( array( 'openGraph', 'twitter', 'robots' ) as $group ) {
 			if ( is_array( $meta[ $group ] ?? null ) ) {
 				$meta[ $group ] = array_filter( $meta[ $group ], static fn ( mixed $field ): bool => JsUndefined::Value !== $field );
@@ -2226,21 +2236,20 @@ final class AppRouter {
 		$checks  = array(
 			'ogImage'    => static fn ( mixed $v ): bool => is_string( $v ),
 			'lang'       => static fn ( mixed $v ): bool => is_string( $v ),
-			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
-			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
+			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ) || is_array( $v ),
+			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ) || is_array( $v ),
 			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && self::is_date( $v ),
 			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType', 'url' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) )
 				&& self::page_url( $v['url'] ?? '/' ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
-			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
-				$v,
-				static fn ( mixed $value, mixed $key ): bool => ! ( ( in_array( $key, array( 'index', 'follow' ), true ) && is_bool( $value ) )
-					|| ( 'maxImagePreview' === $key && in_array( $value, array( 'none', 'standard', 'large' ), true ) ) ),
-				ARRAY_FILTER_USE_BOTH
-			),
+			'robots'     => HeadFields::are_robots( ... ),
 		);
 		foreach ( $checks as $field => $ok ) {
-			if ( array_key_exists( $field, $meta ) && null !== $meta[ $field ] && ! $ok( $meta[ $field ] ) ) {
+			// Fields that take several forms print what they can of any value.
+			$value = is_array( $meta[ $field ] ?? null ) && in_array( $field, array( 'openGraph', 'twitter' ), true )
+				? array_filter( $meta[ $field ], static fn ( string $key ): bool => HeadFields::names( $field, $key ) || ! HeadFields::known( $field, $key ), ARRAY_FILTER_USE_KEY )
+				: $meta[ $field ] ?? null;
+			if ( null !== $value && ! $ok( $value ) ) {
 				return "`metadata.$field` has a value a literal `metadata` would refuse to build";
 			}
 		}
@@ -2328,7 +2337,12 @@ final class AppRouter {
 	 * @param list<array<string, mixed>> $metadata
 	 * @return array<string, mixed>
 	 */
-	public static function head( array $metadata ): array {
+	public static function head( array $metadata, string $path = '/' ): array {
+		if ( in_array( 'next', array_column( $metadata, 'merge' ), true ) ) {
+			// Each layer's links, scripts and JSON-LD still add up.
+			$above = self::head( array_map( static fn ( array $meta ): array => array_intersect_key( $meta, array_flip( array( 'lang', 'links', 'scripts', 'jsonLd' ) ) ), $metadata ) );
+			return HeadFields::next( array_map( self::resolve_metadata_assets( ... ), $metadata ), $above, SiteMeta::defaults()['openGraph']['image'] ?? null, $path );
+		}
 		$link_canonical = null;
 		$template       = null;
 		$title          = null;
@@ -2336,6 +2350,7 @@ final class AppRouter {
 		$seen_json_ld   = array();
 		// `defineConfig({ meta })` first, so the root layout and the page override it field by field.
 		foreach ( array( SiteMeta::defaults(), ...$metadata ) as $meta ) {
+			unset( $meta['beside'] );
 			// Expand the shorthand before merging each layer so a page can override a layout's card.
 			if ( isset( $meta['ogImage'] ) ) {
 				$meta['openGraph']['image'] ??= $meta['ogImage'];
@@ -2349,7 +2364,7 @@ final class AppRouter {
 				if ( 'title' === $key ) {
 					if ( is_array( $value ) ) {
 						$template              = $value['template'] ?? null;
-						$title                 = $value['default'] ?? $title;
+						$title                 = $value['absolute'] ?? $value['default'] ?? $title;
 						$out['titleIsDefault'] = true;
 					} elseif ( is_string( $value ) ) {
 						$title                 = $value;
@@ -2436,6 +2451,10 @@ final class AppRouter {
 		if ( null !== $link_canonical && ! isset( $out['canonical'] ) ) {
 			$out['canonical'] = $link_canonical;
 		}
+		$canonical = $out['alternates']['canonical'] ?? null;
+		if ( ! isset( $out['canonical'] ) && null !== $canonical ) {
+			$out['canonical'] = is_array( $canonical ) ? $canonical['url'] ?? null : (string) $canonical;
+		}
 		unset( $out['titleIsDefault'] );
 		$out['title'] = $title ?? get_bloginfo( 'name' );
 		return $out;
@@ -2483,26 +2502,9 @@ final class AppRouter {
 	 * @return array<string, mixed>
 	 */
 	private static function resolve_metadata_assets( array $meta ): array {
-		foreach ( array( array( 'openGraph', 'image' ), array( 'openGraph', 'video' ), array( 'twitter', 'image' ) ) as [$group, $field] ) {
-			if ( is_array( $meta[ $group ] ?? null ) && is_array( $meta[ $group ][ $field ] ?? null )
-				&& is_string( $meta[ $group ][ $field ]['$spAsset'] ?? null ) ) {
-				$meta[ $group ][ $field ] = \SpacePress\Assets::url( $meta[ $group ][ $field ]['$spAsset'] );
-			}
-		}
-		if ( is_array( $meta['links'] ?? null ) ) {
-			foreach ( $meta['links'] as $i => $link ) {
-				if ( is_array( $link ) && is_array( $link['href'] ?? null ) && is_string( $link['href']['$spAsset'] ?? null ) ) {
-					$meta['links'][ $i ]['href'] = \SpacePress\Assets::url( $link['href']['$spAsset'] );
-				}
-			}
-		}
-		if ( is_array( $meta['scripts'] ?? null ) ) {
-			foreach ( $meta['scripts'] as $i => $src ) {
-				if ( is_array( $src ) && is_string( $src['$spAsset'] ?? null ) ) {
-					$meta['scripts'][ $i ] = \SpacePress\Assets::url( $src['$spAsset'] );
-				} elseif ( is_array( $src ) && is_array( $src['src'] ?? null ) && is_string( $src['src']['$spAsset'] ?? null ) ) {
-					$meta['scripts'][ $i ]['src'] = \SpacePress\Assets::url( $src['src']['$spAsset'] );
-				}
+		foreach ( $meta as $key => $value ) {
+			if ( is_array( $value ) ) {
+				$meta[ $key ] = is_string( $value['$spAsset'] ?? null ) ? \SpacePress\Assets::url( $value['$spAsset'] ) : self::resolve_metadata_assets( $value );
 			}
 		}
 		return $meta;
@@ -2656,7 +2658,8 @@ final class AppRouter {
 
 	/** `<meta name="viewport">`: the metadata's own, else the responsive default. */
 	private static function viewport( array $head ): void {
-		$viewport = is_string( $head['viewport'] ?? null ) && '' !== $head['viewport'] ? $head['viewport'] : 'width=device-width, initial-scale=1';
+		$viewport = HeadFields::viewport( $head['viewport'] ?? null ) ?? '';
+		$viewport = '' !== $viewport ? $viewport : 'width=device-width, initial-scale=1';
 		echo '<meta name="viewport" content="' . esc_attr( $viewport ) . "\">\n";
 	}
 
@@ -2720,6 +2723,7 @@ final class AppRouter {
 			}
 		}
 		$meta( 'name', 'theme-color', $head['themeColor'] ?? null );
+		$out .= $head['tags'] ?? HeadFields::tags( $head );
 		foreach ( is_array( $head['links'] ?? null ) ? $head['links'] : array() as $link ) {
 			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['rel'] || '' === $link['href'] ) {
 				continue;
@@ -2918,7 +2922,19 @@ final class AppRouter {
 			add_filter( 'feed_links_show_comments_feed', '__return_false' );
 			add_filter( 'feed_links_extra_show_post_comments_feed', '__return_false' );
 		}
+		if ( isset( $head['icons'] ) ) {
+			$this->own_icons = remove_action( 'wp_head', 'wp_site_icon', 99 ) || $this->own_icons;
+		}
 		$robots = $head['robots'] ?? null;
+		$robots = is_string( $robots ) ? array( 'rules' => $robots ) : $robots;
+		if ( isset( $robots['rules'] ) ) {
+			// Rules written as text say which ones they are, so nothing WordPress adds joins them.
+			add_filter(
+				'wp_robots',
+				static fn ( array $r ): array => empty( $r['noindex'] ) ? HeadFields::directives( $robots ) : $r + HeadFields::directives( $robots ),
+				PHP_INT_MAX
+			);
+		}
 		if ( \SpacePress\Render\SearchView::marked() || \SpacePress\Commerce\Module::privateRequest( $this->plugin ) ) {
 			// A results page is no page to index: as the header and the meta tag.
 			$robots = array( 'index' => false ) + ( is_array( $robots ) ? $robots : array() );
@@ -2945,7 +2961,7 @@ final class AppRouter {
 					if ( ! $noindex && is_string( $robots['maxImagePreview'] ?? null ) ) {
 						$r['max-image-preview'] = $robots['maxImagePreview'];
 					}
-					return $r;
+					return $r + array_diff_key( HeadFields::directives( $robots ), array_flip( array( 'index', 'noindex', 'follow', 'nofollow', ...( $noindex ? array( 'max-image-preview' ) : array() ) ) ) );
 				}
 			);
 		}
@@ -3072,7 +3088,9 @@ final class AppRouter {
 		echo "<!DOCTYPE html>\n<html " . $attributes . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
 		echo \SpacePress\Render\ContentImages::STYLE . "\n";
-		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
+		if ( null !== $head['title'] ) {
+			echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
+		}
 		// The enqueue phase wp_head would run first (priority 1), run now and once: what plugins set
 		// up there (a CSP nonce for inline scripts, say) applies to the tags printed before wp_head.
 		if ( ! did_action( 'wp_enqueue_scripts' ) ) {

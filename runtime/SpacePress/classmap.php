@@ -243,6 +243,7 @@ return array(
 	'SpacePress\\Wp\\Guard'                        => __DIR__ . '/Wp/Guard.php',
 	'SpacePress\\Wp\\Guests'                       => __DIR__ . '/Wp/Guests.php',
 	'SpacePress\\Wp\\Hardening'                    => __DIR__ . '/Wp/Hardening.php',
+	'SpacePress\\Wp\\HeadFields'                   => __DIR__ . '/Wp/HeadFields.php',
 	'SpacePress\\Wp\\Hooks'                        => __DIR__ . '/Wp/Hooks.php',
 	'SpacePress\\Wp\\IdentityBridge'               => __DIR__ . '/Wp/IdentityBridge.php',
 	'SpacePress\\Wp\\InstallMarker'                => __DIR__ . '/Wp/InstallMarker.php',

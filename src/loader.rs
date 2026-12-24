@@ -862,6 +862,8 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
     let mut inputs = Vec::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
+    // The components PHP renders by namespace: the named exports of component files and packages.
+    let mut rendered: HashMap<String, (usize, String)> = HashMap::new();
 
     for module in &program.modules {
         if !module.react_island {
@@ -977,6 +979,9 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
             if ssr_enabled {
                 targets.insert((module.id, export_key.clone()), namespace.clone());
             }
+            if !is_default && (components.contains(&module.id) || source.contains("node_modules/")) {
+                rendered.insert(namespace.clone(), (module.id, id.clone()));
+            }
             inputs.push(ReactIslandInput {
                 id,
                 namespace,
@@ -990,6 +995,12 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
             });
         }
     }
+
+    // Another component of that name, such as a default export, would take its place in the browser.
+    inputs.retain(|input| rendered.get(&input.namespace).is_none_or(|(_, id)| *id == input.id));
+    targets.retain(|(module, export), namespace| {
+        (rendered.get(namespace)).is_none_or(|(of, _)| of == module && export != "default")
+    });
 
     let mut static_calls: HashMap<String, Vec<ReactIslandSsrCase>> = HashMap::new();
     collect_static_island_calls(program, &targets, &mut static_calls);

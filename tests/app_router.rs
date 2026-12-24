@@ -6049,6 +6049,15 @@ fn a_client_component_renders_react_components_in_either_file_order() {
                 "sp/components/Violet.tsx",
                 "\"use client\";\nimport React from \"react\";\nexport const Violet = () => <em>Violet</em>;\n",
             ),
+            // Nor does another component of the same name take its place, whichever file sorts first.
+            (
+                "sp/components/Aaa.tsx",
+                "\"use client\";\nimport React from \"react\";\nexport default function Violet() { return <b>Clash</b>; }\n",
+            ),
+            (
+                "sp/components/Zzz.tsx",
+                "\"use client\";\nimport React from \"react\";\nexport default function Zebra() { return <b>Clash</b>; }\n",
+            ),
             // Another name for a component is not that name's component, whichever file sorts first.
             (
                 "sp/components/Nested.tsx",
@@ -6101,6 +6110,18 @@ fn a_client_component_renders_react_components_in_either_file_order() {
         .env("SP_WP_THEMES", "1")
         .output()
         .unwrap();
+    let mut scripts = String::new();
+    let mut pending = vec![project.join("sp/dist/wp-content")];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|e| e == "js") {
+                scripts += &std::fs::read_to_string(path).unwrap();
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(project);
     let html = String::from_utf8_lossy(&out.stdout);
     for button in ["Alpha<!-- -->8", "Zebra<!-- -->8", "Zebra<!-- -->3", "Zebra<!-- -->5"] {
@@ -6112,6 +6133,8 @@ fn a_client_component_renders_react_components_in_either_file_order() {
         assert_eq!(html.matches(&place).count(), times, "{island}: {html}");
     }
     assert!(html.contains("<u>IdleIdle</u>"), "{html}");
+    assert!(html.contains("<em>Violet</em>") && !html.contains("Clash"), "{html}");
+    assert!(scripts.contains("Violet") && !scripts.contains("Clash"));
 }
 
 /// React islands while the WordPress router moves between pages: a page's plain elements never take over

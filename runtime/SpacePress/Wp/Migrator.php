@@ -245,7 +245,10 @@ final class Migrator {
 			if ( strlen( $value ) <= $width ) {
 				return $value;
 			}
-			return substr( \SpacePress\Js::iso( \SpacePress\Js::date( $value ) ), 0, $width );
+			$at = \SpacePress\Js::date( $value );
+
+			// Text that is no date isn't the compiler's, so it stays.
+			return is_int( $at ) ? substr( \SpacePress\Js::iso( $at ), 0, $width ) : $value;
 		};
 		foreach ( $statements as $i => $statement ) {
 			// Null when PCRE reaches a limit: the statement then runs as it was committed.

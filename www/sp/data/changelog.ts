@@ -25,7 +25,7 @@ export const releases: Release[] = [
       {
         topic: "Themes",
         href: "/docs/core/pages-and-islands#share-a-layout-with-gutenberg",
-        text: "Before you upgrade an app with `sp/app/`, move your theme’s header, footer and styles into `layout.tsx` and CSS. The WordPress theme, its templates, the Site Editor and `sp/theme.json` no longer apply, and pages and posts made in WordPress use your React layout. WordPress’s unedited Sample Page answers 404.",
+        text: "Before you upgrade an app with `sp/app/`, move your theme’s header, footer and styles into `layout.tsx` and CSS. The WordPress theme, its templates, the Site Editor and `sp/theme.json` no longer apply. Single pages and posts made in WordPress use your React layout. Archives, search results and the posts page don’t, so add a route of your own for each one you use. WordPress’s unedited Sample Page answers 404.",
       },
       {
         topic: "Next.js and TanStack Start",
@@ -40,7 +40,7 @@ export const releases: Release[] = [
       {
         topic: "Read rules",
         href: "/docs/core/queries-and-access#declarative-access-rules",
-        text: "Upgrade if a collection has a `read` rule. The rule now also covers the pages, lists, search and feeds WordPress makes itself, so visitors may find fewer records there. WooCommerce’s own product lists don’t follow it.",
+        text: "Upgrade if a collection has a `read` rule. The rule now also covers the pages, lists, search and feeds WordPress makes itself, and its REST API for pages, so visitors may find fewer records there. WooCommerce’s own product lists don’t follow it.",
       },
       {
         topic: "Writing posts and pages",
@@ -60,7 +60,7 @@ export const releases: Release[] = [
       {
         topic: "Page caching",
         href: "/docs/core/pages-and-islands#page-caching-on-wordpress",
-        text: "Shared caches can keep public WordPress pages and posts, also on a site with a store. Saving one purges it. A block in it that lists other content can be up to five minutes behind. If a shortcode shows each visitor something different, define `DONOTCACHEPAGE` in it.",
+        text: "Shared caches can keep public WordPress pages and posts, also on a site with a store, unless the layout or a `read` rule depends on the visitor. Saving one purges it. A block in it that lists other content can be up to five minutes behind by default. If a shortcode shows each visitor something different, define `DONOTCACHEPAGE` in it.",
       },
       {
         topic: "Search",
@@ -225,7 +225,7 @@ export const releases: Release[] = [
       {
         topic: "React page editing",
         href: "/docs/operations/admin#edit-a-react-page",
-        text: "Find a section by its own words in the sidebar, then edit only its fields. If someone else saved the page first, the editor stops your save instead of overwriting theirs. People who may publish pages can edit fixed public pages this way by default, and those pages are rendered on request. Add `export const editable = false` to keep a page in code.",
+        text: "Find a section by its own words in the sidebar, then edit only its fields. If someone else saved the page first, the editor stops your save instead of overwriting theirs. Editors and administrators can edit fixed public pages this way by default, and those pages are rendered on request. Add `export const editable = false` to keep a page in code.",
       },
       {
         topic: "Interrupted uploads",

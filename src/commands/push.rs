@@ -89,6 +89,19 @@ fn run(args: &[String]) -> Result<(), String> {
     .map(|(id, label, required)| json!({ "label": label, "required": required, "found": info[id] }))
     .collect();
     server_runs(&site, &old)?;
+    // Read before the update below, which is what takes the theme away. A build can't say it: there,
+    // a page without a `template` is what every app writes now.
+    let before = info["plugin"].as_str().unwrap_or("0");
+    let layout = crate::layout::Layout::from_project(&project).unwrap_or_default();
+    if info["live"]["build"].is_string()
+        && !crate::wp_plugins::version::at_least(before, "1.1.0")
+        && project.join(layout.rel("app")).is_dir()
+    {
+        eprintln!(
+            "warning: {site} runs SpacePress {before}. From 1.1, an app with {}/ no longer uses the WordPress theme: its header, footer and styles are gone unless the app's own layout.tsx and CSS have them. See https://spacepress.dev/docs/getting-started/installation#upgrade-an-existing-app",
+            layout.rel("app")
+        );
+    }
     if info["live"]["build"].is_string() && !dry {
         let client = api.sync_client()?;
         crate::sync::apply::before_push(&project, &site, &client)?;

@@ -41,8 +41,8 @@ final class Crypto {
 			'subtle'          => $webcrypto->member( 'subtle' ),
 			'createHash'      => static fn ( mixed $algorithm = JsUndefined::Value ): Hash
 				=> new Hash( self::digest_name( $algorithm ) ),
-			'createHmac'      => static fn ( mixed $algorithm = JsUndefined::Value, mixed $key = JsUndefined::Value ): Hash
-				=> new Hash( self::digest_name( $algorithm, true ), self::key( $key ), true ),
+			'createHmac'      => static fn ( mixed $algorithm = JsUndefined::Value, #[\SensitiveParameter] mixed $key = JsUndefined::Value, mixed $options = JsUndefined::Value ): Hash
+				=> new Hash( self::digest_name( $algorithm, true ), self::key( $key, Cipher::option_encoding( $options ) ), true ),
 			'hash'            => self::one_shot_hash( ... ),
 			'randomBytes'     => self::random_bytes_export( ... ),
 			'randomInt'       => self::random_int_export( ... ),
@@ -82,12 +82,10 @@ final class Crypto {
 		return Hash::one_shot( self::digest_name( $algorithm ), $data, $output );
 	}
 
-	public static function digest_name( mixed $algorithm, bool $hmac = false ): string {
-		if ( ! is_string( $algorithm ) ) {
-			throw KeyObject::argument( 'algorithm', 'string' );
-		}
+	/** A digest name in lower case, with OpenSSL's dashed spellings resolved. */
+	public static function digest_alias( string $algorithm ): string {
 		$name = strtolower( $algorithm );
-		$name = match ( $name ) {
+		return match ( $name ) {
 			'sha-1' => 'sha1',
 			'sha-224', 'sha2-224' => 'sha224',
 			'sha-256', 'sha2-256' => 'sha256',
@@ -95,6 +93,13 @@ final class Crypto {
 			'sha-512', 'sha2-512' => 'sha512',
 			default => $name,
 		};
+	}
+
+	public static function digest_name( mixed $algorithm, bool $hmac = false ): string {
+		if ( ! is_string( $algorithm ) ) {
+			throw KeyObject::argument( 'algorithm', 'string' );
+		}
+		$name = self::digest_alias( $algorithm );
 		if ( str_starts_with( $name, 'rsa-' ) ) {
 			$name = substr( $name, 4 );
 		}
@@ -105,8 +110,8 @@ final class Crypto {
 		);
 	}
 
-	private static function key( mixed $value ): string {
-		return self::bounded( $value instanceof KeyObject ? $value->secretBytes() : Buffer::bytes( $value, 'key' ) );
+	private static function key( #[\SensitiveParameter] mixed $value, mixed $encoding = JsUndefined::Value ): string {
+		return self::bounded( $value instanceof KeyObject ? $value->secretBytes() : KeyObject::input_bytes( $value, $encoding ) );
 	}
 
 	private static function bounded( string $bytes ): string {

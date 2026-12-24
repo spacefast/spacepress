@@ -92,7 +92,7 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	public static function createSecretKey( mixed $input = JsUndefined::Value, mixed $encoding = JsUndefined::Value ): self {
-		$bytes = self::inputBytes( $input, $encoding );
+		$bytes = self::input_bytes( $input, $encoding );
 		return new self( 'secret', null, self::bounded( $bytes ) );
 	}
 
@@ -127,6 +127,12 @@ final class KeyObject implements Dispatch, \Stringable {
 		$public           = $private->publicPart();
 		$public_encoding  = self::option( $options, 'publicKeyEncoding' );
 		$private_encoding = self::option( $options, 'privateKeyEncoding' );
+		// A JWK is never encrypted. As in Node, only `export` ignores a cipher for one.
+		if ( $private_encoding instanceof JsObject && 'jwk' === self::option( $private_encoding, 'format' )
+			&& ! in_array( self::option( $private_encoding, 'cipher' ), array( null, JsUndefined::Value ), true )
+			&& JsUndefined::Value === self::option( $private_encoding, 'passphrase' ) ) {
+			throw self::optionError( 'privateKeyEncoding.passphrase' );
+		}
 		return new JsObject(
 			array(
 				'publicKey'  => JsUndefined::Value === $public_encoding ? $public : $public->export( $public_encoding ),
@@ -164,11 +170,14 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( ! $input instanceof JsObject ) {
 			throw self::argument( 'options', 'an object' );
 		}
-		if ( 'private' === $this->type && JsUndefined::Value !== self::option( $input, 'cipher' ) ) {
-			throw self::unsupported( 'Encrypted private key exports are unsupported' );
-		}
-		$format = self::option( $input, 'format' );
+		$cipher = 'private' === $this->type ? self::option( $input, 'cipher' ) : JsUndefined::Value;
+		// Node refuses a passphrase without a cipher. Here it has no effect.
+		$passphrase = JsUndefined::Value === $cipher ? JsUndefined::Value : self::option( $input, 'passphrase' );
+		$format     = self::option( $input, 'format' );
 		if ( 'jwk' === $format ) {
+			if ( JsUndefined::Value !== $passphrase ) {
+				throw JsError::node( 'The selected key encoding jwk does not support encryption.', 'Error', 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS' );
+			}
 			return $this->exportJwk();
 		}
 		if ( 'secret' === $this->type ) {
@@ -184,6 +193,10 @@ final class KeyObject implements Dispatch, \Stringable {
 		$labels = 'private' === $this->type ? self::PRIVATE_LABELS : self::PUBLIC_LABELS;
 		if ( ! is_string( $type ) || ! isset( $labels[ $type ] ) ) {
 			throw self::optionError( 'type' );
+		}
+		if ( ( null !== $cipher && JsUndefined::Value !== $cipher ) || JsUndefined::Value !== $passphrase ) {
+			$pem = $this->encrypted_pem( $type, $format, $cipher, $passphrase, self::option( $input, 'encoding' ) );
+			return 'der' === $format ? Buffer::wrap( Asn1::unpem( $pem ) ?? throw self::unsupported( 'OpenSSL could not encode the key' ) ) : $pem;
 		}
 		$der = match ( $type ) {
 			'pkcs8', 'spki' => $this->der(),
@@ -257,6 +270,43 @@ final class KeyObject implements Dispatch, \Stringable {
 			$pem = $this->details()['key'];
 		}
 		return Asn1::unpem( $pem ) ?? throw self::unsupported( 'OpenSSL could not encode the key' );
+	}
+
+	/** The private key as an encrypted PKCS#8 PEM, the only encrypted form PHP writes. */
+	private function encrypted_pem( string $type, string $format, mixed $cipher, #[\SensitiveParameter] mixed $passphrase, mixed $encoding ): string {
+		if ( ! is_string( $cipher ) ) {
+			throw self::optionError( 'cipher' );
+		}
+		if ( JsUndefined::Value === $passphrase || ( ! is_string( $passphrase ) && ! is_object( $passphrase ) ) ) {
+			throw self::optionError( 'passphrase' );
+		}
+		if ( 'pkcs8' !== $type ) {
+			throw 'der' === $format
+				? JsError::node( "The selected key encoding $type does not support encryption.", 'Error', 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS' )
+				: self::unsupported( "SpacePress encrypts an exported private key only with the type pkcs8, not $type" );
+		}
+		self::requireExtension( 'openssl' );
+		$cipher_id = match ( strtolower( $cipher ) ) {
+			'aes-256-cbc', 'aes256' => OPENSSL_CIPHER_AES_256_CBC,
+			'aes-192-cbc', 'aes192' => OPENSSL_CIPHER_AES_192_CBC,
+			'aes-128-cbc', 'aes128' => OPENSSL_CIPHER_AES_128_CBC,
+			'des-ede3-cbc', 'des3' => OPENSSL_CIPHER_3DES,
+			default => throw JsError::node( 'Unknown cipher', 'Error', 'ERR_CRYPTO_UNKNOWN_CIPHER' ),
+		};
+		$passphrase = self::input_bytes( $passphrase, $encoding );
+		// OpenSSL reads at most 1,024 bytes, so nothing could open a key with a longer passphrase.
+		if ( strlen( $passphrase ) > 1024 ) {
+			throw self::optionError( 'passphrase' );
+		}
+		$key    = 'ed25519' === $this->algorithm ? @openssl_pkey_get_private( Asn1::pem( $this->der(), 'PRIVATE KEY' ) ) : $this->nativeKey();
+		$config = array(
+			'encrypt_key'        => true,
+			'encrypt_key_cipher' => $cipher_id,
+		);
+		if ( false === $key || ! @openssl_pkey_export( $key, $pem, $passphrase, $config ) || ! str_starts_with( $pem, '-----BEGIN ENCRYPTED PRIVATE KEY-----' ) ) {
+			throw self::unsupported( 'OpenSSL could not encrypt the private key' );
+		}
+		return $pem;
 	}
 
 	public static function option( JsObject $options, string $name ): mixed {
@@ -371,17 +421,16 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	private static function import( mixed $input, bool $want_private ): self {
-		$type     = JsUndefined::Value;
-		$format   = JsUndefined::Value;
-		$encoding = JsUndefined::Value;
+		$type       = JsUndefined::Value;
+		$format     = JsUndefined::Value;
+		$encoding   = JsUndefined::Value;
+		$passphrase = JsUndefined::Value;
 		if ( $input instanceof JsObject ) {
-			if ( JsUndefined::Value !== self::option( $input, 'passphrase' ) ) {
-				throw self::unsupported( 'Encrypted private key imports are unsupported' );
-			}
-			$format   = self::option( $input, 'format' );
-			$type     = self::option( $input, 'type' );
-			$encoding = self::option( $input, 'encoding' );
-			$input    = self::option( $input, 'key' );
+			$format     = self::option( $input, 'format' );
+			$type       = self::option( $input, 'type' );
+			$encoding   = self::option( $input, 'encoding' );
+			$passphrase = self::option( $input, 'passphrase' );
+			$input      = self::option( $input, 'key' );
 		}
 		if ( ! $want_private && $input instanceof self ) {
 			return $input->publicPart();
@@ -389,14 +438,23 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( 'jwk' === $format ) {
 			return self::importJwk( $input, $want_private );
 		}
-		$bytes        = self::bounded( self::inputBytes( $input, $encoding ) );
+		// An empty passphrase keeps OpenSSL from prompting on encrypted PEMs.
+		$passphrase = JsUndefined::Value === $passphrase ? '' : self::input_bytes( $passphrase, $encoding );
+		// PHP reads only the first 1,024 bytes, so a longer passphrase must never open a key. One that needs none ignores it.
+		$passphrase   = strlen( $passphrase ) > 1024 ? random_bytes( 32 ) : $passphrase;
+		$bytes        = self::bounded( self::input_bytes( $input, $encoding ) );
 		$implicit_der = JsUndefined::Value === $format && ! is_string( $input ) && str_starts_with( $bytes, "\x30" );
 		if ( 'der' === $format || $implicit_der ) {
 			$labels = $want_private ? self::PRIVATE_LABELS : self::PUBLIC_LABELS + self::PRIVATE_LABELS;
 			if ( ! $implicit_der && ( ! is_string( $type ) || ! isset( $labels[ $type ] ) ) ) {
 				throw self::optionError( 'type' );
 			}
-			$pems = array_map( static fn ( string $label ): string => Asn1::pem( $bytes, $label ), $implicit_der ? $labels : array( $labels[ $type ] ) );
+			$labels = $implicit_der ? array_values( $labels ) : array( $labels[ $type ] );
+			if ( defined( 'OPENSSL_VERSION_NUMBER' ) && OPENSSL_VERSION_NUMBER < 0x30000000 && in_array( self::PRIVATE_LABELS['pkcs8'], $labels, true ) ) {
+				// OpenSSL 1.1.1 opens an encrypted key only under its own label.
+				$labels[] = 'ENCRYPTED PRIVATE KEY';
+			}
+			$pems = array_map( static fn ( string $label ): string => Asn1::pem( $bytes, $label ), $labels );
 		} elseif ( 'pem' === $format || JsUndefined::Value === $format ) {
 			$material = Asn1::parse_pem( $bytes );
 			if ( null === $material ) {
@@ -432,8 +490,7 @@ final class KeyObject implements Dispatch, \Stringable {
 					return self::fromNative( 'public', $key );
 				}
 			}
-			// An explicit empty passphrase keeps OpenSSL from prompting on encrypted PEMs.
-			$key = @openssl_pkey_get_private( $pem, '' );
+			$key = @openssl_pkey_get_private( $pem, $passphrase );
 			if ( false !== $key ) {
 				$object = self::fromNative( 'private', $key );
 				return $want_private ? $object : $object->publicPart();
@@ -442,7 +499,7 @@ final class KeyObject implements Dispatch, \Stringable {
 		throw self::unsupported( $want_private ? 'Unsupported private key' : 'Unsupported public key' );
 	}
 
-	private static function inputBytes( mixed $input, mixed $encoding ): string {
+	public static function input_bytes( #[\SensitiveParameter] mixed $input, mixed $encoding ): string {
 		if ( ! is_string( $input ) ) {
 			return Buffer::bytes( $input, 'key' );
 		}
@@ -489,7 +546,11 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	private static function fromNative( string $type, \OpenSSLAsymmetricKey $key ): self {
-		$details   = openssl_pkey_get_details( $key );
+		$details = openssl_pkey_get_details( $key );
+		// PHP built with OpenSSL 1.1.1 has no such constant.
+		if ( defined( 'OPENSSL_KEYTYPE_ED25519' ) && OPENSSL_KEYTYPE_ED25519 === ( $details['type'] ?? null ) ) {
+			return new self( $type, 'ed25519', $details['ed25519'][ 'private' === $type ? 'priv_key' : 'pub_key' ] );
+		}
 		$algorithm = match ( $details['type'] ?? null ) {
 			OPENSSL_KEYTYPE_RSA => 'rsa',
 			OPENSSL_KEYTYPE_EC => isset( self::CURVES[ $details['ec']['curve_name'] ?? '' ] ) ? 'ec' : null,

@@ -74,6 +74,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(closing).toHaveText('Closing typed');
   await button('Save').first().click();
   const panel = host.locator('.entities-saved-states__panel');
+  await expect(panel.locator('.entities-saved-states__text-prompt')).toHaveCSS('padding-left', '16px');
   await expect(panel.getByRole('button', { name: 'Shared content', exact: true })).toBeVisible();
   await expect(panel.getByRole('checkbox', { name: 'Closing banner', exact: true })).toBeChecked();
   if (process.env.SP_COMPONENT_SHOT) await page.screenshot({ path: process.env.SP_COMPONENT_SHOT, animations: 'disabled' });

@@ -1093,6 +1093,22 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         assert_eq!(problem["location"]["file"], "sp/schema.ts");
         assert_eq!(problem["location"]["line"], 3);
         assert!(check(80, history.into())["app"].is_string());
+        // A history that isn't the parsed files is an error that names the entry.
+        for (entry, message) in [
+            (serde_json::json!("{}"), "isn't a JSON object"),
+            (serde_json::json!([]), "isn't a JSON object"),
+            (
+                serde_json::json!({ "version": 1, "ops": {} }),
+                "is missing an `ops` array",
+            ),
+        ] {
+            let refused = check(80, serde_json::json!({ "20261201000001_date01_default": entry }));
+            assert_eq!(
+                refused["check"]["diagnostics"][0]["message"],
+                format!("migration `20261201000001_date01_default/ops.json` {message}"),
+                "{refused}"
+            );
+        }
         assert!(check(10, serde_json::Value::Null)["app"].is_string());
     }
 

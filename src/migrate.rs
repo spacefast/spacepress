@@ -1216,6 +1216,13 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
     let mut sorted: Vec<&(String, Json)> = entries.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // A host can pass a history, so an entry can be anything, such as the file's text.
+    if let Some((id, _)) = sorted.iter().find(|(_, doc)| !doc.is_object()) {
+        return Err(Diag::new(Span::NONE, format!("migration `{id}/ops.json` isn't a JSON object"))
+            .help("pass each migration as its parsed `ops.json`, not as text")
+            .code(Code::Schema));
+    }
+
     // A site deployed by a pre-release compiler keys its revisions table as that compiler named it.
     let mut system = false;
     let current: Vec<(String, Json)> = sorted

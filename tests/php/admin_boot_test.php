@@ -219,10 +219,12 @@ if ( 'editor' === ( $argv[1] ?? '' ) ) {
 
 	check( 'direct editor boot sets window.spAdminPreloadedEditor', str_contains( $editor_html, 'window.spAdminPreloadedEditor =' ) );
 	check( 'direct editor boot preloads editor settings and page record', str_contains( $editor_html, '/wp/v2/editor/settings' ) && str_contains( $editor_html, '/wp/v2/pages/' . $page_post_id ) );
+	check( 'direct editor boot includes combined block-library editor stylesheet (wp-edit-blocks)', str_contains( $editor_html, 'css/dist/block-library/editor' ) );
 	check( 'direct editor boot modulepreloads lazy-editor without dataviews or schema', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/lazy-editor/index\.js#', $editor_html ) === 1 && preg_match( '#<link[^>]+rel="modulepreload"[^>]+(packages/dataviews/index\.js|packages/schema/index\.js)#', $editor_html ) === 0 );
 
 	$editor_assets_res = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/editor/assets' ) )->get_data();
 	check( 'editor/assets omits classic acf-input when no ACF blocks are registered', ! isset( $editor_assets_res['scripts']['acf-input'] ) && ! isset( $editor_assets_res['scripts']['moxiejs'] ) );
+	check( 'editor/assets includes combined block-library editor stylesheet (wp-edit-blocks)', isset( $editor_assets_res['styles']['wp-edit-blocks'] ) && str_contains( $editor_assets_res['styles']['wp-edit-blocks']['src'] ?? '', 'css/dist/block-library/editor' ) );
 	finish( 'admin_boot_editor' );
 }
 

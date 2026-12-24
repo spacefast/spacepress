@@ -498,6 +498,11 @@ title: Grid example
     assert.deepEqual(requested.filter((u) => u.includes('/packages/dataviews/index.js')), [], 'no unused dataviews bundle on editor boot');
     assert.deepEqual(requested.filter((u) => u.includes('/packages/schema/index.js')), [], 'no unused schema bundle on editor boot');
     assert.deepEqual(requested.filter((u) => u.includes('/wp/v2/block-renderer/')), [], 'initial component previews pre-rendered without /block-renderer/ requests');
+    const editorHostFrame = fast.frames().find((f) => f.url().includes('wp-admin'));
+    const hasBlockEditorCss = await editorHostFrame.evaluate(() =>
+      Array.from(document.styleSheets).some((s) => (s.href || '').includes('css/dist/block-library/editor'))
+    );
+    assert.equal(hasBlockEditorCss, true, 'editor window loads css/dist/block-library/editor stylesheet in combined mode');
     await fastHost.getByRole('button', { name: 'Undo', exact: true }).first().click();
     await expect(fastCanvas.locator('p.wp-block-paragraph').filter({ hasText: 'InstantNote' })).toHaveCount(0);
     await fastHost.getByRole('button', { name: 'Redo', exact: true }).first().click();

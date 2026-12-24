@@ -248,6 +248,10 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		}
 		wp_enqueue_style( 'wp-core-data' );
 		wp_enqueue_style( 'wp-block-library' );
+		// In combined block-style mode (PR #1000), WP does not auto-enqueue per-block editor styles;
+		// wp-edit-blocks supplies css/dist/block-library/editor.min.css for editor UI controls
+		// (icon library, Cover resize handle, Gallery dialog, etc.).
+		wp_enqueue_style( 'wp-edit-blocks' );
 		wp_enqueue_style( 'wp-format-library' );
 
 		do_action( 'enqueue_block_editor_assets' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound

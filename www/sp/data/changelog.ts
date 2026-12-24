@@ -85,7 +85,7 @@ export const releases: Release[] = [
       {
         topic: "Editable imports",
         href: "/docs/operations/admin#import-an-editable-page",
-        text: "Preview an HTML or React page with `npx spacepress-blocks editable` and `--dry-run`. Generate a project to let editors change text, images and links in Gutenberg.",
+        text: "Install the blocks archive from this version’s GitHub release, then preview an HTML or React page with `npx spacepress-blocks editable` and `--dry-run`. The package isn’t on npm. Generate a project to let editors change text, images and links in Gutenberg.",
       },
       {
         topic: "In-place editing",

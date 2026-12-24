@@ -50,6 +50,23 @@ export const bigMath = mutation({ access: "editor", agents: false }, async ({ db
   return [old - 1, n + 1, n - 1, n * 1, -n, k, m + 1, m - n, n + m, String(n + 0), again ? again.id : null];
 });
 
+// Reads a row, waits so that concurrent calls overlap, then writes it. `swallow` catches the refused
+// write and goes on to write another row, which must not be saved either.
+export const slowCount = mutation({ access: "editor", agents: false }, async ({ db }, { id, other, swallow }: { id: number; other: number; swallow: boolean }) => {
+  if (!Number.isInteger(id)) throw new HttpError(422, "invalid_input", "id must be an integer", "/id");
+  if (!Number.isInteger(other)) throw new HttpError(422, "invalid_input", "other must be an integer", "/other");
+  const row = await db.system.bigCounts.get(id);
+  if (!row) return null;
+  await new Promise<void>((resolve) => setTimeout(() => resolve(), 700));
+  try {
+    await db.system.bigCounts.update(id, { n: row.n + 1 });
+  } catch (error) {
+    if (!swallow) throw error;
+    await db.system.bigCounts.update(other, { n: 99 });
+  }
+  return row.n + 1;
+});
+
 export const bulkTourPrice = mutation({ access: "editor", agents: false }, async ({ db }, { a, b, price }: { a: number; b: number; price: number }) => {
   if (!Number.isInteger(a)) throw new HttpError(422, "invalid_input", "a must be an integer", "/a");
   if (!Number.isInteger(b)) throw new HttpError(422, "invalid_input", "b must be an integer", "/b");

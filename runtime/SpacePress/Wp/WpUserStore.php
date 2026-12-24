@@ -351,7 +351,7 @@ final class WpUserStore implements Store {
 	}
 
 	public function select( string $collection, array $q ): array {
-		$rows = $this->db->run( $q['sql'], $q['params'] );
+		$rows = $this->db->select( $q );
 		$spec = $this->schema->collection( $collection );
 		\SpacePress\Extensions::lookup( $collection, array_column( $rows, $spec['primaryKey'] ) );
 		foreach ( $spec['columns'] as $col => $def ) {

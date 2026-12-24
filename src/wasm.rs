@@ -62,7 +62,6 @@ struct Output {
     client: BTreeMap<String, String>,
     gen_ts: String,
     warnings: Vec<String>,
-    lint_warnings: Vec<crate::lint::Warning>,
     unsupported_plugins: Vec<String>,
     hints: Vec<String>,
     /// The app plugin `spacepress build` writes, file by file, by path below the plugins directory.
@@ -417,7 +416,6 @@ fn compile_request(request: Request) -> String {
                 client,
                 gen_ts: built.gen_ts,
                 warnings: built.warnings,
-                lint_warnings: built.lint_warnings,
                 unsupported_plugins: built.unsupported_plugins,
                 hints: built.hints,
             };
@@ -488,12 +486,19 @@ pub fn operation(operation: &str, request: &str) -> String {
                     |diagnostics| serde_json::json!({"check":diag::envelope(&diagnostics, &project), "output":null}),
                 )),
                 "sources" => {
+                    let history: BTreeMap<String, serde_json::Value> = match &request["history"] {
+                        serde_json::Value::Null => BTreeMap::new(),
+                        history => {
+                            serde_json::from_value(history.clone()).map_err(|e| format!("invalid history: {e}"))?
+                        }
+                    };
                     match crate::bundle::capture_for_host(
                         fs,
                         &project,
                         request["packages"].as_bool().unwrap_or(true),
                         request["discoverBrowser"] == true,
                         request["checkContent"] == true,
+                        history.into_iter().collect(),
                     ) {
                         Ok(output) => Ok(serde_json::to_value(output).unwrap()),
                         Err(diagnostics) => {
@@ -1043,6 +1048,165 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         assert!(capture("start", true)["app"].is_string());
         // A publish still captures it: the site may already hold the record.
         assert!(capture("picture", false)["app"].is_string());
+    }
+
+    /// A host's check compares the schema with the migrations its site has applied.
+    #[test]
+    fn a_host_check_refuses_a_schema_change_the_sites_history_does() {
+        let files = |max: u32| {
+            serde_json::json!({
+                "spacepress.config.ts": "import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'works' });",
+                "sp/schema.ts": format!("import {{ f, table }} from 'spacepress';\nexport const works = table({{\n  sku: f.text().max({max}),\n}});\n"),
+            })
+        };
+        let run = |operation_name: &str, request: serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(&operation(operation_name, &request.to_string())).unwrap()
+        };
+        let built: serde_json::Value = serde_json::from_str(&compile(
+            &serde_json::json!({ "name": "works", "files": files(40) }).to_string(),
+        ))
+        .unwrap();
+        let history: serde_json::Map<String, serde_json::Value> = built["output"]["migrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|file| {
+                let id = file[0].as_str()?.strip_suffix("/ops.json")?.rsplit('/').next()?;
+                Some((id.to_string(), serde_json::from_str(file[1].as_str()?).unwrap()))
+            })
+            .collect();
+        assert_eq!(history.len(), 1, "{built}");
+        let check = |max: u32, history: serde_json::Value| {
+            run(
+                "sources",
+                serde_json::json!({ "project": "/works", "files": files(max), "history": history }),
+            )
+        };
+        let refused = check(10, history.clone().into());
+        let problem = &refused["check"]["diagnostics"][0];
+        assert!(
+            problem["message"].as_str().unwrap().contains("narrowing `works.sku`"),
+            "{refused}"
+        );
+        assert_eq!(problem["location"]["file"], "sp/schema.ts");
+        assert_eq!(problem["location"]["line"], 3);
+        assert!(check(80, history.into())["app"].is_string());
+        // A history that isn't the parsed files is an error that names the entry.
+        for (entry, message) in [
+            (serde_json::json!("{}"), "isn't a JSON object"),
+            (serde_json::json!([]), "isn't a JSON object"),
+            (
+                serde_json::json!({ "version": 1, "ops": {} }),
+                "is missing an `ops` array",
+            ),
+        ] {
+            let refused = check(80, serde_json::json!({ "20261201000001_date01_default": entry }));
+            assert_eq!(
+                refused["check"]["diagnostics"][0]["message"],
+                format!("migration `20261201000001_date01_default/ops.json` {message}"),
+                "{refused}"
+            );
+        }
+        assert!(check(10, serde_json::Value::Null)["app"].is_string());
+        // So is one with a step that doesn't hold the definition a later step changes.
+        let create = |def: serde_json::Value| serde_json::json!({ "op": "createTable", "table": "items", "def": def });
+        let step = |op: &str, key: &str, value: serde_json::Value| serde_json::json!({ "op": op, "table": "items", "column": "day", key: value });
+        let date = serde_json::json!({ "type": "date" });
+        let table = create(serde_json::json!({ "columns": { "day": date } }));
+        let empty = create(serde_json::json!({ "columns": {} }));
+        let retire = step("retireColumn", "column", "day".into());
+        for (steps, kind, part) in [
+            (
+                vec![create(serde_json::json!({})), step("addColumn", "def", date.clone())],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![create(serde_json::json!({})), step("modifyColumn", "to", date.clone())],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![create("items".into()), retire.clone()],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![create("items".into()), step("unretireColumn", "to", date.clone())],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![
+                    create(serde_json::json!({ "columns": { "day": "date" } })),
+                    retire.clone(),
+                ],
+                "createTable",
+                "def.columns",
+            ),
+            (
+                vec![empty.clone(), step("addColumn", "def", "date".into()), retire.clone()],
+                "addColumn",
+                "def",
+            ),
+            (
+                vec![table.clone(), step("modifyColumn", "to", "date".into()), retire.clone()],
+                "modifyColumn",
+                "to",
+            ),
+            (
+                vec![empty, step("unretireColumn", "to", "date".into()), retire],
+                "unretireColumn",
+                "to",
+            ),
+            (
+                vec![
+                    table,
+                    step("updateTableMeta", "meta", serde_json::json!({ "columns": null })),
+                    step("addColumn", "def", date.clone()),
+                ],
+                "updateTableMeta",
+                "meta.columns",
+            ),
+        ] {
+            let refused = check(
+                80,
+                serde_json::json!({ "20261201000001_date01_default": { "version": 1, "ops": steps } }),
+            );
+            assert_eq!(
+                refused["check"]["diagnostics"][0]["message"],
+                format!(
+                    "migration `20261201000001_date01_default/ops.json` has a `{kind}` step whose `{part}` isn't a definition"
+                ),
+                "{refused}"
+            );
+        }
+    }
+
+    /// A hosted build can't download a family from the font CDN, so the host's check says so first.
+    #[test]
+    fn a_host_check_refuses_a_font_the_build_would_download() {
+        let capture = |check: bool| -> serde_json::Value {
+            let request = serde_json::json!({ "project": "/fonts", "checkContent": check, "files": {
+                "spacepress.config.ts": "import { defineConfig } from 'spacepress';\nexport default defineConfig({\n  name: 'fonts',\n  style: { fonts: { bundle: ['Fraunces'] } },\n});",
+            }});
+            serde_json::from_str(&operation("sources", &request.to_string())).unwrap()
+        };
+        let refused = capture(true);
+        let problem = &refused["check"]["diagnostics"][0];
+        assert_eq!(
+            problem["message"],
+            "`style.fonts.bundle` names \"Fraunces\" without a file, and a hosted build can't download fonts",
+            "{refused}"
+        );
+        assert!(
+            problem["help"]
+                .as_str()
+                .unwrap()
+                .contains("src: \"./fonts/<file>.woff2\"")
+        );
+        assert_eq!(problem["location"]["line"], 4);
+        assert!(capture(false)["app"].is_string());
     }
 
     #[test]

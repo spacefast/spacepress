@@ -319,6 +319,21 @@ eq( 'the editor finds the draft', $list( 'posts', 'teapots', 'ed' ), array( $dra
 eq( 'a word only in a field the reader may not read finds nothing', $list( 'posts', 'excerpt', null ), array() );
 eq( 'the editor, who reads the field, finds the row by it', $list( 'posts', 'excerpt', 'ed' ), array( $secret['id'] ) );
 eq( 'a search with no word matches nothing', $list( 'posts', '  !! ', null ), array() );
+// Rows that sort alike come in the order of their ids, so the pages of a search hold each match once.
+wp_set_current_user( 1 );
+$alike = array_column( $db->insert( 'posts', array_map( static fn ( int $n ): array => array( 'title' => 'Matcha', 'status' => 'published', 'publishedAt' => sprintf( '2026-02-%02dT00:00:00.000Z', 20 - $n ) ), range( 1, 7 ) ), true ), 'id' );
+wp_set_current_user( 0 );
+foreach ( array( 'no order' => array(), 'an order that ties' => array( 'title' => 'desc' ), 'another' => array( 'status' => 'desc', 'title' => 'asc' ) ) as $what => $order ) {
+	$paged = array_map( static fn ( int $page ): array => $list( 'posts', 'matcha', null, array( 'limit' => 3, 'offset' => 3 * $page ) + ( array() === $order ? array() : array( 'orderBy' => $order ) ) ), range( 0, 2 ) );
+	eq( "the pages of a search with $what hold each match once", $paged, array_chunk( $alike, 3 ) );
+}
+$db->update( 'posts', array( 'publishedAt' => '2026-01-15T00:00:00.000Z' ), array( 'id' => array( 'in' => array_slice( $alike, 0, 6 ) ) ) );
+eq( 'dates that tie are in that order too, newest first', $list( 'posts', 'matcha', null, array( 'orderBy' => array( 'publishedAt' => 'desc' ) ) ), array( $alike[6], ...array_slice( $alike, 0, 6 ) ) );
+eq( 'also by the id itself', $list( 'posts', 'matcha', null, array( 'orderBy' => array( 'id' => 'desc' ) ) ), array_reverse( $alike ) );
+eq( 'and they are counted', $db->count( 'posts', null, $as( null ), array( 'search' => 'matcha' ) ), 7 );
+wp_set_current_user( 1 );
+$db->delete( 'posts', array( 'id' => array( 'in' => $alike ) ) );
+wp_set_current_user( 0 );
 eq( 'count() is the same set: a hidden row is not counted', $db->count( 'posts', null, $as( null ), array( 'search' => 'tea' ) ), count( $list( 'posts', 'tea', null ) ) );
 eq( 'nor is a row matched only through a hidden field', $db->count( 'posts', null, $as( null ), array( 'search' => 'mentions' ) ), 0 );
 eq( 'a table: the reader\'s filter rule hides the unapproved comment', $list( 'comments', 'tea', null ), array( $approved['id'] ) );
@@ -346,7 +361,7 @@ eq( 'the API list finds what a visitor may read', array( $status, $ids( $rows ??
 );
 $found           = $ids( $rows ?? array() );
 sort( $found );
-// The order is the kind's own (posts: newest first), whatever was searched.
+// Without an `orderBy`, matches come in the order of their ids.
 eq( 'and what an editor may read', array( $status, $found ), array( 200, array( $public['id'], $draft['id'], $secret['id'] ) ) );
 
 // Core's own list route takes the same search, and `search_columns` narrows it to the title.
@@ -394,6 +409,21 @@ eq(
 	),
 	array( $public['id'] )
 );
+// Without an order of SpacePress's, an empty one included, WordPress's routes keep WordPress's own: newest first.
+wp_set_current_user( 1 );
+$dated = array_column( $db->insert( 'posts', array_map( static fn ( int $day ): array => array( 'title' => 'Oolong', 'status' => 'published', 'publishedAt' => "2026-03-0{$day}T00:00:00.000Z" ), array( 1, 3, 2 ) ), true ), 'id' );
+wp_set_current_user( 0 );
+$route_ids = static function ( array $params ): array {
+	$request = new \WP_REST_Request( 'GET', '/wp/v2/sp_posts' );
+	$request->set_query_params( $params + array( 'search' => 'oolong' ) );
+	return array_column( rest_do_request( $request )->get_data(), 'id' );
+};
+$newest    = array( $dated[1], $dated[2], $dated[0] );
+eq( 'WordPress\'s route keeps its order for a search', array_map( $route_ids, array( array(), array( 'orderBy' => '' ), array( 'orderBy' => ',' ) ) ), array_fill( 0, 3, $newest ) );
+eq( 'and takes one of SpacePress\'s, ties by id', array_map( $route_ids, array( array( 'orderBy' => 'id' ), array( 'orderBy' => 'publishedAt' ), array( 'orderBy' => '-title' ) ) ), array( $dated, array_reverse( $newest ), $dated ) );
+wp_set_current_user( 1 );
+$db->delete( 'posts', array( 'id' => array( 'in' => $dated ) ) );
+wp_set_current_user( 0 );
 // A REST filter between the permission check and handler can switch the current viewer.
 $wp->actAs( 'sub' );
 $restricted_list = new \WP_REST_Request( 'GET', '/wp/v2/sp_authors' );

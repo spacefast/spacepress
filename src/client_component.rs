@@ -7,7 +7,8 @@
 //! - other `const`s in its body are derived values: `state` getters in the store;
 //! - functions it passes to `on*` attributes, and its `useEffect`/`useMount`/`useEvent` callbacks,
 //!   become actions and callbacks;
-//! - `sharedState({...})` exported from the module is the namespace's global `state`.
+//! - `sharedState({...})` exported from the module is the state of a store of the module's own, which
+//!   every component in the file reads.
 //!
 //! The server HTML comes from generator A (compile.rs), which asks [`Analysis`] how each reference
 //! in the markup maps to a directive. This module writes the store module, plain JavaScript that
@@ -101,7 +102,7 @@ pub enum Binding {
     Mutation(String),
     /// `uploadFile` imported from `"spacepress/react"`: uploads to a `files()` bucket via `spacepress/client`.
     UploadFile,
-    /// `sharedState` exported from this module: the namespace's global `state`.
+    /// `sharedState` exported from this module: the state of the module's own store.
     Shared,
     /// An imported CSS module's class map, known at build time: inlined as a JavaScript object.
     Static(String),
@@ -175,6 +176,10 @@ pub struct Analysis {
     pub assets: BTreeMap<String, crate::schema::IslandAsset>,
     /// Module-level `export const x = sharedState({...})`: (name, initial object).
     pub shared: Vec<(String, Expr)>,
+    /// The store that holds them, `<app>/<module path>`: one for every component in the file.
+    shared_namespace: String,
+    /// What the store module calls that state: a name the source doesn't use, so no local hides it.
+    shared_local: String,
     /// The props the component destructures, in order.
     pub props: Vec<String>,
     /// `const todos = useQuery(api.todos.list, reactiveArgs)` / `useLive(api.todos.list({ ... }))`.
@@ -410,6 +415,15 @@ pub fn analyse(
             }
             _ => {}
         }
+    }
+    let app = a.namespace.split('/').next().unwrap_or_default();
+    let file = shared_file(program, &module.path);
+    a.shared_namespace = format!("{app}/{file}");
+    // The parsed module, not its text, which can spell a name with escapes (`__sp\u0053hared`).
+    let source = format!("{:?}", module.body);
+    a.shared_local = "__spShared".into();
+    while source.contains(&a.shared_local) {
+        a.shared_local.push('_');
     }
     // Module-level shared state and the optional island loading policy.
     for stmt in &module.body {
@@ -1284,7 +1298,7 @@ impl Analysis {
         }
         match self.bindings.get(name)? {
             Binding::State { .. } | Binding::Mutation(_) | Binding::Prop => Some(format!("context.{name}")),
-            Binding::Derived | Binding::Shared => Some(format!("state.{name}")),
+            Binding::Derived => Some(format!("state.{name}")),
             Binding::Action => Some(format!("actions.{name}")),
             _ => None,
         }
@@ -1480,9 +1494,6 @@ impl Analysis {
 
     fn state_source(&self) -> Result<String> {
         let mut out = String::from("{\n");
-        for (name, init) in &self.shared {
-            let _ = writeln!(out, "    {name}: {},", self.js(init, &Scope::default())?);
-        }
         for d in &self.derived {
             let scope = Scope {
                 items: d.items.clone(),
@@ -1497,6 +1508,30 @@ impl Analysis {
             );
         }
         out.push_str("  }");
+        Ok(out)
+    }
+
+    /// The module's shared state. The first component of the file to start sets the initial values:
+    /// one that starts later, after a visitor changed them, must not set them again.
+    fn shared_source(&self) -> Result<String> {
+        let mut out = String::new();
+        if self.shared.is_empty() {
+            return Ok(out);
+        }
+        let _ = writeln!(
+            out,
+            "const {{ state: {} }} = store({});",
+            self.shared_local,
+            js_str(&self.shared_namespace)
+        );
+        for (name, init) in &self.shared {
+            let _ = writeln!(
+                out,
+                "{}.{name} ??= {};",
+                self.shared_local,
+                self.js(init, &Scope::default())?
+            );
+        }
         Ok(out)
     }
 
@@ -1520,8 +1555,9 @@ impl Analysis {
             }
         }
         Ok(Some(format!(
-            "import {{ store, getContext, getConfig, withScope }} from '@wordpress/interactivity';\nimport {{ deferredIsland }} from '@spacepress/defer';\nconst ns = {};\nconst {{ state }} = store(ns, {{ state: {} }});\ndeferredIsland(ns, {policy}, () => import({}), {}, {}, {});\n",
+            "import {{ store, getContext, getConfig, withScope }} from '@wordpress/interactivity';\nimport {{ deferredIsland }} from '@spacepress/defer';\nconst ns = {};\n{}const {{ state }} = store(ns, {{ state: {} }});\ndeferredIsland(ns, {policy}, () => import({}), {}, {}, {});\n",
             js_str(&self.namespace),
+            self.shared_source()?,
             self.state_source()?,
             js_str(implementation),
             serde_json::to_string(&action_names).unwrap(),
@@ -1562,6 +1598,7 @@ impl Analysis {
             out.push_str("import { createClient } from \"@spacepress/client\";\n");
         }
         let _ = writeln!(out, "const ns = {};", js_str(&self.namespace));
+        out.push_str(&self.shared_source()?);
         if !self.refs.is_empty() {
             // `ref={name}` rendered `data-sp-ref="name"`. The running directive's element is in
             // this component, so its nearest interactive root is the component's; an element of a
@@ -2087,7 +2124,7 @@ impl Analysis {
                 // runs: in a callback that may run later, each read goes through the scope the
                 // enclosing handler captured.
                 Some(Binding::Derived) => scope.scoped(format!("state.{n}")),
-                Some(Binding::Shared) => format!("state.{n}"),
+                Some(Binding::Shared) => format!("{}.{n}", self.shared_local),
                 Some(Binding::Ref) => format!("({{ current: {} }})", scope.scoped(format!("attached({})", js_str(n)))),
                 Some(Binding::Static(js)) => format!("({js})"),
                 // The store hands out each action bound to the scope it is read in, so
@@ -2790,6 +2827,30 @@ impl ReadWalk<'_> {
             _ => self.refuse(),
         }
     }
+}
+
+/// The name a file has in its shared store: its path in the project. A package can be installed above the project,
+/// where the path from there holds the build machine's folders. Then it is the path from the first `node_modules`
+/// below the folder both are in, which differs for two copies of one package, or else the package's own name.
+fn shared_file(program: &crate::loader::Program, path: &std::path::Path) -> String {
+    let slashes = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    if let Ok(file) = path.strip_prefix(&program.root) {
+        return slashes(file);
+    }
+    let above = program
+        .root
+        .ancestors()
+        .find_map(|dir| path.strip_prefix(dir).ok())
+        .unwrap_or(path);
+    let installed: std::path::PathBuf = above
+        .components()
+        .skip_while(|part| part.as_os_str() != "node_modules")
+        .collect();
+    if installed.components().next().is_some() {
+        return slashes(&installed);
+    }
+    crate::plugins::package_path(program, path)
+        .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
 /// Every name a binding pattern declares.

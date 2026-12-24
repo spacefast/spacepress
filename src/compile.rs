@@ -12,6 +12,7 @@ mod async_lowering;
 mod classes;
 mod client;
 mod content;
+mod crypto_literals;
 mod effects;
 mod host;
 mod html;
@@ -701,7 +702,7 @@ pub struct Compiler<'a, 'p> {
     /// Compiled `"use client"` / `"use interactive"` components (generator B): namespace → analysis.
     pub islands: Vec<crate::client_component::Analysis>,
     /// Compiled Tier 3 React 19 `"use client"` islands: (component key, namespace, optional loading policy).
-    pub react_islands: Vec<(String, String, Option<String>)>,
+    pub react_islands: Vec<(String, String, Option<String>, bool)>,
     fx: Option<FnCtx>,
     /// Inferred result type of each action handler (for the typed client).
     pub action_results: HashMap<String, Ty>,
@@ -734,6 +735,8 @@ pub struct Compiler<'a, 'p> {
     pub abilities: crate::wordpress::abilities::Catalog,
     /// What the compiled code uses from WordPress, in source order (see [`Compiler::use_wordpress`]).
     pub wordpress_uses: Vec<WordPressUse>,
+    /// Advice about working code, with its place (`Extracted::hints`).
+    pub hints: Vec<(Span, String)>,
     /// `(table, column)` pairs a compiled `where` or `orderBy` names: candidates for an index (spec §2.9).
     pub queried: std::collections::BTreeSet<(String, String)>,
     /// The plugin whose root is compiling, and its name; `None` for the app's own code.
@@ -747,6 +750,8 @@ pub struct Compiler<'a, 'p> {
     /// Where each compiled function writes (a kind write, a queued job, an email), for the check
     /// that a query never writes.
     writes: HashMap<String, Vec<(Span, &'static str)>>,
+    /// Where each function calls `redirect()` or `notFound()`, which only a page's render answers.
+    halts: HashMap<String, Vec<(Span, &'static str)>>,
     /// The compiled functions that read a WooCommerce order kind, or call an ability that needs the
     /// `personal` grant ([`Catalog::personal`](crate::wordpress::abilities::Catalog)).
     pub personal: HashSet<String>,
@@ -924,6 +929,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             uses: Vec::new(),
             calls: HashMap::new(),
             writes: HashMap::new(),
+            halts: HashMap::new(),
             personal: HashSet::new(),
             ability_calls: HashMap::new(),
             route_effects: RouteEffects::default(),
@@ -932,6 +938,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             plugin_names: ext.uses.iter().map(|p| p.name.clone()).collect(),
             abilities: crate::wordpress::abilities::Catalog::default(),
             wordpress_uses: Vec::new(),
+            hints: Vec::new(),
             queried: std::collections::BTreeSet::new(),
             client: None,
             form_scope: None,
@@ -1097,35 +1104,71 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if !self.schema.actions[action].query {
                 continue;
             }
-            let mut seen = HashSet::from([name.clone()]);
-            let mut stack = vec![name.clone()];
-            while let Some(f) = stack.pop() {
-                if let Some((span, what)) = self.writes.get(&f).and_then(|w| w.first()) {
-                    let via = if &f == name {
-                        ""
-                    } else {
-                        " (in a function the query calls)"
-                    };
-                    errors.push(
-                        Diag::new(
-                            *span,
-                            format!("`{action}` is a query, so it can't write: this {what}{via}"),
-                        )
-                        .help(format!(
-                            "make it a mutation (`export const {action} = mutation({{ ... }}, ...)`), which runs in one transaction; or move the write into a mutation or a job"
-                        ))
-                        .phase(crate::diag::Code::Compile),
-                    );
-                    break;
-                }
-                for callee in self.calls.get(&f).into_iter().flatten() {
-                    if seen.insert(callee.clone()) {
-                        stack.push(callee.clone());
-                    }
-                }
+            if let Some((span, what, direct)) = self.first_reached(name, &self.writes) {
+                let via = if direct { "" } else { " (in a function the query calls)" };
+                errors.push(
+                    Diag::new(
+                        span,
+                        format!("`{action}` is a query, so it can't write: this {what}{via}"),
+                    )
+                    .help(format!(
+                        "make it a mutation (`export const {action} = mutation({{ ... }}, ...)`), which runs in one transaction; or move the write into a mutation or a job"
+                    ))
+                    .phase(crate::diag::Code::Compile),
+                );
             }
         }
         errors
+    }
+
+    /// The first record of `root`, or of a function it calls, and whether it is `root`'s own.
+    fn first_reached(
+        &self,
+        root: &str,
+        records: &HashMap<String, Vec<(Span, &'static str)>>,
+    ) -> Option<(Span, &'static str, bool)> {
+        let mut seen = HashSet::from([root]);
+        let mut stack = vec![root];
+        while let Some(f) = stack.pop() {
+            if let Some((span, what)) = records.get(f).and_then(|r| r.first()) {
+                return Some((*span, what, f == root));
+            }
+            for callee in self.calls.get(f).into_iter().flatten() {
+                if seen.insert(callee) {
+                    stack.push(callee);
+                }
+            }
+        }
+        None
+    }
+
+    /// `redirect()` and `notFound()` stop a page's render. An action and an HTTP handler have no
+    /// render, so the call would answer 500 and undo what they wrote.
+    pub(crate) fn halts_outside_pages(&self, slots: &[(Slot, String)]) -> Vec<Diag> {
+        let mut found = Vec::new();
+        for (slot, name) in slots {
+            let place = match slot {
+                Slot::ActionHandler { action } => format!("`{action}` is an action"),
+                Slot::AppHandler { file, method } => format!("{method} in {file} is an HTTP handler"),
+                _ => continue,
+            };
+            let Some((span, call, _)) = self.first_reached(name, &self.halts) else {
+                continue;
+            };
+            let help = match (slot, call) {
+                (Slot::ActionHandler { .. }, "redirect") => {
+                    "return a value, and let the form's page read it with `useFormState()` and call `redirect()`"
+                }
+                (_, "redirect") => "return the redirect: `return { status: 303, headers: { location: \"/thanks\" } }`",
+                _ => "throw `new HttpError(404, \"not_found\", \"...\")` from \"spacepress/server\"",
+            };
+            found.push(
+                Diag::new(span, format!("`{call}()` only works while a page renders, and {place}"))
+                    .help(help)
+                    .phase(crate::diag::Code::Compile),
+            );
+        }
+        found
     }
 
     /// What `kept` loads is shown to everyone, so its code gets the address and nothing of the visit. WordPress,
@@ -1479,7 +1522,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn island_namespace_taken(&self, namespace: &str) -> bool {
         self.islands.iter().any(|a| a.namespace == namespace)
-            || self.react_islands.iter().any(|(_, ns, _)| ns == namespace)
+            || self.react_islands.iter().any(|(_, ns, _, _)| ns == namespace)
     }
 
     fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
@@ -1502,6 +1545,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let mut loading: Option<String> = None;
+            let mut router = false;
             let mut local_inits: HashMap<&str, &Expr> = HashMap::new();
             for stmt in &module.body {
                 if let Stmt::Decl {
@@ -1534,6 +1578,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     loading = crate::client_component::parse_island_loading(resolved)?;
                 }
+                if let Stmt::Exported(inner) = stmt
+                    && let Stmt::Decl {
+                        pat: Pat::Id(var_name, _),
+                        init: Some(init),
+                        ..
+                    } = inner.as_ref()
+                    && var_name == "islandRouter"
+                {
+                    let ExprKind::Bool(on) = init.kind else {
+                        return err(init.span, "islandRouter is the literal `true` or `false`");
+                    };
+                    router = on;
+                }
             }
             let key = closure_key(&root.closure);
             let f = &root.closure.func;
@@ -1564,7 +1621,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .entry((self.owner(), key, mode))
                     .or_insert_with(|| name.clone());
             }
-            self.react_islands.push((component.clone(), namespace, loading));
+            self.react_islands.push((component.clone(), namespace, loading, router));
             return Ok((root.slot.clone(), name));
         }
         // A `"use client"` / `"use interactive"` component (Generator B): analyse before its server body compiles.
@@ -1926,6 +1983,35 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             Slot::Default { .. } | Slot::OnUpdate { .. } => vec![],
         }
+    }
+
+    /// Where a client component has to be for the build to compile it for the browser.
+    fn client_component_place(&self) -> String {
+        format!(
+            "put the component in its own \"use client\" file under {}/, export it by name, not as the default export, with props JSON can hold, and import it from there",
+            self.ev_program().layout.components()
+        )
+    }
+
+    /// The compiled functions that stand for a React component and return null, each with a hint: the
+    /// loader keeps only its signature. `islands` are the closures the build compiles as islands.
+    pub(crate) fn blank_react_components(&self, islands: &HashSet<usize>) -> Vec<(&str, String)> {
+        let program = self.ev_program();
+        let blank = self.helpers.iter().filter_map(|((_, key, _), name)| {
+            let func = &self.helper_closures.get(key)?.func;
+            let module = &program.modules[func.module];
+            if !module.react_island || islands.contains(key) {
+                return None;
+            }
+            let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path).display();
+            let hint = format!(
+                "{file}: `{}` renders nothing on the server from this file or export, except inside another React component; to show it, {}",
+                func.name.as_deref().unwrap_or("Component"),
+                self.client_component_place()
+            );
+            Some((name.as_str(), hint))
+        });
+        blank.collect()
     }
 
     fn compile_function(
@@ -3966,7 +4052,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 optional: false,
                 ..
             } => {
-                if let Ok(function) = self.expr(callee)
+                // Only a guard over a path narrows. Compiling the callee compiles its receiver, so do it
+                // just when an argument is one: nested callbacks would otherwise double at every level.
+                if args
+                    .iter()
+                    .any(|arg| matches!(arg, ArrEl::Item(e) if self.path_of(e).is_some()))
+                    && let Ok(function) = self.expr(callee)
                     && let Ty::Fn(_, result) = function.ty
                     && let Ty::Predicate(index, target) = *result
                     && let Some(ArrEl::Item(argument)) = args.get(index)
@@ -4517,7 +4608,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 {
                     let left = self.expr(left)?;
                     return Ok(Out::atom(
-                        format!("({} instanceof \\SpacePress\\{class})", left.php),
+                        format!("({} instanceof \\SpacePress\\{class})", left.wrapped()),
                         Ty::Bool,
                     ));
                 }
@@ -5863,6 +5954,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 Ok(Out::atom(php_str(name), Ty::FileBucket(name.clone())))
             }
+            Value::Builtin(Builtin::Client(_)) => err_help(
+                span,
+                format!("`{n}` only works in a client component the build compiles for the browser"),
+                self.client_component_place(),
+            ),
             Value::Builtin(_)
             | Value::Column(_)
             | Value::ColRef(_)
@@ -6528,6 +6624,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let calls = std::mem::take(&mut self.calls);
         let ability_calls = std::mem::take(&mut self.ability_calls);
         let writes = std::mem::take(&mut self.writes);
+        let halts = std::mem::take(&mut self.halts);
         let personal = std::mem::take(&mut self.personal);
         let job_functions = std::mem::take(&mut self.job_functions);
         let route_effects = std::mem::take(&mut self.route_effects);
@@ -6543,10 +6640,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
         }
         // A discarded helper's name can be reused, so its writes mustn't outlive it.
-        let added = std::mem::replace(&mut self.writes, writes);
-        if built.is_ok() {
-            for (function, records) in added {
-                self.writes.entry(function).or_default().extend(records);
+        for (records, prior) in [(&mut self.writes, writes), (&mut self.halts, halts)] {
+            let added = std::mem::replace(records, prior);
+            if built.is_ok() {
+                for (function, found) in added {
+                    records.entry(function).or_default().extend(found);
+                }
             }
         }
         let added = std::mem::replace(&mut self.route_effects, route_effects);
@@ -8367,7 +8466,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
-                // `key` evaluates for its effects and is then dropped, as React drops it from props.
+                // `key` evaluates for its effects and is then dropped, as React drops it from props. An island keeps it.
                 let key = match jsx.attrs.as_slice() {
                     [JsxAttr::Named { value, .. }] => {
                         let v = self.expr(value)?;
@@ -8420,7 +8519,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     )
                     .help("return JSX, a string, a number or null")
                 })?;
+                let island = matches!(self.static_receiver(callee)?, Some((_, Value::Closure(c), _))
+                    if self.ev_program().modules[c.func.module].react_island);
                 let props = match key {
+                    // An island's key goes on its element, where WordPress's router reads it.
+                    Some(key) if island => format!("\\SpacePress\\Islands::withKey({}, {key})", props.php),
                     // `[props, key][0]` evaluates both in source order and keeps the props.
                     Some(key) => format!("[{}, {key}][0]", props.php),
                     None => props.php,
@@ -8714,7 +8817,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         continue;
                     }
                     let v = self.value(value)?;
-                    let php = if name.eq_ignore_ascii_case("style") {
+                    let php = if name == "children" && !self.jsx_children_prop(&folded_tag, &v.ty, value.span) {
+                        // Evaluated, and left out.
+                        format!("[{}, null][1]", v.php)
+                    } else if name.eq_ignore_ascii_case("style") {
                         self.jsx_style_type(&v.ty, value.span)?;
                         style_of(&v.php, &v.ty)
                     } else {
@@ -8759,7 +8865,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     spread = true;
                     // A spread is narrowed to the keys its type declares, and its `style` to the
                     // properties the style's type declares: extra keys in the data are dropped.
-                    let keys: Vec<String> = fields.keys().map(|k| php_str(k)).collect();
+                    let keys: Vec<String> = fields
+                        .iter()
+                        .filter(|(k, (ty, _))| {
+                            k.as_str() != "children" || self.jsx_children_prop(&folded_tag, ty, value.span)
+                        })
+                        .map(|(k, _)| php_str(k))
+                        .collect();
                     let narrowed = format!(
                         "\\array_intersect_key(({})->p ?? [], \\array_flip([{}]))",
                         v.wrapped(),
@@ -9152,6 +9264,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         self.folded_parts.insert(php.clone(), parts);
         php
+    }
+
+    /// Whether `children` given as a prop (`<code {...props} />`) is the element's content. An element
+    /// that takes only literal text prints none of it, and neither does a value React can't render.
+    fn jsx_children_prop(&self, tag: &str, ty: &Ty, span: Span) -> bool {
+        !RAW_TEXT_TAGS.contains(&tag) && self.jsx_child_type(ty, span).is_ok()
     }
 
     /// One attribute of an intrinsic element, named in the source or set by a closed spread,
@@ -11243,9 +11361,29 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(out)
     }
 
-    fn builtin_args(&self, surface: &str, name: &str, args: &[ArrEl], span: Span) -> Result<()> {
+    fn builtin_args(&mut self, surface: &str, name: &str, args: &[ArrEl], span: Span) -> Result<()> {
         if matches!(surface, "global" | "constructor") && name == "RegExp" {
             crate::builtins::check_regex_literals(args, span)?;
+        }
+        let intl = match (surface, name) {
+            ("Intl", kind) => crate::types::IntlKind::from_name(kind).map(|kind| (kind, 1)),
+            ("constructor", _) => name
+                .strip_prefix("Intl.")
+                .and_then(crate::types::IntlKind::from_name)
+                .map(|kind| (kind, 1)),
+            ("date", "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString") => {
+                Some((crate::types::IntlKind::DateTimeFormat, 1))
+            }
+            ("number" | "bigint", "toLocaleString") => Some((crate::types::IntlKind::NumberFormat, 1)),
+            ("string", "localeCompare") => Some((crate::types::IntlKind::Collator, 2)),
+            _ => None,
+        };
+        if let Some((kind, options)) = intl
+            && !self.in_javascript()
+            && let Some(hint) = crate::builtins::intl_option_hint(kind, args.get(options))
+            && !self.hints.contains(&hint)
+        {
+            self.hints.push(hint);
         }
         if args.iter().any(|arg| matches!(arg, ArrEl::Spread(_))) {
             if matches!(surface, "string" | "number" | "array" | "date" | "regex") {
@@ -12262,7 +12400,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ("Array", "isArray") => Out::atom(
                 format!(
                     "({0} instanceof \\SpacePress\\JsArray)",
-                    a0.map(|a| a.php.clone()).unwrap_or_default()
+                    a0.map(|a| a.wrapped()).unwrap_or_default()
                 ),
                 Ty::Bool,
             ),

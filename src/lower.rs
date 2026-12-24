@@ -162,7 +162,7 @@ impl Lowerer {
     /// Lowers only the public contract of a Tier 3 `"use client"` React island:
     /// - all `import` declarations (for client-boundary validation and relative type imports),
     /// - top-level `type` and `interface` declarations (so prop annotations resolve),
-    /// - exported metadata constants (`blocks`, `islandLoading`, `islandSsr`, `islandRuntime`),
+    /// - exported metadata constants (`blocks`, `islandLoading`, `islandSsr`, `islandRouter`, `islandRuntime`),
     /// - exported capitalized components (function, arrow, `memo`/`forwardRef`, or React `Component` class)
     ///   as typed stub functions whose bodies are compiled by Vite/Rolldown instead of PHP.
     pub fn react_island_diagnostics(&self, p: &a::Program<'_>) -> (Vec<Stmt>, Vec<Diag>) {
@@ -198,7 +198,10 @@ impl Lowerer {
                                 continue;
                             };
                             let name = id.name.as_str();
-                            if matches!(name, "blocks" | "islandLoading" | "islandSsr" | "islandRuntime") {
+                            if matches!(
+                                name,
+                                "blocks" | "islandLoading" | "islandSsr" | "islandRouter" | "islandRuntime"
+                            ) {
                                 if let Some(init) = &d.init {
                                     match self.expr(init) {
                                         Ok(expr) => {

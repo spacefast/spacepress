@@ -3,7 +3,7 @@ import {
 	SITE_HTML_ALLOWED_SCHEMES,
 	SITE_HTML_ALLOWED_TAGS,
 	SITE_HTML_IFRAME_HOSTS,
-} from "./html-block";
+} from "./html-block.ts";
 import sanitizeHtml from "sanitize-html";
 
 /**

@@ -82,6 +82,14 @@ export function AllUi() {
       </Modal>
       <CopyButton id="cp" text="hello" label="Copy code" copiedLabel="Done" />
       <ThemeToggle id="th" defaultTheme="dark" lightLabel="Sun" darkLabel="Moon" />
+      <ThemeToggle id="both-light" defaultTheme="light" label="Light / Dark" />
+      <ThemeToggle id="both-dark" defaultTheme="dark" label="Light / Dark" />
+      <ThemeToggle id="empty-light" defaultTheme="light" lightLabel="" darkLabel="" />
+      <ThemeToggle id="empty-dark" defaultTheme="dark" lightLabel="" darkLabel="" />
+      <ThemeToggle id="equal-light" defaultTheme="light" lightLabel="Theme" darkLabel=" Theme " />
+      <ThemeToggle id="equal-dark" defaultTheme="dark" lightLabel="Theme" darkLabel=" Theme " />
+      <ThemeToggle id="icon-dark" defaultTheme="dark" lightLabel={<i>L</i>} darkLabel={<i>D</i>} />
+      <ThemeToggle id="unnamed" defaultTheme="dark" label={null} />
     </div>
   );
 }
@@ -120,9 +128,24 @@ export function AllUi() {
   assert.match(html, /<p>Body text<\/p>/);
   assert.match(html, /class="sp-copy-button"/);
   assert.match(html, />Copy code<\/span>/);
-  assert.match(html, /aria-pressed="true"/);
+  // The name carries the theme, so it is not a pressed state as well.
+  for (const id of ["th", "both-light", "both-dark"]) {
+    assert.doesNotMatch(html.match(new RegExp(`<button id="${id}"[^>]*>`))[0], /aria-pressed/);
+  }
+  // An icon has no word for the name, and no label leaves the word on the button as its name.
+  assert.match(html, /<button id="icon-dark"[^>]* aria-label="Toggle theme" aria-pressed="true"/);
+  assert.doesNotMatch(html.match(/<button id="unnamed"[^>]*>/)[0], /aria-/);
+  // Words that don't tell the themes apart: the name stays, and the pressed state says it.
+  for (const words of ["empty", "equal"]) {
+    assert.match(html, new RegExp(`<button id="${words}-light"[^>]* aria-label="Toggle theme" aria-pressed="false"`));
+    assert.match(html, new RegExp(`<button id="${words}-dark"[^>]* aria-label="Toggle theme" aria-pressed="true"`));
+  }
   assert.match(html, /data-theme="dark"/);
   assert.match(html, />Moon<\/span>/);
+  assert.match(html, /aria-label="Moon: Toggle theme"/);
+  // A label with both words still says which theme is on.
+  assert.match(html, /aria-label="Light: Light \/ Dark"/);
+  assert.match(html, /aria-label="Dark: Light \/ Dark"/);
 });
 
 test('buildReactIslands bundles React 19 islands (useContext + useReducer + npm + @spacepress/ui) with build-time renderToString SSR and Gutenberg block bundle', async (t) => {
@@ -295,6 +318,46 @@ test('an island drawn during the build reads what the browser would, and no priv
   const scripts = await Promise.all((await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js')).map((name) => readFile(path.join(assets, name), 'utf8')));
   assert.ok(scripts.some((text) => text.includes('https://api.example.test/v1') && text.includes('live')));
   assert.equal(process.env.ISLAND_HOST, 'api.example.test');
+});
+
+test('the build-time HTML names the classes and files the bundle has', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.names-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  const files = {
+    'package.json': '{"name":"names","private":true,"type":"module"}',
+    'sp/components/card.module.css': '.box { color: red; }\n.wide { composes: box; width: 9px; }\n',
+    'sp/components/small.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    'sp/components/large.svg': `<svg xmlns="http://www.w3.org/2000/svg"><!--${'x'.repeat(9000)}--></svg>`,
+    'sp/components/Card.tsx': '"use client"; import styles from "./card.module.css"; import small from "./small.svg"; import large from "./large.svg"; export function Card() { return <p className={styles.wide}><img src={small} /><img src={large} /></p>; }',
+    // The same file as code and as an address, and code that only looks like an asset.
+    'sp/components/items.js': 'export default ["one", "two"];',
+    'sp/components/host.ts': 'export default `data:text/plain,${window.location.hostname}`;',
+    'sp/components/List.tsx': '"use client"; import items from "./items.js"; import address from "./items.js?url&inline"; const host = () => import("./host"); export function List() { return <ul data-at={address} onClick={host}>{items.join()}</ul>; }',
+    'sp/components/Broken.tsx': '"use client"; export function Broken() { return <p>{window.name}</p>; }',
+  };
+  await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(root, file), text)));
+  const warned = [];
+  const { warn } = console;
+  console.warn = (text) => warned.push(text);
+  let manifest;
+  try {
+    manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'error', islands: ['Card', 'List', 'Broken'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] })) });
+  } finally { console.warn = warn; }
+  const html = manifest['demo/Card'].ssr.k;
+  const [, classes] = /class="([^"]+)"/.exec(html);
+  const sheet = await readFile(path.join(root, 'public', manifest['demo/Card'].links.find((link) => link.rel === 'stylesheet').href), 'utf8');
+  assert.equal(classes.split(' ').length, 2);
+  for (const name of classes.split(' ')) assert.ok(sheet.includes(`.${name}`), `${name} is in ${sheet}`);
+  const [first, second] = [...html.matchAll(/src="([^"]+)"/g)].map((found) => found[1]);
+  assert.match(first, /^data:image\/svg\+xml/);
+  assert.equal(await readFile(path.join(root, 'public', second), 'utf8'), files['sp/components/large.svg']);
+  const [, address, items] = /^<ul data-at="([^"]+)">(.*)<\/ul>$/.exec(manifest['demo/List'].ssr.k);
+  assert.equal(items, 'one,two');
+  assert.equal(await (await fetch(address)).text(), files['sp/components/items.js']);
+  assert.equal(manifest['demo/Broken'].ssr, undefined);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /Broken\.tsx: Broken isn't in the page's first HTML/);
 });
 
 async function cssModuleName(t, { name, title, css = 'text-lg', theme = '', plugin }) {

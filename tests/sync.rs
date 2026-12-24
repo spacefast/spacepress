@@ -158,6 +158,19 @@ impl Site {
         }
     }
 
+    /// The status WordPress stores for a post, which a collection may read under another name.
+    fn post_status(&self, id: &serde_json::Value) -> String {
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M", "-r"])
+            .arg("require $argv[1]; wpLoad($argv[2]); echo get_post_status((int) $argv[3]);")
+            .arg(root().join("tests/php/wp.php"))
+            .arg(&self.dir)
+            .arg(id.to_string())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
     /// One SQL statement on the site's database, through the plugin's connection (what WP-CLI's
     /// `wp db query` is to an operator): `{prefix}` is the table prefix.
     fn sql(&self, statement: &str) {
@@ -248,7 +261,9 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn git(project: &Path, args: &[&str]) -> String {
@@ -2357,9 +2372,169 @@ fn a_file_edited_while_resolve_deletes_it_is_kept() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
-/// A folder tree of Markdown syncs with a hierarchical kind: a file's folders are its parent chain
-/// and its name its slug, so neither is written in front matter; a page moved on the site moves
-/// its file, and a page that gains children becomes its folder's index file.
+/// Resolving a conflict moves one file, so a draft's folder can be without its index, or named by a uid
+/// after the draft got a slug, until the next sync moves the rest.
+#[test]
+fn a_folder_tree_settles_after_a_conflict_on_a_draft_or_its_pages() {
+    let (project, site) = setup();
+    let dir = project.join("content/docs");
+    let run = |args: &[&str], code: i32| {
+        let out = sync(&project, &site, args);
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{args:?}: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        data(&out)
+    };
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {text}");
+        std::fs::write(dir.join(file), text.replacen(from, to, 1)).unwrap();
+    };
+    let row = |title: &str| site.rows("docs").into_iter().find(|r| r["title"] == title).unwrap();
+    let patch = |id: &serde_json::Value, fields: serde_json::Value| {
+        let (s, answer) = site.call("PATCH", &format!("/docs/{id}"), Some(fields));
+        assert_eq!(s, 200, "{answer}");
+    };
+    // Keeps the site's side of a conflict, edited.
+    let resolve = |uid: &str, change: &dyn Fn(&str) -> String| {
+        let path = project.join(format!(".sp/conflicts/{uid}.md"));
+        let conflict = std::fs::read_to_string(&path).unwrap();
+        let header: String = conflict
+            .lines()
+            .take_while(|l| l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let (_, theirs) = conflict.split_once("=======\n").unwrap();
+        let (theirs, _) = theirs.split_once(">>>>>>>").unwrap();
+        std::fs::write(&path, format!("{header}{}", change(theirs))).unwrap();
+        run(&["resolve", uid, "--only", "docs"], 0);
+    };
+    let settled = || {
+        run(&["--only", "docs"], 0);
+        let check = run(&["--only", "docs", "--check"], 0);
+        assert_eq!(check["pending"], serde_json::json!([]), "{check}");
+    };
+
+    std::fs::create_dir_all(dir.join("start")).unwrap();
+    std::fs::write(dir.join("start/index.md"), "---\ntitle: Start\n---\nStart.\n").unwrap();
+    std::fs::write(dir.join("start/child.md"), "---\ntitle: Child\n---\nChild.\n").unwrap();
+    std::fs::write(dir.join("other.md"), "---\ntitle: Other\n---\nOther.\n").unwrap();
+    let (s, draft) = site.call(
+        "POST",
+        "/docs",
+        Some(serde_json::json!({ "title": "Draft", "status": "draft" })),
+    );
+    assert_eq!(s, 201, "{draft}");
+    let id = &draft["data"]["id"];
+    site.sql(&format!("UPDATE {{prefix}}posts SET post_name = '' WHERE ID = {id}"));
+    run(&["--only", "docs"], 0);
+    let uid = draft["data"]["uid"].as_str().unwrap();
+    assert!(dir.join(format!("{uid}.md")).exists());
+
+    // The page is resolved into the draft, which has no folder yet.
+    let child = row("Child");
+    let child_uid = child["uid"].as_str().unwrap();
+    edit("start/child.md", "title: Child", "title: Local");
+    patch(&child["id"], serde_json::json!({ "title": "Remote" }));
+    run(&["--only", "docs"], 5);
+    resolve(child_uid, &|theirs| {
+        let parent = theirs.lines().find(|l| l.starts_with("parent:")).unwrap();
+        theirs.replacen(parent, &format!("parent: {uid}"), 1)
+    });
+    edit("other.md", "title: Other", "title: Other edited");
+    settled();
+    row("Other edited");
+    assert_eq!(row("Remote")["parent"], *id);
+    assert!(dir.join(format!("{uid}/index.md")).exists() && dir.join(format!("{uid}/child.md")).exists());
+
+    // Resolving the draft gives it a slug on the site; its page is still in the folder named by its uid.
+    edit(&format!("{uid}/index.md"), "title: Draft", "title: Local draft");
+    patch(id, serde_json::json!({ "title": "Remote draft" }));
+    run(&["--only", "docs"], 5);
+    resolve(uid, &|theirs| {
+        theirs.replacen("title: Remote draft", "title: Agreed", 1)
+    });
+    settled();
+    let slug = row("Agreed")["slug"].as_str().unwrap_or_default().to_string();
+    assert_eq!(row("Remote")["parent"], *id);
+    let folder = if slug.is_empty() { uid } else { &slug };
+    assert!(dir.join(format!("{folder}/child.md")).exists(), "{folder}");
+
+    // The draft is published on the site while its page has a conflict.
+    site.sql(&format!("UPDATE {{prefix}}posts SET post_name = '' WHERE ID = {id}"));
+    settled();
+    edit(&format!("{uid}/child.md"), "title: Remote", "title: Local again");
+    patch(&child["id"], serde_json::json!({ "title": "Remote again" }));
+    patch(id, serde_json::json!({ "status": "published", "slug": "new-parent" }));
+    run(&["--only", "docs"], 5);
+    resolve(child_uid, &|theirs| theirs.to_string());
+    settled();
+    assert_eq!(row("Remote again")["parent"], *id);
+    assert!(dir.join("new-parent/index.md").exists() && dir.join("new-parent/child.md").exists());
+    assert!(!dir.join(uid).exists());
+}
+
+/// A page trashed on the site stays trashed when its draft folder's own file can't be placed for a run.
+#[test]
+fn a_trashed_page_stays_trashed_after_its_parents_file_was_refused() {
+    let (project, site) = setup();
+    let dir = project.join("content/docs");
+    let run = |code: i32| {
+        let out = sync(&project, &site, &["--only", "docs"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+        text
+    };
+    let create = |fields: serde_json::Value| {
+        let (s, answer) = site.call("POST", "/docs", Some(fields));
+        assert_eq!(s, 201, "{answer}");
+        answer["data"].clone()
+    };
+    let draft = create(serde_json::json!({ "title": "Draft", "status": "draft" }));
+    let id = &draft["id"];
+    site.sql(&format!("UPDATE {{prefix}}posts SET post_name = '' WHERE ID = {id}"));
+    let uid = draft["uid"].as_str().unwrap();
+    // Sorted before and after the draft's folder: the page can be read before its parent, or after.
+    for (n, (refused, slug, message)) in [
+        ("guides/page.md", "", "its folder has no guides/index.md"),
+        ("zz/page.md", "", "its folder has no zz/index.md"),
+        ("Invalid.md", "", "`Invalid` isn't a slug"),
+        ("page.md", "slug: x\n", "`slug` comes from where the file is"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slug_name = format!("child-{n}");
+        let child =
+            create(serde_json::json!({ "title": "Child", "slug": slug_name, "status": "published", "parent": id }));
+        run(0);
+        let index = dir.join(uid).join("index.md");
+        let file = dir.join(uid).join(format!("{slug_name}.md"));
+        assert!(index.exists() && file.exists(), "{refused}");
+        let text = std::fs::read_to_string(&index).unwrap();
+        let moved = dir.join(refused);
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::remove_file(&index).unwrap();
+        std::fs::write(&moved, text.replacen("---\n", &format!("---\n{slug}"), 1)).unwrap();
+        let (s, _) = site.call("DELETE", &format!("/docs/{}", child["id"]), None);
+        assert!(s < 300, "{s}");
+        let said = run(1);
+        assert!(said.contains(message), "{said}");
+
+        std::fs::remove_file(&moved).unwrap();
+        std::fs::create_dir_all(dir.join(uid)).unwrap();
+        std::fs::write(&index, text).unwrap();
+        run(0);
+        assert!(!file.exists(), "{refused}");
+        assert!(site.rows("docs").iter().all(|r| r["id"] != child["id"]), "{refused}");
+        assert!(site.rows("docs").iter().any(|r| r["id"] == *id), "{refused}");
+    }
+}
+
 #[test]
 fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     let (project, site) = setup();
@@ -2442,6 +2617,166 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
         "and the draft stays a draft, not trashed"
     );
 
+    // The draft gains a page below it, so it becomes a folder, still named by its uid.
+    let (s, child) = site.call(
+        "POST",
+        "/docs",
+        Some(serde_json::json!({ "title": "Below", "slug": "below", "status": "published", "parent": draft["data"]["id"] })),
+    );
+    assert_eq!(s, 201, "{child}");
+    ok(&sync(&project, &site, &["--only", "docs"]));
+    let folder = draft_file.trim_end_matches(".md");
+    let files = tree(&dir);
+    assert!(
+        files.contains(&format!("{folder}/index.md")) && files.contains(&format!("{folder}/below.md")),
+        "{files:?}"
+    );
+    let below = site.rows("docs").into_iter().find(|r| r["slug"] == "below").unwrap();
+    let (s, deeper) = site.call(
+        "POST",
+        "/docs",
+        Some(serde_json::json!({ "title": "Deeper", "slug": "deeper", "status": "published", "parent": below["id"] })),
+    );
+    assert_eq!(s, 201, "{deeper}");
+    let (s, old) = site.call(
+        "POST",
+        "/docs",
+        Some(serde_json::json!({ "title": "Old", "slug": "old", "status": "published", "parent": below["id"] })),
+    );
+    assert_eq!(s, 201, "{old}");
+    ok(&sync(&project, &site, &["--only", "docs"]));
+    let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
+    assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
+    // A resolved conflict writes the page's file where it was, below the draft.
+    let nested_file = dir.join(folder).join("below/deeper.md");
+    let text = std::fs::read_to_string(&nested_file).unwrap();
+    std::fs::write(&nested_file, text.replacen("title: Deeper", "title: Local", 1)).unwrap();
+    let (s, _) = site.call(
+        "PATCH",
+        &format!("/docs/{}", deeper["data"]["id"]),
+        Some(serde_json::json!({ "title": "Remote" })),
+    );
+    assert_eq!(s, 200);
+    assert_ne!(sync(&project, &site, &["--only", "docs"]).status.code(), Some(0));
+    let uid = deeper["data"]["uid"].as_str().unwrap();
+    let conflict_path = project.join(format!(".sp/conflicts/{uid}.md"));
+    let conflict = std::fs::read_to_string(&conflict_path).unwrap();
+    let header: String = conflict
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let (_, theirs) = conflict.split_once("=======\n").unwrap();
+    let (theirs, _) = theirs.split_once(">>>>>>>").unwrap();
+    std::fs::write(
+        &conflict_path,
+        format!("{header}{}", theirs.replace("title: Remote", "title: Deeper")),
+    )
+    .unwrap();
+    ok(&sync(&project, &site, &["resolve", uid, "--only", "docs"]));
+    assert!(nested_file.exists(), "{:?}", tree(&dir));
+    let settled = data(&sync(&project, &site, &["--only", "docs", "--check"]));
+    assert_eq!(settled["pending"], serde_json::json!([]), "{settled}");
+    let row = site
+        .rows("docs")
+        .into_iter()
+        .find(|r| r["id"] == deeper["data"]["id"])
+        .unwrap();
+    assert_eq!(
+        (&row["title"], &row["parent"]),
+        (&serde_json::json!("Deeper"), &below["id"]),
+        "{row}"
+    );
+    // Without its uid, or as a published page, the folder's index is not that draft: nothing is applied.
+    let index = dir.join(folder).join("index.md");
+    let kept = std::fs::read_to_string(&index).unwrap();
+    let before = site.rows("docs");
+    // Nothing below the folder is touched either: an edit, a new file and a page trashed on the site wait.
+    let deeper = dir.join(folder).join("below/deeper.md");
+    let published = std::fs::read_to_string(&deeper).unwrap();
+    std::fs::write(&deeper, published.replacen("status: published", "status: draft", 1)).unwrap();
+    let new = dir.join(folder).join("below/new.md");
+    std::fs::write(&new, "---\ntitle: New\n---\nNew.\n").unwrap();
+    let (s, _) = site.call("DELETE", &format!("/docs/{}", old["data"]["id"]), None);
+    assert!(s < 300, "{s}");
+    let before: Vec<_> = before.into_iter().filter(|r| r["slug"] != "old").collect();
+    for (changed, message) in [
+        (
+            kept.replacen("uid: zr_", "was: zr_", 1),
+            "the folder is named by the draft it stands for",
+        ),
+        (
+            kept.replacen("status: draft", "status: published", 1),
+            "only a draft without a slug has a folder named by its uid",
+        ),
+        (
+            kept.replacen("status: draft", "status: draft\nslug: x", 1),
+            "`slug` comes from where the file is",
+        ),
+    ] {
+        assert_ne!(changed, kept);
+        std::fs::write(&index, changed).unwrap();
+        for check in [true, false] {
+            let args: &[&str] = if check {
+                &["--only", "docs", "--check"]
+            } else {
+                &["--only", "docs"]
+            };
+            let out = sync(&project, &site, args);
+            assert_ne!(out.status.code(), Some(0), "check: {check}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains(message),
+                "{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
+        assert_eq!(site.rows("docs"), before, "{message}");
+    }
+    std::fs::write(&index, kept).unwrap();
+    std::fs::write(&deeper, published).unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "---\ntitle: New\n---\nNew.\n");
+    std::fs::remove_file(&new).unwrap();
+    ok(&sync(&project, &site, &["--only", "docs"]));
+    assert_eq!(site.post_status(&old["data"]["id"]), "trash");
+    assert!(!dir.join(folder).join("below/old.md").exists());
+    // A folder left without pages stands for nothing.
+    let left = dir.join("zr_00000000000000000000");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(left.join(".DS_Store"), "").unwrap();
+    // WordPress statuses the collection has no name for are pulled as drafts: an edit keeps them.
+    let id = &draft["data"]["id"];
+    for status in ["pending", "private"] {
+        site.sql(&format!(
+            "UPDATE {{prefix}}posts SET post_status = '{status}', post_name = '' WHERE ID = {id}"
+        ));
+        ok(&sync(&project, &site, &["--only", "docs"]));
+        let text = std::fs::read_to_string(&index).unwrap();
+        let title = text.lines().find(|line| line.starts_with("title: ")).unwrap();
+        std::fs::write(
+            &index,
+            text.replacen(title, &format!("title: Edited while {status}"), 1),
+        )
+        .unwrap();
+        ok(&sync(&project, &site, &["--only", "docs"]));
+        assert_eq!(site.post_status(id), status);
+        let row = site.rows("docs").into_iter().find(|r| &r["id"] == id).unwrap();
+        assert_eq!(row["title"], format!("Edited while {status}"));
+    }
+    // Once it has a slug, its folder takes that name.
+    let (s, named) = site.call(
+        "PATCH",
+        &format!("/docs/{}", draft["data"]["id"]),
+        Some(serde_json::json!({ "slug": "not-yet" })),
+    );
+    assert_eq!(s, 200, "{named}");
+    ok(&sync(&project, &site, &["--only", "docs"]));
+    let files = tree(&dir);
+    assert!(
+        files.contains(&"guides/not-yet/index.md".to_string())
+            && files.contains(&"guides/not-yet/below/deeper.md".to_string()),
+        "{files:?}"
+    );
+
     // The author moves the deploy folder to the top; its pages follow it.
     std::fs::rename(dir.join("guides/deploy"), dir.join("deploy")).unwrap();
     ok(&sync(&project, &site, &["--only", "docs"]));
@@ -2461,6 +2796,314 @@ fn a_folder_tree_keeps_drafts_empty_folders_and_moved_folders() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
+/// A new page is not published at the root while its parent isn't on the site and won't be this run.
+#[test]
+fn a_new_page_waits_for_a_parent_that_was_refused_or_trashed() {
+    let (project, site) = setup();
+    let dir = project.join("content/docs");
+    let run = |code: i32| {
+        let out = sync(&project, &site, &["--only", "docs"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+        text
+    };
+    let row = |title: &str| site.rows("docs").into_iter().find(|r| r["title"] == title);
+    let uid = "zr_9876543210abcdef0123";
+    let draft = |extra: &str| format!("---\nuid: {uid}\ntitle: Draft\nstatus: draft\n{extra}---\n");
+    std::fs::create_dir_all(dir.join(uid).join("child")).unwrap();
+    std::fs::write(dir.join(format!("{uid}.md")), draft("slug: x\n")).unwrap();
+    std::fs::write(dir.join(uid).join("child/index.md"), "---\ntitle: Child\n---\nChild.\n").unwrap();
+    std::fs::write(dir.join(uid).join("child/below.md"), "---\ntitle: Below\n---\nBelow.\n").unwrap();
+    run(1);
+    assert_eq!(site.rows("docs"), Vec::<serde_json::Value>::new());
+    // Correcting the parent is all it takes.
+    std::fs::write(dir.join(format!("{uid}.md")), draft("")).unwrap();
+    run(0);
+    let (parent, child, below) = (row("Draft").unwrap(), row("Child").unwrap(), row("Below").unwrap());
+    assert_eq!((&child["parent"], &below["parent"]), (&parent["id"], &child["id"]));
+    assert_eq!(site.rows("docs").len(), 3);
+
+    let (s, _) = site.call("DELETE", &format!("/docs/{}", child["id"]), None);
+    assert!(s < 300, "{s}");
+    // The site gave the draft a slug, so its folder is named by that.
+    let folder = dir.join(parent["slug"].as_str().unwrap()).join("child");
+    std::fs::write(folder.join("extra.md"), "---\ntitle: Extra\n---\nExtra.\n").unwrap();
+    let out = sync(&project, &site, &["--only", "docs"]);
+    assert_ne!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(row("Extra").is_none(), "{:?}", site.rows("docs"));
+    assert!(folder.join("extra.md").exists());
+}
+
+/// Pages that need an owner, and owners that may name a page: the two collections wait for each other.
+const OWNED: &str = r#"
+import { collection, defineConfig, f, table } from "spacepress";
+const accounts = table({ name: f.text(), pageId: f.ref(() => docs) }, { sync: "content/accounts/*.json", access: { read: "anyone" } });
+const owners = table({ name: f.text(), docId: f.ref(() => docs).optional() }, { sync: "content/owners/*.json", access: { read: "anyone" } });
+const docs = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  body: f.richText().optional(),
+  ownerId: f.ref(() => owners),
+  accountId: f.ref(() => accounts).optional(),
+}, { content: "body", hierarchical: true, sync: "content/docs/**/*.md", access: { read: "anyone" } });
+export { docs }; export { accounts }; export { owners }; export default defineConfig({ name: "owned" });
+"#;
+
+#[test]
+fn a_page_never_reaches_the_site_without_its_parent() {
+    let (project, site) = setup_config(OWNED, &[]);
+    let dir = project.join("content/docs");
+    let run = |code: i32| {
+        let out = sync(&project, &site, &["--only", "accounts,owners,docs"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+    };
+    let write = |path: &str, text: String| {
+        let path = project.join("content").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let row = |title: &str| {
+        let rows = site.rows("docs");
+        rows.iter()
+            .find(|r| r["title"] == title)
+            .unwrap_or_else(|| panic!("{title}: {rows:?}"))
+            .clone()
+    };
+    let (draft, owner, missing, leaf) = (
+        "zr_9876543210abcdef0123",
+        "zr_e0e0e0e0e0e0e0e0e001",
+        "zr_e0e0e0e0e0e0e0e0e002",
+        "zr_e0e0e0e0e0e0e0e0e003",
+    );
+    let page = |title: &str, owner: &str, extra: &str| format!("---\n{extra}title: {title}\nownerId: {owner}\n---\n");
+    let index = |owner: &str| page("Draft", owner, &format!("uid: {draft}\nstatus: draft\n"));
+    write("owners/a.json", format!(r#"{{"uid": "{owner}", "name": "A"}}"#));
+
+    // The parent's own reference names nothing: no page below it is created, in a draft's folder or another.
+    write(&format!("docs/{draft}/index.md"), index(missing));
+    write(
+        &format!("docs/{draft}/child/index.md"),
+        page("Child", owner, "status: published\n"),
+    );
+    write(
+        &format!("docs/{draft}/child/leaf.md"),
+        page("Leaf", owner, "status: published\n"),
+    );
+    write("docs/guides/index.md", page("Guides", missing, "status: published\n"));
+    write("docs/guides/first.md", page("First", owner, "status: published\n"));
+    run(1);
+    assert_eq!(site.rows("docs"), Vec::<serde_json::Value>::new());
+    // Correcting the references is all it takes.
+    write(&format!("docs/{draft}/index.md"), index(owner));
+    write("docs/guides/index.md", page("Guides", owner, "status: published\n"));
+    run(0);
+    assert_eq!(row("Child")["parent"], row("Draft")["id"]);
+    assert_eq!(row("Leaf")["parent"], row("Child")["id"]);
+    assert_eq!(row("First")["parent"], row("Guides")["id"]);
+    assert_eq!(site.rows("docs").len(), 5);
+
+    // "End" waits for an account that waits for "Middle", so it lands after the pages above and below it,
+    // which are in the draft's new folder by then.
+    let second = "zr_9876543210abcdef0124";
+    let (late, account, middle) = (
+        "zr_e0e0e0e0e0e0e0e0e004",
+        "zr_e0e0e0e0e0e0e0e0e005",
+        "zr_e0e0e0e0e0e0e0e0e006",
+    );
+    let published = |uid: &str| format!("uid: {uid}\nstatus: published\n");
+    write(
+        &format!("docs/{second}/index.md"),
+        page("Second", owner, &format!("uid: {second}\nstatus: draft\n")),
+    );
+    write(
+        &format!("docs/{second}/middle/index.md"),
+        page("Middle", late, &published(middle)),
+    );
+    write(
+        &format!("docs/{second}/middle/end/index.md"),
+        page("End", owner, &format!("accountId: {account}\nstatus: published\n")),
+    );
+    write(
+        &format!("docs/{second}/middle/end/last.md"),
+        page("Last", owner, &published(leaf)),
+    );
+    write(
+        "owners/late.json",
+        format!(r#"{{"uid": "{late}", "name": "Late", "docId": "{leaf}"}}"#),
+    );
+    write(
+        "accounts/a.json",
+        format!(r#"{{"uid": "{account}", "name": "A", "pageId": "{middle}"}}"#),
+    );
+    run(0);
+    assert_eq!(row("Middle")["parent"], row("Second")["id"]);
+    assert_eq!(row("End")["parent"], row("Middle")["id"]);
+    assert_eq!(row("Last")["parent"], row("End")["id"]);
+    let slug = row("Second")["slug"].as_str().unwrap().to_string();
+    assert!(dir.join(&slug).join("middle/end/last.md").exists());
+    assert!(!dir.join(second).exists());
+    let out = sync(&project, &site, &["--only", "accounts,owners,docs", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// Pages wait in a draft's old folder while the draft is already in its new one, still named by its uid:
+/// they keep their parents, and the rest of the collection keeps syncing.
+#[test]
+fn pages_left_in_a_moved_drafts_folder_keep_their_parents() {
+    // The folder above the draft gets a slug, or the draft moves below a page.
+    for moved in [false, true] {
+        let (project, site) = setup();
+        let dir = project.join("content/docs");
+        let run = |args: &[&str], code: i32| {
+            let out = sync(&project, &site, &[args, &["--only", "docs"]].concat());
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert_eq!(out.status.code(), Some(code), "moved: {moved}, {args:?}: {text}");
+        };
+        let add = |title: &str, slug: &str, parent: &serde_json::Value| {
+            let status = if slug.is_empty() { "draft" } else { "published" };
+            let mut page = serde_json::json!({ "title": title, "status": status, "parent": parent });
+            if !slug.is_empty() {
+                page["slug"] = slug.into();
+            }
+            let (s, made) = site.call("POST", "/docs", Some(page));
+            assert_eq!(s, 201, "{made}");
+            let made = made["data"].clone();
+            if slug.is_empty() {
+                site.sql(&format!(
+                    "UPDATE {{prefix}}posts SET post_name = '' WHERE ID = {}",
+                    made["id"]
+                ));
+            }
+            made
+        };
+        let change = |page: &serde_json::Value, fields: serde_json::Value| {
+            let (s, answer) = site.call("PATCH", &format!("/docs/{}", page["id"]), Some(fields));
+            assert_eq!(s, 200, "{answer}");
+        };
+        let row = |page: &serde_json::Value| site.rows("docs").into_iter().find(|r| r["id"] == page["id"]).unwrap();
+        let null = serde_json::Value::Null;
+        let outer = add("Outer", if moved { "outer" } else { "" }, &null);
+        let inner = add("Inner", "", if moved { &null } else { &outer["id"] });
+        let child = add("Child", "child", &inner["id"]);
+        let leaf = add("Leaf", "leaf", &inner["id"]);
+        let deep = add("Deep", "deep", &child["id"]);
+        let other = add("Other", "other", &null);
+        run(&[], 0);
+        run(&["--check"], 0);
+
+        // A conflict keeps Leaf and Deep where they are when the folder moves.
+        let uid = |page: &serde_json::Value| page["uid"].as_str().unwrap().to_string();
+        let old = if moved {
+            dir.join(uid(&inner))
+        } else {
+            dir.join(uid(&outer)).join(uid(&inner))
+        };
+        let edit = |file: &Path, from: &str, to: &str| {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(text.contains(from), "{text}");
+            std::fs::write(file, text.replacen(from, to, 1)).unwrap();
+        };
+        for (page, file, title) in [(&leaf, "leaf.md", "Leaf"), (&deep, "child/deep.md", "Deep")] {
+            edit(
+                &old.join(file),
+                &format!("title: {title}"),
+                &format!("title: Local {title}"),
+            );
+            change(page, serde_json::json!({ "title": format!("Site {title}") }));
+        }
+        if moved {
+            change(&inner, serde_json::json!({ "parent": outer["id"] }));
+        } else {
+            change(&outer, serde_json::json!({ "slug": "outer", "status": "published" }));
+        }
+        run(&[], 5);
+        let new = dir.join("outer").join(uid(&inner));
+        assert!(new.join("index.md").exists() && new.join("child/index.md").exists());
+        assert!(old.join("leaf.md").exists() && old.join("child/deep.md").exists());
+
+        // Another page still syncs, both ways.
+        edit(&dir.join("other.md"), "title: Other", "title: Pushed");
+        run(&[], 5);
+        assert_eq!(row(&other)["title"], "Pushed");
+        change(&other, serde_json::json!({ "title": "Pulled" }));
+        run(&[], 5);
+        assert!(
+            std::fs::read_to_string(dir.join("other.md"))
+                .unwrap()
+                .contains("title: Pulled")
+        );
+
+        // Resolved, both pages land in the folder's new place, below the parents they had.
+        for page in [&leaf, &deep] {
+            let path = project.join(format!(".sp/conflicts/{}.md", uid(page)));
+            let text = std::fs::read_to_string(&path).unwrap();
+            let header: String = text
+                .lines()
+                .take_while(|l| l.starts_with('#'))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let (_, theirs) = text.split_once("=======\n").unwrap();
+            let (theirs, _) = theirs.split_once(">>>>>>>").unwrap();
+            std::fs::write(&path, format!("{header}{theirs}")).unwrap();
+            run(&["resolve", &uid(page)], 0);
+        }
+        run(&[], 0);
+        run(&["--check"], 0);
+        assert!(new.join("leaf.md").exists() && new.join("child/deep.md").exists());
+        assert!(!old.exists());
+        assert_eq!(
+            (&row(&leaf)["parent"], &row(&leaf)["title"]),
+            (&inner["id"], &"Site Leaf".into())
+        );
+        assert_eq!(
+            (&row(&deep)["parent"], &row(&deep)["title"]),
+            (&child["id"], &"Site Deep".into())
+        );
+        assert_eq!(site.rows("docs").len(), 6);
+        let _ = std::fs::remove_dir_all(&project);
+    }
+}
+
+/// Two drafts, one below the other, both got a slug, and no page is where it ends up yet but the third.
+#[test]
+fn a_page_finds_its_parent_through_two_renamed_folders() {
+    let (project, site) = setup();
+    let dir = project.join("content/docs");
+    let (outer, inner) = ("zr_9876543210abcdef0123", "zr_9876543210abcdef0124");
+    for (path, title, uid) in [
+        ("alpha/index.md", "Outer", outer),
+        (&format!("{outer}/beta/index.md"), "Inner", inner),
+        ("alpha/beta/child/index.md", "Child", "zr_9876543210abcdef0125"),
+        (
+            &format!("{outer}/{inner}/child/leaf.md"),
+            "Leaf",
+            "zr_9876543210abcdef0126",
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            format!("---\nuid: {uid}\ntitle: {title}\nstatus: published\n---\n"),
+        )
+        .unwrap();
+    }
+    let out = sync(&project, &site, &["--only", "docs"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    let rows = site.rows("docs");
+    let row = |title: &str| rows.iter().find(|r| r["title"] == title).unwrap();
+    assert_eq!(row("Outer")["parent"], serde_json::Value::Null);
+    for (page, parent) in [("Inner", "Outer"), ("Child", "Inner"), ("Leaf", "Child")] {
+        assert_eq!(row(page)["parent"], row(parent)["id"], "{page}");
+    }
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// A folder tree of Markdown syncs with a hierarchical kind: a file's folders are its parent chain
+/// and its name its slug, so neither is written in front matter; a page moved on the site moves
+/// its file, and a page that gains children becomes its folder's index file.
 #[test]
 fn a_folder_tree_syncs_with_a_hierarchical_kind_both_ways() {
     let (project, site) = setup();

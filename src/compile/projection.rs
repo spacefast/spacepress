@@ -346,7 +346,7 @@ impl<'p> Analyzer<'p> {
         let mutated = Rc::clone(
             self.mutated
                 .entry(key)
-                .or_insert_with(|| Rc::new(scan_mutated_in_body(&f.body))),
+                .or_insert_with(|| Rc::new(scan_mutated_in_func(f))),
         );
         Frame::new(is_root, closure.env.clone(), mutated)
     }
@@ -1494,8 +1494,7 @@ impl<'p> Analyzer<'p> {
             for v in &arg_vals {
                 self.taint_val(v);
             }
-            let vc = self.eval_expr(callee);
-            self.taint_val(&vc);
+            self.taint_callee(callee);
             return Val::Other;
         }
 
@@ -1514,12 +1513,21 @@ impl<'p> Analyzer<'p> {
         }
 
         // Unknown / external / builtin / JS-module / client-island callee: BAIL OUT on all tracked args!
-        let vc = self.eval_expr(callee);
-        self.taint_val(&vc);
+        self.taint_callee(callee);
         for v in &arg_vals {
             self.taint_val(v);
         }
         Val::Other
+    }
+
+    /// The function a call can't follow escapes. A method's receiver was evaluated before the
+    /// arguments and holds no query, so neither does the method. Evaluating it again would double
+    /// the work for every call in a chain (`text.trim().replace(...).replace(...)`).
+    fn taint_callee(&mut self, callee: &Expr) {
+        if !matches!(callee.kind, ExprKind::Member { .. }) {
+            let v = self.eval_expr(callee);
+            self.taint_val(&v);
+        }
     }
 
     fn eval_and_taint_args(&mut self, args: &[ArrEl]) {
@@ -2057,10 +2065,21 @@ fn has_object_prop(expr: &Expr, name: &str) -> bool {
         .any(|p| matches!(p, Prop::KV(PropKey::Static(k), _) if k == name))
 }
 
-fn scan_mutated_in_body(body: &FnBody) -> HashSet<String> {
+fn scan_mutated_in_func(f: &Func) -> HashSet<String> {
     let mut out = HashSet::new();
-    scan_mutated_body_into(body, &mut out);
+    scan_mutated_func(f, &mut out);
     out
+}
+
+fn scan_mutated_func(f: &Func, out: &mut HashSet<String>) {
+    for param in &f.params {
+        let mut defaults = Vec::new();
+        param.pat.defaults(&mut defaults);
+        for default in defaults.into_iter().chain(&param.default) {
+            scan_mutated_expr(default, out);
+        }
+    }
+    scan_mutated_body_into(&f.body, out);
 }
 
 fn scan_mutated_body_into(body: &FnBody, out: &mut HashSet<String>) {
@@ -2086,7 +2105,7 @@ fn insert_var_bindings(kind: DeclKind, pat: &Pat, out: &mut HashSet<String>) {
 fn scan_mutated_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
     match stmt {
         Stmt::Decl { kind, pat, .. } | Stmt::ForOf { kind, pat, .. } => insert_var_bindings(*kind, pat, out),
-        Stmt::Func(f) => scan_mutated_body_into(&f.body, out),
+        Stmt::Func(f) => scan_mutated_func(f, out),
         Stmt::ForIn {
             kind,
             target,
@@ -2129,13 +2148,13 @@ fn scan_mutated_expr(expr: &Expr, out: &mut HashSet<String>) {
                 }
             }
         }
-        ExprKind::Func(f) => scan_mutated_body_into(&f.body, out),
+        ExprKind::Func(f) => scan_mutated_func(f, out),
         ExprKind::Class(c) => {
             for e in class_exprs(c) {
                 scan_mutated_expr(e, out);
             }
             for f in class_functions(c) {
-                scan_mutated_body_into(&f.body, out);
+                scan_mutated_func(f, out);
             }
         }
         _ => {}

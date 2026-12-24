@@ -787,4 +787,101 @@ $target    = array_values( array_filter( (array) ( $page['records'] ?? array() )
 );
 check( 'an author can\'t trash another author\'s post through sync', 404 === $sx && get_post_status( $hello ) === 'publish', array( $sx, $px, get_post_status( $hello ) ) );
 
+$found = new WP_REST_Request( 'GET', '/wp/v2/search' );
+$found->set_query_params( array( 'search' => 'Hello native' ) );
+$found = rest_do_request( $found );
+eq( 'core\'s search finds a post with a permalink of the app\'s once', array( array_column( $found->get_data(), 'id' ), $found->get_headers()['X-WP-Total'] ), array( array( $hello ), 1 ) );
+// Without sp/app/ the theme renders these addresses, under the same rule.
+$wp->actAs( null );
+$both = array( 'post_status' => 'publish', 'post_name' => 'same-name' );
+$open      = wp_insert_post( $both + array( 'post_type' => 'post', 'post_title' => 'Open entry' ) );
+$concealed = wp_insert_post( $both + array( 'post_type' => 'page', 'post_title' => 'Open page' ) );
+// The newer of two posts with one name, as an import can leave them: the address finds it first.
+$wpdb->update( $wpdb->posts, array( 'post_title' => 'Hidden by app', 'post_type' => 'post', 'post_date' => '2030-01-01 00:00:00' ), array( 'ID' => $concealed ) );
+wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Lister', 'post_name' => 'lister', 'post_content' => 'Before [buffered] after' ) );
+clean_post_cache( $concealed );
+wp_insert_post( $both + array( 'post_type' => 'sp_notes', 'post_title' => 'Note of that name' ) );
+// A hidden post in front of a draft: neither is a visitor's.
+$behind = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_name' => 'in-front', 'post_title' => 'Hidden by app' ) );
+$wpdb->update( $wpdb->posts, array( 'post_date' => '2030-01-01 00:00:00' ), array( 'ID' => $behind ) );
+clean_post_cache( $behind );
+$draft = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'draft', 'post_name' => 'draft-behind', 'post_title' => 'Unfinished' ) );
+$wpdb->update( $wpdb->posts, array( 'post_name' => 'in-front' ), array( 'ID' => $draft ) );
+clean_post_cache( $draft );
+putenv( 'SP_WP_THEMES=1' );
+file_put_contents( WPMU_PLUGIN_DIR . '/print-loop.php', <<<'PHP'
+<?php
+// What the query found, before a redirect goes to one post's address.
+isset( $_GET['name'] ) && add_action( 'template_redirect', static function (): void {
+	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $GLOBALS['wp_query']->posts, 'post_title' ), null ) );
+	exit;
+}, -10 );
+// A search service that knows no rule: `found` results, two to a page.
+isset( $_GET['found'] ) && add_filter( 'posts_pre_query', static function ( mixed $posts, WP_Query $query ): mixed {
+	if ( ! $query->is_main_query() ) {
+		return $posts;
+	}
+	$ids                  = array_slice( array_map( 'intval', explode( ',', $_GET['ids'] ) ), 0, (int) $_GET['found'] );
+	$query->found_posts   = count( $ids );
+	$query->max_num_pages = (int) ceil( count( $ids ) / 2 );
+	return array_slice( $ids, 2 * ( max( 1, (int) $query->get( 'paged' ) ) - 1 ), 2 );
+}, 10, 2 );
+isset( $_GET['found'] ) && add_action( 'template_redirect', static function (): void {
+	global $wp_query;
+	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $wp_query->posts, 'post_title' ), $wp_query->found_posts, $wp_query->max_num_pages ) );
+	exit;
+}, -10 );
+// A plugin that rewrites the page takes its own buffer back.
+isset( $_GET['rewrite'] ) && add_action( 'template_redirect', static function (): void {
+	ob_start();
+	add_action( 'shutdown', static function (): void {
+		echo str_replace( 'Open entry', 'Rewritten', (string) ob_get_clean() );
+	}, 0 );
+} );
+add_shortcode( 'buffered', static function (): string {
+	ob_start();
+	echo count( get_posts( array( 'name' => 'same-name' ) ) );
+	return '[' . ob_get_clean() . ']';
+} );
+add_filter( 'template_include', static function (): string {
+	if ( is_page( 'lister' ) ) {
+		echo "Printed first\n"; // The list comes after the page has begun, and its headers have left.
+		while ( ob_get_level() > 0 ) {
+			ob_end_flush();
+		}
+		flush();
+		echo 'SEEN' . wp_json_encode( trim( wp_strip_all_tags( apply_filters( 'the_content', get_post()->post_content ) ) ) );
+		exit;
+	}
+	$titles = array();
+	while ( have_posts() ) {
+		the_post();
+		$titles[] = get_the_title();
+	}
+	echo 'SEEN' . wp_json_encode( array( $titles, get_queried_object()->post_title ?? null ) );
+	exit;
+} );
+PHP );
+$wp->startServer();
+$see = static function ( string $path ) use ( $wp ): array {
+	$answer = wpHttp( $wp->url() . $path );
+
+	return array( $answer['status'], preg_match( '/SEEN(.*)/', $answer['body'], $m ) ? json_decode( $m[1], true ) : null, str_contains( $answer['headers']['cache-control'][0] ?? '', 'private' ) );
+};
+eq( 'the theme shows a post the rule allows, and shares no page the rule decided', $see( (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ), array( 200, array( array( 'Open entry' ), 'Open entry' ), true ) );
+eq( 'the theme\'s 404 for a hidden post doesn\'t name it', $see( "/?p=$concealed" ), array( 404, array( array(), null ), true ) );
+eq( 'a list inside a shortcode\'s own buffer stays in its place, and the page is not shared', $see( '/lister/' ), array( 200, 'Before [1] after', true ) );
+eq( 'a draft behind a hidden post of the same name stays hidden', $see( str_replace( 'same-name', 'in-front', (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ) ), array( 404, array( array(), null ), true ) );
+$trackback = wpHttp( $wp->url() . "/?p=$concealed&tb=1" );
+eq( 'a trackback address doesn\'t name a hidden post', array( $trackback['status'], $trackback['headers']['location'] ?? null ), array( 404, null ) );
+eq( 'a plugin can still rewrite the theme\'s page', $see( wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) . '?rewrite=1' ), array( 200, array( array( 'Rewritten' ), 'Rewritten' ), true ) );
+$service = static fn ( int $found, int $page = 1 ): mixed => $see( "/?s=any&found=$found&paged=$page&ids=$concealed,$open,$hello" )[1];
+eq( 'a search service whose only match is hidden finds nothing', $service( 1 ), array( array(), 0, 0 ) );
+eq( 'one page of results counts what is shown', $service( 2 ), array( array( 'Open entry' ), 1, 1 ) );
+eq( 'on more pages only what can be shown is counted, the same on each', array( $service( 3 ), $service( 3, 2 ) ), array( array( array( 'Open entry', get_the_title( $hello ) ), 2, 1 ), array( array(), 2, 1 ) ) );
+eq( 'robots.txt depends on no rule', $see( '/?robots=1' ), array( 200, null, false ) );
+$titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
+sort( $titles );
+eq( 'a name asked for in several post types finds only what the rule allows', $titles, array( 'Note of that name', 'Open entry' ) );
+
 finish( 'native posts' );

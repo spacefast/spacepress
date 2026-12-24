@@ -2147,6 +2147,21 @@ file_put_contents(
 );
 $reason = 'two-factor ' . \SpacePress\Wp\Platform::PLUGINS['two-factor']['version'] . '+ is required (found inactive)';
 eq( 'managed mount preserves the missing plugin and cause', $runLoader( $goodBuildId ), array( 'mountError' => "Cannot mount the managed SpacePress app: $reason", 'cause' => $reason ) );
+unlink( "$loaderSite/content/mu-plugins/no-two-factor.php" );
+
+// A host that updates its own plugins after SpacePress moves its pin keeps its app, down to the minimum.
+$hostScf = static fn ( string $version ) => file_put_contents(
+	"$loaderSite/content/mu-plugins/host-scf.php",
+	"<?php define( 'ACF_VERSION', '$version' );"
+);
+$minimum = \SpacePress\Wp\Platform::minimum( 'secure-custom-fields' );
+eq( 'push installs a newer Secure Custom Fields than the runtime needs', version_compare( \SpacePress\Wp\Platform::PLUGINS['secure-custom-fields']['version'], $minimum, '>' ), true );
+$hostScf( $minimum );
+eq( 'a host plugin between the minimum and the pin mounts', $runLoader( $goodBuildId )['ok'] ?? null, true );
+$hostScf( '6.9.6' );
+$reason = "secure-custom-fields $minimum+ is required (found 6.9.6)";
+eq( 'a host plugin below the minimum does not mount', $runLoader( $goodBuildId ), array( 'mountError' => "Cannot mount the managed SpacePress app: $reason", 'cause' => $reason ) );
+unlink( "$loaderSite/content/mu-plugins/host-scf.php" );
 
 foreach ( array( 'seedAuthors', 'seedArticles', 'aSeedItems', 'seedNodes' ) as $name ) {
 	unlink( $seedDir . '/' . $name . '.json' ); }

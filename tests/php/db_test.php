@@ -14,6 +14,9 @@ use SpacePress\JsError;
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
+// Connection reads the time through this, so a test can let a lease run out without waiting for it.
+eval( 'namespace SpacePress\\Wp; function time(): int { return $GLOBALS["clock"] ?? \\time(); }' );
+
 // ================================================================ fixture app
 
 $now    = array( 'now' => true );
@@ -6414,6 +6417,145 @@ CODE
 		check( 'MySQL named-lock holder still rejects expired lease when row owner changed', $stolen_mysql_caught );
 	}
 
+	// A transaction longer than the lease (a large content seed) keeps it, and the row is renewed
+	// once the transaction has ended, whether it committed or rolled back.
+	$held    = new ReflectionProperty( \SpacePress\Wp\Connection::class, 'heldLeases' );
+	$in_long = static function ( bool $undo ) use ( $conn, $locksTable ): bool {
+		$GLOBALS['clock'] = \time();
+		try {
+			return $conn->locked(
+				'phase5:long',
+				0,
+				static function () use ( $conn, $locksTable, $undo ): bool {
+					try {
+						$conn->transaction(
+							static function () use ( $conn, $undo ): void {
+								// The lease is 120 seconds. Undone, the row has 20 of them left.
+								foreach ( $undo ? array( 100 ) : array( 100, 100 ) as $seconds ) {
+									$GLOBALS['clock'] += $seconds;
+									$conn->run( 'SELECT 1' );
+								}
+								if ( $undo ) {
+									throw new DomainException( 'undo' );
+								}
+							}
+						);
+					} catch ( DomainException ) {
+					}
+
+					return $conn->reading( static fn (): array => $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:long' ) ) )[0]['expires_at'] - $GLOBALS['clock'] > 60;
+				}
+			);
+		} finally {
+			unset( $GLOBALS['clock'] );
+		}
+	};
+	check( 'a long transaction keeps its lease, and its row is renewed', $in_long( false ) );
+	check( 'a long transaction that rolls back keeps its lease, and its row is renewed', $in_long( true ) );
+	if ( $conn->sqlite() ) {
+		$stolen_in_transaction = false;
+		try {
+			$conn->locked(
+				'phase5:long_stolen',
+				0,
+				static function () use ( $conn, $locksTable, $held ): void {
+					$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( str_repeat( 'b', 32 ), time() + 60, 'phase5:long_stolen' ) );
+					$leases = $held->getValue( $conn );
+					$leases['phase5:long_stolen']['expires'] = time();
+					$held->setValue( $conn, $leases );
+					$conn->transaction( static fn () => $conn->run( 'SELECT 1' ) );
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+			$stolen_in_transaction = true;
+		} finally {
+			$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:long_stolen' ) );
+		}
+		check( 'a long transaction does not take back a lease another worker holds', $stolen_in_transaction );
+	}
+
+	// After a transaction that renewed its lease twice, the lease lasts as long as the row says. Once the
+	// row has expired another worker may hold the lock, and nothing more of this one is saved.
+	$lease_table = $conn->prefix() . 'lease_probe';
+	$conn->run( "CREATE TABLE `$lease_table` (id INTEGER PRIMARY KEY, v INT)" );
+	$conn->run( "INSERT INTO `$lease_table` VALUES (1, 0)" );
+	$count    = static fn (): int => (int) $conn->run( "SELECT v FROM `$lease_table`" )[0]['v'];
+	$add      = static fn ( int $n ) => $conn->run( "UPDATE `$lease_table` SET v = v + $n" );
+	$renewing = static function ( bool $undo ) use ( $conn, $add, $count ): array {
+		$GLOBALS['clock'] = \time();
+		$worker           = 'refused';
+		$other            = 'refused';
+		try {
+			$conn->locked(
+				'phase5:two_renewals',
+				0,
+				static function () use ( $conn, $add, $undo, &$worker, &$other ): void {
+					try {
+						$conn->transaction(
+							static function () use ( $add, $undo ): void {
+								foreach ( array( 0, 61, 61 ) as $seconds ) {
+									$GLOBALS['clock'] += $seconds;
+									$add( 1 );
+								}
+								if ( $undo ) {
+									throw new DomainException( 'undo' );
+								}
+							}
+						);
+					} catch ( DomainException ) {
+					}
+					$next = static function () use ( $conn, $add, &$worker ): void {
+						$conn->transaction( static fn () => $add( 100 ) );
+						$worker = 'saved';
+					};
+					try {
+						( new \SpacePress\Wp\Connection( $conn->wpdb() ) )->locked(
+							'phase5:two_renewals',
+							0,
+							static function () use ( $next, &$other ): void {
+								$other = 'holds the lock';
+								$next();
+							}
+						);
+					} catch ( \SpacePress\Wp\LockBusy $e ) {
+						if ( 'refused' !== $other ) {
+							throw $e;
+						}
+						$next();
+					}
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+		} finally {
+			unset( $GLOBALS['clock'] );
+		}
+
+		return array( $other, $worker, $count() );
+	};
+	eq( 'two renewals, committed: the lease goes on and other workers wait', $renewing( false ), array( 'refused', 'saved', 103 ) );
+	eq( 'two renewals, rolled back: once another worker holds the lock, this one saves nothing', $renewing( true ), array( 'holds the lock', 'refused', 103 ) );
+
+	$at_commit = 'saved';
+	try {
+		$conn->locked(
+			'phase5:at_commit',
+			0,
+			static fn () => $conn->transaction(
+				static function () use ( $add ): void {
+					$GLOBALS['clock'] = \time();
+					$add( 1000 );
+					$GLOBALS['clock'] += 3600;
+				}
+			)
+		);
+	} catch ( \SpacePress\Wp\LockBusy ) {
+		$at_commit = 'refused';
+	} finally {
+		unset( $GLOBALS['clock'] );
+	}
+	eq( 'a lease that ran out before the commit refuses it', array( $at_commit, $count() ), array( 'refused', 103 ) );
+	$conn->run( "DROP TABLE `$lease_table`" );
+
 	// Review regression: network locks (`spacepress-network:...`) use `$wpdb->base_prefix` even when site prefix differs.
 	$wpdb_ref       = $conn->wpdb();
 	$orig_prefix    = $wpdb_ref->prefix;
@@ -6465,6 +6607,82 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$tbl`" );
 	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $crash_id . '%' ) );
 	exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
+
+	// 2a. A migration an earlier compiler wrote gives a date column a default MySQL refuses.
+	$date_dir = sys_get_temp_dir() . '/spacepress-date-mig-' . bin2hex( random_bytes( 4 ) );
+	$date_id  = '20261201000001_date01_default';
+	mkdir( "$date_dir/$date_id", 0755, true );
+	$date_tbl = $conn->prefix() . 'sp_date_probe';
+	file_put_contents(
+		"$date_dir/$date_id/migration.sql",
+		"CREATE TABLE `{prefix}sp_date_probe` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`day` CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z' NOT NULL,\n\t`at` CHAR(24) DEFAULT '1970-01-01T00:00:00.000Z' NOT NULL,\n\t`note` VARCHAR(80) DEFAULT 'CHAR(10) DEFAULT ''1970-01-01T00:00:00.000Z''' NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
+	);
+	( new \SpacePress\Wp\Migrator( $conn, $date_dir, $wp->plugin()->schema ) )->migrate();
+	$conn->run( "INSERT INTO `$date_tbl` (`id`) VALUES (1)" );
+	eq(
+		'a date default an earlier compiler wrote is applied as a date, and nothing else changes',
+		$conn->run( "SELECT `day`, `at`, `note` FROM `$date_tbl`" ),
+		array(
+			array(
+				'day'  => '1970-01-01',
+				'at'   => '1970-01-01T00:00:00.000Z',
+				'note' => "CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z'",
+			),
+		)
+	);
+	$conn->run( "DROP TABLE IF EXISTS `$date_tbl`" );
+	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $date_id . '%' ) );
+
+	// Long text in a statement doesn't get it lost, before or after a default that is corrected.
+	$fit = ( new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'fit_date_defaults' ) )->getClosure();
+	foreach ( array( str_repeat( 'a', 300000 ), str_repeat( "it''s ", 50000 ) ) as $long ) {
+		$create = "CREATE TABLE `t` (`body` VARCHAR(80) DEFAULT '$long' NOT NULL, `day` CHAR(10) DEFAULT '%s' NOT NULL, `more` LONGTEXT DEFAULT ('$long'));";
+		eq( 'a long quoted value stays in its statement', $fit( array( sprintf( $create, '1970-01-01T00:00:00.000Z' ) ) ) === array( sprintf( $create, '1970-01-01' ) ), true );
+	}
+	$huge = "CREATE TABLE `t` (`body` LONGTEXT DEFAULT ('" . str_repeat( "''", 2000000 ) . "'), `day` CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z' NOT NULL);";
+	$word = "CREATE TABLE `t` (`code` CHAR(10) DEFAULT 'not a date at all' NOT NULL);";
+	eq( 'a default that is no date stays', $fit( array( $word ) ), array( $word ) );
+	$inherited = static fn ( string $brand ): string => "CREATE TABLE `{prefix}{$brand}_t` (`http_code` VARCHAR(80), `body` LONGTEXT DEFAULT ('" . str_repeat( "it''s \\\\ `{prefix}tp_t` ", 20000 ) . "'), CONSTRAINT `{$brand}_fk` FOREIGN KEY (`a`) REFERENCES `{prefix}{$brand}_u` (`id`));";
+	eq( 'an inherited statement with long text gets its new names', \SpacePress\Wp\Legacy::migrationStatement( $inherited( 'tp' ) ) === $inherited( 'sp' ), true );
+	eq( 'a statement PCRE gives up on runs as it was committed', $fit( array( $huge ) ) === array( $huge ), true );
+
+	// Two committed steps: optional columns with rows, then required ones, whose NULL rows are filled first.
+	$date_later = '20261201000002_date02_required';
+	mkdir( "$date_dir/$date_later", 0755, true );
+	file_put_contents(
+		"$date_dir/$date_id/migration.sql",
+		"CREATE TABLE `{prefix}sp_date_probe` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`day` CHAR(10),\n\t`at` CHAR(24),\n\t`due` CHAR(24) DEFAULT '2026-01-31T09:00:00+02:00',\n\t`note` LONGTEXT,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
+	);
+	( new \SpacePress\Wp\Migrator( $conn, $date_dir, $wp->plugin()->schema ) )->migrate();
+	$conn->run( "INSERT INTO `$date_tbl` (`id`) VALUES (1)" );
+	$fill = static fn ( string $column, string $type, string $value ): string => "UPDATE `{prefix}sp_date_probe` SET `$column` = '$value' WHERE `$column` IS NULL;\n--> statement-breakpoint\nALTER TABLE `{prefix}sp_date_probe` MODIFY COLUMN `$column` $type DEFAULT " . ( 'LONGTEXT' === $type ? "('$value')" : "'$value'" ) . ' NOT NULL;';
+	file_put_contents(
+		"$date_dir/$date_later/migration.sql",
+		implode(
+			"\n--> statement-breakpoint\n",
+			array(
+				$fill( 'day', 'CHAR(10)', '1970-01-01T00:00:00.000Z' ),
+				$fill( 'at', 'CHAR(24)', '2026-01-31T09:00:00.123456Z' ),
+				$fill( 'note', 'LONGTEXT', '2026-01-31T09:00:00+02:00' ),
+			)
+		)
+	);
+	( new \SpacePress\Wp\Migrator( $conn, $date_dir, $wp->plugin()->schema ) )->migrate();
+	eq(
+		'rows filled before a column becomes required get a value that fits it, and text keeps its own',
+		$conn->run( "SELECT `day`, `at`, `due`, `note` FROM `$date_tbl`" ),
+		array(
+			array(
+				'day'  => '1970-01-01',
+				'at'   => '2026-01-31T09:00:00.123Z',
+				'due'  => '2026-01-31T07:00:00.000Z',
+				'note' => '2026-01-31T09:00:00+02:00',
+			),
+		)
+	);
+	$conn->run( "DROP TABLE IF EXISTS `$date_tbl`" );
+	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ? OR `id` LIKE ?', array( $date_id . '%', $date_later . '%' ) );
+	exec( 'rm -rf ' . escapeshellarg( $date_dir ) );
 
 	// 2b. Crash-recovery MUST refuse incompatible existing objects (missing PK, wrong column width/default, wrong FK rule).
 	/**

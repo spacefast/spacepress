@@ -15,7 +15,8 @@ namespace SpacePress\Wp;
  * - it keeps one ID per route across builds (the route ID is its `_sp_route` meta and the key of
  *   the option below), so a menu item that points at it keeps working;
  * - a route with a page or layout guard stores its Page private, so search, feeds, the REST API and the
- *   sitemap never list it;
+ *   sitemap never list it. WordPress answers 404 for a private front page, so with a guard on `/` the
+ *   site has no front page and the router alone answers there;
  * - it is absent from the wp-admin Pages list, its counts and REST `context=edit` lists, and
  *   `edit_post`/`delete_post` are denied on it; a write that bypasses capabilities keeps the
  *   stored fields;
@@ -60,7 +61,7 @@ final class RoutePages {
 			$routes[ (string) $route['id'] ] = array(
 				'pattern' => $pattern,
 				'title'   => self::title( $app['files'][ $page ] ?? array(), $pattern ),
-				'status'  => array() !== $route['guards'] ? 'private' : 'publish',
+				'status'  => array_all( $route['guards'], static fn ( string $file ): bool => self::admits_everyone( $app['files'][ $file ]['guard'] ) ) ? 'publish' : 'private',
 			);
 		}
 		if ( array() === $routes ) {
@@ -91,6 +92,11 @@ final class RoutePages {
 		// The app's sitemap and llms.txt list the route already (with its robots); the Page is not listed twice.
 		add_filter( 'wp_sitemaps_posts_query_args', array( $self, 'unlisted' ), 10, 2 );
 		add_filter( 'sp_markdown_twin', fn ( bool $has, \WP_Post $post ): bool => $has && $self->routeOf( $post->ID ) === null, 10, 2 );
+	}
+
+	/** `access = "anyone"` (or `true`) keeps nobody out. */
+	private static function admits_everyone( array $rule ): bool {
+		return true === ( $rule['allow'] ?? false ) || 'anyone' === ( $rule['role'] ?? null );
 	}
 
 	/** The page's own literal `metadata.title`, else its last path segment; the root is "Home". */
@@ -191,7 +197,7 @@ final class RoutePages {
 				$steps[] = Runtime::step( 'page.trash', 'route:' . $id, array( 'post' => $post ) );
 			}
 		}
-		if ( null !== $root && ( 0 === $root || get_option( 'show_on_front' ) !== 'page' || (int) get_option( 'page_on_front' ) !== $root ) ) {
+		if ( $self->guarded_front( $mapped ) || null !== $root && ( 0 === $root || get_option( 'show_on_front' ) !== 'page' || (int) get_option( 'page_on_front' ) !== $root ) ) {
 			$steps[] = Runtime::step( 'front-page', 'front-page' );
 		}
 
@@ -231,7 +237,7 @@ final class RoutePages {
 
 	private function current( bool $fresh = false ): bool {
 		$state = $this->state( $fresh );
-		if ( $state['digest'] !== $this->digest() ) {
+		if ( $state['digest'] !== $this->digest() || $this->guarded_front( $state['pages'] ) ) {
 			return false;
 		}
 		if ( array() !== $state['pages'] ) {
@@ -315,7 +321,23 @@ final class RoutePages {
 		if ( null !== $root && $this->foreignOwner( '/', $root ) === null ) {
 			update_option( 'show_on_front', 'page' );
 			update_option( 'page_on_front', $root );
+		} elseif ( $this->guarded_front( $wanted ) ) {
+			// As core leaves it when a front page goes to the trash.
+			update_option( 'show_on_front', 'posts' );
+			update_option( 'page_on_front', 0 );
 		}
+	}
+
+	/** Whether the site's front page is the private Page of a guarded `/`. @param array<string, int> $pages */
+	private function guarded_front( array $pages ): bool {
+		foreach ( $this->routes as $id => $route ) {
+			if ( '/' === $route['pattern'] ) {
+				return 'private' === $route['status'] && isset( $pages[ $id ] )
+					&& 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $pages[ $id ];
+			}
+		}
+
+		return false;
 	}
 
 	/** A Page this app wrote for the route before the site lost its record of it. The database may ignore capitals. */
@@ -481,7 +503,10 @@ final class RoutePages {
 				'pagename' => 1,
 			)
 		);
-		if ( rawurldecode( rtrim( $path, '/' ) ?: '/' ) === $this->routes[ $route ]['pattern'] && array() === $own ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		$asked = rtrim( $path, '/' ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		// Pages of `/about` and `/home/about` both want the slug `about`, so WordPress can find either
+		// one for `/about`. An address the app has a page for is that page's.
+		if ( array() === $own && ( rawurldecode( $asked ) === $this->routes[ $route ]['pattern'] || null !== AppRouter::instance()?->templateFor( $asked ) ) ) {
 			return;
 		}
 		wp_safe_redirect( add_query_arg( urlencode_deep( array_diff_key( $query, $own ) ), home_url( AppRouter::address( $this->routes[ $route ]['pattern'] ) ) ), 301 );

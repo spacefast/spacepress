@@ -545,12 +545,31 @@ fn column_snapshot(col: &Column, schema: &Schema) -> Json {
     })
 }
 
+/// The stored fallback of a `timestamp().defaultNow()` column.
+const TIMESTAMP_NOW: &str = "1970-01-01T00:00:00.000Z";
+/// The stored fallback of a `date().defaultNow()` column.
+const DATE_NOW: &str = "1970-01-01";
+
+/// A timestamp as the runtime stores it: UTC with milliseconds.
+fn stored_timestamp(s: &str) -> String {
+    crate::bundle::timestamp_ms(s).map_or_else(|| s.to_owned(), crate::num::iso_from_epoch_ms)
+}
+
 fn sql_default(col: &Column) -> Json {
     match &col.default {
+        // MySQL refuses a default longer than its column. A timestamp is CHAR(24), so one written with an
+        // offset or more than three decimals gets the UTC form the runtime stores for it.
+        Some(DefaultKind::Value(Json::String(s)))
+            if col.ty == crate::schema::ColType::Timestamp && s.len() > TIMESTAMP_NOW.len() =>
+        {
+            stored_timestamp(s).into()
+        }
         Some(DefaultKind::Value(v)) if !v.is_null() => v.clone(),
-        // `defaultNow()` timestamps are populated by the runtime on every insert; giving the SQL column
-        // a valid ISO-8601 fallback lets forward-only migrations add required timestamp columns safely.
-        Some(DefaultKind::Now) => Json::String("1970-01-01T00:00:00.000Z".into()),
+        // `defaultNow()` columns are populated by the runtime on every insert; giving the SQL column a
+        // valid ISO-8601 fallback lets forward-only migrations add required ones safely. MySQL refuses
+        // a default longer than its column, and a date is CHAR(10).
+        Some(DefaultKind::Now) if col.ty == crate::schema::ColType::Date => Json::String(DATE_NOW.into()),
+        Some(DefaultKind::Now) => Json::String(TIMESTAMP_NOW.into()),
         _ => Json::Null,
     }
 }
@@ -1166,6 +1185,35 @@ fn legacy_revisions(doc: &Json, system: &mut bool) -> Json {
     doc
 }
 
+/// Reads a default longer than its date or timestamp column, as compilers up to 1.1.0 wrote it in
+/// `ops.json`, as the one written now. No MySQL table ever had it, because MySQL refuses it, and the
+/// runtime corrects it when it applies the file, so the two are the same column and plan nothing.
+fn legacy_date_defaults(ops: &mut Json) {
+    // Column definitions only: a `json()` column's default can hold anything, also `type` and `default`.
+    for op in ops.as_array_mut().into_iter().flatten().filter_map(Json::as_object_mut) {
+        if let Some(columns) = op.get_mut("def").and_then(|def| def.get_mut("columns")) {
+            columns
+                .as_object_mut()
+                .into_iter()
+                .flat_map(Map::values_mut)
+                .for_each(fit_date_default);
+        } else {
+            for key in ["def", "from", "to"] {
+                op.get_mut(key).into_iter().for_each(fit_date_default);
+            }
+        }
+    }
+}
+
+fn fit_date_default(column: &mut Json) {
+    let fits = match (column["type"].as_str(), &column["default"]) {
+        (Some("date"), Json::String(s)) if s == TIMESTAMP_NOW => DATE_NOW.to_owned(),
+        (Some("timestamp"), Json::String(s)) if s.len() > TIMESTAMP_NOW.len() => stored_timestamp(s),
+        _ => return,
+    };
+    column["default"] = fits.into();
+}
+
 /// Adds `items` missing from the table metadata list `key`.
 fn list_add(obj: &mut Map, key: &str, items: &Json) {
     let mut arr = obj.get(key).and_then(Json::as_array).cloned().unwrap_or_default();
@@ -1216,11 +1264,24 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
     let mut sorted: Vec<&(String, Json)> = entries.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // A host can pass a history, so an entry can be anything, such as the file's text.
+    if let Some((id, _)) = sorted.iter().find(|(_, doc)| !doc.is_object()) {
+        return Err(
+            Diag::new(Span::NONE, format!("migration `{id}/ops.json` isn't a JSON object"))
+                .help("pass each migration as its parsed `ops.json`, not as text")
+                .code(Code::Schema),
+        );
+    }
+
     // A site deployed by a pre-release compiler keys its revisions table as that compiler named it.
     let mut system = false;
     let current: Vec<(String, Json)> = sorted
         .iter()
-        .map(|(id, doc)| (id.clone(), legacy_revisions(doc, &mut system)))
+        .map(|(id, doc)| {
+            let mut doc = legacy_revisions(doc, &mut system);
+            legacy_date_defaults(&mut doc["ops"]);
+            (id.clone(), doc)
+        })
         .collect();
     let sorted: Vec<&(String, Json)> = current.iter().collect();
 
@@ -1248,6 +1309,23 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
         };
         for op in ops {
             let kind = op["op"].as_str().unwrap_or("");
+            // The steps below and the plan change tables and columns in place, so each must be an object.
+            let columns = |v: &Json| v.as_object().is_some_and(|c| c.values().all(Json::is_object));
+            let malformed = match kind {
+                "createTable" if !columns(&op["def"]["columns"]) => Some("def.columns"),
+                "addColumn" if !op["def"].is_object() => Some("def"),
+                "modifyColumn" | "unretireColumn" if !op["to"].is_object() => Some("to"),
+                "updateTableMeta" if !op["meta"].get("columns").is_none_or(columns) => Some("meta.columns"),
+                _ => None,
+            };
+            if let Some(part) = malformed {
+                return Err(Diag::new(
+                    Span::NONE,
+                    format!("migration `{id}/ops.json` has a `{kind}` step whose `{part}` isn't a definition"),
+                )
+                .help("pass each migration as the `ops.json` the compiler wrote, unchanged")
+                .code(Code::Schema));
+            }
             match kind {
                 "createTable" => {
                     let t = op["table"].as_str().unwrap_or("").to_string();
@@ -1309,7 +1387,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     };
-                    let cols = table_def["columns"].as_object_mut().expect("table columns object");
+                    let cols = table_def["columns"].as_object_mut().expect("checked when stored");
                     if cols.contains_key(&col) {
                         let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
@@ -1344,7 +1422,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     };
-                    let cols = table_def["columns"].as_object_mut().expect("table columns object");
+                    let cols = table_def["columns"].as_object_mut().expect("checked when stored");
                     let Some(current) = cols.get(&col) else {
                         let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
@@ -1492,6 +1570,17 @@ pub fn plan_forward_only(
     next: &Json,
     existing_ids: &[String],
 ) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
+    plan_forward_only_at(prev, next, existing_ids, &|_, _| Span::NONE)
+}
+
+/// [`plan_forward_only`] with `locate`, which gives where a table, or one of its columns, is declared,
+/// for the error.
+pub(crate) fn plan_forward_only_at(
+    prev: &FoldedState,
+    next: &Json,
+    existing_ids: &[String],
+    locate: &dyn Fn(&str, Option<&str>) -> Span,
+) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
     let prev_t = folded_sql_tables(prev);
     let next_t = tables(next);
     let empty = Map::new();
@@ -1518,7 +1607,7 @@ pub fn plan_forward_only(
                 "give the new table a distinct `storageName`"
             };
             return Err(Diag::new(
-                Span::NONE,
+                locate(t, None),
                 format!(
                     "table `{t}` was retired in {where_retired} and is still recorded as retired in the migration ledger"
                 ),
@@ -1625,7 +1714,7 @@ pub fn plan_forward_only(
                     if let Some(old_col) = retired_for_table.and_then(|m| m.get(k)) {
                         if fits(old_col, c).is_some() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "column `{t}.{k}` was retired in an earlier migration with an incompatible type ({} -> {})",
                                     column_sql(k, old_col),
@@ -1639,7 +1728,7 @@ pub fn plan_forward_only(
                         }
                         if required && c["default"].is_null() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "cannot restore retired column `{t}.{k}` as required without a literal default"
                                 ),
@@ -1658,7 +1747,7 @@ pub fn plan_forward_only(
                     }
                     if required && c["default"].is_null() {
                         return Err(Diag::new(
-                            Span::NONE,
+                            locate(t, Some(k)),
                             format!(
                                 "cannot add required column `{t}.{k}` without a literal default in a forward-only migration"
                             ),
@@ -1678,7 +1767,7 @@ pub fn plan_forward_only(
                     if psql != sql {
                         if fits(prev_col, c).is_some() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "narrowing `{t}.{k}` from `{psql}` to `{sql}` can lose or corrupt existing data and is refused by forward-only migrations"
                                 ),
@@ -1689,7 +1778,7 @@ pub fn plan_forward_only(
                         let tightens = required && prev_col["notNull"] != true;
                         if tightens && c["default"].is_null() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "making `{t}.{k}` required without a literal default is refused by forward-only migrations"
                                 ),
@@ -2302,6 +2391,81 @@ mod tests {
             "{}",
             m3.sql
         );
+    }
+
+    /// MySQL refuses a default longer than its column: a date is CHAR(10), a timestamp CHAR(24).
+    #[test]
+    fn default_now_fits_its_column_and_an_earlier_migration_plans_nothing() {
+        use crate::schema::{ColType, Column};
+        let now = |ty| {
+            let mut c = Column::new("at", ty);
+            c.not_null = true;
+            c.default = Some(DefaultKind::Now);
+            json!(sql_default(&c))
+        };
+        let mut day = col("date");
+        day["notNull"] = json!(true);
+        day["default"] = now(ColType::Date);
+        assert_eq!(column_sql("at", &day), "`at` CHAR(10) DEFAULT '1970-01-01' NOT NULL");
+        assert_eq!(now(ColType::Timestamp), json!("1970-01-01T00:00:00.000Z"));
+
+        // The ledger an earlier compiler wrote holds the timestamp form.
+        let with = |day: &Json| {
+            snap(json!({ "items": { "editor": false, "drafts": false, "columns": { "id": id(), "day": day } } }))
+        };
+        let mut earlier = day.clone();
+        earlier["default"] = now(ColType::Timestamp);
+        let mut history = Vec::new();
+        apply_step(&mut history, &with(&earlier)).unwrap().unwrap();
+        assert!(history[0].1.to_string().contains("1970-01-01T00:00:00.000Z"));
+        assert!(apply_step(&mut history, &with(&day)).unwrap().is_none());
+    }
+
+    /// A `json()` default that looks like a date column's definition is data: it stays, and plans nothing.
+    #[test]
+    fn a_json_default_that_resembles_a_date_column_plans_nothing() {
+        let mut meta = col("json");
+        meta["default"] = json!({
+            "type": "timestamp",
+            "default": "2026-01-31T09:00:00+02:00",
+            "columns": { "day": { "type": "date", "default": TIMESTAMP_NOW } },
+        });
+        let first =
+            snap(json!({ "items": { "editor": false, "drafts": false, "columns": { "id": id(), "meta": meta } } }));
+        let mut history = Vec::new();
+        apply_step(&mut history, &first).unwrap().unwrap();
+        assert!(apply_step(&mut history, &first).unwrap().is_none());
+        // Added to a table that exists, too.
+        let mut more = first.clone();
+        more["tables"]["items"]["columns"]["extra"] = meta;
+        apply_step(&mut history, &more).unwrap().unwrap();
+        assert!(apply_step(&mut history, &more).unwrap().is_none());
+    }
+
+    /// A longer spelling than the column holds is written in its stored form; one that fits is left
+    /// as committed migrations have it.
+    #[test]
+    fn a_timestamp_default_fits_its_column() {
+        let mut c = crate::schema::Column::new("at", crate::schema::ColType::Timestamp);
+        for (written, stored) in [
+            ("2026-01-31T09:00:00+02:00", "2026-01-31T07:00:00.000Z"),
+            ("2026-01-31T09:00:00.123456Z", "2026-01-31T09:00:00.123Z"),
+            ("2026-01-31T09:00:00Z", "2026-01-31T09:00:00Z"),
+        ] {
+            c.default = Some(DefaultKind::Value(json!(written)));
+            assert_eq!(sql_default(&c), json!(stored));
+
+            // A project that committed the longer spelling plans nothing.
+            let with = |default: &str| {
+                let mut at = col("timestamp");
+                at["default"] = json!(default);
+                snap(json!({ "items": { "editor": false, "drafts": false, "columns": { "id": id(), "at": at } } }))
+            };
+            let mut history = Vec::new();
+            apply_step(&mut history, &with(written)).unwrap().unwrap();
+            assert!(history[0].1.to_string().contains(written));
+            assert!(apply_step(&mut history, &with(stored)).unwrap().is_none(), "{written}");
+        }
     }
 
     #[test]

@@ -1006,7 +1006,7 @@ pub(super) fn register(
                 } else if name == "template" {
                     "move the template’s header and footer into layout.tsx, then remove `export const template`"
                         .to_string()
-                } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !path.ends_with("route.ts") {
                     "move components into sp/components/ (or a `_private` folder) and import them".to_string()
                 } else {
                     format!(
@@ -1100,6 +1100,7 @@ pub(super) fn register(
             _ => {}
         }
         if let Some(meta) = exports.get("metadata") {
+            let span = export_at(program, *module, "metadata");
             match meta {
                 Value::Closure(c) => {
                     file.metadata = Some(serde_json::Value::Null);
@@ -1265,7 +1266,7 @@ pub(super) fn register(
                 );
             }
         }
-        for method in app::METHODS {
+        for method in app::METHODS.iter().filter(|method| allowed.contains(method)) {
             match exports.get(*method) {
                 Some(Value::Closure(c)) => {
                     file.methods.insert(method.to_string(), String::new());
@@ -1294,7 +1295,7 @@ pub(super) fn register(
         if handler && file.methods.is_empty() {
             diagnostics.push(
                 Diag::new(span, format!("{path} exports no HTTP handler"))
-                    .help("export `GET`, `POST`, `PUT`, `PATCH` or `DELETE`")
+                    .help("export `GET`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`")
                     .phase(crate::diag::Code::Schema),
             );
         }
@@ -1726,10 +1727,11 @@ const OPEN_GRAPH: &[&str] = &[
     "imageType",
     "video",
     "videoType",
+    "url",
 ];
 /// Open Graph's pixel sizes: whole numbers.
 const OPEN_GRAPH_NUMBERS: &[&str] = &["imageWidth", "imageHeight", "videoWidth", "videoHeight"];
-const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
+const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType?, url? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
 const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "imageAlt"];
 const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, imageAlt? }, each a string";
 const ROBOTS_SHAPE: &str =
@@ -1744,6 +1746,30 @@ const STRATEGIES: &[&str] = &["blocking", "defer", "async"];
 /** A script a page loads: a path on this site, or an https:// URL. */
 fn script_src(src: &str) -> bool {
     (src.starts_with('/') && !src.starts_with("//")) || src.starts_with("https://")
+}
+
+/// A page's address: a path on this site, or an http(s) URL with a valid host. `AppRouter::page_url()`
+/// is the same rule for computed metadata; tests/fixtures/page-urls.json holds both to it.
+fn page_url(url: &str) -> bool {
+    // WordPress's `esc_url` drops or rewrites these, and the printed URL would name another page.
+    let lower = url.to_ascii_lowercase();
+    if url.contains(|c: char| c.is_ascii_control() || "\"<>\\^`{}".contains(c))
+        || ["%0a", "%0d", ";//"].iter().any(|part| lower.contains(part))
+    {
+        return false;
+    }
+    if let Some(path) = url.strip_prefix('/') {
+        return !path.starts_with('/');
+    }
+    // No user name or password: the page's visitors would read them.
+    lower
+        .strip_prefix("https://")
+        .or(lower.strip_prefix("http://"))
+        .is_some_and(|rest| {
+            !rest.starts_with('/')
+                && !rest.split(['/', '?', '#']).next().unwrap_or_default().contains('@')
+                && url::Url::parse(url).is_ok()
+        })
 }
 
 fn asset_ref(file: &str) -> serde_json::Value {
@@ -1894,6 +1920,14 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 }
                 serde_json::Value::Object(robots)
             }
+            ("openGraph", Value::Object(g)) if matches!(g.borrow().get("url"), Some(Value::Str(url)) if !page_url(url)) =>
+            {
+                return Err(Diag::new(
+                    span,
+                    "`metadata.openGraph.url` must be a path on this site (`/about/`) or an http(s) URL",
+                )
+                .help(HELP));
+            }
             ("openGraph", Value::Object(g)) => strings(
                 g,
                 OPEN_GRAPH,
@@ -2033,5 +2067,19 @@ pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
                 .insert(method.clone(), name.to_string());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_page_url_is_a_path_or_an_http_url_with_a_host() {
+        let urls: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/page-urls.json")).unwrap();
+        for (list, expected) in [("accepted", true), ("refused", false)] {
+            for url in urls[list].as_array().unwrap() {
+                assert_eq!(super::page_url(url.as_str().unwrap()), expected, "{url}");
+            }
+        }
     }
 }

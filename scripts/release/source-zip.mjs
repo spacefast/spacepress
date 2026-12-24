@@ -40,8 +40,7 @@ export function includeSourcePath(name) {
       'packages/ui/src/index.mjs',
       'types/spacepress/stubs/app.mjs',
     ].includes(name) ||
-    name.startsWith('crates/oxc-browserslist/') ||
-    name.startsWith('crates/spacepress-css/') ||
+    name.startsWith('crates/') ||
     // Declarations embedded by build.rs (`embed_editor_types`) for `spacepress check`.
     /^types\/spacepress\/[^/]+\.d\.ts$/.test(name) ||
     /^packages\/client\/src\/[^/]+\.d\.ts$/.test(name) ||

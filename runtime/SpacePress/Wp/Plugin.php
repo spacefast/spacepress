@@ -276,6 +276,7 @@ final class Plugin {
 		Feeds::register( $this );
 		add_action( 'init', array( \SpacePress\Render\CollectionLoop::class, 'register' ), 5 );
 		KindUrls::register( $this );
+		Listings::register( $this );
 		// Before the twins: `/.well-known/agent-skills/<slug>/SKILL.md` is a skill, never a twin path.
 		$skills = $this->schema->raw()['agentSkills'] ?? null;
 		if ( is_string( $skills ) && $this->schema->hasCollection( $skills ) ) {
@@ -354,6 +355,8 @@ final class Plugin {
 
 	private function register_editor_save(): void {
 		add_filter( 'pre_wp_unique_post_slug', array( EditorSave::class, 'uniqueSlug' ), PHP_INT_MAX, 5 );
+		// First, so EditorSave and other plugins see the text that will be stored.
+		add_filter( 'wp_insert_post_data', array( WpPostStore::class, 'keep_unedited' ), PHP_INT_MIN, 3 );
 		add_filter( 'wp_insert_post_data', array( EditorSave::class, 'begin' ), PHP_INT_MAX, 4 );
 		// Learn the newly inserted post ID on transition_post_status (before status/save hooks can run
 		// nested writes) without reacting to unrelated clean_post_cache() events from metadata hooks.

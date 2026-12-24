@@ -50,6 +50,15 @@ test("table relations use the generated client, SQL joins and the target's acces
   await editor.fieldTeams.delete(team.id);
 });
 
+test("a date field with defaultNow() installs on MySQL and stores the day", async () => {
+  const before = new Date().toISOString().slice(0, 10);
+  const team = await ok("POST", "/field_teams", { as: "editor", body: { name: `Dated ${run}` } });
+  assert.ok([before, new Date().toISOString().slice(0, 10)].includes(team.foundedOn), JSON.stringify(team));
+  assert.deepEqual(sql(`SELECT foundedOn FROM wp_sp_field_teams WHERE id = ${team.id}`), [{ foundedOn: team.foundedOn }]);
+  const [column] = sql("SELECT COLUMN_DEFAULT AS d FROM information_schema.COLUMNS WHERE TABLE_NAME = 'wp_sp_field_teams' AND COLUMN_NAME = 'foundedOn'");
+  assert.equal(column.d.replaceAll("'", ""), "1970-01-01");
+});
+
 test("unique() maps to 409 with a pointer: the meta check on posts, SQL UNIQUE on tables", async () => {
   // authors.email is unique meta on a post-backed collection: no SQL constraint exists, the store checks.
   first("insert", "authors", JSON.stringify({ name: "U1", email: `u-${run}@example.test` }));
@@ -94,8 +103,8 @@ test("a trusted conditional table update preserves a competing commit", () => {
   assert.deepEqual(result, [[], `winner-${run}@example.test`]);
 });
 
-test("an empty trusted conditional update returns a signup committed after the snapshot", () => {
-  const signup = first("insert", "signups", JSON.stringify({ email: `snapshot-${run}@example.test` }))[0];
+for (const check of [0, 1]) test(`an empty trusted conditional update of a signup committed after the snapshot, snapshot check ${check ? "on" : "off"}`, () => {
+  const signup = first("insert", "signups", JSON.stringify({ email: `snapshot-${check}-${run}@example.test` }))[0];
   const result = wpJson(`
     $db = \\SpacePress\\db();
     $schema = $db->schema();
@@ -107,17 +116,24 @@ test("an empty trusted conditional update returns a signup committed after the s
     if (false === $GLOBALS['wpdb']->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')) {
       throw new RuntimeException('Could not set the transaction isolation level.');
     }
+    // Only MariaDB 11.4.2 and later read the second assignment.
+    $GLOBALS['wpdb']->query('SET @sp_test = 1 /*M!110402 , SESSION innodb_snapshot_isolation = ${check} */');
+    try {
     $emails = $db->transaction(function () use ($db, $other) {
       $seen = $db->findFirst('signups', ['where' => ['id' => ${signup.id}]]);
-      if ($seen['email'] !== 'snapshot-${run}@example.test') throw new RuntimeException('Could not establish the transaction snapshot.');
-      [$inserted] = $other->insert('signups', ['email' => 'arrived-${run}@example.test'], true);
+      if ($seen['email'] !== 'snapshot-${check}-${run}@example.test') throw new RuntimeException('Could not establish the transaction snapshot.');
+      [$inserted] = $other->insert('signups', ['email' => 'arrived-${check}-${run}@example.test'], true);
       $rows = $db->update('signups', [], ['id' => $inserted['id'], 'email' => $inserted['email']], true);
       return array_column($rows, 'email');
     });
-    echo wp_json_encode($emails);
+    } catch (\\SpacePress\\HttpError $e) {
+      $emails = $e->errorCode;
+    }
+    echo wp_json_encode([$emails, (int) $GLOBALS['wpdb']->get_var("SELECT /*M!110402 @@innodb_snapshot_isolation + */ 0")]);
   `);
 
-  assert.deepEqual(result, [`arrived-${run}@example.test`]);
+  // result[1]: whether this server made the check. Without it the row comes back; with it nothing is written.
+  assert.deepEqual(result, result[1] === 1 ? ["conflict", 1] : [[`arrived-${check}-${run}@example.test`], 0]);
 });
 
 test("unique fields, filtered references and restrictive deletes hide competing rows on both REST surfaces", async () => {

@@ -225,7 +225,8 @@ final class EditableTsx {
 		// A component can test a prop (`label === "sale"`) or use it as a key (`ICONS[label]`), which a
 		// marked value never matches. Show only those without marks.
 		$html = $render( $fields );
-		if ( null !== $html && Blocks::unmark( $html ) === $plain ) {
+		$bare = Blocks::unmark( $plain );
+		if ( null !== $html && Blocks::unmark( $html ) === $bare ) {
 			return $html;
 		}
 		$known = array_filter( $fields, static fn ( array $field ): bool => empty( $field['added'] ) && ( empty( $field['prop'] ) || ! isset( $field['on'] ) ) );
@@ -233,10 +234,9 @@ final class EditableTsx {
 			// On a page that differs with every render nothing tells which they are.
 			return $render( $known ) ?? $plain;
 		}
-		$left  = self::MARK_RENDERS;
 		$marks = array();
 		$html  = $plain;
-		self::add_marks( $render, $plain, array_filter( array( $known, array_diff_key( $fields, $known ) ) ), $marks, $html, $left );
+		self::add_marks( $render, $bare, array_filter( array( $known, array_diff_key( $fields, $known ) ) ), $marks, $html, self::mark_budget() );
 
 		return $html;
 	}
@@ -246,11 +246,12 @@ final class EditableTsx {
 	 *
 	 * @param ?string     $plain The page without marks, or null when every render that works will do.
 	 * @param list<array> $queue Groups of fields.
+	 * @param callable    $more  Whether another render may be spent.
 	 * @return array The fields that change the page by themselves.
 	 */
-	private static function add_marks( callable $render, ?string $plain, array $queue, array &$marks, string &$html, int &$left ): array {
+	private static function add_marks( callable $render, ?string $plain, array $queue, array &$marks, string &$html, callable $more ): array {
 		$tested = array();
-		for ( ; $left > 0 && array() !== $queue; --$left ) {
+		while ( array() !== $queue && $more() ) {
 			$group = array_shift( $queue );
 			$next  = $render( $marks + $group );
 			if ( null !== $next && ( null === $plain || Blocks::unmark( $next ) === $plain ) ) {
@@ -264,6 +265,18 @@ final class EditableTsx {
 		}
 
 		return $tested;
+	}
+
+	/** Says, once per render, whether it may be spent. */
+	private static function mark_budget(): callable {
+		$used = 0;
+		$end  = microtime( true ) + self::MARK_SECONDS;
+
+		return static function () use ( &$used, $end ): bool {
+			++$used;
+
+			return $used <= self::MARK_RENDERS || ( $used <= self::MARK_RENDERS_FAST && microtime( true ) < $end );
+		};
 	}
 
 	/** @return list<array> */

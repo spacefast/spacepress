@@ -40,8 +40,10 @@ trait ComponentTexts {
 	private const PAGE_PARAM = 'sp_page';
 	/** Every record has this title. A file's own name can tell what it holds, so an answer adds it. */
 	private const TEXT_TITLE = 'Shared content';
-	/** Renders spent on finding text that a component tests instead of showing. */
-	private const MARK_RENDERS = 16;
+	/** Renders spent on finding text that a component tests instead of showing. A fast page gets more. */
+	private const MARK_RENDERS      = 16;
+	private const MARK_RENDERS_FAST = 96;
+	private const MARK_SECONDS      = 1;
 	/** What a search of these documents may be ordered by: nothing that depends on a hidden text. */
 	private const ORDERS = array( 'date', 'post_date', 'modified', 'post_modified', 'title', 'post_title', 'name', 'post_name', 'author', 'post_author', 'ID', 'menu_order', 'post__in' );
 	/** Seconds to spend on what the other pages show, and on whether they allow a read or a save. */
@@ -298,12 +300,14 @@ trait ComponentTexts {
 		$text      = static fn ( array $field ): bool => empty( $field['prop'] ) && empty( $field['added'] );
 		$html      = $plain;
 		$marks     = array();
-		$left      = self::MARK_RENDERS;
+		$more      = self::mark_budget();
+		// A text can hold a character that marks are made of.
+		$bare = Blocks::unmark( $plain );
 		// Code can test a text or use it as a key, which a marked one never matches. Leave those out.
 		$texts = array_filter( $specs, $text ) + array_filter( $page['fields'], $text );
 		$next  = array() === $texts ? $plain : $render( $texts );
 		// A page can differ on every render. Then its texts only have to render, and its props get no mark.
-		$same = null !== $next && Blocks::unmark( $next ) === $plain || $render( array() ) === $plain ? $plain : null;
+		$same = null !== $next && Blocks::unmark( $next ) === $bare || $render( array() ) === $plain ? $bare : null;
 		if ( null !== $next && ( null === $same || Blocks::unmark( $next ) === $same ) ) {
 			$html  = $next;
 			$marks = $texts;
@@ -311,12 +315,12 @@ trait ComponentTexts {
 		}
 		$tested = array();
 		if ( null === $same ) {
-			self::add_marks( $render, null, self::halves( $texts ), $marks, $html, $left );
+			self::add_marks( $render, null, self::halves( $texts ), $marks, $html, $more );
 		} else {
 			// The props first: untested ones take one render, and a search through many texts takes them all.
-			$tested = self::add_marks( $render, $same, array_filter( array( array_filter( $specs, $prop ), ...self::halves( $texts ) ) ), $marks, $html, $left );
+			$tested = self::add_marks( $render, $same, array_filter( array( array_filter( $specs, $prop ), ...self::halves( $texts ) ) ), $marks, $html, $more );
 			// Last, the page's own props, only for their place on it.
-			$tested += self::add_marks( $render, $same, array_filter( array( array_filter( $page['fields'], static fn ( array $field ): bool => ! $text( $field ) ) ) ), $marks, $html, $left );
+			$tested += self::add_marks( $render, $same, array_filter( array( array_filter( $page['fields'], static fn ( array $field ): bool => ! $text( $field ) ) ) ), $marks, $html, $more );
 		}
 		$shown  = array();
 		$filled = array();

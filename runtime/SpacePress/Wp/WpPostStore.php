@@ -169,7 +169,7 @@ final class WpPostStore implements Store {
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( $this->sqlVisibility ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$spec   = $this->schema->collection( $collection );
-			$native = ( $spec['native'] ?? false ) ? NativePosts::readGuard( $this->db, $viewer ) : null;
+			$native = ( $spec['native'] ?? false ) ? NativePosts::readGuard( $spec['wp']['postType'], $viewer ) : null;
 			$guard  = $this->password_guard( $collection, $viewer, $spec, $this->sqlScope[ $collection ] ?? false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 			return null === $native ? array( $guard ) : array( $native, $guard );
@@ -195,7 +195,7 @@ final class WpPostStore implements Store {
 		// WordPress's own posts: an unpublished post is read only by whom core lets read it (its author,
 		// editors), whatever the app's rule says; the rule can only narrow that.
 		if ( $spec['native'] ?? false ) {
-			$native = NativePosts::readGuard( $this->db, $viewer );
+			$native = NativePosts::readGuard( $spec['wp']['postType'], $viewer );
 			if ( null !== $native ) {
 				return $this->visibility[ $key ] = array( $native, ...$this->password_guards( $collection, $viewer, $spec, $forSelect ) ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 			}
@@ -1040,10 +1040,9 @@ final class WpPostStore implements Store {
 		$prevStatus = get_post_meta( $id, '_wp_trash_meta_status', true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$untrashed  = $this->db->core(
 			static function () use ( $id, $prevStatus ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$filter = static fn ( string $newStatus, int $postId, string $previous ): string => $postId === $id && is_string( $prevStatus ) && '' !== $prevStatus // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				? $prevStatus // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				: ( $postId === $id && '' !== $previous ? $previous : $newStatus ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				return Hooks::with( 'wp_untrash_post_status', $filter, PHP_INT_MAX, 3, static fn () => wp_untrash_post( $id ) );
+				// Last, whatever another filter chose: the status on record, or draft without one.
+				$filter = static fn ( string $status, int $post ): string => $post !== $id ? $status : ( is_string( $prevStatus ) && '' !== $prevStatus ? $prevStatus : 'draft' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing PHP variable name. Two variables.
+				return Hooks::with( 'wp_untrash_post_status', $filter, PHP_INT_MAX, 2, static fn () => wp_untrash_post( $id ) );
 			}
 		);
 		clean_post_cache( $id );

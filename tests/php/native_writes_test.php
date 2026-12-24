@@ -5,8 +5,8 @@ declare(strict_types=1);
 /*
  * Writes to WordPress's own posts and pages through SpacePress's API and its actions, where the app's
  * rules let every signed-in user write: each still needs WordPress's capabilities for that post type,
- * whichever of the two the app extends, in whatever order (tests/compiler.rs
- * `native_writes_need_wordpress_capabilities` builds the apps).
+ * whichever of the two the app extends, in whatever order. So does reading what isn't published
+ * (tests/compiler.rs `native_writes_need_wordpress_capabilities` builds the apps).
  *
  *   php tests/php/native_writes_test.php <wp-content dir> [report]
  */
@@ -14,7 +14,7 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-$site  = wpSite( 'native-writes', array( 'wpContent' => $argv[1], 'users' => array( 'sub' => 'subscriber', 'au' => 'author', 'ed' => 'editor' ) ) );
+$site  = wpSite( 'native-writes', array( 'wpContent' => $argv[1], 'users' => array( 'sub' => 'subscriber', 'au' => 'author', 'ed' => 'editor', 'co' => 'contributor', 'pages' => 'subscriber', 'posts' => 'subscriber' ) ) );
 $types = array_intersect_key( array( 'pages' => 'page', 'posts' => 'post' ), $site->plugin()->schema->collections() );
 $count = static fn ( string $type ): int => (int) $site->scalar( "SELECT COUNT(*) FROM {prefix}posts WHERE post_type = ? AND post_status IN ('draft','publish')", array( $type ) );
 $seen  = array();
@@ -69,6 +69,55 @@ foreach ( $types as $kind => $type ) {
 	eq( "a subscriber writes no $kind", $seen[ $kind ]['sub'], array() );
 	eq( "an author writes what WordPress lets them of $kind", $seen[ $kind ]['au'], 'post' === $type ? array_slice( $every, 0, 7 ) : array() );
 	eq( "an editor writes $kind", $seen[ $kind ]['ed'], $every );
+}
+// Others' drafts and private records are for whoever has the capabilities of that very type, as on a site without rules.
+foreach ( array( 'pages', 'posts' ) as $who ) {
+	foreach ( array( "edit_$who", "edit_others_$who", "edit_published_$who", "edit_private_$who", "read_private_$who" ) as $cap ) {
+		get_userdata( $site->userId( $who ) )->add_cap( $cap );
+	}
+}
+foreach ( $types as $kind => $type ) {
+	wp_set_current_user( 1 );
+	$others = array_map( static fn ( string $status ): int => wp_insert_post( array( 'post_type' => $type, 'post_title' => "Kept $status", 'post_status' => $status ) ), array( 'draft', 'pending', 'private' ) );
+	foreach ( array( 'pages', 'posts', 'sub', 'ed' ) as $who ) {
+		$site->actAs( $who );
+		$opened  = array_values( array_filter( $others, static fn ( int $id ): bool => 200 === rest_do_request( new WP_REST_Request( 'GET', "/wp/v2/$kind/$id" ) )->get_status() ) );
+		$request = new WP_REST_Request( 'GET', "/wp/v2/$kind" );
+		$request->set_query_params( array( 'status' => array( 'draft', 'pending', 'private' ), 'include' => $others, 'orderby' => 'id', 'order' => 'asc' ) );
+		$answer = rest_do_request( $request );
+		$theirs = $kind === $who || 'ed' === $who ? $others : array();
+		eq( "$who reads others' unpublished $kind" . ( array() === $theirs ? ' not' : '' ), array( $opened, 200 === $answer->get_status() ? array_column( $answer->get_data(), 'id' ) : array() ), array( $theirs, $theirs ) );
+	}
+	wp_set_current_user( 0 );
+}
+// Their own are for whoever wrote them, as WordPress's `read_post` says, whatever else they may do with that type.
+global $wp_rewrite;
+$wp_rewrite->set_permalink_structure( '/%postname%/' );
+flush_rewrite_rules( false );
+$site->startServer( 2 );
+$filter = array( \SpacePress\Wp\CoreAccess::class, 'mapMetaCap' );
+foreach ( $types as $kind => $type ) {
+	foreach ( array( 'sub', 'co', 'au', 'ed' ) as $who ) {
+		wp_set_current_user( 1 );
+		$own = array();
+		foreach ( array( 'draft', 'pending', 'private' ) as $status ) {
+			$own[ $status ] = wp_insert_post( array( 'post_type' => $type, 'post_title' => "Owned $who $status", 'post_name' => "owned-$kind-$who-$status", 'post_status' => $status, 'post_author' => $site->userId( $who ) ) );
+		}
+		$site->actAs( $who );
+		remove_filter( 'map_meta_cap', $filter, 10 );
+		$core = array_values( array_filter( $own, static fn ( int $id ): bool => current_user_can( 'read_post', $id ) ) );
+		add_filter( 'map_meta_cap', $filter, 10, 4 );
+		$opened = array_values( array_filter( $own, static fn ( int $id ): bool => 200 === rest_do_request( new WP_REST_Request( 'GET', "/wp/v2/$kind/$id" ) )->get_status() ) );
+		$viewer = \SpacePress\Wp\CoreAccess::viewer();
+		wp_set_current_user( 0 );
+		$mine   = array( 'where' => array( 'id' => array( 'in' => array_values( $own ) ) ), 'orderBy' => array( 'id' => 'asc' ) );
+		$listed = array_column( \SpacePress\db()->findMany( $kind, $mine, $viewer ), 'id' );
+		$found  = array_column( \SpacePress\db()->findMany( $kind, $mine + array( 'search' => "owned $who" ), $viewer ), 'id' );
+		eq( "$who reads their own unpublished $kind as in WordPress: alone, listed, found, counted", array( $opened, $listed, $found, \SpacePress\db()->count( $kind, $mine['where'], $viewer ) ), array( $core, $core, $core, count( $core ) ) );
+		eq( "$who has all three", $core, array_values( $own ) );
+		$page = wpHttp( $site->url() . "/owned-$kind-$who-private/", headers: $site->browserSession( $who ) );
+		eq( "$who opens their private one of $kind at its address, and a visitor doesn't", array( $page['status'], str_contains( $page['body'], "Owned $who private" ), wpHttp( $site->url() . "/owned-$kind-$who-private/" )['status'] ), array( 200, true, 404 ) );
+	}
 }
 // The app's own code, with no user, is trusted.
 $id = \SpacePress\db()->insert( array_key_first( $types ), array( 'title' => 'By the app', 'status' => 'published' ), true )[0]['id'];

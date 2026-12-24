@@ -165,102 +165,124 @@ foreach ( $types as $kind => $type ) {
 	eq( "an editor deletes $kind for good", array_keys( $purged[ $kind ]['ed'] ), $all );
 }
 
-$kind = array_key_first( $types );
-$type = $types[ $kind ];
-// With a rule that covers only some rows, the ones it covers can be restored.
-foreach ( array( 'Trashed' => 'publish', 'Kept away' => 'trash' ) as $title => $expected ) {
-	$id = $make( $type, 'publish', 'ed' );
-	wp_update_post( array( 'ID' => $id, 'post_title' => $title ) );
-	$db->delete( $kind, array( 'id' => $id ) );
-	$site->call( 'POST', "/$kind/$id/restore", null, 'ed' );
-	eq( "a restore rule with a filter still decides: $title", $status( $id ), $expected );
-}
-
-// Who may change a post but not delete it can't take it out of the trash either, also not with a file push.
-foreach ( array( 'delete_', 'delete_others_', 'delete_published_', 'delete_private_' ) as $cap ) {
-	get_userdata( $site->userId( 'keeper' ) )->add_cap( "$cap{$type}s", false );
-}
-$ways = array(
-	'the API'     => static fn ( int $id ): array => $site->call( 'POST', "/$kind/$id/restore", null, 'keeper' ),
-	'a purge'     => static fn ( int $id ): array => $site->call( 'DELETE', "/$kind/$id/purge", null, 'keeper' ),
-	'a file push' => static fn ( int $id ): array => $site->call( 'POST', "/sync/$kind", array( 'record' => array( 'uid' => (string) get_post_meta( $id, \SpacePress\Wp\WpPostStore::UID_META, true ), 'fields' => array( 'title' => 'Pushed', 'status' => 'draft' ), 'body' => 'Text' ), 'expect' => 'absent' ), 'keeper' ),
-);
-foreach ( $ways as $way => $restore ) {
-	$id = $make( $type, 'draft', 'keeper' );
-	$db->delete( $kind, array( 'id' => $id ) );
-	eq( "an editor who may not delete can't restore or purge: $way", array( $restore( $id )[0], $status( $id ) ), array( 403, 'trash' ) );
-}
-
-// Several at once: one the user may not delete keeps them all.
-$bulk = static function ( ?string $who ) use ( $site, $db, $kind, $type, $make, $status ): array {
-	$ids = array( $make( $type, 'publish', 'au' ), $make( $type, 'publish', null ), $make( $type, 'draft', 'au' ) );
-	$db->delete( $kind, array( 'id' => $ids[2] ) );
-	$site->actAs( $who );
-	$viewer = null === $who ? null : \SpacePress\Wp\CoreAccess::viewer();
-	try {
-		$db->transaction( static fn (): ?array => $db->purge( $kind, array( 'id' => array( 'in' => $ids ) ), false, $viewer ) );
-	} catch ( \SpacePress\HttpError ) {
-		$viewer = null;
-	}
-	wp_set_current_user( 0 );
-	return array_map( $status, $ids );
-};
-$kept = array( 'publish', 'publish', 'trash' );
-$none = array( 'gone', 'gone', 'gone' );
-eq( 'a purge of several asks about each', array( $bulk( 'sub' ), $bulk( 'au' ), $bulk( 'ed' ), $bulk( null ) ), array( $kept, $kept, $none, $none ) );
-
-// What a deleted topic took along comes back with it, or nothing does.
-$family = static function ( ?string $who ) use ( $site, $db, $kind, $type, $make, $status ): array {
-	$topic = $db->insert( 'topics', array( 'name' => 'Topic' ), true )[0]['id'];
-	$ids   = array( $make( $type, 'publish', null ), $make( $type, 'draft', null ) );
-	foreach ( $ids as $id ) {
-		$db->update( $kind, array( 'topic' => $topic ), array( 'id' => $id ) );
-	}
-	$db->delete( 'topics', array( 'id' => $topic ) );
-	$gone = array_map( $status, $ids );
-	if ( null === $who ) {
-		$db->restore( 'topics', array( 'id' => $topic ) );
-	} else {
-		$site->call( 'POST', "/topics/$topic/restore", null, $who );
-	}
-	return array( $gone, null !== $db->findFirst( 'topics', array( 'where' => array( 'id' => $topic ) ) ), array_map( $status, $ids ) );
-};
-// A topic doesn't go for good while posts belong to it: to a user's purge they are in the way, trashed or not.
-$end = static function ( ?string $who ) use ( $site, $db, $kind, $type, $make, $status ): array {
-	$topic = $db->insert( 'topics', array( 'name' => 'Topic' ), true )[0]['id'];
-	$ids   = array( $make( $type, 'publish', null ), $make( $type, 'draft', null ) );
-	foreach ( $ids as $id ) {
-		$db->update( $kind, array( 'topic' => $topic ), array( 'id' => $id ) );
-	}
-	null === $who ? $db->purge( 'topics', array( 'id' => $topic ) ) : $site->call( 'DELETE', "/topics/$topic/purge", null, $who );
-	return array( get_post( $topic ) instanceof WP_Post, array_map( $status, $ids ) );
-};
-$live = array( 'publish', 'draft' );
-eq( 'no user purges posts along with their topic', array( $end( 'sub' ), $end( 'au' ), $end( 'ed' ) ), array_fill( 0, 3, array( true, $live ) ) );
-eq( 'code without a user does', $end( null ), array( false, array( 'gone', 'gone' ) ) );
-$in_trash = array( 'trash', 'trash' );
-eq( 'whoever may not restore its posts restores no topic', array( $family( 'sub' ), $family( 'au' ) ), array_fill( 0, 2, array( $in_trash, false, $in_trash ) ) );
-eq( 'an editor restores it with its posts, and so does code without a user', array( $family( 'ed' ), $family( null ) ), array_fill( 0, 2, array( $in_trash, true, array( 'publish', 'draft' ) ) ) );
-
-// The app's own code, with no user, is trusted.
-$id = $make( $type, 'publish', null );
-$db->delete( $kind, array( 'id' => $id ) );
-$db->restore( $kind, array( 'id' => $id ) );
-eq( 'code without a user restores', $status( $id ), 'publish' );
-
-// An earlier version is a change of the post, not a way out of the trash.
-$versions = static function ( string $who, bool $trashed ) use ( $site, $db, $kind, $type, $make, $status ): array {
-	$id = $make( $type, 'publish', null );
-	$db->update( $kind, array( 'title' => 'Second' ), array( 'id' => $id ) );
-	$db->update( $kind, array( 'title' => 'Third' ), array( 'id' => $id ) );
-	$version = array_values( array_filter( $db->revisions( $kind, $id ), static fn ( array $r ): bool => 'Second' === ( $db->revision( $kind, $id, $r['id'] )['title'] ?? null ) ) )[0]['id'];
-	if ( $trashed ) {
+foreach ( $types as $kind => $type ) {
+	// With a rule that covers only some rows, the ones it covers can be restored.
+	foreach ( array( 'Trashed' => 'publish', 'Kept away' => 'trash' ) as $title => $expected ) {
+		$id = $make( $type, 'publish', 'ed' );
+		wp_update_post( array( 'ID' => $id, 'post_title' => $title ) );
 		$db->delete( $kind, array( 'id' => $id ) );
+		$site->call( 'POST', "/$kind/$id/restore", null, 'ed' );
+		eq( "$kind: " . "a restore rule with a filter still decides: $title", $status( $id ), $expected );
 	}
-	$site->call( 'POST', "/$kind/$id/revisions/$version/restore", null, $who );
-	return array( $status( $id ), get_post( $id )->post_title );
-};
-eq( 'nobody else brings back an earlier version', array( $versions( 'sub', false ), $versions( 'au', false ) ), array_fill( 0, 2, array( 'publish', 'Third' ) ) );
-eq( 'an editor does, but not of a trashed one', array( $versions( 'ed', false ), $versions( 'ed', true ) ), array( array( 'publish', 'Second' ), array( 'trash', 'Third' ) ) );
+
+	// Who may change a post but not delete it can't take it out of the trash either, also not with a file push.
+	foreach ( array( 'delete_', 'delete_others_', 'delete_published_', 'delete_private_' ) as $cap ) {
+		get_userdata( $site->userId( 'keeper' ) )->add_cap( "$cap{$type}s", false );
+	}
+	$ways = array(
+		'the API'     => static fn ( int $id ): array => $site->call( 'POST', "/$kind/$id/restore", null, 'keeper' ),
+		'a purge'     => static fn ( int $id ): array => $site->call( 'DELETE', "/$kind/$id/purge", null, 'keeper' ),
+		'a file push' => static fn ( int $id ): array => $site->call( 'POST', "/sync/$kind", array( 'record' => array( 'uid' => (string) get_post_meta( $id, \SpacePress\Wp\WpPostStore::UID_META, true ), 'fields' => array( 'title' => 'Pushed', 'status' => 'draft' ), 'body' => 'Text' ), 'expect' => 'absent' ), 'keeper' ),
+	);
+	foreach ( $ways as $way => $restore ) {
+		$id = $make( $type, 'draft', 'keeper' );
+		$db->delete( $kind, array( 'id' => $id ) );
+		eq( "$kind: " . "an editor who may not delete can't restore or purge: $way", array( $restore( $id )[0], $status( $id ) ), array( 403, 'trash' ) );
+	}
+
+	// Several at once: one the user may not delete keeps them all.
+	$bulk = static function ( string $op, ?string $who ) use ( $site, $db, $kind, $type, $make, $status ): array {
+		$ids = array( $make( $type, 'publish', 'au' ), $make( $type, 'publish', null ), $make( $type, 'draft', 'au' ) );
+		if ( 'restore' === $op ) {
+			$db->delete( $kind, array( 'id' => array( 'in' => $ids ) ) );
+		} else {
+			$db->delete( $kind, array( 'id' => $ids[2] ) );
+		}
+		$site->actAs( $who );
+		$viewer = null === $who ? null : \SpacePress\Wp\CoreAccess::viewer();
+		$done   = did_action( 'restore' === $op ? 'untrashed_post' : 'deleted_post' );
+		try {
+			$db->$op( $kind, array( 'id' => array( 'in' => $ids ) ), false, $viewer );
+		} catch ( \SpacePress\HttpError ) {
+			// How many had gone through when it was refused.
+			$refused = did_action( 'restore' === $op ? 'untrashed_post' : 'deleted_post' ) - $done;
+		}
+		wp_set_current_user( 0 );
+		return array( array_map( $status, $ids ), $refused ?? null );
+	};
+	$first = 'post' === $type ? 1 : 0; // An author's own post goes through first, then the next one is refused.
+	$kept  = array( 'publish', 'publish', 'trash' );
+	$none  = array( array( 'gone', 'gone', 'gone' ), null );
+	eq( "$kind: " . 'a purge of several asks about each', array( $bulk( 'purge', 'sub' ), $bulk( 'purge', 'au' ), $bulk( 'purge', 'ed' ), $bulk( 'purge', null ) ), array( array( $kept, 0 ), array( $kept, $first ), $none, $none ) );
+	$kept = array( 'trash', 'trash', 'trash' );
+	$back = array( array( 'publish', 'publish', 'draft' ), null );
+	eq( "$kind: " . 'so does a restore', array( $bulk( 'restore', 'sub' ), $bulk( 'restore', 'au' ), $bulk( 'restore', 'ed' ), $bulk( 'restore', null ) ), array( array( $kept, 0 ), array( $kept, $first ), $back, $back ) );
+
+	// What a deleted topic took along comes back with it, or nothing does.
+	$family = static function ( ?string $who ) use ( $site, $db, $kind, $type, $make, $status ): array {
+		$topic = $db->insert( 'topics', array( 'name' => 'Topic' ), true )[0]['id'];
+		$ids   = array( $make( $type, 'publish', 'au' ), $make( $type, 'draft', null ) );
+		foreach ( $ids as $id ) {
+			$db->update( $kind, array( 'topic' => $topic ), array( 'id' => $id ) );
+		}
+		$db->delete( 'topics', array( 'id' => $topic ) );
+		$gone = array_map( $status, $ids );
+		if ( null === $who ) {
+			$db->restore( 'topics', array( 'id' => $topic ) );
+		} else {
+			$site->call( 'POST', "/topics/$topic/restore", null, $who );
+		}
+		return array( $gone, null !== $db->findFirst( 'topics', array( 'where' => array( 'id' => $topic ) ) ), array_map( $status, $ids ) );
+	};
+	// A topic doesn't go for good while posts belong to it: to a user's purge they are in the way, trashed or not.
+	$end = static function ( ?string $who ) use ( $site, $db, $kind, $type, $make, $status ): array {
+		$topic = $db->insert( 'topics', array( 'name' => 'Topic' ), true )[0]['id'];
+		$ids   = array( $make( $type, 'publish', 'au' ), $make( $type, 'draft', null ) );
+		foreach ( $ids as $id ) {
+			$db->update( $kind, array( 'topic' => $topic ), array( 'id' => $id ) );
+		}
+		null === $who ? $db->purge( 'topics', array( 'id' => $topic ) ) : $site->call( 'DELETE', "/topics/$topic/purge", null, $who );
+		return array( get_post( $topic ) instanceof WP_Post, array_map( $status, $ids ) );
+	};
+	$live = array( 'publish', 'draft' );
+	eq( "$kind: " . 'no user purges posts along with their topic', array( $end( 'sub' ), $end( 'au' ), $end( 'ed' ) ), array_fill( 0, 3, array( true, $live ) ) );
+	eq( "$kind: " . 'code without a user does', $end( null ), array( false, array( 'gone', 'gone' ) ) );
+	$in_trash = array( 'trash', 'trash' );
+	eq( "$kind: " . 'whoever may not restore its posts restores no topic', array( $family( 'sub' ), $family( 'au' ) ), array_fill( 0, 2, array( $in_trash, false, $in_trash ) ) );
+	eq( "$kind: " . 'an editor restores it with its posts, and so does code without a user', array( $family( 'ed' ), $family( null ) ), array_fill( 0, 2, array( $in_trash, true, array( 'publish', 'draft' ) ) ) );
+
+	// With no status on record it comes back as a draft, whatever a plugin makes of that, so whoever may delete it may restore it.
+	$shown = static fn (): string => 'publish';
+	add_filter( 'wp_untrash_post_status', $shown, PHP_INT_MAX );
+	foreach ( array( 'co' => 'post' === $type ? 'draft' : 'trash', 'ed' => 'draft' ) as $who => $expected ) {
+		$id = $make( $type, 'draft', $who );
+		$db->delete( $kind, array( 'id' => $id ) );
+		delete_post_meta( $id, '_wp_trash_meta_status' );
+		$site->call( 'POST', "/$kind/$id/restore", null, $who );
+		eq( "$kind: " . "one without a status on record comes back as a draft: $who", $status( $id ), $expected );
+	}
+	remove_filter( 'wp_untrash_post_status', $shown, PHP_INT_MAX );
+
+	// The app's own code, with no user, is trusted.
+	$id = $make( $type, 'publish', null );
+	$db->delete( $kind, array( 'id' => $id ) );
+	$db->restore( $kind, array( 'id' => $id ) );
+	eq( "$kind: " . 'code without a user restores', $status( $id ), 'publish' );
+
+	// An earlier version is a change of the post, not a way out of the trash.
+	$versions = static function ( string $who, bool $trashed ) use ( $site, $db, $kind, $type, $make, $status ): array {
+		$id = $make( $type, 'publish', null );
+		$db->update( $kind, array( 'title' => 'Second' ), array( 'id' => $id ) );
+		$db->update( $kind, array( 'title' => 'Third' ), array( 'id' => $id ) );
+		$version = array_values( array_filter( $db->revisions( $kind, $id ), static fn ( array $r ): bool => 'Second' === ( $db->revision( $kind, $id, $r['id'] )['title'] ?? null ) ) )[0]['id'];
+		if ( $trashed ) {
+			$db->delete( $kind, array( 'id' => $id ) );
+		}
+		$site->call( 'POST', "/$kind/$id/revisions/$version/restore", null, $who );
+		return array( $status( $id ), get_post( $id )->post_title );
+	};
+	eq( "$kind: " . 'nobody else brings back an earlier version', array( $versions( 'sub', false ), $versions( 'au', false ) ), array_fill( 0, 2, array( 'publish', 'Third' ) ) );
+	eq( "$kind: " . 'an editor does, but not of a trashed one', array( $versions( 'ed', false ), $versions( 'ed', true ) ), array( array( 'publish', 'Second' ), array( 'trash', 'Third' ) ) );
+}
 
 finish( 'native trash' );

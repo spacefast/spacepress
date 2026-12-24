@@ -229,17 +229,19 @@ final class NativePosts {
 
 	/**
 	 * Which unpublished posts $viewer may read, as core's `read_post` answers it: none for a visitor,
-	 * their own for an author, all for whoever has `read_others_posts`-level rights (`edit_others_posts`
-	 * and `read_private_posts`). Null when the viewer reads every post. A SQL predicate on `{a}`.
+	 * their own for whoever wrote them, whatever else they may do with that type, all for whoever has `read_others_posts`-level rights (`edit_others_posts`
+	 * and `read_private_posts`), by the capabilities of $type: a page's are its own. Null when the viewer
+	 * reads every post. A SQL predicate on `{a}`.
 	 */
-	public static function readGuard( Connection $db, \SpacePress\Viewer $viewer ): ?\SpacePress\SqlPredicate { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function readGuard( string $type, \SpacePress\Viewer $viewer ): ?\SpacePress\SqlPredicate { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$user = (int) ( $viewer->user['id'] ?? 0 );
-		if ( $user > 0 && user_can( $user, 'edit_others_posts' ) && user_can( $user, 'read_private_posts' ) ) {
+		$can  = get_post_type_object( $type )->cap;
+		if ( $user > 0 && user_can( $user, $can->edit_others_posts ) && user_can( $user, $can->read_private_posts ) ) {
 			return null;
 		}
 		// Published (and scheduled, which core shows to no visitor but whose row the API lists as
-		// `scheduled` to its writers only): visible; anything else only to its author with edit_posts.
-		if ( $user > 0 && user_can( $user, 'edit_posts' ) ) {
+		// `scheduled` to its writers only): visible; anything else only to its author.
+		if ( $user > 0 && user_can( $user, $can->read ) ) {
 			return new \SpacePress\SqlPredicate( "({a}.post_status = 'publish' OR {a}.post_author = ?)", array( $user ) );
 		}
 
@@ -270,12 +272,12 @@ final class NativePosts {
 
 	/**
 	 * Whether $viewer may restore post $id. WordPress's trash screen brings a post back as a draft. A restore
-	 * gives it the status it had, so for any status but an unpublished one, a plugin's too, it needs what
-	 * publishing it takes.
+	 * gives it the status it had, or draft when none is on record, so for any status but an unpublished one,
+	 * a plugin's too, it needs what publishing it takes.
 	 */
 	public static function restorable( ?\SpacePress\Viewer $viewer, int $id ): bool {
 		return self::removable( $viewer, $id ) && ( null === $viewer
-			|| in_array( get_post_meta( $id, '_wp_trash_meta_status', true ), array( 'draft', 'pending', 'auto-draft' ), true )
+			|| in_array( get_post_meta( $id, '_wp_trash_meta_status', true ), array( '', 'draft', 'pending', 'auto-draft' ), true )
 			|| CoreAccess::role_allows( (int) ( $viewer->user['id'] ?? 0 ), 'publish_post', $id ) );
 	}
 

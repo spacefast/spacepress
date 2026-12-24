@@ -573,6 +573,7 @@ fn run_php_on_app(name: &str, options: &str, schema: &str, test: &str) {
     assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
     let out = std::process::Command::new("php")
         .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+        .env("SP_WP_THEMES", "1")
         .arg(root().join("tests/php").join(test))
         .arg(dir.path().join("sp/dist/wp-content"))
         .output()
@@ -585,13 +586,24 @@ fn run_php_on_app(name: &str, options: &str, schema: &str, test: &str) {
     );
 }
 
+/// tests/php/native_translations_test.php: WordPress's own route makes a translated page under its parent.
+#[test]
+fn core_creates_a_translated_page_under_its_parent() {
+    run_php_on_app(
+        "translatedpages",
+        "admin: false, locales: { default: \"en\", all: [\"en\", \"de\"] }",
+        "import { extend, f } from \"spacepress\";\nexport const pages = extend(\"pages\", { fields: { tagline: f.text().optional().localized() }, access: { read: ({ user }) => user ? true : { title: { ne: \"Hidden by app\" } } } });\n",
+        "native_translations_test.php",
+    );
+}
+
 /// tests/php/native_writes_test.php: an app's rules never replace WordPress's capabilities for posts and
 /// pages, whichever of them it extends, in whatever order.
 #[test]
 fn native_writes_need_wordpress_capabilities() {
     let kind = |name: &str, one: &str| {
         format!(
-            "export const {name} = extend(\"{name}\", {{ access: {{ create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\" }} }});\nexport const add{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ title }}: {{ title: string }}) => {{ await db.{name}.create({{ title }}); return true; }});\n"
+            "export const {name} = extend(\"{name}\", {{ access: {{ read: ({{ user }}) => user ? true : {{ title: {{ ne: \"Hidden by app\" }} }}, create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\" }} }});\nexport const add{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ title }}: {{ title: string }}) => {{ await db.{name}.create({{ title }}); return true; }});\n"
         )
     };
     let (posts, pages) = (kind("posts", "Post"), kind("pages", "Page"));

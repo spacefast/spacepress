@@ -38,6 +38,9 @@ final class Html {
 		'menuitem' => true,
 	);
 
+	/** Elements whose content isn't escaped text (the compiler's `RAW_TEXT_TAGS`): never filled from a value. */
+	private const RAW_TEXT = array( 'script', 'style', 'textarea', 'title', 'iframe', 'noscript', 'template', 'xmp', 'noembed', 'noframes', 'plaintext', 'object', 'embed' );
+
 	/** React's prop → attribute renames (react-dom-server `aliases`, plus its own cases). */
 	private const ALIASES = array(
 		'className'                  => 'class',
@@ -546,6 +549,11 @@ final class Html {
 	public static function element( string $tag, array $attributes, mixed ...$children ): self {
 		$custom = str_contains( $tag, '-' ) && ! in_array( $tag, array( 'annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph' ), true );
 		$open   = '<' . $tag;
+		// `<code {...props} />`: the element's own content comes from the props, as in React. Text in the
+		// raw-text elements can't be escaped, so those take only what is written between their tags.
+		if ( array() === $children && ! Js::isNullish( $attributes['children'] ?? null ) && ! isset( self::VOID[ $tag ] ) && ! in_array( $tag, self::RAW_TEXT, true ) ) {
+			$children = array( $attributes['children'] );
+		}
 		// React writes form-submission attributes after the others, in a fixed order.
 		$late = match ( $tag ) {
 			'input', 'button' => array( 'name', 'formAction', 'formEncType', 'formMethod', 'formTarget' ),

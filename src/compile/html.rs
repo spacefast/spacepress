@@ -131,12 +131,16 @@ enum Name<'a> {
     },
 }
 
-/// The name handling shared by literal and dynamic attributes; `None` for a non-ASCII name,
-/// which stays on `Html::element`.
+/// The name handling shared by literal and dynamic attributes; `None` for a non-ASCII name and for
+/// `children`, which stay on `Html::element`.
 fn normalize(name: &str) -> Option<Name<'_>> {
+    // The element's content, which `Html::element` places.
+    if name == "children" {
+        return None;
+    }
     if matches!(
         name,
-        "children" | "key" | "ref" | "suppressContentEditableWarning" | "suppressHydrationWarning"
+        "key" | "ref" | "suppressContentEditableWarning" | "suppressHydrationWarning"
     ) {
         return Some(Name::Skip);
     }

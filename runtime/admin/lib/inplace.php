@@ -261,6 +261,13 @@ function sp_admin_print_prepared_guard(): void {
 				stored.set( key, value );
 			};
 			window.spPrepared.then( () => stored.forEach( ( value, key ) => store.call( window.localStorage, key, value ) ) );
+			// A lost script leaves the editor blank, and a module that failed to preload is not asked for again.
+			// The click then loads the editor anew.
+			const lost = ( event ) => {
+				window.spPreparedLost ||= event.type === 'unhandledrejection' || Boolean( event.target?.matches?.( 'script, link[rel="modulepreload"]' ) );
+			};
+			window.addEventListener( 'error', lost, true );
+			window.addEventListener( 'unhandledrejection', lost );
 			// Nobody has seen this document, so it never keeps the page from closing.
 			window.addEventListener( 'beforeunload', ( event ) => {
 				if ( ! released ) event.stopImmediatePropagation();

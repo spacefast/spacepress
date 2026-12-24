@@ -53,7 +53,8 @@ export function prepareEditor( { links, root, control, signal } ) {
 		if ( ! doc ) return false;
 		if ( doc.URL === 'about:blank' || doc.readyState === 'loading' ) return Date.now() - at < 20000;
 		const app = doc.getElementById( 'spacepress-admin-app' );
-		return Boolean( app ) && ( Date.now() - at < 20000 || Boolean( app.querySelector( 'button' ) ) );
+		if ( ! app ) return false;
+		return Boolean( app.querySelector( 'button' ) ) || ( ! frame.contentWindow.spPreparedLost && Date.now() - at < 20000 );
 	}
 
 	function discard() {

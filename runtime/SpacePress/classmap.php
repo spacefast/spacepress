@@ -163,6 +163,7 @@ return array(
 	'SpacePress\\Render\\Pagination'               => __DIR__ . '/Render/Pagination.php',
 	'SpacePress\\Render\\Prebuilt'                 => __DIR__ . '/Render/Prebuilt.php',
 	'SpacePress\\Render\\Reads'                    => __DIR__ . '/Render/Reads.php',
+	'SpacePress\\Render\\Revalidate'               => __DIR__ . '/Render/Revalidate.php',
 	'SpacePress\\Render\\RoutePlan'                => __DIR__ . '/Render/RoutePlan.php',
 	'SpacePress\\Render\\SearchView'               => __DIR__ . '/Render/SearchView.php',
 	'SpacePress\\Render\\Ui'                       => __DIR__ . '/Render/Ui.php',

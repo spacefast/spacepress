@@ -159,6 +159,15 @@ if ( '/wp-comments-post.php' === $path ) {
 	eval( '?>' . str_replace( "require __DIR__ . '/wp-load.php';", '', $script ) );
 	exit;
 }
+// WP-Cron, as a host's own cron job requests it. The script loads WordPress only when nothing has.
+if ( '/wp-cron.php' === $path ) {
+	require __DIR__ . '/wp.php';
+	wpDefine( $dir, site: $site );
+	chdir( $core );
+	require "$core/wp-settings.php";
+	require "$core/wp-cron.php";
+	exit;
+}
 $_SERVER['SCRIPT_NAME']     = "$base/index.php";
 $_SERVER['PHP_SELF']        = "$base/index.php";
 $_SERVER['SCRIPT_FILENAME'] = "$core/index.php";

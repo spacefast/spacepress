@@ -12,8 +12,10 @@ use crate::sync::uid::{for_file, valid as valid_uid};
 use crate::sync::{Deferred, Report, write_atomic, yaml_out};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub struct Options {
     pub only: Option<Vec<String>>,
@@ -1116,6 +1118,15 @@ fn keep_edits(project: &Path, extension: &str, content: &str) -> Result<Option<P
 /// Files with their new text.
 type Edits = Vec<(PathBuf, String)>;
 
+/// How long the type check of all edits may take. A check of a thousand pages takes seconds. Only a search
+/// for edits that cause errors in other files can take this long.
+const CHECK_LIMIT: Duration = Duration::from_secs(120);
+/// How many checks that search may take. Each one keeps some memory.
+const CHECKS: usize = 30;
+
+/// The type check reached one of its limits.
+struct Late;
+
 /// Tells whether the edits still fit the project's types. All of them are checked at once. Only if that
 /// adds an error, smaller parts are, to find the edits at fault.
 #[derive(Default)]
@@ -1123,8 +1134,11 @@ struct Types {
     /// What a read-only pass over the same records would write.
     planned: Edits,
     accepted: Edits,
-    /// The edits that add an error, and the error.
+    /// The edits that are not written, and why.
     refused: Vec<(PathBuf, String, String)>,
+    /// When the first check began.
+    started: Option<Instant>,
+    checks: usize,
     /// The project as it was before the first edit, or why it doesn't compile.
     built: Option<Result<crate::pipeline::Built, String>>,
     /// The errors it had then.
@@ -1140,7 +1154,7 @@ impl Types {
         }
     }
 
-    /// The first type error that `source` as the text of `path` adds.
+    /// Why `source` can't be written as the text of `path`: the type error it adds, or no time to check it.
     fn error(&mut self, project: &Path, path: &Path, source: &str) -> Option<String> {
         let refused = |types: &Self| {
             let mut refused = types.refused.iter();
@@ -1175,7 +1189,17 @@ impl Types {
     fn judge(&mut self, project: &Path, mut edits: Edits) {
         let mut suspects = Vec::new();
         let elsewhere = loop {
-            let errors = self.added(project, &edits);
+            let Ok(errors) = self.added(project, &edits) else {
+                // An edit that was not checked is not written.
+                let reason = format!(
+                    "the edits could not be type-checked within {} seconds and {CHECKS} checks",
+                    CHECK_LIMIT.as_secs()
+                );
+                self.refused
+                    .extend(edits.into_iter().map(|(path, text)| (path, text, reason.clone())));
+                self.refused.extend(suspects);
+                return;
+            };
             let Some((_, first)) = errors.first() else { break None };
             // An error is mostly in the file whose edit adds it.
             let (at_fault, rest): (Edits, Edits) = edits
@@ -1187,7 +1211,7 @@ impl Types {
             }
             suspects.extend(at_fault.into_iter().map(|(path, text)| {
                 let error = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
-                let error = error.map(|(_, error)| error.clone()).unwrap_or_default();
+                let error = misfit(error.map_or("", |(_, error)| error));
                 (path, text, error)
             }));
         };
@@ -1200,7 +1224,7 @@ impl Types {
         };
         if edits.len() == 1 {
             self.refused
-                .extend(edits.into_iter().map(|(file, text)| (file, text, error.clone())));
+                .extend(edits.into_iter().map(|(file, text)| (file, text, misfit(&error))));
         } else {
             let rest = edits.split_off(edits.len() / 2);
             self.judge(project, edits);
@@ -1213,9 +1237,9 @@ impl Types {
     }
 
     /// The errors that these edits add to those accepted before, and their files.
-    fn added(&mut self, project: &Path, edits: &Edits) -> Vec<(Option<PathBuf>, String)> {
+    fn added(&mut self, project: &Path, edits: &Edits) -> Result<Vec<(Option<PathBuf>, String)>, Late> {
         if edits.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let built = self.built.get_or_insert_with(|| {
             // Nothing is written, so a plugin grant that the lock doesn't have yet is no obstacle.
@@ -1223,18 +1247,31 @@ impl Types {
                 .map_err(|errors| errors.first().map(|error| error.message.clone()).unwrap_or_default())
         });
         let Ok(built) = built.as_ref() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
+        let started = *self.started.get_or_insert_with(|| {
+            eprintln!(
+                "Type-checking the edits. This can take up to {} seconds.",
+                CHECK_LIMIT.as_secs()
+            );
+            Instant::now()
+        });
+        let checks = Cell::new(self.checks);
         // An edit can move a line, so an error is the same one wherever it is in its file.
-        let errors = |changed: &[(&Path, &str)]| -> Vec<(String, Option<PathBuf>, String)> {
-            let report = crate::typecheck::check_with(project, built, changed);
+        let errors = |changed: &[(&Path, &str)]| -> Result<Vec<(String, Option<PathBuf>, String)>, Late> {
+            let left = CHECK_LIMIT.checked_sub(started.elapsed()).ok_or(Late)?;
+            checks.set(checks.get() + 1);
+            if checks.get() > CHECKS {
+                return Err(Late);
+            }
+            let report = crate::typecheck::check_with(project, built, changed, Some(left)).ok_or(Late)?;
             let errors = report.diagnostics.into_iter().filter(|d| d.severity == "error");
-            errors
+            Ok(errors
                 .map(|d| {
                     let id = format!("{}: {} {}", d.file.as_deref().unwrap_or_default(), d.code, d.message);
                     (id, d.file.as_ref().map(|file| project.join(file)), d.to_string())
                 })
-                .collect()
+                .collect())
         };
         // The later text of a file replaces the earlier one.
         let changed: Vec<(&Path, &str)> = self
@@ -1244,14 +1281,21 @@ impl Types {
             .map(|(file, text)| (&**file, &**text))
             .collect();
         let found = errors(&changed);
-        if found.is_empty() {
-            return Vec::new();
+        if self.known.is_none() && found.as_ref().is_ok_and(|found| !found.is_empty()) {
+            self.known = errors(&[])
+                .ok()
+                .map(|before| before.into_iter().map(|(id, ..)| id).collect());
         }
-        let mut known = self
-            .known
-            .get_or_insert_with(|| errors(&[]).into_iter().map(|(id, ..)| id).collect())
-            .clone();
-        found
+        self.checks = checks.get();
+        let found = found?;
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.known.is_none() {
+            return Err(Late);
+        }
+        let mut known = self.known.clone().unwrap_or_default();
+        Ok(found
             .into_iter()
             .filter_map(|(id, file, error)| match known.iter().position(|known| *known == id) {
                 Some(at) => {
@@ -1260,8 +1304,12 @@ impl Types {
                 }
                 None => Some((file, error)),
             })
-            .collect()
+            .collect())
     }
+}
+
+fn misfit(error: &str) -> String {
+    format!("the edits don't fit the project's types. {error}")
 }
 
 /// Page files belong to the app router. Publish sends file changes to the site, and sync only
@@ -1400,8 +1448,8 @@ fn sync_page(
     if tsx && check {
         types.plan(&path, source);
     } else if tsx {
-        if let Some(error) = types.error(project, &path, source) {
-            return conflict(&format!("the edits don't fit the project's types. {error}"));
+        if let Some(reason) = types.error(project, &path, source) {
+            return conflict(&reason);
         }
         if let Some(reason) = types.unchecked() {
             report.note(format!("The edits {reason}. Fix it, then run spacepress check."));
@@ -2725,6 +2773,25 @@ mod tests {
         assert!(types.error(project, &kind, &edits[3].1).is_some());
         assert_eq!(types.unchecked(), None);
         // A package without the type, as well as one that is missing.
+        // Once the time is up, nothing more is accepted. What was checked before stays.
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);
+        let late = types.error(project, &word, &edits[1].1);
+        assert!(
+            late.is_some_and(|reason| reason.contains("could not be type-checked within 120 seconds and 30 checks"))
+        );
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        let mut types = Types {
+            checks: CHECKS,
+            ..Types::default()
+        };
+        let late = types.error(project, &free, &edits[0].1);
+        assert!(late.is_some_and(|reason| reason.contains("could not be type-checked")));
+        let built = types.built.as_ref().unwrap().as_ref().unwrap();
+        let limit = Some(Duration::from_nanos(1));
+        assert!(crate::typecheck::check_with(project, built, &[], limit).is_none());
+
         write("node_modules/near/index.d.ts", "export type Other = \"x\";\n");
         write(
             "node_modules/near/package.json",

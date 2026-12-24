@@ -5345,7 +5345,9 @@ fn an_edit_that_does_not_fit_the_types_is_kept_for_review() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        told.contains("don't fit the project's types") && told.contains("Featured"),
+        told.contains("don't fit the project's types")
+            && told.contains("Featured")
+            && told.contains("Type-checking the edits"),
         "{told}"
     );
     // An error the project already has is not the edit's.

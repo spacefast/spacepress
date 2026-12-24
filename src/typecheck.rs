@@ -65,11 +65,17 @@ impl std::fmt::Display for TypeDiagnostic {
 
 /// Type-checks `project` as `built` compiled it.
 pub fn check(project: &Path, built: &Built) -> Report {
-    check_with(project, built, &[])
+    check_with(project, built, &[], None).expect("a check without a limit")
 }
 
-/// The same with other texts for files of the project, which stay as they are on disk.
-pub fn check_with(project: &Path, built: &Built, changed: &[(&Path, &str)]) -> Report {
+/// The same with other texts for files of the project, which stay as they are on disk. None when it takes
+/// longer than `limit`. It then goes on in its thread until it is done or the process ends.
+pub fn check_with(
+    project: &Path,
+    built: &Built,
+    changed: &[(&Path, &str)],
+    limit: Option<std::time::Duration>,
+) -> Option<Report> {
     let project = normalize_fs_path(project);
     let mut overlay = Overlay::new(&project, built);
     for (file, text) in changed {
@@ -91,13 +97,23 @@ pub fn check_with(project: &Path, built: &Built, changed: &[(&Path, &str)]) -> R
     let config = config(&built.layout, &roots, has_react);
     let browser_files = has_react.then_some(browser_files);
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
+    let (done, report) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("typecheck".into())
         .stack_size(512 << 20)
-        .spawn(move || run(project, overlay, &config, browser_files))
-        .expect("spawn the type checker")
-        .join()
-        .expect("the type checker panicked")
+        .spawn(move || {
+            // Nobody waits any more once the time is up.
+            let _ = done.send(run(project, overlay, &config, browser_files));
+        })
+        .expect("spawn the type checker");
+    let late = std::sync::mpsc::RecvTimeoutError::Timeout;
+    match limit {
+        Some(limit) => match report.recv_timeout(limit) {
+            Err(error) if error == late => None,
+            report => Some(report.expect("the type checker panicked")),
+        },
+        None => Some(report.recv().expect("the type checker panicked")),
+    }
 }
 
 /// Normalizes a project or module path for tsrs, stripping the Windows verbatim prefix (`\\?\`) that

@@ -42,6 +42,8 @@ export async function serveApp(t, app, offline) {
 /** Signs in as the harness user `name` from the dev bar's "Sign in to edit" link on the current page. */
 export async function signIn(page, name) {
   await page.getByText('Sign in to edit', { exact: true }).click();
+  // wp-login.php focuses a field 200 ms after it loads, and a password typed at that moment lands in the name.
+  await page.waitForFunction(() => document.activeElement?.matches('#user_login, #user_pass'));
   await page.locator('#user_login').fill(name);
   await page.locator('#user_pass').fill('spacepress-test-' + name);
 }

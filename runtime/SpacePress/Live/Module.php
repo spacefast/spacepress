@@ -266,7 +266,7 @@ final class Module {
 				// advertised batch revisions behind, never ahead.
 				$versions        = array_combine( array_keys( $pairs ), Versions::read( $store->db, array_values( $pairs ) ) );
 				// Edited text has no counter. A read from before a save runs again, and its hash decides.
-				$texts           = \SpacePress\Wp\EditableTsx::version();
+				$texts           = $pages > 0 ? \SpacePress\Wp\EditableTsx::version() : '';
 				$now             = intdiv( Js::now(), 1000 );
 				$spent           = 0.0;
 				$ran             = 0;

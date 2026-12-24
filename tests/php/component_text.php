@@ -529,6 +529,24 @@ $ends = static function ( Closure $render ) use ( &$runs ): array {
 };
 eq( 'A page that fails by itself runs twice, and fails as it did', $ends( $stop( new RuntimeException( 'Own fault' ) ) ), array( 'Own fault', 2 ) );
 eq( 'A denied one runs once', $ends( $stop( new \SpacePress\HttpError( 403, 'no', 'Denied' ) ) ), array( 'Denied', 1 ) );
+$fails = static function ( Closure $page ) use ( $ends ): bool {
+	return \SpacePress\Render\Live::capture(
+		'any',
+		static function () use ( $page, $ends ): string {
+			$ends( $page );
+			return '';
+		}
+	)['unseen'];
+};
+$once  = 0;
+$short = static function () use ( &$once ): string {
+	EditableTsx::text( 'file:components/planet.tsx', 'text_1', 'Planet words' );
+	if ( 1 === ++$once ) {
+		throw new RuntimeException( 'Failed once' );
+	}
+	return 'shown';
+};
+eq( 'A region asks again after a failure that may pass, and not after a render that works', array( $fails( $short ), $fails( $short ) ), array( true, false ) );
 $tries = 0;
 $lost  = static function () use ( &$tries ): never {
 	EditableTsx::text( 'file:components/planet.tsx', 'text_1', 'Planet words' );
@@ -702,6 +720,24 @@ $instance->setValue( null, null );
 EditableTsx::register( $plugin );
 $left = $changes();
 check( 'Also once no page can be edited, with the edits of every file', EditableTsx::can_export() && isset( $left['components/moved.tsx'], $left[ $banner ], $left[ $words ] ) && array( true ) === array_unique( array_column( $left, 'gone' ) ), $left );
+$pull = static function ( bool $components, int $limit ): array {
+	$after = 0;
+	$sizes = array();
+	$files = array();
+	try {
+		do {
+			$part    = EditableTsx::changes( $after, false, $limit, $components );
+			$sizes[] = count( $part['records'] );
+			$files   = array_merge( $files, array_column( $part['records'], 'file' ) );
+			$after   = $part['next'];
+		} while ( null !== $after );
+	} catch ( \SpacePress\HttpError $error ) {
+		return array( $error->errorCode );
+	}
+	return array( max( $sizes ), $files );
+};
+eq( 'In parts of the asked size, each once', $pull( true, 2 ), array( 2, array_keys( $left ) ) );
+eq( 'And an earlier CLI is told to update', $pull( false, 50 ), array( 'tsx_sync_required' ) );
 wp_set_current_user( $editor );
 eq( 'But not to an editor', EditableTsx::can_export(), false );
 $site->actAs( 'admin' );

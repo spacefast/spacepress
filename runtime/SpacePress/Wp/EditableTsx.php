@@ -393,8 +393,10 @@ final class EditableTsx {
 	}
 
 	private static function shown_from_code( \Throwable $error ): void {
-		// It can also be a service that failed once, so no cache may keep this version.
+		// It can also be a service that failed once, so no cache may keep this version,
+		// and a live region asks again.
 		Cache::withdraw();
+		\SpacePress\Render\Live::unseen();
 		error_log( '[spacepress] A page is shown without its edited text, which it fails with: ' . $error::class . ': ' . $error->getMessage() );
 	}
 
@@ -1049,18 +1051,36 @@ final class EditableTsx {
 					if ( $history ) {
 						break;
 					}
-					throw new HttpError( 409, 'tsx_sync_required', 'This site has pending edits to text in component files. Update the SpacePress CLI and run spacepress sync before pushing.' );
+					throw self::update_required();
 				}
 				$records[] = $change;
 			}
 		}
 
-		$next = $after + $limit < $pages + count( $self->files ) ? $after + $limit : null;
+		$known = $pages + count( $self->files );
+		$left  = $history ? array() : $self->left_behind();
+		if ( array() !== $left && $after + $limit > $known ) {
+			if ( ! $components ) {
+				if ( array() !== $records || $after < $known ) {
+					return array(
+						'records' => $records,
+						'next'    => $known,
+					);
+				}
+				throw self::update_required();
+			}
+			$from    = max( 0, $after - $known );
+			$records = array_merge( $records, array_slice( $left, $from, $after + $limit - $known - $from ) );
+		}
 
 		return array(
-			'records' => array_merge( $records, null === $next && $components && ! $history ? $self->left_behind() : array() ),
-			'next'    => $next,
+			'records' => $records,
+			'next'    => $after + $limit < $known + count( $left ) ? $after + $limit : null,
 		);
+	}
+
+	private static function update_required(): HttpError {
+		return new HttpError( 409, 'tsx_sync_required', 'This site has pending edits to text in component files. Update the SpacePress CLI and run spacepress sync before pushing.' );
 	}
 
 	/** Remember the exact save incorporated by this build, even if nobody opens its editor

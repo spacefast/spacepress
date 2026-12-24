@@ -1263,6 +1263,9 @@ trait ComponentTexts {
 			}
 		}
 
+		// A cursor counts them, so their order must not change between two requests.
+		usort( $out, static fn ( array $a, array $b ): int => strcmp( $a['file'], $b['file'] ) );
+
 		return $out;
 	}
 

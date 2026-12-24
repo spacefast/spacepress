@@ -2235,6 +2235,32 @@ test("hiding during a sync probe defers the live read until the page is shown", 
   assert.deepEqual(got, [[1], [2]]);
 });
 
+test("a timer asks _live for a page region, whose edited text has no topic revision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  fakePage(t, { visibilityState: "visible" });
+  const calls: string[] = [];
+  const got: unknown[] = [];
+  let text = "Before";
+  const client = mod.createClient({
+    url,
+    realtime: { transport: false, pollMs: 200 },
+    fetch: async (input: string) => {
+      const endpoint = new URL(input).pathname.split("/").pop()!;
+      calls.push(endpoint);
+      if (endpoint === "_sync") return new Response(null, { status: 304 });
+      return Response.json({ data: { results: [{ changed: true, token: text, data: { html: text, kinds: ["posts"] } }], revisions: { posts: 1 } } });
+    },
+  });
+  const stop = mod.pageRead(client, "/", "notes", ["posts"]).subscribe((d: any) => got.push(d.html));
+  t.after(stop);
+  await new Promise((resolve) => setImmediate(resolve));
+  text = "After";
+  t.mock.timers.tick(200);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["_live", "_live"]);
+  assert.deepEqual(got, ["Before", "After"]);
+});
+
 test("a prerendered page asks once when it is activated, even if only prerenderingchange fires", async (t) => {
   const page = fakePage(t, { visibilityState: "hidden", prerendering: true });
   let asked = 0;

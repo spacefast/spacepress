@@ -361,6 +361,11 @@ final class Cache {
 		return self::$asked || ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) || self::noted( self::sent( 'Cache-Control' ) );
 	}
 
+	/** Keeps this answer out of shared caches, as if its code had asked. */
+	public static function withdraw(): void {
+		self::$asked = true;
+	}
+
 	/** Remembers a policy that asks for no caching, unless it is one nobody asked for. */
 	private static function noted( mixed $policy ): bool {
 		return self::$asked = is_string( $policy ) && self::$core !== $policy && self::refuses( $policy ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its result together.

@@ -1167,7 +1167,7 @@ pub(super) fn register(
                             export_at(program, *module, "editable"),
                             format!("`editable` is {}, not true or false", other.describe()),
                         )
-                        .help("write `export const editable = false` to keep a static page code-only, or omit it")
+                        .help("write `export const editable = true` to let people edit the page's text in WordPress, or omit it")
                         .phase(crate::diag::Code::Schema),
                     );
                 }
@@ -1524,10 +1524,11 @@ pub(super) fn register(
             continue;
         };
         let extracted = crate::editable_tsx::extract_source(&source);
-        if extracted.fields.is_empty() {
-            continue;
-        }
-        r.editable_tsx = true;
+        // A page that doesn't opt in has no editor. Edits saved when pages were editable by default
+        // still show, until a sync brings them into its code.
+        let open = files.get(page_file).is_some_and(|f| f.editable == Some(true));
+        // Whether the page has any text to edit is known once its components have compiled.
+        r.editable_tsx = open;
         editable_tsx.insert(
             r.id.clone(),
             crate::editable_tsx::EditableTsxPage {
@@ -1537,9 +1538,22 @@ pub(super) fn register(
                 path: r.pattern.clone(),
                 source_hash: extracted.source_hash,
                 fields: extracted.fields,
+                components: Default::default(),
+                open,
             },
         );
     }
+    for r in &routes {
+        if !r.editable_tsx
+            && let Some(file) = &r.page
+            && files.get(file).is_some_and(|f| f.editable == Some(true))
+        {
+            ext.hints.push(format!(
+                "{file} sets `editable = true`, but the editor can't open it: it needs a fixed path, no access rule, and a server-rendered page that isn't prebuilt"
+            ));
+        }
+    }
+    let editable_components = component_text(program, &editable_tsx);
     let app = crate::schema::App {
         image_revision: None,
         kept_revision: None,
@@ -1550,6 +1564,7 @@ pub(super) fn register(
         files,
         content: indexmap::IndexMap::new(),
         editable_tsx,
+        editable_components,
     };
     // A native WordPress page can be the only consumer of a layout or error boundary.
     let used = app.layout_files();
@@ -1563,6 +1578,56 @@ pub(super) fn register(
         }
     }
     ext.schema.app = Some(app);
+}
+
+/// The text of every server component file the editable pages import, and where the app reads it.
+fn component_text(
+    program: &loader::Program,
+    pages: &indexmap::IndexMap<String, crate::editable_tsx::EditableTsxPage>,
+) -> crate::editable_tsx::components::Components {
+    use crate::editable_tsx::components::Components;
+    let root = program.layout.root_path(&program.root);
+    let mut imports: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for ((from, _), to) in &program.resolved {
+        imports.entry(*from).or_default().push(*to);
+    }
+    let mut pending: Vec<usize> = pages
+        .values()
+        .filter(|page| page.open)
+        .filter_map(|page| app_module(program, &page.file))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        let module = &program.modules[id];
+        if !seen.insert(id) || module.is_browser_component() {
+            continue;
+        }
+        pending.extend(imports.get(&id).into_iter().flatten().copied());
+    }
+    let mut components = Components::default();
+    if seen.is_empty() {
+        return components;
+    }
+    for module in &program.modules {
+        let imports = imports.remove(&module.id).unwrap_or_default();
+        let source = crate::diag::file_source(module.file).filter(|_| !module.dynamic);
+        let Some(source) = source else {
+            components.add_script(module.id, imports);
+            continue;
+        };
+        let file = module.path.strip_prefix(&root).ok();
+        let file = file.map(|file| file.to_string_lossy().replace('\\', "/"));
+        components.add(
+            (module.id, module.file),
+            &module.path.to_string_lossy(),
+            file.as_deref().filter(|_| !module.is_browser_component()),
+            &source,
+            imports,
+            seen.contains(&module.id),
+        );
+    }
+    components.finish(program.app_files.iter().cloned());
+    components
 }
 
 /// WordPress functions whose answer depends on who is asking: a prebuilt page is one file for every

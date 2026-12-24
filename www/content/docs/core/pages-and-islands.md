@@ -24,7 +24,7 @@ export default function Events() {
 }
 ```
 
-An editor can [change this copy in Gutenberg](/docs/operations/admin#edit-a-react-page) and pull it back into `page.tsx` with `spacepress sync`. Add `export const editable = false` to keep this page entirely in code.
+This page stays in code. Add `export const editable = true` to `page.tsx` to let editors [change its copy in Gutenberg](/docs/operations/admin#edit-a-react-page). `spacepress sync` brings their changes back into the file.
 
 Open `/events` and select the question to reveal the answer. The browser
 handles the disclosure. For client state, live data, or event handlers,

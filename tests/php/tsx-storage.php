@@ -77,7 +77,9 @@ $html                = $rest(
 )->get_data()['rendered'] ?? '';
 check( 'Emptied text and a new list item keep their marks, so both can be typed into', 1 === preg_match( '~<h1>\x{2063}[^<]*\x{2062}\x{2064}</h1>~u', $html ) && 1 === preg_match( '~<p>\x{2063}[^<]*\x{2062}\x{2064}</p>~u', $html ), $html );
 $initial = $read();
-eq( 'PHP editors parsing the opened post get the same revision as REST readers', $block['attrs']['_rev'] ?? null, $initial['_rev'] );
+// REST also gives the text of the page's components, and its revision names that text.
+$opened = array( '_rev' => $block['attrs']['_rev'] ?? null );
+eq( 'PHP editors parsing the opened post get the revision of a copy without component text', array( is_string( $opened['_rev'] ), str_contains( (string) $opened['_rev'], '.' ), str_contains( $initial['_rev'], '.' ) ), array( true, false, true ) );
 $save = static fn ( array $doc, array $copy ) => $rest(
 	'POST',
 	"sp-tsx-pages/$id",
@@ -87,20 +89,20 @@ $save = static fn ( array $doc, array $copy ) => $rest(
 	)
 );
 $site->actAs( 'subscriber' );
-eq( 'A revision token grants no write permission', $save( $block, $initial )->get_status(), 403 );
+eq( 'A revision token grants no write permission', $save( $block, $opened )->get_status(), 403 );
 wp_set_current_user( $editor );
 $invalid                   = $block;
 $invalid['attrs'][ $link ] = "java\tscript:alert(1)";
-eq( 'Unsafe protocols are rejected by the editor save', $save( $invalid, $initial )->get_status(), 422 );
+eq( 'Unsafe protocols are rejected by the editor save', $save( $invalid, $opened )->get_status(), 422 );
 $invalid                   = $block;
 $invalid['attrs'][ $list ] = array();
-eq( 'A list cannot lose its last typed item', $save( $invalid, $initial )->get_status(), 422 );
+eq( 'A list cannot lose its last typed item', $save( $invalid, $opened )->get_status(), 422 );
 $invalid                       = $block;
 $invalid['attrs']['_spSource'] = str_repeat( '0', 64 );
-eq( 'A stale tab cannot replace the active source version', $save( $invalid, $initial )->get_status(), 422 );
+eq( 'A stale tab cannot replace the active source version', $save( $invalid, $opened )->get_status(), 422 );
 $older = $block;
 unset( $older['attrs'][ $link ] );
-eq( 'A save that lost a field is refused, never filled in', $save( $older, $initial )->get_status(), 422 );
+eq( 'A save that lost a field is refused, never filled in', $save( $older, $opened )->get_status(), 422 );
 eq( 'A failed edit leaves the previous document intact', get_post( $id )->post_content, $original->post_content );
 // Fail after core writes the private post, before wp_after_insert_post publishes its overrides.
 $interrupt = static function ( WP_Post $post ) use ( $original ): void {
@@ -108,14 +110,14 @@ $interrupt = static function ( WP_Post $post ) use ( $original ): void {
 	throw new RuntimeException( 'Interrupted after post update' );
 };
 add_action( 'rest_after_insert_sp_tsx_page', $interrupt );
-$failed = $save( $block, $initial );
+$failed = $save( $block, $opened );
 remove_action( 'rest_after_insert_sp_tsx_page', $interrupt );
 eq( 'An interrupted write fails', $failed->get_status(), 500 );
 eq( 'The interrupted post rolls back', get_post( $id )->post_content, $original->post_content );
 eq( 'The interrupted save consumes no revision', $read()['_rev'], $initial['_rev'] );
 eq( 'No interrupted heading goes live', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
 eq( 'No interrupted heading goes to sync', EditableTsx::changes()['records'], array() );
-$save_result = $save( $block, $initial );
+$save_result = $save( $block, $opened );
 eq( 'Gutenberg can retry the same edit after rollback', $save_result->get_status(), 200 );
 eq( 'A saved post remains readable by the previous runtime', array_keys( $stored_attrs( get_post( $id ) ) ), $legacy_keys );
 eq( 'The saved text is live without a rebuild', EditableTsx::text( $route, $heading, 'Studio hours' ), $block['attrs'][ $heading ] );
@@ -127,10 +129,13 @@ eq( 'The initial page is retained as a revision', $before->post_content ?? null,
 // Keep two open copies from the first save, then undo the heading in the original editor.
 $edited = $save_result->get_data();
 check( 'The save response advances the editing revision', is_string( $edited['_rev'] ?? null ) && $edited['_rev'] !== $initial['_rev'] );
+$attrs_in = static fn ( array $copy ): array => array_diff_key( parse_blocks( $copy['content']['raw'] )[0]['attrs'], array( '_rev' => true ) );
+$reread   = $attrs_in( $read() );
+eq( 'A save answers with what its own copy held, without component text', $attrs_in( $edited ), array_filter( $reread, static fn ( string $name ): bool => ! str_starts_with( $name, 'c_' ), ARRAY_FILTER_USE_KEY ) );
 $second = $site->addUser( 'second-editor', 'editor' );
 wp_set_current_user( $second );
 $other = $read();
-eq( 'The second editor can read the same document', $other['content']['raw'], $edited['content']['raw'] );
+eq( 'The second editor can read the same document', $attrs_in( $other ), $reread );
 wp_set_current_user( $editor );
 $undo                      = parse_blocks( $edited['content']['raw'] )[0];
 $undo['attrs'][ $heading ] = 'Studio hours';
@@ -201,7 +206,7 @@ wp_restore_post_revision( $before->ID );
 eq( 'Restoring the original revision also reverts an earlier sync', (array) ( EditableTsx::changes()['records'][0]['overrides'] ?? array() ), array( $heading => 'Studio hours' ) );
 
 $restored = $read();
-eq( 'Restoring a revision never revives its previous edit token', $save( $block, $initial )->get_status(), 409 );
+eq( 'Restoring a revision never revives its previous edit token', $save( $block, $opened )->get_status(), 409 );
 
 // Core submits per-user autosaves without the post's extra REST fields.
 $autosave = $rest( 'POST', "sp-tsx-pages/$id/autosaves", array( 'content' => serialize_block( $fresh ) ) );
@@ -515,7 +520,9 @@ $preview_of = static fn ( array $attrs ): string => $rest(
 	)
 )->get_data()['rendered'] ?? '';
 $shown = $preview_of( $open['attrs'] );
-check( 'A prop used as a key or in a test previews as in public, and the rest stays editable', str_contains( $shown, '<a href="/visit">*</a>' ) && str_contains( $shown, '<i>On sale</i>' ) && 1 === preg_match( '~<h1>\x{2063}~u', $shown ), $shown );
+$public = \SpacePress\Content\Blocks::unmark( $shown );
+check( 'A prop used as a key or in a test previews as in public', str_contains( $public, '<a href="/visit">*</a>' ) && str_contains( $public, '<i>On sale</i>' ), $public );
+check( 'The rest stays editable, also next to them', 1 === preg_match( '~<h1>\x{2063}~u', $shown ) && 1 === preg_match( '~<a href="/visit\x{2063}[^"<]*">\*</a><i>\x{2063}~u', $shown ), $shown );
 // The autosave above turned off core's own revisions for the rest of this process.
 $older                   = get_post( _wp_put_post_revision( $id ) );
 $current                 = $read();

@@ -619,7 +619,8 @@ final class Kinds {
 			$described['pageSync'] = true;
 		}
 		if ( $tsx ) {
-			$described['pageSyncTsx'] = true;
+			$described['pageSyncTsx']        = true;
+			$described['pageSyncComponents'] = true;
 		}
 		if ( ! isset( $kinds['page-fragments'] ) && ! isset( $described['globals']['page-fragments'] ) && has_filter( 'sp_public_page_fragments' ) ) {
 			$described['pageFragments'] = true;

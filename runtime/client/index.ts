@@ -1991,6 +1991,8 @@ export function createClient(options: ClientOptions = {}): Client {
           for (const entry of due) {
             const s = entry[1];
             const eligible =
+              // A page's edited text has no topic revision, so only `_live` can say that it is unchanged.
+              s.descriptor.op !== "page" &&
               s.has &&
               !s.pendingRetry &&
               s.deps.size > 0 &&

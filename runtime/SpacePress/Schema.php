@@ -665,7 +665,7 @@ final class Schema {
 
 	/** @param non-empty-list<string> $fields */
 	public static function duplicate( array $fields ): HttpError {
-		return new HttpError( 409, 'unique_violation', 'A row with this ' . implode( ' and ', $fields ) . ' already exists', HttpError::seg( $fields[0] ) );
+		return new HttpError( 409, 'unique_violation', 'A row with this ' . implode( ' and ', $fields ) . ' already exists', HttpError::seg( $fields[0] ), fields: $fields );
 	}
 
 	/** Resolve a `default` / `onUpdate` spec. */

@@ -1956,12 +1956,14 @@ final class Db {
 
 	/** What a cascaded row's unique conflict tells a viewer who may read every row of its kind; null for anything else. */
 	private function dependent_conflict( string $child, \Throwable $e, Viewer $viewer ): ?HttpError {
-		if ( ! $e instanceof HttpError || 'unique_violation' !== $e->errorCode || null === $e->pointer ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- The class's public property.
+		if ( ! $e instanceof HttpError || array() === $e->fields ) {
 			return null;
 		}
-		$column = $this->schema->collection( $child )['columns'][ substr( $e->pointer, 1 ) ] ?? null;
+		$columns = $this->schema->collection( $child )['columns'];
 		try {
-			$readable = null !== $column && ! FieldAccess::mayHide( $column, $viewer ) && $this->reads_all_rows( $child, $viewer );
+			// The message names every field of the index, so each one has to be the viewer's to read.
+			$readable = array_all( $e->fields, static fn ( string $field ): bool => isset( $columns[ $field ] ) && ! FieldAccess::mayHide( $columns[ $field ], $viewer ) )
+				&& $this->reads_all_rows( $child, $viewer );
 		} catch ( HttpError ) {
 			$readable = false;
 		}

@@ -13,6 +13,8 @@ class HttpError extends \Exception {
 		string $message,
 		public readonly ?string $pointer = null,
 		?\Throwable $previous = null,
+		/** @var list<string> every field of the unique index a `unique_violation` is about, when they are known */
+		public readonly array $fields = array(),
 	) {
 		parent::__construct( $message, 0, $previous );
 	}

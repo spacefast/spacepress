@@ -5410,6 +5410,11 @@ CODE
 							'unique' => true,
 							'access' => array( 'read' => array( 'role' => 'admin' ) ),
 						),
+						'shelf'        => array( 'type' => 'text' ),
+						'slot'         => array(
+							'type'   => 'text',
+							'access' => array( 'read' => array( 'role' => 'admin' ) ),
+						),
 						...systemColumns( live: true ),
 					),
 				),
@@ -5474,7 +5479,7 @@ CODE
 		)
 	);
 	$wp->exec( 'CREATE TABLE {prefix}sp_sd_parents (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `email` VARCHAR(191) NOT NULL, `bio` LONGTEXT, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `email_unique` (`email`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
-	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `sku` VARCHAR(191), `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `sku_unique` (`sku`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
+	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `sku` VARCHAR(191), `shelf` VARCHAR(191), `slot` VARCHAR(191), `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `sku_unique` (`sku`, `_live`), UNIQUE KEY `idx_shelf_slot` (`shelf`, `slot`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
 	$db     = scratchDb( $sdSchema );
 	$editor = new \SpacePress\Viewer(
 		array(
@@ -5566,6 +5571,20 @@ CODE
 	eq( 'and its kind', $error?->getMessage(), 'A row in sd_children with this sku already exists' );
 	problem( 'a viewer who may not read that field learns nothing of it', static fn () => $again( $editor ), 409, 'reference_violation' );
 	$db->delete( 'sd_children', array( 'id' => $taken['id'] ) );
+
+	// An index over two fields: the editor may read the first one only.
+	$pair  = $db->insert( 'sd_parents', array( 'email' => 'pair@x.test' ), true )[0];
+	$place = array( 'shelf' => 'A', 'slot' => '7' );
+	$db->insert( 'sd_children', array( 'parentId' => $pair['id'], 'note' => 'pair' ) + $place );
+	$db->delete( 'sd_parents', array( 'id' => $pair['id'] ), true, $editor );
+	$db->insert( 'sd_children', array( 'parentId' => $taker['id'], 'note' => 'pair taken' ) + $place );
+	$again_pair = static fn ( \SpacePress\Viewer $as ) => $db->restore( 'sd_parents', array( 'id' => $pair['id'] ), true, $as );
+	$error      = problem( 'restore names both fields of an index to someone who may read them', static fn () => $again_pair( $admin ), 409, 'unique_violation', '/shelf' );
+	eq( 'with its kind', $error?->getMessage(), 'A row in sd_children with this shelf and slot already exists' );
+	problem( 'a second field the viewer may not read keeps the general answer', static fn () => $again_pair( $editor ), 409, 'reference_violation' );
+	$db->delete( 'sd_children', array( 'shelf' => 'A' ) );
+	$db->purge( 'sd_children', array( 'shelf' => 'A' ) );
+	$db->purge( 'sd_parents', array( 'id' => $pair['id'] ) );
 	$db->purge( 'sd_children', array( 'sku' => 'U-1' ) );
 	$db->purge( 'sd_parents', array( 'id' => array( 'in' => array( $own['id'], $taker['id'] ) ) ) );
 	$purgedLog = array();

@@ -52,6 +52,7 @@ fn error(message: String) -> Diag {
 fn check_node() -> Result<String> {
     let out = Command::new("node")
         .args(["-p", "process.version + ' ' + process.platform + ' ' + process.arch + ' ' + (process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl')"])
+        .env(crate::commands::build::INSIDE_BUILD, "1")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| error(format!("the frontend build needs Node.js and npm on PATH: {e}")))?;
@@ -109,23 +110,19 @@ fn node_satisfies(version: &str, wanted: &str) -> bool {
     }
 }
 
+/// The user's cache directory.
+pub(crate) fn user_cache() -> Option<PathBuf> {
+    let dir = |name| std::env::var_os(name).filter(|s| !s.is_empty()).map(PathBuf::from);
+    dir("XDG_CACHE_HOME")
+        .or_else(|| dir("LOCALAPPDATA"))
+        .or_else(|| dir("HOME").map(|home| home.join(".cache")))
+}
+
 /// The cache directory: `SP_FRONTEND_CACHE` (made absolute), else `sp/frontend` in the user's cache.
 fn cache_root() -> Result<PathBuf> {
     let dir = match std::env::var_os(CACHE_ENV).filter(|s| !s.is_empty()) {
         Some(dir) => PathBuf::from(dir),
-        None => std::env::var_os("XDG_CACHE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("LOCALAPPDATA")
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|s| !s.is_empty())
-                    .map(|p| PathBuf::from(p).join(".cache"))
-            })
+        None => user_cache()
             .ok_or_else(|| error("set XDG_CACHE_HOME to a writable cache directory for the frontend build".into()))?
             .join("sp/frontend"),
     };
@@ -133,12 +130,21 @@ fn cache_root() -> Result<PathBuf> {
 }
 
 /// Creates `dir` (and its parents) readable and writable by this user alone.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)
+}
+
+/// Opens the file at `path` for locking, creating it for this user alone.
+pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 /// Takes group and other write permission off `path` and everything below it (never following a
@@ -403,12 +409,7 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
     trusted_ancestors(&cache, false).map_err(refuse)?;
     trusted(&cache).map_err(refuse)?;
     // One install at a time per cache; a second process waits for it, then finds it done.
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let lock = options
-        .open(cache.join(format!("{key}.lock")))
+    let lock = lock_file(&cache.join(format!("{key}.lock")))
         .and_then(|lock| lock.lock().map(|()| lock))
         .map_err(|e| error(format!("can't lock the frontend build cache: {e}")))?;
     if ready.is_file() {
@@ -454,6 +455,7 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
     }
     let status = npm
         .current_dir(staging.path())
+        .env(crate::commands::build::INSIDE_BUILD, "1")
         .env("npm_config_userconfig", &npmrc)
         .env("npm_config_globalconfig", &global)
         .args(["ci", "--prefix"])
@@ -553,6 +555,7 @@ impl Module {
 fn node_eval(dir: &Path, script: &str) -> Command {
     let mut node = Command::new("node");
     node.current_dir(dir)
+        .env(crate::commands::build::INSIDE_BUILD, "1")
         .args(["--input-type=module", "--eval", script])
         .stdout(std::io::stderr())
         .stderr(Stdio::inherit());

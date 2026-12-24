@@ -39,7 +39,7 @@ pub struct Composition {
 }
 
 /// A class that `composes` adds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Composed {
     /// From the same file.
     Local(String),
@@ -251,12 +251,16 @@ pub(crate) fn rename(sheet: &mut StyleSheet<'static>, names: &Names) {
     });
 }
 
+/// What the class names of a program's `composes` may take, written out for each class.
+pub const MAX_COMPOSED: usize = 8 * 1024 * 1024;
+
 /// Removes every `composes` declaration and returns what each asks for.
 pub(crate) fn take_composes(sheet: &mut StyleSheet<'static>, texts: &[Read]) -> Result<Vec<Composition>, Refusal> {
     let mut visitor = TakeComposes {
         texts,
         nested: false,
         found: Vec::new(),
+        size: 0,
     };
     sheet.visit(&mut visitor)?;
     Ok(visitor.found)
@@ -266,6 +270,8 @@ struct TakeComposes<'a> {
     texts: &'a [Read],
     nested: bool,
     found: Vec<Composition>,
+    /// The bytes of the names found, each once for every class that composes it.
+    size: usize,
 }
 
 impl<'i> Visitor<'i> for TakeComposes<'_> {
@@ -321,6 +327,18 @@ impl<'i> Visitor<'i> for TakeComposes<'_> {
                         help: "move it to the class's own rule, or list both classes on the element: `className={`${styles.a} ${styles.b}`}`",
                     });
                 };
+                let names: usize = composes.names.iter().map(|name| name.0.len() + 1).sum();
+                self.size = self.size.saturating_add(names.saturating_mul(classes.len()));
+                if self.size > MAX_COMPOSED {
+                    return Err(Refusal {
+                        at: place,
+                        message: format!(
+                            "the classes here compose more than {} MB of names",
+                            MAX_COMPOSED / 1024 / 1024
+                        ),
+                        help: "compose one class that has the shared rules",
+                    });
+                }
                 self.found.extend(classes.into_iter().map(|class| Composition {
                     class,
                     names: composed(composes, &read.path),

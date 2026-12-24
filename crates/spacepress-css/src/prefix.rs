@@ -11,6 +11,7 @@ use lightningcss::{
     properties::{
         Property,
         custom::{Token, TokenList, TokenOrValue, UnparsedProperty},
+        transition::Transition,
     },
     rules::{CssRule, CssRuleList, Location, style::StyleRule},
     selector::{Component, Selector},
@@ -19,7 +20,7 @@ use lightningcss::{
     visit_types,
     visitor::{Visit, VisitTypes, Visitor},
 };
-use std::convert::Infallible;
+use std::{collections::HashSet, convert::Infallible};
 
 pub(crate) fn add(sheet: &mut StyleSheet<'static>) {
     let mut lists = TransitionLists { found: false };
@@ -95,6 +96,7 @@ impl Visitor<'static> for Prefixes {
                     let own = !unprefixed(&property)
                         || name == "transition-property"
                         || (name == "transition" && self.transition_lists)
+                        || matches!(&property, Property::Transition(list, _) if !merges(list))
                         || written.iter().any(|(place, w)| {
                             w.strip_prefix(name)
                                 .is_some_and(|rest| rest.is_empty() || (rest.starts_with('-') && *place < at))
@@ -106,6 +108,15 @@ impl Visitor<'static> for Prefixes {
         }
         Ok(())
     }
+}
+
+/// Whether the minifier can read this `transition`. It keeps the first item for a property, and
+/// browsers use the last: `transition: all, ease, .5s` is three items for `all`.
+fn merges(list: &[Transition<'_>]) -> bool {
+    // It also compares every item with every other.
+    const MOST: usize = 100;
+    let mut seen = HashSet::new();
+    list.len() <= MOST && list.iter().all(|item| seen.insert(item.property.name()))
 }
 
 fn unprefixed(property: &Property<'_>) -> bool {

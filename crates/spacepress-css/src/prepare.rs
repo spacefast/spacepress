@@ -90,6 +90,9 @@ pub(crate) struct Read {
     pub text: String,
     /// Where each line of `text` starts.
     lines: Vec<usize>,
+    /// The end of each character that isn't ASCII, and how many more bytes than UTF-16 units the
+    /// text has up to there.
+    wide: Vec<(usize, usize)>,
     pieces: Vec<Piece>,
 }
 
@@ -103,9 +106,16 @@ struct Piece {
 
 impl Read {
     fn new(file: u32, path: PathBuf, text: String, pieces: Vec<Piece>) -> Self {
+        let mut more = 0;
+        let wide = text.char_indices().filter(|(_, c)| !c.is_ascii());
+        let wide = wide.map(|(i, c)| {
+            more += c.len_utf8() - c.len_utf16();
+            (i + c.len_utf8(), more)
+        });
         Read {
             file,
             path,
+            wide: wide.collect(),
             lines: lines(&text),
             text,
             pieces,
@@ -115,15 +125,11 @@ impl Read {
     /// The place of a zero-based line and one-based UTF-16 column, after any space before the token.
     pub fn at(&self, line: u32, column: u32) -> At {
         let start = self.lines.get(line as usize).copied().unwrap_or(self.text.len());
-        let mut units = column.saturating_sub(1) as usize;
-        let mut offset = start;
-        for c in self.text[start..].chars() {
-            if units == 0 {
-                break;
-            }
-            units = units.saturating_sub(c.len_utf16());
-            offset += c.len_utf8();
-        }
+        let more = |count: usize| count.checked_sub(1).map_or(0, |i| self.wide[i].1);
+        let units =
+            start - more(self.wide.partition_point(|(end, _)| *end <= start)) + column.saturating_sub(1) as usize;
+        let offset = units + more(self.wide.partition_point(|(end, more)| end - more <= units));
+        let mut offset = self.text.ceil_char_boundary(offset);
         let rest = &self.text[offset..];
         offset += rest.len() - rest.trim_start().len();
         let piece = self.pieces.partition_point(|piece| piece.start <= offset);
@@ -153,6 +159,8 @@ fn lines(text: &str) -> Vec<usize> {
 pub(crate) struct LateImport {
     pub rule: ImportRule<'static>,
     pub at: At,
+    /// How many blocks and imports are around it.
+    pub depth: usize,
 }
 
 pub(crate) struct Prepared {
@@ -162,9 +170,10 @@ pub(crate) struct Prepared {
     pub warnings: Vec<Warning>,
 }
 
-/// Reads `source`. `mentioned` gets every name in a custom property.
+/// Reads `source`, which has `depth` blocks and imports around it. `mentioned` gets every name in a custom property.
 pub(crate) fn prepare(
     source: &Source,
+    depth: usize,
     module: bool,
     held: &mut Held,
     mentioned: &mut HashSet<String>,
@@ -172,17 +181,18 @@ pub(crate) fn prepare(
     let file = source.file;
     let too_deep = |offset| Refusal {
         at: At { file, offset },
-        message: format!("brackets are nested more than {MAX_DEPTH} deep"),
-        help: "nest fewer rules or functions in each other",
+        message: format!("brackets and imports are nested more than {MAX_DEPTH} deep"),
+        help: "nest fewer rules, functions or imports in each other",
     };
-    let missing = missing_end(&source.text, &read_all(&source.text).map_err(too_deep)?);
+    let missing = missing_end(&source.text, &read_all(&source.text, depth).map_err(too_deep)?);
     let text = source.text.clone() + &missing;
     let mut writer = Writer {
         source: &text,
         lines: lines(&text),
         file,
         module,
-        tokens: read_all(&text).map_err(too_deep)?,
+        tokens: read_all(&text, depth).map_err(too_deep)?,
+        depth,
         held,
         mentioned,
         text: String::with_capacity(text.len()),
@@ -205,12 +215,15 @@ pub(crate) fn prepare(
     })
 }
 
-fn read_all(css: &str) -> Result<Vec<CssToken<'_>>, usize> {
+fn read_all(css: &str, depth: usize) -> Result<Vec<CssToken<'_>>, usize> {
     // A byte order mark would join the first selector.
     let start = css.len() - css.trim_start_matches('\u{feff}').len();
+    if depth > MAX_DEPTH {
+        return Err(start);
+    }
     let mut tokens = Vec::new();
     let mut input = ParserInput::new(&css[start..]);
-    read_tokens(&mut Parser::new(&mut input), start, 0, &mut tokens)?;
+    read_tokens(&mut Parser::new(&mut input), start, depth, &mut tokens)?;
     Ok(tokens)
 }
 
@@ -365,6 +378,7 @@ mod why {
     pub const SEMICOLON: &str =
         "follows a `;` that belongs to no rule. Browsers skip both, so the rule is left out: remove the `;`";
     pub const SELECTOR: &str = "isn't a selector browsers read, so the rule is left out";
+    pub const ELEMENT: &str = "has an element name after `&`. Browsers skip such a rule, but the output has it in a form they read: write `form&`, or delete the rule";
     pub const MISPLACED: &str = "doesn't work in this place, so browsers skip it and it is left out";
     pub const AT_RULE: &str = "isn't a rule browsers read, so it is left out";
     pub const AS_WRITTEN: &str =
@@ -378,6 +392,8 @@ struct Writer<'a, 'i> {
     file: u32,
     module: bool,
     tokens: Vec<CssToken<'i>>,
+    /// How many blocks and imports are around what it writes.
+    depth: usize,
     held: &'a mut Held,
     mentioned: &'a mut HashSet<String>,
     text: String,
@@ -621,13 +637,14 @@ impl<'i> Writer<'_, 'i> {
                     i + 1
                 }
                 // To a browser, this `;` spoils what comes next. An `@import` is gone before it looks.
-                Token::Semicolon
-                    if self.find(i..range.end, |token| {
+                Token::Semicolon => {
+                    let next = self.find(i..range.end, |token| {
                         !matches!(token, Token::Semicolon | Token::WhiteSpace(_) | Token::Comment(_))
-                    })
-                    .is_some_and(|next| matches!(self.token(next), Token::AtKeyword(name) if name.eq_ignore_ascii_case("import"))) =>
-                {
-                    i + 1
+                    });
+                    match next.map(|next| (next, self.token(next))) {
+                        Some((next, Token::AtKeyword(name))) if name.eq_ignore_ascii_case("import") => next,
+                        _ => self.item(i, range.end, place)?,
+                    }
                 }
                 Token::AtKeyword(_) => self.at_rule(i, range.end, place)?,
                 _ => self.item(i, range.end, place)?,
@@ -690,9 +707,17 @@ impl<'i> Writer<'_, 'i> {
                 token => before = Some(!matches!(token, Token::Delim(_) | Token::Colon | Token::Semicolon)),
             }
         }
-        match self.level(range.clone()).find(|i| *self.token(*i) != Token::Semicolon) {
-            Some(i) if !self.is_space(i) => Err(self.refuse(i, "a declaration is `property: value`")),
-            _ => Ok(()),
+        let rest = self
+            .level(range.clone())
+            .find(|i| !self.is_space(*i) && *self.token(*i) != Token::Semicolon);
+        match rest {
+            None => Ok(()),
+            // Outside every rule. To a browser, `;@layer a;` is a selector without a block.
+            Some(i) if i > range.start => {
+                self.warn(i..range.end, why::SEMICOLON);
+                Ok(())
+            }
+            Some(i) => Err(self.refuse(i, "a declaration is `property: value`")),
         }
     }
 
@@ -750,13 +775,83 @@ impl<'i> Writer<'_, 'i> {
     fn block(&mut self, open: usize, inside: Range<usize>, place: Place) -> Result<(), Refusal> {
         self.write(open, "{");
         let close = inside.end;
+        self.depth += 1;
         self.items(inside, place)?;
+        self.depth -= 1;
         self.write(close, "}");
         Ok(())
     }
 
     /// Writes a selector list, or returns false when no browser reads it.
     fn selectors(&mut self, range: Range<usize>, place: Place) -> Result<bool, Refusal> {
+        let reads = self.selector_list(range.clone(), place)?;
+        // Lightning CSS writes `.a { &form { } }` as `form.a`, which works.
+        let element = range.clone().any(|i| {
+            *self.token(i) == Token::Delim('&')
+                && (i + 1..range.end)
+                    .find(|i| !matches!(self.token(*i), Token::Comment(_)))
+                    .is_some_and(|i| matches!(self.token(i), Token::Ident(_) | Token::Delim('*' | '|')))
+        });
+        if reads && element {
+            self.warn(range, why::ELEMENT);
+        }
+        Ok(reads)
+    }
+
+    /// Pseudo-classes and pseudo-elements in `range` with an empty item in their list, like
+    /// `:has(a,)`. Browsers skip a rule with one, and Lightning CSS leaves out the item. In `:is()`
+    /// and `:where()` browsers leave it out too. One inside those goes to `held`.
+    fn with_empty_items(&self, range: Range<usize>, held: &mut Vec<usize>) -> Vec<usize> {
+        const LISTS: [&str; 10] = [
+            "not",
+            "has",
+            "nth-child",
+            "nth-last-child",
+            "host",
+            "host-context",
+            "slotted",
+            "cue",
+            "global",
+            "local",
+        ];
+        let mut found = Vec::new();
+        for i in self.level(range) {
+            let Token::Function(name) = self.token(i) else { continue };
+            let name = name.to_ascii_lowercase();
+            let inside = i + 1..self.tokens[i].close;
+            let mut held_inside = Vec::new();
+            let inner = self.with_empty_items(inside.clone(), &mut held_inside);
+            if matches!(&*name, "is" | "where") {
+                held.extend(inner);
+            } else if !inner.is_empty() || (LISTS.contains(&&*name) && self.has_empty_item(inside)) {
+                found.push(i);
+                continue;
+            }
+            held.extend(held_inside);
+        }
+        found
+    }
+
+    fn has_empty_item(&self, list: Range<usize>) -> bool {
+        self.split(list).into_iter().any(|item| self.trim(item).is_empty())
+    }
+
+    fn selector_list(&mut self, range: Range<usize>, place: Place) -> Result<bool, Refusal> {
+        let mut held = Vec::new();
+        if self.has_empty_item(range.clone()) || !self.with_empty_items(range.clone(), &mut held).is_empty() {
+            return Ok(false);
+        }
+        if !held.is_empty() {
+            held.sort_unstable();
+            let (start, mut from) = (self.text.len(), range.start);
+            for i in held {
+                self.copy(from..i);
+                from = self.after(i);
+                self.hold(i, ("", ""), self.slice(i..from).to_string());
+            }
+            self.copy(from..range.end);
+            return Ok(self.reads(&format!("{}{{}}", &self.text[start..]), place));
+        }
         let css = format!("{}{{}}", self.slice(range.clone()));
         let refusal = match self.parse(&within(&css, place)) {
             Ok(_) => {
@@ -780,13 +875,6 @@ impl<'i> Writer<'_, 'i> {
         let items = self.split(range.clone());
         for (nth, item) in items.iter().enumerate() {
             let selector = self.trim(item.clone());
-            if selector.is_empty() {
-                // A block without any selector is only skipped.
-                if items.len() == 1 {
-                    return Ok(false);
-                }
-                return Err(self.refuse(item.end, "a selector is missing beside `,`"));
-            }
             if nth > 0 {
                 self.write(item.start, ",");
             }
@@ -1021,7 +1109,8 @@ impl<'i> Writer<'_, 'i> {
                 let prelude = start..block;
                 let css = |text: &str| format!("{text}{{}}");
                 let reads = self.reads(&css(self.slice(prelude.clone())), place)
-                    && !self.takes_numbers_for_pixels(prelude.clone(), place, css);
+                    && !self.takes_numbers_for_pixels(prelude.clone(), place, css)
+                    && !(name == "scope" && self.scope_has_empty_item(prelude.clone()));
                 if !reads {
                     self.warn(prelude.clone(), why::AS_WRITTEN);
                 }
@@ -1036,6 +1125,8 @@ impl<'i> Writer<'_, 'i> {
             ("font-face" | "page" | "counter-style" | "position-try" | "viewport" | "property", Some(block)) => {
                 self.checked(whole, block, place, Place::Declarations)?
             }
+            // It never became CSS, and Lightning CSS would make it work.
+            ("nest", Some(_)) => self.unknown_rule(whole, place),
             // Lightning CSS drops a declaration it can't read here without an error.
             ("font-palette-values" | "view-transition", Some(_)) => {
                 if !self.renamed(whole.clone(), place) {
@@ -1071,6 +1162,14 @@ impl<'i> Writer<'_, 'i> {
             };
         }
         Ok(next)
+    }
+
+    fn scope_has_empty_item(&self, prelude: Range<usize>) -> bool {
+        self.level(prelude).any(|i| {
+            let list = i + 1..self.tokens[i].close;
+            *self.token(i) == Token::ParenthesisBlock
+                && (self.has_empty_item(list.clone()) || !self.with_empty_items(list, &mut Vec::new()).is_empty())
+        })
     }
 
     /// An at-rule with a block of its own kind.
@@ -1203,8 +1302,8 @@ impl<'i> Writer<'_, 'i> {
             let mark = self.held.hold(("", ""), String::new());
             let number = held_number(&mark).expect("a name it made");
             self.write(whole.start, &format!("@{mark};"));
-            let at = self.at(whole.start);
-            self.late.insert(number, LateImport { rule, at });
+            let (at, depth) = (self.at(whole.start), self.depth);
+            self.late.insert(number, LateImport { rule, at, depth });
         }
         Ok(())
     }

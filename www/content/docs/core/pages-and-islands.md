@@ -273,7 +273,9 @@ classes are renamed too. A remote `@import` stays a link. Files that
 SpacePress writes CSS for Chrome and Edge 111, Firefox 114 and Safari 16.4, the
 browsers Vite targets by default. It rewrites nesting and adds the prefixes they
 need. What browsers skip, such as a `*zoom: 1` hack in an old package, is left out
-with a warning that names the file and line. Tailwind needs the [frontend build](#separate-browser-entries). Sass, Less
+with a warning that names the file and line. An element name after `&`, as in
+`.card { &form { } }`, gets a warning too: browsers skip it, and the output has
+`form.card`, which works. Tailwind needs the [frontend build](#separate-browser-entries). Sass, Less
 and `@value` aren't supported.
 
 ## Run a browser module on a page
@@ -979,6 +981,12 @@ package and a hash of its code and everything it imports, stylesheets and
 assets included: `spacepress-plugin-widget/src/Counter.tsx@sha256-…`. A new or
 changed island shows up as a lock change to review, and
 `spacepress build --frozen` refuses one the lock doesn't list.
+
+An upgrade of SpacePress can change that hash too, because the hash covers the
+stylesheets as built. This happens when a new version prints CSS differently, as
+the one that added `composes` does. If `--frozen` or CI then stops with `F4201`,
+run `spacepress build` without `--frozen`, review the change to
+`sp/_generated/plugins.lock.json` and commit it.
 
 ## Site identity and style
 

@@ -752,3 +752,143 @@ fn a_later_prefixed_longhand_keeps_the_shorthand_s_prefix() {
     );
     assert!(shorthand < longhand, "{out}");
 }
+
+#[test]
+fn a_statement_after_a_stray_semicolon_is_skipped() {
+    for (text, skipped) in [
+        (".a { top: 0 };\n@layer a;", "@layer a;"),
+        (".a { top: 0 }; ; @namespace svg url(x);", "@namespace svg url(x);"),
+    ] {
+        assert_eq!(warned(text), (".a{top:0}".to_string(), vec![skipped]));
+    }
+}
+
+/// Browsers use the last item for a property, and Lightning CSS's minifier keeps the first.
+#[test]
+fn a_transition_that_names_a_property_twice_keeps_both() {
+    assert_eq!(
+        css(".a { transition: opacity 1s, opacity 3s }"),
+        ".a{transition:opacity 1s,opacity 3s}"
+    );
+    // Three items, and the last has the duration.
+    assert_eq!(
+        css(".a { transition: all, ease, 0.5s }"),
+        ".a{transition:all,all,all .5s}"
+    );
+    assert_eq!(
+        css(".a { transition: mask 1s, top 1s }"),
+        ".a{transition:-webkit-mask 1s,mask 1s,top 1s}"
+    );
+}
+
+#[test]
+fn a_selector_list_with_an_empty_item_is_read_as_browsers_do() {
+    for skipped in [
+        "a:hover, a:active,",
+        "a,",
+        ", a",
+        "a, , b",
+        ",",
+        ":not(a,)",
+        ":not()",
+        ":has(a, , b)",
+        "a:not(:has(b,))",
+        ":nth-child(1 of a,)",
+        "::slotted(a,)",
+    ] {
+        let text: &'static str = format!(".x {{ top: 0 }}\n{skipped} {{ top: 0 }} .y {{ top: 0 }}").leak();
+        let (out, warnings) = warned(text);
+        assert_eq!((out.as_str(), warnings), (".x{top:0}.y{top:0}", vec![skipped]));
+        let nested: &'static str = format!(".x {{ {skipped} {{ top: 0 }} left: 0 }}").leak();
+        let (out, warnings) = warned(nested);
+        assert_eq!((out.as_str(), warnings), (".x{left:0}", vec![skipped]));
+    }
+    // These two leave out only the item.
+    for (text, out) in [
+        (":is(a, , b) c { top: 0 }", ":is(a,b) c{top:0}"),
+        (":where(a,) { top: 0 }", ":where(a){top:0}"),
+        ("a:not(:is(b,)) { top: 0 }", "a:not(:is(b)){top:0}"),
+        (":is(:not(a,),b) { top: 0 }", ":is(:not(a,),b){top:0}"),
+    ] {
+        assert_eq!(warned(text), (out.to_string(), vec![]));
+    }
+}
+
+/// What a bundle's nested selectors take is one number, however they are spread out.
+#[test]
+fn nested_rules_are_counted_wherever_they_are_printed() {
+    let classes = |n: usize| (0..n).map(|i| format!(".c{i}")).collect::<Vec<_>>().join(",");
+    let refusal = |files: &[(&'static str, &'static str)]| read(files, false).1.err().map(|refusal| refusal.message);
+    let limit = |message: Option<String>| message.is_some_and(|message| message.contains("8 MB without nesting"));
+
+    // Declarations after a nested rule get a rule of their own.
+    let after = format!(
+        "{} {{ {} }}",
+        classes(2000),
+        "top: 0; @media all { left: 0 }".repeat(2000)
+    )
+    .leak();
+    assert!(limit(refusal(&[("a.css", after)])));
+    let limits = format!("{} {{ {} }}", classes(2000), "@scope (&) { b { top: 0 } }".repeat(2000)).leak();
+    assert!(limit(refusal(&[("a.css", limits)])));
+    assert!(limit(refusal(&[(
+        "a.css",
+        format!(".a {{ {}top: 0{}", "::cue(& &) {".repeat(26), "}".repeat(27)).leak()
+    )])));
+
+    // One copy of this file is fine, and so is each of the copies.
+    let part = format!("{} {{ {} }}", classes(100), "&:hover { top: 0 }".repeat(300)).leak();
+    assert_eq!(refusal(&[("a.css", "@import \"./b.css\";"), ("b.css", part)]), None);
+    let many = (0..80).map(|i| format!("@import \"./b.css\" (min-width: {i}px);"));
+    let many: &'static str = many.collect::<String>().leak();
+    assert!(limit(refusal(&[("a.css", many), ("b.css", part)])));
+    let emitted: &'static str = format!("{many}@import \"https://fonts.example/a.css\";").leak();
+    assert!(limit(refusal(&[("a.css", emitted), ("b.css", part)])));
+}
+
+#[test]
+fn imports_that_grow_without_end_are_refused() {
+    let name = |i: usize| -> &'static str { format!("{i}.css").leak() };
+    let twice =
+        |i: usize| -> &'static str { format!("@import \"./{0}.css\"; @import \"./{0}.css\" print;", i + 1).leak() };
+    let mut files: Vec<(&'static str, &'static str)> = (0..30).map(|i| (name(i), twice(i))).collect();
+    let comment: &'static str = format!("/*{}*/ .a {{ top: 0 }}", "-".repeat(1 << 20)).leak();
+    files.push((name(30), comment));
+    let message = read(&files, false).1.unwrap_err().message;
+    assert!(message.contains("the same files again and again"), "{message}");
+
+    let once = |i: usize| -> &'static str { format!("@import \"./{}.css\" print;", i + 1).leak() };
+    let mut files: Vec<(&'static str, &'static str)> = (0..100).map(|i| (name(i), once(i))).collect();
+    files.push((name(100), ".a { top: 0 }"));
+    let message = read(&files, false).1.unwrap_err().message;
+    assert!(message.contains("nested more than 64 deep"), "{message}");
+}
+
+#[test]
+fn long_lists_are_read_once() {
+    let started = std::time::Instant::now();
+    let sets = vec!["image-set(url(./a.png) 1x)"; 20_000].join(",");
+    css(format!(".a {{ background: {sets} }}").leak());
+    css(format!("{}@layer a;", ";".repeat(100_000)).leak());
+    css(format!(
+        ".a {{ transition: {} }}",
+        (0..10_000).map(|i| format!("--p{i} 1s")).collect::<Vec<_>>().join(",")
+    )
+    .leak());
+    // Each took minutes in a debug build.
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+/// `.a { &form {} }` never worked in browsers. Written out, it does.
+#[test]
+fn an_element_after_an_ampersand_gets_a_warning() {
+    let (out, warnings) = warned(".a { &:hover, &form { top: 0 } }");
+    assert_eq!(out, ".a:hover,form.a{top:0}");
+    assert_eq!(warnings, ["&:hover, &form"]);
+    for fine in [
+        ".a { & form, form&, &.b, &:is(form) { top: 0 } }",
+        ".a { &/**/ form { top: 0 } }",
+    ] {
+        assert!(warned(fine).1.is_empty(), "{fine}");
+    }
+}

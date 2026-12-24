@@ -15,7 +15,7 @@ mod tests;
 mod text;
 
 pub use bundle::{Host, Source, bundle};
-pub use modules::{Composed, Composition, Names};
+pub use modules::{Composed, Composition, MAX_COMPOSED, Names};
 
 use lightningcss::{
     stylesheet::{PrinterOptions, StyleSheet},
@@ -105,18 +105,22 @@ impl Stylesheet {
     pub fn css(&self, names: &Names) -> String {
         let mut sheet = self.sheet.clone();
         modules::rename(&mut sheet, names);
-        prefix::add(&mut sheet);
-        // Printing fails only for `composes` and dependency analysis, and neither is left.
-        let printed = sheet
-            .to_css(PrinterOptions {
-                minify: true,
-                targets: TARGETS,
-                ..Default::default()
-            })
-            .expect("prints parsed CSS");
-        let css = text::image_set_urls(text::show_legacy_gradients(&printed.code));
-        self.held.restore(&css)
+        print(sheet, &self.held)
     }
+}
+
+fn print(mut sheet: StyleSheet<'static>, held: &prepare::Held) -> String {
+    prefix::add(&mut sheet);
+    // Printing fails only for `composes` and dependency analysis, and neither is left.
+    let printed = sheet
+        .to_css(PrinterOptions {
+            minify: true,
+            targets: TARGETS,
+            ..Default::default()
+        })
+        .expect("prints parsed CSS");
+    let css = text::image_set_urls(text::show_legacy_gradients(&printed.code));
+    held.restore(&css)
 }
 
 /// The browser compiler imports nothing from its host, so it has no random source. Lightning CSS

@@ -1402,7 +1402,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     }
     if diagnostics.is_empty() {
         // Name CSS module classes before any import of one is bound.
-        let renamed = crate::assets::finish(&mut program.assets);
+        let renamed = crate::assets::finish(&mut program.assets).map_err(|refused| vec![refused])?;
         let missed = missed_animations(&program, &renamed);
         program.warnings.extend(missed);
         Ok(program)
@@ -2188,7 +2188,7 @@ fn load_asset(
     Ok(id)
 }
 
-fn css_span(at: spacepress_css::At) -> Span {
+pub(crate) fn css_span(at: spacepress_css::At) -> Span {
     Span {
         file: at.file,
         start: at.offset as u32,

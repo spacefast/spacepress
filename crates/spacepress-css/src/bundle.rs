@@ -3,7 +3,7 @@
 use crate::{
     At, Refusal, Stylesheet, Warning,
     modules::{self, Composed},
-    nesting,
+    nesting::{self, Nesting},
     prepare::{Held, LateImport, Prepared, Read, held_number, prepare},
 };
 use lightningcss::{
@@ -56,8 +56,14 @@ pub trait Host {
     }
 }
 
+/// What a bundle may read of files it has read before. Two files that each import the next one twice
+/// double with every pair.
+const MAX_REPEATED: usize = 8 * 1024 * 1024;
+
 /// Bundles `source` and its local imports. `module` reads it as a CSS module.
 pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Stylesheet, H::Error> {
+    // Hosts put the file's name before a class.
+    let prefix = source.path.file_stem().filter(|_| module).map_or(0, |stem| stem.len());
     let mut bundler = Bundler {
         host,
         module,
@@ -68,8 +74,16 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         held: Held::default(),
         mentioned: HashSet::new(),
         warnings: Vec::new(),
+        seen: HashSet::from([source.path.clone()]),
+        repeated: 0,
+        nesting: Nesting::new(prefix),
     };
-    let (rules, _) = bundler.read(source)?;
+    let (rules, _) = bundler.read(source, 0, true)?;
+    let mut sheet = printable(rules);
+    bundler
+        .nesting
+        .add(&sheet.rules, &bundler.held, &bundler.texts)
+        .map_err(H::refuse)?;
     let Bundler {
         texts,
         font_faces,
@@ -79,7 +93,6 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         warnings,
         ..
     } = bundler;
-    let mut sheet = printable(rules, texts.len());
     sheet.license_comments = notices;
     let modules::Locals { classes, mut keyframes } = modules::locals(&mut sheet, module);
     for css in keyframes.iter_mut().filter_map(|keyframes| keyframes.css.as_mut()) {
@@ -97,10 +110,11 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         .filter(|name| mentioned.contains(*name))
         .cloned()
         .collect();
+    let defined: HashSet<&String> = classes.iter().collect();
     for composition in &composes {
         for composed in &composition.names {
             if let Composed::Local(name) = composed
-                && !classes.contains(name)
+                && !defined.contains(name)
             {
                 return Err(H::refuse(Refusal {
                     at: composition.at,
@@ -122,12 +136,8 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
     })
 }
 
-fn printable(rules: Vec<CssRule<'static>>, sources: usize) -> StyleSheet<'static> {
-    StyleSheet::new(
-        vec![String::new(); sources],
-        CssRuleList(rules),
-        ParserOptions::default(),
-    )
+fn printable(rules: Vec<CssRule<'static>>) -> StyleSheet<'static> {
+    StyleSheet::new(Vec::new(), CssRuleList(rules), ParserOptions::default())
 }
 
 struct Bundler<'h, H> {
@@ -141,6 +151,11 @@ struct Bundler<'h, H> {
     /// Every name in a custom property.
     mentioned: HashSet<String>,
     warnings: Vec<Warning>,
+    /// Every file read.
+    seen: HashSet<PathBuf>,
+    /// The bytes read again.
+    repeated: usize,
+    nesting: Nesting,
 }
 
 enum Import {
@@ -155,13 +170,16 @@ enum Import {
 
 impl<H: Host> Bundler<'_, H> {
     /// A stylesheet's rules with its local imports inlined, and whether any remote `@import` is left.
-    fn read(&mut self, source: Source) -> Result<(Vec<CssRule<'static>>, bool), H::Error> {
+    /// `depth` is how many blocks and imports are around it. Only the `first` time gives warnings.
+    fn read(&mut self, source: Source, depth: usize, first: bool) -> Result<(Vec<CssRule<'static>>, bool), H::Error> {
         let index = self.texts.len();
         let Prepared { read, late, warnings } =
-            prepare(&source, self.module, &mut self.held, &mut self.mentioned).map_err(H::refuse)?;
+            prepare(&source, depth, self.module, &mut self.held, &mut self.mentioned).map_err(H::refuse)?;
         let mut sheet = parse(&read, index as u32, self.module).map_err(H::refuse)?;
         self.texts.push(read);
-        self.warnings.extend(warnings);
+        if first {
+            self.warnings.extend(warnings);
+        }
         self.notices.append(&mut sheet.license_comments);
         self.stack.push(source.path.clone());
 
@@ -178,7 +196,7 @@ impl<H: Host> Bundler<'_, H> {
                 imports.push((rules.len(), Import::Remote(rule)));
                 continue;
             }
-            let (child, inner, remote) = self.import(&source.path, &href, place)?;
+            let (child, inner, remote) = self.import(&source.path, &rule, depth, place)?;
             imports.push((
                 rules.len(),
                 Import::Local {
@@ -190,10 +208,12 @@ impl<H: Host> Bundler<'_, H> {
             ));
         }
         let mut late_rules = HashMap::new();
-        for (mark, LateImport { rule, at }) in late {
-            let (_, mut inner, remote) = self.import(&source.path, &rule.url, at)?;
+        for (mark, LateImport { rule, at, depth }) in late {
+            let (_, mut inner, remote) = self.import(&source.path, &rule, depth, at)?;
             if remote {
                 inner.retain(|rule| !matches!(rule, CssRule::Import(_)));
+            }
+            if remote && first {
                 self.warnings.push(Warning {
                     at,
                     message: format!("`@import \"{}\"` comes after other rules, and that file has a remote `@import`. Browsers skip one there, so it is left out: move this `@import` to the top of the file", rule.url),
@@ -203,7 +223,7 @@ impl<H: Host> Bundler<'_, H> {
         }
         self.stack.pop();
 
-        let mut own = printable(rules, index + 1);
+        let mut own = printable(rules);
         own.visit(&mut Urls {
             host: &mut *self.host,
             read: &self.texts[index],
@@ -217,7 +237,6 @@ impl<H: Host> Bundler<'_, H> {
                 in_style: false,
             });
         }
-        nesting::check(&own.rules, &self.texts).map_err(H::refuse)?;
         let mut own = own.rules.0.into_iter();
 
         let last_remote = imports.iter().rposition(|(_, import)| match import {
@@ -244,7 +263,7 @@ impl<H: Host> Bundler<'_, H> {
                     // another stylesheet, nor inside the block a condition on this one becomes.
                     let ahead = last_remote.is_some_and(|last| position < last);
                     if ahead || (remote && (conditional || position > 0)) {
-                        let mut sheet = printable(rules, self.texts.len());
+                        let mut sheet = printable(rules);
                         // The emitted file isn't part of the module, so nothing would rename these.
                         if self.module && !modules::locals(&mut sheet, true).classes.is_empty() {
                             return Err(H::refuse(Refusal {
@@ -259,17 +278,10 @@ impl<H: Host> Bundler<'_, H> {
                                 help: "put the remote `@import` first, or in a plain stylesheet",
                             }));
                         }
-                        let sheet = Stylesheet {
-                            sheet,
-                            held: self.held.clone(),
-                            classes: Vec::new(),
-                            keyframes: Vec::new(),
-                            pinned: Vec::new(),
-                            composes: Vec::new(),
-                            font_faces: Vec::new(),
-                            warnings: Vec::new(),
-                        };
-                        rule.url = self.host.emit(&source, sheet.css(&Default::default()))?.into();
+                        self.nesting
+                            .add(&sheet.rules, &self.held, &self.texts)
+                            .map_err(H::refuse)?;
+                        rule.url = self.host.emit(&source, crate::print(sheet, &self.held))?.into();
                         out.push(CssRule::Import(rule));
                     } else {
                         out.extend(wrap(rule, rules));
@@ -281,10 +293,16 @@ impl<H: Host> Bundler<'_, H> {
         Ok((out, last_remote.is_some()))
     }
 
-    /// Finds and reads the local stylesheet `href` names in `from`.
+    /// Finds and reads the local stylesheet `rule` names in `from`, inside `depth` blocks.
     #[allow(clippy::type_complexity)]
-    fn import(&mut self, from: &Path, href: &str, at: At) -> Result<(Source, Vec<CssRule<'static>>, bool), H::Error> {
-        let child = self.host.import(from, href, at)?;
+    fn import(
+        &mut self,
+        from: &Path,
+        rule: &ImportRule<'static>,
+        depth: usize,
+        at: At,
+    ) -> Result<(Source, Vec<CssRule<'static>>, bool), H::Error> {
+        let child = self.host.import(from, &rule.url, at)?;
         if self.stack.contains(&child.path) {
             return Err(H::refuse(Refusal {
                 at,
@@ -292,7 +310,28 @@ impl<H: Host> Bundler<'_, H> {
                 help: "remove the cycle between the imported stylesheets",
             }));
         }
-        let (rules, remote) = self.read(child.clone())?;
+        let first = self.seen.insert(child.path.clone());
+        if !first {
+            self.repeated += child.text.len();
+            if self.repeated > MAX_REPEATED {
+                return Err(H::refuse(Refusal {
+                    at,
+                    message: format!(
+                        "this stylesheet imports the same files again and again, more than {} MB in all",
+                        MAX_REPEATED / 1024 / 1024
+                    ),
+                    help: "import each file once, in the stylesheet that needs it first",
+                }));
+            }
+        }
+        // Each condition becomes a block.
+        let conditions = [
+            rule.layer.is_some(),
+            rule.supports.is_some(),
+            !rule.media.media_queries.is_empty(),
+        ];
+        let depth = depth + 1 + conditions.into_iter().filter(|condition| *condition).count();
+        let (rules, remote) = self.read(child.clone(), depth, first)?;
         Ok((child, rules, remote))
     }
 }

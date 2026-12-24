@@ -120,7 +120,8 @@ export function AllUi() {
   assert.match(html, /<p>Body text<\/p>/);
   assert.match(html, /class="sp-copy-button"/);
   assert.match(html, />Copy code<\/span>/);
-  assert.match(html, /aria-pressed="true"/);
+  // The name carries the theme, so it is not a pressed state as well.
+  assert.doesNotMatch(html, /aria-pressed/);
   assert.match(html, /data-theme="dark"/);
   assert.match(html, />Moon<\/span>/);
   assert.match(html, /aria-label="Moon: Toggle theme"/);

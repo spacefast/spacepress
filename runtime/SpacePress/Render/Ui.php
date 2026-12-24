@@ -442,15 +442,15 @@ final class Ui {
 		return Html::element(
 			'button',
 			array(
-				'id'                         => $base_id,
-				'type'                       => 'button',
-				'class'                      => self::join_classes( 'sp-theme-toggle', self::opt_str( $props['className'] ?? null ) ),
+				'id'                       => $base_id,
+				'type'                     => 'button',
+				'class'                    => self::join_classes( 'sp-theme-toggle', self::opt_str( $props['className'] ?? null ) ),
 				// Voice control finds a button by the word on it, so that word is part of its name.
-				'aria-label'                 => str_contains( $label, $shown ) ? $label : "$shown: $label",
-				'aria-pressed'               => 'dark' === $initial ? 'true' : 'false',
-				'data-theme'                 => $initial,
-				'data-wp-interactive'        => self::NAMESPACE,
-				'data-wp-context'            => self::context_json(
+				'aria-label'               => str_contains( $label, $shown ) ? $label : "$shown: $label",
+				// The name says which theme is on, so `aria-pressed` would announce it a second time.
+				'data-theme'               => $initial,
+				'data-wp-interactive'      => self::NAMESPACE,
+				'data-wp-context'          => self::context_json(
 					array(
 						'theme'        => $initial,
 						'defaultTheme' => $default_theme,
@@ -460,11 +460,10 @@ final class Ui {
 						'label'        => $label,
 					)
 				),
-				'data-wp-init'               => 'callbacks.initTheme',
-				'data-wp-on--click'          => 'actions.toggleTheme',
-				'data-wp-bind--aria-label'   => 'state.themeName',
-				'data-wp-bind--aria-pressed' => 'state.isDarkAttr',
-				'data-wp-bind--data-theme'   => 'context.theme',
+				'data-wp-init'             => 'callbacks.initTheme',
+				'data-wp-on--click'        => 'actions.toggleTheme',
+				'data-wp-bind--aria-label' => 'state.themeName',
+				'data-wp-bind--data-theme' => 'context.theme',
 			),
 			Html::element(
 				'span',

@@ -325,7 +325,7 @@ export function ThemeToggle({
       className: join("sp-theme-toggle", className),
       // Voice control finds a button by the word on it, so that word is part of its name.
       "aria-label": label.includes(shown) ? label : `${shown}: ${label}`,
-      "aria-pressed": isDark,
+      // The name says which theme is on, so `aria-pressed` would announce it a second time.
       "data-theme": theme,
       onClick: toggle,
     },

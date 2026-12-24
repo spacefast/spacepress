@@ -130,7 +130,8 @@ $theme = Html::child(
 	)
 );
 check( 'ThemeToggle binds initTheme and toggleTheme', str_contains( $theme, 'data-wp-init="callbacks.initTheme"' ) && str_contains( $theme, 'data-wp-on--click="actions.toggleTheme"' ) );
-check( 'ThemeToggle respects dark defaultTheme SSR', str_contains( $theme, 'aria-pressed="true" data-theme="dark"' ) && str_contains( $theme, '>Dark</span>' ) );
+check( 'ThemeToggle respects dark defaultTheme SSR', str_contains( $theme, 'data-theme="dark"' ) && str_contains( $theme, '>Dark</span>' ) );
+check( 'ThemeToggle gives the theme once, in its name, not as a pressed state too', ! str_contains( $theme, 'aria-pressed' ), $theme );
 check( 'ThemeToggle has the word it shows in its name', str_contains( $theme, 'aria-label="Dark: Toggle theme"' ) && str_contains( $theme, 'data-wp-bind--aria-label="state.themeName"' ), $theme );
 check( 'ThemeToggle keeps a name that already has it', str_contains( Html::child( Ui::themeToggle( array( 'label' => 'Light or dark' , 'lightLabel' => 'Light' ) ) ), 'aria-label="Light or dark"' ) );
 

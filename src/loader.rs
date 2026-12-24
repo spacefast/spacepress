@@ -828,8 +828,33 @@ pub(crate) struct FrontendInputs {
     pub imports: Vec<(String, String)>,
     /// The authored plain stylesheets, sorted.
     pub styles: Vec<String>,
-    /// `assets::shared_styles`.
+    /// What the islands' build needs of the pages: `styles` (`assets::shared_styles`) and `pages` (`app_pages`).
     pub shared: serde_json::Value,
+}
+
+/// The pages of an imported app (`reactApp`), which the browser build runs to draw their islands. A folder's
+/// `addresses.ts` lists the params the framework built ahead of time.
+#[cfg(feature = "cli")]
+fn app_pages(program: &Program, project: &Path) -> Vec<serde_json::Value> {
+    if program.react_app.is_none() {
+        return Vec::new();
+    }
+    let place = |file: &str| program.layout.rel(file);
+    let page = |route: &crate::app::Route, missing: bool| {
+        let addresses = place(&route.file.replace("page.tsx", "addresses.ts"));
+        serde_json::json!({
+            "file": place(&route.file),
+            "layouts": route.layouts.iter().map(|file| place(file)).collect::<Vec<_>>(),
+            "pattern": route.pattern(),
+            "missing": missing,
+            "addresses": project.join(&addresses).is_file().then_some(addresses),
+        })
+    };
+    let routes = program.app.routes.iter().filter(|route| route.file.ends_with("page.tsx"));
+    routes
+        .map(|route| page(route, false))
+        .chain(program.app.not_found.iter().map(|route| page(route, true)))
+        .collect()
 }
 
 #[cfg(feature = "cli")]
@@ -843,7 +868,10 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     Ok(FrontendInputs {
         islands,
         imports,
-        shared: crate::assets::shared_styles(&program),
+        shared: serde_json::json!({
+            "styles": crate::assets::shared_styles(&program),
+            "pages": app_pages(&program, project),
+        }),
         styles: authored_styles(program),
     })
 }

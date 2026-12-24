@@ -413,6 +413,49 @@ test('each island names its stylesheets in import order, and shares the compiler
   assert.ok(![...A.links, ...B.links].some(({ rel }) => rel === 'stylesheet'));
 });
 
+test('the build runs an imported app\'s pages and draws each island as its page shows it', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.draw-', import.meta.url)));
+  t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; return rm(root, { recursive: true, force: true }); });
+  const said = [];
+  // The bundler warns about each "use client" here too.
+  t.mock.method(console, 'warn', (...parts) => { if (!parts.join(' ').startsWith('[MODULE_LEVEL')) said.push(parts.join(' ')); });
+  const file = async (name, content) => { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); };
+  const at = 'const at = () => { const a = globalThis[Symbol.for("spacepress.address")]; if (a) a.read = true; return a?.path ?? "/"; };';
+  await file('package.json', '{"name":"draw","private":true,"type":"module"}');
+  await file('sp/tsconfig.json', '{"compilerOptions":{"jsx":"react-jsx","jsxImportSource":"spacepress"}}');
+  const island = (name, body) => file(`sp/components/${name}.tsx`, `/** @jsxImportSource react */\n"use client"; ${body}`);
+  await island('Note', 'export function Note({ text }) { return <p>{text}</p>; }');
+  await island('Path', `${at} export function Path({ children }) { return <nav title={at()}>{children}</nav>; }`);
+  await island('Menu', `${at} export function Menu() { return <i>{at() === "/a/one" ? "one" : at().split("/").length}</i>; }`);
+  await island('Clock', 'export function Clock() { return <b>{Date.now()}</b>; }');
+  await island('Bad', 'export function Bad() { if (typeof window === "undefined") throw new Error("The shed is locked"); return <p />; }');
+  await file('sp/app/layout.tsx', 'import { Path } from "../components/Path"; export default async function L({ children }) { return <main><Path>{children}</Path></main>; }');
+  await file('sp/app/a/[slug]/page.tsx', 'import { notFound } from "spacepress/app"; import { Note } from "../../../components/Note"; import { Menu } from "../../../components/Menu"; const all = { one: "One", two: "Two" }; export default async function P({ params }) { const name = all[params.slug]; if (!name) notFound(); return <><Note text={name} /><Menu /></>; }');
+  await file('sp/app/a/[slug]/addresses.ts', 'export default async () => [{ slug: "one" }, { slug: "two" }];');
+  await file('sp/app/hi/[name]/page.tsx', 'import { Note } from "../../../components/Note"; export default function P({ params }) { return <Note text={"Hi " + params.name} />; }');
+  await file('sp/app/page.tsx', 'import { Bad } from "../components/Bad"; import { Clock } from "../components/Clock"; export default function P() { return <><Bad /><Clock /></>; }');
+  await file('sp/app/live/page.tsx', 'import { Note } from "../../components/Note"; export default async function P() { const text = await (await fetch("https://visitor.example")).text(); return <Note text={text} />; }');
+  const page = (name, pattern, more) => ({ file: `sp/app/${name}page.tsx`, layouts: ['sp/app/layout.tsx'], pattern, ...more });
+  const islands = ['Note', 'Path', 'Menu', 'Clock', 'Bad'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `draw/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [] }));
+  const pages = [page('a/[slug]/', '/a/:slug', { addresses: 'sp/app/a/[slug]/addresses.ts' }), page('hi/[name]/', '/hi/:name'), page('', '/'), page('live/', '/live')];
+  const options = { root, dir: 'sp', logLevel: 'warn', islands, pages };
+  assert.equal((await buildReactIslands(options))['draw/Note'].ssr, undefined, 'only an imported app\'s pages are run');
+  process.env.SP_FRONTEND_REACT_APP = 'next';
+  const made = await buildReactIslands(options);
+  const html = (name) => Object.values(made[`draw/${name}`].ssr ?? {});
+  assert.deepEqual(html('Note').sort(), ['<p>One</p>', '<p>Two</p>'], 'nothing made of a visitor\'s own address or a request');
+  const paths = Object.entries(made['draw/Path'].ssr).map(([key, text]) => [key.split('@')[1], text.replace(/<sp-slot[^]*sp-slot>/, '')]);
+  assert.deepEqual(paths.sort(), [['/', '<nav title="/"></nav>'], ['/a/:slug', '<nav title="/a/%%sp-param:slug%%"></nav>'], ['/a/one', '<nav title="/a/one"></nav>'], ['/a/two', '<nav title="/a/two"></nav>'], ['/hi/:name', '<nav title="/hi/%%sp-param:name%%"></nav>'], ['/live', '<nav title="/live"></nav>']]);
+  assert.deepEqual(html('Menu').sort(), ['<i>3</i>', '<i>one</i>']);
+  assert.equal(html('Clock').length, 1);
+  assert.deepEqual(made['draw/Clock'].redraw, Object.keys(made['draw/Clock'].ssr));
+  assert.equal(made['draw/Bad'].ssr, undefined);
+  assert.deepEqual(said, ['sp/components/Bad.tsx: Bad isn\'t in the page\'s first HTML on /, because it can\'t be drawn during the build (The shed is locked). The browser draws it.']);
+  process.env.SP_REQUIRE_HTML = '1';
+  t.after(() => { delete process.env.SP_REQUIRE_HTML; });
+  await assert.rejects(buildReactIslands(options), /missing from the first HTML/);
+});
+
 test('two CSS modules outside the app keep apart when only a file they import differs', async (t) => {
   const top = await mkdtemp(fileURLToPath(new URL('../test/.css-outside-', import.meta.url)));
   t.after(() => rm(top, { recursive: true, force: true }));

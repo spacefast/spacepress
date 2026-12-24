@@ -106,9 +106,29 @@ export function planNext(plan) {
   }
   plan.current = undefined;
   if (appDir && plan.routes.length && !plan.files.has('sp/app/layout.tsx')) plan.block(appDir, 'found no root layout');
+  if (appDir && plan.files.has('sp/app/layout.tsx') && !plan.files.has('sp/app/not-found.tsx')) { plan.files.set('sp/app/not-found.tsx', NOT_FOUND); plan.files.set('sp/app/not-found.css', 'body { color: #000; background: #fff; margin: 0; }\n.not-found h1 { border-right: 1px solid rgba(0, 0, 0, .3); }\n@media (prefers-color-scheme: dark) { body { color: #fff; background: #000; } .not-found h1 { border-right: 1px solid rgba(255, 255, 255, .3); } }\n'); }
   forward(plan, rules);
   finish(plan);
 }
+/** What Next.js shows without a not-found file. */
+const NOT_FOUND = `// The page for an address that doesn't exist, as Next.js showed it. Yours to change.
+import "./not-found.css";
+
+export const metadata = { title: { absolute: "404: This page could not be found." } };
+
+export default function NotFound() {
+  return (
+    <div className="not-found" style={{ fontFamily: 'system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"', height: "100vh", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
+      <div>
+        <h1 style={{ display: "inline-block", margin: "0 20px 0 0", padding: "0 23px 0 0", fontSize: 24, fontWeight: 500, verticalAlign: "top", lineHeight: "49px" }}>404</h1>
+        <div style={{ display: "inline-block" }}>
+          <h2 style={{ fontSize: 14, fontWeight: 400, lineHeight: "49px", margin: 0 }}>This page could not be found.</h2>
+        </div>
+      </div>
+    </div>
+  );
+}
+`;
 /** Fixed redirects and rewrites, each as a page of its own. */
 function forward(plan, { redirects, rewrites }) {
   const at = (path) => `sp/app${path === '/' ? '' : path.replace(/\/$/, '')}/page.tsx`;
@@ -473,6 +493,27 @@ function page(plan, file, route, out) {
     }
   });
   append(plan, `${out}/page.tsx`, `${made?.default ?? ''}${tail}${made?.lateTail ?? ''}`);
+  if (route.includes('[')) addresses(plan, file, out);
+}
+/** The addresses Next.js built this page for, in a file only the build reads: it draws their components ahead of time. */
+function addresses(plan, file, out) {
+  const module = plan.project.module(file);
+  const statement = module.program.body.find((item) => item.type === 'ExportNamedDeclaration' && (item.declaration?.id?.name ?? item.declaration?.declarations?.[0].id.name) === 'generateStaticParams');
+  if (!statement) return;
+  // Leaving it out costs nothing but that HTML, so nothing in it stops the import.
+  const { block } = plan;
+  let refused = false;
+  plan.block = () => { refused = true; };
+  const before = new Map(plan.files);
+  const servers = new Map(plan.server);
+  try {
+    serverModule(plan, file, `${out}/addresses.ts`, (edits, _module, api) => {
+      api.used = shake(module, [statement], edits, api.dropped, { refuse: api.block });
+      api.tail = () => '\nexport default () => generateStaticParams();\n';
+    });
+  } finally { plan.block = block; }
+  if (refused) { plan.files = before; plan.server = servers; return; }
+  append(plan, `${out}/addresses.ts`, '\nexport default () => generateStaticParams();\n');
 }
 const append = (plan, out, tail) => { if (tail) plan.files.set(out, `${plan.files.get(out).trimEnd()}\n${tail}`); };
 

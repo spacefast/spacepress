@@ -107,6 +107,16 @@ test('metadata keeps every field, in the form the app wrote it', async (t) => {
   await refuses(t, { 'app/page.tsx': `export async function generateMetadata(_: {}, parent: any) { return { title: (await parent).title }; } ${page}` }, /can't read what the layouts above it set/);
 });
 
+test('server code takes only the types of a file with hooks', async (t) => {
+  const files = (type, use) => ({ 'app/page.tsx': `import { rows } from "./rows"; ${page}`.replace('Hi', '{rows().length}'), 'app/rows.ts': `import { Row${use ? ', useRow' : ''} } from "./use-row"; export const rows = (): Row[] => ${use ? 'useRow()' : '[]'};`, 'app/use-row.ts': `import { useState } from "react"; const LIMIT = 3; ${type} export function useRow() { return useState<Row[]>([])[0]; }` });
+  const state = plan(await app(t, files('export interface Row { id: number }')));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.files.get('sp/components/app/use-row.types.ts'), 'export interface Row { id: number }\n');
+  assert.match(state.files.get('sp/components/app/rows.ts'), /import type \{ Row \} from "\.\/use-row\.types"/);
+  await refuses(t, files('export interface Row { id: number }', true), /useState from React has no server equivalent/);
+  await refuses(t, files('export type Row = { id: typeof LIMIT };'), /this type uses LIMIT/);
+});
+
 test('the root layout keeps the classes and head tags it writes itself', async (t) => {
   const root = (html, before = '', inside = '') => ({ 'app/layout.tsx': `export default async function Layout({ children, params }: { children: React.ReactNode; params: Promise<{}> }) { ${before} return <html ${html}><body className="b">${inside}{children}</body></html>; }`, 'app/page.tsx': page });
   const fixed = plan(await app(t, root('lang="de" className="a"', '', '<link rel="alternate" type="application/rss+xml" href="/rss.xml" />')));

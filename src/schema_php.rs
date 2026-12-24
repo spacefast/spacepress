@@ -712,13 +712,16 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 let ssr_entries = island
                     .ssr
                     .iter()
-                    .map(|(k, html)| format!("{} => {}", php_str(k), php_str(html)))
+                    .map(|(k, html)| format!("{} => {}", php_str(k), php_str(&crate::schema::drawing(html).0)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 extra.push_str(&format!(", 'ssr' => [{ssr_entries}]"));
             }
             if let Some(loading) = &island.loading {
                 extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
+            }
+            if !island.redraw.is_empty() {
+                extra.push_str(&format!(", 'redraw' => [{}]", php_strs(&island.redraw)));
             }
             if !island.styles.is_empty() {
                 extra.push_str(&format!(", 'styles' => [{}]", php_strs(&island.styles)));

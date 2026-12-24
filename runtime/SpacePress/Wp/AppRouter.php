@@ -178,6 +178,30 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ matching
 
+	/**
+	 * Where this request is, as the browser's `location.pathname` has it: the path below the home URL without a last
+	 * slash, the pattern of its route (`*` when there is none), and what the address has for each of its names.
+	 *
+	 * @return array{0: ?string, 1: string, 2: array<string, string>}
+	 */
+	public static function current(): array {
+		$path = self::$instance?->path();
+		// In a site below a folder, the browser's path has that folder too.
+		if ( null === $path || '' !== self::homePath() ) {
+			return array( null, '*', array() );
+		}
+		$path    = '/' . trim( $path, '/' );
+		$pattern = (string) ( self::$instance->match_path( $path )['route']['pattern'] ?? '*' );
+		$given   = explode( '/', trim( $path, '/' ) );
+		$parts   = array();
+		foreach ( explode( '/', trim( $pattern, '/' ) ) as $i => $segment ) {
+			if ( 1 === preg_match( '/^(\*{1,2}|:)(.+)$/', $segment, $name ) ) {
+				$parts[ $name[2] ] = ':' === $name[1] ? $given[ $i ] ?? '' : implode( '/', array_slice( $given, $i ) );
+			}
+		}
+		return array( $path, $pattern, $parts );
+	}
+
 	private function match_path( string $path ): ?array {
 		return self::match( $this->app['routes'], $path, $this->app['routeIndex'] );
 	}
@@ -2933,6 +2957,11 @@ final class AppRouter {
 		if ( isset( $head['icons'] ) ) {
 			$this->own_icons = remove_action( 'wp_head', 'wp_site_icon', 99 ) || $this->own_icons;
 		}
+		if ( isset( $head['tags'] ) ) {
+			remove_filter( 'wp_robots', 'wp_robots_max_image_preview_large' );
+			// The Markdown copy keeps its address and `Link` header. The head has what the app wrote.
+			remove_action( 'wp_head', array( MarkdownTwins::class, 'linkTag' ), 1 );
+		}
 		$robots = $head['robots'] ?? null;
 		$robots = is_string( $robots ) ? array( 'rules' => $robots ) : $robots;
 		if ( isset( $robots['rules'] ) ) {
@@ -3095,6 +3124,11 @@ final class AppRouter {
 		$attributes = get_language_attributes();
 		if ( is_string( $head['htmlClass'] ?? null ) && '' !== $head['htmlClass'] ) {
 			$attributes .= ' class="' . esc_attr( $head['htmlClass'] ) . '"';
+		}
+		if ( isset( $head['tags'] ) ) {
+			// An imported app's own styles may use the names WordPress gives a body, such as `page`.
+			$own = array( ...( is_user_logged_in() ? array( 'logged-in' ) : array() ), ...( is_admin_bar_showing() ? array( 'admin-bar' ) : array() ) );
+			add_filter( 'body_class', static fn ( array $classes, array $given ): array => array( ...$own, ...$given ), PHP_INT_MIN, 2 );
 		}
 		$body_class = array( 'spacepress-app', ...preg_split( '/\s+/', is_string( $head['bodyClass'] ?? null ) ? $head['bodyClass'] : '', -1, PREG_SPLIT_NO_EMPTY ) );
 		echo "<!DOCTYPE html>\n<html " . $attributes . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";

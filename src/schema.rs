@@ -1426,6 +1426,18 @@ pub struct AppRoute {
     pub editable_tsx: bool,
 }
 
+/// A drawing of an island (`ReactIsland::ssr`) longer than this is a file of the app plugin.
+const INLINE_DRAWING: usize = 1024;
+
+/// How `schema.php` holds a drawing, and the file's name when it has one.
+pub fn drawing(html: &str) -> (String, Option<String>) {
+    if html.len() <= INLINE_DRAWING {
+        return (html.to_string(), None);
+    }
+    let name = crate::sha256_hex(html)[..16].to_string();
+    (format!("file:{name}"), Some(name))
+}
+
 /// Stands for the stylesheets of the islands in a file, which are known once the browser build has run.
 pub const ISLAND_STYLES: &str = "island:";
 
@@ -1670,6 +1682,9 @@ pub struct ReactIsland {
     /// Build-time `renderToString` SSR HTML keyed by canonical props digest (`16 hex`).
     #[serde(default)]
     pub ssr: std::collections::BTreeMap<String, String>,
+    /// Keys of `ssr` whose HTML the browser draws again instead of adopting it.
+    #[serde(default)]
+    pub redraw: Vec<String>,
     /// Optional loading policy (`"eager"`, `"visible"`, `"idle"`, or `"media:<query>"`).
     #[serde(default)]
     pub loading: Option<String>,

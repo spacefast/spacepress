@@ -15,14 +15,14 @@ export const SHIM = 'src/spacepress/browser.tsx';
 const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
 const NEXT = {
   'next/link': { default: 'default' },
-  'next/image': { default: 'default' },
+  'next/image': { default: 'default', getImageProps: 'getImageProps' },
   'next/navigation': { useRouter: 'useRouter', usePathname: 'usePathname', useSearchParams: 'useSearchParams', useParams: 'useParams', useServerInsertedHTML: 'useServerInsertedHTML', notFound: 'notFound', redirect: 'redirect' },
   'next/dynamic': { default: 'default' },
 };
 /** The file that stands in for each of them. tsconfig.json gives it the old name, so imports stay as they are. */
 const STANDS = { 'next/link': 'src/spacepress/link.tsx', 'next/image': 'src/spacepress/image.tsx', 'next/navigation': SHIM, 'next/dynamic': 'src/spacepress/dynamic.tsx' };
 /** The types each one declares. */
-const OWN_TYPES = { 'next/link': ['LinkProps'], 'next/image': ['ImageProps', 'StaticImageData', 'ImageLoaderProps'] };
+const OWN_TYPES = { 'next/link': ['LinkProps'], 'next/image': ['ImageProps', 'StaticImageData', 'ImageLoaderProps', 'ImageLoader'] };
 export const standSource = (file) => template(posix.basename(file));
 /** The stand-ins that show another page. */
 const MOVES = new Set(['useRouter', 'Router', 'usePagesRouter', 'withRouter', 'RouterLink', 'RouterUseRouter', 'RouterUseNavigate']);

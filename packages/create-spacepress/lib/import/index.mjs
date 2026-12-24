@@ -94,7 +94,7 @@ function contexts(state) {
     if (!outer.length) continue;
     const names = outer.map((one, i) => `Around${i}`);
     const imports = outer.map((one, i) => `import ${one.island.name === 'default' ? names[i] : `{ ${one.island.name} as ${names[i]} }`} from ${JSON.stringify(one.island.local ? relativeImport(item.file, place(state, one.island.target)) : one.island.target)};\n`).join('');
-    const first = outer.reduceRight((inner, one, i) => `<${names[i]} {...JSON.parse(${one.json})}>${inner}</${names[i]}>`, item.body);
+    const first = outer.reduceRight((inner, one, i) => `<${names[i]} {...JSON.parse(${one.json})}>${inner}</${names[i]}>`, `<sp-own>${item.body}</sp-own>`);
     files.set(item.file, files.get(item.file)
       .replace('\nexport const islandRuntime', `${imports}\nexport const islandRuntime`)
       .replace(`  return ${item.body};`, `  // The build renders this alone, so it adds the layout's providers. In the browser they are already around it.\n  if (typeof window === "undefined") return ${first};\n  return ${item.body};`));
@@ -120,10 +120,20 @@ function sharedStyles(state) {
   }
 }
 
+/** The routes with a part that changes, most exact first, and a fixed one only when it would match them too. */
+function changing(routes) {
+  const paths = [...new Set(routes.map(({ path }) => path))];
+  const weight = (path) => path.split('/').map((part) => /^\[\[/.test(part) ? 3 : /^\[\.\.\./.test(part) ? 2 : /^\[/.test(part) ? 1 : 0).join('');
+  const matches = (path) => new RegExp(`^${path.split('/').slice(1).map((part) => /^\[\[/.test(part) ? '(/.*)?' : /^\[\.\.\./.test(part) ? '/.+' : /^\[/.test(part) ? '/[^/]+' : `/${part.replace(/[^\w/]/g, '\\$&')}`).join('')}$`);
+  const moving = paths.filter((path) => path.includes('['));
+  const tests = moving.map(matches);
+  return [...paths.filter((path) => !path.includes('[') && tests.some((test) => test.test(path))), ...moving].sort((a, b) => weight(a).localeCompare(weight(b)));
+}
+
 function output(state) {
   const { project, files } = state;
   for (const [file, text] of state.browser) if (text !== null) files.set(place(state, file), text);
-  if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource}`);
+  if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource.replace('const ROUTES: string[] = [];', () => `const ROUTES: string[] = ${JSON.stringify(changing(state.routes))};`)}`);
   for (const file of state.stands) if (file !== SHIM) files.set(file, `${state.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${standSource(file)}`);
   if (state.names.size) files.set(...project.withNames(state.names));
   if (state.googleShim) files.set(GOOGLE_SHIM, `${state.unchecked.has(GOOGLE_SHIM) ? '// @ts-nocheck\n' : ''}${googleShimSource}`);

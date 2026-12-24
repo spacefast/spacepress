@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
-import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, source, tagName, unwrap, walk } from './ast.mjs';
+import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, mentioned, parseModule, property, source, tagName, unwrap, walk } from './ast.mjs';
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
@@ -346,6 +346,11 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       if (kept.length && target) block(node, `server code uses ${kept.map(([item]) => item.local.name).join(', ')} from a browser module. Move it to a file without "use client"`);
       const names = kept.map(([item, name]) => name === item.local.name ? name : `${name} as ${item.local.name}`);
       edits.replace(node.start, node.end, () => [...(names.length && !target ? [`import { ${names.join(', ')} } from ${JSON.stringify(spec)};`] : []), islandImports(node)].filter(Boolean).join('\n'));
+      continue;
+    }
+    // Its types alone come along, so whatever else the file does, such as calling React's hooks, stays where it runs.
+    if (target && node.type === 'ImportDeclaration' && specifiers.length && !specifiers.some((part) => live.has(part.local.name)) && project.module(target).interactive && !project.module(target).client) {
+      edits.replace(node.start, src.end, () => text.slice(node.start, src.start).replace(/^import(\s+type\b)?/, 'import type') + JSON.stringify(relativeImport(out, typesOf(plan, target))));
       continue;
     }
     if (target) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
@@ -756,6 +761,19 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   if (app.size) imports.push(`import { ${[...app].sort().join(', ')} } from "spacepress/app";`);
   body = `${[...imports, ...head].join('\n')}${imports.length || head.length ? '\n' : ''}${body.replace(/^\s*(["'])use (server|client)\1;?\s*/, '')}`;
   plan.files.set(out, body.replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]+$/gm, ''));
+  return out;
+}
+
+/** A file with only the types another one declares and exports. Nothing in it runs. */
+function typesOf(plan, file) {
+  const out = claim(plan, serverPath(file).replace(/\.tsx?$/, '.types.ts'), `types ${file}`);
+  if (plan.files.has(out)) return out;
+  const { program, text } = plan.project.module(file);
+  const kept = program.body.filter((item) => /^TS(Interface|TypeAlias)Declaration$/.test((item.declaration ?? item).type));
+  plan.files.set(out, `${kept.map((item) => text.slice(item.start, item.end)).join('\n\n')}\n`);
+  plan.origins.set(out, file);
+  const known = new Set(kept.map((item) => (item.declaration ?? item).id.name));
+  for (const item of kept) for (const name of mentioned(item.declaration ?? item)) if (!known.has(name) && declared(program).has(name)) plan.block(`${file}:${line(text, item.start)}`, `this type uses ${name}, and server code needs the type alone. Move the type to a file of its own`);
   return out;
 }
 

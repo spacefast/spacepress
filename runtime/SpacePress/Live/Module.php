@@ -265,6 +265,8 @@ final class Module {
 				// in one shot before any query runs: a write that commits meanwhile leaves the token and
 				// advertised batch revisions behind, never ahead.
 				$versions        = array_combine( array_keys( $pairs ), Versions::read( $store->db, array_values( $pairs ) ) );
+				// Edited text has no counter. A read from before a save runs again, and its hash decides.
+				$texts           = \SpacePress\Wp\EditableTsx::version();
 				$now             = intdiv( Js::now(), 1000 );
 				$spent           = 0.0;
 				$ran             = 0;
@@ -296,6 +298,7 @@ final class Module {
 					$counters = self::counters( $plan['scopes'], $versions );
 					$held = $plan['held'];
 					if ( null !== $held && null !== $counters && ( $held['c'] ?? null ) === $counters
+					&& ( 'page' !== $plan['op'] || ( $held['e'] ?? '' ) === $texts )
 					&& is_int( $held['t'] ?? null ) && $held['t'] <= $now && $now - $held['t'] < self::TRUST_SECONDS ) {
 						$record_counters( $counters );
 						$results[] = array(
@@ -354,7 +357,7 @@ final class Module {
 							'c' => $counters,
 							'h' => $hash,
 							't' => $now,
-						) + ( null === $kinds ? array() : array( 'k' => $kinds ) )
+						) + ( null === $kinds ? array() : array( 'k' => $kinds ) ) + ( 'page' === $plan['op'] && '' !== $texts ? array( 'e' => $texts ) : array() )
 					);
 					$results[] = null !== $held && ( $held['h'] ?? null ) === $hash
 						? array(

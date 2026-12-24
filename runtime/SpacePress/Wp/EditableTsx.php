@@ -46,12 +46,16 @@ final class EditableTsx {
 	}
 
 	public static function register( Plugin $plugin ): void {
-		$pages = $plugin->schema->app()['editableTsx'] ?? array();
-		if ( array() === $pages || null !== self::$instance ) {
+		if ( null !== self::$instance && array() !== self::$instance->pages ) {
 			return;
 		}
+		$pages          = $plugin->schema->app()['editableTsx'] ?? array();
 		$self           = new self( $plugin, $pages, $plugin->schema->app()['editableTsxFiles'] ?? array() );
 		self::$instance = $self;
+		// Without an editable page, only {@see changes()} has something to do: edits an earlier build left.
+		if ( array() === $pages ) {
+			return;
+		}
 		add_action( 'init', array( $self, 'register_post_type' ), 4 );
 		if ( Runtime::installs() ) {
 			add_action( 'init', array( self::class, 'install' ), 5 );
@@ -362,6 +366,8 @@ final class EditableTsx {
 			self::$from_code = true;
 			try {
 				$page = $render();
+			} catch ( DbError $failure ) {
+				throw $failure; // The caller may have to run the whole transaction again.
 			} catch ( \Throwable $answer ) {
 				if ( null === self::answered( $answer ) ) {
 					throw $error; // No fault of the edits.
@@ -992,7 +998,8 @@ final class EditableTsx {
 
 	public static function can_export(): bool {
 		return null !== self::$instance && is_user_logged_in() && null !== CoreAccess::viewer()
-			&& current_user_can( 'edit_pages' ) && current_user_can( 'publish_pages' ) && AgentScope::may( 'personal' );
+			&& current_user_can( 'edit_pages' ) && current_user_can( 'publish_pages' ) && AgentScope::may( 'personal' )
+			&& ( array() !== self::$instance->pages || array() !== self::$instance->left_behind() );
 	}
 
 	/** Bounded like ContentPages::changes(), with offsets relative to the TSX routes. */
@@ -1090,6 +1097,19 @@ final class EditableTsx {
 	private static function pending( array $page, array $entry ): bool {
 		return ! empty( $entry['overrides'] ) && ! self::incorporated( $page, $entry )
 			&& get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'];
+	}
+
+	/** Changes with every saved text, so `<Live>` knows an answer from before a save. */
+	public static function version(): string {
+		$self = self::$instance;
+		if ( null === $self || array() === $self->pages ) {
+			return '';
+		}
+		$prefix = $self->prefix();
+		$saved  = array_filter( wp_load_alloptions(), static fn ( string $name ): bool => str_starts_with( $name, $prefix ), ARRAY_FILTER_USE_KEY );
+		ksort( $saved, SORT_STRING );
+
+		return hash( 'sha256', serialize( $saved ) );
 	}
 
 	private function prefix(): string {

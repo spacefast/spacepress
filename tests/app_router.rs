@@ -5624,6 +5624,8 @@ export default function Ask({ children }: LayoutProps) {
             },
             // A seed older than the counters' trust window (a cached page): rendered and compared, unchanged.
             "aged seed": { "0": "unchanged", "rendered": 1 },
+            // Saved text shows on the next poll, and is answered without a render after that.
+            "text edit": [0, "changed", true, "unchanged", 0],
             // Same data, new build: the region renders again.
             "new build": ["changed", true],
             // Targeted fragment endpoint: 200 with only the region's HTML, then 304 without re-rendering.

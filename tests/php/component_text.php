@@ -529,6 +529,12 @@ $ends = static function ( Closure $render ) use ( &$runs ): array {
 };
 eq( 'A page that fails by itself runs twice, and fails as it did', $ends( $stop( new RuntimeException( 'Own fault' ) ) ), array( 'Own fault', 2 ) );
 eq( 'A denied one runs once', $ends( $stop( new \SpacePress\HttpError( 403, 'no', 'Denied' ) ) ), array( 'Denied', 1 ) );
+$tries = 0;
+$lost  = static function () use ( &$tries ): never {
+	EditableTsx::text( 'file:components/planet.tsx', 'text_1', 'Planet words' );
+	throw 1 === ++$tries ? new \SpacePress\HttpError( 404, 'not_found', 'Nothing here' ) : new \SpacePress\Wp\DbError( 'Lost connection', 2013 );
+};
+eq( 'A database that fails while the page renders from its code is not hidden', array( $ends( $lost )[0], $tries ), array( 'Lost connection', 2 ) );
 $look = $name( 'components/moon.tsx', 'sign_label_1' );
 eq( 'A text that a page looks something up by saves', $save( $record( $read( $one ), 'Moon' ), array( $look => 'Io' ), $one )->get_status(), 200 );
 check( 'And hides no page', str_contains( $visit( '/lookup/a/' ), '<b>found</b>' ) );
@@ -536,8 +542,12 @@ eq( 'Until the text fits again', $save( $record( $read( $one ), 'Planet' ), arra
 check( 'Which brings the edits back', str_contains( $visit( '/note/a/' ), 'Planet edit' ) );
 $region = AppRouter::instance()->liveRegion( '/framed/a/', 'inside', new \SpacePress\Viewer( null ) );
 check( 'And to its regions', str_contains( $region['html'], 'Planet edit' ), $region );
-$region = AppRouter::instance()->liveRegion( '/flaky/a/', 'inside', new \SpacePress\Viewer( null ) );
-check( 'Which keep them when the page fails for another reason', str_contains( $region['html'], 'Planet edit' ), $region );
+try {
+	$region = AppRouter::instance()->liveRegion( '/flaky/a/', 'inside', new \SpacePress\Viewer( null ) );
+} catch ( Throwable $error ) {
+	$region = $error::class;
+}
+eq( 'A layout that fails with any text fails its page and its region', array( wpGet( "$url/flaky/a/" )['status'], $region ), array( 500, \SpacePress\JsError::class ) );
 
 // A page can make a request while it is rendered. That is no new request to spend time on.
 $inside = ( new ReflectionClass( EditableTsx::class ) )->getProperty( 'instance' )->getValue();
@@ -682,6 +692,21 @@ update_option( $option( 'components/moved.tsx' ), $gone, true );
 $site->actAs( 'admin' );
 $left = $changes()['components/moved.tsx'] ?? null;
 eq( 'Are exported, marked as such', array( $left['gone'] ?? null, (array) ( $left['overrides'] ?? array() ) ), array( true, array( 'text_1' => 'Left behind' ) ) );
+// Also by a build that has no editable page at all, to an administrator only.
+$instance = new ReflectionProperty( EditableTsx::class, 'instance' );
+$was      = $instance->getValue();
+$schema   = new \SpacePress\Schema( array( 'name' => 'words' ) );
+$plugin   = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
+( new ReflectionProperty( $plugin, 'schema' ) )->setValue( $plugin, $schema );
+$instance->setValue( null, null );
+EditableTsx::register( $plugin );
+eq( 'Also once no page can be edited', array( EditableTsx::can_export(), array_keys( $changes() ) ), array( true, array( 'components/moved.tsx' ) ) );
+wp_set_current_user( $editor );
+eq( 'But not to an editor', EditableTsx::can_export(), false );
+$site->actAs( 'admin' );
+delete_option( $option( 'components/moved.tsx' ) );
+eq( 'And with nothing left there is nothing to export', EditableTsx::can_export(), false );
+$instance->setValue( null, $was );
 
 // Last, because core stops keeping revisions for the rest of a request that autosaves.
 $site->actAs( 'admin' );

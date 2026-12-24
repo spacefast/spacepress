@@ -20,7 +20,12 @@ export const releases: Release[] = [
       {
         topic: "Upgrade",
         href: "/docs/getting-started/installation#upgrade-an-existing-app",
-        text: "App plugins and standalone Identity now require WordPress 7.2 and PHP 8.5 or later. Upgrade a server on an older version of either before replacing the plugins or pushing the new build. Until then, `spacepress push` stops before it changes the site. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
+        text: "App plugins and standalone Identity now require WordPress 7.2 and PHP 8.5 or later. Upgrade a server on an older version of either before replacing the plugins or pushing the new build. Until then, `spacepress push` stops before it changes the site. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source. If you copy plugins by hand, copy `spacepress-runtime` before the app. To go back to an older release, copy the app first.",
+      },
+      {
+        topic: "Themes",
+        href: "/docs/core/pages-and-islands#share-a-layout-with-gutenberg",
+        text: "Before you upgrade an app with `sp/app/`, move your theme’s header, footer and styles into `layout.tsx` and CSS. The WordPress theme, its templates, the Site Editor and `sp/theme.json` no longer apply, and pages and posts made in WordPress use your React layout. WordPress’s unedited Sample Page answers 404.",
       },
       {
         topic: "Next.js and TanStack Start",
@@ -35,37 +40,37 @@ export const releases: Release[] = [
       {
         topic: "Read rules",
         href: "/docs/core/queries-and-access#declarative-access-rules",
-        text: "Upgrade if a collection has a `read` rule. The rule now also covers WordPress’s own pages, lists, search, feeds, embeds and REST API, so visitors may find fewer records there. Theme and plugin code that lists posts while a page renders sees the visitor’s records.",
+        text: "Upgrade if a collection has a `read` rule. The rule now also covers the pages, lists, search and feeds WordPress makes itself, so visitors may find fewer records there. WooCommerce’s own product lists don’t follow it.",
       },
       {
         topic: "Writing posts and pages",
         href: "/docs/core/queries-and-access#declarative-access-rules",
-        text: "Upgrade if an app extends `posts` or `pages`. Creating, publishing, changing, deleting, restoring or purging either one now always needs WordPress’s own capability for it as well as the app’s rule. An author, for example, can no longer create pages through the app.",
+        text: "Upgrade if an app extends `posts` or `pages`. A user who creates, publishes, changes, deletes, restores or purges one through the app now needs WordPress’s own capability as well as the app’s rule. An author, for example, can’t create pages, even if the app’s rule allows it.",
       },
       {
         topic: "Requests to other services",
         href: "/docs/core/actions-jobs-routes#background-jobs",
-        text: "Upgrade if server code puts a visitor’s text in a `fetch()` address. `fetch()` now refuses a path with `.` or `..` between slashes, including one your own code writes. Write the path out, and pass values through `encodeURIComponent()`.",
+        text: "Upgrade if server code puts a visitor’s text in a `fetch()` address. `fetch()` now refuses a path with `.` or `..` between slashes, including one your own code writes. Pass values through `encodeURIComponent()`, and refuse a value that is only `.` or `..` yourself, above all before `new URL()`.",
       },
       {
-        topic: "Data that refreshes",
+        topic: "Refreshing imported pages",
         href: "/docs/getting-started/installation#static-data-after-the-build",
-        text: "Imported Next.js pages keep their `revalidate` and `fallback` settings. The first visit after the time is up gets the saved data and starts one refresh of that page. Nothing runs on a timer.",
+        text: "Imported Next.js pages with `getStaticProps` keep `revalidate` and `fallback` when PHP can run their loader. The import report names those it can’t. The first visit after the time is up gets the saved data and starts one refresh of that page. Nothing runs on a timer.",
       },
       {
         topic: "Page caching",
         href: "/docs/core/pages-and-islands#page-caching-on-wordpress",
-        text: "Shared caches can keep public WordPress pages again, including on a site with a store. SpacePress purges a page when the records it lists change.",
+        text: "Shared caches can keep public WordPress pages and posts, also on a site with a store. Saving one purges it. A block in it that lists other content can be up to five minutes behind. If a shortcode shows each visitor something different, define `DONOTCACHEPAGE` in it.",
       },
       {
         topic: "Search",
         href: "/docs/core/queries-and-access#search",
-        text: "Searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, matches now come oldest first, so set one if your site relies on another order.",
+        text: "Most searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, SpacePress’s own lists now show matches by ID, lowest first. Set one if your site relies on another order.",
       },
       {
         topic: "Back and Forward",
         href: "/docs/core/pages-and-islands#navigate-with-link",
-        text: "React islands keep working after Back and Forward. Reload tabs that were open during the upgrade.",
+        text: "React islands keep working after Back and Forward. In a tab left open during the upgrade, new islands start only after a reload.",
       },
       {
         topic: "Browser entries",
@@ -93,6 +98,11 @@ export const releases: Release[] = [
         text: "Compare saved revisions, then run `spacepress sync status --site <url>` to see which edits need to come back to Git. A push can stop for pending edits even after a successful dry run.",
       },
       {
+        topic: "Scheduled updates",
+        href: "/docs/operations/admin#work-with-collection-records",
+        text: "Changing a scheduled update now cancels its schedule. Review it, then schedule it again.",
+      },
+      {
         topic: "Collection forms",
         href: "/docs/operations/admin#work-with-collection-records",
         text: "Choose a slug, check the saved author in Publishing and open the saved page. Collection forms and the block editor share controls for editing fields.",
@@ -105,7 +115,12 @@ export const releases: Release[] = [
       {
         topic: "Site identity",
         href: "/docs/core/schema-and-storage#site-settings",
-        text: "Set a public title, description and images in `meta` for WordPress and hosted builds. Move public defaults out of deprecated `global()` records. Page metadata can still override the defaults.",
+        text: "Set a public title, description and images in `meta` for WordPress and hosted builds. Move public defaults out of deprecated `global()` records. Page metadata can still override the defaults. The title and description in `meta` now replace the Site Title and Tagline saved in WordPress. Leave them out to keep WordPress’s.",
+      },
+      {
+        topic: "Client writes",
+        href: "/docs/integrations/astro-and-clients",
+        text: "`@spacepress/client` now refuses `ifUnmodifiedSince`, which it used to ignore. Send the row’s `_rev` as `ifMatch` instead.",
       },
       {
         topic: "Changing feeds",
@@ -210,7 +225,7 @@ export const releases: Release[] = [
       {
         topic: "React page editing",
         href: "/docs/operations/admin#edit-a-react-page",
-        text: "Find a section by its own words in the sidebar, then edit only its fields. If someone else saved the page first, the editor stops your save instead of overwriting theirs.",
+        text: "Find a section by its own words in the sidebar, then edit only its fields. If someone else saved the page first, the editor stops your save instead of overwriting theirs. People who may publish pages can edit fixed public pages this way by default, and those pages are rendered on request. Add `export const editable = false` to keep a page in code.",
       },
       {
         topic: "Interrupted uploads",

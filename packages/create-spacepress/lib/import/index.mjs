@@ -218,6 +218,7 @@ function removable(state) {
     const file = queue.pop();
     for (const target of mentions(state, file)) keep(file, target);
     if (!state.browser.has(file)) for (const target of named(state, file, remove)) keep(file, target);
+    else for (const target of project.module(file).matches) keep(file, target);
     if (isStyle(file)) for (const [, path] of project.read(file).matchAll(/["'(]([^"'()\s]+\.\w+)["')]/g)) { const target = project.locate(file, path.startsWith('.') ? path : `./${path}`); if (target) keep(file, target); }
   }
   return [...remove];
@@ -396,15 +397,16 @@ export function strangers(state, stage, loaded) {
   }
   for (const [to, from] of state.copies) if (known.has(from) && !isCode(from)) known.add(to);
   const follow = [];
+  let stranger;
   for (const id of new Set(loaded.split('\n').filter(Boolean))) {
     const file = relative(stage, id).split(sep).join('/');
     if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !(isCode(file) || file.endsWith('.json')) || known.has(file)) continue;
     // The build's own entry files, one for each island.
     if (/^(public|sp\/_generated|\.sp)\//.test(file) && !state.project.has(file)) continue;
-    if (!named.has(file)) return { at: file, reason: 'the browser build reads this file, and the import never checked it. It could hold server code. Import it by a relative path with its extension' };
-    follow.push(file);
+    if (named.has(file)) follow.push(file); else stranger ??= file;
   }
-  return follow.length ? { at: follow[0], reason: 'browser code works out this file\'s name while it runs, and the import can\'t check it. Import it by its own name', follow } : undefined;
+  // The files `follow` lists may be what names the others. Once they are checked, a real stranger is still one.
+  return follow.length ? { at: follow[0], reason: 'browser code works out this file\'s name while it runs, and the import can\'t check it. Import it by its own name', follow } : stranger && { at: stranger, reason: 'the browser build reads this file, and the import never checked it. It could hold server code. Import it by a relative path with its extension' };
 }
 
 /** Compiles the plan in a copy. Components PHP can't run become browser components, then it tries again. */

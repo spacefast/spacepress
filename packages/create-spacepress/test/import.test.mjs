@@ -1845,6 +1845,17 @@ test('code the build bundled and the import never checked stops the import', asy
   assert.match(reasons(plan(await common('module.exports = require("node:fs");'))), /lib\/db\.cjs:1 browser code loads this with require\(\)/);
   const secret = plan(await common('module.exports = process.env.SECRET_KEY;'));
   assert.doesNotMatch(secret.files.get('lib/db.cjs'), /SECRET_KEY/);
+  assert.deepEqual(plan(await common('if (!globalThis.x) return; module.exports = 010;')).blocks, []);
+  // A file given to visitors by its address is checked too, however that address is written.
+  for (const address of ['"../lib/db.cjs"', '`../lib/db.cjs`', '"../lib/db.cjs?v=1"']) assert.match(reasons(plan(await app(t, { 'lib/db.cjs': 'module.exports = require("node:fs");', 'parts/menu.tsx': `"use client"; export function Menu() { return <p>{String(new URL(${address}, import.meta.url))}</p>; }`, 'app/page.tsx': page }))), /lib\/db\.cjs:1 browser code loads this with require/, address);
+  assert.match(reasons(plan(await app(t, { 'lib/k.ts': 'import fs = require("node:fs"); export const k = () => fs.readFileSync("k", "utf8");', 'parts/menu.tsx': '"use client"; import { k } from "../lib/k"; export function Menu() { return <p>{k()}</p>; }', 'app/page.tsx': page }))), /lib\/k\.ts:1 browser code loads this with require/);
+  // What a followed file imports is unknown until that file is checked, so the followed ones come first.
+  const chain = await many({ 'parts/views/a.tsx': 'import { f } from "../../lib/f"; export default function A() { return <p>{f}</p>; }', 'lib/f.ts': 'export const f = 1;', 'lib/g.ts': 'export const g = 1;' });
+  assert.deepEqual(strangers(plan(chain), '/stage', '/stage/lib/f.ts\n/stage/lib/g.ts\n/stage/parts/views/a.tsx').follow, ['parts/views/a.tsx']);
+  assert.equal(at(again(chain, 'parts/views/a.tsx'), 'lib/f.ts', 'parts/views/a.tsx'), undefined);
+  assert.equal(at(again(chain, 'parts/views/a.tsx'), 'lib/f.ts', 'parts/views/a.tsx', 'lib/g.ts'), 'lib/g.ts');
+  // A file that becomes JSX in its own folder keeps its patterns.
+  assert.deepEqual(plan(await app(t, { 'parts/lang/en.json': '{}', 'parts/menu.js': '"use client"; export function Menu({ l }) { void import(`./lang/${l}.json`); return <p>x</p>; }', 'app/page.tsx': page })).blocks, []);
   // The import writes this browser code itself.
   const active = plan(await app(t, { 'src/routes/__root.tsx': 'import { createRootRoute, HeadContent, Link, Outlet, Scripts } from "@tanstack/react-router"; export const Route = createRootRoute({ component: Root }); function Root() { return <html><head><HeadContent /></head><body><Link to="/" activeProps={{ className: "font-bold" }}>Home</Link><Outlet /><Scripts /></body></html>; }', 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, start));
   assert.deepEqual(active.blocks, []);

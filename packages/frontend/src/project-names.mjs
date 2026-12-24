@@ -181,12 +181,17 @@ function sideways(tiff) {
 export const reactTypes = () => reactApp() ? { typescript: { onlyRemoveTypeImports: false } } : {};
 
 /** Tells `create-spacepress --import` which files the browser build read, so none goes to visitors unchecked. */
-export function loadedFiles(file) {
+export function loadedFiles(root, file) {
   return {
     name: 'spacepress:loaded-files',
     async buildEnd() {
       const names = [...this.getModuleIds()].map((id) => (id.startsWith(prefix) ? id.slice(prefix.length, -'.mjs'.length) : id.replace(/^\0/, '')).split('?')[0]).filter((id) => path.isAbsolute(id));
       await appendFile(file, `${names.join('\n')}\n`);
+    },
+    // `new URL("./file", import.meta.url)` hands the file to visitors as it is, without loading it as a module.
+    async generateBundle(_, bundle) {
+      const names = Object.values(bundle).flatMap((item) => item.type === 'asset' ? item.originalFileNames ?? [] : []);
+      if (names.length) await appendFile(file, `${names.map((name) => path.resolve(root, name)).join('\n')}\n`);
     },
   };
 }

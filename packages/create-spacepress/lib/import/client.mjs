@@ -210,15 +210,18 @@ export function browserModule(plan, file, { prepare } = {}) {
   walk(module.program, (node, ancestors) => {
     const [parent] = ancestors;
     if (dropped.has(node)) return false;
-    if (here !== file && (node.source ?? (node.callee?.type === 'Import' ? node.arguments[0] : undefined))?.type === 'TemplateLiteral' && /^\.{1,2}\//.test((node.source ?? node.arguments[0]).quasis[0].value.cooked) && (node.source ?? node.arguments[0]).expressions.length) plan.block(at(node), `this works out which file to load, and the import moves this file to ${here}. Move that code to a file outside pages/`);
+    if (posix.dirname(here) !== posix.dirname(file) && (node.source ?? (node.callee?.type === 'Import' ? node.arguments[0] : undefined))?.type === 'TemplateLiteral' && /^\.{1,2}\//.test((node.source ?? node.arguments[0]).quasis[0].value.cooked) && (node.source ?? node.arguments[0]).expressions.length) plan.block(at(node), `this works out which file to load, and the import moves this file to ${here}. Move that code to a file outside pages/`);
     if (node.type === 'CallExpression' && node.callee.name === 'require') plan.block(at(node), 'browser code loads this with require(). Use import instead');
+    if (node.type === 'TSImportEqualsDeclaration' && node.moduleReference.type === 'TSExternalModuleReference' && node.importKind !== 'type') plan.block(at(node), 'browser code loads this with require(). Use import instead');
     // `new Worker(new URL("../lib/w.js", import.meta.url))`
-    if (node.type === 'NewExpression' && node.callee.name === 'URL' && node.arguments[0]?.type === 'StringLiteral' && /^\.\.?\//.test(node.arguments[0].value) && node.arguments[1] && /^import\.meta\.url$/.test(module.text.slice(node.arguments[1].start, node.arguments[1].end))) {
+    if (node.type === 'NewExpression' && node.callee.name === 'URL' && fixedText(node.arguments[0]) !== undefined && !/^([a-z][\w+.-]*:|\/)/i.test(fixedText(node.arguments[0])) && node.arguments[1] && /^import\.meta\.url$/.test(module.text.slice(node.arguments[1].start, node.arguments[1].end))) {
       const [first] = node.arguments;
-      const target = posix.join(posix.dirname(file), first.value);
-      if (!project.has(target)) { if (here !== file) edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), target)))); return false; }
-      if (isScript(target)) browserModule(plan, target);
-      edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), isScript(target) ? place(plan, target) : placeAsset(plan, target)))));
+      const [, path, query] = /^([^?#]*)(.*)$/s.exec(fixedText(first));
+      const target = posix.join(posix.dirname(file), path);
+      if (!project.has(target)) { if (here !== file) edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), target)) + query)); return false; }
+      if (isCode(target)) browserModule(plan, target);
+      const to = isCode(target) ? place(plan, target) : placeAsset(plan, target);
+      if (here !== file || to !== target) edits.replace(first.start, first.end, JSON.stringify(withDot(posix.relative(posix.dirname(here), to)) + query));
       return false;
     }
     // An island is also drawn during the build, where every variable has its value.
@@ -258,6 +261,8 @@ export function browserModule(plan, file, { prepare } = {}) {
   if (here !== file) plan.moved.add(file);
 }
 
+/** What a string says when nothing in it is worked out while the code runs. */
+const fixedText = (node) => node?.type === 'StringLiteral' ? node.value : node?.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : undefined;
 const withDot = (path) => path.startsWith('.') ? path : `./${path}`;
 
 export const shimSource = template('browser.tsx');

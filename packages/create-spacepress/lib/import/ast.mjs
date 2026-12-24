@@ -7,7 +7,8 @@ export class ImportError extends Error {}
 export function parseModule(text, file, extra = []) {
   try {
     return parse(text, {
-      sourceType: 'module', sourceFilename: file, allowReturnOutsideFunction: false,
+      // Node wraps a CommonJS file in a function, and doesn't read it in strict mode.
+      sourceType: /\.cjs$/.test(file) ? 'unambiguous' : 'module', sourceFilename: file, allowReturnOutsideFunction: /\.c[jt]s$/.test(file),
       plugins: [...(/\.[cm]?ts$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes', ...extra],
     }).program;
   } catch (error) {

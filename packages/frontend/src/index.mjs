@@ -1249,9 +1249,9 @@ async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
     base: './',
     publicDir: false,
     envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins, browserOnly(), loaded && loadedFiles(loaded)],
+    plugins: [tailwind(), ...plugins, browserOnly(), loaded && loadedFiles(root, loaded)],
     // Vite builds a worker on its own, without the plugins above.
-    worker: { plugins: () => [projectNames(root, appDir), loaded && loadedFiles(loaded)] },
+    worker: { plugins: () => [projectNames(root, appDir), loaded && loadedFiles(root, loaded)] },
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
     css: cssModules(root),
     resolve: frontendResolve(root),

@@ -4013,7 +4013,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 optional: false,
                 ..
             } => {
-                if let Ok(function) = self.expr(callee)
+                // Only a guard over a path narrows. Compiling the callee compiles its receiver, so do it
+                // just when an argument is one: nested callbacks would otherwise double at every level.
+                if args
+                    .iter()
+                    .any(|arg| matches!(arg, ArrEl::Item(e) if self.path_of(e).is_some()))
+                    && let Ok(function) = self.expr(callee)
                     && let Ty::Fn(_, result) = function.ty
                     && let Ty::Predicate(index, target) = *result
                     && let Some(ArrEl::Item(argument)) = args.get(index)

@@ -277,13 +277,13 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
     }
     let mut taken: IndexMap<String, Taken> = IndexMap::new();
     let mut found: Vec<(&'static str, String, Value)> = Vec::new();
-    // Definitions an error above already names, and whether a module stopped before its exports were
+    // Definitions an error above already names, and the files that stopped before their exports were
     // known: neither says anything about a missing export.
     let mut refused: Vec<Value> = Vec::new();
-    let mut stopped = false;
+    let mut stopped: Vec<u32> = Vec::new();
     for module in std::iter::once(program.entry).chain(program.app_modules.iter().copied()) {
         let Some(exports) = super::run_module(ev, module, diagnostics) else {
-            stopped = true;
+            stopped.push(program.modules[module].file);
             continue;
         };
         super::drain_eval(ev, diagnostics);
@@ -327,9 +327,10 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
             found.push((registry, name, value));
         }
     }
-    for value in ev.built.iter().filter(|_| !stopped) {
+    for value in &ev.built {
         let span = span_of(value);
         if !app_source(program, span.file)
+            || stopped.contains(&span.file)
             || taken
                 .values()
                 .map(|t| &t.value)

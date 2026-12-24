@@ -181,7 +181,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		$viewer = CoreAccess::viewer();
 		$posts  = $GLOBALS['wpdb']->posts;
 		$index  = '';
-		$asks = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
+		$asks   = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
 		foreach ( $asks ? $this->native : array() as $type => $kind ) {
 			try {
 				if ( KindUrls::patternReadable( $this->plugin->schema->collection( $kind ), $viewer ) ) {

@@ -10,9 +10,10 @@
 		nav { display: flex; padding: 4px; background: #1e1e1e; color: #fff; border: 1px solid #ffffff36;
 			border-radius: 12px; box-shadow: 0 2px 12px #0003; font: 500 14px/1.5 system-ui, sans-serif }
 		nav:empty { display: none }
-		a, nav button { color: inherit; text-decoration: none; padding: 6px 12px; border-radius: 8px }
+		a, nav button, nav span { color: inherit; text-decoration: none; padding: 6px 12px; border-radius: 8px }
 		a:hover, a:focus-visible, nav button:hover, nav button:focus-visible { background: #ffffff30 }
 		nav button { font: inherit; border: 0; cursor: pointer }
+		nav span { color: #ffffffb8 }
 		nav [data-edit] { background: #fff; color: #1e1e1e }
 		dialog { width: 100%; height: 100%; max-height: none; max-width: none; padding: 0; border: none; margin: 0 }
 		dialog button { position: absolute; inset: auto auto 18px 18px; padding: 8px 14px; border: 0;
@@ -166,6 +167,11 @@
 		if ( path !== location.pathname ) return;
 		if ( links.login ) link( 'Sign in to edit', links.login );
 		if ( links.admin ) link( 'SpacePress', links.admin );
+		if ( links.note ) {
+			const note = document.createElement( 'span' );
+			note.textContent = links.note;
+			nav.append( note );
+		}
 		if ( links.launch ) {
 			const button = document.createElement( 'button' );
 			button.textContent = 'Edit';

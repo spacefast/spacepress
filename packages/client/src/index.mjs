@@ -1887,7 +1887,7 @@ export function createClient(SCHEMA, options = {}) {
                     const directDue = [];
                     for (const entry of due){
                         const s = entry[1];
-                        const eligible = s.has && !s.pendingRetry && s.deps.size > 0 && s.lastFullAt > 0 && now - s.lastFullAt < SYNC_TRUST_MS && !anyDep(s, (d)=>!s.revisions.has(d) || topicRevisions.get(d) !== s.revisions.get(d));
+                        const eligible = s.descriptor.op !== "page" && s.has && !s.pendingRetry && s.deps.size > 0 && s.lastFullAt > 0 && now - s.lastFullAt < SYNC_TRUST_MS && !anyDep(s, (d)=>!s.revisions.has(d) || topicRevisions.get(d) !== s.revisions.get(d));
                         if (eligible) probeDue.push(entry);
                         else directDue.push(entry);
                     }

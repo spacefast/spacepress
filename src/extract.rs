@@ -183,6 +183,10 @@ const CONFIG_KEYS: &[&str] = &[
     "publicAuthors",
     "xmlrpc",
     "pings",
+    "headers",
+    "redirects",
+    "rewrites",
+    "trailingSlash",
     "sealed",
     "use",
     "frontend",
@@ -570,6 +574,25 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     )?;
     out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", false, span_of(ev, config, "xmlrpc", config_span))?;
     out.schema.pings = bool_option(&cfg_map, "pings", true, span_of(ev, config, "pings", config_span))?;
+    out.schema.trailing_slash = match cfg_map.get("trailingSlash") {
+        None | Some(Value::Undef) => None,
+        Some(_) => {
+            let span = span_of(ev, config, "trailingSlash", config_span);
+            Some(bool_option(&cfg_map, "trailingSlash", true, span)?)
+        }
+    };
+    let rules = ["headers", "redirects", "rewrites"].map(|key| match cfg_map.get(key) {
+        None | Some(Value::Undef) => Ok(None),
+        Some(value) => plain_json(value, span_of(ev, config, key, config_span), key).map(Some),
+    });
+    let [headers, redirects, rewrites] = rules;
+    out.schema.requests = crate::request_rules::compile(
+        headers?.as_ref(),
+        redirects?.as_ref(),
+        rewrites?.as_ref(),
+        out.schema.trailing_slash,
+    )
+    .map_err(|(key, message)| Diag::new(span_of(ev, config, key, config_span), message))?;
     out.schema.retention = extract_retention(
         cfg_map.get("retention"),
         ev,

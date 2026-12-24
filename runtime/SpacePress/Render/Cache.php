@@ -361,6 +361,15 @@ final class Cache {
 		return self::$asked || ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) || self::noted( self::sent( 'Cache-Control' ) );
 	}
 
+	/** This answer depends on more of the request than its address, so no shared cache may keep it. */
+	public static function ask(): void {
+		// A prebuilt file is only looked up once the request's rules have run, so the file itself is the same for everyone.
+		if ( ! Prebuilt::prerendering() ) {
+			self::$asked = true;
+			self::withhold( null );
+		}
+	}
+
 	/** Remembers a policy that asks for no caching, unless it is one nobody asked for. */
 	private static function noted( mixed $policy ): bool {
 		return self::$asked = is_string( $policy ) && self::$core !== $policy && self::refuses( $policy ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its result together.

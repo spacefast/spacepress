@@ -72,6 +72,8 @@ final class AppRouter {
 			return;
 		}
 		self::$instance = new self( $plugin, $app );
+		// First, as nothing may read the request before its rules have changed or answered it.
+		RequestRules::run( $plugin, self::$instance );
 		self::$instance->refuse_navigation();
 		if ( isset( $app['imageRevision'] ) ) {
 			Images::register();
@@ -358,6 +360,15 @@ final class AppRouter {
 		// A dynamic item page such as /news/feed/:slug must not take its own collection feed.
 		return '/feed' === $pattern || str_starts_with( $pattern, '/feed/' )
 			|| ( ! preg_match( '#/[:*]#', $pattern ) && array() !== Feeds::route_bases( $pattern ) );
+	}
+
+	/** Whether the app has a page, a handler or a public file at a path. Without `$dynamic`, only one written for exactly that address. */
+	public function has( string $path, bool $dynamic = true ): bool {
+		if ( $this->reserved( $path ) ) {
+			return false;
+		}
+		$found = $this->match_path( $path );
+		return ( null !== $found && ( $dynamic || array() === $found['params'] ) ) || PublicFiles::serves( $this->plugin, $path );
 	}
 
 	/** Whether this request's path is a page the app wrote at a feed address (claim()). */
@@ -1029,8 +1040,12 @@ final class AppRouter {
 			return '' === $path ? '/' : $path;
 		}
 		$path = rtrim( $path, '/' );
+		// The rule that adds a slash takes it off an address that looks like a file's (`/v1.0`).
+		if ( RequestRules::keeps_dots() && str_contains( basename( $path ), '.' ) ) {
+			return $path;
+		}
 		if ( ! isset( $GLOBALS['wp_rewrite'] ) ) {
-			return str_ends_with( Hardening::PERMALINKS, '/' ) ? $path . '/' : $path;
+			return str_ends_with( Hardening::structure(), '/' ) ? $path . '/' : $path;
 		}
 		return user_trailingslashit( $path );
 	}

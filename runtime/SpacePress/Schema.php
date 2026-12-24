@@ -270,6 +270,20 @@ final class Schema {
 		return ( $this->raw['pings'] ?? true ) !== false;
 	}
 
+	/**
+	 * `headers`, `redirects`, `rewrites` and what `trailingSlash` adds to them, compiled (Wp\RequestRules).
+	 *
+	 * @return array{headers?: list<array>, redirects?: list<array>, beforeFiles?: list<array>, afterFiles?: list<array>, fallback?: list<array>}
+	 */
+	public function requests(): array {
+		return $this->raw['requests'] ?? array();
+	}
+
+	/** `trailingSlash: false`: a page's one address has no slash at its end. */
+	public function trailing_slash(): bool {
+		return ( $this->raw['trailingSlash'] ?? true ) !== false;
+	}
+
 	public function auth(): array {
 		return $this->raw['auth'] ?? array(
 			'collection' => null,

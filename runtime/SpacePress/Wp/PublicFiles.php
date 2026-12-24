@@ -462,7 +462,7 @@ final class PublicFiles {
 					continue;
 				}
 				$page_path = '/' . ( str_ends_with( $lower, '/index.html' ) ? substr( $rel, 0, -strlen( '/index.html' ) ) : $rel );
-				if ( self::route_owns_path( $schema, $page_path ) || self::parent_shadows_route( $schema, $rel ) ) {
+				if ( self::route_owns_path( $schema, $page_path ) || self::parent_shadows_route( $schema, $rel ) || RequestRules::touches( $schema, '/' . $rel ) ) {
 					continue;
 				}
 				$real = self::file_inside( $source_top, $source_top . '/' . $rel );
@@ -817,7 +817,7 @@ final class PublicFiles {
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
-		if ( self::can_link() && ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
+		if ( self::can_link() && ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! RequestRules::touches( $plugin->schema, '/' . $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );

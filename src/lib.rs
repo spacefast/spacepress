@@ -47,6 +47,7 @@ pub mod pipeline;
 pub mod platform;
 pub mod plugins;
 pub mod project_root;
+pub mod request_rules;
 pub mod runtime_schema;
 pub mod schema;
 pub mod schema_php;

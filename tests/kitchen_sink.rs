@@ -28,6 +28,8 @@ use oxc_span::SourceType;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+const REQUEST_RULES: &str = "tests/fixtures/request-rules uses them; tests/app_router.rs asks the site";
+
 /// The modules an app imports from, with the file that declares each.
 const MODULES: &[(&str, &str)] = &[
     ("spacepress", "index.d.ts"),
@@ -82,6 +84,11 @@ const NOT_USED: &[(&str, &str)] = &[
         "defineConfig.browser",
         "it bundles browser entries with Vite; tests/fixtures/react-islands uses it",
     ),
+    // Rules that run before every page; the example's own addresses don't need any.
+    ("defineConfig.headers", REQUEST_RULES),
+    ("defineConfig.redirects", REQUEST_RULES),
+    ("defineConfig.rewrites", REQUEST_RULES),
+    ("defineConfig.trailingSlash", REQUEST_RULES),
     // `reactApp` is for an app imported from Next.js or Vite.
     (
         "defineConfig.reactApp",

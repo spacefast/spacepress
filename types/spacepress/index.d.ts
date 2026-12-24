@@ -1774,11 +1774,58 @@ export declare function global<TFields extends FieldsConfig>(
   },
 ): Global<string, TFields>;
 
+/** What a request must have (`has`) or must not have (`missing`) for a rule to apply. `value` is a regular expression. */
+export type RuleCondition =
+  | { type: "header" | "cookie" | "query"; key: string; value?: string }
+  | { type: "host"; value: string };
+
+/** `source` is a path pattern: `/blog/:slug`, `/docs/:path*`, `/post/:id(\\d+)`, `/(.*)`. */
+interface RequestRule {
+  source: string;
+  has?: readonly RuleCondition[];
+  missing?: readonly RuleCondition[];
+}
+
+export interface HeaderRule extends RequestRule {
+  headers: readonly { key: string; value: string }[];
+}
+
+/** `permanent: true` answers 308 and `false` 307. `statusCode` sets another redirect status. */
+export type RedirectRule = RequestRule & { destination: string } & (
+  | { permanent: boolean; statusCode?: never }
+  | { statusCode: 301 | 302 | 303 | 307 | 308; permanent?: never }
+);
+
+/** `destination` is a path on this site. */
+export interface RewriteRule extends RequestRule {
+  destination: string;
+}
+
 /**
  * What `defineConfig` takes. Kinds, file buckets, actions and jobs aren't listed here: each
  * registers by its export, from `spacepress.config.ts` or any file under `sp/` (docs/spec/spec.md §1.1).
  */
 export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
+  /**
+   * Response headers by path, for every answer of the app. Patterns, `has` and `missing` work as in Next.js:
+   * `[{ source: "/(.*)", headers: [{ key: "X-Frame-Options", value: "DENY" }] }]`.
+   */
+  headers?: readonly HeaderRule[];
+  /**
+   * Redirects, checked before pages. `source` matches in any mix of capitals, and the visitor's query is kept:
+   * `[{ source: "/old/:slug", destination: "/blog/:slug", permanent: true }]`.
+   */
+  redirects?: readonly RedirectRule[];
+  /**
+   * Shows one address's page at another. `beforeFiles` come before pages and files, `afterFiles` after pages at
+   * exactly this address, and `fallback` when nothing else answers. A plain list is `afterFiles`.
+   */
+  rewrites?: readonly RewriteRule[] | { beforeFiles?: readonly RewriteRule[]; afterFiles?: readonly RewriteRule[]; fallback?: readonly RewriteRule[] };
+  /**
+   * How the one address of a page ends, in links, canonicals, sitemaps and redirects. `false`: `/about`.
+   * `true`: `/about/`. The other spelling redirects with 308. Default: `/about/`, with WordPress's 301.
+   */
+  trailingSlash?: boolean;
   /** Project name: plugin slug (`spacepress-<name>`), wp-admin menu, client docs. Default: the project directory name. */
   name?: string;
   /**

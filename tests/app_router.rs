@@ -9222,6 +9222,93 @@ fn a_root_catch_all_leaves_reserved_paths_alone() {
     }
 }
 
+/// Runs `script` against a built project and returns the JSON it prints.
+fn ask(script: &str, project: &Path, requests: &serde_json::Value) -> serde_json::Value {
+    use std::io::Write;
+    let mut child = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php").join(script))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(requests.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}"))
+}
+
+/// `headers`, `redirects`, `rewrites` and `trailingSlash` in the config, in Next.js's order. The status,
+/// address and values are what Next.js 16.4.5 answered for the same rules and pages.
+#[test]
+fn request_rules_answer_as_nextjs_does() {
+    let project = fixture("request-rules", "serve");
+    build(&project);
+    let cases = [
+        // path, header, status, location, X-Slug, the page's text
+        ("/", "", 200, "", "", "home <a href=\"/fixed\""),
+        ("/blog/x", "", 200, "", "is-x", "blog x any=null"),
+        ("/blog/x/", "", 308, "/blog/x", "", ""),
+        ("/blog//x", "", 308, "/blog/x", "", ""),
+        ("/\\evil.example", "", 308, "/evil.example", "", ""),
+        ("//evil.example/a", "", 308, "/evil.example/a", "", ""),
+        ("/Old/Bean", "", 308, "/blog/Bean", "", "/blog/Bean"),
+        ("/OLD/bean?q=a%20b", "", 308, "/blog/bean?q=a%20b", "", ""),
+        ("/%4Fld/bean", "", 308, "/blog/bean", "", ""),
+        ("/ext", "", 307, "https://garden.example/", "", ""),
+        ("/ext?a=1", "", 307, "https://garden.example/?a=1", "", ""),
+        ("/deep/a/b", "", 307, "/docs/a/b?from=deep", "", ""),
+        ("/deep/a/b?x=1&from=me", "", 307, "/docs/a/b?x=1&from=deep", "", ""),
+        ("/deep", "", 307, "/docs?from=deep", "", ""),
+        ("/who?name=ada", "", 307, "/blog/ada?name=ada", "", ""),
+        ("/who", "", 200, "", "", "blog fallback any=who"),
+        ("/tea.txt", "", 200, "", "", "blog tea any=null"),
+        ("/tea.txt?z=1", "", 200, "", "", "blog tea any=null kind=null z=1"),
+        ("/leaf.txt?raw=1", "", 200, "", "", "leaf"),
+        ("/leaf.txt", "", 200, "", "", "blog leaf"),
+        ("/list/roses", "", 200, "", "", "blog list any=null kind=roses"),
+        ("/fixed", "", 200, "", "", "fixed"),
+        ("/fixed", "X-Gate: 1", 303, "/", "", ""),
+        ("/fixed.md", "", 200, "", "", "docs markdown|fixed"),
+        ("/fixed", "Accept: text/markdown", 200, "", "", "docs markdown|fixed"),
+        ("/blog/x.md", "", 200, "", "is-x.md", "docs markdown|blog|x"),
+        ("/nothing", "", 200, "", "", "blog fallback any=nothing"),
+        ("/nothing/else", "", 404, "", "", "Page not found"),
+    ];
+    let asked = cases
+        .iter()
+        .map(|c| serde_json::json!([c.0, if c.1.is_empty() { vec![] } else { vec![c.1] }]));
+    let seen = ask("request_rules.php", &project, &asked.collect());
+    for (path, header, status, location, slug, text) in cases {
+        let got = &seen[format!("{path} {header}").trim()];
+        let is = |i: usize| got[i].as_str().unwrap_or_default();
+        assert_eq!(got[0], status, "{path} {header}: {got}");
+        assert_eq!((is(1), is(2)), (location, slug), "{path} {header}: {got}");
+        assert!(is(5).contains(text), "{path} {header}: {got}");
+        // Next.js answers a redirect from its rules without the headers other rules set.
+        assert_eq!(
+            is(3),
+            if location.is_empty() { "DENY" } else { "" },
+            "{path} {header}: {got}"
+        );
+    }
+    // A page whose rules read a header or a cookie is one visitor's. Others stay shared.
+    assert_eq!(seen["/fixed"][4], "private", "{seen}");
+    assert_eq!(seen["/blog/x"][4], "private", "{seen}");
+    assert_eq!(seen["/"][4], "public", "{seen}");
+    assert_eq!(seen["/fixed"][6], "/fixed", "{seen}");
+    let _ = std::fs::remove_dir_all(&project);
+}
+
 /// A query name the front page declares in `search` is the page's, even one WordPress also reads
 /// (`?tag=`, `?page=`). WordPress keeps the names the page doesn't declare.
 #[test]

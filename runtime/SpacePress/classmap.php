@@ -275,6 +275,7 @@ return array(
 	'SpacePress\\Wp\\PublicFiles'                  => __DIR__ . '/Wp/PublicFiles.php',
 	'SpacePress\\Wp\\Purges'                       => __DIR__ . '/Wp/Purges.php',
 	'SpacePress\\Wp\\Refused'                      => __DIR__ . '/Wp/Refused.php',
+	'SpacePress\\Wp\\RequestRules'                 => __DIR__ . '/Wp/RequestRules.php',
 	'SpacePress\\Wp\\Retention'                    => __DIR__ . '/Wp/Retention.php',
 	'SpacePress\\Wp\\Rev'                          => __DIR__ . '/Wp/Rev.php',
 	'SpacePress\\Wp\\RoutePages'                   => __DIR__ . '/Wp/RoutePages.php',

@@ -1,3 +1,4 @@
+import type { ReactNode } from "spacepress/app";
 // React's child rules: what renders, what renders nothing, and how numbers print.
 export function Values({ n, s, items }: { n: number; s: string; items: string[] }) {
   return (
@@ -45,4 +46,29 @@ export function Methods({ notes, query }: { notes: Note[]; query: string }) {
       <p>{notes.map((n) => n.id).reduce((a, b) => a + b, 0)}</p>
     </div>
   );
+}
+
+type Code = { children: ReactNode; title?: string };
+
+// `children` among the props of an element is its content, unless content is written between its tags.
+const Code = (props: Code) => <code className="inline" {...props} />;
+const Own = (props: Code) => <code {...props}>own</code>;
+const Pre = ({ text }: { text: string }) => <pre {...{ children: text }} />;
+export function SpreadChildren({ text, count }: { text: string; count: number }) {
+  return (
+    <p>
+      <Code title="a">{text}</Code> <Code>{count}</Code> <Code><b>{text}</b>!</Code> <Own>{text}</Own>
+      <Pre text={text} /> <i children={text} /> <Code>{null}</Code>
+    </p>
+  );
+}
+
+type Field = { name: string; children?: ReactNode };
+
+// Elements that take only literal text accept props that could hold `children`.
+const Area = (props: Field) => <textarea {...props} />;
+const Rest = ({ name, ...rest }: Field) => <textarea name={name} {...rest} />;
+const Frame = (props: { title: string; children?: ReactNode }) => <iframe {...props} />;
+export function RawTextSpread({ name }: { name: string }) {
+  return <p><Area name={name} /><Rest name={name} /><Frame title={name} /></p>;
 }

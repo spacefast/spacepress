@@ -128,10 +128,10 @@ if ( ( 'GET' === $method || 'HEAD' === $method ) && ! str_contains( $decoded, '.
 		}
 	}
 }
-// wp-login.php and wp-admin's screens run as their own files, as a web server runs them: they boot
+// wp-login.php, xmlrpc.php, wp-trackback.php and wp-admin's screens run as their own files, as a web server runs them: they boot
 // through wp-load.php, which needs a wp-config.php, so they run from the site's WP-CLI root (core
 // linked in, with a wp-config.php that defines this site).
-if ( preg_match( '#^/(wp-login\.php|wp-admin/(?:[a-z0-9-]+\.php)?)$#', $path, $m ) === 1 ) {
+if ( preg_match( '#^/(wp-login\.php|xmlrpc\.php|wp-trackback\.php(?=/|$)|wp-admin/(?:[a-z0-9-]+\.php)?)(?:$|(?<=trackback\.php)/)#', $path, $m ) === 1 ) {
 	require __DIR__ . '/wp.php';
 	$root = wpCliRoot( $dir );
 	$file = 'wp-admin/' === $m[1] ? 'wp-admin/index.php' : $m[1];
@@ -157,6 +157,15 @@ if ( '/wp-comments-post.php' === $path ) {
 	$script = (string) file_get_contents( "$core/wp-comments-post.php" );
 	// The same file, minus its own `require wp-load.php` (done above).
 	eval( '?>' . str_replace( "require __DIR__ . '/wp-load.php';", '', $script ) );
+	exit;
+}
+// WP-Cron, as a host's own cron job requests it. The script loads WordPress only when nothing has.
+if ( '/wp-cron.php' === $path ) {
+	require __DIR__ . '/wp.php';
+	wpDefine( $dir, site: $site );
+	chdir( $core );
+	require "$core/wp-settings.php";
+	require "$core/wp-cron.php";
 	exit;
 }
 $_SERVER['SCRIPT_NAME']     = "$base/index.php";

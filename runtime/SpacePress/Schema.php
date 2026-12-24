@@ -17,8 +17,8 @@ namespace SpacePress;
  */
 final class Schema {
 
-	public const SERIES            = '1.0';
-	public const COMPATIBLE_SERIES = array( self::SERIES, '0.3' );
+	public const SERIES            = '1.1';
+	public const COMPATIBLE_SERIES = array( self::SERIES, '1.0', '0.3' );
 
 	/** The role ladder, lowest first; guests (§6.2) sit below subscribers. */
 	public const ROLES         = array( 'guest', 'subscriber', 'author', 'editor', 'admin' );

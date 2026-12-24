@@ -89,6 +89,23 @@ fn run(args: &[String]) -> Result<(), String> {
     .map(|(id, label, required)| json!({ "label": label, "required": required, "found": info[id] }))
     .collect();
     server_runs(&site, &old)?;
+    // Making this build live is what takes the theme away: until then the site runs the runtime of its
+    // live build, whatever plugin it has. A build can't say it, because there a page without a
+    // `template` is what every app writes now.
+    let made_with = info["live"]["compiler"].as_str().filter(|version| !version.is_empty());
+    let layout = crate::layout::Layout::from_project(&project).unwrap_or_default();
+    if info["live"]["build"].is_string()
+        && !made_with.is_some_and(|version| crate::wp_plugins::version::at_least(version, "1.1.0-dev"))
+        && project.join(layout.rel("app")).is_dir()
+    {
+        eprintln!(
+            "warning: {site} runs a build made with {}. From 1.1, a site with {}/ no longer uses its WordPress theme. If it relies on the theme's header, footer or styles, move them into layout.tsx and CSS first. A header and footer in your own layout.tsx stay. See https://spacepress.dev/docs/getting-started/installation#upgrade-an-existing-app",
+            made_with.map_or("an older SpacePress".to_string(), |version| format!(
+                "SpacePress {version}"
+            )),
+            layout.rel("app")
+        );
+    }
     if info["live"]["build"].is_string() && !dry {
         let client = api.sync_client()?;
         crate::sync::apply::before_push(&project, &site, &client)?;

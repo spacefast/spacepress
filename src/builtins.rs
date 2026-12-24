@@ -3,6 +3,7 @@
 
 use crate::diag::Diag;
 use crate::diag::Span;
+use crate::types::IntlKind;
 
 /// A Node built-in module the compiler supplies itself. Nothing is loaded for it: an import is the
 /// runtime module object `SpacePress\Node\Module::get(<name>)`, reached through checked JavaScript
@@ -222,6 +223,19 @@ pub enum Phase {
     Runtime,
 }
 
+impl Phase {
+    const ALL: [Phase; 3] = [Phase::Evaluator, Phase::Emitter, Phase::Runtime];
+
+    /// Where the phase's code runs, to finish "isn't supported ..." and "works ...".
+    fn place(self) -> &'static str {
+        match self {
+            Phase::Evaluator => "while the config is evaluated",
+            Phase::Emitter => "in compiled TypeScript",
+            Phase::Runtime => "in installed JavaScript at run time",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Arity {
     pub min: usize,
@@ -234,6 +248,16 @@ pub struct Contract {
     pub evaluator: Option<Arity>,
     pub emitter: Option<Arity>,
     pub runtime: Option<Arity>,
+}
+
+impl Contract {
+    fn accepted(&self, phase: Phase) -> Option<Arity> {
+        match phase {
+            Phase::Evaluator => self.evaluator,
+            Phase::Emitter => self.emitter,
+            Phase::Runtime => self.runtime,
+        }
+    }
 }
 
 const fn arity(min: usize, max: usize) -> Option<Arity> {
@@ -516,6 +540,84 @@ pub fn sort_key(f: &crate::ir::Func) -> Option<(Vec<String>, bool)> {
     }
 }
 
+/// The string values an `Intl` option accepts, for the options with a fixed set.
+fn intl_option_values(kind: IntlKind, name: &str) -> Option<&'static [&'static str]> {
+    use IntlKind::{Collator, DateTimeFormat as Date, NumberFormat as Number};
+    Some(match (kind, name) {
+        (Date, "dateStyle" | "timeStyle") => &["full", "long", "medium", "short"],
+        (Date, "weekday" | "era" | "dayPeriod") => &["long", "short", "narrow"],
+        (Date, "year" | "day" | "hour" | "minute" | "second") => &["numeric", "2-digit"],
+        (Date, "month") => &["numeric", "2-digit", "long", "short", "narrow"],
+        (Date, "hourCycle") => &["h11", "h12", "h23", "h24"],
+        (Date, "formatMatcher") => &["basic", "best fit"],
+        (Number, "style") => &["decimal", "percent", "currency", "unit"],
+        (Number, "currencyDisplay") => &["symbol", "narrowSymbol", "code", "name"],
+        (Number, "currencySign") => &["standard", "accounting"],
+        (Number, "unitDisplay") => &["short", "long", "narrow"],
+        (Number, "notation") => &["standard", "scientific", "engineering", "compact"],
+        (Number, "compactDisplay") => &["short", "long"],
+        (Number, "signDisplay") => &["auto", "always", "never", "exceptZero", "negative"],
+        (Number, "roundingIncrement") => &[
+            "1", "2", "5", "10", "20", "25", "50", "100", "200", "250", "500", "1000", "2000", "2500", "5000",
+        ],
+        (Number, "roundingMode") => &[
+            "ceil",
+            "floor",
+            "expand",
+            "trunc",
+            "halfCeil",
+            "halfFloor",
+            "halfExpand",
+            "halfTrunc",
+            "halfEven",
+        ],
+        (Number, "trailingZeroDisplay") => &["auto", "stripIfInteger"],
+        (Collator, "usage") => &["sort", "search"],
+        (Collator, "sensitivity") => &["base", "accent", "case", "variant"],
+        (Collator, "caseFirst") => &["upper", "lower", "false"],
+        _ => return None,
+    })
+}
+
+/// A misspelled value in a literal `Intl` options object. JavaScript throws there, but a caller may
+/// catch that, so it is a hint. A later spread or computed key can replace the options before it.
+pub fn intl_option_hint(kind: IntlKind, options: Option<&crate::ir::ArrEl>) -> Option<(Span, String)> {
+    use crate::ir::{ArrEl, ExprKind, Prop, PropKey};
+    let Some(ArrEl::Item(options)) = options else {
+        return None;
+    };
+    let ExprKind::Object(props) = &options.kind else {
+        return None;
+    };
+    props
+        .iter()
+        .rev()
+        .map_while(|prop| match prop {
+            Prop::KV(PropKey::Static(name), value) => Some((name, value)),
+            _ => None,
+        })
+        .find_map(|(name, value)| {
+            let (text, near) = match &value.kind {
+                // JavaScript converts "05" to 5, so text is left to the runtime.
+                ExprKind::Str(_) if name == "roundingIncrement" => return None,
+                ExprKind::Str(text) => (text.clone(), true),
+                ExprKind::Num(n) if *n > 5000.0 => (n.to_string(), false),
+                ExprKind::Num(n) => (n.floor().to_string(), false),
+                _ => return None,
+            };
+            let accepted = intl_option_values(kind, name).filter(|accepted| !accepted.contains(&text.as_str()))?;
+            // The closest number by spelling isn't advice.
+            let help = match crate::diag::suggest(&text, accepted.iter().copied()).filter(|_| near) {
+                Some(value) => format!("did you mean `{value}`?"),
+                None => format!("use one of: {}", accepted.join(", ")),
+            };
+            Some((
+                value.span,
+                format!("`{text}` isn't a value of the Intl option `{name}`; {help}"),
+            ))
+        })
+}
+
 pub fn check_date_literal(_args: &[crate::ir::ArrEl], _span: Span) -> Result<(), Diag> {
     Ok(())
 }
@@ -641,6 +743,29 @@ pub fn contract(surface: &str, name: &str) -> Option<Contract> {
     INDEX.get(&(surface, name)).copied()
 }
 
+/// What to write instead of a method that no phase supports.
+fn instead(surface: &str, name: &str) -> Option<&'static str> {
+    Some(match (surface, name) {
+        ("set", "union") => "`b` must be a Set or Map: write `new Set([...a, ...b.keys()])`",
+        ("set", "intersection") => {
+            "`b` must be a Set or Map: write `new Set(a.size <= b.size ? [...a].filter((v) => b.has(v)) : [...b.keys()].filter((v) => a.has(v)))`"
+        }
+        ("set", "difference") => "`b` must be a Set or Map: write `new Set([...a].filter((v) => !b.has(v)))`",
+        ("set", "symmetricDifference") => {
+            "`b` must be a Set or Map: write `new Set([...a, ...b.keys()].filter((v) => !a.has(v) || !b.has(v)))`"
+        }
+        ("set", "isSubsetOf") => "`b` must be a Set or Map: write `[...a].every((v) => b.has(v))`",
+        ("set", "isSupersetOf") => "`b` must be a Set or Map: write `[...b.keys()].every((v) => a.has(v))`",
+        ("set", "isDisjointFrom") => "`b` must be a Set or Map: write `![...a].some((v) => b.has(v))`",
+        (
+            "string",
+            "anchor" | "big" | "blink" | "bold" | "fixed" | "fontcolor" | "fontsize" | "italics" | "link" | "small"
+            | "strike" | "sub" | "sup",
+        ) => "render the text with JSX, such as `<b>{text}</b>`; JSX escapes it, and this method does not",
+        _ => return None,
+    })
+}
+
 pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) -> Result<(), Diag> {
     let Some(c) = contract(surface, name) else {
         return Ok(());
@@ -653,12 +778,21 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
         .code(crate::diag::Code::BuildTimeClock)
         .help("compute the time in a hook or use timestamp().defaultNow()"));
     }
-    let accepted = match phase {
-        Phase::Evaluator => c.evaluator,
-        Phase::Emitter => c.emitter,
-        Phase::Runtime => c.runtime,
+    let Some(accepted) = c.accepted(phase) else {
+        // No argument count would be accepted here, so don't blame the arguments.
+        let message = format!("`{surface}.{name}` isn't supported {}", phase.place());
+        let places: Vec<_> = Phase::ALL
+            .into_iter()
+            .filter(|phase| c.accepted(*phase).is_some())
+            .map(Phase::place)
+            .collect();
+        return Err(Diag::new(span, message).help(if places.is_empty() {
+            instead(surface, name).unwrap_or(c.overload).to_string()
+        } else {
+            format!("it works {}: {}", places.join(" and "), c.overload)
+        }));
     };
-    if accepted.is_some_and(|a| (a.min..=a.max).contains(&count)) {
+    if (accepted.min..=accepted.max).contains(&count) {
         return Ok(());
     }
     let message = format!("unsupported overload of `{surface}.{name}` ({count} arguments)");
@@ -980,7 +1114,7 @@ mod tests {
                 writeln!(php, "\t\t'{key}' => {bounds},").unwrap();
             }
         }
-        php.push_str("\t];\n\n\tpublic static function has(string $surface, string $name): bool {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn false;\n\t\t}\n\t\tif (null === self::ARITIES[$key]) {\n\t\t\tthrow new JsError('Unsupported built-in ' . $key, 'TypeError');\n\t\t}\n\t\treturn true;\n\t}\n\n\tpublic static function check(string $surface, string $name, int $count): void {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn;\n\t\t}\n\t\t$arity = self::ARITIES[$key];\n\t\tif (null === $arity || $count < $arity[0] || $count > $arity[1]) {\n\t\t\tthrow new JsError('Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError');\n\t\t}\n\t}\n}\n");
+        php.push_str("\t];\n\n\tpublic static function has(string $surface, string $name): bool {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn false;\n\t\t}\n\t\tif (null === self::ARITIES[$key]) {\n\t\t\tthrow new JsError('Unsupported built-in ' . $key, 'TypeError');\n\t\t}\n\t\treturn true;\n\t}\n\n\tpublic static function check(string $surface, string $name, int $count): void {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn;\n\t\t}\n\t\t$arity = self::ARITIES[$key];\n\t\tif (null === $arity || $count < $arity[0] || $count > $arity[1]) {\n\t\t\tthrow new JsError(null === $arity ? 'Unsupported built-in ' . $key : 'Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError');\n\t\t}\n\t}\n}\n");
         let php = crate::php_layout::format(&php);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/SpacePress/Builtins.php");
         if std::env::var_os("UPDATE_BUILTINS").is_some() {

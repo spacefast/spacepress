@@ -33,7 +33,7 @@ Try this prompt in your editor:
 | `npm run dev` | Start local WordPress + SQLite and rebuild on change |
 | `npm run stop` | Stop the local dev server while preserving data |
 | `npm run status` | Check local dev server status |
-| `npm run check` | Lint and type-check the app in memory with the SpacePress CLI |
+| `npm run check` | Compile and type-check the app in memory with the SpacePress CLI |
 | `npm run generate` | Recreate types, API references, the typed client, OpenAPI and theme CSS |
 | `npm run typecheck` | Alias for `npm run check` |
 | `npm run build` | Emit WordPress plugins to `sp/dist/wp-content/plugins/` |

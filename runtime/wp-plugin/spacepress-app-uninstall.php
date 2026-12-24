@@ -2,7 +2,7 @@
 /**
  * Deleting the app plugin in wp-admin (or `wp plugin uninstall`) runs this without loading the plugin.
  *
- * Removed: the app's installation options and every capability WordPress derives from its post types
+ * Removed: the app's installation options, the answers its pages kept and every capability WordPress derives from its post types
  * on every role (whatever granted them).
  * Kept: content (posts and their fields, `editor: false` tables, globals, media, private files), the
  * app's migration ledger rows, the site's runtime schema versions and its active one (spec §2.10:
@@ -26,6 +26,11 @@ delete_option( 'sp_' . $app . '_refused' );
 delete_option( 'sp_' . $app . '_seed_refused' );
 delete_option( 'sp_' . $app . '_seed_collections' );
 delete_option( 'sp_rewrite_rules' );
+// Answers pages kept from their loaders (SpacePress\Render\Revalidate). A build brings its own.
+global $wpdb;
+foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM $wpdb->options WHERE option_name LIKE %s", $wpdb->esc_like( 'sp_static_' ) . '%' ) ) as $option ) {
+	delete_option( $option );
+}
 
 // Exactly the capability names WordPress derives from this app's `capability_type` ([<type>_item,
 // <type>]): the meta caps on the singular and the primitive caps on the plural. Matched whole, so

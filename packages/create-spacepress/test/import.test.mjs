@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -216,12 +216,36 @@ test('a package alias leaves an app\'s own function called require alone', async
   assert.match(loader, /require\("gate"\)/);
 });
 
-test('CSS a document writes for itself is named in the report when it is left out', async (t) => {
+test('CSS a document writes for itself moves to the site, or is named in the report', async (t) => {
   const helper = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const sheet = (css) => <style dangerouslySetInnerHTML={{ __html: css }} />; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [sheet("p { color: red }")] }; } }' });
   assert.match(helper.notes.map(({ reason }) => reason).join('\n'), /the CSS in this <style> was left out/);
   const state = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const css = "#__next { display: flex }"; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [<style dangerouslySetInnerHTML={{ __html: css }} />] }; } }' });
   assert.equal(reasons(state), '');
-  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /_document\.js:1 the CSS in this <style> was left out/);
+  assert.doesNotMatch(state.notes.map(({ reason }) => reason).join('\n'), /was left out/);
+  assert.match(state.files.get('sp/app/document.css'), /^#__next \{ display: flex \}$/m);
+  // It applies where it did, and only when the document really prints it.
+  const css = async (code, more = '') => { const made = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': `import Document from "next/document"; ${more} export default class D extends Document { static async getInitialProps(ctx) { const page = await Document.getInitialProps(ctx); ${code} } }` }); return [made.files.get('sp/app/document.css'), made.notes.some(({ reason }) => /the CSS in this <style> was left out/.test(reason))]; };
+  const style = (attributes = '') => `<style ${attributes} dangerouslySetInnerHTML={{ __html: "nav { display: none }" }} />`;
+  const print = await css(`return { ...page, styles: <>{page.styles}${style('media="print"')}</> };`);
+  assert.match(print[0], /@media print \{\nnav \{ display: none \}\n\}/);
+  assert.equal(print[1], false);
+  assert.match((await css(`try { return { ...page, styles: [page.styles, ${style('nonce="a"')}] }; } finally { done(); }`, 'const done = () => {};'))[0], /^nav \{ display: none \}$/m);
+  // The last rule wins, so they keep the order the document returns them in.
+  const [ordered] = await css(`const show = <style dangerouslySetInnerHTML={{ __html: "nav { display: block }" }} />; const hide = ${style()}; return { ...page, styles: [hide, show] };`);
+  assert.ok(ordered.indexOf('nav { display: none }') >= 0 && ordered.indexOf('nav { display: none }') < ordered.indexOf('nav { display: block }'), ordered);
+  // The build would look for a file of the site on disk.
+  for (const [address, kept] of [['/theme.css', false], ['https://fonts.example/a.css', true]]) {
+    const [text, noted] = await css(`return { ...page, styles: <style dangerouslySetInnerHTML={{ __html: "@import url('${address}');" }} /> };`);
+    assert.deepEqual([text.includes(address), noted], [kept, !kept], address);
+  }
+  for (const [code, more] of [
+    ['return page;', `function Unused() { return ${style()}; }`], [`if (ctx.query.print) return { ...page, styles: ${style()} }; return page;`],
+    [`return { styles: ${style()}, ...page };`], [`return { ...page, styles: ctx.query.print && ${style()} };`], [`return { ...page, styles: ${style('media={ctx.query.media}')} };`], [`return { ...page, styles: ${style('{...ctx.query}')} };`],
+  ]) {
+    const [text, noted] = await css(code, more);
+    assert.doesNotMatch(text, /nav \{/, code);
+    assert.equal(noted, true, code);
+  }
 });
 
 test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
@@ -380,8 +404,8 @@ test('variants of the same mistakes are refused too', async (t) => {
     assert.ok(!state.remove.includes('lib/schema.ts'), file);
   }
   const directory = await app(t, { 'app/page.tsx': page });
-  await writeFile(join(directory, 'package.json'), JSON.stringify({ scripts: { dev: 'next dev & node worker.js', build: 'next build | tee log' }, dependencies: { next: '16.0.0', react: '19.0.0' } }));
-  assert.deepEqual(JSON.parse(plan(directory).files.get('package.json')).scripts, { dev: 'spacepress dev & node worker.js', build: 'spacepress build | tee log', check: 'spacepress check' });
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ scripts: { dev: 'next dev -p 4000', 'dev:all': 'next build & tsc --watch', build: 'next build | tee log' }, dependencies: { next: '16.0.0', react: '19.0.0' } }));
+  assert.deepEqual(JSON.parse(plan(directory).files.get('package.json')).scripts, { dev: 'spacepress dev', 'dev:all': 'spacepress build & tsc --watch', build: 'spacepress build | tee log', check: 'spacepress check' });
 });
 
 test('names and settings SpacePress reads differently are refused or noted', async (t) => {
@@ -580,7 +604,9 @@ test('a Markdown page keeps its front matter and _app\'s stylesheet, or is refus
   const files = { 'next.config.mjs': 'export default { pageExtensions: ["tsx", "ts", "js", "md", "mdx"] };', 'styles/site.css': 'p { color: red; }', 'pages/_app.js': 'import "../styles/site.css"; export default function App({ Component, pageProps }) { return <Component {...pageProps} />; }', 'pages/index.md': '---\ntitle: "Hi there"\n---\n\n# Hi\n' };
   const state = await pagesApp(t, files);
   assert.deepEqual(state.blocks, []);
-  assert.equal(state.files.get('sp/app/page.md'), '---\ntitle: "Hi there"\n---\n\n# Hi\n');
+  // Next.js never showed this title. SpacePress would print it above the page's own heading.
+  assert.equal(state.files.get('sp/app/page.md'), '---\n---\n\n# Hi\n');
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /title is now its heading, "Hi"/);
   assert.match(state.files.get('sp/app/layout.tsx'), /import "\.\.\/components\/styles\/site\.css";/);
   assert.match(reasons(await pagesApp(t, { ...files, 'pages/_app.js': 'export default function App({ Component, pageProps }) { return <main><nav>Menu</nav><Component {...pageProps} /></main>; }' })), /shown inside _app/);
 });
@@ -700,8 +726,138 @@ test('a page with thousands of addresses stays a size the compiler can read', as
   await exec(process.execPath, ['data/build.mjs'], { cwd: root });
   const many = await readFile(join(root, 'sp/app/many/page.tsx'), 'utf8');
   assert.equal(many.match(/if \(/g).length, 1);
-  assert.match(many, /"1999": "\{\\"pageProps\\":\{\\"id\\":\\"1999\\"\}[\s\S]*const json = pages\[params\["id"\]\];/);
+  assert.match(many, /"1999": "\{\\"pageProps\\":\{\\"id\\":\\"1999\\"\}[\s\S]*const json = Object\.hasOwn\(pages, params\["id"\]\) \? pages\[params\["id"\]\] : undefined;/);
   assert.match(await readFile(join(root, 'sp/app/few/page.tsx'), 'utf8'), /if \(params\["id"\] === "1"\) return <View json=/);
+});
+
+test('getStaticProps with revalidate or fallback also runs on the site, and any other only before the build', async (t) => {
+  const view = 'export default function P({ v }) { return <p>{v}</p>; }\n';
+  const list = (rest) => `export const getStaticPaths = () => ({ paths: [{ params: { id: "a" } }, { params: { id: "b" } }], ${rest} });\n`;
+  const directory = await app(t, {
+    'lib/cms.js': 'const KEY = process.env.CMS_KEY; export const get = async (id) => ({ v: `${id}${KEY.length}` });',
+    'pages/index.js': `import { get } from "../lib/cms"; ${view}export async function getStaticProps() { return { props: await get("home"), revalidate: 60 }; }`,
+    'next.config.js': 'module.exports = { rewrites: async () => [{ source: "/also/here", destination: "/" }] };',
+    'pages/fixed.js': `${view}export const getStaticProps = () => ({ props: { v: 1 } });`,
+    'pages/off.js': `${view}export const getStaticProps = () => ({ props: { v: 1 }, revalidate: false });`,
+    'pages/open/[id].js': `import { get } from "../../lib/cms"; ${view}${list('fallback: "blocking"')}export const getStaticProps = async ({ params }) => params.id === "b" ? { notFound: true, revalidate: 9 } : { props: await get(params.id) };`,
+    'pages/shut/[id].js': `${view}${list('fallback: false')}export const getStaticProps = ({ params }) => ({ props: { v: params.id }, revalidate: 0.5 });`,
+    'pages/json/[id].js': `import paths from "../../lib/paths.json"; ${view}export const getStaticPaths = () => paths;\nexport const getStaticProps = ({ params }) => ({ props: { v: params.id } });`,
+    'lib/paths.json': '{"paths":[{"params":{"id":"__proto__"}}],"fallback":"blocking"}',
+    'pages/plain/[id].js': `${view}${list('fallback: false')}export const getStaticProps = ({ params }) => ({ props: { v: params.id } });`,
+  }, only);
+  await rm(join(directory, 'app'), { recursive: true, force: true });
+  const state = plan(directory);
+  assert.deepEqual(state.blocks, []);
+  assert.deepEqual([...state.live].sort(), ['pages/index.js', 'pages/json/[id].js', 'pages/open/[id].js', 'pages/shut/[id].js']);
+  // The compiler checks the pages before their data is loaded.
+  for (const [file, text] of state.files) if (file.startsWith('sp/app/')) assert.doesNotMatch(text, /\b(BUILT|UNTIL)\b/, file);
+  // The loader and its variable stay in server code.
+  for (const [file, text] of state.files) if (file.startsWith('src/')) assert.doesNotMatch(text, /CMS_KEY|getStaticProps|lib\/cms/, file);
+  for (const [file, text] of state.files) { await mkdir(dirname(join(directory, file)), { recursive: true }); await writeFile(join(directory, file), text); }
+  const before = Date.now();
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory, env: { ...process.env, CMS_KEY: 'a-secret' } });
+  const read = (route) => readFile(join(directory, 'sp/app', route, 'page.tsx'), 'utf8');
+  const [home, open, shut] = await Promise.all(['', 'open/[id]', 'shut/[id]'].map(read));
+  // The loader is an export of the module, which gets the params and nothing else.
+  const until = Number(/^export const kept = \{\n {2}built: \d+,\n {2}until: \(\) => (\d+),\n {2}load: async \(\) => /m.exec(home)[1]) - 60;
+  assert.ok(until >= Math.floor(before / 1000) && until <= Date.now() / 1000);
+  assert.match(home, /^export default function Page\(\{ kept \}: \{ kept: string \| null \}\) \{$/m);
+  // The build's answer is there in fixed props, which the build can render.
+  assert.match(home, /return <HomePage json="?\{?"\{\\"pageProps\\":\{\\"v\\":\\"home8\\"\}/);
+  // A rewrite shows the same page at an address, which gets an answer of its own.
+  const also = await read('also/here');
+  assert.match(also, /^export const kept = /m);
+  assert.equal(/from "(.*)\/data\/pages\/index\.js"/.exec(also)[1], '../../../components');
+  assert.ok(Number(/"a": -1,\n {2}"b": (\d+),/.exec(open)[1]) >= Math.floor(before / 1000) + 9);
+  // 0 is an address to load, and -1 one that is not found.
+  assert.match(open, /until: \(\{ params \}: \{ params: \{ "id": string \} \}\) => Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0,/);
+  assert.match(shut, /\?\? 0 : -1,/);
+  // The compiler refuses a plain `__proto__` key.
+  assert.match(await read('json/[id]'), /\n {2}\["__proto__"\]: -1,/);
+  for (const text of [home, open, shut]) assert.doesNotMatch(text, /a-secret|CMS_KEY/);
+  for (const route of ['fixed', 'off', 'plain/[id]']) assert.doesNotMatch(await read(route), /kept|async/, route);
+  // Another build with the same data still tells the site to drop its answers. A page that keeps none stays the same.
+  const texts = () => Promise.all(['json/[id]', 'plain/[id]'].map(read));
+  const [json, plain] = await texts();
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory, env: { ...process.env, CMS_KEY: 'a-secret' } });
+  const [again, same] = await texts();
+  assert.notEqual(again, json);
+  assert.equal(again.replace(/built: \d+/, ''), json.replace(/built: \d+/, ''));
+  assert.equal(same, plain);
+  assert.ok(state.notes.some(({ at, reason }) => at === 'pages/index.js' && /also runs in PHP on the site/.test(reason)));
+});
+
+test('the build and the site give a page the same params', async (t) => {
+  const { pageData } = await import('../lib/import/files/next-data.js');
+  const view = 'export default function P({ v }) { return <p>{v}</p>; }\n';
+  const loader = 'export const getStaticProps = ({ params }) => ({ props: { v: Object.keys(params).join() }, revalidate: 5 });';
+  const directory = await app(t, {
+    'pages/two/[a]/[b].js': `${view}export const getStaticPaths = () => ({ paths: [{ params: { b: "y", a: "x" } }], fallback: false });\n${loader}`,
+    'pages/docs/[[...path]].js': `${view}export const getStaticPaths = () => ({ paths: [{ params: { path: false } }], fallback: false });\n${loader}`,
+  }, only);
+  await rm(join(directory, 'app'), { recursive: true, force: true });
+  for (const [file, text] of plan(directory).files) { await mkdir(dirname(join(directory, file)), { recursive: true }); await writeFile(join(directory, file), text); }
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory });
+  for (const [route, at, params] of [['/two/[a]/[b]', 'two/[a]/[b]', { a: 'x', b: 'y' }], ['/docs/[[...path]]', 'docs/[[...path]]', { path: [] }]]) {
+    const built = JSON.parse(/return <\w+ json=\{("(?:\\.|[^"\\])*")\} \/>/.exec(await readFile(join(directory, 'sp/app', at, 'page.tsx'), 'utf8'))[1]);
+    const { json } = await pageData(({ params: given }) => ({ props: { v: Object.keys(given).join() } }), { params }, route);
+    // The same text, so the HTML the build rendered still fits after a refresh.
+    assert.equal(json, built, route);
+  }
+});
+
+test('a loader PHP can\'t run stays as at the build, and the report says why', async (t) => {
+  const { importApp } = await import('../lib/import/index.mjs');
+  const directory = await app(t, {
+    'pages/index.js': 'import { readFileSync } from "node:fs"; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => ({ props: { v: readFileSync("package.json", "utf8").length }, revalidate: 5 });',
+    'node_modules/cms-kit/package.json': '{"main":"index.js"}', 'node_modules/cms-kit/index.js': 'exports.get = () => 1;',
+    'pages/kit.js': 'import { get } from "cms-kit"; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => ({ props: { v: get() }, revalidate: 5 });',
+    'pages/kept.js': 'let count = 0; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => { count += 1; return { props: { v: count }, revalidate: 5 }; };',
+  }, only);
+  await rm(join(directory, 'app'), { recursive: true, force: true });
+  // Stands in for the compiler: it refuses Node's file system and the package's own code, as the real one does.
+  const bin = join(directory, 'compiler.mjs');
+  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync } from "node:fs"; const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst kit = "sp/components/data/pages/kit.js"; const bad = [];\nif (existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"))) bad.push({ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } });\nif (existsSync(process.argv[3] + "/" + kit)) bad.push({ severity: "error", message: "can't read this package", location: { file: "/else/where/node_modules/cms-kit/index.js", line: 1 } });\nconsole.log(JSON.stringify({ diagnostics: bad })); process.exit(bad.length ? 1 : 0);\n`, { mode: 0o755 });
+  const before = process.env.SP_BIN;
+  process.env.SP_BIN = bin;
+  t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
+  let said = '';
+  const write = process.stdout.write; process.stdout.write = (text) => { said += text; return true; };
+  let code;
+  try { code = await importApp([directory, '--allow-dirty', '--no-install', '--json'], '1.0.1'); } finally { process.stdout.write = write; }
+  assert.equal(code, 0, said);
+  const { notes } = JSON.parse(said);
+  assert.match(notes.find(({ at }) => at === 'pages/index.js').reason, /stays as it was at the last build.*PHP can't run its getStaticProps: can't import node:fs/);
+  assert.match(notes.find(({ at }) => at === 'pages/kit.js').reason, /PHP can't run its getStaticProps: can't read this package/);
+  assert.match(notes.find(({ at }) => at === 'pages/kept.js').reason, /stays as it was at the last build/);
+  assert.doesNotMatch(await readFile(join(directory, 'data/pages.mjs'), 'utf8'), /live:/);
+});
+
+test('an App Router page\'s revalidate becomes its shared cache window', async (t) => {
+  const page = 'export default function Page() { return <p>x</p>; }';
+  const state = plan(await app(t, { 'app/page.tsx': page, 'app/a/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }', 'app/a/page.tsx': page, 'app/a/b/page.tsx': `export const revalidate = 10; ${page}`, 'app/a/c/page.tsx': `export const revalidate = 600; ${page}`, 'app/d/page.tsx': `export const revalidate = false; ${page}` }));
+  assert.deepEqual(state.blocks, []);
+  const window = (file) => /^export const revalidate = (\d+);$/m.exec(state.files.get(`sp/app/${file}`))?.[1];
+  const own = plan(await app(t, {
+    'app/page.tsx': `export const revalidate = 9999999999; ${page}`,
+    'app/u/page.tsx': 'export const revalidate = 30; export default async function P() { const res = await fetch("https://api.test/", { next: { revalidate } }); return <p>{await res.text()}</p>; }',
+    'app/n/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }',
+    'app/n/both/page.tsx': 'export const revalidate = 90; export default function P() { return <p>{revalidate} {JSON.stringify({ revalidate })}</p>; }',
+    'app/n/from/page.tsx': 'import { revalidate } from "../../../lib/times"; export default function P() { return <p>{revalidate}</p>; }',
+    'lib/times.ts': 'export const revalidate = 7;',
+    'app/n/word/page.tsx': 'export default function P() { return <p>revalidate</p>; }',
+    'app/n/page.tsx': 'const revalidate = "a word"; export default function P() { return <p>{revalidate}</p>; }',
+  }));
+  assert.equal(/^export const revalidate = (\d+);$/m.exec(own.files.get('sp/app/page.tsx'))[1], '31536000');
+  assert.match(own.files.get('sp/app/n/word/page.tsx'), /^export const revalidate = 60;$/m);
+  for (const file of ['u', 'n']) assert.equal(own.files.get(`sp/app/${file}/page.tsx`).match(/const revalidate\b/g).length, 1, file);
+  // The page still reads its own value, and the layout's shorter one is the window.
+  const both = own.files.get('sp/app/n/both/page.tsx');
+  assert.match(both, /^const ownRevalidate = 90;/m);
+  assert.match(both, /\{ownRevalidate\} \{JSON\.stringify\(\{ revalidate: ownRevalidate \}\)\}/);
+  assert.match(both, /^export const revalidate = 60;$/m);
+  assert.match(own.files.get('sp/app/n/from/page.tsx'), /import \{ revalidate as ownRevalidate\s*\} from[\s\S]*\{ownRevalidate\}[\s\S]*^export const revalidate = 60;$/m);
+  assert.deepEqual(['page.tsx', 'a/page.tsx', 'a/b/page.tsx', 'a/c/page.tsx', 'd/page.tsx', 'a/layout.tsx'].map(window), [undefined, '60', '10', '60', undefined, undefined]);
 });
 
 test('an import keeps only the names the page still uses', async (t) => {
@@ -1280,4 +1436,319 @@ test('every way to read a public Vite variable is renamed or refused', async (t)
   // Vite's browser code has no `process`, so this is how it asks whether it runs on the server.
   assert.match((await route('typeof process !== "undefined" ? "server" : window.location.origin')).text, /"undefined" !== "undefined" \? "server" : window\.location\.origin/);
   for (const [value, before] of [['env.VITE_A', 'const env = import.meta.env;'], ['m.env.VITE_A', 'const m = import.meta;'], ['VITE_A', 'const { VITE_A } = import.meta.env;']]) assert.match((await route(value, before)).reasons, /read each environment variable by its own name/, before);
+});
+
+test('islands with links load the router, and a page keeps the margin browsers give it', async (t) => {
+  const link = { 'app/page.tsx': '"use client"; import Link from "next/link"; export default function Page() { return <Link href="/a">a</Link>; }' };
+  const moves = (state) => [...state.files].filter(([file, text]) => file.startsWith('sp/components/islands/') && /export const islandRouter = true;/.test(text)).length;
+  assert.equal(moves(plan(await app(t, link))), 1);
+  assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
+  // Browser code imports this stylesheet, so it comes before the site's own.
+  const margin = async (css, name = 'page.css', want = 'margin: revert-layer') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes(want);
+  for (const reset of ['* { box-sizing: border-box; margin: 0; }', ':where(*) { margin: 0 }', '@import "x.css"; *, p { margin-block: 0; margin-inline: 0; }']) assert.equal(await margin(reset), false, reset);
+  for (const other of ['body { color: red; }', '/* * { margin: 0 } */ p { margin: 0; }', '@media print { * { margin: 0 } }', '.card { * { margin: 0 } }', '* { scroll-margin: 0; }', '* { margin-bottom: 0; }']) assert.equal(await margin(other), true, other);
+  assert.equal(await margin('* { margin: 0; }', 'unused.css'), true);
+  // Browsers' margin comes back on the axis the styles leave alone.
+  assert.equal(await margin('* { margin-block: 0; }', 'page.css', ':where(body) { margin-inline: revert-layer; }'), true);
+});
+
+test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
+  const files = { 'app/layout.tsx': `import "./globals.css"; ${layout}`, 'app/globals.css': '@tailwind base;\nbody { color: red; }', 'app/page.tsx': page };
+  const without = plan(await app(t, files));
+  assert.ok(!without.tailwind);
+  assert.match(without.notes.map(({ reason }) => reason).join(), /a PostCSS config/);
+  // Tailwind's own files hold the same lines, and the package is no longer installed.
+  const imported = plan(await app(t, { ...files, 'app/globals.css': '@import "tailwindcss/base";\n@import "tailwindcss/utilities.css";\nbody { color: red; }' }));
+  const sheets = [...imported.files].filter(([name]) => name.endsWith('.css')).map(([, text]) => String(text)).join('\n');
+  assert.ok(!imported.tailwind);
+  assert.match(sheets, /body \{ color: red; \}/);
+  assert.doesNotMatch(sheets, /tailwindcss/);
+  const config = 'module.exports = { plugins: { tailwindcss: {} } };';
+  assert.ok(plan(await app(t, { ...files, 'postcss.config.js': config })).tailwind);
+  // In a workspace, Next.js finds the one in a folder above the app.
+  const workspace = await app(t, { 'postcss.config.js': config });
+  await cp(await app(t, files), join(workspace, 'apps/web'), { recursive: true });
+  assert.ok(plan(join(workspace, 'apps/web')).tailwind);
+  // Next.js reads one in src/ only when it runs there.
+  const inSrc = async (dev) => { const root = await app(t, { 'src/app/layout.tsx': files['app/layout.tsx'], 'src/app/globals.css': files['app/globals.css'], 'src/app/page.tsx': page, 'src/postcss.config.js': config, 'package.json': JSON.stringify({ name: 'demo', scripts: { dev }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } }) }); await rm(join(root, 'app'), { recursive: true, force: true }); return Boolean(plan(root).tailwind); };
+  assert.deepEqual([await inSrc('next dev src'), await inSrc('next dev')], [true, false]);
+});
+
+test('a Markdown page with its own heading gets no second one from its front matter', async (t) => {
+  const page = async (body) => (await pagesApp(t, { 'next.config.mjs': 'export default { pageExtensions: ["js", "md"] };', 'pages/index.md': `---\ntitle: From the file\ndescription: About\n---\n\n${body}\n` })).files.get('sp/app/page.md');
+  assert.equal(await page('# Own #\n\nText'), '---\ndescription: "About"\n---\n\n# Own #\n\nText\n');
+  assert.match(await page('Text\n\n# Later'), /^title: "From the file"$/m);
+  assert.match(await page('# From the file'), /^title: "From the file"$/m);
+});
+
+test('app/icon.ico becomes the icon SpacePress reads', async (t) => {
+  const { copies } = plan(await app(t, { 'app/icon.ico': 'x', 'app/page.tsx': page }));
+  assert.equal(copies.get('sp/app/favicon.ico'), 'app/icon.ico');
+  const both = plan(await app(t, { 'app/icon.ico': 'x', 'app/favicon.ico': 'y', 'app/page.tsx': page }));
+  assert.equal(both.copies.get('sp/app/favicon.ico'), 'app/favicon.ico');
+  assert.match(both.notes.map(({ reason }) => reason).join(), /also has favicon\.ico/);
+});
+
+test('a handler reads its cookies back as a list', async () => {
+  const { answer } = await import('../lib/import/files/next-api.js');
+  const request = { query: { entries: () => [], getAll: () => [] }, params: {}, headers: {}, url: '/', method: 'GET', body: '' };
+  const seen = {};
+  const sent = JSON.parse(await answer((_req, res) => { seen.none = res.getHeader('Set-Cookie'); res.setHeader('Set-Cookie', 'a=1'); res.setHeader('X-One', 'b'); seen.one = res.getHeader('set-cookie'); seen.all = res.getHeaders(); res.end(); }, request, []));
+  assert.deepEqual(seen, { none: undefined, one: ['a=1'], all: { 'set-cookie': ['a=1'], 'x-one': 'b' } });
+  assert.equal(sent.headers['set-cookie'], 'a=1');
+});
+
+test('the config Next.js reads is the one that is checked', async (t) => {
+  const manifest = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
+  const rules = 'module.exports = { async headers() { return []; } };';
+  // A linter that is given `.next src` doesn't run Next.js there.
+  for (const lint of ['next lint --dir src', 'next lint src', 'eslint --ignore-pattern .next src', 'eslint -c next src/', 'eslint --plugin @next/next src'])
+    await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build', lint }), 'next.config.js': rules, 'app/page.tsx': page }, /next\.config\.js next\.config `headers` changes/);
+  await refuses(t, { 'package.json': manifest({ build: 'cd src && next build' }), 'src/next.config.js': rules, 'app/page.tsx': page }, /src\/next\.config\.js can't tell whether Next\.js reads this config/);
+  await refuses(t, { 'package.json': manifest({ dev: 'next dev src', build: 'next build --webpack src' }), 'next.config.js': rules, 'src/next.config.js': '', 'app/page.tsx': page }, /next\.config\.js Next\.js runs in src\/ here/);
+  // A public/ folder Next.js never served would become public.
+  for (const run of ['', 'pnpm ', 'yarn ', 'npx ', 'bun --bun ', 'pnpm exec ', 'cross-env PORT=80 '])
+    await refuses(t, { 'package.json': manifest({ dev: `${run}next dev src`, build: `${run}next build ./src/` }), 'public/list.csv': 'x', 'app/page.tsx': page }, /public\/list\.csv Next\.js runs in src\/ here/);
+  await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build src' }), 'app/page.tsx': page }, /some scripts run Next\.js in src\//);
+  // An import nobody uses can still run a check.
+  for (const [load, from] of [['import "./guard.js";', './guard.js'], ['import { guard } from "./guard.js";', './guard.js'], ['export * from "./guard.js";', './guard.js'], ['import { guard } from "guard-package";', 'guard-package'], ['import "guard-package";', 'guard-package'], ['export { guard } from "guard-package";', 'guard-package'], ['import guard = require("guard-package");', 'guard-package'], ['import "next/../../guard.js";', 'next/../../guard.js']])
+    await refuses(t, { 'next.config.ts': `${load} export default {};`, 'guard.js': 'throw new Error("no");', 'app/page.tsx': page }, new RegExp(`next\\.config\\.ts it loads ${from} and uses nothing from it`));
+  for (const load of ['import type { Own } from "./own";', 'import { type Own } from "./own";', 'import type { Own } from "guard-package";', 'import { PHASE_PRODUCTION_BUILD } from "next/constants";', 'import mdx from "@next/mdx";', 'import path from "node:path"; const root = path.resolve(".");'])
+    assert.deepEqual(plan(await app(t, { 'next.config.ts': `${load} export default {};`, 'own.ts': 'export type Own = string;', 'app/page.tsx': page })).blocks, [], load);
+});
+
+test('an imported MDX file becomes a component with the elements it compiles to', async (t) => {
+  // The shape every MDX compiler writes with `jsx: true`.
+  const compiler = { 'node_modules/@mdx-js/mdx/package.json': '{ "main": "index.js" }', 'node_modules/@mdx-js/mdx/index.js': 'exports.compileSync = (text) => `function _createMdxContent(props) { const _components = { h1: "h1", p: "p", ...props.components }; return <><_components.h1>{${JSON.stringify(text.split("\\n")[0].slice(2))}}</_components.h1>{"\\\\n"}<_components.p>{"Words"}</_components.p></>; } export default function MDXContent(props = {}) { return <_createMdxContent {...props} />; }`;' };
+  const config = (made = '()', more = '') => `const withMDX = require("@next/mdx")${made}; module.exports = withMDX({ pageExtensions: ["tsx", "mdx"], ${more} });`;
+  const files = (more = {}) => ({ ...compiler, 'next.config.js': config(), 'app/note.mdx': '# A note\n\nWords\n', 'app/page.tsx': 'import Note from "./note.mdx"; export default function Page() { return <main><Note /></main>; }', ...more });
+  const state = plan(await app(t, files({ 'mdx-components.tsx': 'const components = {}; export function useMDXComponents() { return components; }' })));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('sp/app/page.tsx'), /import Note from "\.\.\/components\/app\/note"/);
+  assert.match(state.files.get('sp/components/app/note.tsx'), /<h1>\{"A note"\}<\/h1>.*<p>\{"Words"\}<\/p>/);
+  assert.ok(state.remove.includes('mdx-components.tsx') && state.remove.includes('app/note.mdx'));
+  for (const load of ['import type { Own } from "./own";', 'import type { Own } from "guard-package";', 'import { MDXComponents } from "mdx/types";'])
+    assert.deepEqual(plan(await app(t, files({ 'mdx-components.tsx': `${load} export function useMDXComponents() { return {}; }`, 'own.ts': 'export type Own = string;' }))).blocks, [], load);
+
+  const heading = 'export function useMDXComponents(all: any) { return { ...all, h1: (props: any) => <h1 className="big" {...props} /> }; }';
+  for (const [more, expected] of [
+    [{ 'mdx-components.tsx': heading }, /note\.mdx mdx-components\.tsx replaces the elements/],
+    [{ 'mdx-components.tsx': heading, 'app/page.tsx': page, 'app/a/page.mdx': '# Hi\n' }, /a\/page\.mdx mdx-components\.tsx replaces the elements/],
+    [{ 'next.config.js': config('({ options: { remarkPlugins: [guard] } })') }, /config changes how Markdown is compiled/],
+    [{ 'next.config.js': config('()', 'experimental: { mdxRs: { mdxType: "gfm" } }') }, /config changes how Markdown is compiled/],
+    [{ 'app/note.mdx': 'import { Gate } from "./gate";\n\n<Gate>Words</Gate>\n' }, /imports code, renders components/],
+    [{ 'mdx-components.tsx': 'export const useMDXComponents = (all: any) => all;', 'src/mdx-components.tsx': heading }, /src\/mdx-components\.tsx replaces the elements/],
+    // An indented fence can close a sample, so what follows it runs.
+    [{ 'app/note.mdx': '# Members\n\n```sh\nnpm test\n  ```\n\nexport default function Members({ children }) { return <Gate>{children}</Gate>; }\n\n```sh\nnpm test\n```\n' }, /note\.mdx this MDX file imports code/],
+    [{ 'app/page.tsx': page, 'app/a/page.mdx': '# Members\n\n```sh\nnpm test\n  ```\n\nexport default function Members({ children }) { return <Gate>{children}</Gate>; }\n\n```sh\nnpm test\n```\n' }, /a\/page\.mdx this MDX page imports code/],
+    [{ 'app/note.mdx': '# A note\n\n```sh\nnpm test\n' + '   ```\n\nimport "./track.js";\n\n```sh\nx\n```\n' }, /note\.mdx this MDX file imports code/],
+    [{ 'mdx-components.tsx': 'if (!process.env.LICENSE) throw new Error("no"); export function useMDXComponents() { return {}; }' }, /mdx-components\.tsx runs code when it loads/],
+    ...[['import "./guard";', './guard'], ['import { guard } from "./guard";', './guard'], ['import { guard } from "guard-package";', 'guard-package'], ['import "guard-package";', 'guard-package'], ['import React from "react";', 'react'], ['export { guard } from "guard-package";', 'guard-package'], ['import guard = require("guard-package");', 'guard-package']]
+      .map(([load, from]) => [{ 'mdx-components.tsx': `${load} export function useMDXComponents() { return {}; }`, 'guard.ts': 'throw new Error("no"); export const guard = 1;' }, new RegExp(`mdx-components\\.tsx imports ${from}, and loading that may run a check`)]),
+    [{ 'mdx-components.js': 'import { guard } from "guard-package"; export function useMDXComponents() { return {}; }' }, /mdx-components\.js imports guard-package/],
+    [{ 'mdx-components.js': 'const { guard } = require("guard-package"); export function useMDXComponents() { return {}; }' }, /mdx-components\.js runs code when it loads/],
+    // Every file Next.js finds under that name counts.
+    ...['mdx-components.mjs', 'mdx-components/index.jsx', 'src/mdx-components/index.tsx', 'mdx-components.json'].map((name) => [{ [name]: heading.replaceAll(': any', '') }, new RegExp(`${name} replaces the elements`)]),
+    [{ 'mdx-components.mjs': 'import "./guard.js"; export const useMDXComponents = (all) => all;', 'guard.js': 'throw new Error("no");' }, /mdx-components\.mjs imports \.\/guard\.js/],
+    [{ 'mdx-components.tsx': heading, 'app/page.tsx': page, 'app/a/page.md': '# Hi\n', 'next.config.js': 'const withMDX = require("@next/mdx")({ extension: /\\.mdx?$/ }); module.exports = withMDX({ pageExtensions: ["tsx", "md", "mdx"] });' }, /a\/page\.md mdx-components\.tsx replaces the elements/],
+    [{ 'mdx-components.tsx': heading, 'app/page.tsx': page, 'pages/b.mdx': '# Hi\n' }, /pages\/b\.mdx mdx-components\.tsx replaces the elements/],
+    // A backtick in an attribute opens no code.
+    [{ 'app/note.mdx': '<b title="`">{process.env.KEY}</b> and <b title="`">x</b>\n' }, /imports code, renders components/],
+    [{ 'app/note.mdx': '# {process.env.KEY}\n' }, /imports code, renders components/],
+    [{ 'app/page.tsx': 'import Note from "./note.mdx"; const Big = (props: any) => <h1 className="big">{props.children}</h1>; export default function Page() { return <Note components={{ h1: Big }} />; }' }, /render <Note \/> without props/],
+    [{ 'app/wrap.tsx': 'export function Wrap({ of: Of }: any) { return <Of components={{}} />; }', 'app/page.tsx': 'import Note from "./note.mdx"; import { Wrap } from "./wrap"; export default function Page() { return <Wrap of={Note} />; }' }, /render <Note \/> without props/],
+    [{ 'app/page.tsx': 'import * as note from "./note.mdx"; export default function Page() { return <p>{note.title}</p>; }' }, /only the content of an MDX file can be imported/],
+  ]) await refuses(t, files(more), expected);
+  for (const text of ['Press <kbd>K</kbd> and type `{name}`.\n', 'Use `<Button>` here.<br/>\n\nMore\n', '<hr />\n\n`{a: 1}`\n']) assert.deepEqual(plan(await app(t, files({ 'app/page.tsx': page, 'app/a/page.mdx': text }))).blocks, [], text);
+});
+
+test('TanStack\'s default template keeps its theme script and loses only the developer panels', async (t) => {
+  const own = (body, script = '<ScriptOnce>{THEME}</ScriptOnce>') => `import { createRootRoute, HeadContent, ScriptOnce, Scripts } from "@tanstack/react-router"; import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools"; import { TanStackDevtools } from "@tanstack/react-devtools"; const THEME = "document.documentElement.classList.add('dark')"; export const Route = createRootRoute({ head: () => ({ meta: [{ title: "Start" }], scripts: [{ src: "/later.js" }] }), shellComponent: Root }); function Root({ children }: { children: React.ReactNode }) { return <html lang="en"><head>${script}<HeadContent /></head><body>{children}${body}<Scripts /></body></html>; }`;
+  const files = (text) => ({ 'src/routes/__root.tsx': text, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' });
+  const state = plan(await app(t, files(own('<TanStackDevtools plugins={[{ name: "Router", render: <TanStackRouterDevtoolsPanel /> }]} />')), start));
+  assert.deepEqual(state.blocks, []);
+  const made = state.files.get('sp/app/layout.tsx');
+  assert.match(made, /"?scripts"?: \[\{ "?inline"?: "document\.documentElement\.classList\.add\('dark'\)" \}, \{ "?src"?: "\/later\.js"/);
+  assert.doesNotMatch(made, /Devtools|ScriptOnce/);
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /TanStackDevtools left out/);
+  await refuses(t, files(own('', '<ScriptOnce>{location.href}</ScriptOnce>')), /write this script as one fixed text/, start);
+  await refuses(t, files(own('', '<HeadContent /><ScriptOnce>{THEME}</ScriptOnce>')), /in metadata it would run first/, start);
+  await refuses(t, files(own('').replace('head: () => ({ meta: [{ title: "Start" }], scripts: [{ src: "/later.js" }] })', 'loader: async () => ({ list: [] }), head: ({ loaderData }) => ({ scripts: loaderData.list })')), /head tags depend on the request/, start);
+  // The same names under aliases, and from a second import.
+  const renamed = (text, name, alias) => text.replace(`${name},`, `${name} as ${alias},`).replaceAll(`<${name}`, `<${alias}`).replaceAll(`</${name}`, `</${alias}`);
+  await refuses(t, files(renamed(own('', '<HeadContent /><ScriptOnce>{THEME}</ScriptOnce>'), 'HeadContent', 'RouteHead')), /in metadata it would run first/, start);
+  for (const text of [renamed(own(''), 'ScriptOnce', 'Once'), own('').replace('ScriptOnce, ', '').replace('import { TanStackDevtools }', 'import { ScriptOnce } from "@tanstack/react-router"; import { TanStackDevtools }')]) {
+    const other = plan(await app(t, files(text), start));
+    assert.deepEqual(other.blocks, []);
+    assert.match(other.files.get('sp/app/layout.tsx'), /classList\.add\('dark'\)/);
+  }
+  await refuses(t, files(own('<Again />', '').replace('const THEME', 'const Again = ScriptOnce; const THEME')), /ScriptOnce from @tanstack\/react-router has no automatic/, start);
+  await refuses(t, files(own('<Tools.TanStackDevtools />').replace('import { TanStackDevtools }', 'import * as Tools')), /\* as Tools from @tanstack\/react-devtools can only be left out/, start);
+  await refuses(t, files(own('<Panel />').replace('const THEME', 'const Panel = TanStackDevtools; const THEME')), /TanStackDevtools from @tanstack\/react-devtools can only be left out/, start);
+  await refuses(t, files(own('<TanStackRouterDevtoolsInProd />').replace('{ TanStackRouterDevtoolsPanel }', '{ TanStackRouterDevtoolsInProd }')), /TanStackRouterDevtoolsInProd from .* can only be left out/, start);
+  await refuses(t, files(own('<ScriptOnce>{THEME}</ScriptOnce>')), /ScriptOnce from @tanstack\/react-router has no automatic/, start);
+});
+
+test('Tailwind stays installed only for the plugins that load it', async (t) => {
+  const files = (peer) => ({
+    'package.json': JSON.stringify({ name: 'demo', dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, devDependencies: { tailwindcss: '^3.4.0', '@tailwindcss/aspect-ratio': '^0.4.0' } }),
+    'node_modules/@tailwindcss/aspect-ratio/package.json': JSON.stringify(peer ? { peerDependencies: { tailwindcss: '>=3' } } : {}),
+    'tailwind.config.js': 'module.exports = { content: ["./app/**/*.tsx"], plugins: [require("@tailwindcss/aspect-ratio")] };', 'postcss.config.js': 'module.exports = { plugins: { tailwindcss: {} } };',
+    'app/globals.css': '@tailwind base;\n@tailwind utilities;\n', 'app/page.tsx': page, 'app/layout.tsx': `import "./globals.css"; ${layout}`,
+  });
+  for (const [peer, expected] of [[true, '^4'], [false, undefined]]) {
+    const state = plan(await app(t, files(peer)));
+    assert.deepEqual(state.blocks, []);
+    assert.equal(JSON.parse(state.files.get('package.json')).devDependencies.tailwindcss, expected);
+  }
+});
+
+const site = (scripts, more = {}) => JSON.stringify({ name: 'demo', scripts: { dev: 'next dev', build: 'next build', start: 'next start', ...scripts }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, devDependencies: Object.fromEntries(['@graphql-codegen/cli', 'concurrently', 'contentlayer', 'convex', 'cross-env', 'dotenv-cli', 'env-cmd', 'eslint', 'kill-port', 'npm-run-all', 'prisma', 'sanity', 'serve', 'start-server-and-test', 'supabase', 'tailwindcss', 'typescript', 'velite'].map((name) => [name, '~1.0.0'])), ...more });
+const tanstack = (scripts) => JSON.stringify({ name: 'demo', type: 'module', scripts: { dev: 'vite dev', build: 'vite build', ...scripts }, dependencies: start, devDependencies: { srvx: '1.0.0', typescript: '5.0.0' } });
+const gate = { 'index.js': '', 'gate.js': 'require("http");', 'guard.js': 'require("http");', 'pick.js': '' };
+
+test('a script that starts the site is refused unless every part of it is understood', async (t) => {
+  const refused = {
+    'more than plain commands': [
+      { start: "echo Don\\'t stop ; node gate.js & echo it\\'s up ; next start -p 3001" }, { start: 'echo \\" ; node gate.js & echo \\" ; next start' },
+      { start: 'PORT="$(node pick.js)" next start' }, { start: 'PORT=$(./guard) next start' }, { start: 'PORT="`node pick.js`" next start' }, { start: 'next start -p "$(node pick.js)"' },
+      { start: 'next start # node gate.js' }, { start: 'next start\nnode gate.js' }, { start: '(node gate.js &) ; next start' }, { start: "echo $'it\\'s' ; next start" },
+      { start: 'next start || node gate.js' }, { start: 'next start | node gate.js' }, { dev: 'next dev |& tee log' }, { start: 'npm run go -- gate', go: 'next start &' },
+      { start: 'echo "require(1)" >> node_modules/next/dist/bin/next && next start' }, { start: 'sh -c "node \\"gate.js\\" & next start"' },
+    ],
+    'can run any code|runs a file with node|may run': [
+      ...['node .', 'node -r ./guard.js .', 'node server.cjs', 'node build/server.js', 'nodemon', 'pm2 start server.js', 'sh start.sh', 'tsx gate.ts', 'env -S node gate.js', 'node gate.js && next start', 'node -r ./guard.js node_modules/.bin/next start', 'node --import ./guard.mjs ./node_modules/next/dist/bin/next start', 'concurrently "node gate.js" "next start"', 'dotenv -- node gate.js', 'npm run-script guard', 'yarn node gate.js', 'prisma generate --schema gate.js && next start', 'prisma . && next start'].map((text) => ({ start: text, guard: 'node guard.js' })),
+      { start: 'npm run site', site: 'next start -p 3001', presite: 'node gate.js &' }, { site: 'next start', postsite: 'node gate.js &' },
+      { start: 'npm run build && next start', build: 'node gate.js & next build' },
+      // A script that starts the site through another one, or its built server, is read too.
+      { prod: 'node gate.js & npm start -- -p 3001' }, { prod: 'npm run web', preprod: 'node gate.js', web: 'npm run start' }, { prod: 'run-p start gate', gate: 'node gate.js' }, { prod: 'concurrently "npm:start" "node gate.js"' }, { serve: 'node -r ./guard.js .next/standalone/server.js' }, { 'start:prod': 'next start; node -r ./guard.js server.js' }, { start: 'next start&&node gate.js' }, { start: 'exec node gate.js' }, { start: 'node gate.js & exec next start' },
+      { prestart: 'node gate.js' }, { start: 'run-p "go:*"', 'go:web': 'next start', 'go:gate': 'node gate.js' }, { start: 'pnpm go', go: 'next start', prego: 'tsx gate.ts' },
+    ],
+    'can load more code|gives npm the option|gives next another config': [
+      { start: "NODE_OPTIONS='-r ./guard.js' next start" }, { start: 'NODE_OPTIONS="--import ./guard.mjs" next start' }, { start: 'cross-env NODE_OPTIONS=--require=./guard.js next start' }, { dev: 'NODE_OPTIONS=--loader=./guard.js next dev' }, { start: 'npm run go --node-options="-r ./guard.js"', go: 'next start' }, { start: 'dotenv --require ./other.js -- next start' }, { prod: 'NODE_OPTIONS="-r basic-gate" npm start' }, { start: 'NODE_OPTIONS=--env_file=.env.gate next start' },
+    ],
+    'can change what runs': [{ prod: 'PATH=./bin:$PATH npm start' }, { start: 'PATH=./bin next start' }, { start: 'BASH_ENV=./x next start' }],
+    "isn't a tool from this app's dependencies": [
+      ...['./start.sh', '$RUN', 'docker compose -f prod.compose.yml up -d', 'make start', 'npx unknown-gate', 'npx -c "node gate.js"', 'bun gate.js', 'bun --preload ./guard.js next start', 'caddy run', 'rm -rf app && next start', 'rm -rf .next ../other && next start', 'rm -rf $DIR && next start', 'rm --no-preserve-root dist && next start', 'mkdir -p ../bin && next start', 'mkdir -m 777 tmp && next start', 'echo $RUN && next start', 'cp gate.js node_modules/next/index.js && next start', 'docker compose up && next start', 'docker compose up -d && next start', 'docker compose --file x.yml up -d db && next start', 'docker run -d gate && next start'].map((text) => ({ start: text })), { prod: 'oauth2-proxy --upstream=http://localhost:3001 & npm start -- -p 3001' },
+    ],
+    'starts the site with Docker': [{ start: 'docker compose up -d web' }],
+    // A second shell or a tool reads the value again, so it can hold another command.
+    'with spaces or shell characters': [{ start: "PORT='3001 & node gate.js' npm run web", web: 'concurrently "next start -p $PORT"' }, { start: 'cross-env PORT=$npm_package_config_port next start' }, { start: 'RUN=$OTHER next start' }],
+    'can be a command': [{ start: 'concurrently "next start -p $PORT"' }, { start: 'npm run web -- -p $PORT', web: 'next start' }],
+    'worked out when it runs': [{ start: 'next start $DIR' }, { start: 'dotenv $RUN -- next start' }],
+    'which is another app': [{ start: 'next start other' }],
+    'calls too many': [{ start: 'npm run start -- -p' }],
+  };
+  for (const [why, list] of Object.entries(refused)) for (const scripts of list) {
+    const state = plan(await app(t, { ...gate, 'app/page.tsx': page, 'package.json': site(scripts) }));
+    assert.match(state.blocks.filter((block) => block.at === 'package.json').map(({ reason }) => reason).join('\n'), new RegExp(`the "[\\w:]+" script .*(${why})`, 's'), JSON.stringify(scripts));
+  }
+  // The project's own code under a command's name.
+  await refuses(t, { 'app/page.tsx': page, 'package.json': site({ start: 'gate && next start' }, { devDependencies: { gate: 'file:./gate' } }) }, /runs gate, which is this project's own code/);
+  for (const [file, text] of [['.env', 'dotenv -- next start'], ['config/app.env', 'dotenv -e config/app.env -- next start'], ['config/app.env', 'dotenv -e=./config/app.env next start']])
+    await refuses(t, { 'app/page.tsx': page, [file]: 'NODE_OPTIONS="-r ./guard.js"', 'package.json': site({ start: text }) }, /reads .*\.env, which gives Node\.js the option -r/);
+  for (const [file, text, start] of [['.env', 'NODE_OPTIONS: --require=./guard.js', 'dotenv -- next start'], ['.env', 'A="x\nNODE_OPTIONS=y"', 'dotenv -- next start'], ['settings.json', '{"NODE_OPTIONS":"--require=./guard.js"}', 'env-cmd -f settings.json next start'], ['.env-cmdrc.json', '{"prod":{"NODE_OPTIONS":"--require=./guard.js"}}', 'env-cmd -e prod next start']])
+    await refuses(t, { 'app/page.tsx': page, [file]: text, 'package.json': site({ start }) }, /holds more than plain NAME=value lines/);
+  const env = '# Local\nexport A=1\n\nB="two words" # why\nC=\nURL=postgres://a:b@c/d?e=f\n';
+  for (const [file, start] of [['.env', 'dotenv -- next start'], ['config/app.env', 'env-cmd -f config/app.env next start']]) assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, [file]: env, '.env.example': 'A: b', 'package.json': site({ start }) })).blocks, []);
+  // Next.js reads its own .env files after it has started.
+  assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, '.env': 'A: b', 'package.json': site() })).blocks, []);
+  // npm runs server.js when there is no "start".
+  const bare = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
+  await refuses(t, { 'app/page.tsx': page, 'server.js': 'require("./gate.js");', 'gate.js': '', 'package.json': bare({ dev: 'next dev' }) }, /server\.js npm runs this file for `npm start`/);
+  assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, 'lib/server.js': '', 'package.json': bare({ dev: 'next dev' }) })).blocks, []);
+
+  const plain = 'const next = require("next"); const app = next({}); app.prepare();';
+  for (const name of ['server.js', 'server.cjs', 'server.cts', 'bin/www.cjs']) await refuses(t, { 'app/page.tsx': page, [name]: plain }, /this file starts the app's own server/);
+});
+
+test('ordinary scripts are accepted, and one that runs the project\'s code is named in the report', async (t) => {
+  const own = { ...gate, 'lib/index.js': '', 'codegen.js': '' };
+  for (const scripts of [
+    { dev: 'next dev --turbopack', build: 'next build --turbopack', lint: 'eslint' }, { dev: 'bun --bun next dev', start: 'bun --bun next start' }, { dev: 'next' }, { dev: 'next -p 1234' },
+    { dev: "NODE_OPTIONS='--inspect' next dev" }, { dev: 'cross-env NODE_OPTIONS=--no-deprecation next dev', start: 'cross-env NODE_ENV=production PORT=80 next start -H 0.0.0.0' }, { dev: 'NODE_OPTIONS=--max-old-space-size=8192 next dev' },
+    { start: 'next start -p $PORT' }, { start: 'next start -p ${PORT:-3000}' }, { dev: 'next dev --port=3001' }, { dev: 'SKIP_ENV_VALIDATION=1 next dev' }, { start: 'APP_ENV=production next start' }, { dev: 'NEXT_PUBLIC_SITE=http://localhost next dev' }, { dev: 'next dev --experimental-https -H 0.0.0.0 -p 3000' },
+    { predev: 'npm run typegen', typegen: 'sanity schema extract && sanity typegen generate' }, { predev: 'graphql-codegen' }, { predev: 'prisma generate' }, { predev: 'supabase start' }, { predev: 'npx kill-port 3000' }, { dev: 'npm run lint && next dev', lint: 'eslint . lib "lib/**/*.js"' },
+    { predev: 'convex dev --until-success', dev: 'npm-run-all --parallel dev:frontend dev:backend', 'dev:frontend': 'next dev', 'dev:backend': 'convex dev' }, { dev: 'concurrently --kill-others-on-fail "npm run dev:web" "convex dev"', 'dev:web': 'next dev' }, { dev: 'concurrently "npm:dev:*"', 'dev:web': 'next dev' },
+    { start: 'serve out' }, { start: 'npx serve@latest out' }, { start: 'npm run serve', serve: 'node .next/standalone/server.js' }, { prod: 'npm run build && npm run start' }, { 'test:e2e': 'start-server-and-test start http://localhost:3000 cypress' },
+    { 'docker:up': 'docker compose up -d --build', clean: 'rm -rf .next', storybook: 'storybook dev -p 6006' },
+    { dev: 'rm -rf .next && next dev' }, { dev: 'npm run clean && next dev', clean: 'rm -rf .next/cache ./out dist .turbo' }, { predev: 'mkdir -p tmp/cache && echo starting up && sleep 2' },
+    { dev: 'velite dev & next dev' }, { dev: 'npm run gen; next dev', gen: 'prisma generate' }, { dev: 'npm run gen&&next dev', gen: 'prisma generate' }, { dev: 'velite dev&next dev' }, { start: 'exec next start' }, { start: 'next start -p ${PORT-3000}' }, { start: 'PORT=${PORT:-3000} next start' }, { dev: 'next dev --turbo 2>&1' }, { dev: 'run-p --race dev:*', 'dev:web': 'next dev' },
+    { dev: 'docker compose up -d db && next dev' }, { predev: 'docker-compose up -d db redis' }, { prod: 'npm start -- -p 3001' },
+  ]) {
+    const state = plan(await app(t, { ...own, 'app/page.tsx': page, 'package.json': site(scripts) }));
+    assert.deepEqual(state.blocks, [], JSON.stringify(scripts));
+    assert.doesNotMatch(state.notes.map(({ reason }) => reason).join('\n'), /code the importer didn't read/, JSON.stringify(scripts));
+  }
+  for (const scripts of [{ site: 'node gate.js' }, { staging: 'node -r ./guard.js .' }, { live: 'sh up.sh' }, { startProd: 'bun gate.js' }, { 'start:worker': 'tsx worker.ts' }, { predev: 'graphql-codegen -c codegen.js' }]) {
+    const state = plan(await app(t, { ...own, 'app/page.tsx': page, 'package.json': site(scripts) }));
+    assert.deepEqual(state.blocks, []);
+    assert.match(state.notes.map(({ reason }) => reason).join('\n'), new RegExp(`the script "${Object.keys(scripts)[0]}" runs code the importer didn't read`));
+  }
+});
+
+test('TanStack\'s built server may be started only when nothing else can have written it', async (t) => {
+  const files = { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', 'tsconfig.json': '{ "compilerOptions": { "strict": true, "noEmit": true } } // one line' };
+  for (const scripts of [{ dev: 'vite dev --port 3000', preview: 'vite preview', start: 'node .output/server/index.mjs' }, { start: 'node dist/server/server.js' }, { start: 'vite start' }, { start: 'node --env-file=.env .output/server/index.mjs' }, { build: 'vite build && tsc --noEmit', start: 'pnpx srvx --prod -s ../client dist/server/server.js', types: 'tsc --extendedDiagnostics' },
+    { start: 'bun .output/server/index.mjs' }, { start: 'bun run .output/server/index.mjs' }, { build: 'vite build && tsc', start: 'node .output/server/index.mjs' }, { setup: 'cp .env.example .env', 'build:email': 'esbuild emails/x.ts --outdir=emails/out', start: 'node .output/server/index.mjs' }, { build: 'vite build --mode=production --logLevel warn', start: 'node .output/server/index.mjs' }])
+    assert.deepEqual(plan(await app(t, { ...files, 'package.json': tanstack(scripts) })).blocks, [], JSON.stringify(scripts));
+  for (const scripts of [{ build: 'vite build && tsc -p server', start: 'node dist/server/server.js' }, { server: 'tsc -p server', start: 'node dist/server/server.js' }, { postbuild: 'node gate.js', start: 'node .output/server/index.mjs' }, { build: 'tsc --noEmit false && vite build', start: 'node dist/server/index.js' }, { build: 'tsc --noEmit=false && vite build', start: 'node dist/server/index.js' },
+    { build: 'vite build && vite build --ssr=server/server.ts --outDir=dist/server', start: 'node dist/server/server.js' }, { build: 'vite build && vite build --ssr server/server.ts --outDir dist/server', start: 'node dist/server/server.js' }, { server: 'esbuild server.ts --outdir=dist/server', start: 'node dist/server/server.js' }, { setup: 'cp server.js .output/server/index.mjs', start: 'bun .output/server/index.mjs' }])
+    await refuses(t, { ...files, ...gate, 'package.json': tanstack(scripts) }, /another command may write its own code there/);
+  await refuses(t, { ...files, 'package.json': tanstack({ start: 'srvx --import ./guard.js dist/server/server.js' }) }, /the "start" script/);
+  await refuses(t, { ...files, 'package.json': tanstack({ dev: 'vite dev -c other.config.ts' }) }, /gives vite another config/);
+  await refuses(t, { ...files, 'package.json': tanstack({ dev: 'vite dev --config=other.config.ts' }) }, /gives vite another config/);
+  await refuses(t, { ...files, ...gate, 'package.json': tanstack({ serve: 'node -r ./guard.js .output/server/index.mjs' }) }, /the "serve" script/);
+});
+
+test('what guards the site outside the app\'s code is left to the notice every import ends with', async (t) => {
+  const outside = {
+    Dockerfile: 'FROM node\nCOPY gate.js ./server.js\nCMD ["node", "-r", "./guard.js", "server.js"]', 'compose.yml': 'services:\n  web:\n    command:\n      - sh\n      - -c\n      - node gate.js\n    environment:\n      AUTH_SECRET: x\n', 'k8s/web.yaml': 'spec:\n  containers:\n    - command: ["node", "gate.js"]\n',
+    Procfile: 'web: node gate.js', Makefile: 'run:\n\tnode gate.js\n', 'start.sh': "cd . # don't cache\nexec node -r ./guard.js .\n", 'ecosystem.config.js': 'module.exports = { apps: [{ script: "gate.js" }] };', 'docker/nginx/default.conf': 'server { auth_basic "Members"; }', 'app.yaml': 'handlers:\n- login: admin\n', 'fly.toml': '[processes]\n  web = "node gate.js"\n', '.npmrc': 'node-options=--require ./guard.js\n', 'web.service': '[Service]\nExecStart=/usr/bin/node gate.js\n',
+  };
+  const dry = async (directory, ...more) => {
+    const bin = join(directory, 'compiler');
+    await writeFile(bin, '#!/bin/sh\necho \'{"diagnostics":[{"severity":"error","message":"stop","location":{"file":"sp/app/page.tsx","line":1}}]}\'\nexit 1\n', { mode: 0o755 });
+    return exec(process.execPath, [command, '--import', directory, '--dry-run', ...more], { env: { ...process.env, SP_BIN: bin } }).catch((error) => error);
+  };
+  for (const [name, text] of Object.entries(outside)) assert.deepEqual(plan(await app(t, { ...gate, 'app/page.tsx': page, [name]: text })).blocks, [], name);
+  const all = await app(t, { ...gate, 'app/page.tsx': page, ...outside, 'components/docker-logo.tsx': 'export const x = 1;' });
+  const report = JSON.parse((await dry(all, '--json')).stdout);
+  assert.deepEqual(report.outside.files.sort(), Object.keys(outside).sort());
+  for (const directory of [all, await app(t, { 'app/page.tsx': page })]) {
+    const answer = await dry(directory);
+    assert.match(`${answer.stdout}${answer.stderr}`, /Not part of this import:\n  If nginx, your host or a proxy asks visitors to log in, those pages are public after this import until you add that login again\. The site moves to WordPress\. Logins, address rules, headers and redirects set up outside the app's code don't come along.*`export const access`.*There may be others|there may be some/);
+  }
+  // The files most likely to hold a login come first, however many others there are.
+  const many = await app(t, { 'app/page.tsx': page, ...Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`.github/workflows/deploy-${i}.yml`, 'x'])), 'nginx/site.conf': 'x', 'hosting/oauth2-proxy.cfg': 'x', 'web.vhost': 'x' });
+  assert.match((await dry(many)).stdout, /start-up settings: hosting\/oauth2-proxy\.cfg, nginx\/site\.conf, web\.vhost, \.github.* and 5 more\./);
+  // Files main already refuses stay refused.
+  for (const [name, text] of [['nginx.conf', 'server { auth_basic "Members"; }'], ['Caddyfile', 'x {\n}'], ['netlify/edge-functions/a.ts', 'export default () => {};'], ['vercel.json', '{"routes":[]}']]) await refuses(t, { 'app/page.tsx': page, [name]: text }, new RegExp(name.replace('.', '\\.')));
+});
+
+test('the report and the notice are printed before the install, so a failed one can\'t hide them', async (t) => {
+  for (const [json, npm] of [[false, 'exit 1'], [true, 'exit 1'], [true, 'exit 0'], [true, undefined]]) {
+    const directory = await app(t, { 'app/page.tsx': page, 'nginx/site.conf': 'auth_basic "Members";' });
+    const tools = join(directory, 'node_modules/tools');
+    await mkdir(tools);
+    await writeFile(join(tools, 'compiler'), '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+    if (npm) await writeFile(join(tools, 'npm'), `#!/bin/sh\necho the install ran >&2\n${npm}\n`, { mode: 0o755 });
+    // No npm at all in the last one.
+    const answer = await exec(process.execPath, [command, '--import', directory, '--allow-dirty', ...(json ? ['--json'] : [])], { env: { ...process.env, SP_BIN: join(tools, 'compiler'), PATH: npm ? `${tools}:${process.env.PATH}` : tools } }).catch((error) => error);
+    if (npm !== 'exit 0') { assert.equal(answer.code, 1); assert.match(answer.stderr, /The app was converted, but npm install failed/); }
+    if (json) { const report = JSON.parse(answer.stdout); assert.equal(report.status, 'imported'); assert.deepEqual(report.outside.files, ['nginx/site.conf']); assert.match(report.outside.text, /those pages are public/); }
+    else assert.match(answer.stdout, /is now a SpacePress app[\s\S]*Not part of this import:[\s\S]*nginx\/site\.conf[\s\S]*Installing the packages/);
+  }
+});
+
+test('a rejected MDX conversion keeps the compiler\'s own reason', async (t) => {
+  const files = { 'node_modules/@mdx-js/mdx/package.json': '{ "main": "index.js" }', 'node_modules/@mdx-js/mdx/index.js': 'exports.compileSync = () => \'function _createMdxContent(props) { return <><iframe src="https://example.com" /></>; } export default function MDXContent(props = {}) { return <_createMdxContent {...props} />; }\';',
+    'next.config.js': 'const withMDX = require("@next/mdx")(); module.exports = withMDX({ pageExtensions: ["tsx", "mdx"] });', 'app/note.mdx': '# A note\n\n<iframe src="https://example.com"></iframe>\n', 'app/page.tsx': 'import Note from "./note.mdx"; export default function Page() { return <Note />; }' };
+  const directory = await app(t, files);
+  const bin = join(directory, 'compiler');
+  await writeFile(bin, '#!/bin/sh\necho \'{"diagnostics":[{"severity":"error","message":"SpacePress components don\\u0027t draw iframes","location":{"file":"sp/components/app/note.tsx","line":2}}]}\'\nexit 1\n', { mode: 0o755 });
+  const answer = await exec(process.execPath, [command, '--import', directory, '--dry-run', '--json'], { env: { ...process.env, SP_BIN: bin } }).catch((error) => error);
+  const report = JSON.parse(answer.stdout);
+  assert.deepEqual(report.problems.map(({ at }) => at), ['app/note.mdx']);
+  assert.match(report.problems[0].reason, /don't draw iframes/);
 });

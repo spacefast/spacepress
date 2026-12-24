@@ -173,6 +173,18 @@ fn writable(c: &Collection, create: bool) -> impl Iterator<Item = &Column> {
     })
 }
 
+/// A column a write sets. A kind's rich text is stored as block markup, exactly as sent.
+fn write_column(c: &Collection, col: &Column) -> Value {
+    let mut schema = column(col, false);
+    if c.editor && col.ty == ColType::RichText && c.content.as_deref() == Some(col.name.as_str()) {
+        schema["description"] = json!(BLOCK_MARKUP);
+    }
+    schema
+}
+
+/// The same words as `JsonSchema::BLOCK_MARKUP` in the runtime.
+const BLOCK_MARKUP: &str = "WordPress block markup, stored as sent: `<!-- wp:paragraph --><p>Text</p><!-- /wp:paragraph -->`. HTML or text without block comments becomes one Classic block, which Markdown sync refuses.";
+
 /// A create's input: the writable columns and the virtual inputs other features read (a
 /// translation's `translationOf`, a member's `password`). Required is what the write path requires
 /// before hooks run: not a column a `beforeCreate` hook fills, and not the generated slug.
@@ -180,7 +192,7 @@ pub fn insert(c: &Collection) -> Value {
     let mut props = Map::new();
     let mut required_names = Vec::new();
     for col in writable(c, true) {
-        props.insert(col.name.clone(), column(col, false));
+        props.insert(col.name.clone(), write_column(c, col));
         if required(col) && !c.before_create_fills.contains(&col.name) && c.slug.as_deref() != Some(col.name.as_str()) {
             required_names.push(col.name.clone());
         }
@@ -198,7 +210,7 @@ pub fn insert(c: &Collection) -> Value {
 /// `password` (`Auth\Module::password` handles it on every write but a delete).
 pub fn patch(c: &Collection) -> Value {
     let mut props: Map<String, Value> = writable(c, false)
-        .map(|col| (col.name.clone(), column(col, false)))
+        .map(|col| (col.name.clone(), write_column(c, col)))
         .collect();
     if c.auth && !props.contains_key("password") {
         props.insert("password".into(), json!({ "type": "string" }));

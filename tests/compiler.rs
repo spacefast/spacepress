@@ -14,7 +14,9 @@ use std::sync::LazyLock;
 mod common;
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn root() -> PathBuf {
@@ -500,6 +502,170 @@ fn native_posts_run_on_wordpress() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// tests/php/native_rest_rules_test.php: core's REST routes, with a read rule on WordPress's posts and
+/// pages that answers yes or no, and with one that returns a filter for everyone but editors.
+#[test]
+fn core_rest_follows_the_read_rule() {
+    let run = |name: &str, rule: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sp")).unwrap();
+        std::fs::write(
+            dir.path().join("spacepress.config.ts"),
+            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"rest{name}\", admin: false, publicAuthors: true, xmlrpc: true }});\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("sp/schema.ts"),
+            format!("import {{ extend, f }} from \"spacepress\";\nexport const posts = extend(\"posts\", {{ access: {{ read: {rule}, purge: \"editor\" }} }});\nexport const pages = extend(\"pages\", {{ fields: {{ internal: f.text().optional().access({{ read: \"editor\" }}) }}, access: {{ read: {rule} }} }});\n"),
+        )
+        .unwrap();
+        // The app router answers a post's own address where there is an `sp/app/`, and the theme elsewhere.
+        if name == "members" {
+            std::fs::create_dir_all(dir.path().join("sp/app")).unwrap();
+            std::fs::write(
+                dir.path().join("sp/app/layout.tsx"),
+                "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <main>{children}</main>;\n}\n",
+            )
+            .unwrap();
+        }
+        let out = first().args(["build", "--quiet"]).arg(dir.path()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("php")
+            .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+            .env("SP_WP_THEMES", "1")
+            .arg(root().join("tests/php/native_rest_rules_test.php"))
+            .arg(dir.path().join("sp/dist/wp-content"))
+            .arg(name)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| run("members", "\"authenticated\""));
+        scope.spawn(|| {
+            run(
+                "filter",
+                "({ user }) => user?.role === \"editor\" || user?.role === \"admin\" ? true : { title: { ne: \"Hidden by app\" } }",
+            );
+        });
+    });
+}
+
+/// Builds an app of one `sp/schema.ts` and runs a test of tests/php on it.
+fn run_php_on_schema(name: &str, schema: &str, test: &str) {
+    run_php_on_app(name, "admin: false", schema, test);
+}
+
+/// The same with the options of its `defineConfig()`.
+fn run_php_on_app(name: &str, options: &str, schema: &str, test: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sp")).unwrap();
+    std::fs::write(
+        dir.path().join("spacepress.config.ts"),
+        format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"{name}\", {options} }});\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("sp/schema.ts"), schema).unwrap();
+    let out = first().args(["build", "--quiet"]).arg(dir.path()).output().unwrap();
+    assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = std::process::Command::new("php")
+        .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+        .env("SP_WP_THEMES", "1")
+        .arg(root().join("tests/php").join(test))
+        .arg(dir.path().join("sp/dist/wp-content"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{name}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// tests/php/native_translations_test.php: WordPress's own route makes a translated page under its parent.
+#[test]
+fn core_creates_a_translated_page_under_its_parent() {
+    run_php_on_app(
+        "translatedpages",
+        "admin: false, locales: { default: \"en\", all: [\"en\", \"de\"] }",
+        "import { extend, f } from \"spacepress\";\nexport const pages = extend(\"pages\", { fields: { tagline: f.text().optional().localized() }, access: { read: ({ user }) => user ? true : { title: { ne: \"Hidden by app\" } } } });\n",
+        "native_translations_test.php",
+    );
+}
+
+/// tests/php/native_writes_test.php: an app's rules never replace WordPress's capabilities for posts and
+/// pages, whichever of them it extends, in whatever order.
+#[test]
+fn native_writes_need_wordpress_capabilities() {
+    let kind = |name: &str, one: &str| {
+        format!(
+            "export const {name} = extend(\"{name}\", {{ access: {{ read: ({{ user }}) => user ? true : {{ title: {{ ne: \"Hidden by app\" }} }}, create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\" }} }});\nexport const add{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ title }}: {{ title: string }}) => {{ await db.{name}.create({{ title }}); return true; }});\n"
+        )
+    };
+    let (posts, pages) = (kind("posts", "Post"), kind("pages", "Page"));
+    let import = "import { extend, mutation } from \"spacepress\";\n";
+    std::thread::scope(|scope| {
+        for (name, kinds) in [
+            ("pagesonly", pages.clone()),
+            ("pagesfirst", format!("{pages}{posts}")),
+            ("postsfirst", format!("{posts}{pages}")),
+        ] {
+            scope.spawn(move || run_php_on_schema(name, &format!("{import}{kinds}"), "native_writes_test.php"));
+        }
+    });
+}
+
+/// tests/php/native_trash_test.php: neither do they for taking one out of the trash or deleting it for good, on
+/// its own, with the record it belongs to, or by a file push.
+#[test]
+fn restores_and_purges_need_wordpress_capabilities() {
+    let kind = |name: &str, one: &str| {
+        format!(
+            "export const {name} = extend(\"{name}\", {{ fields: {{ topic: f.ref(topics).optional().onDelete(\"cascade\") }}, sync: \"content/{name}/*.md\", access: {{ create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\", purge: \"authenticated\", restore: ({{ user }}) => user ? {{ title: {{ ne: \"Kept away\" }} }} : false }} }});\nexport const restore{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ id }}: {{ id: number }}) => {{ await db.{name}.restore(id); return true; }});\nexport const purge{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ id }}: {{ id: number }}) => {{ await db.{name}.purge(id); return true; }});\n"
+        )
+    };
+    let (posts, pages) = (kind("posts", "Post"), kind("pages", "Page"));
+    let topics = "import { collection, extend, f, mutation } from \"spacepress\";\nexport const topics = collection({ name: f.text() }, { title: \"name\", uid: true, access: { delete: \"authenticated\", purge: \"authenticated\" } });\n";
+    std::thread::scope(|scope| {
+        for (name, kinds) in [
+            ("restorepages", pages.clone()),
+            ("restorepagesfirst", format!("{pages}{posts}")),
+            ("restorepostsfirst", format!("{posts}{pages}")),
+        ] {
+            scope.spawn(move || run_php_on_schema(name, &format!("{topics}{kinds}"), "native_trash_test.php"));
+        }
+    });
+}
+
+/// tests/php/native_search_test.php: WordPress's search route finds posts by the app's fields, each once, and
+/// only by those the reader may read.
+#[test]
+fn core_search_finds_posts_by_the_apps_fields() {
+    run_php_on_app(
+        "coresearch",
+        "admin: false, permalinks: { posts: \"/blog/:slug\" }",
+        "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { keywords: f.text().optional(), internal: f.text().optional().access({ read: \"editor\" }) }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\nexport const pages = extend(\"pages\", { fields: { keywords: f.text().optional() } });\n",
+        "native_search_test.php",
+    );
+}
+
+/// tests/php/native_rule_relations_test.php: a rule that refuses posts linked to a row of a kind whose post
+/// type looks like an SQL alias holds in WordPress's lists too.
+#[test]
+fn a_negated_relation_hides_posts_from_lists() {
+    run_php_on_schema(
+        "rulerelations",
+        "import { collection, extend, f } from \"spacepress\";\nexport const q1_docs = collection({ title: f.text(), secret: f.boolean().default(false) }, { title: \"title\" });\nexport const posts = extend(\"posts\", { fields: { doc: f.ref(q1_docs).optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { NOT: { doc: { secret: true } } } } });\n",
+        "native_rule_relations_test.php",
+    );
+}
+
 #[test]
 fn taxonomy_sync_is_supported_with_persistent_term_identity() {
     let out = first()
@@ -648,6 +814,20 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
         "reject-jsx-props",
         "these props are { text: number }, but the component expects { text: string }",
         "sp/components/Card.tsx:6:10",
+    );
+    // The message shortens both types; the help names the field that differs, however deep.
+    let nested = rejects(
+        "reject-jsx-nested-props",
+        "these props are {",
+        "sp/components/Card.tsx:12:10",
+    );
+    assert!(
+        nested.contains("`items[].tone` is string, but it expects \"warm\" | \"cool\" | undefined"),
+        "{nested}"
+    );
+    assert!(
+        nested.contains("`items[1].tone` is \"blue\", but it expects \"warm\" | \"cool\" | undefined"),
+        "{nested}"
     );
     let head = rejects(
         "reject-jsx-head",
@@ -2558,6 +2738,38 @@ export const m = mutation({{}}, async (_ctx, {{ start }}: {{ start: string | nul
             "{test}\n{stderr}"
         );
     }
+    // A right operand that is itself `&&` and changes the path in its first part: the left
+    // narrowing doesn't hold for its later parts, nested or flat (#630).
+    for (test, message) in [
+        (
+            r#"let s: "a" | "b" | "c" = s0;
+  const reset = () => { s = "a"; return true; };
+  if (s !== "a" && (reset() && s !== "b")) return onlyC(s);"#,
+            "this argument is \"a\" | \"b\" | \"c\", but the function expects \"c\"",
+        ),
+        (
+            r#"let s: "a" | "b" | "c" = s0;
+  const reset = () => { s = "a"; return true; };
+  if (s !== "a" && reset() && s !== "b") return onlyC(s);"#,
+            "this argument is \"a\" | \"b\" | \"c\", but the function expects \"c\"",
+        ),
+        (
+            r#"let s: string | null | undefined = start;
+  const reset = () => { s = null; return true; };
+  if (s !== null && (reset() && s !== undefined)) return s.length;"#,
+            "can't read `length`: this might be null (string | null | undefined)",
+        ),
+    ] {
+        let out = check(&format!(
+            r#"const onlyC = (v: "c") => v;
+export const m = mutation({{}}, async (_ctx, {{ s0, start }}: {{ s0: "a" | "b" | "c"; start: string | null }}) => {{
+  {test}
+  return 0;
+}});"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(message), "{test}\n{stderr}");
+    }
 }
 
 #[test]
@@ -4453,7 +4665,7 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
     let content = project.join("sp/dist/wp-content");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(content.join("spacepress-manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["runtime"], "1.0");
+    assert_eq!(manifest["runtime"], "1.1");
     assert_eq!(manifest["app"], "blog");
     for slug in ["spacepress-runtime", "spacepress-identity", "spacepress-app-blog"] {
         let archive = std::fs::File::open(content.join("plugins").join(format!("{slug}.zip"))).unwrap();
@@ -4896,6 +5108,8 @@ fn rejects_phase2_static_contracts() {
             "function expects",
         ),
         ("return 'ab'.startsWith('b', 1, 2);", "unsupported overload"),
+        ("return 'ab'.bold() === 'ab';", "render the text with JSX"),
+        ("return 'ab'.link('/') === 'ab';", "render the text with JSX"),
         (
             "return 'ab'.lastIndexOf('b', Number(undefined)) === 1;",
             "position must be a literal number, null or undefined",
@@ -8151,4 +8365,56 @@ export default async function Home({ db }: PageProps) {
     .unwrap();
     let stderr = check_fails(ro_page.path());
     assert!(stderr.contains("read-only `db`"), "{stderr}");
+}
+
+/// `SP_RUNTIME_DIR` naming a runtime of another series: no command that
+/// writes a runtime writes anything, and what the last build wrote stays.
+#[test]
+fn a_runtime_of_another_series_is_refused_before_anything_is_written() {
+    let work = tempfile::tempdir().unwrap();
+    let at = |name: &str| work.path().join(name).display().to_string();
+    let config = |fields: &str| {
+        let source = format!(
+            "import {{ defineConfig, table, f }} from \"spacepress\";\nexport const notes = table({{ {fields} }});\nexport default defineConfig({{ name: \"mixed\" }});\n"
+        );
+        std::fs::write(work.path().join("mixed/spacepress.config.ts"), source).unwrap();
+    };
+    std::fs::create_dir(at("mixed")).unwrap();
+    config("title: f.text()");
+    for args in [
+        vec!["build", &at("mixed")],
+        vec!["sources", &at("mixed"), "--out", &at("sources")],
+    ] {
+        let out = first().args(&args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    common::copy_tree(
+        &root().join("runtime"),
+        &work.path().join("runtime"),
+        &["apps", "node_modules", "vendor"],
+    );
+    let schema = work.path().join("runtime/SpacePress/Schema.php");
+    let text = std::fs::read_to_string(&schema).unwrap();
+    std::fs::write(&schema, text.replacen("= '1.", "= '0.", 1)).unwrap();
+
+    // A new column, so a build that went on would write a migration before it reached the plugins.
+    config("title: f.text(), body: f.text().optional()");
+    let before = snapshot(work.path());
+    for args in [
+        vec!["build", &at("mixed")],
+        vec!["compile-to-store", &at("sources"), &at("store"), &at("sources")],
+        vec!["compile-sources", &at("sources"), &at("compiled"), &at("sources")],
+    ] {
+        let out = first()
+            .args(&args)
+            .env("SP_RUNTIME_DIR", at("runtime"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("and this compiler is SpacePress"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(snapshot(work.path()) == before, "a refused command wrote something");
 }

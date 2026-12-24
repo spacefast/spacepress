@@ -788,7 +788,7 @@ final class Feeds {
 			return $where;
 		}
 
-		return $where . $this->restriction( new \SpacePress\Viewer( null ) );
+		return $where . $this->restriction( new \SpacePress\Viewer( null ) ) . Listings::files( $GLOBALS['wpdb']->posts );
 	}
 
 	/**

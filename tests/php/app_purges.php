@@ -143,5 +143,22 @@ $out['limit'] = array(
 	'union over'  => $own + 2 * $listed > \SpacePress\Wp\Purges::PURGE_LIMIT,
 ) + $announced( $edit( 'Hello at last' ) );
 
+$wpdb->query( "DELETE FROM $reads WHERE url LIKE '/many/%'" );
+
+// A page first recorded after the write read its rows, before its commit: purged too.
+$out['recorded meanwhile'] = $announced(
+	static fn () => \SpacePress\db()->transaction(
+		static function () use ( $edit, $wpdb, $reads, $hello, $seenAt ): void {
+			$edit( 'Hello meanwhile' )();
+			$wpdb->insert( $reads, array( 'kind' => 'notes', 'item' => (string) $hello, 'url' => '/meanwhile/', 'seenAt' => $seenAt ) );
+		}
+	)
+);
+
+// An index that can't be read: the write stands, and everything is purged. Last, as the table is gone then.
+$wpdb->query( "DROP TABLE $reads" );
+$out['unreadable']       = $announced( $edit( 'Hello without an index' ) );
+$out['unreadable title'] = get_post( $hello )->post_title;
+
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

@@ -39,8 +39,6 @@ pub struct Built {
     pub api_d_ts: String,
     /// Destructive steps in the new migrations.
     pub warnings: Vec<String>,
-    /// Compile-time OXC AST lint warnings (e.g. `capital_P_dangit`), with auto-fix spans.
-    pub lint_warnings: Vec<crate::lint::Warning>,
     /// Declared WordPress plugins outside `wp_plugins/supported.json`; they still install.
     pub unsupported_plugins: Vec<String>,
     pub hints: Vec<String>,
@@ -66,15 +64,9 @@ pub struct Built {
 /// The schema ledger, committed with the project: `snapshot.json` and the numbered SQL that
 /// `Wp\Migrator` applies. Lives with the other generated files (spec §1).
 pub const LEDGER: &str = "sp/_generated/migrations";
-/// Where the ledger lived before `_generated/`. A project that still has it is refused (see
-/// [`moved_ledger`]) rather than built as a first build, which would plan every table again.
-pub const OLD_LEDGER: &str = "sp/migrations";
 
-/// The refusal for a project whose ledger is still at [`OLD_LEDGER`].
-pub fn moved_ledger() -> Diag {
-    moved_ledger_for(&crate::layout::Layout::default())
-}
-
+/// The refusal for a project whose ledger is still where it was before `_generated/`, rather than
+/// a first build, which would plan every table again.
 pub fn moved_ledger_for(layout: &crate::layout::Layout) -> Diag {
     let old = layout.old_ledger();
     let ledger = layout.migrations();
@@ -127,7 +119,7 @@ impl Previous {
 
 #[derive(Clone, Copy)]
 pub(crate) struct BuildOptions {
-    /// Whether to emit formatted PHP, OpenAPI, declarations, theme CSS, OG PNGs, and lint warnings.
+    /// Whether to emit formatted PHP, OpenAPI, declarations, theme CSS, and OG PNGs.
     /// Set to `false` for capture/check paths that only need diagnostics, schema, plugins, and snapshot/migration checks.
     pub emit: bool,
 }
@@ -258,6 +250,7 @@ pub(crate) fn build_with_options(
     let islands;
     let react_islands;
     let wordpress_uses;
+    let compile_hints;
     let queried;
     let route_effects;
     let route_calls;
@@ -308,6 +301,7 @@ pub(crate) fn build_with_options(
     };
     let previous_value;
     let mut personal_actions = Vec::new();
+    let mut blank_components = std::collections::BTreeSet::new();
     let (functions, source_files, slots, settled) = {
         let mut precision = compile::EffectPrecision::Fast;
         let (mut c, slots) = loop {
@@ -338,6 +332,7 @@ pub(crate) fn build_with_options(
         react_islands = std::mem::take(&mut c.react_islands);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
+        compile_hints = std::mem::take(&mut c.hints);
         for ((slot, name), root) in slots.iter().zip(&roots) {
             if let Slot::Hook { table, kind } = slot {
                 hooks
@@ -356,9 +351,8 @@ pub(crate) fn build_with_options(
             }
         }
         // The lock settles before anything is emitted, so a refused plugin generates nothing.
-        let reach = |name: &String| {
-            let mut reached = std::collections::BTreeSet::from([name.clone()]);
-            let mut stack = vec![name.clone()];
+        let reach = |mut stack: Vec<String>| {
+            let mut reached: std::collections::BTreeSet<_> = stack.iter().cloned().collect();
             while let Some(f) = stack.pop() {
                 for callee in c.calls.get(&f).into_iter().flatten() {
                     if reached.insert(callee.clone()) {
@@ -368,6 +362,25 @@ pub(crate) fn build_with_options(
             }
             reached
         };
+        let component = |root: &extract::Root| matches!(root.slot, Slot::Component { .. });
+        let key = |root: &extract::Root| std::rc::Rc::as_ptr(&root.closure) as usize;
+        let blank = c.blank_react_components(&roots.iter().filter(|r| component(r)).map(key).collect());
+        if !blank.is_empty() {
+            let reach_from = |keep: &dyn Fn(&extract::Root) -> bool| {
+                let kept = slots.iter().zip(&roots).filter(|(_, root)| keep(root));
+                reach(kept.map(|((_, name), _)| name.clone()).collect())
+            };
+            // Every component file's exports compile, used or not. Only a content block has no caller.
+            let used = reach_from(&|root| !component(root) || ext.block_components.contains_key(&key(root)));
+            // A client component may compile before an island and get nothing for it, wherever it is.
+            let client = reach_from(&|root| {
+                component(root) && program.modules[root.closure.func.module].is_interactivity_client()
+            });
+            let shown = blank
+                .into_iter()
+                .filter(|(name, _)| used.contains(*name) && !client.contains(*name));
+            blank_components.extend(shown.map(|(_, hint)| hint));
+        }
         let mut handlers = Vec::new();
         // Each action: its ability's name, and every function its handler reaches.
         let app = crate::wordpress::abilities::kebab(&ext.schema.name);
@@ -380,7 +393,7 @@ pub(crate) fn build_with_options(
             if root.plugin.is_none() && action.is_none() {
                 continue;
             }
-            let reached = reach(name);
+            let reached = reach(vec![name.clone()]);
             if let Some(plugin) = root.plugin {
                 handlers.push((plugin, name.clone(), reached.clone()));
             }
@@ -432,8 +445,13 @@ pub(crate) fn build_with_options(
         let source_files = c.source_files();
         (std::mem::take(&mut c.output), source_files, slots, settled)
     };
+    ext.hints.extend(blank_components);
     drop(roots);
     drop(ev);
+    for (span, hint) in compile_hints {
+        let (file, line, column) = diag::position(span, root).unwrap_or_default();
+        ext.hints.push(format!("{file}:{line}:{column}: {hint}"));
+    }
     let mut schema = std::mem::take(&mut ext.schema);
     for ((table, kind), list) in hooks {
         let (_, name) = list.into_iter().next().expect("one hook per kind");
@@ -469,6 +487,7 @@ pub(crate) fn build_with_options(
             | Slot::AppGuard { .. }
             | Slot::AppAccess { .. }
             | Slot::AppStaticParams { .. }
+            | Slot::AppKept { .. }
             | Slot::AppHandler { .. } => {
                 app::fill(&mut schema, &slot, &name);
             }
@@ -550,7 +569,7 @@ pub(crate) fn build_with_options(
     }
     // Tier 3 React 19 islands: merge compiled namespaces with the manifest built by `@spacepress/frontend`.
     let mut react_island_by_component: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for (component, namespace, loading) in react_islands {
+    for (component, namespace, loading, router) in react_islands {
         react_island_by_component.insert(component, namespace.clone());
         let mut entry = program
             .react_islands_manifest
@@ -560,6 +579,7 @@ pub(crate) fn build_with_options(
         if entry.loading.is_none() {
             entry.loading = loading;
         }
+        entry.router = router;
         schema.react_islands.insert(namespace, entry);
     }
     // Components content may use as blocks, with their props as the block's attributes.
@@ -630,11 +650,19 @@ pub(crate) fn build_with_options(
     } else {
         (String::new(), String::new())
     };
-    if let Some(app) = &mut schema.app
-        && app.files.keys().any(|file| crate::app::is_image_template(file))
-    {
-        use sha2::Digest;
-        app.image_revision = Some(crate::hex(sha2::Sha256::digest(functions_php.as_bytes())));
+    if let Some(app) = &mut schema.app {
+        let revision = || crate::sha256_hex(functions_php.as_bytes());
+        if app.files.keys().any(|file| crate::app::is_image_template(file)) {
+            app.image_revision = Some(revision());
+        }
+        let built: Vec<_> = app
+            .files
+            .values()
+            .filter_map(|file| Some(file.kept.as_ref()?.built))
+            .collect();
+        if !built.is_empty() {
+            app.kept_revision = Some(crate::sha256_hex(format!("{built:?}{functions_php}").as_bytes()));
+        }
     }
     let previous = previous_value;
     let snapshot = migrate::snapshot_with(&schema, &queried);
@@ -703,7 +731,6 @@ pub(crate) fn build_with_options(
         route_type_files,
         references,
         theme_css,
-        lint_warnings,
     } = if options.emit {
         // Each action's Ability publishes its result type as an output schema (spec §3a).
         for (name, ty) in &action_results {
@@ -731,7 +758,6 @@ pub(crate) fn build_with_options(
             .is_some()
             .then(|| crate::runtime_schema::references_with_layout(&schema, &program.root, &program.layout));
         let theme_css = crate::theme::tokens(schema.style.as_ref());
-        let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
         Emitted {
             api_js,
             api_d_ts,
@@ -741,7 +767,6 @@ pub(crate) fn build_with_options(
             route_type_files,
             references,
             theme_css,
-            lint_warnings,
         }
     } else {
         Emitted::default()
@@ -788,7 +813,6 @@ pub(crate) fn build_with_options(
         route_type_files,
         unbuilt_frontend: program.unbuilt_frontend.clone(),
         warnings,
-        lint_warnings,
         hints: ext.hints,
         plugin_lock: settled.lock,
         plugin_changes: settled.changes,
@@ -808,7 +832,6 @@ struct Emitted {
     route_type_files: Vec<(String, String)>,
     references: Option<serde_json::Value>,
     theme_css: String,
-    lint_warnings: Vec<crate::lint::Warning>,
 }
 
 /// Resolves registered `export const blocks` component references (imported closures or string

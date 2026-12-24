@@ -32,6 +32,8 @@ final class CoreAccess {
 
 	private const META       = array( 'read_post', 'edit_post', 'publish_post', 'delete_post' );
 	private const STRUCTURED = array( 'group', 'repeater', 'blocks' );
+	/** {@see role_allows()} is asking. */
+	private static bool $roles_only = false;
 	/** Legacy/deprecated XML-RPC read methods that bypass xmlrpc_prepare_post / xmlrpc_prepare_user. */
 	private const UNFILTERED_XMLRPC = array(
 		'metaWeblog.getPost',
@@ -150,7 +152,7 @@ final class CoreAccess {
 	/** @param list<string> $caps */
 	public static function mapMetaCap( array $caps, string $cap, int $userId, array $args ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$plugin = Plugin::instance();
-		if ( null === $plugin ) {
+		if ( null === $plugin || self::$roles_only ) {
 			return $caps;
 		}
 		if ( in_array( $cap, self::META, true ) ) {
@@ -192,6 +194,21 @@ final class CoreAccess {
 		}
 
 		return self::grant( self::type_allowed( $collection, $kind, $userId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/**
+	 * Whether the user's WordPress role allows $cap on a post, the app's rule aside: for a write whose rule
+	 * the pipeline has applied already. On a trashed post {@see post_allowed()} can't: it takes a rule that
+	 * returns a filter for a refusal.
+	 */
+	public static function role_allows( int $user, string $cap, int $id ): bool {
+		$previous         = self::$roles_only;
+		self::$roles_only = true;
+		try {
+			return $user > 0 && user_can( $user, $cap, $id );
+		} finally {
+			self::$roles_only = $previous;
+		}
 	}
 
 	/** One term: its taxonomy's update or delete rule covers it; assigning is a write to an item. */
@@ -375,6 +392,31 @@ final class CoreAccess {
 		} catch ( HttpError ) {
 			return self::deny( $key );
 		}
+	}
+
+	/**
+	 * Whether the kind's read rule lets the viewer see a post WordPress resolved for its own address.
+	 * Only the rule: WordPress has checked who may see a draft, and whoever shows the post asks for
+	 * its password.
+	 */
+	public static function admits( \WP_Post $post, Viewer $viewer ): bool {
+		$kind = self::collection( $post->post_type );
+		if ( null === $kind ) {
+			return true;
+		}
+		$rule = Access::collectionRules( self::schema()->collection( $kind ) )['read'];
+		if ( Access::isShorthand( $rule ) ) {
+			$allowed = Access::evaluate( $rule, $viewer, 'read', null, null, $kind );
+			if ( is_bool( $allowed ) ) {
+				return $allowed;
+			}
+		}
+		$read  = static fn (): bool => self::covers( $kind, 'read', $post->ID, $viewer );
+		$store = Plugin::instance()?->db()->store();
+
+		return '' !== $post->post_password && $store instanceof CompositeStore
+			? $store->posts->withReadPassword( $kind, $viewer, $post->post_password, $read )
+			: $read();
 	}
 
 	/** A rule that threw while being checked denies every row for the rest of the request. */

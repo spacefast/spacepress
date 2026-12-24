@@ -1,5 +1,5 @@
 // DOM helpers shared by <sp-play>, <sp-sandbox> and the code blocks: element creation,
-// the resizable split, copy buttons, and inline compiler diagnostics with lint auto-fixes.
+// the resizable split, copy buttons, and inline compiler diagnostics.
 
 export const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -62,40 +62,29 @@ export function wireSplitDivider(grid, handle, stackedWidth) {
   };
 }
 
-// The row drawn under a line with a diagnostic. `onFix` applies one lint warning's fix.
-export function inlineAnnotation(annotation, onFix) {
+// The row drawn under a line with a diagnostic.
+export function inlineAnnotation(annotation) {
   const item = annotation.metadata;
   if (!item) return undefined;
-  const isWarn = item.severity === "warning";
-  const row = el("div", { className: `sp-inline-diag ${isWarn ? "is-warning" : "is-error"}` });
+  const row = el("div", { className: "sp-inline-diag" });
   row.append(
-    el("span", { className: "sp-inline-diag-tag", textContent: isWarn ? item.rule : (item.code ?? "error") }),
+    el("span", { className: "sp-inline-diag-tag", textContent: item.code ?? "error" }),
     el("span", { className: "sp-inline-diag-msg", textContent: item.message }),
   );
   if (item.help) {
     row.append(el("span", { className: "sp-inline-diag-help", textContent: `— ${item.help}` }));
   }
-  if (isWarn && item.warning) {
-    const fixBtn = el("button", { type: "button", className: "sp-sb-autofix", textContent: "Auto-fix" });
-    fixBtn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onFix(item.warning);
-    };
-    row.append(fixBtn);
-  }
   return row;
 }
 
-// Editor markers and line annotations for the diagnostics and lint warnings that
-// `diagnosticHere` and `warningHere` place in the open file; the rest are returned.
-export function inlineMarks({ diagnostics, lintWarnings, text, diagnosticHere, warningHere }) {
+// Editor markers and line annotations for the diagnostics that `diagnosticHere`
+// places in the open file; the rest are returned.
+export function inlineMarks({ diagnostics, text, diagnosticHere }) {
   const lineCount = text.split("\n").length;
   const clampLine = (n) => Math.max(1, Math.min(lineCount, n));
   const markers = [];
   const annotations = [];
   const otherDiagnostics = [];
-  const otherWarnings = [];
 
   for (const d of diagnostics) {
     if (!diagnosticHere(d)) {
@@ -115,31 +104,11 @@ export function inlineMarks({ diagnostics, lintWarnings, text, diagnosticHere, w
     });
     annotations.push({
       lineNumber: startLine,
-      metadata: { severity: "error", code: d.code, message: d.message, help: d.help },
+      metadata: { code: d.code, message: d.message, help: d.help },
     });
   }
 
-  for (const w of lintWarnings) {
-    if (!warningHere(w)) {
-      otherWarnings.push(w);
-      continue;
-    }
-    const line = clampLine(w.line);
-    const startChar = Math.max(0, (w.column ?? 1) - 1);
-    const endChar = startChar + (w.found?.length ?? 1);
-    markers.push({
-      severity: "warning",
-      start: { line: line - 1, character: startChar },
-      end: { line: line - 1, character: endChar },
-      source: w.rule,
-      message: w.message,
-    });
-    annotations.push({
-      lineNumber: line,
-      metadata: { severity: "warning", rule: w.rule, message: w.message, warning: w },
-    });
-  }
-  return { markers, annotations, otherDiagnostics, otherWarnings };
+  return { markers, annotations, otherDiagnostics };
 }
 
 // Draws `annotations` on `view` and returns their count. A view that had none and
@@ -150,20 +119,6 @@ export function showAnnotations(view, annotations, previousCount) {
     view.rerender();
   }
   return annotations.length;
-}
-
-// Applies the lint fixes in `warnings` to `text`, last first, skipping any that
-// overlap or no longer match. All warnings must be for the same file.
-export function applyFixes(text, warnings) {
-  let next = text;
-  let lastStart = Infinity;
-  for (const w of [...warnings].sort((a, b) => b.utf16Start - a.utf16Start)) {
-    if (w.utf16End > lastStart) continue;
-    if (next.slice(w.utf16Start, w.utf16End) !== w.found) continue;
-    next = next.slice(0, w.utf16Start) + w.replacement + next.slice(w.utf16End);
-    lastStart = w.utf16Start;
-  }
-  return next;
 }
 
 // The app's OpenAPI document from a compiler output, if it has one.

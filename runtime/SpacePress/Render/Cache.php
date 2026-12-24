@@ -96,11 +96,14 @@ final class Cache {
 				return array( self::PRIVATE, false );
 			}
 			$window = max( 0, (int) apply_filters( 'sp_app_cache_window', $window ) );
+			$left   = null === self::$until ? null : max( 1, self::$until - time() );
+			$window = min( $window, $left ?? $window );
 			// Stale-while-revalidate: enabled by default on WP Cloud edge hosts (where
 			// `edge_cache_purge_uris` is active) or via `SP_APP_STALE_WHILE_REVALIDATE`,
 			// and overridable (including 0 to disable) via `sp_app_stale_while_revalidate`.
 			// Placed BEFORE `s-maxage` so Batcache's greedy `.*max-?age=(\d+)` regex still parses `$window`.
 			$swr      = max( 0, (int) apply_filters( 'sp_app_stale_while_revalidate', self::default_swr( $window ), $window ) );
+			$swr      = null === $left ? $swr : min( $swr, $left - $window );
 			$swr_part = $swr > 0 ? " stale-while-revalidate=$swr," : '';
 			return array( "public, max-age=0,{$swr_part} s-maxage=$window, must-revalidate", true );
 		}
@@ -116,6 +119,18 @@ final class Cache {
 			return self::PRIVATE;
 		}
 		return self::reading() ? self::NOT_FOUND : self::PRIVATE;
+	}
+
+	/** @var ?int when what the page shows is out of date */
+	private static ?int $until = null;
+
+	/** What the page shows is out of date at $until: no shared cache may keep this response longer, whatever a filter says. */
+	public static function limit( int $until ): void {
+		self::$until = min( $until, self::$until ?? $until );
+	}
+
+	public static function limited(): bool {
+		return null !== self::$until;
 	}
 
 	/** Whether the request is a GET or HEAD, the only methods a shared copy may answer. */
@@ -199,7 +214,7 @@ final class Cache {
 			header_remove( 'Expires' ); // WordPress's, for an address it has no post for.
 		}
 		if ( null !== $policy ) {
-			self::$core = self::PRIVATE . ', private';
+			self::$core = self::MARKED;
 			header( 'Cache-Control: ' . self::$core );
 		}
 		$open         = null !== self::$answer;
@@ -315,6 +330,7 @@ final class Cache {
 		}
 		self::$core  = null;
 		self::$asked = false;
+		self::$until = null;
 	}
 
 	/**
@@ -338,10 +354,11 @@ final class Cache {
 	/**
 	 * Whether code asked for no caching: a `Cache-Control` already set (`nocache_headers()` in a page, a
 	 * shortcode or a plugin, PHP's `session_start()`) says `private`, `no-store` or `no-cache`. It only
-	 * ever makes a response private; a `public` or `max-age` set there changes nothing.
+	 * ever makes a response private; a `public` or `max-age` set there changes nothing. So does
+	 * `DONOTCACHEPAGE`, which plugins define to keep page caches off a page.
 	 */
 	public static function asked(): bool {
-		return self::$asked || self::noted( self::sent( 'Cache-Control' ) );
+		return self::$asked || ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) || self::noted( self::sent( 'Cache-Control' ) );
 	}
 
 	/** Remembers a policy that asks for no caching, unless it is one nobody asked for. */
@@ -430,6 +447,8 @@ final class Cache {
 	/** The WP Cloud edge's per-response cache switch. */
 	public const EDGE_HEADER = 'A8C-Edge-Cache';
 	public const PRIVATE     = 'private, no-store, max-age=0';
+	/** PRIVATE as an open answer carries it, with `private` repeated: {@see asked()} knows nobody asked for it. */
+	public const MARKED = self::PRIVATE . ', private';
 	/** Short shared edge cache for shareable 404 responses (Batcache is always cancelled). */
 	public const NOT_FOUND = 'public, max-age=0, s-maxage=60, must-revalidate';
 
@@ -686,14 +705,26 @@ final class Cache {
 	 */
 	public static function globalWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::listening() ) {
-			self::changed( 'global:' . $name, '*', true );
+			self::changed( 'global:' . $name, '*' );
 		}
 	}
 
 	/** A compiled WordPress option was added, changed or deleted. */
 	public static function optionWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::listening() ) {
-			self::changed( 'option:' . $name, '*', true );
+			self::changed( 'option:' . $name, '*' );
+		}
+	}
+
+	/** What a native page's render read: the post it shows or takes its address from ({@see record()}). */
+	public static function post_key( int $id ): string {
+		return 'post:' . $id;
+	}
+
+	/** A post was written: the native pages that show it, or have it in their address, wherever they were when they rendered. */
+	public static function post_written( int $id ): void {
+		if ( self::listening() ) {
+			self::changed( self::post_key( $id ), '*' );
 		}
 	}
 
@@ -711,24 +742,26 @@ final class Cache {
 		self::changed( $collection, (string) ( $row[ $pk ] ?? $previous[ $pk ] ?? '' ) );
 	}
 
-	/** @param bool $stored the write may stand already (an option saved outside a transaction): finding what it changed must not fail it */
-	private static function changed( string $key, string $item, bool $stored = false ): void {
-		$later  = $stored || false !== has_action( 'sp_purge_urls', array( ImageCache::class, 'purge' ) );
-		$limit  = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
-		$lookup = static function () use ( $key, $item, $later, $limit ): array {
-			$found = self::run(
-				'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?) LIMIT ' . $limit,
-				array( $key, '*', $item ),
-				$later
-			);
-			return array(
-				...RoutePlan::urls( Plugin::instance(), $key ),
-				...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
-			);
-		};
-		// With private image files, do the lookup after commit on the primary. A first
-		// render might publish between the write transaction's snapshot and its commit.
-		\SpacePress\Wp\Purges::recorded( $later ? $lookup : $lookup() );
+	/**
+	 * The lookup runs after the commit, on the primary: a first render can be recorded between the write's
+	 * snapshot and its commit. By then the write stands, so a lookup that fails purges everything instead
+	 * of failing it.
+	 */
+	private static function changed( string $key, string $item ): void {
+		$limit = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
+		\SpacePress\Wp\Purges::recorded(
+			static function () use ( $key, $item, $limit ): array {
+				$found = self::run(
+					'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?) LIMIT ' . $limit,
+					array( $key, '*', $item ),
+					true
+				);
+				return array(
+					...RoutePlan::urls( Plugin::instance(), $key ),
+					...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
+				);
+			}
+		);
 	}
 
 	/**

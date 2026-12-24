@@ -61,7 +61,7 @@ final class RoutePages {
 			$routes[ (string) $route['id'] ] = array(
 				'pattern' => $pattern,
 				'title'   => self::title( $app['files'][ $page ] ?? array(), $pattern ),
-				'status'  => array_all( $route['guards'], static fn ( string $file ): bool => self::admits_everyone( $app['files'][ $file ]['guard'] ) ) ? 'publish' : 'private',
+				'status'  => array() !== $route['guards'] ? 'private' : 'publish',
 			);
 		}
 		if ( array() === $routes ) {
@@ -92,11 +92,6 @@ final class RoutePages {
 		// The app's sitemap and llms.txt list the route already (with its robots); the Page is not listed twice.
 		add_filter( 'wp_sitemaps_posts_query_args', array( $self, 'unlisted' ), 10, 2 );
 		add_filter( 'sp_markdown_twin', fn ( bool $has, \WP_Post $post ): bool => $has && $self->routeOf( $post->ID ) === null, 10, 2 );
-	}
-
-	/** `access = "anyone"` (or `true`) keeps nobody out. */
-	private static function admits_everyone( array $rule ): bool {
-		return true === ( $rule['allow'] ?? false ) || 'anyone' === ( $rule['role'] ?? null );
 	}
 
 	/** The page's own literal `metadata.title`, else its last path segment; the root is "Home". */
@@ -322,9 +317,11 @@ final class RoutePages {
 			update_option( 'show_on_front', 'page' );
 			update_option( 'page_on_front', $root );
 		} elseif ( $this->guarded_front( $wanted ) ) {
-			// As core leaves it when a front page goes to the trash.
-			update_option( 'show_on_front', 'posts' );
 			update_option( 'page_on_front', 0 );
+			// WordPress shows the posts page only while the site's front is a page.
+			if ( ! get_option( 'page_for_posts' ) ) {
+				update_option( 'show_on_front', 'posts' );
+			}
 		}
 	}
 

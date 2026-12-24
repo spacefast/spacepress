@@ -57,6 +57,21 @@ add_action(
 );
 require_once __DIR__ . '/rest-api/plugins-rest-api-overrides.php';
 
+/*
+ * The front end loads one stylesheet for each core block a page uses. The editor needs them all, so
+ * that asked for over 300 files. WordPress decides this before `init` and only exempts wp-admin
+ * pages, so these two REST requests are recognized by their address.
+ */
+add_filter(
+	'should_load_separate_core_block_assets',
+	static function ( $separate ) {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput -- Compared, never stored or printed.
+		$route = $_GET['rest_route'] ?? wp_parse_url( $_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH );
+		return $separate && ! ( is_string( $route ) && preg_match( '~/wp/v2/editor/(?:assets|settings)/?$~', $route ) );
+	},
+	100
+);
+
 // Core Entities overrides.
 require_once __DIR__ . '/post.php';
 require_once __DIR__ . '/taxonomies.php';

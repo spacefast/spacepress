@@ -58,6 +58,16 @@ $texts  = static fn () => (int) $GLOBALS['wpdb']->get_var( "SELECT COUNT(*) FROM
 // Discovery.
 $site->actAs( 'editor' );
 $editor = get_current_user_id();
+
+// Asking whether a page's editor can load early writes nothing. Only opening it does.
+$stored = static fn (): array => $GLOBALS['wpdb']->get_row( "SELECT ( SELECT COUNT(*) FROM {$GLOBALS['wpdb']->posts} ) posts, ( SELECT COUNT(*) FROM {$GLOBALS['wpdb']->options} ) options", ARRAY_A );
+$counts = $stored();
+eq( 'A page nobody has opened cannot load its editor early', EditableTsx::opened( $route( '/signs/' ) ), false );
+eq( 'Asking creates neither a document nor a record', $stored(), $counts );
+$open( '/signs/' );
+$counts = $stored();
+eq( 'An opened page can', EditableTsx::opened( $route( '/signs/' ) ), true );
+eq( 'Asking again creates nothing either', $stored(), $counts );
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that does not opt in', $route( '/plain/' ), null );

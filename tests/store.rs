@@ -123,6 +123,15 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
         }
     }
     assert_eq!(images, 8);
+    // The development bar links to these scripts, so a host has to serve them.
+    for script in ["routes.js", "dev-bar.js", "prepare-editor.js", "classic-screen.js"] {
+        let path = format!("runtime/spacepress-admin/{script}");
+        assert_eq!(
+            inventory.files.iter().any(|file| file.path == path),
+            runtime.join("spacepress-admin").join(script).is_file(),
+            "{path}"
+        );
+    }
     #[cfg(feature = "cli")]
     assert_eq!(
         inventory

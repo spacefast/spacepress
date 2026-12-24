@@ -439,6 +439,23 @@ final class Ui {
 		$label       = self::str_prop( $props['label'] ?? null, 'Toggle theme' );
 		// The word on the button, and the other theme's.
 		[$shown, $other] = 'dark' === $initial ? array( $dark_label, $light_label ) : array( $light_label, $dark_label );
+		$words           = array( Js::trim( $shown ), Js::trim( $other ) );
+		if ( in_array( '', $words, true ) || $words[0] === $words[1] ) {
+			// The words don't tell the themes apart, so `aria-pressed` does.
+			$state = array(
+				'aria-label'                 => $label,
+				'aria-pressed'               => 'dark' === $initial ? 'true' : 'false',
+				'data-wp-bind--aria-pressed' => 'state.isDarkAttr',
+			);
+		} else {
+			// Voice control finds a button by the word on it, so that word is part of its name. A label with
+			// both themes' words doesn't say which one is on. The name does, so `aria-pressed` would announce
+			// it a second time.
+			$state = array(
+				'aria-label'               => str_contains( $label, $shown ) && ! str_contains( $label, $other ) ? $label : "$shown: $label",
+				'data-wp-bind--aria-label' => 'state.themeName',
+			);
+		}
 
 		return Html::element(
 			'button',
@@ -446,10 +463,7 @@ final class Ui {
 				'id'                       => $base_id,
 				'type'                     => 'button',
 				'class'                    => self::join_classes( 'sp-theme-toggle', self::opt_str( $props['className'] ?? null ) ),
-				// Voice control finds a button by the word on it, so that word is part of its name. A label with
-				// both themes' words doesn't say which one is on.
-				'aria-label'               => str_contains( $label, $shown ) && ! str_contains( $label, $other ) ? $label : "$shown: $label",
-				// The name says which theme is on, so `aria-pressed` would announce it a second time.
+				...$state,
 				'data-theme'               => $initial,
 				'data-wp-interactive'      => self::NAMESPACE,
 				'data-wp-context'          => self::context_json(
@@ -464,7 +478,6 @@ final class Ui {
 				),
 				'data-wp-init'             => 'callbacks.initTheme',
 				'data-wp-on--click'        => 'actions.toggleTheme',
-				'data-wp-bind--aria-label' => 'state.themeName',
 				'data-wp-bind--data-theme' => 'context.theme',
 			),
 			Html::element(

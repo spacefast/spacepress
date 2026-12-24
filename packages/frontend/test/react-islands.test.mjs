@@ -84,6 +84,10 @@ export function AllUi() {
       <ThemeToggle id="th" defaultTheme="dark" lightLabel="Sun" darkLabel="Moon" />
       <ThemeToggle id="both-light" defaultTheme="light" label="Light / Dark" />
       <ThemeToggle id="both-dark" defaultTheme="dark" label="Light / Dark" />
+      <ThemeToggle id="empty-light" defaultTheme="light" lightLabel="" darkLabel="" />
+      <ThemeToggle id="empty-dark" defaultTheme="dark" lightLabel="" darkLabel="" />
+      <ThemeToggle id="equal-light" defaultTheme="light" lightLabel="Theme" darkLabel=" Theme " />
+      <ThemeToggle id="equal-dark" defaultTheme="dark" lightLabel="Theme" darkLabel=" Theme " />
     </div>
   );
 }
@@ -123,7 +127,14 @@ export function AllUi() {
   assert.match(html, /class="sp-copy-button"/);
   assert.match(html, />Copy code<\/span>/);
   // The name carries the theme, so it is not a pressed state as well.
-  assert.doesNotMatch(html, /aria-pressed/);
+  for (const id of ["th", "both-light", "both-dark"]) {
+    assert.doesNotMatch(html.match(new RegExp(`<button id="${id}"[^>]*>`))[0], /aria-pressed/);
+  }
+  // Words that don't tell the themes apart: the name stays, and the pressed state says it.
+  for (const words of ["empty", "equal"]) {
+    assert.match(html, new RegExp(`<button id="${words}-light"[^>]* aria-label="Toggle theme" aria-pressed="false"`));
+    assert.match(html, new RegExp(`<button id="${words}-dark"[^>]* aria-label="Toggle theme" aria-pressed="true"`));
+  }
   assert.match(html, /data-theme="dark"/);
   assert.match(html, />Moon<\/span>/);
   assert.match(html, /aria-label="Moon: Toggle theme"/);

@@ -59,6 +59,9 @@ const { actions } = store("spacepress/ui", {
       const ctx = getContext();
       return ctx.copied ? ctx.copiedLabel : ctx.label;
     },
+    get isDarkAttr() {
+      return getContext().theme === "dark" ? "true" : "false";
+    },
     get themeLabel() {
       const ctx = getContext();
       return ctx.theme === "dark" ? ctx.darkLabel : ctx.lightLabel;

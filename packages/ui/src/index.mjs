@@ -274,6 +274,9 @@ export function CopyButton({ text, label = "Copy", copiedLabel = "Copied", timeo
 const themeName = (label, shown, other) =>
   label.includes(shown) && !label.includes(other) ? label : `${shown}: ${label}`;
 
+// Whether the two words tell the themes apart. Without that, `aria-pressed` does.
+const wordsDiffer = (a, b) => a.trim() !== "" && b.trim() !== "" && a.trim() !== b.trim();
+
 export function ThemeToggle({
   defaultTheme = "system",
   storageKey = "sp-theme",
@@ -322,14 +325,16 @@ export function ThemeToggle({
 
   const isDark = theme === "dark";
   const [shown, other] = isDark ? [darkLabel, lightLabel] : [lightLabel, darkLabel];
+  const named = wordsDiffer(shown, other);
   return h(
     "button",
     {
       id: baseId,
       type: "button",
       className: join("sp-theme-toggle", className),
-      "aria-label": themeName(label, shown, other),
-      // The name says which theme is on, so `aria-pressed` would announce it a second time.
+      "aria-label": named ? themeName(label, shown, other) : label,
+      // A name that says which theme is on would announce it a second time with `aria-pressed`.
+      "aria-pressed": named ? undefined : isDark,
       "data-theme": theme,
       onClick: toggle,
     },

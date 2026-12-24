@@ -427,6 +427,32 @@ title: Grid example
     await library.getByRole('button', { name: 'Select', exact: true }).click();
   }
 
+  await t.test('the editor loads the blocks\' styles together', async () => {
+    for (const route of ['/wp-json/wp/v2/editor/assets', '/?rest_route=/wp/v2/editor/assets']) {
+      const response = await fetch(url + route, { headers });
+      assert.equal(response.status, 200);
+      const { styles } = await response.json();
+      const files = Object.values(styles).map((style) => String(style.src));
+      for (const name of ['style', 'editor']) {
+        assert.ok(files.some((file) => file.includes('/css/dist/block-library/' + name)), route + ' ' + name);
+      }
+      assert.deepEqual(files.filter((file) => file.includes('/wp-includes/blocks/')), [], route);
+    }
+  });
+
+  await t.test('the image button in the sidebar is readable in dark mode', async () => {
+    const post = await createPost({ title: 'Dark image', status: 'draft', content: '<!-- wp:image -->\n<figure class="wp-block-image"><img alt=""/></figure>\n<!-- /wp:image -->' });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto(url + '/wp-admin/new/collections/posts/' + post.id);
+    await page.frameLocator('iframe[name="editor-canvas"]').locator('.wp-block-image').click({ timeout: 30000 });
+    const button = page.locator('.block-library-utils__media-control button', { hasText: 'Add image' });
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    if (!(await button.isVisible()) && (await settings.getAttribute('aria-expanded')) !== 'true') await settings.click();
+    await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+    await page.emulateMedia({ colorScheme: 'light' });
+  });
+
   await t.test('edit the post title and cover in the layout without changing the body', async () => {
     const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };
     const body = '<!-- wp:paragraph -->\n<p>Article body</p>\n<!-- /wp:paragraph -->';

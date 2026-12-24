@@ -170,7 +170,14 @@ trait ComponentTexts {
 			}
 		}
 
-		return get_comment_delimited_block_content( $block[0]['blockName'], self::put_back( $block[0]['attrs'], $attrs( trim( $sent ) ), $known ), $block[0]['innerHTML'] );
+		return self::storable( get_comment_delimited_block_content( $block[0]['blockName'], self::put_back( $block[0]['attrs'], $attrs( trim( $sent ) ), $known ), $block[0]['innerHTML'] ) );
+	}
+
+	/** Core has already encoded emoji for a table that cannot hold them, so do that again. */
+	private static function storable( string $content ): string {
+		global $wpdb;
+
+		return in_array( $wpdb->get_col_charset( $wpdb->posts, 'post_content' ), array( 'utf8', 'utf8mb3' ), true ) ? wp_encode_emoji( $content ) : $content;
 	}
 
 	/** @param list<mixed> $known What this place holds or held. An item of a list can move. */
@@ -197,7 +204,7 @@ trait ComponentTexts {
 
 		return Hooks::with(
 			'wp_insert_post_data',
-			static fn ( array $data, array $postarr, array $sent ): array => ( $sent['post_content'] ?? null ) === $content ? array( 'post_content' => $content ) + $data : $data,
+			static fn ( array $data, array $postarr, array $sent ): array => ( $sent['post_content'] ?? null ) === $content ? array( 'post_content' => wp_slash( self::storable( $post['post_content'] ) ) ) + $data : $data,
 			9,
 			3,
 			static fn () => wp_insert_post( wp_slash( $post ), true )

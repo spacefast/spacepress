@@ -539,6 +539,8 @@ eq( 'Until the text fits again', $save( $record( $read( $one ), 'Planet' ), arra
 check( 'Which brings the edits back', str_contains( $visit( '/note/a/' ), 'Planet edit' ) );
 $region = AppRouter::instance()->liveRegion( '/framed/a/', 'inside', new \SpacePress\Viewer( null ) );
 check( 'And to its regions', str_contains( $region['html'], 'Planet edit' ), $region );
+$region = AppRouter::instance()->liveRegion( '/flaky/a/', 'inside', new \SpacePress\Viewer( null ) );
+check( 'Which keep them when the page fails for another reason', str_contains( $region['html'], 'Planet edit' ), $region );
 
 // A page can make a request while it is rendered. That is no new request to spend time on.
 $inside = ( new ReflectionClass( EditableTsx::class ) )->getProperty( 'instance' )->getValue();
@@ -571,6 +573,13 @@ foreach ( array( 'Rock < Roll', '5 > 4 && 3 <4', 'AT&T; &copy', '<3 "you" \\ \\u
 eq( 'And changes nothing else', array( $live( $q, 'text_1' ), EditableTsx::text( $route( '/faq/' ), $title, '' ) ), array( $tags, 'Page <one> & two' ) );
 $page_save( $faq, $read( $faq ), array( $ask => 'Hi <img src=x onerror=alert(1)>', $title => '<script>go()</script>Title' ) );
 check( 'But no script', ! str_contains( $live( $q, 'heading_1' ), 'onerror' ) && ! str_contains( EditableTsx::text( $route( '/faq/' ), $title, '' ), '<script' ), $live( $q, 'heading_1' ) );
+$page_save( $faq, $read( $faq ), array( $ask => ' ' ) );
+eq( 'A text of only spaces is an empty one, which a sync can write', $live( $q, 'heading_1' ), '' );
+$guess = static function ( string $text ) use ( $q ): string {
+	$id = wp_insert_post( wp_slash( array( 'post_content' => get_comment_delimited_block_content( 'sp-tsx/text', array( '_spFiles' => array( $q => array( 'texts' => array( 'text_1' => $text ) ) ) ), '' ) ) ) );
+	return parse_blocks( get_post( $id )->post_content )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'];
+};
+eq( 'An ordinary post does not tell what a text says', $guess( $tags ) === $tags, false );
 $page_save( $faq, $read( $faq ), array( $ask => 'Ends with <' ) );
 eq( 'Nor half of a tag', $live( $q, 'heading_1' ), 'Ends with &lt;' );
 remove_filter( 'map_meta_cap', $strict, 10 );

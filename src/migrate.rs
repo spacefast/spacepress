@@ -205,7 +205,8 @@ fn parse_ts_epoch(ts: &str) -> Option<u64> {
     let h: u64 = ts[8..10].parse().ok()?;
     let mi: u64 = ts[10..12].parse().ok()?;
     let s: u64 = ts[12..14].parse().ok()?;
-    let days = crate::num::days_from_civil(y, mo, d);
+    // Month or day 0 isn't a date, but the next id still has to sort after it.
+    let days = crate::num::days_from_civil(y, mo.max(1), d.max(1));
     if days < 0 {
         return None;
     }
@@ -696,12 +697,12 @@ fn fk_sql(t: &str, name: &str, c: &Json, tables: &Map) -> Option<String> {
     if tables.get(t).is_some_and(is_shadow) {
         return None;
     }
-    let r = c["references"].as_object()?;
+    let r = &c["references"];
     let target = r["table"].as_str()?;
     if !tables.contains_key(target) {
         return None;
     }
-    if let Some(join) = tables.get(t).and_then(|d| d["join"].as_object())
+    if let Some(join) = tables.get(t).map(|d| &d["join"]).filter(|join| join.is_object())
         && !["owner", "target"]
             .iter()
             .all(|k| join[*k].as_str().is_some_and(|s| tables.contains_key(s)))
@@ -1258,6 +1259,156 @@ fn column_origin<'a>(col_origin: &'a BTreeMap<(String, String), String>, table: 
         .map_or("an earlier migration", String::as_str)
 }
 
+/// The first part of a step that isn't what every compiler that writes `ops.json` puts there. [`fold`]
+/// asks for each step before it uses it, so what it keeps, and the plan reads, has this shape. A key a
+/// compiler can leave out, or write as null, may be either; a key this doesn't know is left alone.
+fn malformed_part(kind: &str, op: &Json) -> Option<String> {
+    type Is = fn(&Json) -> bool;
+    const TEXT: Is = |v| v.as_str().is_some_and(|s| !s.is_empty());
+    const FLAG: Is = Json::is_boolean;
+    const TEXTS: Is = |v| v.as_array().is_some_and(|items| items.iter().all(TEXT));
+    // An option of a select can be the empty string.
+    const OPTIONS: Is = |v| v.as_array().is_some_and(|items| items.iter().all(Json::is_string));
+    const INDEXES: Is = |v| {
+        v.as_array()
+            .is_some_and(|items| items.iter().all(|ix| TEXTS(&ix["columns"]) && FLAG(&ix["unique"])))
+    };
+    fn parts(of: &Json, at: &str, required: &[(&str, Is)], optional: &[(&str, Is)]) -> Option<String> {
+        if !of.is_object() {
+            return Some(at.to_owned());
+        }
+        let bad = |(key, is): &&(&str, Is)| !is(&of[*key]);
+        required
+            .iter()
+            .find(bad)
+            .or_else(|| optional.iter().filter(|(key, _)| !of[*key].is_null()).find(bad))
+            .map(|(key, _)| {
+                if at.is_empty() {
+                    (*key).to_owned()
+                } else {
+                    format!("{at}.{key}")
+                }
+            })
+    }
+    fn column(c: &Json, at: &str) -> Option<String> {
+        let flags = ["notNull", "primaryKey", "autoIncrement", "unique"].map(|key| (key, FLAG));
+        parts(c, at, &[("type", TEXT)], &[])
+            .or_else(|| {
+                parts(
+                    c,
+                    at,
+                    &flags,
+                    &[
+                        ("unsigned", FLAG),
+                        ("max", Json::is_number),
+                        ("enum", OPTIONS),
+                        ("references", Json::is_object),
+                    ],
+                )
+            })
+            .or_else(|| {
+                let r = c.get("references").filter(|r| r.is_object())?;
+                parts(
+                    r,
+                    &format!("{at}.references"),
+                    &[("table", TEXT), ("column", TEXT), ("unsigned", FLAG)],
+                    &[("onDelete", TEXT), ("onUpdate", TEXT)],
+                )
+            })
+    }
+    fn columns(of: &Json, at: &str) -> Option<String> {
+        let Some(columns) = of.as_object() else {
+            return Some(at.to_owned());
+        };
+        columns.iter().find_map(|(name, c)| column(c, &format!("{at}.{name}")))
+    }
+    // What a table's definition can hold beside its columns, which `updateTableMeta` can change.
+    let table = |def: &Json, at: &str| {
+        let flags = ["editor", "drafts", "auth", "softDelete", "localized", "system"].map(|key| (key, FLAG));
+        parts(def, at, &[], &flags)
+            .or_else(|| {
+                let lists = [("existingTable", TEXT), ("queried", TEXTS), ("indexes", INDEXES)];
+                parts(def, at, &[], &lists)
+            })
+            .or_else(|| {
+                let of = |key: &str, required: &[(&str, Is)]| {
+                    let part = def.get(key).filter(|part| !part.is_null())?;
+                    parts(part, &format!("{at}.{key}"), required, &[])
+                };
+                of("join", &[("owner", TEXT), ("target", TEXT)]).or_else(|| of("shadow", &[("collection", TEXT)]))
+            })
+    };
+    let with_column =
+        |key: &str| parts(op, "", &[("table", TEXT), ("column", TEXT)], &[]).or_else(|| column(&op[key], key));
+    match kind {
+        "createTable" => {
+            let def = &op["def"];
+            parts(op, "", &[("table", TEXT), ("def", Json::is_object)], &[])
+                .or_else(|| columns(&def["columns"], "def.columns"))
+                .or_else(|| parts(def, "def", &[("editor", FLAG), ("drafts", FLAG)], &[]))
+                .or_else(|| table(def, "def"))
+                .or_else(|| own_table_part(def).map(|name| format!("def.columns.{name}")))
+        }
+        "addColumn" => with_column("def"),
+        "modifyColumn" => {
+            with_column("to").or_else(|| op.get("from").filter(|c| !c.is_null()).and_then(|c| column(c, "from")))
+        }
+        "unretireColumn" => with_column("to"),
+        "retireColumn" | "purgeRetiredColumn" => parts(op, "", &[("table", TEXT), ("column", TEXT)], &[]),
+        "retireTable" | "purgeRetiredTable" => parts(op, "", &[("table", TEXT)], &[]),
+        "updateTableMeta" => {
+            let meta = &op["meta"];
+            let changes = [
+                ("addIndexes", INDEXES),
+                ("removeIndexes", INDEXES),
+                ("addQueried", TEXTS),
+                ("removeQueried", TEXTS),
+            ];
+            parts(op, "", &[("table", TEXT), ("meta", Json::is_object)], &[])
+                .or_else(|| parts(meta, "meta", &[], &changes))
+                .or_else(|| table(meta, "meta"))
+                .or_else(|| meta.get("columns").and_then(|c| columns(c, "meta.columns")))
+        }
+        "addIndex" => parts(op, "", &[("table", TEXT), ("index", Json::is_object)], &[]).or_else(|| {
+            parts(
+                &op["index"],
+                "index",
+                &[("name", TEXT), ("columns", TEXTS), ("unique", FLAG)],
+                &[],
+            )
+        }),
+        // Audited only, or unknown, which `fold` refuses.
+        _ => None,
+    }
+}
+
+/// The first column that keeps a table SpacePress defines itself, the revisions or a join table, from
+/// being the one it writes. No line of the schema declares it, so the plan couldn't say where to look.
+fn own_table_part(def: &Json) -> Option<String> {
+    let columns = &def["columns"];
+    if def["join"].is_object() {
+        return ["owner_id", "target_id", "position"]
+            .into_iter()
+            .find(|name| {
+                let c = &columns[*name];
+                c["type"] != "integer" || c["notNull"] != true || (*name != "position" && !c["references"].is_object())
+            })
+            .map(str::to_owned);
+    }
+    if !is_system_table(def) {
+        return None;
+    }
+    revisions_table_def()["columns"]
+        .as_object()?
+        .iter()
+        .find_map(|(name, now)| {
+            let recorded = &columns[name];
+            let refused = (now["notNull"] == true && now["default"].is_null() && recorded["notNull"] != true)
+                || (recorded.is_object() && fits(recorded, now).is_some());
+            refused.then(|| name.clone())
+        })
+}
+
 /// Folds a set of `(migration_id, ops_json)` entries in sorted ID order into the baseline
 /// [`FoldedState`], detecting incompatible parallel-branch edits at build time.
 pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
@@ -1309,19 +1460,10 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
         };
         for op in ops {
             let kind = op["op"].as_str().unwrap_or("");
-            // The steps below and the plan change tables and columns in place, so each must be an object.
-            let columns = |v: &Json| v.as_object().is_some_and(|c| c.values().all(Json::is_object));
-            let malformed = match kind {
-                "createTable" if !columns(&op["def"]["columns"]) => Some("def.columns"),
-                "addColumn" if !op["def"].is_object() => Some("def"),
-                "modifyColumn" | "unretireColumn" if !op["to"].is_object() => Some("to"),
-                "updateTableMeta" if !op["meta"].get("columns").is_none_or(columns) => Some("meta.columns"),
-                _ => None,
-            };
-            if let Some(part) = malformed {
+            if let Some(part) = malformed_part(kind, op) {
                 return Err(Diag::new(
                     Span::NONE,
-                    format!("migration `{id}/ops.json` has a `{kind}` step whose `{part}` isn't a definition"),
+                    format!("migration `{id}/ops.json` has a `{kind}` step whose `{part}` is missing or isn't valid"),
                 )
                 .help("pass each migration as the `ops.json` the compiler wrote, unchanged")
                 .code(Code::Schema));

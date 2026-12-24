@@ -302,11 +302,21 @@ foreach ( array( 'post', 'sp_notes' ) as $type ) {
 	}
 	[$s, $slug, $id] = $publish( $route, array( 'title' => '🎉', 'status' => 'publish' ) );
 	check( "$type: a title with nothing to spell gets the post's id", 201 === $s && str_starts_with( (string) $slug, (string) $id ), array( $s, $slug, $id ) );
+	// Trashed, its address is freed; restored, it has it back.
+	wp_trash_post( $id );
+	eq( "$type: a trashed post frees its address", get_post_field( 'post_name', $id ), "{$slug}__trashed" );
+	wp_untrash_post( $id );
+	wp_publish_post( $id );
+	eq( "$type: a restored post has its address back", get_post_field( 'post_name', $id ), $slug );
 	// An imported post keeps the encoded address it has when it is edited.
 	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
 	clean_post_cache( $id );
 	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
 }
+// A post type the app has no collection for is WordPress's own to name.
+register_post_type( 'plain', array( 'public' => false ) );
+$plain = wp_insert_post( array( 'post_type' => 'plain', 'post_title' => '犬の散歩', 'post_status' => 'publish' ), true );
+eq( 'a post type outside the app keeps the slug WordPress makes', is_int( $plain ) ? get_post_field( 'post_name', $plain ) : $plain, sanitize_title( '犬の散歩' ) );
 $wp->actAs( null );
 
 // The fields are an SCF field group on posts, so the block editor shows them.

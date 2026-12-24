@@ -105,8 +105,9 @@ final class EditorSave {
 	public static function uniqueSlug( mixed $override, string $slug, ?int $postId, string $status, string $postType, ?int $postParent = 0 ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$postId ??= 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$plugin   = Plugin::instance();
-		if ( null === $override && '' !== $slug && ! \SpacePress\Schema::isSlug( $slug ) && null !== $plugin
-			&& null !== ( $plugin->schema->collection( CoreAccess::collection( $postType ) ?? '' )['slug'] ?? null ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$owner    = null === $plugin ? null : CoreAccess::collection( $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( null === $override && null !== $owner && '' !== $slug && ! \SpacePress\Schema::isSlug( $slug )
+			&& isset( $plugin->schema->collection( $owner )['slug'] )
 			&& ( 0 === $postId || get_post_field( 'post_name', $postId, 'raw' ) !== $slug ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$spelled = \SpacePress\Db::slugify( rawurldecode( $slug ) );
 			if ( '' === $spelled && 0 === $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

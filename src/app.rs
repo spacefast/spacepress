@@ -682,12 +682,23 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
         "opengraph-image.tsx" => &["default", "maxAge"],
         "layout.tsx" => &["default", "metadata", "access", "pageLayout"],
         "not-found.tsx" | "error.tsx" | "login.tsx" => &["default", "metadata"],
-        "route.ts" => &["access", "signature", "GET", "POST", "PUT", "PATCH", "DELETE"],
+        "route.ts" => &[
+            "access",
+            "signature",
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "OPTIONS",
+        ],
         _ => &[],
     }
 }
 
-pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
+/// The methods a route file may answer. `OPTIONS` is `route.ts`'s alone ([`allowed_exports`]): a browser's
+/// preflight asks it before another site's script may send JSON.
+pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 /// Values `"spacepress/app"` exports (docs/spec/rendering.md §3).
 pub const EXPORTS: &[&str] = &[

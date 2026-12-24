@@ -8,7 +8,7 @@ export default async function (fake) {
   await fake.within(context, () => s.actions.add());
   await fake.within(context, () => s.actions.add());
   out.n = context.n;
-  out.items = s.state.cart.items;
+  out.items = fake.stores.get("clients/sp/components/Effects.tsx").state.cart.items;
   out.shown = await fake.within(context, () => s.state.value1);
   await fake.within(context, () => s.callbacks.effect1());
   out.seen = context.seen;

@@ -22,7 +22,7 @@ npm installs the prebuilt native compiler for your OS and CPU as an optional dep
 
 ```bash
 npx spacepress dev      # Compile and start local WordPress + SQLite with watch rebuilds
-npx spacepress check    # Type-check and lint schemas, actions, pages, and locks
+npx spacepress check    # Compile and type-check schemas, actions, pages, and locks
 npx spacepress build    # Emit WordPress plugins to sp/dist/wp-content/plugins/
 npx spacepress sync     # Two-way sync between content/ Markdown/JSON and WordPress
 npx spacepress --help   # Full command and flag list

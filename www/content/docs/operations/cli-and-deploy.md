@@ -13,7 +13,7 @@ Run the project's CLI with `npx spacepress` from the directory that contains `sp
 | Command | What it does |
 |---|---|
 | `spacepress dev` / `dev stop` / `dev status` | Start local WordPress and rebuild on save. Use `dev --detach` to run in the background. Check the URL with `dev status --json`. Stopping the site preserves its data. |
-| `spacepress check [--json] [--frozen] [--fix]` | Compile and type-check in memory. Use `--json` for diagnostics, lint warnings, and route plans. Run `--fix` separately to apply supported lint fixes. |
+| `spacepress check [--json] [--frozen]` | Compile and type-check in memory. Use `--json` for diagnostics and route plans. |
 | `spacepress generate [dir] [--quiet] [--frozen]` | Recreate editor types, API references, the typed client, OpenAPI and theme CSS. Leaves migrations, locks and WordPress plugins untouched. |
 | `spacepress build [--frozen] [--quiet] [--out dir]` | Write the WordPress plugins to `sp/dist/wp-content/plugins/`, plus migrations, types, `api`, the typed client and OpenAPI. `--frozen` fails when a lock would change. |
 | `spacepress frontend` | Bundle [browser entries and stylesheets](/docs/core/pages-and-islands#react-islands-with-npm-packages) into `public/` with Vite. Build, dev, push, and export run this step automatically. |

@@ -347,7 +347,8 @@
 				if (!link && !item && !locked) return;
 				const doc = container.current.ownerDocument;
 				const escape = (event) => {
-					if (event.key !== 'Escape' || event.isComposing) return;
+					// A box that has the focus closes itself, and gives the focus back.
+					if (event.key !== 'Escape' || event.isComposing || event.target.closest?.('.components-popover')) return;
 					// The text being typed ends with the same key.
 					if (!event.target.isContentEditable) {
 						event.preventDefault();

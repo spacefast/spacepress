@@ -178,7 +178,7 @@ test("installing the artifact: activation order, platform requirements, doctor",
   const found = (name: string) => diagnosis.checks.find((c) => c.name === name)?.detail.split(";")[0];
   assert.deepEqual(
     ["wordpress", "secure-custom-fields", "action-scheduler", "mcp-adapter"].map(found),
-    [wp("core", "version"), "6.9.7", "4.2.0", "0.7.1"],
+    [wp("core", "version"), "6.9.14", "4.2.0", "0.7.1"],
     "doctor reports the site's real versions",
   );
   // Akismet isn't required: without it the site still passes, and one line says spam checks are off.

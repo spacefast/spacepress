@@ -689,4 +689,31 @@ eq( 'the history labels a pre-release build as a record, a missing one as gone',
 update_option( \SpacePressPlugin\Site::LIVE, $earlierBuild );
 \SpacePressPlugin\Mount::mount();
 check( 'a live pre-release build is reported as one, with what to do', str_contains( (string) \SpacePressPlugin\Mount::error(), 'made by a pre-release SpacePress' ) && str_contains( (string) \SpacePressPlugin\Mount::error(), 'Push the project again' ), \SpacePressPlugin\Mount::error() );
+
+// An older plugin the runtime still mounts with is never why a mount failed, so the real cause stays.
+$scf_state = static function ( string $version, bool $active = true ): array {
+	$plugins = get_plugins();
+	foreach ( $plugins as $file => $data ) {
+		if ( str_starts_with( $file, 'secure-custom-fields/' ) ) {
+			$plugins[ $file ]['Version'] = $version;
+		}
+	}
+	wp_cache_set( 'plugins', array( '' => $plugins ), 'plugins' );
+	$filter = static fn ( array $files ): array => array_values( array_filter( $files, static fn ( string $file ): bool => $active || ! str_starts_with( $file, 'secure-custom-fields/' ) ) );
+	add_filter( 'option_active_plugins', $filter );
+	try {
+		$check = array_column( \SpacePressPlugin\Requirements::checks(), null, 'id' )['secure-custom-fields'];
+		\SpacePressPlugin\Mount::mount();
+
+		return array( $check['ok'], $check['runs'], str_contains( (string) \SpacePressPlugin\Mount::error(), 'made by a pre-release SpacePress' ) );
+	} finally {
+		remove_filter( 'option_active_plugins', $filter );
+		wp_cache_delete( 'plugins', 'plugins' );
+	}
+};
+$scf       = wpPlatform()['plugins']['secure-custom-fields'];
+eq( 'a plugin at its pinned version is ready', $scf_state( $scf['version'] ), array( true, true, true ) );
+eq( 'a plugin at the runtime minimum runs, wants an update and is not blamed for a failed mount', $scf_state( $scf['minimum'] ), array( false, true, true ) );
+eq( 'a plugin older than the runtime minimum is named as the cause', $scf_state( '6.9.6' ), array( false, false, false ) );
+eq( 'an inactive plugin is named as the cause', $scf_state( $scf['version'], false ), array( false, false, false ) );
 finish( 'deployments' );

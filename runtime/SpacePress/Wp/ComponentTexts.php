@@ -228,7 +228,12 @@ trait ComponentTexts {
 		$marks     = array();
 		$changing  = null;
 		// Code can test a text or use it as a key, which a marked one never matches. Leave those out.
-		$queue = array( array( array_filter( $specs, $text ) + array_filter( $page['fields'], $text ), false ), array( array_filter( $specs, $prop ), true ) );
+		$queue = array(
+			array( array_filter( $specs, $text ) + array_filter( $page['fields'], $text ), false ),
+			array( array_filter( $specs, $prop ), true ),
+			// The page's other fields only for their place on it: a component can test one of these too.
+			array( array_filter( $page['fields'], static fn ( array $field ): bool => ! $text( $field ) ), true ),
+		);
 		for ( $left = self::MARK_RENDERS; $left > 0 && array() !== $queue; --$left ) {
 			[ $group, $props ] = array_shift( $queue );
 			if ( array() === $group ) {

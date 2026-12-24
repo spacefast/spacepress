@@ -701,12 +701,12 @@ final class AppRouter {
 	 * Whether the page of a matched route serves the query. The one at `/` is the front page's alone,
 	 * and one for a kind at the site root is for that kind's items.
 	 *
-	 * @param ?array{route: array<string, mixed>, params: array<string, string|list<string>>} $match
+	 * @param ?array{route: array<string, mixed>, params: array<string, string|list<string>>} $matched
 	 */
-	private function owns( ?array $match ): bool {
-		return null !== ( $match['route']['page'] ?? null )
-			&& ( '/' !== $match['route']['pattern'] || is_front_page() || is_home() )
-			&& ( ! $this->root_kind( $match['route'] ) || $this->root_item_queried( $match['route'] ) );
+	private function owns( ?array $matched ): bool {
+		return null !== ( $matched['route']['page'] ?? null )
+			&& ( '/' !== $matched['route']['pattern'] || is_front_page() || is_home() )
+			&& ( ! $this->root_kind( $matched['route'] ) || $this->root_item_queried( $matched['route'] ) );
 	}
 
 	public function claim(): void {

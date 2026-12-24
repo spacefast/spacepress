@@ -366,10 +366,10 @@ final class Listings {
 		$whole = $size <= 0 || ( 0 === $from && count( $posts ) < $size && (int) $query->found_posts <= count( $posts ) );
 		$kept  = $whole ? self::readable( $posts, $sql ) : self::matches( $query, $sql );
 
-		$query->found_posts          = count( $kept );
-		$query->max_num_pages        = $size > 0 ? (int) ceil( count( $kept ) / $size ) : min( 1, count( $kept ) );
-		self::$totals              ??= new \WeakMap();
-		self::$totals[ $query ]      = count( $kept );
+		$query->found_posts     = count( $kept );
+		$query->max_num_pages   = $size > 0 ? (int) ceil( count( $kept ) / $size ) : min( 1, count( $kept ) );
+		self::$totals         ??= new \WeakMap();
+		self::$totals[ $query ] = count( $kept );
 
 		return $whole ? $kept : array_slice( $kept, $from, $size );
 	}
@@ -420,7 +420,7 @@ final class Listings {
 			return $posts;
 		}
 		$first = $posts[0] ?? null;
-		$kept  = array_values( array_filter( $posts, static fn ( mixed $post ): bool => ! $post instanceof \WP_Post || ( ( $post === $first || is_post_publicly_viewable( $post ) ) && self::admits( $post ) ) ) );
+		$kept  = array_values( array_filter( $posts, static fn ( mixed $post ): bool => ! $post instanceof \WP_Post || ( ( $first === $post || is_post_publicly_viewable( $post ) ) && self::admits( $post ) ) ) );
 
 		return array() === $kept ? array_slice( $posts, 0, 1 ) : $kept;
 	}
@@ -596,11 +596,11 @@ final class Listings {
 	}
 
 	/** `get_usernumposts`: how many of an author's records the reader may open. */
-	public static function author_total( mixed $count, mixed $user = 0, mixed $types = 'post', mixed $public = false ): mixed {
+	public static function author_total( mixed $count, mixed $user = 0, mixed $types = 'post', mixed $public_only = false ): mixed {
 		global $wpdb;
 		$sql = is_admin() ? '' : self::condition( 'sp_by', array_values( (array) $types ), true );
 
-		return '' === $sql ? $count : (string) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} sp_by " . get_posts_by_author_sql( $types, true, (int) $user, (bool) $public ) . $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Core's own condition and the compiled one.
+		return '' === $sql ? $count : (string) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} sp_by " . get_posts_by_author_sql( $types, true, (int) $user, (bool) $public_only ) . $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Core's own condition and the compiled one.
 	}
 
 	/** Whether the visitor may open a record at its own address. A file is as open as the record it is attached to. */

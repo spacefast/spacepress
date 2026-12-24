@@ -311,6 +311,10 @@ trait JsDynamic {
 	}
 
 	public static function dataGet( mixed $value, mixed $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		// Compiled `$row->p['x'] ?? Js::dataGet( $row, 'x' )` comes here for every stored null.
+		if ( $value instanceof JsObject && is_string( $key ) && array_key_exists( $key, $value->p ) ) {
+			return $value->p[ $key ];
+		}
 		self::requirePresent( $value );
 		$key = self::key( $key );
 		if ( $value instanceof JsObject && ! $value->nullPrototype && ! array_key_exists( $key, $value->p ) && Builtins::has( 'object', $key ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1739,6 +1743,22 @@ trait JsDynamic {
 	}
 
 	public static function dynamicBinary( string $operator, mixed $left, mixed $right ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		// Two strings joined and two numbers compared need no conversion.
+		if ( '+' === $operator && is_string( $left ) && is_string( $right ) ) {
+			return $left . $right;
+		}
+		if ( ( is_int( $left ) || is_float( $left ) ) && ( is_int( $right ) || is_float( $right ) ) ) {
+			switch ( $operator ) {
+				case '<':
+					return self::n( $left ) < self::n( $right );
+				case '<=':
+					return self::n( $left ) <= self::n( $right );
+				case '>':
+					return self::n( $left ) > self::n( $right );
+				case '>=':
+					return self::n( $left ) >= self::n( $right );
+			}
+		}
 		if ( '===' === $operator || '!==' === $operator ) {
 			$equal = self::strictEq( $left, $right );
 			return '===' === $operator ? $equal : ! $equal; }

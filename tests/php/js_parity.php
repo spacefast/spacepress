@@ -52,6 +52,68 @@ $cases = array(
 		},
 	),
 	array( '"".repeat(Infinity)', fn () => Js::repeat( '', INF ) ),
+	// Every three-byte string of UTF-8 boundary bytes, and four-byte ones after a four-byte lead.
+	array(
+		'(() => { const b = [0x00, 0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf3, 0xf4, 0xf5, 0xff]; const text = require("crypto").createHash("sha256"), query = require("crypto").createHash("sha256"); const decoder = new TextDecoder(); const add = (bytes) => { text.update(decoder.decode(Uint8Array.from(bytes)) + "\n"); query.update(new URLSearchParams("v=" + bytes.map((x) => "%" + x.toString(16).padStart(2, "0")).join("")).get("v") + "\n"); }; for (const x of b) for (const y of b) for (const z of b) { add([x, y, z]); if (x >= 0xf0) for (const w of [0x41, 0x80, 0xbf, 0xf0]) add([x, y, z, w]); } return [text.digest("hex"), query.digest("hex")]; })()',
+		static function () {
+			$bytes = array_map( 'chr', array( 0x00, 0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf3, 0xf4, 0xf5, 0xff ) );
+			$text  = hash_init( 'sha256' );
+			$query = hash_init( 'sha256' );
+			$add   = static function ( string $input ) use ( $text, $query ): void {
+				hash_update( $text, \SpacePress\JsText::decode( $input ) . "\n" );
+				hash_update( $query, \SpacePress\QueryString::parse( 'v=%' . implode( '%', str_split( bin2hex( $input ), 2 ) ) )[0][1] . "\n" );
+			};
+			foreach ( $bytes as $x ) {
+				foreach ( $bytes as $y ) {
+					foreach ( $bytes as $z ) {
+						$add( $x . $y . $z );
+						if ( $x >= "\xF0" ) {
+							foreach ( array( 'A', "\x80", "\xBF", "\xF0" ) as $w ) {
+								$add( $x . $y . $z . $w );
+							}
+						}
+					}
+				}
+			}
+			return array( hash_final( $text ), hash_final( $query ) );
+		},
+	),
+	array(
+		'["a+b", "a%2Bb", "%", "%4", "%zz%41", "%%41", "%EF%BB%BFx", "%f0%9f%99%82+%C3", "é%c3%a9+", "%00"].map((x) => new URLSearchParams("v=" + x).get("v"))',
+		static fn () => array_map( static fn ( $x ) => \SpacePress\QueryString::parse( 'v=' . $x )[0][1], array( 'a+b', 'a%2Bb', '%', '%4', '%zz%41', '%%41', '%EF%BB%BFx', '%f0%9f%99%82+%C3', 'é%c3%a9+', '%00' ) ),
+	),
+	// Operators on two strings or two numbers, with integers past 2^53 rounded as JSON.parse rounds them.
+	array(
+		'(() => { const n = [0, -0, 1, 1.5, -2, NaN, Infinity, -Infinity, 2 ** 53, 9007199254740993, -9007199254740993, 9223372036854775807]; const s = ["", "0", "10", "9", "a", "é", "🙂"]; const out = []; for (const x of n) for (const y of n) out.push(x < y, x <= y, x > y, x >= y); for (const x of s) for (const y of s) out.push(x + y, x < y, x <= y, x > y, x >= y); out.push("1" + 2, 1 + "2", "3" < 20, null + "a", true > 0); return out; })()',
+		static function () {
+			$out = array();
+			foreach ( array(
+				array( 0, -0.0, 1, 1.5, -2, NAN, INF, -INF, 9007199254740992, 9007199254740993, -9007199254740993, PHP_INT_MAX ),
+				array( '', '0', '10', '9', 'a', 'é', '🙂' ),
+			) as $values ) {
+				foreach ( $values as $x ) {
+					foreach ( $values as $y ) {
+						if ( is_string( $x ) ) {
+							$out[] = Js::dynamicBinary( '+', $x, $y );
+						}
+						foreach ( array( '<', '<=', '>', '>=' ) as $operator ) {
+							$out[] = Js::dynamicBinary( $operator, $x, $y );
+						}
+					}
+				}
+			}
+			return array( ...$out, Js::dynamicBinary( '+', '1', 2 ), Js::dynamicBinary( '+', 1, '2' ), Js::dynamicBinary( '<', '3', 20 ), Js::dynamicBinary( '+', null, 'a' ), Js::dynamicBinary( '>', true, 0 ) );
+		},
+	),
+	// A typed read of an own property, whatever its value or name.
+	array(
+		'(() => { const o = {n: null, toString: 1, ["__proto__"]: 2, 7: "seven", u: undefined}; class C { get x() { return "accessor"; } } const c = new C(); Object.defineProperty(c, "x", {value: null, enumerable: true}); return [o.n, o.toString, o["__proto__"], o[7], typeof o.u, typeof o.missing, c.x]; })()',
+		static function () {
+			$o = new JsObject( array( 'n' => null, 'toString' => 1, '__proto__' => 2, 7 => 'seven', 'u' => Js::undefined() ) );
+			$c = new JsObject( array( 'x' => null ), new \SpacePress\JsClass( null, null, static function () {}, array(), array(), new JsObject(), accessors: array( 'x' => array( static fn () => 'accessor', null ) ) ) );
+			return array( Js::dataGet( $o, 'n' ), Js::dataGet( $o, 'toString' ), Js::dataGet( $o, '__proto__' ), Js::dataGet( $o, '7' ), Js::typeOf( Js::dataGet( $o, 'u' ) ), Js::typeOf( Js::dataGet( $o, 'missing' ) ), Js::dataGet( $c, 'x' ) );
+		},
+	),
 	array(
 		'[undefined, null, false, 0, -0, NaN, "", "0", 3].map(v => v ?? "fallback")',
 		fn () => array_map( static fn ( $v ) => Js::coalesce( $v, 'fallback' ), array( Js::undefined(), null, false, 0, -0.0, NAN, '', '0', 3 ) ),
@@ -2266,6 +2328,8 @@ $deviations = array_merge(
 			);
 		}, array( 'SyntaxError', 'SyntaxError', true, true ) ),
 		array( 'loose function comparison requiring source text is refused', fn () => Js::looseEq( static fn () => 1, '()=>1' ), array( '$err' => 'TypeError' ) ),
+		array( 'a typed read of an inherited name is refused', fn () => Js::dataGet( new JsObject( array( 'a' => null ) ), 'toString' ), array( '$err' => 'TypeError' ) ),
+		array( 'a typed read of a missing __proto__ is refused', fn () => Js::dataGet( new JsObject( array( 'a' => null ) ), '__proto__' ), array( '$err' => 'TypeError' ) ),
 		array( 'function string conversion is refused', fn () => Js::str( static fn () => 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'length' ), array( '$err' => 'TypeError' ) ),
 		array( 'function own properties are refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( static fn () => 1, 'length' ) ) ), array( '$err' => 'TypeError' ) ),
@@ -2312,4 +2376,27 @@ foreach ( $cases as $i => [$jsExpr, $php] ) {
 		echo "FAIL  $jsExpr\n      $reason\n";
 	}
 }
+
+/*
+ * The common cases must stay short. Each is timed against a reference that does more work, as the
+ * least of 25 short runs, so a busy machine slows both sides; the margins are several times wide.
+ */
+$least   = static function ( callable $f, int $calls ): int {
+	$best = PHP_INT_MAX;
+	for ( $run = 0; $run < 25; $run++ ) {
+		$start = hrtime( true );
+		for ( $i = 0; $i < $calls; $i++ ) {
+			$f();
+		}
+		$best = min( $best, hrtime( true ) - $start );
+	}
+	return $best;
+};
+$row     = new JsObject( array( 'dek' => null ) );
+$invalid = str_repeat( 'a', 60000 ) . "\xFF" . str_repeat( 'a', 60000 );
+$cost    = static fn ( callable $f, callable $reference, int $calls = 500 ): float => $least( $f, $calls ) / $least( $reference, $calls );
+check( 'a stored null is read in fewer steps than a dynamic read', $cost( static fn () => Js::dataGet( $row, 'dek' ), static fn () => Js::dynamicGet( $row, 'dek' ) ) < 1 );
+check( 'two integers are compared in fewer steps than an integer and a boolean', $cost( static fn () => Js::dynamicBinary( '>', 3, 0 ), static fn () => Js::dynamicBinary( '>', 3, false ) ) < 0.6 );
+check( 'two strings are joined in fewer steps than a string and null', $cost( static fn () => Js::dynamicBinary( '+', 'a', 'b' ), static fn () => Js::dynamicBinary( '+', 'a', null ) ) < 0.6 );
+check( 'invalid UTF-8 is repaired by mbstring, not byte by byte', $cost( static fn () => \SpacePress\JsText::decode( $invalid ), static fn () => mb_scrub( $invalid, 'UTF-8' ), 1 ) < 10 );
 finish( 'js_parity' );

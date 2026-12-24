@@ -565,8 +565,7 @@ final class RequestRules {
 		}
 		status_header( $status );
 		if ( ! isset( self::$headers['content-type'] ) ) {
-			header_remove( 'Content-Type' );
-			ini_set( 'default_mimetype', '' ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- Next.js sends no type for an answer without one.
+			self::untyped();
 		}
 		if ( 'HEAD' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) {
 			echo $answer['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The app's own answer.
@@ -710,11 +709,17 @@ final class RequestRules {
 		if ( 308 === $status ) {
 			header( 'Refresh: 0;url=' . $location );
 		}
-		header( 'Content-Type: text/plain; charset=utf-8' );
+		self::untyped();
 		if ( 'HEAD' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) {
 			echo $location; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Plain text.
 		}
 		exit;
+	}
+
+	/** Sends no Content-Type, as Next.js does for an answer that names none. PHP adds one otherwise. */
+	private static function untyped(): void {
+		ini_set( 'default_mimetype', '' ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- Only for this answer.
+		header_remove( 'Content-Type' );
 	}
 
 	private static function text( array $query ): string {

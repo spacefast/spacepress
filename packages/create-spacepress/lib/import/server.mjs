@@ -412,12 +412,14 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       const known = { 'next/link:default': 'NextLink', 'next/image:default': 'NextImage', '@tanstack/react-router:Link': 'RouterLink', '@tanstack/react-router:Outlet': 'Outlet', 'next/server:NextResponse': 'NextResponse', 'next/server:NextRequest': 'NextRequest', 'next/dynamic:default': 'dynamic' }[`${spec}:${name}`];
       if (specifier.importKind === 'type') continue;
       if (known) names[known] = local;
+      // The same two functions. What sets a cookie or reads one as a whole is refused by the compiler.
+      else if (spec === 'next/headers' && ['headers', 'cookies'].includes(name)) { (names.request ??= new Set()).add(local); head.push(`import { ${name === local ? name : `${name} as ${local}`} } from "spacepress/server";`); }
       else if (['next/navigation:notFound', 'next/navigation:redirect', 'next/navigation:permanentRedirect', '@tanstack/react-router:notFound', '@tanstack/react-router:redirect'].includes(`${spec}:${name}`)) names[name] = local;
       else if (/^next\/font\/(google|local)$/.test(spec) || /^geist\/font/.test(spec)) (names.fonts ??= new Map()).set(local, spec.startsWith('geist') ? { geist: local } : { family: name === 'default' ? null : name.replaceAll('_', ' ') });
       else if (['HeadContent', 'Scripts', 'ScrollRestoration', 'TanStackRouterDevtools', 'TanStackRouterDevtoolsPanel'].includes(name)) (names.empty ??= new Set()).add(local);
       else if (api.once?.names.has(local) && onceMoved()) continue;
       else if (['createFileRoute', 'createRootRoute', 'createRootRouteWithContext', 'createServerFn'].includes(name)) names[name] = local;
-      else block(node, `${name ?? spec} from ${spec} has no automatic SpacePress equivalent${spec === 'next/headers' ? '. A page reads the visitor from its `user` prop, and a route handler reads request.headers' : ''}`);
+      else block(node, `${name ?? spec} from ${spec} has no automatic SpacePress equivalent${spec === 'next/headers' ? '. Visitors see published content only, and drafts are previewed in WordPress' : ''}`);
     }
   }
 
@@ -600,6 +602,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     const [parent] = ancestors;
     if (dropped.has(node)) return false;
     environment(node, text, edits, block, PRODUCTION);
+    // They answer right away here, and Next.js gives a promise.
+    if (node.type === 'AwaitExpression' && unwrap(node.argument).type === 'CallExpression' && names.request?.has(unwrap(node.argument).callee.name)) edits.replace(node.start, node.argument.start, '');
     if (node.type === 'Identifier' && settings.has(node.name) && !(parent?.type === 'MemberExpression' && parent.property === node) && !(parent?.type === 'ObjectProperty' && parent.key === node)) {
       const init = settings.get(node.name);
       const code = text.slice(init.start, init.end).replace(/process\.env\.NEXT_PUBLIC_(\w+)/, (_, name) => { plan.env.add(`NEXT_PUBLIC_${name} → PUBLIC_${name}`); return `process.env.PUBLIC_${name}`; }).replace(/process\.env\.NODE_ENV\b/, PRODUCTION);

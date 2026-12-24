@@ -11,6 +11,9 @@ import { importedNames, simpleStatements } from './simple.mjs';
 import { planPages, writeStatic } from './pages.mjs';
 import { declared, uses } from './scope.mjs';
 import { claimRoute } from './claim.mjs';
+import { isProxy, proxyFile } from './proxy.mjs';
+import { writeScripts } from './serverjs.mjs';
+import { nextFolders } from './starts.mjs';
 import { island, serverModule } from './server.mjs';
 import { relativeImport } from './project.mjs';
 import { nextMetadata, paramsType, requestBody, rootLayout, stripDocument, tanstackMetadata } from './route.mjs';
@@ -70,7 +73,13 @@ export function planNext(plan) {
     return !rest.length && item?.id?.name === 'register' && isFunction(fn) && !fn.params.length && fn.body.type === 'BlockStatement' && fn.body.body.length > 0
       && imports.every((one) => !one.target && /^(@vercel\/otel|@opentelemetry\/.+)$/.test(one.source)) && simpleStatements(fn.body.body, importedNames(imports));
   };
-  for (const file of project.files) if (/^(src\/)?instrumentation\.[cm]?[jt]s$/.test(file) && telemetry(file)) { plan.moved.add(file); plan.note(file, 'left out: it only sets up OpenTelemetry for the Next.js server, which no longer runs'); } else if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'this file runs before every request and may protect pages. Replace it with `export const access` in the layouts it guards, then delete it');
+  const proxies = [];
+  const under = nextFolders(project).includes('src');
+  for (const file of project.files) if (/^(src\/)?instrumentation\.[cm]?[jt]s$/.test(file) && telemetry(file)) { plan.moved.add(file); plan.note(file, 'left out: it only sets up OpenTelemetry for the Next.js server, which no longer runs'); } else if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) { if (!/instrumentation/.test(file) && !under && isProxy(file)) proxies.push(file); else plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'the importer can\'t tell whether Next.js runs this file before every request. Name it proxy.ts beside app/, or delete it'); }
+  // Next.js reads the one beside app/ or pages/.
+  const beside = (file) => file.startsWith('src/') === (entries.length ? app : pagesDir).startsWith('src/');
+  for (const file of proxies) if (proxies.length > 1 || !beside(file)) plan.block(file, 'Next.js runs only one file before every request, beside app/. Keep that one, and delete the other');
+  if (proxies.length === 1 && beside(proxies[0])) { proxyFile(plan, proxies[0]); if (!pages.length) writeScripts(plan); }
   // Runs in the browser before every page.
   for (const file of project.files) if (/^(src\/)?instrumentation-client\.[jt]sx?$/.test(file)) plan.block(file, 'this code runs in the browser before every page, and has no automatic equivalent. Move it into a component in the root layout, then delete it');
   if (pages.length) planPages(plan, pages, markdown);

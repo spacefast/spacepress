@@ -4,7 +4,9 @@
 import { isFunction, keyOf, references, tagName, unwrap, walk } from './ast.mjs';
 import { isScript } from './project.mjs';
 
-const QUIET = /^(react|clsx|classnames|tailwind-merge|class-variance-authority|next\/font\/\w+|geist\/font.*|(node:)?(path|url|util))$/;
+// Reading a request does nothing by itself: a layout that could act on it, by a redirect, an error or by leaving its
+// children out, is refused for that.
+const QUIET = /^(react|next\/headers|clsx|classnames|tailwind-merge|class-variance-authority|next\/font\/\w+|geist\/font.*|(node:)?(path|url|util))$/;
 const QUIET_NAMES = /^(use[A-Z]\w*|create(FileRoute|RootRoute|RootRouteWithContext|ServerFn)|Link|Outlet|HeadContent|Scripts|ScrollRestoration)$/;
 const nameOf = (statement) => (statement.declaration ?? statement).id?.name;
 const declares = (statement, name) => nameOf(statement) === name || (statement.declaration ?? statement).declarations?.some((part) => references(part.id).has(name));

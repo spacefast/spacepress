@@ -72,6 +72,11 @@ final class AppRouter {
 			return;
 		}
 		self::$instance = new self( $plugin, $app );
+		// WordPress puts a backslash before a quote in the address once plugins have loaded.
+		if ( is_string( $_SERVER['REQUEST_URI'] ?? null ) ) {
+			$parts                  = explode( '?', $_SERVER['REQUEST_URI'], 2 ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only escaped further.
+			$_SERVER['REQUEST_URI'] = implode( '?', array( str_replace( "'", '%27', $parts[0] ), ...array_slice( $parts, 1 ) ) );
+		}
 		// First, as nothing may read the request before its rules have changed or answered it.
 		RequestRules::run( $plugin, self::$instance );
 		self::$instance->refuse_navigation();

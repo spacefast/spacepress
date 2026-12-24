@@ -31,13 +31,13 @@ const reasons = (state) => state.blocks.map(({ at, reason }) => `${at} ${reason}
 test('request guards and server settings are refused, never dropped', async (t) => {
   const page = 'export default function Page() { return <p>Hi</p>; }';
   for (const [files, expected] of [
-    [{ 'middleware.ts': 'export function middleware() {}' }, /middleware\.ts this file runs before every request/],
-    [{ 'proxy.ts': 'export function proxy() {}' }, /proxy\.ts this file runs before every request/],
+    [{ 'middleware.ts': 'export function guard() {}' }, /middleware\.ts Next\.js runs the function this file exports as `middleware`/],
+    [{ 'proxy.ts': 'export function middleware() {}' }, /proxy\.ts Next\.js runs the function this file exports as `proxy`/],
     [{ 'next.config.mjs': 'export default { async headers() { return (await fetch("https://rules.test")).json(); } };' }, /`headers` can't be read/],
     [{ 'next.config.mjs': 'export default { i18n: { locales: ["en"] } };' }, /`i18n` changes how requests are answered/],
     [{ 'next.config.mjs': 'import wrap from "x"; export default wrap({});' }, /built by a function or a plugin/],
     [{ 'app/@modal/page.tsx': page }, /parallel and intercepted routes/],
-    [{ 'app/page.tsx': 'import { cookies } from "next/headers"; export default async function Page() { const jar = await cookies(); return <p>{jar.get("a")?.value}</p>; }' }, /app\/page\.tsx:1 cookies from next\/headers/],
+    [{ 'app/page.tsx': 'import { draftMode } from "next/headers"; export default async function Page() { const draft = await draftMode(); return <p>{String(draft.isEnabled)}</p>; }' }, /app\/page\.tsx:1 draftMode from next\/headers/],
     [{ 'app/actions.ts': '"use server"; export async function save() {}', 'app/form.tsx': '"use client"; import { save } from "./actions"; export function Form() { return <form action={save} />; }', 'app/page.tsx': 'import { Form } from "./form"; export default function Page() { return <Form />; }' }, /app\/actions\.ts:1 browser code calls this "use server" module/],
   ]) {
     const state = plan(await app(t, { 'app/page.tsx': page, ...files }));
@@ -99,11 +99,11 @@ test('metadata keeps its meaning, and what has no field is reported', async (t) 
 });
 
 test('the command changes nothing when it refuses, and says what to do', async (t) => {
-  const directory = await app(t, { 'app/page.tsx': 'export default function Page() { return <p>Hi</p>; }', 'middleware.ts': 'export function middleware() {}' });
+  const directory = await app(t, { 'app/page.tsx': 'export default function Page() { return <p>Hi</p>; }', 'instrumentation.ts': 'export function register() { start(); }' });
   const before = (await readdir(directory, { recursive: true })).sort();
   const env = { ...process.env, SP_BIN: process.execPath };
   await assert.rejects(exec(process.execPath, [command, '--import', directory], { env }), (error) => error.code === 1 && /--allow-dirty/.test(error.stderr));
-  await assert.rejects(exec(process.execPath, [command, '--import', directory, '--allow-dirty'], { env }), (error) => error.code === 2 && /Nothing was changed/.test(error.stdout) && /middleware\.ts/.test(error.stdout));
+  await assert.rejects(exec(process.execPath, [command, '--import', directory, '--allow-dirty'], { env }), (error) => error.code === 2 && /Nothing was changed/.test(error.stdout) && /instrumentation\.ts/.test(error.stdout));
   await assert.rejects(exec(process.execPath, [command, '--import', directory, '--allow-dirty', '--json'], { env }), (error) => JSON.parse(error.stdout).status === 'refused');
   assert.deepEqual((await readdir(directory, { recursive: true })).sort(), before);
   assert.match(await readFile(join(directory, 'package.json'), 'utf8'), /"next"/);
@@ -124,7 +124,7 @@ test('access checks that would stop running are refused', async (t) => {
   await refuses(t, { 'app/page.tsx': `import { only } from "./only"; const _ = only();\n${page}`, 'app/only.ts': 'export function only() { return 1; }' }, /page\.tsx:1 this code runs when the file loads/);
   await refuses(t, { 'app/page.tsx': 'export default function Page() { async function save() { "use server"; } return <form action={save} />; }' }, /server action/);
   for (const files of [
-    { 'middleware.tsx': 'export function middleware() {}' }, { 'src/middleware.page.ts': 'export function middleware() {}' },
+    { 'src/middleware.page.ts': 'export function middleware() {}' },
     { 'next.config.js': 'const c = {}; c.headers = async () => []; module.exports = c;' }, { 'next.config.js': 'module.exports = { pageExtensions: ["page.tsx"] };' },
     { 'vercel.json': '{"headers":[]}' }, { 'public/_headers': '/*' }, { 'vercel.ts': 'export const config = {};' },
   ]) await refuses(t, { 'app/page.tsx': page, ...files }, /before every request|changes itself|pageExtensions|won't apply/);
@@ -553,6 +553,54 @@ test('robots rules count only where the page surely shows them', async (t) => {
   const loader = (more = '') => `import Page, { posts } from "./index"; export default function Q({ n }) { return <p>{n}</p>; } export async function getStaticProps() { ${more} return { props: { n: posts.length } }; }`;
   assert.equal(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader() })), '');
   assert.match(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader().replace('<p>{n}</p>', '<Page />') })), /only be added by JavaScript/);
+});
+
+test('middleware.ts and proxy.ts keep their code and run before every address their matcher fits', async (t) => {
+  const code = 'import { NextResponse as Reply, type NextRequest } from "next/server"; import { closed } from "./lib/closed"; export function NAME(request: NextRequest) { if (closed(request.nextUrl.pathname) && !request.cookies.has("session")) return Reply.redirect(new URL("/login", request.url)); return Reply.next(); }';
+  const lib = { 'app/page.tsx': page, 'lib/closed.ts': 'const paths = ["/admin"]; export const closed = (path: string): boolean => paths.some((one) => path.startsWith(one));' };
+  for (const [file, name] of [['middleware.ts', 'middleware'], ['proxy.ts', 'proxy']]) {
+    const state = plan(await app(t, { ...lib, [file]: `${code.replace('NAME', name)} export const config = { runtime: "nodejs", matcher: ["/((?!api).*)", { source: "/admin/:path*", missing: [{ type: "header", key: "next-router-prefetch" }] }] };` }));
+    assert.deepEqual(state.blocks, [], file);
+    const out = state.files.get('sp/app/proxy.ts');
+    assert.match(out, new RegExp(`import \\{ ${name} as run, loadFile\\d as load \\} from "\\.\\./components/data/${name}\\.js"`));
+    assert.match(out, /export const matcher = \[\n {2}"\/\(\(\?!api\)\.\*\)",\n {2}\{\n {4}"source": "\/admin\/:path\*",\n {4}"missing"/);
+    assert.match(state.files.get(`sp/components/data/${name}.js`), /import \{ NextResponse as Reply \} from "\.\/next-proxy\.js";[\s\S]*request\.cookies\.has\("session"\)/);
+  }
+  assert.doesNotMatch(plan(await app(t, { ...lib, 'proxy.ts': code.replace('NAME', 'proxy') })).files.get('sp/app/proxy.ts'), /matcher/);
+  // `export { proxy }` and a default export beside it: Next.js runs the one named after the file.
+  assert.match(plan(await app(t, { ...lib, 'proxy.ts': `${code.replace('function NAME', 'default function other')} function proxy() {} export { proxy };`.replace('export export', 'export') })).files.get('sp/app/proxy.ts'), /import \{ proxy as run/);
+});
+
+test('a proxy that can\'t run before everything it guards is refused', async (t) => {
+  const run = (body, more = '') => `import { NextResponse } from "next/server"; export function proxy(request: any, event: any) { ${body} } ${more}`;
+  const check = 'if (!request.cookies.has("a")) return new NextResponse("no", { status: 401 });';
+  for (const [files, expected] of [
+    [{ 'proxy.ts': run('if (request.ip !== "1.1.1.1") return new NextResponse("no", { status: 403 });') }, /proxy\.ts:1 sp\/app\/proxy\.ts has no `ip` on its request/],
+    [{ 'proxy.ts': run('const { geo } = request; if (geo) return new NextResponse("no", { status: 403 });') }, /has no `geo` on its request/],
+    [{ 'proxy.ts': run('', 'export const config = { matcher: process.env.ONLY };') }, /can't read `settings` in this config|can't read `matcher`/],
+    [{ 'proxy.ts': run('', 'export const config = { matcher: ["/a"], other: true };') }, /can't read `other` in this config/],
+    [{ 'proxy.ts': run('', 'const config = { matcher: "/a" }; export { config };') }, /can't read `settings` in this config/],
+    [{ 'proxy.ts': run(''), 'middleware.ts': run('').replace('proxy', 'middleware') }, /Next\.js runs only one file/],
+    [{ 'src/proxy.ts': run(check) }, /beside app\//],
+    [{ 'proxy.ts': 'import { userAgent } from "next/server"; export function proxy(request: any) { if (userAgent(request).isBot) return new Response("no"); }' }, /userAgent from next\/server has no equivalent/],
+    [{ 'proxy.ts': 'import auth from "next-auth"; export default auth;' }, /finds neither|next-auth|can't tell what/],
+    // WordPress also serves this one at an address of its own.
+    [{ 'proxy.ts': run(check), 'public/prices.pdf': 'x' }, /public\/prices\.pdf proxy\.ts runs before this file/],
+  ]) await refuses(t, { 'app/page.tsx': page, ...files }, expected);
+  const open = { 'app/page.tsx': page, 'public/prices.pdf': 'x', 'public/logo.svg': '<svg/>' };
+  assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run(check, 'export const config = { matcher: ["/((?!.*\\\\.pdf$).*)"] };') })).blocks, []);
+  // One that only adds to the request hides nothing.
+  assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run('return NextResponse.next();') })).blocks, []);
+});
+
+test('headers() and cookies() from next/headers read the request in pages and shared files', async (t) => {
+  const state = plan(await app(t, {
+    'lib/visitor.ts': 'import { headers as sent } from "next/headers"; export async function visitor() { return (await sent()).get("x-visitor"); }',
+    'app/page.tsx': 'import { cookies } from "next/headers"; import { visitor } from "../lib/visitor"; export default async function Page() { const jar = await cookies(); return <p>{jar.get("a")?.value}{await visitor()}</p>; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('sp/app/page.tsx'), /import \{ cookies \} from "spacepress\/server";[\s\S]*const jar = cookies\(\);/);
+  assert.match(state.files.get('sp/components/lib/visitor.ts'), /import \{ headers as sent \} from "spacepress\/server";[\s\S]*return \(sent\(\)\)\.get\("x-visitor"\)/);
 });
 
 const written = (state) => state.files.get('spacepress.config.ts');

@@ -492,7 +492,8 @@ final class KeyObject implements Dispatch, \Stringable {
 
 	private static function fromNative( string $type, \OpenSSLAsymmetricKey $key ): self {
 		$details = openssl_pkey_get_details( $key );
-		if ( OPENSSL_KEYTYPE_ED25519 === ( $details['type'] ?? null ) ) {
+		// PHP built with OpenSSL 1.1.1 has no such constant.
+		if ( defined( 'OPENSSL_KEYTYPE_ED25519' ) && OPENSSL_KEYTYPE_ED25519 === ( $details['type'] ?? null ) ) {
 			return new self( $type, 'ed25519', $details['ed25519'][ 'private' === $type ? 'priv_key' : 'pub_key' ] );
 		}
 		$algorithm = match ( $details['type'] ?? null ) {

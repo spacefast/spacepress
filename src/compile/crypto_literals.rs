@@ -137,8 +137,10 @@ pub(super) fn node(f: &str, args: &[ArrEl]) -> Result<()> {
         "createHash" | "createHmac" | "hash" | "hkdf" | "hkdfSync" => hash(arg(args, 0)),
         "pbkdf2" | "pbkdf2Sync" => hash(arg(args, 4)),
         "createSign" | "createVerify" | "sign" | "verify" => openssl_digest(arg(args, 0)),
-        // Another padding ignores the digest.
-        "publicEncrypt" | "privateDecrypt" if option(arg(args, 0), "padding").is_none() => {
+        // Another padding than OAEP, which is 4 and the default, ignores the digest.
+        "publicEncrypt" | "privateDecrypt"
+            if option(arg(args, 0), "padding").is_none_or(|e| matches!(e.kind, ExprKind::Num(4.0))) =>
+        {
             openssl_digest(option(arg(args, 0), "oaepHash"))
         }
         "createCipheriv" | "createDecipheriv" => {
@@ -182,18 +184,23 @@ fn key_pair(kind: Option<&Expr>, options: Option<&Expr>) -> Result<()> {
     }
 }
 
-/// A GCM tag length in units of `1 / unit` bytes: Node counts bytes, Web Crypto counts bits.
+/// A GCM tag length in units of `1 / unit` bytes: Node counts bytes, Web Crypto counts bits and drops a
+/// fraction.
 fn tag_length(value: Option<&Expr>, unit: f64) -> Result<()> {
     match value {
         Some(Expr {
             kind: ExprKind::Num(n),
             span,
             ..
-        }) if ![4.0, 8.0, 12.0, 13.0, 14.0, 15.0, 16.0].contains(&(n / unit)) => err_help(
-            *span,
-            format!("{n} is not a valid AES-GCM tag length"),
-            format!("use {}", 16.0 * unit),
-        ),
+        }) if ![4.0, 8.0, 12.0, 13.0, 14.0, 15.0, 16.0]
+            .contains(&(if unit == 8.0 { n.trunc() / unit } else { *n })) =>
+        {
+            err_help(
+                *span,
+                format!("{n} is not a valid AES-GCM tag length"),
+                format!("use {}", 16.0 * unit),
+            )
+        }
         _ => Ok(()),
     }
 }

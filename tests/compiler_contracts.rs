@@ -2630,13 +2630,13 @@ fn crypto_literals_that_always_fail_are_build_hints() {
     let project = |calls: &[&str]| {
         let lines: String = calls
             .iter()
-            .map(|call| format!("    try {{ {call}; }} catch {{ failed += 1; }}\n"))
+            .map(|call| format!("    try {{ {call}; }} catch (e) {{ failed.push((e as Error).message); }}\n"))
             .collect();
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("spacepress.config.ts"),
             format!(
-                "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as c from 'node:crypto';\nexport default defineConfig({{ name: 'crypto-literals' }});\nexport const probe = mutation({{}}, async () => {{ const k = Buffer.alloc(32); let failed = 0;\n{lines}    return failed;\n}});\n"
+                "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as c from 'node:crypto';\nexport default defineConfig({{ name: 'crypto-literals' }});\nexport const probe = mutation({{}}, async () => {{ const k = Buffer.alloc(32); const failed: string[] = [];\n{lines}    return failed;\n}});\n"
             ),
         )
         .unwrap();
@@ -2663,6 +2663,10 @@ fn crypto_literals_that_always_fail_are_build_hints() {
             "no digest `sha265`",
         ),
         (
+            "c.publicEncrypt({ key: 'key', padding: 4, oaepHash: 'sha265' }, k)",
+            "no digest `sha265`",
+        ),
+        (
             "c.generateKeyPairSync('ec', { namedCurve: 'secp256k1' })",
             "no EC curve `secp256k1`",
         ),
@@ -2683,7 +2687,7 @@ fn crypto_literals_that_always_fail_are_build_hints() {
             "no Web Crypto digest `SHA265`",
         ),
         (
-            "await crypto.subtle.encrypt({ name: 'AES-GCM', iv: k, tagLength: 16 }, k, k)",
+            "await crypto.subtle.encrypt({ name: 'AES-GCM', iv: k, tagLength: 16 }, await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['encrypt']), k)",
             "16 is not a valid AES-GCM tag length",
         ),
         (
@@ -2725,7 +2729,13 @@ fn crypto_literals_that_always_fail_are_build_hints() {
     }
     // The runtime still refuses every one of them.
     let content = failing.path().join("sp/dist/wp-content");
-    assert_eq!(run_probe(&content, "crypto-literals", ANONYMOUS), cases.len());
+    let refused = run_probe(&content, "crypto-literals", ANONYMOUS);
+    assert_eq!(refused.as_array().unwrap().len(), cases.len(), "{refused}");
+    let tag = cases
+        .iter()
+        .position(|(call, _)| call.contains("tagLength: 16"))
+        .unwrap();
+    assert_eq!(refused[tag], "Invalid AES-GCM tag length", "{refused}");
 
     let accepted = project(&[
         "c.createHash('RSA-SHA256'); c.createHash('sha2-512'); c.createSign('sha256WithRSAEncryption'); c.createSign('ripemd160')",
@@ -2733,6 +2743,7 @@ fn crypto_literals_that_always_fail_are_build_hints() {
         // Options the operation ignores.
         "c.createCipheriv('aes-256-cbc', k, k, { authTagLength: 7 }); c.publicEncrypt({ key: 'key', padding: 1, oaepHash: 'sha265' }, k)",
         "await crypto.subtle.sign({ name: 'HMAC', hash: 'SHA265' }, k, k)",
+        "await crypto.subtle.encrypt({ name: 'AES-GCM', iv: k, tagLength: 128.5 }, k, k)",
         "await crypto.subtle.digest({ name: 'sha-256' }, k); await crypto.subtle.generateKey({ name: 'hmac', hash: { name: 'SHA-1' } }, true, ['sign'])",
     ]);
     assert_eq!(hints(accepted.path()), Vec::<String>::new());

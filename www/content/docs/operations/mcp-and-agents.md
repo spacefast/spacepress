@@ -44,7 +44,7 @@ In Claude Code, add `@AGENTS.md` to `CLAUDE.md` to include the project's instruc
 
 ## Check the agent's work
 
-Run `npx spacepress check --json` after an edit. Check `ok`, then use the file and line in each diagnostic to correct the source. If a lint warning suggests an automatic fix, run `npx spacepress check --fix` and review the diff. For example, the `capital_P_dangit` rule changes "Wordpress" to "WordPress" in a heading.
+Run `npx spacepress check --json` after an edit. Check `ok`, then use the file and line in each diagnostic to correct the source.
 
 Run `npx spacepress dev --detach` to start WordPress in the background. Ask the agent to test a real page and report its URL. Use `npx spacepress dev status --json` for the latest build result and `npx spacepress dev stop` to stop the site.
 
@@ -56,7 +56,7 @@ Run `npx spacepress dev --detach` to start WordPress in the background. Ask the 
 | `spacepress-add-page`       | Writing `sp/app/**/page.tsx`, `layout.tsx`, dynamic segments, or custom `route.ts` endpoints                      |
 | `spacepress-write-action`   | Adding typed `query()` and `mutation()` server functions and retryable Action Scheduler `job()` queues                     |
 | `spacepress-dev-site`       | Starting, inspecting, querying, or stopping the local WordPress + SQLite dev site                                         |
-| `spacepress-fix-diagnostic` | Reading `spacepress check --json` diagnostics and fixing TS-to-PHP compiler errors or lint warnings                        |
+| `spacepress-fix-diagnostic` | Reading `spacepress check --json` diagnostics and fixing TS-to-PHP compiler errors                                         |
 | `spacepress-woocommerce`    | Scaffolding and configuring `store()`, `product()`, shipping zones, orders, and optimistic cart hooks                      |
 | `spacepress-markdown-sync`  | Configuring `sync: "content/**/*.md"`, UIDs, `spacepress sync`, conflict resolution, and GitHub sync                       |
 | `spacepress-security-audit` | Auditing `.access()` rules, field-level leaks, visitor-scoped and system database reads, route `access` rules, and Abilities flags |

@@ -107,7 +107,7 @@ fn section(project: &Value) -> String {
          - Share validation with a plain object like `{{ title: tasks.title }}` and pass the map as `input` to `query` or `mutation`. Let the handler infer its second parameter. Use `f.infer<typeof inputFields>` for validated values and `f.input<typeof inputFields>` for callers. Select only fields the caller controls and set action access separately.\n\
          - Use `.column(\"old_name\")` when renaming a field and `storageName: \"old_table\"` when renaming a table export to keep its physical SQL name.\n\
          - Set explicit `access` rules on kinds, server functions, pages, and routes (`export const access = ...`). Use `db.<kind>.*` for visitor-scoped queries (`db.system.<kind>.*` only when intentionally bypassing access) and `destructive: true` on mutations that perform destructive work.\n\
-         - Run `spacepress check` after every edit to `spacepress.config.ts` or {check_scope} (`spacepress check --fix` applies lint fixes such as `capital_P_dangit`).\n\
+         - Run `spacepress check` after every edit to `spacepress.config.ts` or {check_scope}.\n\
          - Never edit `{generated_dir}/` or `{dist_dir}/`: `spacepress build` writes them. Run `spacepress generate` to recreate local types and clients.\n\
          - Look an API up before using it: the `docs_search` and `docs_read` tools of the `spacepress` MCP server \
          (`.mcp.json`) answer from the documentation this compiler was built with.\n\

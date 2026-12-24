@@ -5,7 +5,7 @@ import { fileView, diffView, mountEditor } from "./highlight.js";
 import { Editor } from "@pierre/diffs/edit";
 import { migrationInputs } from "../lib/blueprint.ts";
 import { loadCompiler } from "./compiler-shared.js";
-import { applyFixes, copyWithFeedback, el, inlineAnnotation, inlineMarks, openapiOf, showAnnotations, trimBlankLines, wireSplitDivider } from "./widgets-shared.js";
+import { copyWithFeedback, el, inlineAnnotation, inlineMarks, openapiOf, showAnnotations, trimBlankLines, wireSplitDivider } from "./widgets-shared.js";
 
 const fileOptions = { themeType: "dark", overflow: "scroll" };
 
@@ -164,8 +164,6 @@ class Sandbox extends HTMLElement {
     this.problems = el("ul", { className: "sp-sb-problems", hidden: true });
     this.problems.setAttribute("role", "alert");
 
-    this.warningsEl = el("ul", { className: "sp-sb-warnings", hidden: true });
-    this.warningsEl.setAttribute("role", "status");
 
     const sourcePane = el("div", { className: "sp-sb-pane sp-sb-source" });
     const sourceHead = el("div", { className: "sp-sb-pane-bar" },
@@ -215,7 +213,7 @@ class Sandbox extends HTMLElement {
 
     const body = el("div", { className: "sp-sb-grid" }, sourcePane, divider, outPane);
     wireSplitDivider(body, divider, 920);
-    this.uiRoot.append(header, this.descBar, this.problems, this.warningsEl, body);
+    this.uiRoot.append(header, this.descBar, this.problems, body);
     this.classList.add("sp-sb-ready");
   }
 
@@ -246,14 +244,12 @@ class Sandbox extends HTMLElement {
     this.compileCurrent(true);
   }
 
-  applyInlineDiagnostics(diagnostics, lintWarnings) {
+  applyInlineDiagnostics(diagnostics) {
     const preset = this.presets[this.activePreset];
     const { markers, annotations, otherDiagnostics } = inlineMarks({
       diagnostics,
-      lintWarnings,
       text: this.currentCode,
       diagnosticHere: (d) => d.location && (!d.location.file || d.location.file === preset.file),
-      warningHere: (w) => w.file === preset.file,
     });
     if (this.editor) {
       try { this.editor.setMarkers(markers); } catch {}
@@ -277,7 +273,7 @@ class Sandbox extends HTMLElement {
       ...fileOptions,
       overflow: "wrap",
       disableFileHeader: true,
-      renderAnnotation: (annotation) => inlineAnnotation(annotation, (w) => this.applyLintFixes([w])),
+      renderAnnotation: inlineAnnotation,
     });
     this.pendingMarkers = null;
     const active = document.activeElement;
@@ -303,7 +299,7 @@ class Sandbox extends HTMLElement {
   setStatus(state, text) {
     this.statusBadge.dataset.state = state;
     this.statusBadge.textContent = text;
-    const clickable = state === "error" || state === "warn";
+    const clickable = state === "error";
     this.statusBadge.disabled = !clickable;
     this.statusBadge.classList.toggle("is-clickable", clickable);
     this.statusBadge.title = clickable && this.compiler ? "Jump to diagnostic" : "";
@@ -396,10 +392,8 @@ class Sandbox extends HTMLElement {
     this.dataset.ready = "";
     this.problems.replaceChildren();
     this.problems.hidden = true;
-    this.warningsEl.replaceChildren();
-    this.warningsEl.hidden = true;
     if (!result.check.ok || !result.output) {
-      const unlocated = this.applyInlineDiagnostics(result.check.diagnostics, []);
+      const unlocated = this.applyInlineDiagnostics(result.check.diagnostics);
       if (unlocated.length > 0) {
         this.problems.hidden = false;
         for (const d of unlocated) {
@@ -414,8 +408,7 @@ class Sandbox extends HTMLElement {
       return;
     }
 
-    const lintWarnings = result.output.lintWarnings ?? [];
-    this.applyInlineDiagnostics([], lintWarnings);
+    this.applyInlineDiagnostics([]);
 
     const nextOutputs = this.extractOutputs(result.output);
     const isReset = this.resetOnBuild;
@@ -436,25 +429,10 @@ class Sandbox extends HTMLElement {
     }
 
     const ms = Math.max(1, Math.round(performance.now() - started));
-    if (lintWarnings.length > 0) {
-      this.setStatus("warn", `Compiled in ${ms} ms · ${lintWarnings.length} warning${lintWarnings.length === 1 ? "" : "s"}`);
-    } else {
-      this.setStatus("ok", `Compiled in ${ms} ms · ${keys.length} outputs`);
-    }
+    this.setStatus("ok", `Compiled in ${ms} ms · ${keys.length} outputs`);
     this.updateDiffState();
     this.renderOutputTabs();
     this.renderOutput();
-  }
-
-  applyLintFixes(warnings) {
-    const preset = this.presets[this.activePreset];
-    const next = applyFixes(this.currentCode, warnings.filter((w) => w.file === preset.file));
-    if (next !== this.currentCode) {
-      this.currentCode = next;
-      this.updateResetState();
-      this.renderSourceEditor();
-      this.compileCurrent(false);
-    }
   }
 
   renderOutputTabs() {

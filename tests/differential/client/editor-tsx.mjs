@@ -70,7 +70,7 @@ try {
   // Text a component computes says so where it was clicked.
   await canvas.locator("main small").click();
   const note = editor.locator(".sp-inline-note");
-  assert.equal(await note.innerText(), "This text is set in the page’s code.");
+  assert.equal(await note.innerText(), "The code works out this text, so it can’t be edited here.");
   await heading.click();
   await note.waitFor({ state: "detached" });
 

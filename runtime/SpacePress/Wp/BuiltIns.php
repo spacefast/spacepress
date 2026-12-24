@@ -232,8 +232,9 @@ final class BuiltIns {
 			}
 			if ( $look ) {
 				// A change of locale registers the taxonomy for `post` alone again: ask the types as well.
+				// WordPress takes any value a plugin gives for a type's taxonomies.
 				self::$shared[ $kind ] = array() !== array_diff( $taxonomy->object_type, array( 'post' ) )
-					|| array_any( get_post_types( array(), 'objects' ), static fn ( \WP_Post_Type $type ): bool => 'post' !== $type->name && in_array( $name, $type->taxonomies, true ) );
+					|| array_any( get_post_types( array(), 'objects' ), static fn ( \WP_Post_Type $type ): bool => 'post' !== $type->name && in_array( $name, (array) $type->taxonomies, true ) );
 			}
 			if ( self::on( $schema, $kind ) ) {
 				continue;

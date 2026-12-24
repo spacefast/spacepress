@@ -988,7 +988,8 @@ final class Plugin {
 		}
 		$applied = $this->migrator()->migrate();
 		NativePosts::adopt( $this );
-		BuiltIns::decide( $this->schema, existing: false !== get_option( $this->schema_option() ) );
+		$existing = false !== get_option( $this->schema_option() );
+		BuiltIns::decide( $this->schema, $existing );
 		if ( ( $compiled = \SpacePress\RuntimeSchema\Loader::compiled() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			// `runtimeSchema`: runtime changes are checked against the fields of every build that ran here.
 			\SpacePress\RuntimeSchema\Loader::rememberDeclared( $compiled );

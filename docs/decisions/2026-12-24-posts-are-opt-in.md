@@ -37,5 +37,6 @@ hidden posts. A site installed in another language may not be recognized as unto
 the safe mistake: showing a sample does less harm than hiding someone's writing.
 
 A rollback to 1.0 can't mark the answer, so posts written there are hidden after the next upgrade, and `spacepress doctor`
-reports them. While posts are off, a Categories block still links to archives that answer 404, and core's REST API refuses
+reports them. The same goes for a post written on a managed host after it prepared a build without posts and before that
+build went live: it shows again after the next deploy of a new build. While posts are off, a Categories block still links to archives that answer 404, and core's REST API refuses
 a visitor files attached to a hidden post.

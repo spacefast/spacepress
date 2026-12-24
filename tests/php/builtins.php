@@ -15,6 +15,7 @@ require __DIR__ . '/wp.php';
 $plugin = <<<'MU'
 <?php
 add_action( 'init', static function (): void {
+	register_post_type( 'odd', array( 'taxonomies' => '' ) );
 	add_feed( 'products', static function (): void { echo 'PRODUCTS'; } );
 	if ( get_option( 'test_recipes' ) ) { register_post_type( 'recipe', array( 'public' => true, 'show_in_rest' => true, 'taxonomies' => array( 'category' ) ) ); }
 } );

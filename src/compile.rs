@@ -734,6 +734,8 @@ pub struct Compiler<'a, 'p> {
     pub abilities: crate::wordpress::abilities::Catalog,
     /// What the compiled code uses from WordPress, in source order (see [`Compiler::use_wordpress`]).
     pub wordpress_uses: Vec<WordPressUse>,
+    /// Advice about working code, with its place (`Extracted::hints`).
+    pub hints: Vec<(Span, String)>,
     /// `(table, column)` pairs a compiled `where` or `orderBy` names: candidates for an index (spec §2.9).
     pub queried: std::collections::BTreeSet<(String, String)>,
     /// The plugin whose root is compiling, and its name; `None` for the app's own code.
@@ -932,6 +934,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             plugin_names: ext.uses.iter().map(|p| p.name.clone()).collect(),
             abilities: crate::wordpress::abilities::Catalog::default(),
             wordpress_uses: Vec::new(),
+            hints: Vec::new(),
             queried: std::collections::BTreeSet::new(),
             client: None,
             form_scope: None,
@@ -4560,7 +4563,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 {
                     let left = self.expr(left)?;
                     return Ok(Out::atom(
-                        format!("({} instanceof \\SpacePress\\{class})", left.php),
+                        format!("({} instanceof \\SpacePress\\{class})", left.wrapped()),
                         Ty::Bool,
                     ));
                 }
@@ -11336,9 +11339,29 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(out)
     }
 
-    fn builtin_args(&self, surface: &str, name: &str, args: &[ArrEl], span: Span) -> Result<()> {
+    fn builtin_args(&mut self, surface: &str, name: &str, args: &[ArrEl], span: Span) -> Result<()> {
         if matches!(surface, "global" | "constructor") && name == "RegExp" {
             crate::builtins::check_regex_literals(args, span)?;
+        }
+        let intl = match (surface, name) {
+            ("Intl", kind) => crate::types::IntlKind::from_name(kind).map(|kind| (kind, 1)),
+            ("constructor", _) => name
+                .strip_prefix("Intl.")
+                .and_then(crate::types::IntlKind::from_name)
+                .map(|kind| (kind, 1)),
+            ("date", "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString") => {
+                Some((crate::types::IntlKind::DateTimeFormat, 1))
+            }
+            ("number" | "bigint", "toLocaleString") => Some((crate::types::IntlKind::NumberFormat, 1)),
+            ("string", "localeCompare") => Some((crate::types::IntlKind::Collator, 2)),
+            _ => None,
+        };
+        if let Some((kind, options)) = intl
+            && !self.in_javascript()
+            && let Some(hint) = crate::builtins::intl_option_hint(kind, args.get(options))
+            && !self.hints.contains(&hint)
+        {
+            self.hints.push(hint);
         }
         if args.iter().any(|arg| matches!(arg, ArrEl::Spread(_))) {
             if matches!(surface, "string" | "number" | "array" | "date" | "regex") {
@@ -12355,7 +12378,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ("Array", "isArray") => Out::atom(
                 format!(
                     "({0} instanceof \\SpacePress\\JsArray)",
-                    a0.map(|a| a.php.clone()).unwrap_or_default()
+                    a0.map(|a| a.wrapped()).unwrap_or_default()
                 ),
                 Ty::Bool,
             ),

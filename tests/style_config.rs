@@ -7,6 +7,7 @@ use std::process::Command;
 fn build(project: &Path, config: &str) -> std::process::Output {
     std::fs::write(project.join("spacepress.config.ts"), config).unwrap();
     Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
         .arg("build")
         .arg(project)
         .output()

@@ -70,7 +70,7 @@ ok "spacepress.zip uploads and activates through wp-admin's Upload Plugin"
 active=$(wp plugin list --status=active --field=name | sort | tr '\n' ' ')
 [[ $active == "action-scheduler mcp-adapter secure-custom-fields spacepress two-factor " ]] || fail "activating SpacePress installs and activates the four pinned plugins: $active"
 screen=$(setup_screen)
-[[ $screen == *"SpacePress installed and activated the plugins it needs: Secure Custom Fields 6.9.7, Action Scheduler 4.2.0, MCP Adapter 0.7.1, Two Factor 0.17.0."* ]] || fail "the SpacePress screen says what activation installed: $screen"
+[[ $screen == *"SpacePress installed and activated the plugins it needs: Secure Custom Fields 6.9.14, Action Scheduler 4.2.0, MCP Adapter 0.7.1, Two Factor 0.17.0."* ]] || fail "the SpacePress screen says what activation installed: $screen"
 [[ $screen == *"No SpacePress app is deployed to this site yet."* && $screen != *"Not installed"* && $screen == *"spacepress login $url"* ]] || fail "the SpacePress screen is ready and shows the commands: $screen"
 # What WordPress's installer wrote (Hello world, the sample page, the privacy draft) is not the
 # owner's content. Something the owner wrote is, and the screen says so before an app is deployed.

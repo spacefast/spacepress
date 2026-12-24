@@ -207,7 +207,7 @@ ACTIVATE
   if [[ $env == 1 ]]; then
     printf 'export SP_WP_URL=%q\nexport SP_WP_VERSION=%q\n' "$url" "$version"
   else
-    printf '{"url":"%s","wp":"%s","scf":"6.9.7","plugin":%s,"identity":%s,"users":{%s},"container":"spacepress-wp-%s"}\n' \
+    printf '{"url":"%s","wp":"%s","scf":"6.9.14","plugin":%s,"identity":%s,"users":{%s},"container":"spacepress-wp-%s"}\n' \
       "$url" "$version" "$app" "$identity" "$users" "${container:0:12}"
   fi
 }

@@ -320,7 +320,7 @@ final class Polylang {
 			throw new HttpError(
 				503,
 				'platform',
-				'Polylang ' . Platform::PLUGINS['polylang']['version'] . '+ is required (found '
+				'Polylang ' . Platform::minimum( 'polylang' ) . '+ is required (found '
 				. ( defined( 'POLYLANG_VERSION' ) ? POLYLANG_VERSION : 'inactive' ) . ' without PLL()->model->languages)'
 			);
 		}

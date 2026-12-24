@@ -785,7 +785,7 @@ final class AppRouter {
 		}
 		if ( null === $page ) {
 			// A site layout with no front page should not expose WordPress's starter posts.
-			if ( '/' === $path && is_home() && is_front_page() && isset( $this->app['pageLayout'] ) ) {
+			if ( '/' === $path && is_home() && ! $GLOBALS['wp_query']->is_posts_page && isset( $this->app['pageLayout'] ) ) {
 				$this->notFound();
 			}
 			if ( is_404() ) {

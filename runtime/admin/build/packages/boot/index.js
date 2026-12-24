@@ -3778,7 +3778,7 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
   outline: 2px solid var(--sp-ring);
   outline-offset: 0;
 }
-`)),document.head.appendChild(e)}if(!document.head.querySelector("style[data-wp-hash='de699870e6']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","de699870e6"),e.appendChild(document.createTextNode(`html:has( > body.spacepress-admin) {
+`)),document.head.appendChild(e)}if(!document.head.querySelector("style[data-wp-hash='85494075e4']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","85494075e4"),e.appendChild(document.createTextNode(`html:has( > body.spacepress-admin) {
   color-scheme: light dark;
   background: var(--sp-bg);
   color: var(--sp-fg);
@@ -3821,6 +3821,10 @@ body.spacepress-admin .components-button.block-editor-block-types-list__item {
 
 body.spacepress-admin .block-editor-block-types-list__item-icon {
   color: inherit;
+}
+
+body.spacepress-admin .block-library-utils__media-control .block-library-utils__media-control__replace-flow button.components-button {
+  color: var(--sp-fg);
 }
 
 body.spacepress-admin .block-editor-list-view-leaf.is-selected:not(.is-synced) td {

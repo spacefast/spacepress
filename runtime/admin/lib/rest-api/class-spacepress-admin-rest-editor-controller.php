@@ -220,6 +220,8 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		}
 		wp_enqueue_style( 'wp-core-data' );
 		wp_enqueue_style( 'wp-block-library' );
+		// The blocks' own editor styles, which core's edit-post and edit-site styles bring along in wp-admin.
+		wp_enqueue_style( 'wp-edit-blocks' );
 		wp_enqueue_style( 'wp-format-library' );
 
 		do_action( 'enqueue_block_editor_assets' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound

@@ -1927,15 +1927,18 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         "sp/app/api/route.ts",
     );
     // A page's own handlers don't include it: only a route.ts answers a preflight.
+    let preflight = [(
+        "sp/app/page.tsx",
+        "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
+    )];
     rejects(
         &dir,
-        &[(
-            "sp/app/page.tsx",
-            "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
-        )],
+        &preflight,
         "app/page.tsx can't export `OPTIONS`",
         "sp/app/page.tsx",
     );
+    let out = String::from_utf8_lossy(&check_project(&dir, &preflight).stderr).into_owned();
+    assert!(!out.contains("no `access`"), "one error for one mistake:\n{out}");
     rejects(
         &dir,
         &[(
@@ -10252,7 +10255,7 @@ fn static_routes_have_code_owned_pages() {
 }
 
 /// A home page keeps answering whatever its access rule was in the build before. WordPress gives a private
-/// front page to nobody else, so a guarded `/` is no front page, and `access = "anyone"` is no guard.
+/// front page to nobody else, so a guarded `/` is no front page. The site's posts page keeps its posts.
 #[test]
 fn a_home_page_keeps_answering_when_its_access_changes() {
     let builds = [
@@ -10261,11 +10264,15 @@ fn a_home_page_keeps_answering_when_its_access_changes() {
         ("anyone", "export const access = \"anyone\";\n"),
         ("signed in again", "export const access = \"authenticated\";\n"),
         ("public again", ""),
+        ("posts page", ""),
+        ("posts page, signed in", "export const access = \"authenticated\";\n"),
+        ("no home page", ""),
     ]
     .map(|(name, access)| {
         std::thread::spawn(move || {
         let project = tempfile::tempdir().unwrap();
         let page = format!("{access}export default function Home() {{ return <p>The home page</p>; }}");
+        let file = if name == "no home page" { "sp/app/about/page.tsx" } else { "sp/app/page.tsx" };
         write_files(
             project.path(),
             &[
@@ -10273,7 +10280,8 @@ fn a_home_page_keeps_answering_when_its_access_changes() {
                     "spacepress.config.ts",
                     "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"homeaccess\", admin: false });",
                 ),
-                ("sp/app/page.tsx", &page),
+                ("sp/app/layout.tsx", "import type { LayoutProps } from \"spacepress/app\";\nexport default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"),
+                (file, &page),
             ],
         );
         build(project.path());
@@ -10294,16 +10302,33 @@ fn a_home_page_keeps_answering_when_its_access_changes() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
-    let open = serde_json::json!({
-        "guest": [200, true, false], "reader": [200, true], "front": ["page", "publish"]
-    });
-    let guarded = serde_json::json!({
-        "guest": [302, false, true], "reader": [200, true], "front": ["posts", null]
-    });
+    use serde_json::json;
+    let answers = |guest: serde_json::Value, reader: serde_json::Value, front: serde_json::Value| json!({ "guest": guest, "reader": reader, "front": front, "sitemap": true });
+    let open = answers(
+        json!([200, true, false]),
+        json!([200, true]),
+        json!(["page", "publish"]),
+    );
+    let guarded = answers(json!([302, false, true]), json!([200, true]), json!(["posts", null]));
+    let with_news = |mut state: serde_json::Value, front: serde_json::Value| {
+        // WordPress itself lists the site's address while it has no posts page.
+        state["sitemap"] = json!(front == json!(["page", "publish"]));
+        state["front"] = front;
+        state["news"] = json!(3);
+        state
+    };
+    let mut gone = with_news(guarded.clone(), json!(["page", null]));
+    gone["guest"] = json!([404, false, false]);
+    gone["reader"] = json!([404, false]);
+    gone["plain"] = json!([301, "/news/"]);
     assert_eq!(
         json_after_notices(&stdout),
-        serde_json::json!({
-            "public": open, "signed in": guarded, "anyone": open, "signed in again": guarded, "public again": open
+        json!({
+            "public": open, "signed in": guarded, "anyone": answers(json!([200, true, false]), json!([200, true]), json!(["posts", null])),
+            "signed in again": guarded, "public again": open,
+            "posts page": with_news(open.clone(), json!(["page", "publish"])),
+            "posts page, signed in": with_news(guarded.clone(), json!(["page", null])),
+            "no home page": gone,
         })
     );
 }

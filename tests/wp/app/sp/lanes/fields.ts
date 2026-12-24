@@ -9,6 +9,8 @@ import { posts } from "../blog/spacepress.config.ts";
 export const fieldTeams = table({
   name: f.text(),
   budget: f.integer().access({ read: "admin" }).optional(),
+  // SQLite takes a default longer than its column; MySQL refuses the whole table.
+  foundedOn: f.date().defaultNow(),
 }, { access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
 
 export const fieldStaff = collection({

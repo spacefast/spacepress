@@ -56,6 +56,11 @@ body.spacepress-admin {
 
 	.block-editor-block-types-list__item-icon { color: inherit; }
 
+	// So does the button that picks an image or a video in the block sidebar.
+	.block-library-utils__media-control .block-library-utils__media-control__replace-flow button.components-button {
+		color: var( --sp-fg );
+	}
+
 	.block-editor-list-view-leaf.is-selected:not(.is-synced) {
 		td { background: var( --sp-fg ); }
 		.block-editor-list-view-block-contents,

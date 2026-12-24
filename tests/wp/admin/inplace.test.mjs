@@ -62,7 +62,10 @@ test('edit the visible block, insert content, review revisions and return to the
   `);
   await writeFile(join(app, 'sp/app/page.css'), '.paper .slide { min-height: 100vh; color: rgb(17, 119, 68) }');
   await writeFile(join(app, 'sp/components/slides.tsx'), `
-    export const blocks = ["Slide", "DeckSlide"];
+    export const blocks = ["Slide", "DeckSlide", "Action"];
+    export function Action({ label, href }: { label: string; href: string }) {
+      return <a className="action" href={href}>{label}</a>;
+    }
     export function DeckSlide({ title }: { title: string }) {
       return <section className="slide" data-slug="chapter"><h2>{title}</h2></section>;
     }
@@ -71,7 +74,7 @@ test('edit the visible block, insert content, review revisions and return to the
     }
   `);
   await writeFile(join(app, 'sp/app/about/page.md'),
-    '---\ntitle: About\n---\n\n<Slide text="Opening" />\n\n<Slide text="Mission" />\n\nFirst paragraph.\n');
+    '---\ntitle: About\n---\n\n<Slide text="Opening" />\n\n<Slide text="Mission" />\n\n<Action label="Read more" href="/deck/" />\n\nFirst paragraph.\n');
   await mkdir(join(app, 'sp/app/layered'));
   await writeFile(join(app, 'sp/app/layered/layered.css'), `
     @layer base, utilities;
@@ -202,6 +205,15 @@ title: Grid example
   await expect(selected).not.toHaveCSS('color', 'rgb(17, 119, 68)');
   await toggleView(host, 'Use page styles');
   const heading = selected.locator('[data-sp-edit="text"]');
+  // Escape ends the typing and closes the link's box, though the focus is in the canvas.
+  const more = canvas.locator('a.action');
+  const address = host.locator('.sp-inline-link');
+  await more.click();
+  await expect(address).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(address).toHaveCount(0);
+  await expect(more).not.toHaveAttribute('contenteditable');
+  await canvas.getByText('Mission', { exact: true }).click();
   const middle = await heading.evaluate((el) => {
     const range = el.ownerDocument.createRange();
     range.setStart(el.firstChild, 3);
@@ -219,7 +231,7 @@ title: Grid example
   await focus.click();
   await action('Duplicate section').click();
   await expect(canvas.locator('.slide')).toHaveCount(3);
-  await expect(action('Toggle List View')).toHaveText('3 / 4');
+  await expect(action('Toggle List View')).toHaveText('3 / 5');
   await expect(canvas.locator('.slide:visible')).toHaveText(['Edited mission']);
   await action('Undo').first().click();
   await expect(canvas.locator('.slide')).toHaveCount(2);

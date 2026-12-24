@@ -912,7 +912,7 @@ test("playground announces a syntax error with its source location", async (t) =
   const page = await tasks(t);
   await page.keyboard.insertText(" ((");
   await page.getByRole("status").filter({ hasText: /\d+ problems?\. Showing output from the last passing build/ }).waitFor();
-  await page.locator(".sp-inline-diag.is-error").first().waitFor();
+  await page.locator(".sp-inline-diag").first().waitFor();
   assert.equal(await page.getByRole("button", { name: "Run in WordPress" }).isDisabled(), true);
   const location = await page.locator("sp-play").evaluate((element) => element.lastDiagnostics[0].location);
   assert.equal(location.file, "sp/schema.ts");

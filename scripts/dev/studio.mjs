@@ -20,6 +20,8 @@ const WORDPRESS_VERSION = '7.2';
 const PHP_VERSION = '8.5';
 const SQLITE_VERSION = '3.2.1';
 const SQLITE_SHA256 = '931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798';
+// What this process starts resolves installed packages only, as with Node.js (src/commands/dev.rs).
+if (process.versions.bun) process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ''} --no-install`;
 const modulePath = await realpath(fileURLToPath(import.meta.url));
 const here = dirname(modulePath);
 const exists = async (path) => access(path).then(() => true, () => false);
@@ -70,7 +72,7 @@ async function studioBinary() {
     const pkg = await json(packagePath);
     if (pkg.name === 'wp-studio' && pkg.version === STUDIO_VERSION) return main;
   }
-  throw new Error(`Cannot find wp-studio@${STUDIO_VERSION}. Run spacepress dev with Node.js 22+ and npm installed.`);
+  throw new Error(`Cannot find wp-studio@${STUDIO_VERSION}. Run spacepress dev with Node.js 22+ and npm, or with Bun.`);
 }
 
 // Studio writes an update box before lifecycle output. Updating a global npm
@@ -112,7 +114,12 @@ function execute(file, args, { capture = false, log = false, timeout = 180000, e
         if (output === 'inherit') process.stderr.write(chunk);
         else stderr += chunk;
       });
-    } else child.stderr?.on('data', (chunk) => { stderr += chunk; });
+    } else child.stderr?.on('data', (chunk) => {
+      // The compiler waits before it reports anything else.
+      const early = log && stderr.length < 8192;
+      stderr += chunk;
+      if (early) stderr = stderr.replace(/^waiting up to .* for another spacepress build\r?\n/m, (line) => { process.stderr.write(line); return ''; });
+    });
     child.once('error', (error) => { clearTimeout(timer); reject(error); });
     child.once('close', (code, signal) => {
       clearTimeout(timer);

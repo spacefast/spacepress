@@ -60,7 +60,7 @@ impl Site {
         };
         let status = command.status().map_err(|e| match self {
             Site::Alias(_) => format!("cannot run wp (WP-CLI) from PATH: {e}"),
-            _ => format!("spacepress needs Node.js 22+ and npm (npx) for the dev site: {e}"),
+            _ => format!("spacepress needs {} for the dev site: {e}", super::dev::NEEDS),
         })?;
         Ok(super::exit_code(status))
     }

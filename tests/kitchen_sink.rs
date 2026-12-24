@@ -111,6 +111,13 @@ const NOT_USED: &[(&str, &str)] = &[
     ),
     // Canonical tie-breaker is only needed when two routes query the same kind.
     ("page export canonical", "each kind has a single canonical route"),
+    // The importer writes `kept` for a Next.js getStaticProps, and `revalidate` limits how long shared
+    // caches keep a page. tests/fixtures/revalidate covers both on WordPress.
+    ("page export kept", "the Next.js importer writes it for getStaticProps"),
+    (
+        "page export revalidate",
+        "the example's pages are purged when their data changes",
+    ),
     // GET and POST handlers already go through the HTTP handler compiler.
     ("page export PUT", "GET and POST exercise the handler compiler"),
     ("page export PATCH", "GET and POST exercise the handler compiler"),

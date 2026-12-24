@@ -42,6 +42,8 @@ pub struct Built {
     /// Declared WordPress plugins outside `wp_plugins/supported.json`; they still install.
     pub unsupported_plugins: Vec<String>,
     pub hints: Vec<String>,
+    /// Where `defineConfig({ style })` is written.
+    pub(crate) style_span: Span,
     /// `sp/_generated/plugins.lock.json` as this build settled it (None without plugins or a lock).
     pub plugin_lock: Option<serde_json::Value>,
     /// What changed in the lock, one line each, for the command line.
@@ -300,6 +302,7 @@ pub(crate) fn build_with_options(
         }
     };
     let previous_value;
+    let page_only_calls: Vec<String>;
     let mut personal_actions = Vec::new();
     let mut blank_components = std::collections::BTreeSet::new();
     let (functions, source_files, slots, settled) = {
@@ -429,6 +432,12 @@ pub(crate) fn build_with_options(
             }
         }
         let prev = previous().map_err(|d| vec![d])?;
+        // A hint: the call can sit in a branch the action never takes, and earlier releases built it.
+        page_only_calls = c
+            .halts_outside_pages(&slots)
+            .iter()
+            .map(|d| diag::render_as_hint(d, root))
+            .collect();
         let settled = crate::plugins::settle(&ext.uses, &c.uses, &handlers, plugin_lock.as_ref(), prev.frozen)
             .map_err(|d| vec![d.phase(diag::Code::Compile)])?;
         previous_value = prev;
@@ -446,6 +455,7 @@ pub(crate) fn build_with_options(
         (std::mem::take(&mut c.output), source_files, slots, settled)
     };
     ext.hints.extend(blank_components);
+    ext.hints.extend(page_only_calls);
     drop(roots);
     drop(ev);
     for (span, hint) in compile_hints {
@@ -712,8 +722,22 @@ pub(crate) fn build_with_options(
     }
     let mut migrations = Vec::new();
     let mut warnings = Vec::new();
+    // Where the kind, or its field stored in this column, is declared.
+    let locate = |table: &str, column: Option<&str>| {
+        let kind = ext
+            .collections
+            .iter()
+            .find(|c| c.table() == table || migrate::meta_table_key(c.table()) == table);
+        let field = |kind: &std::rc::Rc<crate::value::CollectionVal>| {
+            kind.columns
+                .iter()
+                .find(|(name, b)| Some(b.storage_name.as_deref().unwrap_or(name)) == column)
+                .map(|(_, b)| b.span)
+        };
+        kind.map_or(Span::NONE, |kind| field(kind).unwrap_or(kind.span))
+    };
     if let Some((entry, notes)) =
-        migrate::plan_forward_only(&previous.folded, &snapshot, &previous.ids).map_err(|d| vec![d])?
+        migrate::plan_forward_only_at(&previous.folded, &snapshot, &previous.ids, &locate).map_err(|d| vec![d])?
     {
         migrations.push(entry);
         warnings.extend(notes);
@@ -814,6 +838,7 @@ pub(crate) fn build_with_options(
         unbuilt_frontend: program.unbuilt_frontend.clone(),
         warnings,
         hints: ext.hints,
+        style_span: ext.style_span,
         plugin_lock: settled.lock,
         plugin_changes: settled.changes,
         plugin_report: settled.report,
@@ -1343,11 +1368,11 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
         };
         let path = root.join(src);
         let bytes = program.project.read(&*program.fs, &path).map_err(|e| {
-            Diag::new(Span::NONE, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
+            Diag::new(ext.style_span, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
         })?;
         if bytes.is_empty() || bytes.len() > crate::fonts::MAX_FONT_FILE_BYTES {
             return Err(Diag::new(
-                Span::NONE,
+                ext.style_span,
                 format!("bundled font `{src}` is empty or exceeds the 4 MiB per-file limit"),
             )
             .phase(diag::Code::Schema));
@@ -1373,7 +1398,7 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
     #[cfg(feature = "cli")]
     if emit {
         let wpcom = crate::fonts::fetch_wpcom_fonts(&config_specs)
-            .map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
+            .map_err(|e| Diag::new(ext.style_span, e).phase(diag::Code::Schema))?;
         for face in wpcom {
             total_bytes += face.bytes.len();
             if total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
@@ -1384,15 +1409,13 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
     }
     #[cfg(not(feature = "cli"))]
     if emit
-        && config_specs
-            .iter()
-            .any(|s| matches!(s.source, crate::style::FontSourceSpec::WpCom { .. }))
+        && let Some(d) = ext
+            .schema
+            .style
+            .as_ref()
+            .and_then(|style| cdn_font(style, ext.style_span))
     {
-        return Err(Diag::new(
-            Span::NONE,
-            "WordPress.com CDN entries in `style.fonts.bundle` require the native SpacePress CLI; use a local font file (`{ family, src }`) in WASM or host builds",
-        )
-        .phase(diag::Code::Schema));
+        return Err(d);
     }
 
     for face in resolved {
@@ -1435,6 +1458,25 @@ fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extr
         }
     }
     Ok(())
+}
+
+/// The refusal of a family named without a file, which only a build with network access can download.
+pub(crate) fn cdn_font(style: &crate::style::Resolved, span: Span) -> Option<Diag> {
+    let family = &style
+        .font_bundle
+        .iter()
+        .find(|s| matches!(s.source, crate::style::FontSourceSpec::WpCom { .. }))?
+        .family;
+    Some(
+        Diag::new(
+            span,
+            format!("`style.fonts.bundle` names \"{family}\" without a file, and a hosted build can't download fonts"),
+        )
+        .help(format!(
+            "add the font file to the project and write `{{ family: \"{family}\", src: \"./fonts/<file>.woff2\" }}`"
+        ))
+        .phase(diag::Code::Schema),
+    )
 }
 
 fn over_font_budget() -> Diag {

@@ -144,7 +144,7 @@ async function contend(body: string, blockedSql: string) {
     await a.ready();
     // B starts only after A holds its claim, so B's first claim must wait on A's row lock.
     b = evalProcess(body, false);
-    const blocked = () => boundedCount(`SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '${blockedSql}%'`) > 0;
+    const blocked = () => boundedCount(`SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%${blockedSql}%'`) > 0;
     await b.until("B to block on A's lock", blocked);
     a.release();
     return [await a.result(), await b.result()];

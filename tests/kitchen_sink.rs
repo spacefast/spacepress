@@ -810,6 +810,7 @@ fn kitchen_sink_renders_every_route_on_wordpress() {
     }
     let out = temp.path().join("wp-content");
     let build = Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
         .arg("build")
         .arg(&project)
         .arg("--out")

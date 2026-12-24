@@ -1160,3 +1160,59 @@ export default defineConfig({ name: "filters" });
         assert!(refused.contains(message), "expected {message:?} in {refused}");
     }
 }
+
+/// Which JSX a file has follows from what renders it, so no file needs an `@jsxImportSource` comment.
+#[test]
+fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let types = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host-types/node_modules");
+    assert!(
+        types.join("@types/react").is_dir(),
+        "run npm ci --prefix tests/host-types"
+    );
+    for package in ["@types/react", "csstype"] {
+        for entry in fs::read_dir(types.join(package)).unwrap().filter_map(Result::ok) {
+            if entry.path().is_file() {
+                let to = root.join("node_modules").join(package).join(entry.file_name());
+                fs::create_dir_all(to.parent().unwrap()).unwrap();
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"islands\" });\n",
+    );
+    write(
+        root,
+        "tsconfig.json",
+        include_str!("../packages/create-spacepress/template/tsconfig.json"),
+    );
+    // PHP renders Card on the page, and React renders it in the island. Field is React's alone.
+    write(
+        root,
+        "sp/components/Card.tsx",
+        "import type { ReactNode } from \"spacepress/app\";\nexport function Card({ children }: { children?: ReactNode }) { return <p class=\"card\">{children}</p>; }\n",
+    );
+    let field = "export function Field({ label }: { label: string }) { return <input className={label} onChange={(event) => event.currentTarget.select()} />; }\n";
+    write(root, "src/Field.tsx", field);
+    write(
+        root,
+        "sp/components/Island.tsx",
+        "\"use client\";\nimport { Card } from \"./Card\";\nimport { Field } from \"../../src/Field\";\nexport const islandRuntime = \"react\";\nexport function Island() { return <section><Card><b>in React</b></Card><Field label=\"x\" /></section>; }\n",
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        "import { Card } from \"../components/Card\";\nimport { Island } from \"../components/Island\";\nexport default function Page() { return <main class=\"page\"><Card>in PHP</Card><Island /></main>; }\n",
+    );
+    cli_ok(&["check", root.to_str().unwrap()]);
+
+    // React's own types apply outside the app folder: `class` is a mistake there.
+    write(root, "src/Field.tsx", &field.replace("className", "class"));
+    let out = cli(&["check", root.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && stderr.contains("src/Field.tsx"), "{stderr}");
+}

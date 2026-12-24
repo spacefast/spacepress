@@ -14,6 +14,7 @@ declare global {
 }
 type Anchor = React.AnchorHTMLAttributes<unknown>;
 export type ReactChild = Anchor[Extract<"children", keyof Anchor>];
+export type ReactElement = Extract<ReactChild, { type: unknown; props: unknown; key: unknown }>;
 
 export namespace JSX {
   type LibraryManagedAttributes<C, P> = C extends NativeProps<infer Props> ? Props : P;
@@ -22,20 +23,24 @@ export namespace JSX {
   type ElementType = keyof IntrinsicElements
     | ((...args: never[]) => ComponentResult | Promise<ComponentResult>)
     | (new (...args: never[]) => { render(): unknown });
-  /** Rendered HTML: what a component returns. */
-  interface Element {
-    readonly __spHtml: true;
-  }
+  /**
+   * Rendered HTML: what a component returns. A React island can render the same component, so with React's
+   * types installed it is also an element there.
+   */
+  type Element = { readonly __spHtml: true } & ([ReactElement] extends [never] ? unknown : ReactElement);
   interface ElementChildrenAttribute {
     children: {};
   }
-  type Child = Element | string | number | bigint | boolean | null | undefined;
+  type Child = Element | ReactElement | string | number | bigint | boolean | null | undefined;
   type Children = Child | Children[];
   interface IntrinsicAttributes {
     key?: string | number;
   }
+  type Capital = "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M" | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z";
   interface IntrinsicElements {
     [tag: string]: {
+      // An editor reads a React island with these types too, so a handler's event needs no annotation.
+      [handler: `on${Capital}${string}`]: ((event: any) => unknown) | null | undefined;
       children?: Children;
       className?: string;
       style?: Record<string, string | number | undefined>;

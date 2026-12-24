@@ -1232,16 +1232,22 @@ function reactJsx() {
     // The dev server looks for packages to prepare before it transforms anything.
     resolveId: {
       order: 'pre',
-      filter: { id: /^spacepress\/jsx-(?:dev-)?runtime$/ },
-      handler(id, importer, options) { return this.resolve(id.replace('spacepress', 'react'), importer, options); },
+      filter: { id: /^spacepress(?:\/jsx-(?:dev-)?runtime)?$/ },
+      handler(id, importer, options) {
+        // The package itself is only named here by JSX with a key after a spread.
+        if (id === 'spacepress' && !options.scan) return;
+        return this.resolve(id.replace('spacepress', 'react'), importer, options);
+      },
     },
     transform: {
-      filter: { id: /\.[jt]sx(?:$|\?)/, code: /["']spacepress(?:\/jsx-(?:dev-)?runtime)?["']/ },
+      filter: { id: /\.[jt]sx(?:$|\?(?!(?:.*&)?(?:raw|url)\b))/, code: /["']spacepress(?:\/jsx-(?:dev-)?runtime)?["']/ },
+      // Only what the JSX compiler writes: `import { jsx as _jsx } from`, or `require` in a file without imports.
+      // JSX with a key after a spread takes createElement from the package itself.
       handler: (code) => ({
         code: code
-          .replace(/(\bfrom\s*["'])spacepress(?=\/jsx-(?:dev-)?runtime["'])/g, '$1react')
-          // What JSX with a key after a spread compiles to.
-          .replace(/(createElement as _createElement\s*\}\s*from\s*["'])spacepress(?=["'])/g, '$1react'),
+          .replace(/(\bimport\s*\{[^{}]*\bas _(?:jsx|jsxs|jsxDEV|Fragment)\b[^{}]*\}\s*from\s*["'])spacepress(?=\/jsx-(?:dev-)?runtime["'])/g, '$1react')
+          .replace(/(\bimport\s*\{\s*createElement as _createElement\w*\s*\}\s*from\s*["'])spacepress(?=["'])/g, '$1react')
+          .replace(/(\b_\w+\s*=\s*require\(["'])spacepress(?=(?:\/jsx-(?:dev-)?runtime)?["']\))/g, '$1react'),
         map: null,
       }),
     },
@@ -1272,6 +1278,7 @@ async function viteBuild({ root, output, inputs, plugins, logLevel }) {
     publicDir: false,
     envPrefix: 'PUBLIC_',
     plugins: [tailwind(), ...plugins, reactJsx(), browserOnly()],
+    worker: { plugins: () => [reactJsx()] },
     oxc: { jsx: { runtime: 'automatic' } },
     css: cssModules(root),
     resolve: frontendResolve(root),

@@ -2,7 +2,7 @@
 // The native compiler lowers these helpers to PHP. Link also renders in React.
 /// <reference path="./assets.d.ts" />
 import type { AccessCtx, Action, f, FieldsConfig, KindOrderBy, KindRow, KindWhere, KindWith, LoopableKind, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
-import type { JSX, NativeProps, ReactChild } from "./jsx-runtime.d.ts";
+import type { JSX, NativeProps } from "./jsx-runtime.d.ts";
 
 export type { RouteRequest, RouteResponse };
 
@@ -347,7 +347,6 @@ declare global {
 }
 type AnchorElement = typeof globalThis extends { HTMLAnchorElement: { prototype: infer Anchor } } ? Anchor : never;
 type ReactAnchor = React.AnchorHTMLAttributes<AnchorElement> & React.RefAttributes<AnchorElement>;
-type ReactLinkElement = Extract<ReactChild, { type: unknown; props: unknown; key: unknown }>;
 
 interface NativeLinkProps {
   href: Href;
@@ -375,7 +374,7 @@ type ReactLinkProps = Omit<ReactAnchor, "href"> & Pick<NativeLinkProps, "href" |
  */
 export declare const Link: NativeProps<NativeLinkProps> & ((
   props: ReactLinkProps
-) => JSX.Element & ([ReactLinkElement] extends [never] ? unknown : ReactLinkElement));
+) => JSX.Element);
 
 /** A GET search form using the app's `q` query parameter. */
 export declare function Search(props: { action?: Href; label?: string; placeholder?: string; className?: string }): JSX.Element;

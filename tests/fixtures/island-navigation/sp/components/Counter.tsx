@@ -1,3 +1,5 @@
+// Apps written before the comment became unnecessary still have it.
+/** @jsxImportSource react */
 "use client";
 import { useContext } from "react";
 import { go } from "./go";

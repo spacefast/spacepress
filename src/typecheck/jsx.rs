@@ -22,13 +22,14 @@ pub enum BrowserRuntime {
 pub(super) fn configure(
     options: &mut tsrs_compiler::ProgramOptions,
     files: BTreeMap<String, BrowserRuntime>,
+    app: String,
     case_sensitive: bool,
 ) {
     options.create_module_resolver = Some(Arc::new(move |opts| {
         let fs = opts.host.fs();
         let base = tsrs_module::new_resolver(opts);
         let mut files = files.clone();
-        classify_dependencies(&mut files, &base, fs, case_sensitive);
+        classify_dependencies(&mut files, &base, fs, &app, case_sensitive);
         Box::new(JsxResolver {
             base,
             files,
@@ -39,18 +40,24 @@ pub(super) fn configure(
 
 // Files inside the app are also independent TypeScript roots. Classify them
 // before parallel resolution can request their JSX runtime ahead of their importer.
+// PHP can't import a file outside the app folder, so there everything a React component
+// renders is React. Inside it such a file compiles for PHP too, and keeps PHP's JSX.
+// `app` is the app folder's key, ending in `/`.
 fn classify_dependencies(
     files: &mut BTreeMap<String, BrowserRuntime>,
     resolver: &dyn Resolver,
     fs: &dyn tsrs_vfs::FS,
+    app: &str,
     case_sensitive: bool,
 ) {
     let mut pending: Vec<_> = files
         .iter()
-        .filter(|(_, target)| **target == BrowserRuntime::PageEntry)
-        .map(|(path, _)| path.clone())
+        .filter(|(_, target)| **target != BrowserRuntime::Interactivity)
+        .map(|(path, target)| (path.clone(), *target == BrowserRuntime::PageEntry))
         .collect();
-    while let Some(file) = pending.pop() {
+    // Page entries first: what they import is React wherever it is.
+    pending.sort_by_key(|(_, entry)| *entry);
+    while let Some((file, entry)) = pending.pop() {
         let Ok(kind) = SourceType::from_path(&file) else {
             continue;
         };
@@ -82,10 +89,14 @@ fn classify_dependencies(
             if !target.is_resolved() || target.is_external_library_import || tspath::is_declaration_file_name(path) {
                 continue;
             }
+            let key = super::overlay_key(path, case_sensitive);
+            if !entry && key.starts_with(app) {
+                continue;
+            }
             // Keep explicit component runtimes and visit each dependency only once, including cycles.
-            if let Entry::Vacant(entry) = files.entry(super::overlay_key(path, case_sensitive)) {
-                pending.push(path.to_string());
-                entry.insert(BrowserRuntime::React);
+            if let Entry::Vacant(vacant) = files.entry(key) {
+                pending.push((path.to_string(), entry));
+                vacant.insert(BrowserRuntime::React);
             }
         }
     }

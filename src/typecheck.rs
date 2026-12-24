@@ -80,7 +80,9 @@ pub fn check(project: &Path, built: &Built) -> Report {
         .values()
         .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
     let config = config(&built.layout, &roots, has_react);
-    let browser_files = has_react.then_some(browser_files);
+    let root = tspath::combine_paths(&project, &[built.layout.root()]);
+    let app = format!("{}/", overlay.key(&tspath::normalize_path(&root)).trim_end_matches('/'));
+    let browser_files = has_react.then_some((browser_files, app));
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     std::thread::Builder::new()
         .name("typecheck".into())
@@ -265,7 +267,7 @@ fn run(
     project: String,
     overlay: Overlay,
     config: &serde_json::Value,
-    browser_files: Option<BTreeMap<String, BrowserRuntime>>,
+    browser_files: Option<(BTreeMap<String, BrowserRuntime>, String)>,
 ) -> Report {
     tsrs_compiler::worker_pool();
     let fs: Arc<dyn FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(overlay));
@@ -288,8 +290,8 @@ fn run(
         None,
     );
     let mut options = tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host);
-    if let Some(files) = browser_files {
-        jsx::configure(&mut options, files, fs.use_case_sensitive_file_names());
+    if let Some((files, app)) = browser_files {
+        jsx::configure(&mut options, files, app, fs.use_case_sensitive_file_names());
     }
     let ctx = tsrs_compiler::Context::default();
     let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");

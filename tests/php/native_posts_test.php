@@ -344,6 +344,13 @@ foreach ( array( 'old_name_too', sanitize_title( '別の投稿' ), str_repeat( '
 }
 // A plugin may leave the parent empty.
 eq( 'a slug without a parent is spelled too', wp_unique_post_slug( sanitize_title( '猫の昼寝' ), 0, 'publish', 'sp_notes', '' ), \SpacePress\Db::slugify( '猫の昼寝' ) );
+// WordPress takes a post as an object or a query string too.
+$id = $publish( '/wp/v2/posts', array( 'title' => 'As an object', 'status' => 'publish' ) )[2];
+wp_update_post( get_post( $id ) );
+eq( 'a post is saved from an object', wp_insert_post( (object) wp_slash( array( 'ID' => $id, 'post_title' => 'It\'s an object', 'post_status' => 'publish' ) ) ), $id );
+eq( 'and keeps its text', get_post_field( 'post_title', $id, 'raw' ), 'It\'s an object' );
+eq( 'a post is saved from a query string', wp_insert_post( "ID=$id&post_title=A+query+string&post_status=publish" ), $id );
+wp_delete_post( $id, true );
 // SpacePress's own writes keep the name of the file or route they are for.
 $own = \SpacePress\Wp\EditorSave::asSystem( static fn () => wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'My page', 'post_name' => 'my_page', 'post_status' => 'publish' ), true ), 'post' );
 eq( 'a write of SpacePress\'s own keeps its slug', is_int( $own ) ? get_post_field( 'post_name', $own ) : $own, 'my_page' );

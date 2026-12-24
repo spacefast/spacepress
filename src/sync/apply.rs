@@ -1113,45 +1113,154 @@ fn keep_edits(project: &Path, extension: &str, content: &str) -> Result<Option<P
     Ok(Some(copy))
 }
 
-/// Tells whether an edit still fits the project's types. Compiled once, for the first edit.
+/// Files with their new text.
+type Edits = Vec<(PathBuf, String)>;
+
+/// Tells whether the edits still fit the project's types. All of them are checked at once. Only if that
+/// adds an error, smaller parts are, to find the edits at fault.
 #[derive(Default)]
 struct Types {
-    /// None when the project does not compile, which `spacepress check` reports.
-    built: Option<Option<crate::pipeline::Built>>,
-    /// The errors the project had before.
+    /// What a read-only pass over the same records would write.
+    planned: Edits,
+    accepted: Edits,
+    /// The edits that add an error, and the error.
+    refused: Vec<(PathBuf, String, String)>,
+    /// The project as it was before the first edit, or why it doesn't compile.
+    built: Option<Result<crate::pipeline::Built, String>>,
+    /// The errors it had then.
     known: Option<Vec<String>>,
+    told: bool,
 }
 
 impl Types {
+    fn plan(&mut self, path: &Path, source: &str) {
+        // A page can have a second record for the same file, which is patched after the first one.
+        if !self.planned.iter().any(|(planned, _)| planned == path) {
+            self.planned.push((path.to_owned(), source.to_owned()));
+        }
+    }
+
     /// The first type error that `source` as the text of `path` adds.
-    fn added(&mut self, project: &Path, path: &Path, source: &str) -> Option<String> {
-        let built = self
-            .built
-            .get_or_insert_with(|| crate::commands::build::check_source(project, true).ok())
-            .as_ref()?;
+    fn error(&mut self, project: &Path, path: &Path, source: &str) -> Option<String> {
+        let refused = |types: &Self| {
+            let mut refused = types.refused.iter();
+            refused
+                .find(|(file, text, _)| file == path && text == source)
+                .map(|(.., error)| error.clone())
+        };
+        let known = |types: &Self| types.accepted.iter().any(|(file, text)| file == path && text == source);
+        if refused(self).is_none() && !known(self) {
+            let mut edits = std::mem::take(&mut self.planned);
+            edits.retain(|(file, _)| file != path);
+            edits.push((path.to_owned(), source.to_owned()));
+            self.judge(project, edits);
+        }
+        refused(self)
+    }
+
+    /// Said once: why the edits could not be checked, or not completely.
+    fn unchecked(&mut self) -> Option<String> {
+        // The types of a package that isn't installed take anything.
+        let missing = || self.known.iter().flatten().find(|error| error.contains(" TS2307 "));
+        let reason = match &self.built {
+            Some(Err(reason)) => format!("weren't type-checked, because the project doesn't compile: {reason}"),
+            _ => format!(
+                "weren't completely type-checked: {}",
+                missing()?.split_once(" TS2307 ")?.1
+            ),
+        };
+        (!std::mem::replace(&mut self.told, true)).then_some(reason)
+    }
+
+    fn judge(&mut self, project: &Path, mut edits: Edits) {
+        let mut suspects = Vec::new();
+        let elsewhere = loop {
+            let errors = self.added(project, &edits);
+            let Some((_, first)) = errors.first() else { break None };
+            // An error is mostly in the file whose edit adds it.
+            let (at_fault, rest): (Edits, Edits) = edits
+                .into_iter()
+                .partition(|(path, _)| errors.iter().any(|(file, _)| file.as_ref() == Some(path)));
+            edits = rest;
+            if at_fault.is_empty() {
+                break Some(first.clone());
+            }
+            suspects.extend(at_fault.into_iter().map(|(path, text)| {
+                let error = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
+                let error = error.map(|(_, error)| error.clone()).unwrap_or_default();
+                (path, text, error)
+            }));
+        };
+        let Some(error) = elsewhere else {
+            self.accepted
+                .retain(|(file, _)| !edits.iter().any(|(edited, _)| edited == file));
+            self.accepted.extend(edits);
+            self.refused.extend(suspects);
+            return;
+        };
+        if edits.len() == 1 {
+            self.refused
+                .extend(edits.into_iter().map(|(file, text)| (file, text, error.clone())));
+        } else {
+            let rest = edits.split_off(edits.len() / 2);
+            self.judge(project, edits);
+            self.judge(project, rest);
+        }
+        // The edit of another file can have caused these.
+        for (path, text, _) in suspects {
+            self.judge(project, vec![(path, text)]);
+        }
+    }
+
+    /// The errors that these edits add to those accepted before, and their files.
+    fn added(&mut self, project: &Path, edits: &Edits) -> Vec<(Option<PathBuf>, String)> {
+        if edits.is_empty() {
+            return Vec::new();
+        }
+        let built = self.built.get_or_insert_with(|| {
+            // Nothing is written, so a plugin grant that the lock doesn't have yet is no obstacle.
+            crate::commands::build::check_source(project, false)
+                .map_err(|errors| errors.first().map(|error| error.message.clone()).unwrap_or_default())
+        });
+        let Ok(built) = built.as_ref() else {
+            return Vec::new();
+        };
         // An edit can move a line, so an error is the same one wherever it is in its file.
-        let errors = |changed| -> Vec<(String, String)> {
+        let errors = |changed: &[(&Path, &str)]| -> Vec<(String, Option<PathBuf>, String)> {
             let report = crate::typecheck::check_with(project, built, changed);
             let errors = report.diagnostics.into_iter().filter(|d| d.severity == "error");
             errors
-                .map(|d| (format!("{:?} {} {}", d.file, d.code, d.message), d.to_string()))
+                .map(|d| {
+                    let id = format!("{:?} {} {}", d.file, d.code, d.message);
+                    (id, d.file.as_ref().map(|file| project.join(file)), d.to_string())
+                })
                 .collect()
         };
-        let found = errors(Some((path, source)));
+        // The later text of a file replaces the earlier one.
+        let changed: Vec<(&Path, &str)> = self
+            .accepted
+            .iter()
+            .chain(edits)
+            .map(|(file, text)| (&**file, &**text))
+            .collect();
+        let found = errors(&changed);
         if found.is_empty() {
-            return None;
+            return Vec::new();
         }
         let mut known = self
             .known
-            .get_or_insert_with(|| errors(None).into_iter().map(|(id, _)| id).collect())
+            .get_or_insert_with(|| errors(&[]).into_iter().map(|(id, ..)| id).collect())
             .clone();
-        found.into_iter().find_map(|(id, error)| {
-            let Some(at) = known.iter().position(|known| *known == id) else {
-                return Some(error);
-            };
-            known.swap_remove(at);
-            None
-        })
+        found
+            .into_iter()
+            .filter_map(|(id, file, error)| match known.iter().position(|known| *known == id) {
+                Some(at) => {
+                    known.swap_remove(at);
+                    None
+                }
+                None => Some((file, error)),
+            })
+            .collect()
     }
 }
 
@@ -1288,11 +1397,15 @@ fn sync_page(
     if !can_write {
         return conflict("local file missing or changed since the site was built");
     }
-    if tsx
-        && !check
-        && let Some(error) = types.added(project, &path, source)
-    {
-        return conflict(&format!("the edits don't fit the project's types. {error}"));
+    if tsx && check {
+        types.plan(&path, source);
+    } else if tsx {
+        if let Some(error) = types.error(project, &path, source) {
+            return conflict(&format!("the edits don't fit the project's types. {error}"));
+        }
+        if let Some(reason) = types.unchecked() {
+            report.note(format!("The edits {reason}. Fix it, then run spacepress check."));
+        }
     }
     if tsx && !component && !crate::editable_tsx::opts_in(source) {
         report.note(format!(
@@ -1328,17 +1441,20 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
         _ => "",
     };
     let mut after = 0;
-    let mut types = Types::default();
+    let mut records = Vec::new();
     loop {
         let page = client
             .get(&format!("/sync/pages/export?after={after}{tsx}"))
             .map_err(|p| report.problem("reading editor changes", &p))?;
-        let records = page["records"].as_array().ok_or("invalid content page export")?;
-        for record in records {
-            sync_page(project, &root, site_id, record, check, &mut types, report)?;
-        }
+        records.extend(
+            page["records"]
+                .as_array()
+                .ok_or("invalid content page export")?
+                .iter()
+                .cloned(),
+        );
         match page.get("next") {
-            Some(Value::Null) => return Ok(()),
+            Some(Value::Null) => break,
             next => {
                 after = next
                     .and_then(Value::as_u64)
@@ -1347,6 +1463,18 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
             }
         }
     }
+    let mut types = Types::default();
+    if !check {
+        // Learn every edit before the first one is written, to check their types together.
+        let mut plan = Report::new(project);
+        for record in &records {
+            sync_page(project, &root, site_id, record, true, &mut types, &mut plan)?;
+        }
+    }
+    for record in &records {
+        sync_page(project, &root, site_id, record, check, &mut types, report)?;
+    }
+    Ok(())
 }
 
 /// Check the site before sending a build. Old runtimes don't advertise page sync. A site with
@@ -2528,6 +2656,82 @@ mod tests {
         assert_eq!(read("components/a.tsx"), text.replace("Text", "Changed"));
         assert_eq!(read("components/unused.tsx"), text);
         assert_eq!(std::fs::read_to_string(project.join("outside.tsx")).unwrap(), text);
+    }
+
+    #[test]
+    fn edits_are_checked_together_and_only_those_at_fault_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = &dir.path().canonicalize().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = project.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"types\" });",
+        );
+        write(
+            "sp/app/page.tsx",
+            "export default function Page() { return <main>Home</main>; }",
+        );
+        // An error from before is no edit's fault.
+        let old = write("sp/lib/old.ts", "export const old: number = \"old\";\n");
+        let word = write("sp/lib/word.ts", "export const WORD = \"New\" as const;\n");
+        let same = write(
+            "sp/lib/same.ts",
+            "import { WORD } from \"./word\";\nexport const SAME: typeof WORD = \"New\";\n",
+        );
+        let kind = write("sp/lib/kind.ts", "export const KIND: \"a\" | \"b\" = \"a\";\n");
+        let free = write("sp/lib/free.ts", "export const FREE = \"free\";\n");
+        let edit = |path: &PathBuf, from: &str, to: &str| {
+            let text = std::fs::read_to_string(path).unwrap();
+            (path.clone(), text.replace(from, to))
+        };
+        let edits = [
+            edit(&free, "free\"", "other\""),
+            edit(&word, "New", "Sale"),
+            edit(&same, "New", "Sale"),
+            edit(&kind, "\"a\";", "\"c\";"),
+            edit(&old, "\"old\"", "\"older\""),
+        ];
+        let mut types = Types::default();
+        for (path, text) in &edits {
+            types.plan(path, text);
+        }
+        let refused: Vec<bool> = edits
+            .iter()
+            .map(|(path, text)| types.error(project, path, text).is_some())
+            .collect();
+        // Two edits that need each other fit.
+        assert_eq!(refused, [false, false, false, true, false], "{:?}", types.refused);
+        assert!(types.unchecked().is_none());
+        // An edit is not refused for an error that the edit of another file causes in it.
+        let both = [edit(&word, "New", "Sale"), edit(&same, "SAME:", "/* more */ SAME:")];
+        let mut types = Types::default();
+        for (path, text) in &both {
+            types.plan(path, text);
+        }
+        let refused = both
+            .each_ref()
+            .map(|(path, text)| types.error(project, path, text).is_some());
+        assert_eq!(refused, [true, false], "{:?}", types.refused);
+        let alone = Types::default().error(project, &edits[1].0, &edits[1].1);
+        assert!(alone.is_some_and(|error| error.contains("same.ts")));
+
+        write(
+            "sp/lib/far.ts",
+            "import type { Far } from \"not-installed\";\nexport const FAR: Far = \"far\";\n",
+        );
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        assert!(types.unchecked().is_some_and(|reason| reason.contains("not-installed")));
+
+        write("sp/app/broken/page.tsx", "export default function Page( {");
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &kind, &edits[3].1), None);
+        assert!(types.unchecked().is_some() && types.unchecked().is_none());
     }
 
     #[test]

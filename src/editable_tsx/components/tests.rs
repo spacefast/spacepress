@@ -111,6 +111,22 @@ fn a_text_that_a_type_names_stays_in_code() {
 }
 
 #[test]
+fn a_long_text_is_compared_with_a_template_at_once() {
+    let mut components = Components::default();
+    let source = open(&format!(
+        "export function A() {{ return <p>{}</p>; }}",
+        "word 12 ".repeat(2000)
+    ));
+    components.add((0, 0), "a.tsx", Some("components/a.tsx"), &source, Vec::new(), true);
+    let types = "type A = string; export type B = `${A}${A}${A}${A}-${A}` | `${A}w${A}o${A}r${A}d${number}${A}x`;";
+    components.add((1, 1), "types.ts", Some("lib/types.ts"), types, Vec::new(), false);
+    let start = std::time::Instant::now();
+    components.finish(std::iter::empty());
+    assert!(components.fixed.is_empty());
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
 fn a_page_uses_the_texts_its_code_reads() {
     let words = open("export const WORDS = { slogan: 'Slogan', foot: 'Foot' };");
     let used = |page: &str| {
@@ -153,6 +169,14 @@ fn a_page_uses_the_texts_its_code_reads() {
             vec![0],
         ),
         ("export default () => <p>{format(WORDS)}</p>;", vec![0, 1]),
+        (
+            "export default () => { let slogan = ''; ({ slogan } = WORDS); return <p>{slogan}</p>; };",
+            vec![0],
+        ),
+        (
+            "export default () => { let t = ''; ({ foot: t } = WORDS); return <p>{t}</p>; };",
+            vec![1],
+        ),
         ("export default () => <p>{Object.values(WORDS)}</p>;", vec![0, 1]),
     ] {
         assert_eq!(used(page), texts, "{page}");

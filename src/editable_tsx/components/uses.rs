@@ -82,16 +82,35 @@ enum Part {
     Any,
 }
 
+/// Follows every place in `text` that the parts so far can end at, so a long text takes no longer for
+/// each way to split it.
 fn fits(parts: &[Part], text: &str) -> bool {
-    let Some((part, rest)) = parts.split_first() else {
-        return text.is_empty();
-    };
-    let ends = || text.char_indices().map(|(at, _)| at).chain([text.len()]);
-    match part {
-        Part::Fixed(fixed) => text.strip_prefix(fixed.as_str()).is_some_and(|text| fits(rest, text)),
-        Part::Number => ends().any(|end| text[..end].parse::<f64>().is_ok() && fits(rest, &text[end..])),
-        Part::Any => ends().any(|end| fits(rest, &text[end..])),
+    let all: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+    let mut ends = BTreeSet::from([0]);
+    for part in parts {
+        ends = match part {
+            Part::Fixed(fixed) => {
+                let next = ends.iter().filter(|at| text[**at..].starts_with(fixed.as_str()));
+                next.map(|at| at + fixed.len()).collect()
+            }
+            Part::Number => ends.iter().flat_map(|at| numbers(text, *at)).collect(),
+            Part::Any => {
+                let first = ends.first().copied().unwrap_or(usize::MAX);
+                all.iter().copied().filter(|at| *at >= first).collect()
+            }
+        };
     }
+    ends.contains(&text.len())
+}
+
+/// Where a number that starts at `at` can end.
+fn numbers(text: &str, at: usize) -> impl Iterator<Item = usize> + '_ {
+    let rest = text[at..].bytes();
+    let length = rest
+        .take_while(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.' | b'e' | b'E'))
+        .take(32)
+        .count();
+    (at + 1..=at + length).filter(move |end| text[at..*end].parse::<f64>().is_ok())
 }
 
 impl<'a> Visit<'a> for Types {
@@ -350,6 +369,24 @@ impl<'a> Visit<'a> for Reads {
             self.names.extend(names.into_iter().map(|name| (at, name)));
         }
         walk::walk_object_pattern(self, it);
+    }
+
+    /// `({ title } = TEXTS)`
+    fn visit_object_assignment_target(&mut self, it: &a::ObjectAssignmentTarget<'a>) {
+        self.any |= it.rest.is_some();
+        let at = (it.span.start, it.span.end);
+        for property in &it.properties {
+            let name = match property {
+                a::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => Some(p.binding.name.to_string()),
+                a::AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+                    let name = p.name.static_name();
+                    name.and_then(|name| name.as_str().map(str::to_owned))
+                }
+            };
+            self.any |= name.is_none();
+            self.names.extend(name.map(|name| (at, name)));
+        }
+        walk::walk_object_assignment_target(self, it);
     }
 
     fn visit_function(&mut self, it: &a::Function<'a>, flags: ScopeFlags) {

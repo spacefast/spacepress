@@ -5357,6 +5357,21 @@ fn an_edit_that_does_not_fit_the_types_is_kept_for_review() {
         read(&project, WORDS_FILE),
         words.replace("{ label: \"New\" }", "{ label: \"Sale\" }")
     );
+    // A project that doesn't compile can't be checked. The edit is written, and sync says so.
+    save_words(&site, "Sale", "Featured");
+    std::fs::write(project.join("sp/lib.ts"), "export const wrong = ;\n").unwrap();
+    std::fs::write(
+        project.join("sp/app/two/page.tsx"),
+        format!("import \"../../lib\";\n{}", page("../../")),
+    )
+    .unwrap();
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(read(&project, WORDS_FILE).contains("Featured"));
+    assert!(
+        data(&out)["notes"].to_string().contains("weren't type-checked"),
+        "{out:?}"
+    );
     let _ = std::fs::remove_dir_all(&project);
 }
 

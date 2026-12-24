@@ -481,7 +481,10 @@ final class RoutePages {
 				'pagename' => 1,
 			)
 		);
-		if ( rawurldecode( rtrim( $path, '/' ) ?: '/' ) === $this->routes[ $route ]['pattern'] && array() === $own ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		$asked = rtrim( $path, '/' ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		// Pages of `/about` and `/home/about` both want the slug `about`, so WordPress can find either
+		// one for `/about`. An address the app has a page for is that page's.
+		if ( array() === $own && ( rawurldecode( $asked ) === $this->routes[ $route ]['pattern'] || null !== AppRouter::instance()?->templateFor( $asked ) ) ) {
 			return;
 		}
 		wp_safe_redirect( add_query_arg( urlencode_deep( array_diff_key( $query, $own ) ), home_url( AppRouter::address( $this->routes[ $route ]['pattern'] ) ) ), 301 );

@@ -72,6 +72,7 @@ final class AppRouter {
 			return;
 		}
 		self::$instance = new self( $plugin, $app );
+		self::$instance->refuse_navigation();
 		if ( isset( $app['imageRevision'] ) ) {
 			Images::register();
 		}
@@ -82,6 +83,26 @@ final class AppRouter {
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
 		add_filter( 'pre_handle_404', array( self::$instance, 'paged' ), 10, 2 );
 		add_filter( 'request', array( self::$instance, 'home_search' ), 0 );
+	}
+
+	/**
+	 * client/router.js asks for an address that may not be an app page. When it isn't one, the answer is
+	 * empty and the browser loads the address itself. WordPress mounts the app on `plugins_loaded`, so
+	 * this is before `init` and `wp_loaded`, where plugins act on a request (add to a cart, say): they
+	 * see the address once.
+	 */
+	private function refuse_navigation(): void {
+		if ( ! isset( $_SERVER['HTTP_X_SP_NAVIGATE'] ) || 'GET' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) {
+			return;
+		}
+		$path = $this->path( false );
+		if ( null !== $path && null !== $this->templateFor( $path ) && empty( $_GET['rest_route'] ) // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Asks whose address this is.
+			&& ! ( '/' === $path && self::wordPressHomeQuery( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ) ) ) {
+			return;
+		}
+		nocache_headers();
+		status_header( 204 );
+		exit;
 	}
 
 	/**
@@ -554,7 +575,7 @@ final class AppRouter {
 			return false;
 		}
 		parse_str( $query, $vars );
-		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? array() ), self::$instance?->home_names() ?? array() ) !== array();
+		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? get_class_vars( \WP::class )['public_query_vars'] ), self::$instance?->home_names() ?? array() ) !== array();
 	}
 
 	/** Only a destination the app owns and whose policy always requires a session can skip the guest redirect. */
@@ -690,6 +711,25 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ pages
 
+	/** Whether an app page serves this request, whatever WordPress's query found: not a feed, an embed or a trackback of it. */
+	public function owns_request(): bool {
+		$path = is_feed() || is_embed() || is_trackback() ? null : $this->path();
+
+		return null !== $path && ! $this->reserved( $path ) && $this->owns( $this->match_path( \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) ) );
+	}
+
+	/**
+	 * Whether the page of a matched route serves the query. The one at `/` is the front page's alone,
+	 * and one for a kind at the site root is for that kind's items.
+	 *
+	 * @param ?array{route: array<string, mixed>, params: array<string, string|list<string>>} $matched
+	 */
+	private function owns( ?array $matched ): bool {
+		return null !== ( $matched['route']['page'] ?? null )
+			&& ( '/' !== $matched['route']['pattern'] || is_front_page() || is_home() )
+			&& ( ! $this->root_kind( $matched['route'] ) || $this->root_item_queried( $matched['route'] ) );
+	}
+
 	public function claim(): void {
 		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) ) {
 			return;
@@ -697,7 +737,7 @@ final class AppRouter {
 		if ( is_embed() ) {
 			// WordPress prints a post's title and excerpt here, outside the layouts.
 			$post = get_queried_object();
-			if ( $post instanceof \WP_Post && MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) {
+			if ( $post instanceof \WP_Post && ( null === CoreAccess::viewer() || MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) ) {
 				$this->notFound();
 			}
 			return;
@@ -724,12 +764,8 @@ final class AppRouter {
 		}
 		// WordPress resolved a native Page or singular post without a matching `sp/app/` route:
 		// wrap its content in the app's React layout (`_sp_page_layout` or `pageLayout`).
-		$unrouted_singular = is_singular() && ! is_404() && (
-			null === $page
-			|| ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) )
-			|| ( $this->root_kind( $match['route'] ) && ! $this->root_item_queried( $match['route'] ) )
-		);
-		if ( $unrouted_singular ) {
+		// Listings has taken out a post the visitor may not read.
+		if ( is_singular() && ! is_404() && ! $this->owns( $match ) ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
 				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
@@ -739,7 +775,7 @@ final class AppRouter {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
 				$viewer = CoreAccess::viewer();
-				if ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) ) {
+				if ( null === $viewer ) {
 					$this->notFound();
 				}
 				// Core normally canonicalizes these requests later on template_redirect.
@@ -1381,7 +1417,9 @@ final class AppRouter {
 	/** Whether an unrouted 404 at `$path` may use the short shared edge cache. */
 	private function shareable_unrouted_miss( string $path ): bool {
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		// A hidden record's 404 is never shared: it can become visible without a save. Nor is any other then, or the headers would tell them apart.
 		if ( $this->rewritten_miss
+			|| Listings::ruling()
 			|| null !== $this->plugin->schema->locales()
 			|| ! RoutePlan::requestAllowsSharing( $this->plugin )
 			|| \SpacePress\Render\Forms::marked()
@@ -2905,7 +2943,8 @@ final class AppRouter {
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
 		add_action( 'wp_head', array( ThemeStyles::class, 'global_styles' ), 2 );
 		\SpacePress\Render\Live::enqueue();
-		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );
+		$pages = array_filter( $this->app['routes'], static fn ( array $route ): bool => null !== ( $route['page'] ?? null ) );
+		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ), array_values( array_unique( array_merge( array(), ...array_values( array_map( $this->declared( ... ), $pages ) ) ) ) ) );
 		\SpacePress\Islands::registerClient();
 		\SpacePress\Islands::enqueue();
 		\SpacePress\Render\Ui::enqueue();
@@ -3053,7 +3092,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n";
+		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n" . Navigation::ready();
 		wp_footer();
 		echo "</body>\n</html>\n";
 		// Code blocks are kept between requests only from a page everyone may see.

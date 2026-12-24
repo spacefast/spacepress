@@ -7,7 +7,9 @@ use std::process::Command;
 mod common;
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn root() -> PathBuf {
@@ -167,6 +169,33 @@ fn app_router_serves_pages_on_wordpress() {
         &root().join("tests/fixtures/page-access/sp/app"),
         &project.join("sp/app"),
         &[],
+    );
+    // One route per literal `openGraph.url`, and one that computes each of them. Dynamic ones, which
+    // the site's page lists leave out.
+    let urls: serde_json::Value = serde_json::from_str(include_str!("fixtures/page-urls.json")).unwrap();
+    let accepted = urls["accepted"].as_array().unwrap();
+    let refused = urls["refused"].as_array().unwrap();
+    for (i, url) in accepted.iter().enumerate() {
+        write_files(
+            &project,
+            &[(
+                &format!("sp/app/og-literal/u{i}/[at]/page.tsx"),
+                &format!(
+                    "export const metadata = {{ openGraph: {{ url: {url} }} }};\nexport default function P() {{ return <p/>; }}\n"
+                ),
+            )],
+        );
+    }
+    let all: Vec<_> = accepted.iter().chain(refused).collect();
+    write_files(
+        &project,
+        &[(
+            "sp/app/og-computed/[at]/page.tsx",
+            &format!(
+                "import type {{ PageProps }} from \"spacepress/app\";\nconst urls: string[] = {};\nexport const metadata = ({{ params }}: PageProps<\"og-computed/[at]\">) => ({{ openGraph: {{ url: urls[Number(params.at.slice(1))]! }} }});\nexport default function P() {{ return <p/>; }}\n",
+                serde_json::to_string(&all).unwrap()
+            ),
+        )],
     );
     build(&project);
     let out = Command::new("php")
@@ -470,13 +499,30 @@ fn app_router_serves_pages_on_wordpress() {
             "comment": [500, false], "close": [500, false], "both": [500, false],
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
-            "ogImage": [500, false], "lang": [500, false], "inherited": true,
+            "badGraphUrl": [500, false], "ogImage": [500, false], "lang": [500, false], "inherited": true,
             "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
             "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
             "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
-            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
+            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png"),
+            "graphUrl": format!("{base}/shared/")
         })
     );
+    // The address a reader of the page gets is the one the source names.
+    let site = url::Url::parse(base).unwrap();
+    for (i, url) in accepted.iter().enumerate() {
+        let named = site.join(url.as_str().unwrap()).unwrap();
+        for route in ["og-literal", "og-computed"] {
+            let printed = seen["card urls"][route][i]
+                .as_str()
+                .unwrap_or_else(|| panic!("{route} {url}"));
+            assert_eq!(url::Url::parse(printed).unwrap(), named, "{route} {url}: {printed}");
+        }
+    }
+    let statuses = seen["card urls"]["refused"].as_array().unwrap();
+    assert_eq!(statuses.len(), refused.len());
+    for (url, status) in refused.iter().zip(statuses) {
+        assert_eq!(status, 500, "{url}");
+    }
     assert!(
         page("note as editor")
             .2
@@ -543,6 +589,10 @@ fn app_router_serves_pages_on_wordpress() {
     // A folder's capital letters are part of its address, as everywhere else on the web.
     assert_eq!(seen["api capitals"], serde_json::json!(["1", 404]));
     assert_eq!(seen["api method"], 405);
+    assert_eq!(
+        seen["api preflight"],
+        serde_json::json!([204, "https://other.example", "content-type", "", 405])
+    );
     assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
     assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
     assert_eq!(seen["body REST POST"], serde_json::json!([401, "rest_cannot_create"]));
@@ -587,6 +637,10 @@ fn app_router_serves_pages_on_wordpress() {
     );
     // /llms.txt lists the app's public static pages that render, titled from their twins.
     let llms = seen["llms"].as_str().unwrap();
+    assert!(
+        !llms.contains("Hello world!") && !llms.contains("Sample Page"),
+        "the installer's own post and page aren't the site's: {llms}"
+    );
     let pages = llms
         .split("## Site pages\n\n")
         .nth(1)
@@ -1872,6 +1926,19 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         "can't export `x`",
         "sp/app/api/route.ts",
     );
+    // A page's own handlers don't include it: only a route.ts answers a preflight.
+    let preflight = [(
+        "sp/app/page.tsx",
+        "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
+    )];
+    rejects(
+        &dir,
+        &preflight,
+        "app/page.tsx can't export `OPTIONS`",
+        "sp/app/page.tsx",
+    );
+    let out = String::from_utf8_lossy(&check_project(&dir, &preflight).stderr).into_owned();
+    assert!(!out.contains("no `access`"), "one error for one mistake:\n{out}");
     rejects(
         &dir,
         &[(
@@ -2032,6 +2099,23 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "`metadata.openGraph` must be",
         ),
         ("{ openGraph: { determiner: \"the\" } }", "`metadata.openGraph` must be"),
+        ("{ openGraph: { url: 1 } }", "`metadata.openGraph` must be"),
+        (
+            "{ openGraph: { url: \"about\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"//example.com/\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"https://bad host\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
+        (
+            "{ openGraph: { url: \"javascript:alert(1)\" } }",
+            "`metadata.openGraph.url` must be a path on this site",
+        ),
         ("{ twitter: { card: 1 } }", "`metadata.twitter` must be { card?, site?"),
         ("{ twitter: { creator: \"@a\" } }", "`metadata.twitter` must be"),
         (
@@ -2064,6 +2148,15 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "sp/app/page.tsx",
         );
     }
+    rejects(
+        &dir,
+        &[(
+            "sp/app/page.tsx",
+            "export default function P() { return <p/>; }\nexport const metadata = { openGraph: { url: \"about\" } };\n",
+        )],
+        "`metadata.openGraph.url` must be a path on this site",
+        "sp/app/page.tsx:2:14",
+    );
     rejects(
         &dir,
         &[(
@@ -2889,11 +2982,22 @@ fn client_components_compile_to_interactivity_stores() {
             .arg(plugin.join("sp/app/client").join(file))
             .arg(root().join("tests/differential/client").join(script))
             .arg(plugin.join("sp/app/client/spacepress-client.js"))
+            .env(
+                "SP_SECOND_STORE",
+                plugin
+                    .join("sp/app/client")
+                    .join(islands["clients/BasketTotal"]["file"].as_str().unwrap()),
+            )
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
     };
+    // `sharedState` is the module's: a change one component makes shows in the other one of its file.
+    assert_eq!(
+        drive("clients/BasketAdd", "basket.mjs"),
+        serde_json::json!(["2 in the basket", "4 in the basket"])
+    );
     let like = drive("clients/LikeButton", "likebutton.mjs");
     assert_eq!(like["label1"], "1 like");
     assert_eq!(like["busyDuring"], serde_json::json!([true]));
@@ -3478,6 +3582,7 @@ export const typo = state.values.emial;
         }),
         "{seen}"
     );
+    assert_eq!(seen["go"], serde_json::json!([303, 302, "/other/"]), "{seen}");
     assert_eq!(
         seen["unchecked"],
         serde_json::json!("Subscribed bo@example.test for 1 (weekly: false)")
@@ -4091,8 +4196,16 @@ fn search_pages_answer_as_the_visitor() {
     // A signed-in editor finds the draft and the hidden-field match, in a private response.
     assert_eq!(seen["editor"]["cache"], private, "{seen}");
     assert_eq!(seen["editor"]["count"], "4 results", "{seen}");
+    // Results come in the order the notes were made: the draft is the last of the four.
     assert_eq!(
-        seen["editor"]["results"][0], "Draft about tea /notes/draft-about-tea/",
+        (&seen["editor"]["results"], &seen["editor page two"]),
+        (
+            &json!(["Tea ceremony /notes/tea-ceremony/", "Tea gardens /notes/tea-gardens/"]),
+            &json!([
+                "Tea history /notes/tea-history/",
+                "Draft about tea /notes/draft-about-tea/"
+            ])
+        ),
         "{seen}"
     );
     assert_eq!(
@@ -5287,6 +5400,60 @@ fn refuses_comments_without_the_kind_option() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `redirect()` and `notFound()` stop a page's render. An action or an HTTP handler that calls one,
+/// itself or through a helper, answers 500 and loses its writes, so the check says so. It is a hint: the
+/// call can sit in a branch only a page takes, and such an app keeps building.
+#[test]
+fn hints_at_page_only_calls_in_actions_and_handlers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let page = "import { leave } from \"../lib/leave\";\nexport default function P() { leave(); return <p/>; }\n";
+    let leave = "import { redirect } from \"spacepress/app\";\nexport function leave() { redirect(\"/thanks\"); }\n";
+    let action = |body: &str| {
+        format!(
+            "import {{ mutation }} from \"spacepress\";\nimport {{ notFound, redirect }} from \"spacepress/app\";\nimport {{ leave }} from \"./lib/leave\";\nexport const send = mutation({{ access: \"anyone\" }}, () => {{ {body} }});\n"
+        )
+    };
+    let shared = [("sp/app/page.tsx", page), ("sp/lib/leave.ts", leave)];
+    let with = |file: &'static str, source: &str, message: &str, at: &str| {
+        let mut files = shared.to_vec();
+        files.push((file, source));
+        let out = check_project(dir, &files);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{message}: still builds:\n{stderr}");
+        assert!(
+            stderr.contains(message) && stderr.contains(&format!("--> {at}")),
+            "expected {message:?} at {at} in:\n{stderr}"
+        );
+    };
+    let inside = "`redirect()` only works while a page renders, and `send` is an action";
+    with(
+        "sp/server.ts",
+        &action("redirect(\"/thanks\");"),
+        inside,
+        "sp/server.ts",
+    );
+    with("sp/server.ts", &action("leave();"), inside, "sp/lib/leave.ts");
+    with(
+        "sp/server.ts",
+        "import { mutation } from \"spacepress\";\nimport { redirect } from \"spacepress/app\";\nfunction done(onPage: boolean) { if (onPage) redirect(\"/thanks\"); }\nexport const send = mutation({ access: \"anyone\" }, () => { done(false); });\n",
+        &format!("hint: {inside}"),
+        "sp/server.ts",
+    );
+    with(
+        "sp/server.ts",
+        &action("notFound();"),
+        "throw `new HttpError(404, \"not_found\"",
+        "sp/server.ts",
+    );
+    with(
+        "sp/app/api/go/route.ts",
+        "import { redirect } from \"spacepress/app\";\nexport const access = \"anyone\";\nexport async function POST() { redirect(\"/thanks\"); return { status: 200, body: \"\" }; }\n",
+        "return { status: 303, headers: { location: \"/thanks\" } }",
+        "sp/app/api/go/route.ts",
+    );
+}
+
 /// What a form with an action can't be is a build error at the line, with the fix.
 #[test]
 fn refuses_forms_it_cannot_post() {
@@ -5799,6 +5966,113 @@ fn refuses_pagination_without_its_numbers() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A React component PHP renders as nothing doesn't stop a page that works: one it is hidden on, one
+/// that redirects first, one whose layout replaces it, and one a React entry renders in full, also
+/// through a file that compiles for PHP too.
+#[test]
+fn pages_answer_with_a_react_component_php_renders_as_nothing() {
+    let project = fixture("react-islands", "blank");
+    for dir in ["browser", "sp"] {
+        std::fs::remove_dir_all(project.join(dir)).unwrap();
+    }
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"sandbox\" });\n",
+            ),
+            (
+                "sp/components/Zebra.tsx",
+                "\"use client\";\nimport React, { useState } from \"react\";\nexport default function Zebra({ show = true }: { show?: boolean }) { const [n, setN] = useState(8); if (!show) return null; return <button onClick={() => setN(n + 1)}>Zebra{n}</button>; }\n",
+            ),
+            (
+                "sp/components/Apple.tsx",
+                "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div>Wrapper<Zebra /></div>; }\n",
+            ),
+            (
+                "sp/components/Stage.tsx",
+                "\"use client\";\nimport React from \"react\";\nimport { Apple } from \"./Apple\";\nimport Zebra from \"./Zebra\";\nexport function Stage() { return <section>Parent<Apple /><Zebra /></section>; }\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "import { Stage } from \"../components/Stage\";\nimport Zebra from \"../components/Zebra\";\nexport default function Page() { return <main><h1>Working</h1><Stage /><Zebra show={false} /></main>; }\n",
+            ),
+            (
+                "sp/app/moved/page.tsx",
+                "import { redirect } from \"spacepress/app\";\nimport Zebra from \"../../components/Zebra\";\nconst moved = true;\nexport default function Moved() { if (moved) redirect(\"/\"); return <main><Zebra /></main>; }\n",
+            ),
+            (
+                "sp/app/closed/layout.tsx",
+                "export default function Closed() { return <main>Maintenance</main>; }\n",
+            ),
+            (
+                "sp/app/closed/page.tsx",
+                "import Zebra from \"../../components/Zebra\";\nexport default function Page() { return <main><Zebra /></main>; }\n",
+            ),
+        ],
+    );
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let types = root().join("tests/host-types/node_modules/@types/react");
+    assert!(types.is_dir(), "run npm ci --prefix tests/host-types");
+    for package in ["@types/react", "csstype"] {
+        let from = root().join("tests/host-types/node_modules").join(package);
+        common::copy_tree(&from, &project.join("node_modules").join(package), &[]);
+    }
+    for command in ["build", "check"] {
+        let out = first()
+            .arg(command)
+            .arg(&project)
+            .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let hint = "hint: sp/components/Zebra.tsx: `Zebra` renders nothing on the server";
+        assert!(
+            out.status.success() && stderr.matches(hint).count() == 1,
+            "{command}: {stderr}"
+        );
+    }
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg("require $argv[1]; $site = wpSite('react-blank', array('wpContent' => $argv[2])); $site->startServer(); $out = array(); foreach (array('/', '/moved/', '/closed/') as $path) { $page = wpGet($site->url() . $path); preg_match('~<main.*</main>~s', $page['body'], $main); $out[] = array($page['status'], str_replace($site->url(), '', (string) $page['location']), $main[0] ?? ''); } echo json_encode($out, JSON_UNESCAPED_SLASHES); $site->destroy();")
+        .arg(root().join("tests/php/wp.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(project);
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    use serde_json::json;
+    let home = seen[0][2].as_str().unwrap();
+    assert_eq!(seen[0][0], 200, "{seen}");
+    assert!(home.starts_with("<main><h1>Working</h1>"), "{seen}");
+    assert!(
+        home.contains(
+            "<section>Parent<div>Wrapper<button>Zebra<!-- -->8</button></div><button>Zebra<!-- -->8</button></section>"
+        ),
+        "{seen}"
+    );
+    assert_eq!(home.matches("<button>").count(), 2, "{seen}");
+    assert_eq!(seen[1], json!([302, "/", ""]), "{seen}");
+    assert_eq!(seen[2], json!([200, "", "<main>Maintenance</main>"]), "{seen}");
+}
+
 /// A React island over a page PHP renders (G4 of the spacefast.com rebuild): `browser` in the
 /// config builds the entry with the Vite the compiler ships, with no `@spacepress/frontend` in the
 /// project, and bundles the project's own npm dependency (Motion). The page prints a pure view
@@ -5904,6 +6178,102 @@ fn react_islands_hydrate_server_rendered_views() {
             .unwrap()
             .contains("/spacepress-assets/entrypoints/counter-"),
         "{seen}"
+    );
+}
+
+/// React islands while the WordPress router moves between pages: a page's plain elements never take over
+/// an island's element or the reverse, so Back shows the page again; what a layout's island holds
+/// stays; an island can ask for a page itself (`sp:navigate`); an address that isn't a page loads in
+/// full; and two routes that end in the same name each answer at their own address.
+#[test]
+fn react_islands_survive_navigation() {
+    require_playwright();
+    let project = fixture("island-navigation", "navigation");
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env(
+            "SP_SERVE_MU",
+            root().join("tests/differential/client/island-moves-mu.php"),
+        )
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/island-navigation.mjs"))
+        .arg(&url)
+        .output()
+        .unwrap();
+    let moves = Command::new("node")
+        .arg(root().join("tests/differential/client/island-moves.mjs"))
+        .arg(&url)
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            "kept": "total 1", "pushed": "#label", "document": "first document", "api": { "hello": "file" },
+            "alone": "kept", "items": ["two", "three", "four"], "colors": ["rgb(1, 2, 3)", "rgb(1, 2, 3)"], "drawn": ["kept", 1], "slow": "/words/", "gets": [204, 200],
+            "/about/": [200, false], "/home/about/": [200, true], "errors": []
+        })
+    );
+    assert!(moves.status.success(), "{}", String::from_utf8_lossy(&moves.stderr));
+    let seen: serde_json::Value = serde_json::from_slice(&moves.stdout).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            // Stylesheets that scripts added keep the state the scripts gave them.
+            "sameByIsland": ["rgb(1, 2, 3)", true], "sameByLink": ["rgb(1, 2, 3)", true], "form": ["rgb(1, 2, 3)", true],
+            "theme": ["dark", "dark", "dark"], "themeAfterSlow": ["light", "/styled Styled"], "themeBeforeSlow": ["dark", "/styled Styled"],
+            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "released": true,
+            // Back wins until the page is shown, and a new fragment or address isn't Back.
+            "fragment": "/words Words", "fragmentBack": "/styled#a Styled", "address": "/words Words", "addressByLink": "/words Words",
+            "backByLink": "/styled?t=1 Styled", "backByIsland": ["/styled?t=1 Styled", 1],
+            "backAtStyles": "/styled?t=1 Styled", "backAtRouter": "/styled?t=1 Styled",
+            // Plugins act on each address once (`init`, `wp_loaded`). Only app pages stay in the document, and only
+            // with query names the app declares.
+            "acts": {
+                "nothing": [1, 1, false], "handler": [1, 1, false], "archive": [1, 1, false],
+                "missing": [1, 1, true], "page": [1, 1, true],
+                "unknown": [1, 1, false], "taken": [1, 1, false]
+            },
+            "oneReact": [true, true], "errors": []
+        })
     );
 }
 
@@ -6570,6 +6940,79 @@ fn one_write_announces_its_purges_once() {
         json!({ "index alone": true, "union over": true, "calls": [["/*"]], "in transaction": [false], "rebuilds": 0 }),
         "{seen}"
     );
+    // The index is read once the write is committed, so it holds what was recorded until then.
+    assert!(once("recorded meanwhile").contains(&"/meanwhile/"), "{seen}");
+    assert_eq!(
+        (&seen["unreadable"], &seen["unreadable title"]),
+        (
+            &json!({ "calls": [["/*"]], "in transaction": [false], "rebuilds": 0 }),
+            &json!("Hello without an index")
+        ),
+        "{seen}"
+    );
+}
+
+/// A relation filter returns none of the related rows, but a write to one of them changes its answer,
+/// so the write purges the page: with the filter inline, in a variable, or on a route whose URLs only
+/// the read index knows.
+#[test]
+fn a_relation_filter_purges_its_page_when_the_related_row_changes() {
+    let project = std::env::temp_dir().join(format!("spacepress-relation-purges-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&project);
+    let page = |rows: &str| {
+        format!(
+            "import type {{ PageProps }} from \"./$types\";\nexport default async function Page({{ db }}: PageProps) {{\n  {rows}\n  return <ul>{{rows.map((r) => <li key={{r.id}}>{{r.name}}</li>)}}</ul>;\n}}\n"
+        )
+    };
+    let inline = page("const rows = await db.books.list({ where: { writer: { active: true } } });");
+    let variable = page("const where = { writer: { active: true } };\n  const rows = await db.books.list({ where });");
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig, f, query, table } from "spacepress";
+export const authors = table({ name: f.text(), active: f.boolean() }, { access: { read: "anyone" } });
+export const books = table({ name: f.text(), writer: f.ref(authors).optional() }, { access: { read: "anyone" } });
+export const pick = query({ access: "anyone" }, async ({ db }, { mode }: { mode: string }) => {
+  const rows = await db.books.list({ where: { name: mode } });
+  return rows.map((row) => row.name);
+});
+export default defineConfig({ name: "relation-purges" });
+"#,
+            ),
+            ("sp/app/inline/page.tsx", &inline),
+            ("sp/app/variable/page.tsx", &variable),
+            ("sp/app/shelf/[slug]/page.tsx", &inline),
+        ],
+    );
+    build(&project);
+    let pages = ["/inline/", "/variable/", "/shelf/a/"];
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/relation_purges.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .arg(serde_json::json!(pages).to_string())
+        .arg(serde_json::json!([{ "mode": "Emma" }]).to_string())
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert_eq!(seen["answers"], serde_json::json!([[200, ["Emma"]]]), "{seen}");
+    for path in pages {
+        assert_eq!(seen["pages"][path], serde_json::json!([200, true]), "{path}: {seen}");
+        assert!(
+            seen["purged"].as_array().unwrap().contains(&path.into()),
+            "{path}: {seen}"
+        );
+    }
 }
 
 #[test]
@@ -6622,6 +7065,263 @@ fn check_reports_page_cache_plans_from_compiled_calls() {
         "type": "routeItem", "collection": "drives", "bindings": {"slug": "slug"}
     })));
     std::fs::remove_dir_all(&project).unwrap();
+}
+
+/// Each branch of a conditional filter answers on its own, whatever the shapes of its neighbours, and
+/// the page is purged by a write to a row only one branch's relation looks at.
+#[test]
+fn conditional_filters_run_every_branch_and_purge_by_their_relations() {
+    use serde_json::json;
+    let project = std::env::temp_dir().join(format!("spacepress-conditional-filters-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&project);
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig, f, query, table } from "spacepress";
+export const authors = table({ name: f.text(), active: f.boolean() }, { access: { read: "anyone" } });
+export const books = table({ name: f.text(), writer: f.ref(authors).optional() }, { access: { read: "anyone" } });
+export const pick = query({ access: "anyone" }, async ({ db }, { mode, x, y }: { mode: string; x: string; y: string }) => {
+  const later = mode === "titled" ? { name: { ne: "Untitled" } } : { writer: { isNull: true as const } };
+  const rows = await db.books.list({
+    // Two arms of one type beside others: PHP takes no nested ternary without parentheses.
+    where: mode === "all" ? {} : mode === "first" ? { name: x } : mode === "second" ? { name: y }
+      : mode === "active" ? { writer: { active: true } }
+      : mode === "not" ? { NOT: x === "Emma" ? { name: x } : { writer: { active: true } } } : later,
+    orderBy: { name: "asc" },
+  });
+  return rows.map((row) => row.name);
+});
+export default defineConfig({ name: "conditional-filters" });
+"#,
+            ),
+            (
+                "sp/app/conditional/page.tsx",
+                r#"import type { PageProps } from "./$types";
+export default async function Page({ db }: PageProps) {
+  const some = (await db.books.count()) > 0;
+  const rows = await db.books.list({ where: some ? { writer: { active: true } } : { name: "nobody" } });
+  return <ul>{rows.map((r) => <li key={r.id}>{r.name}</li>)}</ul>;
+}
+"#,
+            ),
+        ],
+    );
+    build(&project);
+    let modes = ["all", "first", "second", "active", "not", "titled", "orphaned"];
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/relation_purges.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .arg(json!(["/conditional/"]).to_string())
+        .arg(json!(modes.map(|mode| json!({ "mode": mode, "x": "Emma", "y": "Untitled" }))).to_string())
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert_eq!(
+        seen["answers"],
+        json!([
+            [200, ["Emma", "Untitled"]],
+            [200, ["Emma"]],
+            [200, ["Untitled"]],
+            [200, ["Emma"]],
+            [200, ["Untitled"]],
+            [200, ["Emma"]],
+            [200, ["Untitled"]]
+        ]),
+        "{seen}"
+    );
+    assert_eq!(seen["pages"]["/conditional/"], json!([200, true]), "{seen}");
+    assert!(
+        seen["purged"].as_array().unwrap().contains(&json!("/conditional/")),
+        "{seen}"
+    );
+}
+
+/// A page's kept answer on WordPress with a stand-in CMS (tests/php/revalidate.php): the build's answer
+/// first, an old one while WP-Cron loads the next, the last good one when that fails, one refresh at
+/// a time, and a bounded number of answers for paths the build didn't list. Shared caches keep a page
+/// no longer than its answer, or than `export const revalidate` says.
+#[test]
+fn a_page_keeps_its_answer_and_refreshes_it_in_the_background() {
+    let project = fixture("revalidate", "cron");
+    build(&project);
+    let next = fixture("revalidate", "cron-next");
+    let load = next.join("sp/components/load.js");
+    let source = std::fs::read_to_string(&load).unwrap();
+    std::fs::write(
+        &load,
+        source.replace(
+            "{ kind, text, revalidate, seen }",
+            "{ kind, text: `second build: ${text}`, revalidate, seen }",
+        ),
+    )
+    .unwrap();
+    build(&next);
+    // What data/build.mjs changes when nothing else did.
+    let again = fixture("revalidate", "cron-again");
+    let page = again.join("sp/app/page.tsx");
+    let source = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, source.replace("built: 1", "built: 2")).unwrap();
+    build(&again);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/revalidate.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .arg(next.join("sp/dist/wp-content"))
+        .arg(again.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    for built in [&project, &next, &again] {
+        let _ = std::fs::remove_dir_all(built);
+    }
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A fixed page is prebuilt by itself, unless `revalidate` limits how long it may be shared.
+#[test]
+fn a_page_with_a_shared_window_is_not_prebuilt() {
+    let project = tempfile::tempdir().unwrap();
+    let page = "export default function P() { return <p>x</p>; }\n";
+    write_files(
+        project.path(),
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"fixed\" });\n",
+            ),
+            ("sp/app/a/page.tsx", &format!("export const editable = false;\n{page}")),
+            (
+                "sp/app/b/page.tsx",
+                &format!("export const editable = false;\nexport const revalidate = 20;\n{page}"),
+            ),
+        ],
+    );
+    let out = first().args(["check", "--json"]).arg(project.path()).output().unwrap();
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let plans: Vec<_> = seen["routePlan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|route| (route["prerender"].clone(), route["plan"]["window"].clone()))
+        .collect();
+    assert_eq!(plans, [(true.into(), 300.into()), (false.into(), 20.into())]);
+}
+
+/// What `export const revalidate` and `kept` refuse at build time. The answer `kept` loads is shown to
+/// everyone, so nothing in it, or in a function it calls, may tell one visitor from the next.
+#[test]
+fn revalidate_refuses_what_it_cannot_keep() {
+    let kept = |imports: &str, load: &str| {
+        format!(
+            "{imports}export const kept = {{ built: 1, until: () => 0, load: {load} }};\nexport default function P({{ kept }}: {{ kept: string | null }}) {{ return <p>{{kept}}</p>; }}\n"
+        )
+    };
+    let shown_to_all = "every visitor gets the same answer";
+    let cases = [
+        (
+            "import { get_current_user_id } from \"spacepress/server/wp\";\n",
+            "async () => String(get_current_user_id())",
+            "`get_current_user_id`",
+        ),
+        (
+            "import { abilities } from \"spacepress/server/wp\";\n",
+            "async () => JSON.stringify(await abilities.call(\"x/me\"))",
+            "abilities",
+        ),
+        (
+            "import { db } from \"spacepress/server\";\n",
+            "async () => JSON.stringify(await db.notes.list())",
+            "`db`",
+        ),
+        (
+            "import { inbox } from \"../server\";\n",
+            "async () => await inbox.readText(1)",
+            "private files",
+        ),
+        (
+            "import { useFormState } from \"spacepress/app\";\nimport { say } from \"../server\";\n",
+            "async () => JSON.stringify(useFormState(say))",
+            "`useFormState()`",
+        ),
+        (
+            "import { who } from \"../components/who.js\";\n",
+            "async () => String(await who())",
+            "`get_current_user_id`",
+        ),
+    ]
+    .map(|(imports, load, what)| (kept(imports, load), vec![what, shown_to_all]))
+    .into_iter()
+    .chain([
+        // The page's props are nowhere near it, and TypeScript says so of any it asks for.
+        (kept("", "async ({ user }: { user: { name: string } }) => user.name"), vec!["user"]),
+        (kept("", "async () => 1"), vec!["`kept.load` in app/page.tsx returns number, not text"]),
+        ("export const kept = 1;\nexport default function P() { return <p>x</p>; }\n".into(), vec!["`kept` needs `built`, a number, and two functions"]),
+        (
+            format!("export const prerender = true;\n{}", kept("", "async () => \"{}\"")),
+            vec!["and it exports `kept`"],
+        ),
+        (
+            "export const revalidate = \"soon\";\nexport default function P() { return <p>x</p>; }\n".into(),
+            vec!["not a whole number of seconds"],
+        ),
+        (
+            "export const revalidate = 5;\nexport const prerender = true;\nexport default function P() { return <p>x</p>; }\n".into(),
+            vec!["and it exports `revalidate`"],
+        ),
+    ]);
+    let check = |config: &str, source: &str| {
+        let project = tempfile::tempdir().unwrap();
+        write_files(
+            project.path(),
+            &[
+                ("spacepress.config.ts", config),
+                (
+                    "sp/server.ts",
+                    "import { collection, f, files, mutation } from \"spacepress\";\nexport const notes = collection({ title: f.text() }, { access: { read: \"anyone\" } });\nexport const inbox = files({ accept: [\"text/plain\"], maxBytes: 1000, access: { read: \"authenticated\" } });\nexport const say = mutation({ access: \"anyone\", input: { text: f.text() } }, async (_ctx, { text }) => text);\n",
+                ),
+                (
+                    "sp/components/who.js",
+                    "import { get_current_user_id } from \"spacepress/server/wp\";\nexport async function who() { return get_current_user_id(); }\n",
+                ),
+                ("sp/app/page.tsx", source),
+            ],
+        );
+        let out = first().arg("check").arg(project.path()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let config = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"refused\" });\n";
+    let fine = kept("", "async () => \"{}\"");
+    let (ok, said) = check(config, &fine);
+    assert!(ok, "{said}");
+    for (source, messages) in cases {
+        let (ok, said) = check(config, &source);
+        assert!(
+            !ok && messages.iter().all(|message| said.contains(message)),
+            "{source}\n{said}"
+        );
+    }
+    // A static site is files, which nothing refreshes.
+    let (ok, said) = check(&config.replace("name:", "output: \"static\", name:"), &fine);
+    assert!(
+        !ok && said.contains("prebuilds every page") && said.contains("and it exports `kept`"),
+        "{said}"
+    );
 }
 
 /// What a page cache holds and what a write drops from it, on WordPress with a stand-in host
@@ -7777,6 +8477,23 @@ fn public_files_serve_at_the_site_root() {
     );
     // A POST isn't served a file; the `[slug]` page answers it as pages do (405).
     assert_eq!(seen["post"], 405);
+    // PHP without `symlink()`: nothing is linked, pages render and PHP serves the same files.
+    assert_eq!(
+        seen["without symlink"],
+        serde_json::json!({
+            "linked": false,
+            "about": 200,
+            "/logo.svg": [200, "image/svg+xml", 41],
+            "/files/blog.json": [200, "application/json", 11],
+            "/.env": [404, "text/html; charset=UTF-8", null],
+            "/%2eenv": [404, "text/html; charset=UTF-8", null],
+            "/files/../.env": [404, "text/html; charset=UTF-8", null],
+            "/files/%2e%2e/.env": [404, "text/html; charset=UTF-8", null],
+            "/nested/run.php": [404, "text/html; charset=UTF-8", null],
+            "/linked.txt": [404, "text/html; charset=UTF-8", null],
+            "/missing.png": [404, "text/html; charset=UTF-8", null]
+        })
+    );
     assert_eq!(
         seen["cleaned"],
         serde_json::json!({
@@ -8329,6 +9046,22 @@ fn docs_kind_serves_a_folder_tree_with_navigation() {
     );
 }
 
+/// The file named `name` in a `seed` folder below `dir`.
+fn find_seed(dir: &Path, name: &str) -> PathBuf {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.ends_with(Path::new("seed").join(name)) {
+                return path;
+            }
+        }
+    }
+    panic!("no seed/{name} below {}", dir.display());
+}
+
 /// A folder-tree sync and a hierarchical kind refuse what they can't serve, at the line.
 #[test]
 fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
@@ -8350,7 +9083,8 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
     for (schema, message) in cases {
         rejects(&dir, &[("sp/schema.ts", &schema)], message, "sp/schema.ts:");
     }
-    // At capture: two files with one slug, and a folder without its index file.
+    // At capture: two files with one slug, and a folder without its index file. Drafts have no slug
+    // yet, so two of them are not two files with one slug.
     for (files, message) in [
         (
             &[
@@ -8364,6 +9098,20 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
         (
             &[("content/docs/guides/install.md", "Install")][..],
             "its folder has no guides/index.md",
+        ),
+        (
+            &[
+                (
+                    "content/docs/zr_0123456789abcdef0123.md",
+                    "Draft zr_0123456789abcdef0123",
+                ),
+                (
+                    "content/docs/zr_0123456789abcdef4567/index.md",
+                    "Draft zr_0123456789abcdef4567",
+                ),
+                ("content/docs/zr_0123456789abcdef4567/install.md", "Install"),
+            ][..],
+            "",
         ),
     ] {
         let _ = std::fs::remove_dir_all(&dir);
@@ -8384,7 +9132,13 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
         for (path, text) in files {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, format!("---\ntitle: {text}\n---\n")).unwrap();
+            // A draft's file or folder is named by its uid, which its front matter holds too.
+            let uid = ["zr_0123456789abcdef0123", "zr_0123456789abcdef4567"]
+                .into_iter()
+                .find(|uid| text.ends_with(uid))
+                .map(|uid| format!("uid: {uid}\nstatus: draft\n"))
+                .unwrap_or_default();
+            std::fs::write(path, format!("---\n{uid}title: {text}\n---\n")).unwrap();
         }
         let work = tempfile::tempdir().unwrap();
         let sources = work.path().join("sources");
@@ -8405,9 +9159,36 @@ fn docs_kind_refuses_what_a_folder_tree_cannot_hold() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            !out.status.success() && stderr.contains(message),
+            out.status.success() == message.is_empty() && stderr.contains(message),
             "expected {message:?} in:\n{stderr}"
         );
+        if message.is_empty() {
+            let seed = std::fs::read_to_string(find_seed(&work.path().join("out"), "docs.json")).unwrap();
+            let records: serde_json::Value = serde_json::from_str(&seed).unwrap();
+            let records: Vec<_> = records["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    (
+                        r["uid"].as_str().unwrap(),
+                        r["fields"]["slug"].as_str().unwrap(),
+                        r["fields"]["parent"].as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                records[..2],
+                [
+                    ("zr_0123456789abcdef0123", "", None),
+                    ("zr_0123456789abcdef4567", "", None)
+                ]
+            );
+            assert_eq!(
+                (records[2].1, records[2].2),
+                ("install", Some("zr_0123456789abcdef4567"))
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -9465,6 +10246,85 @@ fn static_routes_have_code_owned_pages() {
     );
 }
 
+/// A home page keeps answering whatever its access rule was in the build before. WordPress gives a private
+/// front page to nobody else, so a guarded `/` is no front page. The site's posts page keeps its posts.
+#[test]
+fn a_home_page_keeps_answering_when_its_access_changes() {
+    let builds = [
+        ("public", ""),
+        ("signed in", "export const access = \"authenticated\";\n"),
+        ("anyone", "export const access = \"anyone\";\n"),
+        ("signed in again", "export const access = \"authenticated\";\n"),
+        ("public again", ""),
+        ("posts page", ""),
+        ("posts page, signed in", "export const access = \"authenticated\";\n"),
+        ("no home page", ""),
+    ]
+    .map(|(name, access)| {
+        std::thread::spawn(move || {
+        let project = tempfile::tempdir().unwrap();
+        let page = format!("{access}export default function Home() {{ return <p>The home page</p>; }}");
+        let file = if name == "no home page" { "sp/app/about/page.tsx" } else { "sp/app/page.tsx" };
+        write_files(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"homeaccess\", admin: false });",
+                ),
+                ("sp/app/layout.tsx", "import type { LayoutProps } from \"spacepress/app\";\nexport default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"),
+                (file, &page),
+            ],
+        );
+        build(project.path());
+        (name, project)
+        })
+    })
+    .map(|built| built.join().unwrap());
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/home_access.php"))
+        .args(
+            builds
+                .iter()
+                .map(|(name, project)| format!("{name}={}", project.path().join("sp/dist/wp-content").display())),
+        )
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    use serde_json::json;
+    let answers = |guest: serde_json::Value, reader: serde_json::Value, front: serde_json::Value| json!({ "guest": guest, "reader": reader, "front": front, "sitemap": true });
+    let open = answers(
+        json!([200, true, false]),
+        json!([200, true]),
+        json!(["page", "publish"]),
+    );
+    let guarded = answers(json!([302, false, true]), json!([200, true]), json!(["posts", null]));
+    let with_news = |mut state: serde_json::Value, front: serde_json::Value| {
+        // WordPress itself lists the site's address while it has no posts page.
+        state["sitemap"] = json!(front == json!(["page", "publish"]));
+        state["front"] = front;
+        state["news"] = json!(3);
+        state
+    };
+    let mut gone = with_news(guarded.clone(), json!(["page", null]));
+    gone["guest"] = json!([404, false, false]);
+    gone["reader"] = json!([404, false]);
+    gone["plain"] = json!([301, "/news/"]);
+    assert_eq!(
+        json_after_notices(&stdout),
+        json!({
+            "public": open, "signed in": guarded, "anyone": answers(json!([200, true, false]), json!([200, true]), json!(["posts", null])),
+            "signed in again": guarded, "public again": open,
+            "posts page": with_news(open.clone(), json!(["page", "publish"])),
+            "posts page, signed in": with_news(guarded.clone(), json!(["page", null])),
+            "no home page": gone,
+        })
+    );
+}
+
 /// An explicit route id (`export const route = { id }` on a page.tsx, `id:` in a page.md's front
 /// matter) keeps the page's WordPress Page when its file moves to another URL: the second build
 /// moves both files under `company/`, and both Pages keep their IDs with the new URL as their link,
@@ -10185,6 +11045,10 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativegroup\", admin: false });\n",
         ),
         (
+            "sp/schema.ts",
+            "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() }, access: { read: \"authenticated\" } });\n",
+        ),
+        (
             "sp/app/layout.tsx",
             "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <div className=\"outer-root\">{children}</div>;\n}\n",
         ),
@@ -10223,20 +11087,155 @@ fn native_wordpress_pages_render_inside_react_layouts() {
     };
     let layout_only = dir.path().join("layout-only");
     std::fs::create_dir_all(layout_only.join("sp/app")).unwrap();
-    for file in ["spacepress.config.ts", "sp/app/layout.tsx"] {
-        std::fs::copy(root_app.join(file), layout_only.join(file)).unwrap();
-    }
+    std::fs::write(
+        layout_only.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativelayout\", admin: false, permalinks: { notes: \"/notes/:slug\", memos: \"/memos/:slug\" } });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        layout_only.join("sp/schema.ts"),
+        "import { collection, extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional() } });\nexport const notes = collection({ title: f.text(), slug: f.slug({ source: \"title\" }).optional(), body: f.richText().optional() }, { title: \"title\", content: \"body\", drafts: true, access: { create: \"author\", update: \"author\" } });\nexport const memos = collection({ title: f.text(), slug: f.slug({ source: \"title\" }).optional(), body: f.richText().optional() }, { title: \"title\", content: \"body\", drafts: true, access: { read: \"authenticated\", create: \"author\", update: \"author\" } });\n",
+    )
+    .unwrap();
+    // This layout's metadata asks WordPress who is signed in, so no page inside it is shared.
+    std::fs::write(
+        layout_only.join("sp/app/layout.tsx"),
+        "import type { LayoutProps } from \"spacepress/app\";\nimport { is_user_logged_in } from \"spacepress/server/wp\";\nexport function metadata() {\n  return { description: is_user_logged_in() ? \"Hello\" : \"Sign in\" };\n}\nexport default function Root({ children }: LayoutProps) {\n  return <div className=\"app-shell\"><header>ROOT-CHROME</header><main>{children}</main></div>;\n}\n",
+    )
+    .unwrap();
     build(&layout_only);
-    let native = run_app("layout-only", &layout_only);
+    // Posts whose read rule returns a filter for everyone but editors.
+    let filter_app = dir.path().join("filter-app");
+    write_files(
+        &filter_app,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativefilter\", admin: false });\n",
+            ),
+            (
+                "sp/schema.ts",
+                "import { collection, extend, f, table } from \"spacepress\";\nexport const projects = table({ name: f.text(), open: f.boolean().default(true) });\n// A filter without its value: nobody reads these, and other lists still answer.\nexport const memos = collection({ title: f.text() }, { title: \"title\", access: { read: ({ user }) => { const ids: number[] = user ? [] : []; return { author: ids[0]! }; } } });\nexport const posts = extend(\"posts\", { fields: { note: f.text().optional(), project: f.ref(projects).optional() }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" }, OR: [{ project: { isNull: true } }, { project: { open: true } }] } } });\n",
+            ),
+            (
+                "sp/app/layout.tsx",
+                "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) {\n  return <main>{children}</main>;\n}\n",
+            ),
+        ],
+    );
+    build(&filter_app);
+    let (native, root_seen, group_seen, filter_seen) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| (run_app("layout-only", &layout_only), run_app("native-root", &root_app)));
+        let second = scope.spawn(|| {
+            (
+                run_app("native-group", &group_app),
+                run_app("native-filter", &filter_app),
+            )
+        });
+        let ((native, root), (group, filter)) = (first.join().unwrap(), second.join().unwrap());
+        (native, root, group, filter)
+    });
+    assert_eq!(native["native_slug"]["cache"], "private, no-store, max-age=0");
+    // An app without a page at `/`: a new front page purges the whole site.
+    assert_eq!(native["purged"]["front page"], true);
     assert_eq!(native["home"]["status"], 404);
     assert!(native["home"]["body"].as_str().unwrap().contains("ROOT-CHROME"));
     assert_eq!(native["native_slug"]["status"], 200);
     assert!(native["native_slug"]["body"].as_str().unwrap().contains("ROOT-CHROME"));
 
     let seen = serde_json::json!({
-        "root": run_app("native-root", &root_app),
-        "group": run_app("native-group", &group_app),
+        "layout-only": native,
+        "root": root_seen,
+        "group": group_seen,
     });
+
+    // WordPress's own lists follow the read rule for each visitor. A post with a password stays
+    // listed; feeds, /llms.txt and Markdown copies are a signed-out visitor's, whoever asks.
+    let all = serde_json::json!(["Hidden by app", "Open entry", "Sealed entry"]);
+    let allowed = serde_json::json!(["Open entry", "Sealed entry"]);
+    let none = serde_json::json!([]);
+    for (app, lists, readers) in [
+        (
+            "group",
+            &seen["group"]["lists"],
+            ["reader", "writer", "chief"].as_slice(),
+        ),
+        ("filter", &filter_seen["lists"], ["chief"].as_slice()),
+    ] {
+        // What a visitor the rule refuses still sees: nothing, or what the filter leaves.
+        let rest = if app == "group" { &none } else { &allowed };
+        for who in ["visitor", "reader", "writer", "chief"] {
+            let seen = &lists[who];
+            let reads = readers.contains(&who);
+            for surface in ["latest", "loop"] {
+                assert_eq!(
+                    seen[surface],
+                    if reads { all.clone() } else { rest.clone() },
+                    "{app} {who} {surface}: {lists}"
+                );
+            }
+            for surface in [
+                "category",
+                "month",
+                "search",
+                "embedding",
+                "elsewhere",
+                "comments",
+                "own page",
+                "embed page",
+            ] {
+                let shown = seen[surface]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|text| text.as_str().unwrap().starts_with("Hidden"));
+                assert_eq!(shown, reads, "{app} {who} {surface}: {lists}");
+            }
+            for surface in ["feed", "llms", "markdown"] {
+                let shown = seen[surface].as_array().unwrap();
+                assert!(
+                    !shown.iter().any(|text| text.as_str().unwrap().starts_with("Hidden")),
+                    "{app} {who} {surface}: {lists}"
+                );
+                assert_eq!(
+                    shown.contains(&serde_json::json!("Open entry")),
+                    app == "filter",
+                    "{app} {who} {surface}: {lists}"
+                );
+            }
+            // A visitor who may not read posts can't open the post that runs these.
+            if app == "group" && !reads {
+                assert_eq!(seen["queries"], serde_json::Value::Null, "{lists}");
+                continue;
+            }
+            let titles = if reads {
+                serde_json::json!(["Digest", "Hidden by app", "Open entry", "Protected: Sealed entry"])
+            } else {
+                serde_json::json!(["Digest", "Open entry", "Protected: Sealed entry"])
+            };
+            let count = titles.as_array().unwrap().len();
+            assert_eq!(
+                seen["queries"],
+                serde_json::json!({
+                    "get_posts": titles, "ids": titles, "any": titles,
+                    "named": if reads { serde_json::json!(["Hidden by app"]) } else { none.clone() },
+                    "counted": [count, count],
+                    "archives": reads,
+                    "beside": [if reads { "Hidden by app" } else { "Open entry" }],
+                    "comments": i32::from(reads),
+                    "oembed": reads,
+                }),
+                "{app} {who}: {lists}"
+            );
+        }
+        assert_eq!(lists["outside"], 4, "{app}: {lists}");
+    }
+    assert_eq!(filter_seen["lists"]["purged"], serde_json::json!([true, true, true]));
+    assert_eq!(filter_seen["lists"]["after"], false);
+    assert_eq!(
+        filter_seen["lists"]["empty listing"],
+        serde_json::json!([false, true, true])
+    );
 
     for (kind, marker) in [("root", "ROOT-CHROME"), ("group", "GROUP-CHROME")] {
         let app = &seen[kind];
@@ -10303,6 +11302,30 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             assert_eq!(body.contains("name=\"post_password\""), locked, "{kind} {route}");
             assert_eq!(body.contains("Unpublished body"), !locked, "{kind} {route}");
         }
+        // A save purges the permalink, so only that address of a public page may be shared.
+        let shared = "public, max-age=0, s-maxage=300, must-revalidate";
+        let private = "private, no-store, max-age=0";
+        assert_eq!(app["native_slug"]["cache"], shared, "{kind}: {app}");
+        for other in [
+            &app["native_other_query"],
+            &app["native_viewer_cookie"],
+            &app["native_cart_cookie"],
+            &app["native_opted_out"],
+            &app["native_opted_out_late"],
+        ] {
+            assert_eq!(other, private, "{kind}: {app}");
+        }
+        // Shared, and purged at the address it was cached under.
+        assert_eq!(
+            app["purged"],
+            serde_json::json!({
+                "parent renamed": [true, true],
+                "then hidden": true,
+                "parent deleted": [true, true],
+                "comment spam": [kind == "root", true],
+            }),
+            "{kind}: {app}"
+        );
         assert_eq!(app["missing"]["status"], 404, "{kind} missing: {app}");
         assert_eq!(app["missing"]["hasThemeParts"], false, "{kind} missing: {app}");
         let missing_body = app["missing"]["body"].as_str().unwrap();
@@ -10314,6 +11337,38 @@ fn native_wordpress_pages_render_inside_react_layouts() {
             missing_body.contains("Page not found"),
             "{kind} missing: {missing_body}"
         );
+    }
+    // The group app's posts are for signed-in readers.
+    let shared = "public, max-age=0, s-maxage=300, must-revalidate";
+    let private = "private, no-store, max-age=0";
+    // Without a rule, and in an extended collection anyone may read, a locked post asks for its password.
+    for kind in ["root", "layout-only"] {
+        assert_eq!(
+            seen[kind]["rules"],
+            serde_json::json!({
+                "Members note": { "visitor": [200, if kind == "root" { shared } else { private }, true, false], "unlocked": [200, private, true, false], "reader": [200, private, true, false] },
+                "Locked note": { "visitor": [200, private, false, true], "unlocked": [200, private, true, false], "reader": [200, private, false, true] },
+            }),
+            "{kind}"
+        );
+    }
+    let hidden = serde_json::json!([404, private, false, false]);
+    assert_eq!(
+        seen["group"]["rules"],
+        serde_json::json!({
+            "Members note": { "visitor": hidden, "unlocked": hidden, "reader": [200, private, true, false] },
+            "Locked note": { "visitor": hidden, "unlocked": hidden, "reader": [200, private, false, true] },
+        })
+    );
+    for kind in ["notes", "memos"] {
+        assert_eq!(
+            seen["layout-only"]["previews"][kind]["writer"],
+            serde_json::json!([200, true]),
+            "{kind}"
+        );
+        for other in ["reader", "visitor"] {
+            assert_eq!(seen["layout-only"]["previews"][kind][other][1], false, "{kind} {other}");
+        }
     }
     // Multi-group app nests outer root layout around the `(site)` pageLayout.
     let group_native = seen["group"]["native_slug"]["body"].as_str().unwrap();

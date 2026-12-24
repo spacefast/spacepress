@@ -2548,8 +2548,9 @@ impl<'p> Evaluator<'p> {
                         if *o && matches!(recv, Value::Null | Value::Undef) {
                             return Err(Ctl::Short);
                         }
-                        if matches!(recv, Value::Column(_)) {
-                            // Column modifiers point at `.max(...)`, not at the start of the chain.
+                        if matches!(recv, Value::Column(_) | Value::Collection(_)) {
+                            // Field and kind modifiers point at `.max(...)` or `.index(...)`, not at the
+                            // start of the chain.
                             call_span = Span {
                                 start: prop_span.start,
                                 ..e.span
@@ -2868,6 +2869,7 @@ impl<'p> Evaluator<'p> {
                 Value::Num(_) => "number",
                 Value::Column(_) => "column",
                 Value::Regex(..) => "regex",
+                Value::Coll(c) => c.surface(),
                 _ => unreachable!(),
             };
             if surface == "column"
@@ -3323,6 +3325,24 @@ impl<'p> Evaluator<'p> {
         Ok(value)
     }
 
+    /// The `actions` and `jobs` of a `definePlugin()` get their names from its keys, so registration
+    /// doesn't ask for an export of them.
+    fn name_plugin_members(&mut self, config: &Value) {
+        let Value::Object(config) = config else { return };
+        let config = config.borrow();
+        for key in ["actions", "jobs"] {
+            let Some(Value::Object(members)) = config.get(key) else {
+                continue;
+            };
+            for member in members.borrow().values() {
+                if let Value::Action(member) | Value::Job(member) = member {
+                    self.built
+                        .retain(|b| !matches!(b, Value::Action(b) | Value::Job(b) if Rc::ptr_eq(b, member)));
+                }
+            }
+        }
+    }
+
     /// `wp.action(hook, [options,] handler)` and `wp.filter(hook, [options,] handler)` from `"spacepress/server/wp"`.
     fn wp_hook(&mut self, m: &str, args: Vec<Value>, span: Span) -> R<Value> {
         crate::builtins::check("wp", m, args.len(), crate::builtins::Phase::Evaluator, span).map_err(Ctl::Err)?;
@@ -3652,7 +3672,10 @@ impl<'p> Evaluator<'p> {
                 ),
             },
             Builtin::DefinePlugin => match arg(0) {
-                config @ Value::Object(_) => Ok(Value::Plugin(Rc::new(ActionVal::object(config, span)))),
+                config @ Value::Object(_) => {
+                    self.name_plugin_members(&config);
+                    Ok(Value::Plugin(Rc::new(ActionVal::object(config, span))))
+                }
                 _ => err_help(
                     span,
                     "definePlugin() needs `{ name, hooks?, actions?, jobs? }`",
@@ -4945,19 +4968,17 @@ impl<'p> Evaluator<'p> {
             }
             Value::Array(a) => self.array_method(a, m, args, span),
             Value::Coll(c) => {
+                crate::builtins::check(c.surface(), m, args.len(), crate::builtins::Phase::Evaluator, span)
+                    .map_err(Ctl::Err)?;
+                for key in c.entries.iter().map(|(key, _)| key).chain(&args) {
+                    require_static_data(key, span)?;
+                }
                 let find = |key: &Value| c.entries.iter().find(|(k, _)| k.same_value_zero(key));
                 let key = args.first().cloned().unwrap_or(Value::Undef);
                 match (c.set, m) {
                     (_, "has") => Ok(Value::Bool(find(&key).is_some())),
                     (false, "get") => Ok(find(&key).map_or(Value::Undef, |(_, v)| v.clone())),
-                    _ => err_help(
-                        span,
-                        format!(
-                            "`{m}` on a {} isn't available while the config is evaluated",
-                            if c.set { "Set" } else { "Map" }
-                        ),
-                        "build the collection with its entries; mutate it inside a hook or action",
-                    ),
+                    _ => err(span, format!("{} has no method `{m}` at build time", recv.describe())),
                 }
             }
             Value::Collection(c) if m == "index" => {

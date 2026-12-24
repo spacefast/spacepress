@@ -169,7 +169,7 @@ final class WpPostStore implements Store {
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( $this->sqlVisibility ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$spec   = $this->schema->collection( $collection );
-			$native = ( $spec['native'] ?? false ) ? NativePosts::readGuard( $this->db, $viewer ) : null;
+			$native = ( $spec['native'] ?? false ) ? NativePosts::readGuard( $spec['wp']['postType'], $viewer ) : null;
 			$guard  = $this->password_guard( $collection, $viewer, $spec, $this->sqlScope[ $collection ] ?? false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 			return null === $native ? array( $guard ) : array( $native, $guard );
@@ -195,7 +195,7 @@ final class WpPostStore implements Store {
 		// WordPress's own posts: an unpublished post is read only by whom core lets read it (its author,
 		// editors), whatever the app's rule says; the rule can only narrow that.
 		if ( $spec['native'] ?? false ) {
-			$native = NativePosts::readGuard( $this->db, $viewer );
+			$native = NativePosts::readGuard( $spec['wp']['postType'], $viewer );
 			if ( null !== $native ) {
 				return $this->visibility[ $key ] = array( $native, ...$this->password_guards( $collection, $viewer, $spec, $forSelect ) ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 			}
@@ -627,7 +627,7 @@ final class WpPostStore implements Store {
 	}
 
 	public function select( string $collection, array $q ): array {
-		$rows = $this->db->run( $q['sql'], $q['params'] );
+		$rows = $this->db->select( $q );
 		\SpacePress\Extensions::lookup( $collection, array_column( $rows, $this->schema->collection( $collection )['primaryKey'] ) );
 
 		return $this->finish( $collection, $rows );
@@ -890,6 +890,38 @@ final class WpPostStore implements Store {
 		clean_post_cache( $id );
 	}
 
+	/**
+	 * `wp_insert_post_data`: text nobody edited stays exactly as stored. wp_update_post() saves the
+	 * whole post again, and for a user without `unfiltered_html` WordPress filters all of it: an
+	 * unrelated update turned `&` in a title into `&amp;`. Only a value equal to the one this post, or
+	 * the post a revision copies, already has is kept, so nothing a caller sends skips the filter.
+	 *
+	 * @param array<string, mixed> $data        slashed and sanitized
+	 * @param mixed                $unsanitized slashed, as it was given to core: also an object or a query string
+	 * @return array<string, mixed>
+	 */
+	public static function keep_unedited( array $data, array $postarr, mixed $unsanitized ): array {
+		$unsanitized = wp_parse_args( $unsanitized );
+		$stored      = array();
+		foreach ( array( (int) ( $postarr['ID'] ?? 0 ), 'revision' === ( $data['post_type'] ?? '' ) ? (int) ( $data['post_parent'] ?? 0 ) : 0 ) as $id ) {
+			$post = $id > 0 ? get_post( $id ) : null;
+			if ( $post instanceof \WP_Post ) {
+				$stored[] = $post;
+			}
+		}
+		if ( array() === $stored || null === CoreAccess::collection( end( $stored )->post_type ) ) {
+			return $data;
+		}
+		foreach ( array( 'post_title', 'post_content', 'post_excerpt' ) as $field ) {
+			$given = $unsanitized[ $field ] ?? null; // slashed, as core expects this filter's result
+			if ( is_string( $given ) && in_array( wp_unslash( $given ), array_column( $stored, $field ), true ) ) {
+				$data[ $field ] = $given;
+			}
+		}
+
+		return $data;
+	}
+
 	/** The modified date the seed left on a post, as `updatedAt` reads one; null when it never recorded one. */
 	public static function seeded_at( int $id ): ?string {
 		$gmt = get_post_meta( $id, self::SEED_MODIFIED_META, true );
@@ -1040,10 +1072,9 @@ final class WpPostStore implements Store {
 		$prevStatus = get_post_meta( $id, '_wp_trash_meta_status', true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$untrashed  = $this->db->core(
 			static function () use ( $id, $prevStatus ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$filter = static fn ( string $newStatus, int $postId, string $previous ): string => $postId === $id && is_string( $prevStatus ) && '' !== $prevStatus // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				? $prevStatus // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				: ( $postId === $id && '' !== $previous ? $previous : $newStatus ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				return Hooks::with( 'wp_untrash_post_status', $filter, PHP_INT_MAX, 3, static fn () => wp_untrash_post( $id ) );
+				// Last, whatever another filter chose: the status on record, or draft without one.
+				$filter = static fn ( string $status, int $post ): string => $post !== $id ? $status : ( is_string( $prevStatus ) && '' !== $prevStatus ? $prevStatus : 'draft' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing PHP variable name. Two variables.
+				return Hooks::with( 'wp_untrash_post_status', $filter, PHP_INT_MAX, 2, static fn () => wp_untrash_post( $id ) );
 			}
 		);
 		clean_post_cache( $id );
@@ -1639,17 +1670,18 @@ final class WpPostStore implements Store {
 		$prefix       = $this->db->wpdb()->esc_like( null !== $collection ? ( $this->schema->collection( $collection )['wp']['metaPrefix'] ?? 'sp_' ) : 'sp_' );
 		$shadow_table = null !== $collection && $this->shadow->is_ready( $collection ) ? $this->shadow->table( $collection ) : null;
 		$read         = function ( string $lock ) use ( $pk, $posts, $postmeta, $prefix, $shadow_table ): array {
-			$item       = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
-			$itemMeta   = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$run        = '' === $lock ? $this->db->run( ... ) : $this->db->run_shared( ... );
+			$item       = $run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
+			$itemMeta   = $run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? AND (meta_key LIKE ? OR meta_key LIKE ?) ORDER BY meta_id$lock",
 				array( $pk, $prefix . '%', '\\_' . $prefix . '%' ),
 			);
 			$shadow_row = null !== $shadow_table
-				? $this->db->run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
+				? $run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
 				: array();
-			$staged     = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name IN (?, ?) ORDER BY ID$lock", array( $pk, ...self::staged_names( $pk ) ) );
+			$staged     = $run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name IN (?, ?) ORDER BY ID$lock", array( $pk, ...self::staged_names( $pk ) ) );
 			$meta       = array_map(
-				fn ( array $row ): array => $this->db->run(
+				static fn ( array $row ): array => $run(
 					"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? ORDER BY meta_id$lock",
 					array( (int) $row['ID'] ),
 				),

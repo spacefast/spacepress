@@ -10,7 +10,7 @@ Build a notes site with a working form and a private account page. The starter i
 
 ## Requirements
 
-Use Node.js 22 or later and npm on macOS or Linux, on x64 or arm64. Linux needs glibc for local development. npm installs the prebuilt compiler for your platform. You can leave Docker and Rust uninstalled.
+Use Node.js 22 or later and npm on macOS or Linux, on x64 or arm64. Linux needs glibc for local development. npm installs the prebuilt compiler for your platform. Where `npx` is missing, `spacepress dev`, `wp` and `export` run the local site with Bun 1.4.4 or later instead. Building browser code still needs Node.js and npm. You can leave Docker and Rust uninstalled.
 
 ## Create and run an app
 
@@ -61,23 +61,29 @@ The importer moves App Router and TanStack pages, layouts, loaders and API route
 
 Every file the import replaces or removes is copied to `.spacepress-import-backup/` first, including files Git ignores. If a write fails or you stop the import, your files are put back. To undo a finished import, run `npx create-spacepress@latest --undo-import`. It stops if you've edited the converted files since. Files a build or a later install wrote move to `.spacepress-import-kept/`, in case some are yours. The last step runs your package manager's normal install, which can run package scripts. Pass `--no-install` to skip it.
 
-Add `--dry-run` to see the report without changing anything. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
+**The importer checks your app's code and its `package.json` scripts, not your hosting.** Logins, address rules, headers and redirects in Docker, Kubernetes, nginx, a shell script, a folder above the app or your host's dashboard don't come along. Set them up again with [`export const access`](/docs/core/pages-and-islands) or on the new host. If nginx, your host or a proxy asks visitors to log in, those pages are public after the import until you add that login again. Start scripts are checked in the forms people normally write, not against every way a shell or tool can run something else. Every import and dry run gives this reminder and names the files that look like hosting settings. A few well-known ones, such as a root `nginx.conf`, `Caddyfile` or `vercel.json` with rules, are refused.
+
+Add `--dry-run` to see the report without changing your project. A dry run isn't free of side effects: like an import, it runs your app's own Sass and MDX packages to compile those files, so use it on code you trust. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
 
 | In your app | In SpacePress |
 |---|---|
 | Next.js `page`, `layout`, `route`, `not-found`, `error` | The same files under `sp/app/` |
 | Next.js `pages/`, with `_app` and `_document` | A React island for each page under `src/pages/`, and its route under `sp/app/` |
-| `getStaticProps`, `getStaticPaths` | Node code in `data/`, run before each build |
+| `getStaticProps`, `getStaticPaths` | Node code in `data/`, run before each build. With `revalidate` or `fallback`, also PHP on the site |
 | `getServerSideProps`, `pages/api` | PHP, run for each request |
 | TanStack file routes, `loader`, `head`, server routes | Pages, layouts, `metadata` and `route.ts` under `sp/app/` |
+| `export const revalidate` in `app/` | The same line, which limits how long [shared caches](/docs/core/pages-and-islands#page-caching-on-wordpress) keep the page |
 | `metadata`, `generateMetadata` | `metadata` |
 | `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
 | `next/font` | Bundled fonts in `spacepress.config.ts` |
 | Fixed `redirects` and `rewrites` between your own pages | Pages under `sp/app/` |
+| TanStack's `ScriptOnce` in `<head>` | An inline script in `metadata`. TanStack's developer panels are left out, except the `InProd` ones, which are refused |
 | Tailwind, CSS, CSS modules and Sass | Stylesheets. Tailwind 3 becomes Tailwind 4 and keeps your config. Sass that server code imports becomes the CSS it compiles to |
 
 These need your changes before the import can run:
 
+- **Start scripts the importer can't fully read.** What runs before Next.js may check visitors. So `dev`, `start` and any other `package.json` script that starts the site, also through another script, may only hold plain commands: Next.js's or TanStack's own command, your other scripts, tools from your dependencies such as `prisma generate`, and a few harmless ones such as `rm -rf .next`. Your own files, other shell commands and Node options that load code are refused. So is a root `server.js` without a `start` script, because npm runs it. Move other steps into a script that doesn't start the site.
+- **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements, runs code when it loads or imports anything but types.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
@@ -85,14 +91,31 @@ These need your changes before the import can run:
 - **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
 - **Build plugins.** Babel plugins that write code, such as Relay's or Linaria's, and Turbopack loaders. SpacePress runs neither. Babel steps that only remove types are fine, and so is a Turbopack alias that gives one package another's name.
 - **Parallel routes, `getInitialProps` and React 17 or older.** Change these in your app first.
-- **`ScriptOnce` and the devtools in TanStack's default template.** Its blank template (`--blank`) imports as it is. In the default one, move the theme script into a `.client.ts` file and remove the devtools from `__root.tsx`.
 
 React components reach the first HTML in two ways:
 
 - **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`.
 - **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs, and the report names each one.
 
-`getStaticProps` data stays as it was at the last build. `revalidate` no longer refreshes it, and an address `getStaticPaths` doesn't list answers 404.
+Links and the router show the next page without loading a new document, as in Next.js, so what a component in the App Router's root layout holds stays. Each `pages/` page is its own island and starts `_app` again, so state kept there is lost when a visitor opens another page. An address that isn't one of the app's pages loads in full. A link with a query loads a new document, unless a page declares each of its names in `search`.
+
+### Static data after the build
+
+`getStaticProps` runs before each build, and its answer is in the page's HTML. With `revalidate`, or a `getStaticPaths` whose `fallback` isn't `false`, it also compiles to PHP and runs on the site:
+
+- A visit starts each refresh, and nothing runs on a timer. The first visit to reach WordPress after `revalidate` seconds gets the saved page at once and schedules one refresh of that page only, as a [WP-Cron](https://developer.wordpress.org/plugins/cron/) event. Later visits get the new answer. A page nobody visits is never refreshed. `notFound` and `redirect` work in a refresh too.
+- When loading fails, the last good answer stays, and a visit at most 30 seconds later tries again. The same goes for a page whose `access` rule keeps signed-out visitors away, because a refresh runs as one.
+- With `fallback: true` or `"blocking"`, an address the build didn't list loads on its first visit. Both wait for the data, so `router.isFallback` is always `false`. With `fallback: false` it answers 404.
+- WordPress keeps each answer in an option that isn't autoloaded. Unlisted addresses share 1,000 of them, and an answer over 128 KB for such an address is loaded on every visit instead. An address the loader says is not found is remembered for up to a minute, and one whose loader failed for ten seconds.
+- A new build drops the answers kept for the one before it, also when only the data changed. A build is new when `npm run build` has run the loaders.
+
+The page exports the loader as `kept`, which SpacePress runs before the page. Everyone gets the same answer, so it receives the address's `params` and nothing else. The compiler refuses `db`, private files, WordPress functions and abilities in it, and in any function it calls. A layout you edit to turn visitors away in its own code doesn't stop the loader. Use [`access`](/docs/core/pages-and-islands) for that.
+
+Set the environment variables the loader reads on the site as well as for the build. On the site, `fetch()` reaches public HTTPS addresses only, and dates and numbers use the server's language and time zone unless the loader names them. On a host that sets `DISABLE_WP_CRON`, a scheduled refresh waits for the host's own cron run.
+
+Data that has changed since the build appears once the page's JavaScript runs, because PHP can't render React. The next build puts it back in the HTML.
+
+A loader that uses an npm package or Node API PHP can't run stays as at the last build. `revalidate` doesn't refresh it, and unlisted addresses answer 404. The import report names each such page and the reason. `res.revalidate()`, `revalidatePath()` and `revalidateTag()` aren't converted.
 
 ## What the starter contains
 
@@ -161,6 +184,7 @@ npx spacepress build
 
 Compare the installed version with the [release notes](/changelog). If your CLI has no `generate` command, check which version npm installed. Review the package lock, agent instructions, [migration files and plugin locks](/docs/getting-started/project-structure#what-to-commit) before committing. A build writes files locally. It leaves the running site unchanged.
 
+- If the app has pages in `sp/app/`, move your theme's header, footer and styles into [`layout.tsx`](/docs/core/pages-and-islands#share-a-layout-with-gutenberg) and CSS before you deploy. From 1.1.0, the WordPress theme, its templates, the Site Editor and `sp/theme.json` no longer apply to such a site. The build stops if a page or layout exports a `template` other than `"blank"`, or imports `<TemplatePart>`. It doesn't stop for a page that used the theme's header and footer by default. `spacepress push` prints a warning first, but doesn't wait for an answer.
 - Move public site identity from a legacy global into [`meta`](/docs/core/schema-and-storage#site-settings).
 - Check for [missing related records](/docs/integrations/astro-and-clients#filtered-relations) before using their fields in a browser client.
 - If editors changed a page in WordPress, [review those edits](/docs/integrations/markdown-sync#pull-page-edits) before publishing.

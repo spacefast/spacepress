@@ -7,7 +7,8 @@
 //! - other `const`s in its body are derived values: `state` getters in the store;
 //! - functions it passes to `on*` attributes, and its `useEffect`/`useMount`/`useEvent` callbacks,
 //!   become actions and callbacks;
-//! - `sharedState({...})` exported from the module is the namespace's global `state`.
+//! - `sharedState({...})` exported from the module is the state of a store of the module's own, which
+//!   every component in the file reads.
 //!
 //! The server HTML comes from generator A (compile.rs), which asks [`Analysis`] how each reference
 //! in the markup maps to a directive. This module writes the store module, plain JavaScript that
@@ -101,7 +102,7 @@ pub enum Binding {
     Mutation(String),
     /// `uploadFile` imported from `"spacepress/react"`: uploads to a `files()` bucket via `spacepress/client`.
     UploadFile,
-    /// `sharedState` exported from this module: the namespace's global `state`.
+    /// `sharedState` exported from this module: the state of the module's own store.
     Shared,
     /// An imported CSS module's class map, known at build time: inlined as a JavaScript object.
     Static(String),
@@ -175,6 +176,10 @@ pub struct Analysis {
     pub assets: BTreeMap<String, crate::schema::IslandAsset>,
     /// Module-level `export const x = sharedState({...})`: (name, initial object).
     pub shared: Vec<(String, Expr)>,
+    /// The store that holds them, `<app>/<module path>`: one for every component in the file.
+    shared_namespace: String,
+    /// What the store module calls that state: a name the source doesn't use, so no local hides it.
+    shared_local: String,
     /// The props the component destructures, in order.
     pub props: Vec<String>,
     /// `const todos = useQuery(api.todos.list, reactiveArgs)` / `useLive(api.todos.list({ ... }))`.
@@ -190,6 +195,8 @@ pub struct Analysis {
     /// name (`const fetch = …`) is the module's, which the browser doesn't have, so it is refused
     /// rather than read as the global.
     pub module_names: BTreeSet<String>,
+    /// The [`Self::module_names`] that are imports.
+    imported: BTreeSet<String>,
     /// Component-level bindings (props, derived getters) referenced directly by emitted JSX directives.
     pub directive_refs: BTreeSet<String>,
 }
@@ -400,9 +407,23 @@ pub fn analyse(
         match stmt {
             Stmt::Decl { pat, .. } => bind_names(pat, &mut a.module_names),
             Stmt::Func(func) => a.module_names.extend(func.name.clone()),
-            Stmt::Import { specs, .. } => a.module_names.extend(specs.iter().map(|s| s.local.clone())),
+            Stmt::Import { specs, .. } => {
+                for spec in specs {
+                    a.module_names.insert(spec.local.clone());
+                    a.imported.insert(spec.local.clone());
+                }
+            }
             _ => {}
         }
+    }
+    let app = a.namespace.split('/').next().unwrap_or_default();
+    let file = shared_name(program, &module.path);
+    a.shared_namespace = format!("{app}/{file}");
+    // The parsed module, not its text, which can spell a name with escapes (`__sp\u0053hared`).
+    let source = format!("{:?}", module.body);
+    a.shared_local = "__spShared".into();
+    while source.contains(&a.shared_local) {
+        a.shared_local.push('_');
     }
     // Module-level shared state and the optional island loading policy.
     for stmt in &module.body {
@@ -1277,7 +1298,7 @@ impl Analysis {
         }
         match self.bindings.get(name)? {
             Binding::State { .. } | Binding::Mutation(_) | Binding::Prop => Some(format!("context.{name}")),
-            Binding::Derived | Binding::Shared => Some(format!("state.{name}")),
+            Binding::Derived => Some(format!("state.{name}")),
             Binding::Action => Some(format!("actions.{name}")),
             _ => None,
         }
@@ -1473,9 +1494,6 @@ impl Analysis {
 
     fn state_source(&self) -> Result<String> {
         let mut out = String::from("{\n");
-        for (name, init) in &self.shared {
-            let _ = writeln!(out, "    {name}: {},", self.js(init, &Scope::default())?);
-        }
         for d in &self.derived {
             let scope = Scope {
                 items: d.items.clone(),
@@ -1490,6 +1508,30 @@ impl Analysis {
             );
         }
         out.push_str("  }");
+        Ok(out)
+    }
+
+    /// The module's shared state. The first component of the file to start sets the initial values:
+    /// one that starts later, after a visitor changed them, must not set them again.
+    fn shared_source(&self) -> Result<String> {
+        let mut out = String::new();
+        if self.shared.is_empty() {
+            return Ok(out);
+        }
+        let _ = writeln!(
+            out,
+            "const {{ state: {} }} = store({});",
+            self.shared_local,
+            js_str(&self.shared_namespace)
+        );
+        for (name, init) in &self.shared {
+            let _ = writeln!(
+                out,
+                "{}.{name} ??= {};",
+                self.shared_local,
+                self.js(init, &Scope::default())?
+            );
+        }
         Ok(out)
     }
 
@@ -1513,8 +1555,9 @@ impl Analysis {
             }
         }
         Ok(Some(format!(
-            "import {{ store, getContext, getConfig, withScope }} from '@wordpress/interactivity';\nimport {{ deferredIsland }} from '@spacepress/defer';\nconst ns = {};\nconst {{ state }} = store(ns, {{ state: {} }});\ndeferredIsland(ns, {policy}, () => import({}), {}, {}, {});\n",
+            "import {{ store, getContext, getConfig, withScope }} from '@wordpress/interactivity';\nimport {{ deferredIsland }} from '@spacepress/defer';\nconst ns = {};\n{}const {{ state }} = store(ns, {{ state: {} }});\ndeferredIsland(ns, {policy}, () => import({}), {}, {}, {});\n",
             js_str(&self.namespace),
+            self.shared_source()?,
             self.state_source()?,
             js_str(implementation),
             serde_json::to_string(&action_names).unwrap(),
@@ -1555,6 +1598,7 @@ impl Analysis {
             out.push_str("import { createClient } from \"@spacepress/client\";\n");
         }
         let _ = writeln!(out, "const ns = {};", js_str(&self.namespace));
+        out.push_str(&self.shared_source()?);
         if !self.refs.is_empty() {
             // `ref={name}` rendered `data-sp-ref="name"`. The running directive's element is in
             // this component, so its nearest interactive root is the component's; an element of a
@@ -2080,7 +2124,7 @@ impl Analysis {
                 // runs: in a callback that may run later, each read goes through the scope the
                 // enclosing handler captured.
                 Some(Binding::Derived) => scope.scoped(format!("state.{n}")),
-                Some(Binding::Shared) => format!("state.{n}"),
+                Some(Binding::Shared) => format!("{}.{n}", self.shared_local),
                 Some(Binding::Ref) => format!("({{ current: {} }})", scope.scoped(format!("attached({})", js_str(n)))),
                 Some(Binding::Static(js)) => format!("({js})"),
                 // The store hands out each action bound to the scope it is read in, so
@@ -2101,13 +2145,7 @@ impl Analysis {
                     ));
                 }
                 None if self.is_global(n) => n.clone(),
-                None => {
-                    return Err(refuse(
-                        e.span,
-                        format!("`{n}` isn't available in the browser"),
-                        "a client component reads its props, state, derived values and shared state; pass other data as a prop",
-                    ));
-                }
+                None => return Err(self.unavailable(n, e.span)),
             },
             ExprKind::Array(items) => format!(
                 "[{}]",
@@ -2463,6 +2501,32 @@ impl Analysis {
         })
     }
 
+    /// Why client code can't read `n`: this compiler emits the component alone, without the rest of
+    /// its file or the code it imports.
+    fn unavailable(&self, n: &str, span: Span) -> Diag {
+        if self.imported.contains(n) {
+            return refuse(
+                span,
+                format!(
+                    "`{n}` isn't available in the browser: only the component is compiled for it, not the code it imports"
+                ),
+                "declare it inside the component, or make this file a React island, which bundles its imports: \"use client\" and `export const islandRuntime = \"react\"`",
+            );
+        }
+        if self.module_names.contains(n) {
+            return refuse(
+                span,
+                format!("`{n}` isn't available in the browser: it is declared outside the component"),
+                "declare it inside the component, or pass it as a prop",
+            );
+        }
+        refuse(
+            span,
+            format!("`{n}` isn't a name this component can read"),
+            format!("declare it in the component or pass it as a prop; if it is a browser API, write `window.{n}`"),
+        )
+    }
+
     /// A name the browser itself has: a JavaScript or browser global the module doesn't shadow.
     fn is_global(&self, n: &str) -> bool {
         BROWSER_GLOBALS.contains(&n) && !self.module_names.contains(n)
@@ -2765,6 +2829,27 @@ impl ReadWalk<'_> {
     }
 }
 
+/// The name of a file's shared store: its path in the project. A package can be installed above the project, where a
+/// path holds the build machine's folders. Then it is the package's own name for the file, with a hash of the way
+/// from the project to it: that way differs for any two copies, and is the same wherever the whole tree is built.
+fn shared_name(program: &crate::loader::Program, path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    let slashes = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    if let Ok(file) = path.strip_prefix(&program.root) {
+        return slashes(file);
+    }
+    let (up, down) = program
+        .root
+        .ancestors()
+        .enumerate()
+        .find_map(|(up, dir)| Some((up, path.strip_prefix(dir).ok()?)))
+        .unwrap_or((0, path));
+    let name = crate::plugins::package_path(program, path)
+        .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let way = crate::hex(Sha256::digest(format!("{up}/{}", slashes(down))));
+    format!("{name}#{}", &way[..12])
+}
+
 /// Every name a binding pattern declares.
 fn bind_names(pat: &Pat, out: &mut BTreeSet<String>) {
     let mut names = Vec::new();
@@ -2888,6 +2973,12 @@ const BROWSER_GLOBALS: &[&str] = &[
     "clearInterval",
     "requestAnimationFrame",
     "cancelAnimationFrame",
+    "requestIdleCallback",
+    "cancelIdleCallback",
+    "performance",
+    "crypto",
+    "atob",
+    "btoa",
     "matchMedia",
     "getComputedStyle",
     "IntersectionObserver",
@@ -2896,6 +2987,14 @@ const BROWSER_GLOBALS: &[&str] = &[
     "URL",
     "URLSearchParams",
     "AbortController",
+    "Request",
+    "Response",
+    "WebSocket",
+    "EventSource",
+    "BroadcastChannel",
+    "FileReader",
+    "DOMParser",
+    "Image",
     "TextEncoder",
     "TextDecoder",
     "FormData",
@@ -2910,6 +3009,7 @@ const BROWSER_GLOBALS: &[&str] = &[
     "CustomEvent",
     "KeyboardEvent",
     "MouseEvent",
+    "PointerEvent",
 ];
 
 pub fn js_str(s: &str) -> String {
@@ -2924,132 +3024,28 @@ pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 /// Immediate child expressions of `e` (without descending into `ExprKind::Func` bodies).
 fn visit_direct_children(e: &Expr, go: &mut dyn FnMut(&Expr)) {
-    match &e.kind {
-        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().for_each(&mut *go),
-        ExprKind::Array(items) => items.iter().for_each(|i| match i {
-            ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
-        }),
-        ExprKind::Object(props) => props.iter().for_each(|p| match p {
-            Prop::KV(PropKey::Computed(k), v) => {
-                go(k);
-                go(v)
-            }
-            Prop::KV(_, v) | Prop::Spread(v) => go(v),
-            Prop::NullPrototype => {}
-        }),
-        ExprKind::Unary(_, x)
-        | ExprKind::IsNullish(x, _)
-        | ExprKind::Chain(x)
-        | ExprKind::NonNull(x)
-        | ExprKind::As(x, _)
-        | ExprKind::Await(x)
-        | ExprKind::Delete(x) => go(x),
-        ExprKind::Binary(_, l, r) | ExprKind::Logical(_, l, r) | ExprKind::In(l, r) | ExprKind::Instanceof(l, r) => {
-            go(l);
-            go(r)
-        }
-        ExprKind::Cond(c, t, x) => {
-            go(c);
-            go(t);
-            go(x)
-        }
-        ExprKind::Member { obj, .. } => go(obj),
-        ExprKind::Index { obj, index, .. } => {
-            go(obj);
-            go(index)
-        }
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            go(callee);
-            args.iter().for_each(|a| match a {
-                ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
-            })
-        }
-        ExprKind::Assign { target, value, .. } => {
-            go(target);
-            go(value)
-        }
-        ExprKind::Update { target, .. } => go(target),
-        ExprKind::Jsx(j) => j.exprs().into_iter().for_each(&mut *go),
-        _ => {}
+    if !matches!(e.kind, ExprKind::Yield { .. } | ExprKind::AssignPattern(..)) {
+        e.children().into_iter().for_each(go);
     }
 }
 
 /// Every expression a statement holds, including inside nested function bodies.
 fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
-    match s {
-        Stmt::Decl { pat, init, .. } => {
-            pattern_defaults(pat, f);
-            if let Some(e) = init {
-                f(e);
-            }
+    if let Stmt::Func(func) = s {
+        func_exprs(func, f);
+    }
+    for child in s.children() {
+        match child {
+            StmtChild::Expr(e) => f(e),
+            StmtChild::Body(body) => body.iter().for_each(|s| stmt_exprs(s, f)),
         }
-        Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => f(e),
-        Stmt::If(c, t, e) => {
-            f(c);
-            t.iter().for_each(|s| stmt_exprs(s, f));
-            e.iter().flatten().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Block(b) => b.iter().for_each(|s| stmt_exprs(s, f)),
-        Stmt::For {
-            init,
-            test,
-            update,
-            body,
-            ..
-        } => {
-            init.iter().for_each(|s| stmt_exprs(s, f));
-            test.iter().chain(update).for_each(&mut *f);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::ForOf { pat, iter, body, .. } => {
-            pattern_defaults(pat, f);
-            f(iter);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::ForIn { target, iter, body, .. } => {
-            f(target);
-            f(iter);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
-            f(test);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Labeled(_, body, _) => stmt_exprs(body, f),
-        Stmt::Switch { disc, cases, .. } => {
-            f(disc);
-            for (test, body) in cases {
-                test.iter().for_each(&mut *f);
-                body.iter().for_each(|s| stmt_exprs(s, f));
-            }
-        }
-        Stmt::Try {
-            block,
-            handler,
-            finalizer,
-            ..
-        } => {
-            block
-                .iter()
-                .chain(handler.iter().flatten())
-                .chain(finalizer.iter().flatten())
-                .for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Func(func) => func_exprs(func, f),
-        _ => {}
     }
 }
 
 fn pattern_defaults(pat: &Pat, f: &mut dyn FnMut(&Expr)) {
-    match pat {
-        Pat::Default(pat, default) => {
-            f(default);
-            pattern_defaults(pat, f);
-        }
-        Pat::Obj { props, .. } => props.iter().for_each(|(_, pat)| pattern_defaults(pat, f)),
-        Pat::Arr { elems, .. } => elems.iter().flatten().for_each(|pat| pattern_defaults(pat, f)),
-        Pat::Id(..) => {}
-    }
+    let mut defaults = Vec::new();
+    pat.defaults(&mut defaults);
+    defaults.into_iter().for_each(f);
 }
 
 fn func_exprs(func: &Func, f: &mut dyn FnMut(&Expr)) {
@@ -3079,6 +3075,10 @@ mod tests {
 
     /// The store module for the component `source` exports, or the first refusal's message.
     fn store(source: &str) -> std::result::Result<String, String> {
+        store_diag(source).map_err(|d| d.message)
+    }
+
+    fn store_diag(source: &str) -> std::result::Result<String, Diag> {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("spacepress.config.ts");
         std::fs::write(&entry, "export default {};\n").unwrap();
@@ -3088,7 +3088,12 @@ mod tests {
             format!("\"use client\";\n{source}\n"),
         )
         .unwrap();
-        let program = crate::loader::load(&entry).map_err(|d| d.message)?;
+        std::fs::write(
+            dir.path().join("sp/components/sweep.ts"),
+            "export function sweep(n: number): number { return n + 1; }\n",
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry)?;
         let (_, id) = program.components.first().expect("the component module");
         let module = &program.modules[*id];
         let func = module
@@ -3110,9 +3115,8 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &[],
-        )
-        .map_err(|d| d.message)?;
-        analysis.store().map_err(|d| d.message)
+        )?;
+        analysis.store()
     }
 
     const IMPORTS: &str =
@@ -3212,6 +3216,36 @@ export function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(fet
         ))
         .unwrap_err();
         assert!(err.contains("`fetch` isn't available in the browser"), "{err}");
+    }
+
+    #[test]
+    fn a_name_client_code_cannot_read_says_why() {
+        let refused = |top: &str, body: &str| {
+            store_diag(&format!(
+                "{IMPORTS}\n{top}\nexport function A() {{ const [n, setN] = useState(0); useMount(() => {{ {body} }}); return <b>{{n}}</b>; }}"
+            ))
+            .unwrap_err()
+        };
+        store(&format!(
+            "{IMPORTS}\nexport function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(performance.now()); new Image().src = \"/a.png\"; }}); return <b>{{n}}</b>; }}"
+        ))
+        .expect("browser globals");
+
+        let module = refused("const LEAN = 4;", "setN(LEAN);");
+        assert!(
+            module.message.contains("declared outside the component"),
+            "{}",
+            module.message
+        );
+        let imported = refused("import { sweep } from \"./sweep\";", "setN(sweep(1));");
+        assert!(
+            imported.message.contains("not the code it imports"),
+            "{}",
+            imported.message
+        );
+        assert!(imported.help.unwrap().contains("islandRuntime"));
+        let unknown = refused("", "setN(speechSynthesis);");
+        assert!(unknown.help.unwrap().contains("`window.speechSynthesis`"));
     }
 
     /// The reviewer's case: a timer and a listener a mount effect sets up run after it returns,
@@ -3426,7 +3460,7 @@ export function A({{ step }}: {{ step: number }}) {{
             ("useMount(() => { for (var v of []) {} });", "`var` isn't supported"),
             (
                 "useMount(() => { setN(secret); });",
-                "`secret` isn't available in the browser",
+                "`secret` isn't a name this component can read",
             ),
         ] {
             let err = store(&format!(

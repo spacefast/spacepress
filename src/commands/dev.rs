@@ -42,38 +42,85 @@ fn runner() -> Result<PathBuf, String> {
     Ok(dir.join("studio.mjs"))
 }
 
-#[cfg(target_os = "linux")]
-fn require_glibc() -> Result<(), String> {
-    // The distributed compiler itself is linked with musl. The Node runtime on PATH
-    // tells us whether Studio will run on this system.
-    let status = Command::new("node")
+/// What `dev` needs on PATH to run Studio, for the errors that say it is missing.
+pub(super) const NEEDS: &str = "Node.js 22+ with npm (npx), or Bun 1.4.4+ where npx is missing";
+
+const NPX: &str = if cfg!(windows) { "npx.cmd" } else { "npx" };
+const BUN: &str = if cfg!(windows) { "bun.exe" } else { "bun" };
+
+/// Whether Bun runs Studio: npx is not on PATH, and Bun is.
+fn uses_bun() -> bool {
+    let on_path = |name: &str| {
+        std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+    };
+    !on_path(NPX) && on_path(BUN)
+}
+
+/// Bun without the project's own settings (`bunfig.toml`, `.env`), which could run its code first.
+/// scripts/dev/studio.mjs adds `--no-install` for what it starts, and `bun x` can't take that.
+fn bun() -> Command {
+    let set = std::env::var("BUN_OPTIONS")
+        .unwrap_or_default()
+        .replace("--no-install", "");
+    let nothing = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut bun = Command::new(BUN);
+    bun.env("BUN_OPTIONS", format!("{set} --config={nothing} --no-env-file"));
+    bun
+}
+
+/// Where Bun runs Studio, refuses a Bun that can't. Called before anything is downloaded.
+pub(super) fn require_bun() -> Result<(), String> {
+    if uses_bun() { require_runtime(bun()) } else { Ok(()) }
+}
+
+/// Asks `runtime` (`node` or `bun`) whether it can run Studio on this system.
+fn require_runtime(mut runtime: Command) -> Result<(), String> {
+    // The distributed compiler itself is linked with musl, so it can't tell which libc Studio's PHP
+    // will find. An older `bun x --package` downloads Studio and then can't run `node`.
+    let status = runtime
         .args([
             "-e",
-            "if (!process.report.getReport().header.glibcVersionRuntime) process.exitCode = 42;",
+            "const { bun } = process.versions; \
+             if (bun && !Bun.semver.satisfies(bun, '>=1.4.4')) process.exitCode = 43; \
+             else if (process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime) process.exitCode = 42;",
         ])
         .status()
-        .map_err(|e| format!("spacepress dev needs Node.js 22+ and npm (npx): {e}"))?;
+        .map_err(|e| format!("spacepress dev needs {NEEDS}: {e}"))?;
     match status.code() {
         Some(0) => Ok(()),
         Some(42) => Err(
             "WordPress Studio's PHP needs glibc. spacepress dev is unsupported on Alpine/musl. Use a Debian/Ubuntu-based image or macOS."
                 .into(),
         ),
-        _ => Err("spacepress dev could not check the Linux runtime with Node.js. Check that Node.js 22+ is working.".into()),
+        Some(43) => Err(format!("the dev site needs {NEEDS}. Update Bun with `bun upgrade`.")),
+        _ => Err(format!("could not check the JavaScript runtime for the dev site. Check that {NEEDS} is working.")),
     }
 }
 
-fn command(project: &Path, mode: &str) -> Result<Command, String> {
-    let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
+/// `node` with the pinned Studio package on PATH, through npx or `bun x`: every command that runs
+/// Studio starts here. With Bun, `node` is Bun (`--bun`) and resolves installed packages only
+/// (`--no-install`), as Node.js does.
+fn studio_node() -> Result<Command, String> {
+    require_bun()?;
+    if uses_bun() {
+        let mut command = bun();
+        command.args(["x", "--bun", "--package", STUDIO, "node", "--no-install"]);
+        return Ok(command);
+    }
+    let mut command = Command::new(NPX);
     command.args(["--yes", "--package", STUDIO, "--", "node"]);
+    Ok(command)
+}
+
+fn command(project: &Path, mode: &str) -> Result<Command, String> {
+    let mut command = studio_node()?;
     command.arg(runner()?).arg(mode).arg(project);
     Ok(command)
 }
 
 /// `spacepress export`'s throwaway WordPress (scripts/dev/studio.mjs `export`): its arguments follow.
 pub(super) fn export_command() -> Result<Command, String> {
-    let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
-    command.args(["--yes", "--package", STUDIO, "--", "node"]);
+    let mut command = studio_node()?;
     command.arg(runner()?).arg("export");
     command.env("SP_DEV_COMPILER", std::env::current_exe().map_err(|e| e.to_string())?);
     Ok(command)
@@ -203,9 +250,9 @@ fn alive(pid: u64) -> bool {
 
 /// The project's dev site as data, for `spacepress dev status --json` and `spacepress mcp`'s `dev_status`.
 /// `state` is `none` (unregistered), `starting`, `stopped` or `running`. `starting` is a `spacepress dev`
-/// process that holds the site but has not reported it ready (SpacePress answering) yet, even when
-/// Studio already serves the port. `failed` marks a start that ended before
-/// registration. `watching` says whether a `spacepress dev`
+/// process that holds the site but has not reported it ready (SpacePress answering) yet: from its first
+/// build, before Studio registers a new site, and even when Studio already serves the port. `failed`
+/// marks a start that ended before registration. `watching` says whether a `spacepress dev`
 /// process is rebuilding it on save, and `pid` is that process. `error` reports a failed restart or
 /// the watcher's last failed build (`message` and `diagnostics`), so a running site that does not
 /// serve the current source says so; it is null after a build that succeeded. `project` is canonical.
@@ -218,7 +265,7 @@ pub(super) fn status(project: &Path) -> Result<serde_json::Value, String> {
         studio
             .stdin(std::process::Stdio::null())
             .output()
-            .map_err(|e| format!("spacepress needs Node.js 22+ and npm (npx) for the dev site: {e}"))
+            .map_err(|e| format!("spacepress needs {NEEDS} for the dev site: {e}"))
     })
 }
 
@@ -234,20 +281,18 @@ pub(super) fn status_with(
     let read = |name: &str| super::read_json(&dir.join(name));
     let owner = owner(project).unwrap_or_default();
     let mut no_site = json!({ "state": "none", "start": "spacepress dev" });
-    if owner["created"] != true {
-        if owner["created"] == false
-            && !read("session.json")
-                .and_then(|session| session["pid"].as_u64())
-                .is_some_and(alive)
-        {
+    // The process starting the site now, if any: it holds the session until it exits. A
+    // `spacepress dev stop` holds it too, and says so.
+    let session = read("session.json")
+        .filter(|session| session["stop"] != true)
+        .and_then(|session| session["pid"].as_u64())
+        .filter(|pid| alive(*pid));
+    if owner["created"] != true && session.is_none() {
+        if owner["created"] == false {
             no_site["failed"] = json!(true);
         }
         return Ok(no_site);
     }
-    // The process starting the site now, if any: it holds the session until it exits.
-    let session = read("session.json")
-        .and_then(|session| session["pid"].as_u64())
-        .filter(|pid| alive(*pid));
     let report =
         |url: &str, port: u16, running: bool, pid: Option<u64>, [log, error]: [Value; 2], versions: [&Value; 2]| {
             json!({
@@ -390,9 +435,8 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        #[cfg(target_os = "linux")]
-        if mode == "start" {
-            require_glibc()?;
+        if mode == "start" && cfg!(target_os = "linux") && !uses_bun() {
+            require_runtime(Command::new("node"))?;
         }
         let mut command = command(&project, mode)?;
         if mode == "start" {
@@ -455,7 +499,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
         let status = command
             .status()
-            .map_err(|e| format!("spacepress dev needs Node.js 22+ and npm (npx): {e}"))?;
+            .map_err(|e| format!("spacepress dev needs {NEEDS}: {e}"))?;
         Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
     })();
     match result {

@@ -152,7 +152,9 @@ function convert(plan, file, { dir, root = false, layout = false }) {
     api.used = shake(module, headFn && [...usedInHead].some((name) => name === 'loaderData') ? [...roots, headFn] : roots, edits, api.dropped, { except: statement, refuse: api.block });
     edits.replace(statement.start, statement.end, '');
     api.dropped.delete(statement);
-    api.headTags = new Set(['HeadContent']);
+    const locals = (wanted) => new Set(module.imports.filter((item) => item.source === '@tanstack/react-router' && !item.target).flatMap((item) => item.node?.specifiers ?? []).filter((part) => (part.imported?.name ?? part.imported?.value) === wanted).map((part) => part.local.name));
+    api.headTags = locals('HeadContent');
+    api.once = { names: locals('ScriptOnce'), scripts: [] };
     const lines = [];
     const args = [];
     const data = [];
@@ -225,11 +227,12 @@ function convert(plan, file, { dir, root = false, layout = false }) {
     plan.tails.set(target, api);
 
     function metadata() {
-      if (!headNode) return undefined;
+      const first = api.once.scripts.map((children) => ({ children }));
+      if (!headNode) return first.length ? source(tanstackMetadata(plan, { scripts: first }, file, () => false)) : undefined;
       if (!headFn) { plan.block(file, 'write head() as one returned object'); return undefined; }
       const value = evaluate(headFn, project.scopeAt(file, headNode), (node) => edits.render(node.start, node.end));
       if (!value || value instanceof Code) { plan.block(file, 'head() builds its tags in a way the importer can\'t read. Return a plain object'); return undefined; }
-      return source(tanstackMetadata(plan, value, file, (name) => {
+      return source(tanstackMetadata(plan, first.length && Array.isArray(value.scripts ?? []) ? { ...value, scripts: [...first, ...(value.scripts ?? [])] } : value, file, (name) => {
         const item = module.imports.find((entry) => entry.node?.specifiers?.some((specifier) => specifier.local.name === name));
         if (!item?.target) return false;
         useStyle(plan, api, item.target);

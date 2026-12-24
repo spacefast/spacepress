@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable WordPress 7.2 + MariaDB 11.4 + pinned platform plugins for SpacePress's WP target (design §9.2).
+# Disposable WordPress 7.2 + MariaDB 11.8 + pinned platform plugins for SpacePress's WP target (design §9.2).
 #
 #   harness.sh up --wp-content <dir> boot and activate the declared split plugins,
 #                                    create admin/editor/author/subscriber with application passwords;
@@ -207,7 +207,7 @@ ACTIVATE
   if [[ $env == 1 ]]; then
     printf 'export SP_WP_URL=%q\nexport SP_WP_VERSION=%q\n' "$url" "$version"
   else
-    printf '{"url":"%s","wp":"%s","scf":"6.9.7","plugin":%s,"identity":%s,"users":{%s},"container":"spacepress-wp-%s"}\n' \
+    printf '{"url":"%s","wp":"%s","scf":"6.9.14","plugin":%s,"identity":%s,"users":{%s},"container":"spacepress-wp-%s"}\n' \
       "$url" "$version" "$app" "$identity" "$users" "${container:0:12}"
   fi
 }

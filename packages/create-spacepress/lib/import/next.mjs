@@ -1,13 +1,15 @@
 // Reads a Next.js App Router project.
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Code, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
+import { Code, Edits, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
 import { layoutGuard } from './guard.mjs';
 import { hostRules, nextConfig } from './hosting.mjs';
 import { fileRobots, sameRobots } from './robots.mjs';
+import { mdxRuns, replacesElements } from './mdx.mjs';
 import { importedNames, simpleStatements } from './simple.mjs';
 import { planPages, writeStatic } from './pages.mjs';
+import { declared, uses } from './scope.mjs';
 import { claimRoute } from './claim.mjs';
 import { island, serverModule } from './server.mjs';
 import { relativeImport } from './project.mjs';
@@ -87,7 +89,7 @@ export function planNext(plan) {
     const out = posix.join('sp/app', group, route);
     if (/^(jpe?g|png|svg|ico|gif)$/.test(ext)) {
       // Next.js links the others only from pages in app/.
-      if (name === 'favicon' || (name === 'icon' && !route && appDir)) plan.copies.set(`sp/app/${name}.${ext}`, file);
+      if (name === 'favicon' || (name === 'icon' && !route && appDir)) { if (name === 'icon' && ext === 'ico' && routes.some((item) => item.name === 'favicon')) plan.note(file, 'left out: SpacePress has one .ico file, and the project also has favicon.ico'); else plan.copies.set(`sp/app/${ext === 'ico' ? 'favicon' : name}.${ext}`, file); }
       else if (name === 'opengraph-image' && !route && appDir) plan.copies.set(`opengraph-image.${ext}`, file);
       else plan.note(file, 'this image isn\'t picked up by its name in SpacePress. Put it in public/ and name it in metadata');
       plan.moved.add(file);
@@ -134,13 +136,48 @@ function forward(plan, { redirects, rewrites }) {
     const layouts = [...plan.files.keys()].filter((name) => /^sp\/app\/(?:.*\/)?layout\.tsx$/.test(name) && at(destination).startsWith(name.slice(0, -'layout.tsx'.length)) && !file.startsWith(name.slice(0, -'layout.tsx'.length)));
     if (layouts.length) { plan.block('next.config', `the rewrite from ${from} shows ${destination} without its own layout. Move the page, or redirect to it`); continue; }
     const page = plan.staticPages?.find((item) => item.out === at(destination));
-    if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island) });
     const move = (text) => text.replace(/(from |import )(["'])(\.[^"']+)\2/g, (_all, start, quote, path) => { const next = posix.relative(posix.dirname(file), posix.join(posix.dirname(at(destination)), path)); return `${start}${quote}${next.startsWith('.') ? next : `./${next}`}${quote}`; });
+    const live = page?.live && { ...page.live, imports: move(page.live.imports) };
+    if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island), live });
     plan.files.set(file, move(target));
+    if (plan.windows?.has(at(destination))) plan.windows.set(file, plan.windows.get(at(destination)));
     plan.routes.push({ path: from, file });
   }
 }
-function finish(plan) { writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
+/** How long shared caches may keep each page: the shortest `revalidate` of the page and its layouts, as in Next.js. */
+function windows(plan) {
+  for (const [file, text] of plan.files) {
+    if (!/^sp\/app\/(.*\/)?page\.tsx$/.test(file)) continue;
+    const found = [...plan.windows ?? []].filter(([from]) => from === file || (from.endsWith('/layout.tsx') && file.startsWith(from.slice(0, -'layout.tsx'.length)))).map(([, seconds]) => seconds);
+    if (!found.length) continue;
+    const own = ownName(text, file);
+    const line = `export const revalidate = ${Math.min(...found)};`;
+    if (own === undefined) plan.note(plan.origins.get(file) ?? file, `add \`${line}\` to ${file}, so shared caches keep it no longer. The page already uses that name`);
+    else plan.files.set(file, `${own.trimEnd()}\n\n${line}\n`);
+  }
+}
+/** The page with its own `revalidate` under another name, or undefined when that name comes from a pattern. */
+function ownName(text, file) {
+  const program = parseModule(text, file);
+  const at = declared(program).get('revalidate');
+  if (!at) return text;
+  const node = at.specifier ? at.specifier.local : (at.unit.declaration ?? at.unit).id;
+  if (node?.type !== 'Identifier') return undefined;
+  const taken = new Set(text.match(/[\w$]+/g));
+  let name = 'ownRevalidate';
+  while (taken.has(name)) name += '_';
+  const edits = new Edits(text);
+  if (/^Export/.test(at.statement.type)) edits.remove({ start: at.statement.start, end: at.statement.declaration.start });
+  const whole = at.specifier?.type === 'ImportSpecifier' && at.specifier.imported.start === node.start;
+  edits.replace(node.start, node.start + 'revalidate'.length, whole ? `revalidate as ${name}` : name);
+  for (const use of uses(program).found) {
+    if (use.name !== 'revalidate' || use.node.start === node.start) continue;
+    const { parent } = use;
+    edits.replace(use.node.start, use.node.start + 'revalidate'.length, parent?.type === 'ObjectProperty' && parent.shorthand ? `revalidate: ${name}` : name);
+  }
+  return edits.render();
+}
+function finish(plan) { windows(plan); writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^((src\/)?next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
 
 /** The default export as a named function, whatever form it was written in. */
 function component(api) {
@@ -277,7 +314,8 @@ function metadata(plan, api, type) {
   return roots;
 }
 
-function settings(plan, api) {
+/** `out` is the page or layout this file becomes. */
+function settings(plan, api, out) {
   for (const statement of api.module.program.body) {
     const node = statement.type === 'ExportNamedDeclaration' && statement.declaration;
     const name = node && (node.id?.name ?? node.declarations?.[0].id.name);
@@ -285,7 +323,12 @@ function settings(plan, api) {
     const value = node.declarations?.[0].init;
     const only = name === 'dynamicParams' ? evaluate(value, plan.project.scopeAt(api.module.file, statement)) !== true : name === 'generateStaticParams' && plan.exported;
     if (only) api.block(statement, 'this page answers only the addresses it lists, and SpacePress would answer any. Call notFound() for the others, then remove this line');
-    else if (name === 'revalidate') plan.note(api.where(statement), 'revalidate was removed. SpacePress purges a cached page when the WordPress data it read changes');
+    else if (name === 'revalidate') {
+      const seconds = evaluate(value, plan.project.scopeAt(api.module.file, statement));
+      if (!out) plan.note(api.where(statement), 'revalidate was removed. This handler runs for each request');
+      else if (typeof seconds === 'number' && seconds >= 0) (plan.windows ??= new Map()).set(out, Math.min(Math.ceil(seconds), 31536000));
+      else if (seconds !== false) plan.note(api.where(statement), 'revalidate was removed, because its value isn\'t a fixed number');
+    }
   }
 }
 
@@ -299,7 +342,7 @@ function page(plan, file, route, out) {
     if (!found) return;
     const { node, statement } = found;
     plainExports(api);
-    settings(plan, api);
+    settings(plan, api, `${out}/page.tsx`);
     if (node.params[0]?.properties?.some((item) => item.type === 'RestElement')) api.block(node.params[0], 'name each prop this page reads, instead of ...rest');
     if (node.params[0]?.type === 'Identifier') walk(node.body, (part, [parent]) => { if (part.type === 'Identifier' && part.name === node.params[0].name && !(parent?.type === 'MemberExpression' && parent.object === part) && !(parent?.type === 'VariableDeclarator' && parent.init === part)) api.block(part, 'this passes every prop on, query included. Pass the values it needs'); });
     const roots = [statement, ...metadata(plan, api, type)];
@@ -334,7 +377,7 @@ function clientPage(plan, file, type, out) {
   const dynamic = type !== '{}';
   if (dynamic) plan.unrendered.add(made.id);
   plan.origins.set(out, file);
-  plan.files.set(out, `import { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Page(${dynamic ? `{ params }: { params: ${type} }` : ''}) {\n  return <${made.id} json=${dynamic ? '{JSON.stringify({ params })}' : `{${JSON.stringify('{"params":{}}')}}`} />;\n}\n`);
+  plan.files.set(out, `import { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Page(${dynamic ? `{ params }: { params: ${type} }` : ''}) {\n  return <${made.id}${dynamic ? ' key={JSON.stringify(params)}' : ''} json=${dynamic ? '{JSON.stringify({ params })}' : `{${JSON.stringify('{"params":{}}')}}`} />;\n}\n`);
 }
 
 function layout(plan, file, route, out) {
@@ -345,7 +388,7 @@ function layout(plan, file, route, out) {
     const found = component(api);
     if (!found) return;
     plainExports(api);
-    settings(plan, api);
+    settings(plan, api, `${out}/layout.tsx`);
     layoutGuard(plan, file, module.program.body.filter((item) => item.type === 'ExportNamedDeclaration' && !/^(TS|undefined)/.test(String(item.declaration?.type)) && (item.declaration.id?.name ?? item.declaration.declarations?.[0].id.name) !== 'generateStaticParams'), [found.node]);
     api.used = shake(module, [found.statement, ...metadata(plan, api, paramsType(route))], edits, api.dropped, { refuse: api.block });
     api.types.add('ReactNode');
@@ -454,6 +497,9 @@ function markdown(plan, file, out) {
       front[key] = value.replace(/^(["'])(.*)\1$/, '$2');
     }
     body = body.slice(own[0].length);
+    // Next.js shows no title of its own, and SpacePress prints this one above the page's.
+    const heading = /^\s*# +(.+?)[ #]*$/m.exec(/^\s*# \S/.test(body) ? body : '')?.[1];
+    if (front.title && heading && front.title !== heading) { plan.note(file, `the page's title is now its heading, "${heading}". SpacePress would show the front matter's title, "${front.title}", as a second heading`); delete front.title; }
   }
   const found = /^export const metadata\s*(?::\s*\w+)?\s*=\s*(\{[\s\S]*?\n\}|\{[^\n]*\});?\s*$/m.exec(body);
   if (found) {
@@ -463,8 +509,9 @@ function markdown(plan, file, out) {
     Object.assign(front, value);
     body = body.replace(found[0], '');
   }
-  const prose = body.replace(/^(`{3,}|~{3,})[\s\S]*?^\1/gm, '').replace(/`[^`\n]*`/g, '');
-  if (/^(import|export)\s/m.test(prose) || /<[A-Z]/.test(prose) || /\{/.test(prose)) { plan.block(file, 'this MDX page imports code or renders components. Turn it into page.tsx, or plain Markdown'); return; }
+  const custom = /\.mdx?$/.test(file) ? replacesElements(plan) : undefined;
+  if (custom) { plan.block(file, custom); return; }
+  if (mdxRuns(body)) { plan.block(file, 'this MDX page imports code or renders components. Turn it into page.tsx, or plain Markdown'); return; }
   claimRoute(plan, `${out}/page.tsx`, file);
   plan.files.set(`${out}/page.md`, `---\n${Object.entries(front).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join('')}---\n\n${body.trim()}\n`);
 }

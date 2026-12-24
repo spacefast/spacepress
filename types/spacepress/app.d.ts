@@ -118,6 +118,8 @@ export interface Metadata {
     videoType?: string;
     videoWidth?: number;
     videoHeight?: number;
+    /** `og:url`, a URL or a path on this site. Without it, `og:url` is the canonical URL. */
+    url?: string;
   };
   /** Twitter card tags: `card` is `"summary"` or `"summary_large_image"`, `site` the site's handle. */
   twitter?: { card?: string; site?: string; title?: string; description?: string; image?: string; imageAlt?: string };

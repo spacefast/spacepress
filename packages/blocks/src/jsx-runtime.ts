@@ -43,11 +43,7 @@ function appendChild(into: ContentNode[], child: unknown, loc: SourceLocation | 
   // Nullish and booleans are how JSX spells "nothing here". Numbers are
   // content and stringify; `0` is a real character, not a falsy hole.
   if (child === null || child === undefined || typeof child === "boolean") return;
-  if (typeof child === "string") {
-    into.push({ kind: "text", text: child });
-    return;
-  }
-  if (typeof child === "number") {
+  if (typeof child === "string" || typeof child === "number") {
     into.push({ kind: "text", text: String(child) });
     return;
   }

@@ -346,7 +346,7 @@ impl<'p> Analyzer<'p> {
         let mutated = Rc::clone(
             self.mutated
                 .entry(key)
-                .or_insert_with(|| Rc::new(scan_mutated_in_body(&f.body))),
+                .or_insert_with(|| Rc::new(scan_mutated_in_func(f))),
         );
         Frame::new(is_root, closure.env.clone(), mutated)
     }
@@ -1494,22 +1494,7 @@ impl<'p> Analyzer<'p> {
             for v in &arg_vals {
                 self.taint_val(v);
             }
-            let vc = self.eval_expr(callee);
-            self.taint_val(&vc);
-            return Val::Other;
-        }
-
-        let any_tracked = arg_vals.iter().any(Val::has_tracked);
-        if !any_tracked {
-            // Fast path: no tracked values flow into this call. Still evaluate `callee` unless it's
-            // a direct call to a local_fn (to avoid treating `localFn()` as escaping `localFn`).
-            if let ExprKind::Ident(name) = &callee.kind
-                && let Some(lf) = self.frame().lookup_local_fn(name)
-            {
-                return self.call_local_fn(&lf.func, lf.decl_scope, arg_vals);
-            }
-            let vc = self.eval_expr(callee);
-            self.taint_val(&vc);
+            self.taint_callee(callee);
             return Val::Other;
         }
 
@@ -1521,17 +1506,28 @@ impl<'p> Analyzer<'p> {
         }
 
         // Try module-level / imported server closure via `closure_env`.
-        if let Some(callee_closure) = self.resolve_server_closure(callee) {
+        if arg_vals.iter().any(Val::has_tracked)
+            && let Some(callee_closure) = self.resolve_server_closure(callee)
+        {
             return self.call_module_closure(&callee_closure, arg_vals);
         }
 
         // Unknown / external / builtin / JS-module / client-island callee: BAIL OUT on all tracked args!
-        let vc = self.eval_expr(callee);
-        self.taint_val(&vc);
+        self.taint_callee(callee);
         for v in &arg_vals {
             self.taint_val(v);
         }
         Val::Other
+    }
+
+    /// The function a call can't follow escapes. A method's receiver was evaluated before the
+    /// arguments and holds no query, so neither does the method. Evaluating it again would double
+    /// the work for every call in a chain (`text.trim().replace(...).replace(...)`).
+    fn taint_callee(&mut self, callee: &Expr) {
+        if !matches!(callee.kind, ExprKind::Member { .. }) {
+            let v = self.eval_expr(callee);
+            self.taint_val(&v);
+        }
     }
 
     fn eval_and_taint_args(&mut self, args: &[ArrEl]) {
@@ -2069,10 +2065,21 @@ fn has_object_prop(expr: &Expr, name: &str) -> bool {
         .any(|p| matches!(p, Prop::KV(PropKey::Static(k), _) if k == name))
 }
 
-fn scan_mutated_in_body(body: &FnBody) -> HashSet<String> {
+fn scan_mutated_in_func(f: &Func) -> HashSet<String> {
     let mut out = HashSet::new();
-    scan_mutated_body_into(body, &mut out);
+    scan_mutated_func(f, &mut out);
     out
+}
+
+fn scan_mutated_func(f: &Func, out: &mut HashSet<String>) {
+    for param in &f.params {
+        let mut defaults = Vec::new();
+        param.pat.defaults(&mut defaults);
+        for default in defaults.into_iter().chain(&param.default) {
+            scan_mutated_expr(default, out);
+        }
+    }
+    scan_mutated_body_into(&f.body, out);
 }
 
 fn scan_mutated_body_into(body: &FnBody, out: &mut HashSet<String>) {
@@ -2095,84 +2102,10 @@ fn insert_var_bindings(kind: DeclKind, pat: &Pat, out: &mut HashSet<String>) {
     }
 }
 
-fn scan_mutated_pat(pat: &Pat, out: &mut HashSet<String>) {
-    match pat {
-        Pat::Id(..) => {}
-        Pat::Default(inner, def) => {
-            scan_mutated_pat(inner, out);
-            scan_mutated_expr(def, out);
-        }
-        Pat::Obj { props, .. } => {
-            for (_, p) in props {
-                scan_mutated_pat(p, out);
-            }
-        }
-        Pat::Arr { elems, .. } => {
-            for p in elems.iter().flatten() {
-                scan_mutated_pat(p, out);
-            }
-        }
-    }
-}
-
 fn scan_mutated_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
     match stmt {
-        Stmt::Decl { kind, pat, init, .. } => {
-            insert_var_bindings(*kind, pat, out);
-            scan_mutated_pat(pat, out);
-            if let Some(e) = init {
-                scan_mutated_expr(e, out);
-            }
-        }
-        Stmt::Func(f) => scan_mutated_body_into(&f.body, out),
-        Stmt::Expr(e) | Stmt::Throw(e) => scan_mutated_expr(e, out),
-        Stmt::Return(Some(e), _) => scan_mutated_expr(e, out),
-        Stmt::If(test, yes, no) => {
-            scan_mutated_expr(test, out);
-            for s in yes {
-                scan_mutated_stmt(s, out);
-            }
-            if let Some(no) = no {
-                for s in no {
-                    scan_mutated_stmt(s, out);
-                }
-            }
-        }
-        Stmt::Block(stmts) => {
-            for s in stmts {
-                scan_mutated_stmt(s, out);
-            }
-        }
-        Stmt::For {
-            init,
-            test,
-            update,
-            body,
-            ..
-        } => {
-            if let Some(s) = init {
-                scan_mutated_stmt(s, out);
-            }
-            if let Some(e) = test {
-                scan_mutated_expr(e, out);
-            }
-            if let Some(e) = update {
-                scan_mutated_expr(e, out);
-            }
-            for s in body {
-                scan_mutated_stmt(s, out);
-            }
-        }
-        Stmt::ForOf {
-            kind, pat, iter, body, ..
-        } => {
-            insert_var_bindings(*kind, pat, out);
-            scan_mutated_pat(pat, out);
-            scan_mutated_expr(iter, out);
-            for s in body {
-                scan_mutated_stmt(s, out);
-            }
-        }
+        Stmt::Decl { kind, pat, .. } | Stmt::ForOf { kind, pat, .. } => insert_var_bindings(*kind, pat, out),
+        Stmt::Func(f) => scan_mutated_func(f, out),
         Stmt::ForIn {
             kind,
             target,
@@ -2189,103 +2122,62 @@ fn scan_mutated_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
             for s in body {
                 scan_mutated_stmt(s, out);
             }
-        }
-        Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
-            scan_mutated_expr(test, out);
-            for s in body {
-                scan_mutated_stmt(s, out);
-            }
-        }
-        Stmt::Labeled(_, inner, _) => scan_mutated_stmt(inner, out),
-        Stmt::Try {
-            block,
-            handler,
-            finalizer,
-            ..
-        } => {
-            for s in block {
-                scan_mutated_stmt(s, out);
-            }
-            if let Some(h) = handler {
-                for s in h {
-                    scan_mutated_stmt(s, out);
-                }
-            }
-            if let Some(f) = finalizer {
-                for s in f {
-                    scan_mutated_stmt(s, out);
-                }
-            }
-        }
-        Stmt::Switch { disc, cases, .. } => {
-            scan_mutated_expr(disc, out);
-            for (ce, stmts) in cases {
-                if let Some(e) = ce {
-                    scan_mutated_expr(e, out);
-                }
-                for s in stmts {
-                    scan_mutated_stmt(s, out);
-                }
-            }
+            return;
         }
         _ => {}
+    }
+    for child in stmt.children() {
+        match child {
+            StmtChild::Expr(e) => scan_mutated_expr(e, out),
+            StmtChild::Body(body) => body.iter().for_each(|s| scan_mutated_stmt(s, out)),
+        }
     }
 }
 
 fn scan_mutated_expr(expr: &Expr, out: &mut HashSet<String>) {
     match &expr.kind {
-        ExprKind::Assign { target, value, .. } => {
+        ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
             if let ExprKind::Ident(name) = &target.kind {
                 out.insert(name.clone());
             }
-            scan_mutated_expr(target, out);
-            scan_mutated_expr(value, out);
         }
-        ExprKind::AssignPattern(pat, value) => {
+        ExprKind::AssignPattern(pat, _) => {
             for t in pat.targets() {
                 if let ExprKind::Ident(name) = &t.kind {
                     out.insert(name.clone());
                 }
             }
-            for e in pat.exprs() {
-                scan_mutated_expr(e, out);
-            }
-            scan_mutated_expr(value, out);
         }
-        ExprKind::Update { target, .. } => {
-            if let ExprKind::Ident(name) = &target.kind {
-                out.insert(name.clone());
-            }
-            scan_mutated_expr(target, out);
-        }
-        ExprKind::Yield { arg: Some(e), .. } => scan_mutated_expr(e, out),
-        ExprKind::Func(f) => scan_mutated_body_into(&f.body, out),
+        ExprKind::Func(f) => scan_mutated_func(f, out),
         ExprKind::Class(c) => {
-            for field in &c.fields {
-                if let Some(init) = &field.init {
-                    scan_mutated_expr(init, out);
-                }
-            }
-            if let Some(ctor) = &c.constructor {
-                scan_mutated_body_into(&ctor.body, out);
-            }
-            for (_, _, m) in &c.methods {
-                scan_mutated_body_into(&m.body, out);
-            }
-            for acc in &c.accessors {
-                scan_mutated_body_into(&acc.func.body, out);
-            }
-            for sm in &c.symbol_methods {
-                scan_mutated_expr(&sm.key, out);
-                scan_mutated_body_into(&sm.func.body, out);
-            }
-        }
-        _ => {
-            for e in expr.children() {
+            for e in class_exprs(c) {
                 scan_mutated_expr(e, out);
             }
+            for f in class_functions(c) {
+                scan_mutated_func(f, out);
+            }
         }
+        _ => {}
     }
+    for e in expr.children() {
+        scan_mutated_expr(e, out);
+    }
+}
+
+/// The field initializers and symbol method keys, which run where the class is.
+fn class_exprs(c: &Class) -> impl Iterator<Item = &Expr> {
+    c.fields
+        .iter()
+        .filter_map(|field| field.init.as_ref())
+        .chain(c.symbol_methods.iter().map(|m| &m.key))
+}
+
+fn class_functions(c: &Class) -> impl Iterator<Item = &Rc<Func>> {
+    c.constructor
+        .iter()
+        .chain(c.methods.iter().map(|(_, _, m)| m))
+        .chain(c.accessors.iter().map(|a| &a.func))
+        .chain(c.symbol_methods.iter().map(|m| &m.func))
 }
 
 fn collect_free_pat(pat: &Pat, bound: &mut HashSet<String>, out: &mut HashSet<String>) {
@@ -2452,37 +2344,13 @@ fn collect_free_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSet<Str
                 out.insert(n.clone());
             }
         }
-        ExprKind::Update { target, .. } => collect_free_expr(target, bound, out),
-        ExprKind::Assign { target, value, .. } => {
-            collect_free_expr(target, bound, out);
-            collect_free_expr(value, bound, out);
-        }
-        ExprKind::AssignPattern(pat, val) => {
-            for e in pat.exprs() {
-                collect_free_expr(e, bound, out);
-            }
-            collect_free_expr(val, bound, out);
-        }
-        ExprKind::Yield { arg: Some(e), .. } => collect_free_expr(e, bound, out),
         ExprKind::Func(f) => collect_free_nested_func(f, bound, out),
         ExprKind::Class(c) => {
-            for field in &c.fields {
-                if let Some(init) = &field.init {
-                    collect_free_expr(init, bound, out);
-                }
+            for e in class_exprs(c) {
+                collect_free_expr(e, bound, out);
             }
-            if let Some(ctor) = &c.constructor {
-                collect_free_nested_func(ctor, bound, out);
-            }
-            for (_, _, m) in &c.methods {
-                collect_free_nested_func(m, bound, out);
-            }
-            for acc in &c.accessors {
-                collect_free_nested_func(&acc.func, bound, out);
-            }
-            for sm in &c.symbol_methods {
-                collect_free_expr(&sm.key, bound, out);
-                collect_free_nested_func(&sm.func, bound, out);
+            for f in class_functions(c) {
+                collect_free_nested_func(f, bound, out);
             }
         }
         _ => {

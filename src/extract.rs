@@ -13,6 +13,24 @@ use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// The functions of a page's `kept`, which SpacePress writes for an imported `getStaticProps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeptPart {
+    /// When the build's own answer is out of date, in Unix seconds. -1 is never, and 0 means it has none.
+    Until,
+    /// The next answer, as JSON text with a `revalidate` field.
+    Load,
+}
+
+impl KeptPart {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Until => "until",
+            Self::Load => "load",
+        }
+    }
+}
+
 /// Where a compiled function's PHP name goes once it's known.
 #[derive(Debug, Clone)]
 pub enum Slot {
@@ -76,6 +94,11 @@ pub enum Slot {
     AppStaticParams {
         file: String,
     },
+    /// A function of `export const kept = { until, load }` in a `sp/app/` page.
+    AppKept {
+        file: String,
+        part: KeptPart,
+    },
     /// `export async function POST(req, ctx)` in a `sp/app/` page or `route.ts`.
     AppHandler {
         file: String,
@@ -121,6 +144,8 @@ pub struct Extracted {
     pub template_closures: HashMap<String, TemplateClosure>,
     /// `defineConfig({ meta })` as written, and its span, for `pipeline::build` to resolve its images.
     pub meta: Option<(crate::meta::Config, Span)>,
+    /// Where `defineConfig({ style })` is written, for an error about a font it bundles.
+    pub style_span: Span,
     /// `ref()` fields, for their relations once every kind is extracted.
     refs: Vec<RefField>,
 }
@@ -538,6 +563,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         None | Some(Value::Undef) => None,
         Some(value) => {
             let span = span_of(ev, config, "style", config_span);
+            out.style_span = span;
             let json = plain_json(value, span, "style")?;
             let config = crate::style::Config::from_json(&json).map_err(|e| {
                 Diag::new(span, e).help(
@@ -956,6 +982,14 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         let coll = out.schema.collections.get_mut(c.table()).expect("collection");
         coll.columns = columns;
         coll.existing_table = opts.existing_table;
+        // An adopted table is never created or altered, so its columns keep their own defaults.
+        if c.kind == StorageKind::Table && coll.existing_table.is_none() {
+            for (name, b) in &c.columns {
+                let hint = default_too_long(name, b, &coll.columns[name], &ev.program().root);
+                // Two tables can share a field.
+                out.hints.extend(hint.filter(|hint| !out.hints.contains(hint)));
+            }
+        }
         coll.label = opts.label;
         coll.ui = opts.ui;
         coll.editor = opts.editor;
@@ -1934,6 +1968,11 @@ pub(crate) fn valid_ident(s: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Locales are turned off until they come back; SPACEPRESS_LOCALES=1 keeps them for the test suite.
+fn locales_on() -> bool {
+    std::env::var("SPACEPRESS_LOCALES").as_deref() == Ok("1")
+}
+
 /// One input field (an action's `input`, a page's typed `search`), checked as action inputs are.
 pub fn input_column(name: &str, b: &ColBuilder, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<Column> {
     column(name, b, &Owner::Action(String::new()), &[], Place::Input, ev, out)
@@ -2093,15 +2132,6 @@ fn taxonomy_kind(c: &Rc<CollectionVal>, ev: &mut Evaluator<'_>, out: &mut Extrac
         .keys()
         .map(|k| (k.clone(), ev.key_span(&opts_val, k).unwrap_or(c.span)))
         .collect();
-    let access_val = o.get("access").cloned();
-    let access_spans: IndexMap<String, Span> = match &access_val {
-        Some(av @ Value::Object(am)) => am
-            .borrow()
-            .keys()
-            .filter_map(|k| Some((k.clone(), ev.key_span(av, k)?)))
-            .collect(),
-        _ => IndexMap::new(),
-    };
     let span = |k: &str| spans.get(k).copied().unwrap_or(c.span);
     for k in o.keys() {
         if TAXONOMY_OPTIONS.contains(&k.as_str()) {
@@ -2253,25 +2283,7 @@ fn taxonomy_kind(c: &Rc<CollectionVal>, ev: &mut Evaluator<'_>, out: &mut Extrac
         })
         .collect();
     if let Some(av) = o.get("access").filter(|v| !matches!(v, Value::Undef)) {
-        let Value::Object(am) = av else {
-            return Err(Diag::new(
-                span("access"),
-                "`access` must be an object like `{ read: \"anyone\", create: \"editor\" }`",
-            ));
-        };
-        for (op, rule) in am.borrow().iter() {
-            let sp = access_spans.get(op).copied().unwrap_or(span("access"));
-            if !TAXONOMY_ACCESS_OPS.contains(&op.as_str()) {
-                let mut d = Diag::new(sp, format!("`access` has no operation `{op}`"));
-                d = match suggest(op, TAXONOMY_ACCESS_OPS.iter().copied()) {
-                    Some(s) => d.help(format!("did you mean `{s}`?")),
-                    None => d.help("use read, create, update, delete"),
-                };
-                return Err(d);
-            }
-            let fn_name = format!("{table}__access__{op}");
-            access.insert(op.clone(), access_rule(rule, sp, &owner, op, fn_name, out)?);
-        }
+        kind_access(av, span("access"), &table, &TAXONOMY_ACCESS_OPS, &mut access, ev, out)?;
     }
 
     let coll = out.schema.collections.get_mut(&table).expect("taxonomy");
@@ -2709,7 +2721,6 @@ fn collection_options(
 
     // access. WordPress's own posts and pages default to what core already allows (authors write,
     // core's capabilities decide whose items): the rules narrow core's capabilities, never widen them.
-    let owner = Owner::Collection(c.table().to_string());
     let native = c.post.is_some();
     let mut access: IndexMap<String, Access> = ["read", "create", "update", "delete"]
         .iter()
@@ -2727,26 +2738,7 @@ fn collection_options(
         })
         .collect();
     if let Some(av) = o.get("access").filter(|v| !matches!(v, Value::Undef)) {
-        let Value::Object(am) = av else {
-            return Err(Diag::new(
-                span("access"),
-                "`access` must be an object like `{ read: \"anyone\", create: \"editor\" }`",
-            ));
-        };
-        for (op, rule) in am.borrow().iter() {
-            let sp = ev.key_span(av, op).unwrap_or(span("access"));
-            if !ACCESS_OPS.contains(&op.as_str()) {
-                let mut d = Diag::new(sp, format!("`access` has no operation `{op}`"));
-                if let Some(s) = suggest(op, ACCESS_OPS.iter().copied()) {
-                    d = d.help(format!("did you mean `{s}`?"));
-                } else {
-                    d = d.help("use read, create, update, delete, restore, purge");
-                }
-                return Err(d);
-            }
-            let name = format!("{}__access__{op}", c.table());
-            access.insert(op.clone(), access_rule(rule, sp, &owner, op, name, out)?);
-        }
+        kind_access(av, span("access"), c.table(), &ACCESS_OPS, &mut access, ev, out)?;
     }
 
     if flag("contributors")? == Some(true) {
@@ -2968,6 +2960,39 @@ fn describe_col(c: &Column) -> String {
         s = format!("an optional {}", &s[2..]);
     }
     s
+}
+
+/// A kind's `access: { <op>: rule }`, over its defaults in `access`.
+fn kind_access(
+    rules: &Value,
+    span: Span,
+    table: &str,
+    ops: &[&str],
+    access: &mut IndexMap<String, Access>,
+    ev: &Evaluator<'_>,
+    out: &mut Extracted,
+) -> Result<()> {
+    let Value::Object(entries) = rules else {
+        return Err(Diag::new(
+            span,
+            "`access` must be an object like `{ read: \"anyone\", create: \"editor\" }`",
+        ));
+    };
+    let owner = Owner::Collection(table.to_string());
+    for (op, rule) in entries.borrow().iter() {
+        let sp = ev.key_span(rules, op).unwrap_or(span);
+        if !ops.contains(&op.as_str()) {
+            return Err(Diag::new(sp, format!("`access` has no operation `{op}`")).help(
+                match suggest(op, ops.iter().copied()) {
+                    Some(s) => format!("did you mean `{s}`?"),
+                    None => format!("use {}", ops.join(", ")),
+                },
+            ));
+        }
+        let fn_name = format!("{table}__access__{op}");
+        access.insert(op.clone(), access_rule(rule, sp, &owner, op, fn_name, out)?);
+    }
+    Ok(())
 }
 
 /// One rule (§1.6): boolean, "anyone", "authenticated", a role, or a function.
@@ -3316,6 +3341,12 @@ fn column(
             );
         }
         if out.schema.locales.is_none() {
+            if !locales_on() {
+                return Err(
+                    Diag::new(b.span_of("localized"), "localized fields are turned off for now")
+                        .help("remove `.localized()`; `locales` in defineConfig is off too"),
+                );
+            }
             return Err(Diag::new(b.span_of("localized"), ".localized() requires locales")
                 .help("configure locales: { default: \"en\", all: [\"en\"] }"));
         }
@@ -3902,6 +3933,22 @@ fn check_value(name: &str, b: &ColBuilder, v: &Value) -> Result<Json> {
     })
 }
 
+/// The hint for a default longer than the VARCHAR its table column becomes. SQLite takes it; MySQL refuses the
+/// whole table.
+fn default_too_long(name: &str, b: &ColBuilder, col: &Column, root: &std::path::Path) -> Option<String> {
+    let (Some(DefaultKind::Value(Json::String(text))), Some(max)) = (&col.default, col.rules.max) else {
+        return None;
+    };
+    // A column with a larger `.max()` is LONGTEXT, which holds any default.
+    if !col.ty.is_stringy() || max > MAX_UNIQUE_TEXT || text.chars().count() as f64 <= max {
+        return None;
+    }
+    let (file, line, column) = crate::diag::position(b.span_of("default"), root).unwrap_or_default();
+    Some(format!(
+        "{file}:{line}:{column}: the default of `{name}` is longer than its `.max({max})`. MySQL can't create the table with it; shorten the default or raise `.max()`"
+    ))
+}
+
 /// `YYYY-MM-DD` naming a real calendar day (the runtime's date codec).
 fn is_date(s: &str) -> bool {
     crate::bundle::parse_date(s).is_some()
@@ -4109,41 +4156,19 @@ pub fn assigned_keys(f: &Closure) -> Vec<String> {
 fn scan_stmts(stmts: &[Stmt], param: &str, via_ctx: bool, out: &mut Vec<String>) {
     for s in stmts {
         match s {
-            Stmt::Expr(e) | Stmt::Throw(e) => scan_expr(e, param, via_ctx, out),
-            Stmt::Return(Some(e), _) => scan_expr(e, param, via_ctx, out),
-            Stmt::Decl { init: Some(e), .. } => scan_expr(e, param, via_ctx, out),
-            Stmt::If(t, a, b) => {
-                scan_expr(t, param, via_ctx, out);
-                scan_stmts(a, param, via_ctx, out);
-                if let Some(b) = b {
-                    scan_stmts(b, param, via_ctx, out);
-                }
-            }
-            Stmt::Block(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) => scan_stmts(b, param, via_ctx, out),
-            Stmt::Labeled(_, s, _) => scan_stmts(std::slice::from_ref(s), param, via_ctx, out),
-            Stmt::For { body, .. } | Stmt::ForOf { body, .. } | Stmt::ForIn { body, .. } => {
-                scan_stmts(body, param, via_ctx, out)
-            }
-            Stmt::Try {
-                block,
-                handler,
-                finalizer,
-                ..
-            } => {
-                scan_stmts(block, param, via_ctx, out);
-                if let Some(h) = handler {
-                    scan_stmts(h, param, via_ctx, out);
-                }
-                if let Some(f) = finalizer {
-                    scan_stmts(f, param, via_ctx, out);
-                }
-            }
-            Stmt::Switch { cases, .. } => {
-                for (_, b) in cases {
-                    scan_stmts(b, param, via_ctx, out);
-                }
+            Stmt::Expr(e)
+            | Stmt::Throw(e)
+            | Stmt::Return(Some(e), _)
+            | Stmt::Decl { init: Some(e), .. }
+            | Stmt::If(e, ..) => scan_expr(e, param, via_ctx, out),
+            Stmt::For { body, .. } => {
+                scan_stmts(body, param, via_ctx, out);
+                continue;
             }
             _ => {}
+        }
+        for body in s.bodies() {
+            scan_stmts(body, param, via_ctx, out);
         }
     }
 }
@@ -4175,7 +4200,7 @@ fn scan_expr(e: &crate::ir::Expr, param: &str, via_ctx: bool, out: &mut Vec<Stri
 }
 
 fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
-    use crate::ir::{ArrEl, Prop};
+    use crate::ir::Prop;
     let r = |x: &crate::ir::Expr| reads_key(x, param, key);
     match &e.kind {
         ExprKind::Member { obj, prop, .. } => match &obj.kind {
@@ -4183,32 +4208,17 @@ fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
             _ => r(obj),
         },
         ExprKind::Ident(n) => n == param,
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            r(callee)
-                || args
-                    .iter()
-                    .any(|a| matches!(a, ArrEl::Item(x) | ArrEl::Spread(x) if r(x)))
-        }
-        ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) => r(a) || r(b),
-        ExprKind::Cond(a, b, c) => r(a) || r(b) || r(c),
-        ExprKind::Unary(_, x)
-        | ExprKind::Await(x)
-        | ExprKind::Yield { arg: Some(x), .. }
-        | ExprKind::Chain(x)
-        | ExprKind::As(x, _)
-        | ExprKind::NonNull(x)
-        | ExprKind::IsNullish(x, _) => r(x),
-        ExprKind::Index { obj, index, .. } => r(obj) || r(index),
-        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().any(r),
-        ExprKind::Jsx(jsx) => jsx.exprs().into_iter().any(r),
-        ExprKind::Array(items) => items
-            .iter()
-            .any(|a| matches!(a, ArrEl::Item(x) | ArrEl::Spread(x) if r(x))),
         ExprKind::Object(props) => props.iter().any(|p| match p {
             Prop::KV(_, x) | Prop::Spread(x) => r(x),
             Prop::NullPrototype => false,
         }),
-        _ => false,
+        ExprKind::Assign { .. }
+        | ExprKind::AssignPattern(..)
+        | ExprKind::Update { .. }
+        | ExprKind::Delete(_)
+        | ExprKind::In(..)
+        | ExprKind::Instanceof(..) => false,
+        _ => e.children().into_iter().any(r),
     }
 }
 
@@ -4635,8 +4645,7 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
         out.schema.uploads = Some(config.into());
     }
     if let Some(v) = cfg.get("locales").filter(|v| !matches!(v, Value::Undef)) {
-        // Locales are turned off until they come back; SPACEPRESS_LOCALES=1 keeps them for the test suite.
-        if std::env::var("SPACEPRESS_LOCALES").as_deref() != Ok("1") {
+        if !locales_on() {
             return Err(Diag::new(span, "locales are turned off for now").help("remove locales from defineConfig"));
         }
         let o = object(v, span, "locales")?;

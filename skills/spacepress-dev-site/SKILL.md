@@ -1,7 +1,7 @@
 ---
 name: spacepress-dev-site
 description: "Use when running a SpacePress project locally or inspecting its local WordPress site: starting and stopping `spacepress dev`, finding the site's URL and login, reading records with `spacepress find`, running an action or a job by hand, or running WP-CLI on the site."
-compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.5+). Requires the `spacepress` CLI and Node.js 22+."
+compatibility: "Targets SpacePress 1.1 (WordPress 7.2+, PHP 8.5+). Requires the `spacepress` CLI and Node.js 22+."
 ---
 
 # Run and inspect the dev site
@@ -12,7 +12,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.5+). Requires the 
 
 ## Inputs required
 
-- The project directory. Node.js 22+ and npm must be installed; Docker and PHP are not needed.
+- The project directory. Node.js 22+ with npm, or Bun 1.4.4+ where `npx` is missing, must be installed; Docker and PHP are not needed.
 
 ## Procedure
 

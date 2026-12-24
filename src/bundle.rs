@@ -170,14 +170,22 @@ pub struct Capture {
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
 pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Vec<Diag>> {
-    capture_for_host(fs, project, packages, false)
+    capture_for_host(fs, project, packages, false, false, Vec::new())
 }
 
+/// With `check_content`, a synced file the seed would refuse is an error at that file. It covers
+/// every synced kind, because a host seeds them all. A publish captures without it: a site keeps a
+/// record it already has whatever the file says.
+///
+/// `history` is the migrations a site has applied, as `(id, ops.json)`: a schema change they refuse is
+/// then an error here, before the site's own build meets it.
 pub(crate) fn capture_for_host(
     fs: Rc<dyn Fs>,
     project: &Path,
     packages: bool,
     discover_browser: bool,
+    check_content: bool,
+    history: Vec<(String, serde_json::Value)>,
 ) -> Result<Capture, Vec<Diag>> {
     let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(|e| vec![io(e)])?;
     let project = root.real().to_path_buf();
@@ -198,9 +206,18 @@ pub(crate) fn capture_for_host(
     let built = pipeline::build_with_options(
         &project,
         &program,
-        || Ok(pipeline::Previous::none()),
+        || pipeline::Previous::from_entries(history),
         pipeline::BuildOptions { emit: false },
     )?;
+    if check_content {
+        // Through the recording, so the capture returns the bytes that were checked.
+        seed_records(&*recording, &project, &built.schema, true).map_err(|d| vec![d])?;
+        // The host's build has no network. `spacepress build` and a local site can still fetch the family.
+        let style = built.schema.style.as_ref();
+        if let Some(d) = style.and_then(|style| pipeline::cdn_font(style, built.style_span)) {
+            return Err(vec![d]);
+        }
+    }
     capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
 }
 
@@ -633,6 +650,7 @@ pub fn compile(
     assets: &Path,
     previous: Option<&Path>,
 ) -> Result<serde_json::Value, Diag> {
+    crate::runtime_assets::resolve_runtime_dir().map_err(io)?;
     compile_tree(source, output, assets, previous, true).map(|compiled| compiled.manifest)
 }
 
@@ -896,10 +914,11 @@ pub(crate) fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
     (1..=max_day).contains(&d).then_some((y, mo, d))
 }
 
+const MIN_MS: i64 = -62_167_219_200_000;
+const MAX_MS: i64 = 253_402_300_799_999;
+
 /// Epoch ms or ISO-8601 timestamp matching PHP `Schema::timestamp()` (four-digit UTC year `0000..=9999`).
 pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
-    const MIN_MS: i64 = -62_167_219_200_000;
-    const MAX_MS: i64 = 253_402_300_799_999;
     if let Some(n) = value.as_number() {
         if let Some(i) = n.as_i64() {
             return (MIN_MS..=MAX_MS).contains(&i);
@@ -908,23 +927,25 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
             .as_f64()
             .is_some_and(|f| f.is_finite() && f.fract() == 0.0 && f >= MIN_MS as f64 && f <= MAX_MS as f64);
     }
-    let Some(s) = value.as_str() else { return false };
+    value.as_str().is_some_and(|s| timestamp_ms(s).is_some())
+}
+
+/// The epoch milliseconds of an ISO-8601 timestamp [`is_valid_timestamp`] accepts.
+pub(crate) fn timestamp_ms(s: &str) -> Option<i64> {
     if !s.is_ascii() {
-        return false;
+        return None;
     }
     let bytes = s.as_bytes();
     if bytes.len() < 10 {
-        return false;
+        return None;
     }
-    let Some((y, mo, d)) = parse_date(&s[..10]) else {
-        return false;
-    };
+    let (y, mo, d) = parse_date(&s[..10])?;
     let day_ms = crate::num::days_from_civil(y, mo, d) * 86_400_000;
     if bytes.len() == 10 {
-        return (MIN_MS..=MAX_MS).contains(&day_ms);
+        return (MIN_MS..=MAX_MS).contains(&day_ms).then_some(day_ms);
     }
     if bytes[10] != b'T' {
-        return false;
+        return None;
     }
     let rest = &s[11..];
     let rb = rest.as_bytes();
@@ -935,29 +956,29 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
         || !rb[3].is_ascii_digit()
         || !rb[4].is_ascii_digit()
     {
-        return false;
+        return None;
     }
     let Ok(hh) = rest[0..2].parse::<i64>() else {
-        return false;
+        return None;
     };
     let Ok(mm) = rest[3..5].parse::<i64>() else {
-        return false;
+        return None;
     };
     if hh > 23 || mm > 59 {
-        return false;
+        return None;
     }
     let mut pos = 5;
     let mut ss: i64 = 0;
     let mut ms: i64 = 0;
     if rb.get(pos) == Some(&b':') {
         if pos + 3 > rb.len() || !rb[pos + 1].is_ascii_digit() || !rb[pos + 2].is_ascii_digit() {
-            return false;
+            return None;
         }
         let Ok(parsed_ss) = rest[pos + 1..pos + 3].parse::<i64>() else {
-            return false;
+            return None;
         };
         if parsed_ss > 59 {
-            return false;
+            return None;
         }
         ss = parsed_ss;
         pos += 3;
@@ -968,7 +989,7 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
                 pos += 1;
             }
             if pos == frac_start {
-                return false;
+                return None;
             }
             let frac = &rb[frac_start..pos];
             let d0 = i64::from(frac[0] - b'0');
@@ -985,24 +1006,24 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
                 || !rb[pos + 4].is_ascii_digit()
                 || !rb[pos + 5].is_ascii_digit()
             {
-                return false;
+                return None;
             }
             let Ok(oh) = rest[pos + 1..pos + 3].parse::<i64>() else {
-                return false;
+                return None;
             };
             let Ok(om) = rest[pos + 4..pos + 6].parse::<i64>() else {
-                return false;
+                return None;
             };
             if oh > 23 || om > 59 {
-                return false;
+                return None;
             }
             let total = (oh * 60 + om) * 60_000;
             if sign == b'+' { total } else { -total }
         }
-        _ => return false,
+        _ => return None,
     };
     let utc_ms = day_ms + (hh * 3600 + mm * 60 + ss) * 1000 + ms - offset_ms;
-    (MIN_MS..=MAX_MS).contains(&utc_ms)
+    (MIN_MS..=MAX_MS).contains(&utc_ms).then_some(utc_ms)
 }
 
 fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {
@@ -1878,7 +1899,6 @@ pub(crate) fn shipped_seed_records(
     seed_records_inner(fs, root, schema, check, true)
 }
 
-#[cfg(feature = "host")]
 pub(crate) fn seed_records(
     fs: &dyn Fs,
     root: &Path,
@@ -1988,10 +2008,11 @@ fn seed_records_inner(
                 // Below the sync folder: what a folder-tree file is named by, and its stable identity.
                 let below = relative(&sync_dir, &path).map_err(io)?;
                 let place = if nested {
-                    let (slug, parent) =
-                        crate::sync::files::tree_place(&below, sync["format"].as_str().unwrap_or("md"))
-                            .map_err(|message| diagnostic(1, message))?;
+                    let format = sync["format"].as_str().unwrap_or("md");
                     let slug_col = collection.slug.clone().expect("a folder-tree sync has a slug");
+                    let (slug, parent) = crate::sync::files::check_draft_folder(&path, &fields, &slug_col)
+                        .and_then(|()| crate::sync::files::tree_place(&below, format))
+                        .map_err(|message| diagnostic(1, message))?;
                     for (key, what) in [(slug_col.as_str(), "slug"), ("parent", "parent")] {
                         if fields.contains_key(key) {
                             return Err(diagnostic(
@@ -2013,7 +2034,7 @@ fn seed_records_inner(
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    if let Some(other) = by_slug.get(&slug) {
+                    if let Some(other) = by_slug.get(&slug).filter(|_| !slug.is_empty()) {
                         return Err(diagnostic(
                             1,
                             format!(
@@ -3277,5 +3298,76 @@ export default defineConfig({ name: "seed-ref-many" });
             .find(|r| r["fields"]["slug"] == "empty-author")
             .unwrap();
         assert!(empty_author["fields"]["authors"].is_null());
+    }
+
+    /// The project on disk, where every read of `post` after the first finds an invalid file.
+    struct Edited {
+        post: std::path::PathBuf,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl Edited {
+        fn count(&self, path: &std::path::Path) -> bool {
+            let post = path == self.post;
+            self.reads.set(self.reads.get() + usize::from(post));
+            post && self.reads.get() > 1
+        }
+    }
+
+    impl crate::loader::Fs for Edited {
+        fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+            if self.count(path) {
+                return Ok(b"---\ntitle: A\nrating: none\n---\n".to_vec());
+            }
+            crate::loader::Fs::read(&crate::loader::Disk, path)
+        }
+        fn read_to_string(&self, path: &std::path::Path) -> std::io::Result<String> {
+            self.read(path).map(|bytes| String::from_utf8(bytes).unwrap())
+        }
+        fn read_dir(&self, path: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+            crate::loader::Fs::read_dir(&crate::loader::Disk, path)
+        }
+        fn canonicalize(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+            crate::loader::Fs::canonicalize(&crate::loader::Disk, path)
+        }
+        fn is_symlink(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::is_symlink(&crate::loader::Disk, path)
+        }
+        fn is_file(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::is_file(&crate::loader::Disk, path)
+        }
+        fn is_dir(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::is_dir(&crate::loader::Disk, path)
+        }
+        fn exists(&self, path: &std::path::Path) -> bool {
+            crate::loader::Fs::exists(&crate::loader::Disk, path)
+        }
+    }
+
+    #[test]
+    fn a_capture_returns_the_content_it_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let post = root.join("content/posts/a.md");
+        std::fs::create_dir_all(post.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("sp")).unwrap();
+        std::fs::write(
+            root.join("spacepress.config.ts"),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"checked\" });\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("sp/schema.ts"),
+            "import { collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text(), rating: f.integer(), body: f.richText().optional() }, { content: \"body\", sync: \"content/posts/*.md\" });\n",
+        )
+        .unwrap();
+        std::fs::write(&post, "---\ntitle: A\nrating: 5\n---\n").unwrap();
+        let fs = std::rc::Rc::new(Edited {
+            post,
+            reads: Default::default(),
+        });
+        let capture =
+            super::capture_for_host(fs, &root, false, false, true, Vec::new()).expect("valid when it was checked");
+        assert!(capture.app.contains("rating: 5"), "{}", capture.app);
     }
 }

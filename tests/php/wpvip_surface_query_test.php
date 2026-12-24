@@ -954,6 +954,22 @@ check(
 	count( array_filter( $lock_sql, static fn ( string $q ): bool => str_contains( $q, "'acf-disabled'" ) ) ) >= 1
 );
 
+// A search on WordPress's users route keeps WordPress's order, by name, unless the request has one of SpacePress's.
+wp_set_current_user( 1 );
+$people = array();
+foreach ( array( 'Cedric Oolong', 'Ada Oolong', 'Ben Oolong' ) as $i => $name ) {
+	$people[] = (int) \SpacePress\db()->insert( 'members', array( 'email' => "oolong$i@example.test", 'name' => $name ), true )[0]['id'];
+}
+$found = static function ( array $params ): array {
+	$request = new \WP_REST_Request( 'GET', '/wp/v2/users' );
+	$request->set_query_params( $params + array( 'search' => 'oolong' ) );
+	return array_column( rest_do_request( $request )->get_data(), 'id' );
+};
+$by_name = array( $people[1], $people[2], $people[0] );
+eq( 'the users route keeps its order for a search', array_map( $found, array( array(), array( 'orderBy' => '' ), array( 'orderBy' => ',' ) ) ), array_fill( 0, 3, $by_name ) );
+eq( 'and takes one of SpacePress\'s, ties by id', array_map( $found, array( array( 'orderBy' => 'id' ), array( 'orderBy' => '-name' ), array( 'orderBy' => 'role' ) ) ), array( $people, array_reverse( $by_name ), $people ) );
+wp_set_current_user( 0 );
+
 // Clean up temp store dir.
 @unlink( "$store_tmp/app/$app_hash/manifest.json" );
 @rmdir( "$store_tmp/app/$app_hash" );

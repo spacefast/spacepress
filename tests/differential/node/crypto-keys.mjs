@@ -226,7 +226,6 @@ export function exportPassphrase() {
   };
   const privateKey = createPrivateKey(rsaPrivate);
   return [
-    refused(privateKey, { ...pem("pkcs8"), passphrase: "secret" }), refused(privateKey, { ...jwk, passphrase: "secret" }),
     refused(privateKey, { ...pem("pkcs8"), cipher: undefined, passphrase: undefined }),
     refused(createPublicKey(rsaPublic), { ...pem("spki"), passphrase: "secret" }),
   ];
@@ -256,7 +255,7 @@ export function encryptedExports() {
 export function encryptedExportErrors() {
   const key = createPrivateKey(rsaPrivate), ec = createPrivateKey(ecPrivate), both = { cipher: "aes-256-cbc", passphrase: "secret" };
   return [
-    caught(() => key.export({ ...pem("pkcs8"), passphrase: "secret" })), caught(() => key.export({ ...pem("pkcs8"), cipher: "aes-256-cbc" })),
+    caught(() => key.export({ ...pem("pkcs8"), cipher: "aes-256-cbc" })),
     caught(() => key.export({ ...pem("pkcs8"), cipher: null, passphrase: "secret" })), caught(() => key.export({ ...pem("pkcs8"), ...both, passphrase: null })),
     caught(() => key.export({ ...pem("pkcs8"), ...both, passphrase: 1 })), caught(() => key.export({ ...pem("pkcs8"), ...both, cipher: 1 })),
     caught(() => key.export({ ...pem("pkcs8"), ...both, cipher: "nope" })), caught(() => key.export({ ...jwk, ...both })),

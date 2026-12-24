@@ -47,6 +47,9 @@ export class Project {
   has(file) { return this.known.has(file); }
   dependency(name) { return this.manifest.dependencies?.[name] ?? this.manifest.devDependencies?.[name]; }
 
+  /** A path from the project's root, spelled as the project's own files are: `../web/lib` is `lib` in web/. */
+  near(path) { return relative(this.root, resolve(this.root, path)).split(sep).join('/') || '.'; }
+
   above(dir) { const up = dirname(dir); return up === dir ? [] : [up, ...this.above(up)]; }
 
   /** A settings file with everything it extends, as TypeScript reads it. Paths are from the project's root. */
@@ -76,11 +79,11 @@ export class Project {
     if (!file) { this.settings = { file: 'jsconfig.json', text: '{\n  "compilerOptions": {}\n}\n', base: '.' }; return []; }
     this.options = this.settingsOf(file);
     const { baseUrl, paths = {}, pathsFrom = '.' } = this.options;
-    this.base = baseUrl && posix.normalize(baseUrl);
+    this.base = baseUrl && this.near(baseUrl);
     // `paths` here would replace the ones a shared config gives.
     if (!this.options.paths || this.json(file).compilerOptions?.paths) this.settings = { file, text: this.read(file), base: baseUrl ?? '.' };
     return Object.entries(paths).flatMap(([pattern, targets]) =>
-      targets.map((target) => ({ pattern, target: posix.normalize(target.startsWith('${configDir}') ? `.${target.slice(12)}` : posix.join(baseUrl ?? pathsFrom, target)) })))
+      targets.map((target) => ({ pattern, target: this.near(target.startsWith('${configDir}') ? `.${target.slice(12)}` : join(baseUrl ?? pathsFrom, target)) })))
       .sort((a, b) => b.pattern.length - a.pattern.length);
   }
 
@@ -113,16 +116,29 @@ export class Project {
     return [file, edits.render()];
   }
 
-  /** The project file `specifier` names, or null for a package. Throws for a missing local file. */
-  resolve(from, specifier) {
-    const [bare] = specifier.split('?');
+  /** The paths `specifier` may stand for, by itself or through the project's own names. */
+  candidates(from, bare) {
     const candidates = bare.startsWith('.') ? [posix.join(posix.dirname(from), bare)]
       : this.aliases.flatMap(({ pattern, target }) => {
         if (!pattern.includes('*')) return pattern === bare ? [target] : [];
         const [before, after] = pattern.split('*');
         return bare.startsWith(before) && bare.endsWith(after) ? [target.replace('*', bare.slice(before.length, bare.length - after.length))] : [];
       });
-    if (!bare.startsWith('.') && this.base) candidates.push(posix.join(this.base, bare));
+    if (!bare.startsWith('.') && this.base) candidates.push(this.near(join(this.base, bare)));
+    return candidates;
+  }
+
+  /** The file outside the project that one of its own names leads to. No package: those are in node_modules. */
+  outside(from, specifier) {
+    if (specifier.startsWith('.')) return undefined;
+    const files = this.candidates(from, specifier.split('?')[0]).filter((path) => path.startsWith('../')).flatMap((path) => [path, ...SCRIPT.map((ext) => path + ext), ...SCRIPT.map((ext) => `${path}/index${ext}`)]);
+    return files.find((path) => { try { return statSync(join(this.root, path)).isFile(); } catch { return false; } });
+  }
+
+  /** The project file `specifier` names, or null for a package. Throws for a missing local file. */
+  resolve(from, specifier) {
+    const [bare] = specifier.split('?');
+    const candidates = this.candidates(from, bare);
     for (const candidate of candidates) {
       const stem = candidate.replace(/\.[cm]?jsx?$/, '');
       const found = [candidate, ...SCRIPT.map((ext) => candidate + ext), ...SCRIPT.map((ext) => stem + ext), ...SCRIPT.map((ext) => `${candidate}/index${ext}`), `${candidate}.d.ts`].find((file) => this.has(file));

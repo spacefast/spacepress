@@ -132,6 +132,8 @@ export function browserModule(plan, file, { prepare } = {}) {
       if ((item.source.startsWith('.') && here !== file) || target !== item.target || !project.names(item.source)) edits.replace(node.start, node.end, JSON.stringify(isCode(target) ? relativeImport(here, target) + (/\.c[jt]s$/.test(target) ? posix.extname(target) : renamed(item.target, target)) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));
       continue;
     }
+    const beyond = live(item) && project.outside(file, item.source);
+    if (beyond) { plan.block(at(node), `${item.source} is ${beyond}, outside this app's folder, so the import can't check what it would send to visitors. Install it as a package, or move it into the app`); continue; }
     if (!FRAMEWORK.test(item.source)) { if (live(item) && item.source !== 'next') needsNext(plan, item.source, (reason) => plan.block(at(node), reason)); continue; }
     const spec = item.source.replace(/\.js$/, '');
     if (/^(next\/font\/(google|local)|geist\/font.*)$/.test(spec) && item.node?.type === 'ImportDeclaration') {

@@ -8803,4 +8803,27 @@ fn a_type_can_name_an_import_written_without_the_type_keyword() {
     );
     let out = first().arg("check").arg(tmp.path()).output().expect("run first");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // Two files that pass on each other's names are a cycle, and are refused as one, also for a type.
+    for (n, (a, b)) in [
+        (
+            "export interface T { a: number }\nexport * from \"./b\";\n",
+            "export { T } from \"./a\";\nexport interface V { b: number }\n",
+        ),
+        ("export { T } from \"./b\";\n", "export { T } from \"./a\";\n"),
+        ("export { T } from \"./a\";\n", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write("sp/lib/a.ts", a);
+        write("sp/lib/b.ts", b);
+        write(
+            "sp/app/page.tsx",
+            "import { T } from \"../lib/a\";\nexport default function Page() { const t: T | null = null; return <p>{typeof t}</p>; }\n",
+        );
+        let out = first().arg("check").arg(tmp.path()).output().expect("run first");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{n}: {stderr}");
+        assert!(stderr.contains("import cycle through"), "{n}: {stderr}");
+    }
 }

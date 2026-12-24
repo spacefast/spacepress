@@ -276,6 +276,7 @@ final class Plugin {
 		Feeds::register( $this );
 		add_action( 'init', array( \SpacePress\Render\CollectionLoop::class, 'register' ), 5 );
 		KindUrls::register( $this );
+		Listings::register( $this );
 		// Before the twins: `/.well-known/agent-skills/<slug>/SKILL.md` is a skill, never a twin path.
 		$skills = $this->schema->raw()['agentSkills'] ?? null;
 		if ( is_string( $skills ) && $this->schema->hasCollection( $skills ) ) {

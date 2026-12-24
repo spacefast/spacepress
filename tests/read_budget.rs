@@ -12,7 +12,9 @@ use std::process::Command;
 mod common;
 
 fn spacepress() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn root() -> PathBuf {
@@ -68,16 +70,32 @@ fn prepare_www(work: &Path, project: &Path) {
     // The guide's pages import the text of www/examples/ from a generated module, and the docs
     // route the Markdown of each doc from another (sp/data/doc-sources.ts), both written by the build.
     // The AI-assets script reads the release version through scripts/release/version.mjs, which
-    // checks Cargo.toml against the two npm packages: the copy keeps them where it looks.
+    // checks Cargo.toml against the two npm packages, the compiler and the runtime: the copy keeps
+    // them where it looks.
     copy(&root().join("scripts/release"), &work.join("scripts/release"));
-    std::fs::copy(root().join("Cargo.toml"), work.join("Cargo.toml")).unwrap();
-    for package in ["packages/cli", "packages/create-spacepress"] {
-        std::fs::create_dir_all(work.join(package)).unwrap();
-        std::fs::copy(
-            root().join(package).join("package.json"),
-            work.join(package).join("package.json"),
-        )
-        .unwrap();
+    for file in [
+        "Cargo.toml",
+        "packages/cli/package.json",
+        "packages/create-spacepress/package.json",
+        "src/platform.rs",
+        "runtime/SpacePress/Schema.php",
+    ] {
+        let to = work.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(root().join(file), to).unwrap();
+    }
+    // www's own build copies its fonts from npm packages: a checkout without them gets empty files, as
+    // no read depends on what a font holds.
+    let fonts = project.join("sp/fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    for name in [
+        "space-grotesk-latin-700-normal.woff2",
+        "strichpunkt-sans-latin-ext-wght-normal.woff2",
+        "strichpunkt-sans-latin-wght-normal.woff2",
+    ] {
+        if !fonts.join(name).exists() {
+            std::fs::write(fonts.join(name), "").unwrap();
+        }
     }
     let starter = "packages/create-spacepress/template/sp";
     copy(&root().join(starter), &work.join(starter));

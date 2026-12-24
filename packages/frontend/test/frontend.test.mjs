@@ -441,3 +441,32 @@ test('what visitors download leaves out code that only runs without a window', a
   const code = (await Promise.all((await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js')).map((name) => readFile(path.join(assets, name), 'utf8')))).join('\n');
   assert.deepEqual([...new Set(code.match(/server-\w+|page-title|in-a-worker/g))].sort(), ['in-a-worker', 'page-title']);
 });
+
+test('a broken file in a package stops only the pages that use it', async (t) => {
+  const root = await fixture(t);
+  const file = async (name, content) => { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); };
+  await file('package.json', '{"private":true,"type":"module"}');
+  await file('sp/app/page.tsx', '<main />');
+  // react-datocms 1.6 with a newer minor of its own dependency: one file imports a name that is gone.
+  await file('node_modules/kit/package.json', '{"name":"kit","type":"module","main":"index.js","sideEffects":false}');
+  await file('node_modules/kit/index.js', 'export * from "./image.js"; export * from "./text.js";');
+  await file('node_modules/kit/image.js', 'export const image = "kit-image";');
+  await file('node_modules/kit/text.js', 'import { gone } from "parts"; export const text = () => gone("kit-text");');
+  await file('node_modules/parts/package.json', '{"name":"parts","type":"module","main":"index.js","sideEffects":false}');
+  await file('node_modules/parts/index.js', 'export const other = 1;');
+  await file('browser/index.ts', 'import { image } from "kit"; document.title = image;');
+  const entries = { main: 'browser/index.ts' };
+  await buildFrontend({ root, entries });
+  const assets = path.join(root, 'public/spacepress-assets');
+  const names = (await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js'));
+  assert.match((await Promise.all(names.map((name) => readFile(path.join(assets, name), 'utf8')))).join('\n'), /kit-image/);
+
+  const server = await serveFrontend({ root, entries: { main: { source: entries.main } }, host: '127.0.0.1', site: 'http://127.0.0.1:8881', reach: async ({ port }) => `http://127.0.0.1:${port}` });
+  t.after(() => server.close());
+  const find = async (url) => { const answer = await fetch(new URL(url, server.paths.main)); assert.equal(answer.status, 200, url); return answer.text(); };
+  const page = await find(/["']([^"']*browser\/index\.ts[^"']*)["']/.exec(await find(server.paths.main))[1]);
+  assert.match(await find(/["']([^"']*kit\.js[^"']*)["']/.exec(page)[1]), /kit-image/);
+
+  await file('browser/index.ts', 'import { text } from "kit"; document.title = text();');
+  await assert.rejects(buildFrontend({ root, entries, logLevel: 'silent' }), /"gone" is not exported/);
+});

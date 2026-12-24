@@ -467,6 +467,13 @@ final class PostsController extends \WP_REST_Posts_Controller {
 				$data[ $param ] = $sent[ $param ];
 			}
 		}
+		if ( ( $spec['hierarchical'] ?? false ) && ! Facade::dispatching() && $request->has_param( 'parent' ) ) {
+			$parent = (int) $request['parent'];
+			if ( 0 !== $parent && null === get_post( $parent ) ) {
+				return new \WP_Error( 'rest_post_invalid_id', __( 'Invalid post parent ID.' ), array( 'status' => 400 ) ); // As core's create_item.
+			}
+			$data['parent'] = 0 === $parent ? null : $parent;
+		}
 		try {
 			$viewer = CoreAccess::requireViewer();
 			$db     = $plugin->db();

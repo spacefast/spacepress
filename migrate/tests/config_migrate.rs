@@ -10,11 +10,13 @@ fn repo() -> &'static Path {
 }
 
 fn compiler() -> Command {
-    Command::new(
+    let mut command = Command::new(
         std::env::var_os("SP_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_BIN_EXE_spacepress-migrate")).with_file_name("spacepress")),
-    )
+    );
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn fixture(name: &str) -> PathBuf {

@@ -1,0 +1,9 @@
+{
+  "name": "island-navigation-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  }
+}

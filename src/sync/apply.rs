@@ -1124,6 +1124,9 @@ const CHECK_LIMIT: Duration = Duration::from_secs(120);
 /// How many checks that search may take. Each one keeps some memory.
 const CHECKS: usize = 30;
 
+/// How long `sync --watch` keeps what a check found, at first. Each repeat doubles it, for the memory.
+const KEPT: Duration = Duration::from_secs(300);
+
 /// The type check reached one of its limits.
 struct Late;
 
@@ -1131,7 +1134,7 @@ struct Late;
 /// adds an error, smaller parts are, to find the edits at fault.
 #[derive(Default)]
 pub(crate) struct Types {
-    /// What a read-only pass over the same records would write.
+    /// What a read-only pass over the same records would write, one entry for each record.
     planned: Edits,
     accepted: Edits,
     /// The edits that are not written, and why.
@@ -1141,6 +1144,9 @@ pub(crate) struct Types {
     checks: usize,
     /// The edits all of this is about, and the project's files then.
     of: Option<(Edits, Sources)>,
+    /// Since when it holds, and for how long.
+    since: Option<Instant>,
+    kept: Duration,
     /// The project as it was before the first edit, or why it doesn't compile.
     built: Option<Result<crate::pipeline::Built, String>>,
     /// The errors it had then.
@@ -1148,29 +1154,42 @@ pub(crate) struct Types {
     told: bool,
 }
 
-/// The size and time of each file that a type check can read.
+/// The size and time of the files that a type check can read.
 type Sources = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
 
 fn sources(project: &Path) -> Sources {
     let mut found = Vec::new();
-    let mut folders = vec![project.to_owned()];
+    let mut seen = std::collections::BTreeSet::new();
+    // A workspace has the packages of its projects in a folder above them.
+    let above = project.ancestors().skip(1).map(|dir| dir.join("node_modules"));
+    let mut folders: Vec<PathBuf> = above.chain([project.to_owned()]).collect();
     while let Some(folder) = folders.pop() {
+        if !seen.insert(folder.clone()) {
+            continue;
+        }
         // A package manager replaces the folder of a package, so what is in one need not be read.
         let packages =
             folder.ends_with("node_modules") || folder.parent().is_some_and(|parent| parent.ends_with("node_modules"));
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let (path, name) = (entry.path(), entry.file_name());
-            let name = name.to_string_lossy();
-            // What sync writes itself, and what a build does.
-            if matches!(&*name, ".git" | ".sp" | "dist") {
+            // What sync writes itself.
+            if name == ".git" || name == ".sp" {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() && (!packages || name.starts_with('@')) {
+            if meta.is_dir() && (!packages || name.to_string_lossy().starts_with('@')) {
                 folders.push(path);
-            } else {
-                found.push((path, meta.len(), meta.modified().ok()));
+                continue;
             }
+            // A package of the same workspace is a link to the folder that people work in.
+            if packages
+                && meta.is_symlink()
+                && let Ok(linked) = path.canonicalize()
+                && !linked.iter().any(|part| part == "node_modules")
+            {
+                folders.push(linked);
+            }
+            found.push((path, meta.len(), meta.modified().ok()));
         }
     }
     found.sort();
@@ -1178,30 +1197,31 @@ fn sources(project: &Path) -> Sources {
 }
 
 impl Types {
-    /// `sync --watch` reads the same edits every few seconds. What an earlier pass found holds as long as
-    /// they and the project's files are the same.
+    /// `sync --watch` reads the same edits every few seconds. What an earlier pass refused stays refused as
+    /// long as they and the project's files are the same. An accepted edit that is still there was not
+    /// written, and is checked again before it is.
     fn begin(&mut self, project: &Path) {
         if self.planned.is_empty() {
             *self = Types::default();
             return;
         }
-        let mut edits = self.planned.clone();
-        edits.sort();
-        let of = Some((edits, sources(project)));
-        if of != self.of {
-            *self = Types {
-                planned: std::mem::take(&mut self.planned),
-                of,
-                ..Types::default()
-            };
+        let of = Some((self.planned.clone(), sources(project)));
+        let same = of == self.of && self.accepted.is_empty();
+        // A check can run out of time, and a file can change unseen.
+        if same && self.since.is_some_and(|since| since.elapsed() < self.kept) {
+            return;
         }
+        *self = Types {
+            planned: std::mem::take(&mut self.planned),
+            of,
+            since: Some(Instant::now()),
+            kept: if same { self.kept * 2 } else { KEPT },
+            ..Types::default()
+        };
     }
 
     fn plan(&mut self, path: &Path, source: &str) {
-        // A page can have a second record for the same file, which is patched after the first one.
-        if !self.planned.iter().any(|(planned, _)| planned == path) {
-            self.planned.push((path.to_owned(), source.to_owned()));
-        }
+        self.planned.push((path.to_owned(), source.to_owned()));
     }
 
     /// Why `source` can't be written as the text of `path`: the type error it adds, or no time to check it.
@@ -1214,9 +1234,13 @@ impl Types {
         };
         let known = |types: &Self| types.accepted.iter().any(|(file, text)| file == path && text == source);
         if refused(self).is_none() && !known(self) {
-            let mut edits = std::mem::take(&mut self.planned);
-            edits.retain(|(file, _)| file != path);
-            edits.push((path.to_owned(), source.to_owned()));
+            let mut edits = vec![(path.to_owned(), source.to_owned())];
+            for (file, text) in std::mem::take(&mut self.planned) {
+                // A page can have a second record for the same file, which is patched after the first one.
+                if !edits.iter().any(|(planned, _)| *planned == file) {
+                    edits.push((file, text));
+                }
+            }
             self.judge(project, edits);
         }
         refused(self)
@@ -2904,30 +2928,80 @@ mod tests {
             "import type { Kind } from \"./kinds\";\nexport const KIND: Kind = \"a\";\n",
         );
         let edited = |to: &str| std::fs::read_to_string(&file).unwrap().replace("\"a\"", to);
-        let mut types = Types::default();
-        let mut pass = |text: &str| {
+        // Answers whether the last of the edits is refused, and since when what the pass knew holds.
+        let pass = |types: &mut Types, texts: &[&str]| {
             types.planned.clear();
-            types.plan(&file, text);
+            for text in texts {
+                types.plan(&file, text);
+            }
             types.begin(project);
-            let refused = types.error(project, &file, text).is_some();
-            (refused, types.checks)
+            let mut refused = Vec::new();
+            for text in texts {
+                refused.push(types.error(project, &file, text).is_some());
+            }
+            (refused.pop().unwrap(), types.since.unwrap())
         };
-        let (refused, checks) = pass(&edited("\"c\""));
-        assert!(refused && checks > 0);
+        let types = &mut Types::default();
+        let (bad, good) = (edited("\"c\""), edited("\"b\""));
+        let first = pass(types, &[&bad]);
+        assert!(first.0);
         // Sync writes to `.sp` on every pass.
         write(".sp/conflicts/page-1.json", "{}");
-        assert_eq!(pass(&edited("\"c\"")), (true, checks));
-        assert_eq!(pass(&edited("\"b\"")), (false, 1), "another edit");
-        assert!(pass(&edited("\"c\"")).0);
-        write("sp/lib/kinds.ts", "export type Kind = \"a\" | \"b\" | \"c\";\n");
-        assert_eq!(pass(&edited("\"c\"")), (false, 1), "another type");
+        assert_eq!(pass(types, &[&bad]), first, "nothing changed");
 
-        let before = sources(project);
-        write("node_modules/@acme/kinds/package.json", "{}");
-        let installed = sources(project);
-        assert_ne!(before, installed);
-        write("node_modules/@acme/other/package.json", "{}");
-        assert_ne!(installed, sources(project));
+        // A second record of the same file is another edit, with a time limit of its own.
+        types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);
+        let second = pass(types, &[&bad, &good]);
+        assert!(!second.0 && second.1 > first.1);
+        // It was accepted, but is still there: the write failed.
+        assert!(pass(types, &[&bad, &good]).1 > second.1);
+
+        // Something that no list of files shows, or a machine that was too slow.
+        let first = pass(types, &[&bad]);
+        types.since = Instant::now().checked_sub(KEPT);
+        types.checks = CHECKS;
+        assert!(pass(types, &[&bad]).1 > first.1 && types.checks < CHECKS);
+        assert_eq!(types.kept, KEPT * 2);
+
+        write("sp/lib/kinds.ts", "export type Kind = \"a\" | \"b\" | \"c\";\n");
+        assert!(!pass(types, &[&bad]).0, "another type");
+    }
+
+    #[test]
+    fn a_change_in_any_file_a_type_check_reads_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let project = root.join("apps/site");
+        let changed = |file: &str| {
+            let before = sources(&project);
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            std::fs::write(&path, text + "more").unwrap();
+            sources(&project) != before
+        };
+        for file in [
+            "apps/site/sp/lib/a.ts",
+            "apps/site/sp/lib/dist/a.ts",
+            "apps/site/node_modules/kinds/package.json",
+            "apps/site/node_modules/@acme/kinds/package.json",
+            "node_modules/hoisted/package.json",
+        ] {
+            assert!(changed(file), "{file}");
+        }
+        assert!(!changed("apps/site/.sp/conflicts/page-1.json"));
+        assert!(!changed("packages/linked/src/kinds.ts"));
+        #[cfg(unix)]
+        {
+            let link = root.join("node_modules/@acme/linked");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("../../packages/linked", link).unwrap();
+            // As a package of the workspace that uses the project itself.
+            let back = root.join("packages/linked/node_modules/site");
+            std::fs::create_dir_all(back.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&project, back).unwrap();
+            assert!(changed("packages/linked/src/kinds.ts"));
+        }
     }
 
     #[test]

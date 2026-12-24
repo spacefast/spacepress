@@ -261,6 +261,25 @@ final class NativePosts {
 	}
 
 	/**
+	 * Whether $viewer may delete post $id for good or take it out of the trash, as WordPress's trash screen
+	 * asks for both: `delete_post`. The pipeline has applied the app's own rule.
+	 */
+	public static function removable( ?\SpacePress\Viewer $viewer, int $id ): bool {
+		return null === $viewer || CoreAccess::role_allows( (int) ( $viewer->user['id'] ?? 0 ), 'delete_post', $id );
+	}
+
+	/**
+	 * Whether $viewer may restore post $id. WordPress's trash screen brings a post back as a draft. A restore
+	 * gives it the status it had, so for one that visitors saw, or a private one, it needs what publishing
+	 * it takes too.
+	 */
+	public static function restorable( ?\SpacePress\Viewer $viewer, int $id ): bool {
+		return self::removable( $viewer, $id ) && ( null === $viewer
+			|| ! in_array( get_post_meta( $id, '_wp_trash_meta_status', true ), array( 'publish', 'future', 'private' ), true )
+			|| CoreAccess::role_allows( (int) ( $viewer->user['id'] ?? 0 ), 'publish_post', $id ) );
+	}
+
+	/**
 	 * Whether SpacePress's controller answers core's REST route of a native type: posts always, pages once
 	 * something of theirs has a read rule. It answers as SpacePress reads, so a page with a password is
 	 * not found without it; on a site without a rule core's own answers must not change.

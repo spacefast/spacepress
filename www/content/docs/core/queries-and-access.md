@@ -167,7 +167,7 @@ For native WordPress posts and pages, the user's WordPress capabilities
 for that post type still apply to creating, changing and deleting them,
 also through SpacePress's API and in actions. To restore one from the trash or
 delete it for good, the user needs to be allowed to delete it. A restore brings
-back the status the record had, so for a published, scheduled or private one
+back the status the record had, so for any status other than draft or pending
 they also need to be allowed to publish. WordPress's own trash screen brings a
 record back as a draft.
 

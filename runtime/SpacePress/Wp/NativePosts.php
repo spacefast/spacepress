@@ -270,12 +270,12 @@ final class NativePosts {
 
 	/**
 	 * Whether $viewer may restore post $id. WordPress's trash screen brings a post back as a draft. A restore
-	 * gives it the status it had, so for one that visitors saw, or a private one, it needs what publishing
-	 * it takes too.
+	 * gives it the status it had, so for any status but an unpublished one, a plugin's too, it needs what
+	 * publishing it takes.
 	 */
 	public static function restorable( ?\SpacePress\Viewer $viewer, int $id ): bool {
 		return self::removable( $viewer, $id ) && ( null === $viewer
-			|| ! in_array( get_post_meta( $id, '_wp_trash_meta_status', true ), array( 'publish', 'future', 'private' ), true )
+			|| in_array( get_post_meta( $id, '_wp_trash_meta_status', true ), array( 'draft', 'pending', 'auto-draft' ), true )
 			|| CoreAccess::role_allows( (int) ( $viewer->user['id'] ?? 0 ), 'publish_post', $id ) );
 	}
 

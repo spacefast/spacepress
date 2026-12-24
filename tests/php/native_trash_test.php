@@ -18,6 +18,8 @@ require __DIR__ . '/harness.php';
 $roles = array( 'sub' => 'subscriber', 'co' => 'contributor', 'au' => 'author', 'ed' => 'editor' );
 $site  = wpSite( 'native-trash', array( 'wpContent' => $argv[1], 'users' => $roles + array( 'keeper' => 'editor' ) ) );
 $db    = \SpacePress\db();
+// A status of a plugin's, which WordPress shows to visitors.
+register_post_status( 'shown', array( 'public' => true ) );
 $types = array_intersect_key( array( 'pages' => 'page', 'posts' => 'post' ), $site->plugin()->schema->collections() );
 $make  = static function ( string $type, string $status, ?string $owner ) use ( $site ): int {
 	wp_set_current_user( 1 );
@@ -108,6 +110,8 @@ foreach ( $types as $kind => $type ) {
 				'own published'   => $back( 'publish', true, $api ),
 				'own scheduled'   => $back( 'future', true, $api ),
 				'own private'     => $back( 'private', true, $api ),
+				'own pending'     => $back( 'pending', true, $api ),
+				'own shown'       => $back( 'shown', true, $api ),
 				'other draft'     => $back( 'draft', false, $api ),
 				'other published' => $back( 'publish', false, $api ),
 				'own, action'     => $back( 'publish', true, $action ),
@@ -135,6 +139,8 @@ $every = array(
 	'own published'   => 'publish',
 	'own scheduled'   => 'future',
 	'own private'     => 'private',
+	'own pending'     => 'pending',
+	'own shown'       => 'shown',
 	'other draft'     => 'draft',
 	'other published' => 'publish',
 	'own, action'     => 'publish',
@@ -149,7 +155,7 @@ $every = array(
 $own   = array_filter( $every, static fn ( string $what ): bool => str_starts_with( $what, 'own' ), ARRAY_FILTER_USE_KEY );
 foreach ( $types as $kind => $type ) {
 	eq( "a subscriber restores no $kind", $seen[ $kind ]['sub'], array() );
-	eq( "a contributor restores of $kind only their own drafts, where WordPress lets them", $seen[ $kind ]['co'], 'post' === $type ? array( 'own draft' => 'draft' ) : array() );
+	eq( "a contributor restores of $kind only their own drafts, where WordPress lets them", $seen[ $kind ]['co'], 'post' === $type ? array( 'own draft' => 'draft', 'own pending' => 'pending' ) : array() );
 	eq( "an author restores what WordPress lets them of $kind", $seen[ $kind ]['au'], 'post' === $type ? $own : array() );
 	eq( "an editor restores $kind", $seen[ $kind ]['ed'], $every );
 	$all = array( 'own draft', 'own published', 'own draft, trashed', 'own published, trashed', 'own, action', 'own, HTTP', 'own, core', 'own, core, trashed', 'other draft', 'other published', 'other, trashed', 'other, action', 'other, HTTP', 'other, core', 'other, core, trashed' );

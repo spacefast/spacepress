@@ -4272,7 +4272,8 @@ fn a_mistake_in_an_exported_kind_is_one_error_where_it_is_written() {
 }
 
 /// A package can be installed above the project, as npm workspaces do. The browser code names its shared state
-/// after the package, so the page and the build's version don't depend on the folder it was built in.
+/// after its place in `node_modules`, so the page and the build's version don't depend on the folder it was built
+/// in, and a second copy of the package keeps a state of its own.
 #[test]
 fn shared_state_of_a_package_above_the_project_is_named_after_the_package() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4289,6 +4290,24 @@ fn shared_state_of_a_package_above_the_project_is_named_after_the_package() {
         "node_modules/acme-cart/src/Cart.tsx",
         "\"use client\";\nimport { sharedState } from \"spacepress/react\";\nexport const cart = sharedState({ items: 0 });\nexport function Add() { return <button type=\"button\" onClick={() => { cart.items = cart.items + 1; }}>Add</button>; }\nexport function Total() { return <output>{cart.items}</output>; }\n",
     );
+    let cart = std::fs::read_to_string(tmp.path().join("node_modules/acme-cart/src/Cart.tsx")).unwrap();
+    write(
+        "node_modules/acme-shop/node_modules/acme-cart/package.json",
+        r#"{"name":"acme-cart","version":"2.0.0","exports":{".":"./src/Cart.tsx"}}"#,
+    );
+    write("node_modules/acme-shop/node_modules/acme-cart/src/Cart.tsx", &cart);
+    write(
+        "node_modules/acme-shop/package.json",
+        r#"{"name":"acme-shop","version":"1.0.0","exports":{".":"./index.ts"}}"#,
+    );
+    write(
+        "node_modules/acme-shop/index.ts",
+        "export { Add as ShopAdd, Total as ShopTotal } from \"acme-cart\";\n",
+    );
+    write(
+        "app/sp/components/shop.tsx",
+        "export { ShopAdd, ShopTotal } from \"acme-shop\";\n",
+    );
     write(
         "app/spacepress.config.ts",
         "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"demo\" });\n",
@@ -4299,7 +4318,7 @@ fn shared_state_of_a_package_above_the_project_is_named_after_the_package() {
     );
     write(
         "app/sp/app/page.tsx",
-        "import { Add, Total } from \"../components/cart\";\nexport default function Page() { return <main><Add /><Total /></main>; }\n",
+        "import { Add, Total } from \"../components/cart\";\nimport { ShopAdd, ShopTotal } from \"../components/shop\";\nexport default function Page() { return <main><Add /><Total /><ShopAdd /><ShopTotal /></main>; }\n",
     );
     let out = first().arg("build").arg(tmp.path().join("app")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -4315,10 +4334,15 @@ fn shared_state_of_a_package_above_the_project_is_named_after_the_package() {
             }
         }
     }
-    assert!(
-        scripts.contains("demo/acme-cart/src/Cart.tsx"),
-        "the shared store is there"
-    );
+    for store in [
+        "node_modules/acme-cart/src/Cart.tsx",
+        "node_modules/acme-shop/node_modules/acme-cart/src/Cart.tsx",
+    ] {
+        assert!(
+            scripts.contains(&format!("demo/{store}")),
+            "each copy has a shared store: {store}"
+        );
+    }
     let folder = tmp.path().file_name().unwrap().to_str().unwrap();
     assert!(!scripts.contains(folder), "the build folder is in the browser code");
 }

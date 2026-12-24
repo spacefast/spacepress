@@ -4560,7 +4560,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 {
                     let left = self.expr(left)?;
                     return Ok(Out::atom(
-                        format!("({} instanceof \\SpacePress\\{class})", left.php),
+                        format!("({} instanceof \\SpacePress\\{class})", left.wrapped()),
                         Ty::Bool,
                     ));
                 }
@@ -12329,7 +12329,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ("Array", "isArray") => Out::atom(
                 format!(
                     "({0} instanceof \\SpacePress\\JsArray)",
-                    a0.map(|a| a.php.clone()).unwrap_or_default()
+                    a0.map(|a| a.wrapped()).unwrap_or_default()
                 ),
                 Ty::Bool,
             ),

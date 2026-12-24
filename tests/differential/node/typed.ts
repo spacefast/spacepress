@@ -5,6 +5,7 @@ import { defineConfig, mutation } from "spacepress";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import * as nodeCrypto from "node:crypto";
 import { isAscii, isUtf8 } from "node:buffer";
+import util, { types } from "node:util";
 
 function signature(body: string): string {
   return createHmac("sha256", "key").update(Buffer.from(body)).digest().toString("base64") as string;
@@ -71,6 +72,26 @@ export const typedWebCrypto = mutation({}, async () => {
   const view: Uint8Array = new Uint8Array(8);
   const same = crypto.getRandomValues(view) === view;
   return [Buffer.from(digest).toString("hex") as string, same, typeof crypto];
+});
+
+export const typedTypePredicates = mutation({}, () => {
+  const bytes: Uint8Array = new Uint8Array(2);
+  const text: unknown = JSON.parse("{}");
+  return [
+    types.isUint8Array(bytes), util.types.isInt8Array(bytes), types.isAnyArrayBuffer(new ArrayBuffer(1)), types.isWeakMap(text),
+    // SpacePress has no isAsyncFunction, so a guarded call must build and take the other branch.
+    typeof types.isAsyncFunction === "function" ? types.isAsyncFunction(() => 1) : false,
+  ];
+});
+
+export const typedConditionalChecks = mutation({}, () => {
+  const on = randomBytes(1).length > 0;
+  const list = [1];
+  const pending = Promise.resolve(1);
+  return [
+    Array.isArray(on ? list : null), Array.isArray(on ? null : list),
+    (on ? pending : null) instanceof Promise, (on ? null : pending) instanceof Promise,
+  ];
 });
 
 export default defineConfig({ name: "node-typed" });

@@ -228,6 +228,41 @@ final class Migrator {
 	}
 
 	/**
+	 * Compilers up to 1.1.0 could give a date column (CHAR(10)) or a timestamp column (CHAR(24)) a
+	 * default longer than itself, which MySQL refuses in every SQL mode, and fill existing rows with it
+	 * first. A committed migration still holds it, so the definition and the fill are corrected here;
+	 * the file's own bytes still identify it in the ledger.
+	 *
+	 * @param list<string> $statements
+	 * @return list<string>
+	 */
+	private static function fit_date_defaults( array $statements ): array {
+		$quoted = "'(?:''|[^'])*'";
+		// Comments and other quoted values are skipped, so text that resembles a definition stays.
+		$definition = "~(?:^--[^\n]*|$quoted)(*SKIP)(*F)|\bCHAR\((10|24)\) DEFAULT '([^']*)'~m";
+		$fits       = static function ( int $width, string $value ): string {
+			if ( strlen( $value ) <= $width ) {
+				return $value;
+			}
+			return substr( \SpacePress\Js::iso( \SpacePress\Js::date( $value ) ), 0, $width );
+		};
+		foreach ( $statements as $i => $statement ) {
+			$statements[ $i ] = (string) preg_replace_callback(
+				$definition,
+				static fn ( array $m ): string => "CHAR($m[1]) DEFAULT '" . $fits( (int) $m[1], $m[2] ) . "'",
+				$statement
+			);
+			// The compiler writes a fill just before the MODIFY that makes its column required.
+			if ( 1 === preg_match( "~\AUPDATE (`[^`]+`) SET (`[^`]+`) = '([^']*)' WHERE \\2 IS NULL;\z~", $statement, $fill )
+				&& 1 === preg_match( '~\AALTER TABLE ' . preg_quote( $fill[1], '~' ) . ' MODIFY COLUMN ' . preg_quote( $fill[2], '~' ) . ' CHAR\((10|24)\) ~', $statements[ $i + 1 ] ?? '', $column ) ) {
+				$statements[ $i ] = "UPDATE $fill[1] SET $fill[2] = '" . $fits( (int) $column[1], $fill[3] ) . "' WHERE $fill[2] IS NULL;";
+			}
+		}
+
+		return $statements;
+	}
+
+	/**
 	 * This app's migration files (id => statements, `{prefix}` replaced; id => hash of the file) and
 	 * what the ledger records as done, read without changing anything.
 	 *
@@ -241,8 +276,8 @@ final class Migrator {
 			$hashes[ $id ]     = hash( 'sha256', $raw );
 			$prefix            = $this->db->prefix();
 			$migrations[ $id ] = array_map(
-				static fn ( string $statement ): string => str_replace( '{prefix}', $prefix, Legacy::migrationStatement( $statement ) ),
-				self::statements( $raw ),
+				static fn ( string $statement ): string => str_replace( '{prefix}', $prefix, $statement ),
+				self::fit_date_defaults( array_map( Legacy::migrationStatement( ... ), self::statements( $raw ) ) ),
 			);
 		}
 

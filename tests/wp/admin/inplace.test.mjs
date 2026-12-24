@@ -87,6 +87,7 @@ test('edit the visible block, insert content, review revisions and return to the
   `);
   await writeFile(join(app, 'sp/app/layered/page.tsx'), `
     import "./layered.css";
+    export const editable = true;
     export default function Layered() {
       return <main id="layered"><h2>Layered heading</h2><p className="lead">Layered text</p>
         <ul><li>Layered item</li></ul><span className="hidden wide:block">Wordmark</span><button>Action</button></main>;

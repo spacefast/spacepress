@@ -106,42 +106,7 @@ export function planNext(plan) {
   }
   plan.current = undefined;
   if (appDir && plan.routes.length && !plan.files.has('sp/app/layout.tsx')) plan.block(appDir, 'found no root layout');
-  forward(plan, rules);
   finish(plan);
-}
-/** Fixed redirects and rewrites, each as a page of its own. */
-function forward(plan, { redirects, rewrites }) {
-  const at = (path) => `sp/app${path === '/' ? '' : path.replace(/\/$/, '')}/page.tsx`;
-  // Next.js reads a redirect's address in any mix of capitals. SpacePress would still show the page at the others.
-  const parts = (file) => file.split('/').slice(2, -1).filter((part) => !/^\(.*\)$/.test(part));
-  const answers = (file, path) => new RegExp(`^${parts(file).map((part) => /^\[\[\.\.\./.test(part) ? '(/.*)?' : /^\[\.\.\./.test(part) ? '/.+' : /^\[/.test(part) ? '/[^/]+' : `/${part.replace(/[^\w/]/g, '\\$&')}`).join('')}/*$`, 'i').test(path);
-  for (const { source: from, destination, permanent, statusCode } of redirects) {
-    // Redirects run before pages, so this one hid whatever page is there.
-    const file = at(from);
-    const hidden = [...plan.files.keys()].find((name) => name !== file && /^sp\/app\/(.*\/)?(page\.(tsx|md)|route\.ts)$/.test(name) && (/[a-z]/i.test(from) || !/\[/.test(name)) && answers(name, from));
-    if (hidden) { plan.block('next.config', `the redirect from ${from} hides ${hidden.slice('sp/app/'.length)}, which SpacePress would still show when only the address's capital letters differ. Remove one of them`); continue; }
-    if (plan.files.has(file)) plan.note(file, `the redirect in next.config hid this page, and still replaces it`);
-    // data/build.mjs would write the hidden page back.
-    if (plan.staticPages) plan.staticPages = plan.staticPages.filter((item) => item.out !== file);
-    plan.files.set(file, `import { redirect } from "spacepress/app";\n\nexport default function Page() {\n  redirect(${JSON.stringify(destination)}, ${statusCode ?? (permanent ? 308 : 307)});\n}\n`);
-    if (!plan.routes.some((route) => route.path === from)) plan.routes.push({ path: from, file });
-  }
-  for (const { source: from, destination } of rewrites) {
-    const file = at(from);
-    // A page with this address wins over a rewrite.
-    if (plan.files.has(file)) continue;
-    const target = plan.files.get(at(destination));
-    if (!target) { plan.block('next.config', `the rewrite from ${from} shows ${destination}, which isn't one of this app's fixed pages`); continue; }
-    const layouts = [...plan.files.keys()].filter((name) => /^sp\/app\/(?:.*\/)?layout\.tsx$/.test(name) && at(destination).startsWith(name.slice(0, -'layout.tsx'.length)) && !file.startsWith(name.slice(0, -'layout.tsx'.length)));
-    if (layouts.length) { plan.block('next.config', `the rewrite from ${from} shows ${destination} without its own layout. Move the page, or redirect to it`); continue; }
-    const page = plan.staticPages?.find((item) => item.out === at(destination));
-    const move = (text) => text.replace(/(from |import )(["'])(\.[^"']+)\2/g, (_all, start, quote, path) => { const next = posix.relative(posix.dirname(file), posix.join(posix.dirname(at(destination)), path)); return `${start}${quote}${next.startsWith('.') ? next : `./${next}`}${quote}`; });
-    const live = page?.live && { ...page.live, imports: move(page.live.imports) };
-    if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island), live });
-    plan.files.set(file, move(target));
-    if (plan.windows?.has(at(destination))) plan.windows.set(file, plan.windows.get(at(destination)));
-    plan.routes.push({ path: from, file });
-  }
 }
 /** How long shared caches may keep each page: the shortest `revalidate` of the page and its layouts, as in Next.js. */
 function windows(plan) {

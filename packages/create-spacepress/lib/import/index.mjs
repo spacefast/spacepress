@@ -111,7 +111,7 @@ function output(state) {
   if (state.pagesShim) files.set(PAGES_SHIM, `${state.unchecked.has(PAGES_SHIM) ? '// @ts-nocheck\n' : ''}${pagesShimSource}`);
   const name = (project.manifest.name ?? basename(project.root)).replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'site';
   const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.islands.size ? { reactApp: state.framework === 'Next.js' ? 'next' : 'vite' } : {}) };
-  files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${source(options)});\n`);
+  files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${configSource(options, state)});\n`);
   if (state.tailwind) files.set('browser/index.ts', '// Turns on the browser build, which compiles Tailwind. Import browser code from pages instead.\nexport {};\n');
   const react = state.islands.size > 0;
   if (state.moves) for (const { file } of state.islands.values()) files.set(file, files.get(file).replace('export const islandRuntime = "react";\n', 'export const islandRuntime = "react";\n/** Its links show the next page without loading a new document. */\nexport const islandRouter = true;\n'));
@@ -145,6 +145,15 @@ function output(state) {
   files.set('package.json', `${JSON.stringify(manifest, null, 2)}\n`);
   const ignore = project.root && existsSync(join(project.root, '.gitignore')) ? '\n' : '';
   state.ignore = `${ignore}# SpacePress\n.sp/\nsp/dist/\nsp/_generated/*\n!sp/_generated/migrations/\n!sp/_generated/wp-plugins.lock.json\n!sp/_generated/plugins.lock.json\npublic/spacepress-assets/\npublic/spacepress-styles/\npublic/spacepress-islands/\n`;
+}
+
+/** The config as code, with each request rule on a line of its own. */
+function configSource(options, { requests = {}, trailingSlash }) {
+  if (trailingSlash === undefined) return source(options);
+  const list = (rules, indent) => `[\n${rules.map((rule) => `${indent}  ${source(rule)},\n`).join('')}${indent}]`;
+  const rows = Object.entries({ ...options, trailingSlash }).map(([key, value]) => `${key}: ${source(value)}`);
+  for (const [key, rules] of Object.entries(requests)) rows.push(`${key}: ${Array.isArray(rules) ? list(rules, '  ') : `{\n${Object.entries(rules).map(([name, group]) => `    ${name}: ${list(group, '    ')},\n`).join('')}  }`}`);
+  return `{\n${rows.map((row) => `  ${row},\n`).join('')}}`;
 }
 
 /** WordPress's own query names. On the home page it answers them itself, and `feed` everywhere. */

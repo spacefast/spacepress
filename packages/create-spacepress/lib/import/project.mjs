@@ -203,10 +203,21 @@ export class Project {
     return this.files.filter((name) => name !== file && test.test(name));
   }
 
+  /** A file with the variables that next.config's `env` gives written into it, as Next.js's build does. */
+  defined(text, file) {
+    if (!this.defines?.size || !text.includes('process.env.')) return text;
+    const edits = new Edits(text);
+    walk(parseModule(text, file), (node) => {
+      if (node.type !== 'MemberExpression' || node.computed || node.object.type !== 'MemberExpression' || text.slice(node.object.start, node.object.end) !== 'process.env') return;
+      if (this.defines.has(node.property.name)) edits.replace(node.start, node.end, this.defines.get(node.property.name));
+    });
+    return edits.render();
+  }
+
   /** The app's build gives the package `from` as `to`. */
   rename(from, to) { this.renames.set(from, to); this.cache.clear(); }
 
-  inspect(file, text = stripFlow(this.read(file), file)) {
+  inspect(file, text = this.defined(stripFlow(this.read(file), file), file)) {
     let program = parseModule(text, file);
     const scoped = () => {
       try { uses(program); } catch (error) {

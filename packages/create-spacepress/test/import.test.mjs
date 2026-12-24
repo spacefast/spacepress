@@ -33,7 +33,8 @@ test('request guards and server settings are refused, never dropped', async (t) 
   for (const [files, expected] of [
     [{ 'middleware.ts': 'export function middleware() {}' }, /middleware\.ts this file runs before every request/],
     [{ 'proxy.ts': 'export function proxy() {}' }, /proxy\.ts this file runs before every request/],
-    [{ 'next.config.mjs': 'export default { async headers() { return []; } };' }, /`headers` changes how requests are answered/],
+    [{ 'next.config.mjs': 'export default { async headers() { return (await fetch("https://rules.test")).json(); } };' }, /`headers` can't be read/],
+    [{ 'next.config.mjs': 'export default { i18n: { locales: ["en"] } };' }, /`i18n` changes how requests are answered/],
     [{ 'next.config.mjs': 'import wrap from "x"; export default wrap({});' }, /built by a function or a plugin/],
     [{ 'app/@modal/page.tsx': page }, /parallel and intercepted routes/],
     [{ 'app/page.tsx': 'import { cookies } from "next/headers"; export default async function Page() { const jar = await cookies(); return <p>{jar.get("a")?.value}</p>; }' }, /app\/page\.tsx:1 cookies from next\/headers/],
@@ -554,10 +555,85 @@ test('robots rules count only where the page surely shows them', async (t) => {
   assert.match(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader().replace('<p>{n}</p>', '<Page />') })), /only be added by JavaScript/);
 });
 
-test('a redirect hides a page however its address is written', async (t) => {
-  const config = (source) => ({ 'next.config.js': `module.exports = { async redirects() { return [{ source: "${source}", destination: "/", permanent: false }]; } };` });
-  for (const file of ['app/(team)/Secret/page.tsx', 'app/Secret/page.tsx', 'app/(team)/secret/page.tsx', 'app/[slug]/page.tsx', 'app/[...rest]/page.tsx', 'app/secret/[[...rest]]/page.tsx', 'app/[slug]/[[...rest]]/page.tsx']) assert.match(reasons(plan(await app(t, { 'app/page.tsx': page, [file]: page, ...config('/secret') }))), /the redirect from \/secret hides/, file);
-  assert.equal(reasons(plan(await app(t, { 'app/page.tsx': page, 'app/secret/page.tsx': page, 'app/secretive/page.tsx': page, 'app/c++/page.tsx': page, 'app/secret/[...rest]/page.tsx': page, ...config('/secret') }))), '');
+const written = (state) => state.files.get('spacepress.config.ts');
+test('next.config headers, redirects and rewrites become the same rules in the SpacePress config', async (t) => {
+  const state = plan(await app(t, { 'app/page.tsx': page, 'app/Secret/page.tsx': page, 'lib/paths.js': 'export const paths = ["/a", "/b/:slug"];', 'next.config.mjs': `import { paths } from "./lib/paths.js";
+const deny = { key: "X-Frame-Options", value: "DENY" };
+export default {
+  async headers() { return [{ source: "/(.*)", headers: [deny] }]; },
+  redirects: async () => [{ source: "/secret", destination: "/", permanent: false }, { source: "/old/:slug(\\\\d+)", destination: "https://a.test/:slug", statusCode: 301, has: [{ type: "cookie", key: "x" }] }],
+  async rewrites() { return { beforeFiles: [...paths.map((source) => ({ source: \`\${source}\\\\.md\`, destination: \`/md\${source}\` }))], afterFiles: [], fallback: undefined }; },
+};` }));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(written(state), `import { defineConfig } from "spacepress";
+
+export default defineConfig({
+  name: "demo",
+  trailingSlash: false,
+  headers: [
+    { source: "/(.*)", headers: [{ key: "X-Frame-Options", value: "DENY" }] },
+  ],
+  redirects: [
+    { source: "/secret", destination: "/", permanent: false },
+    { source: "/old/:slug(\\\\d+)", destination: "https://a.test/:slug", statusCode: 301, has: [{ type: "cookie", key: "x" }] },
+  ],
+  rewrites: {
+    beforeFiles: [
+      { source: "/a\\\\.md", destination: "/md/a" },
+      { source: "/b/:slug\\\\.md", destination: "/md/b/:slug" },
+    ],
+  },
+});
+`);
+  // The page a redirect hides is still built, and the rule keeps every copy of it out of reach.
+  assert.ok(state.files.has('sp/app/Secret/page.tsx'));
+  assert.match(written(plan(await app(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { trailingSlash: true };' }))), /trailingSlash: true,/);
+  // A TanStack Start app never had these rules.
+  assert.doesNotMatch(written(plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, start))), /trailingSlash/);
+});
+
+test('a rule that can\'t be read whole is refused, since it may guard a page', async (t) => {
+  const config = (body) => ({ 'app/page.tsx': page, 'next.config.js': `module.exports = { async redirects() { ${body} } };` });
+  for (const body of [
+    'return process.env.CLOSED ? [{ source: "/admin", destination: "/", permanent: false }] : [];',
+    'const list = []; if (process.env.CLOSED) list.push({ source: "/admin", destination: "/", permanent: false }); return list;',
+    'return [{ source: "/admin", destination: process.env.LOGIN, permanent: false }];',
+    'return require("./rules.json");',
+    'return [...rules];',
+    'return [{ source: "/admin", destination: "/", permanent: false }].filter((rule) => process.env.CLOSED);',
+  ]) await refuses(t, config(body), /`redirects` can't be read/);
+  await refuses(t, config('return [{ source: "/a", destination: "/b", permanent: true, basePath: false }];'), /outside basePath/);
+  await refuses(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { async rewrites() { return [{ source: "/api/:path*", destination: "https://api.test/:path*" }]; } };' }, /shows another site at \/api\/:path\*/);
+  await refuses(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { async rewrites() { return { before: [] }; } };' }, /groups other than/);
+});
+
+test('next.config `env` becomes what it is away from the old host', async (t) => {
+  const shown = '"use client"; export function Shown() { return <p>{process.env.NEXT_PUBLIC_VERCEL ? "there" : "here"}{process.env.NEXT_PUBLIC_NAME}</p>; }';
+  const files = { 'app/shown.tsx': shown, 'app/page.tsx': 'import { Shown } from "./shown"; export default function Page() { return <Shown />; }', 'next.config.js': 'module.exports = { env: { NEXT_PUBLIC_VERCEL: process.env.VERCEL, NEXT_PUBLIC_NAME: "Garden" } };' };
+  const state = plan(await app(t, files));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('app/shown.tsx') ?? '', /undefined.*\? "there" : "here"\}\{"Garden"\}/);
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /only your current host sets what `env` reads for NEXT_PUBLIC_VERCEL \(VERCEL\)/);
+  // On the server the same variable may be a check.
+  await refuses(t, { ...files, 'app/page.tsx': 'import { notFound } from "next/navigation"; export default function Page() { if (process.env.NEXT_PUBLIC_VERCEL) notFound(); return <p>x</p>; }' }, /app\/page\.tsx:1 only your current host or Next\.js sets VERCEL/);
+  // Next.js would write this one into the code visitors get.
+  await refuses(t, { ...files, 'next.config.js': 'module.exports = { env: { KEY: process.env.PRIVATE_KEY } };' }, /gives KEY a value the importer can't follow/);
+  await refuses(t, { ...files, 'next.config.js': 'module.exports = { env: { ...process.env } };' }, /`env` can't be read/);
+});
+
+test('Sass options and OpenNext\'s worker are left out when they change nothing', async (t) => {
+  const config = (options) => ({ 'app/page.tsx': page, 'next.config.js': `module.exports = { sassOptions: ${options} };` });
+  assert.deepEqual(plan(await app(t, config('{ silenceDeprecations: ["import"], quietDeps: true }'))).blocks, []);
+  await refuses(t, config('{ additionalData: "$a: red;" }'), /sassOptions\.additionalData/);
+  const worker = { 'app/page.tsx': page, 'wrangler.jsonc': '{ "main": ".open-next/worker.js" }' };
+  const state = plan(await app(t, worker, { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0', '@opennextjs/cloudflare': '1.0.0' }));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /the worker OpenNext makes/);
+  await refuses(t, worker, /it starts \.open-next\/worker\.js/);
+  await refuses(t, { ...worker, 'wrangler.jsonc': '{ "main": "worker/index.ts" }' }, /it starts worker\/index\.ts/, { next: '16.0.0', '@opennextjs/cloudflare': '1.0.0' });
+});
+
+test('a TanStack Start page says its address answers in one spelling', async (t) => {
   const about = plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/About.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/About")({ component: () => <p>x</p> });' }, start));
   assert.match(about.notes.map(({ reason }) => reason).join('\n'), /\/About only answers in these capital letters/);
 });
@@ -579,9 +655,6 @@ test('app/ and pages/ together keep app/\'s layout away from the other pages', a
   const state = plan(await app(t, { 'app/page.tsx': page, 'pages/old.tsx': page, 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/was", destination: "/old", permanent: true }]; }, async rewrites() { return [{ source: "/alias", destination: "/old" }]; } };' }));
   assert.deepEqual(state.blocks, []);
   assert.ok(state.files.has('sp/app/(app)/layout.tsx') && state.files.has('sp/app/old/page.tsx') && state.files.has('sp/app/layout.tsx'));
-  assert.match(state.files.get('sp/app/was/page.tsx'), /redirect\("\/old", 308\)/);
-  assert.match(state.files.get('sp/app/alias/page.tsx'), /OldPage/);
-  await refuses(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/a", destination: "/b", has: [{ type: "cookie", key: "x" }] }]; } };' }, /`redirects` changes how requests/);
 });
 
 test('a component with only simple hooks compiles to PHP when it shows request data', async (t) => {
@@ -685,12 +758,11 @@ test('checks in shared loader code are carried over or refused', async (t) => {
   ]) assert.match(reasons(await pagesApp(t, { 'pages/index.js': view, ...files })), expected);
 });
 
-test('a fixed redirect stays in front of a page that loads data', async (t) => {
+test('a page that loads data keeps its own address behind a rule', async (t) => {
   const state = await pagesApp(t, { 'pages/index.js': page, 'pages/drafts.js': 'export default function D({ d }) { return <p>{d}</p>; }\nexport async function getStaticProps() { return { props: { d: "unreleased" } }; }', 'pages/blog.js': 'export default function B({ d }) { return <p>{d}</p>; }\nexport async function getStaticProps() { return { props: { d: 1 } }; }', 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/drafts", destination: "/", permanent: false }]; }, async rewrites() { return [{ source: "/news", destination: "/blog" }]; } };' });
   assert.deepEqual(state.blocks, []);
-  const list = state.files.get('data/pages.mjs');
-  assert.doesNotMatch(list, /sp\/app\/drafts/);
-  assert.match(list, /out: "sp\/app\/news\/page\.tsx"/);
+  assert.match(state.files.get('data/pages.mjs'), /out: "sp\/app\/blog\/page\.tsx"/);
+  assert.match(written(state), /source: "\/drafts", destination: "\/"[\s\S]*afterFiles|rewrites: \[\n    \{ source: "\/news", destination: "\/blog" \}/);
 });
 
 test('an API handler\'s first answer is the one sent', async () => {
@@ -736,7 +808,6 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   const directory = await app(t, {
     'lib/cms.js': 'const KEY = process.env.CMS_KEY; export const get = async (id) => ({ v: `${id}${KEY.length}` });',
     'pages/index.js': `import { get } from "../lib/cms"; ${view}export async function getStaticProps() { return { props: await get("home"), revalidate: 60 }; }`,
-    'next.config.js': 'module.exports = { rewrites: async () => [{ source: "/also/here", destination: "/" }] };',
     'pages/fixed.js': `${view}export const getStaticProps = () => ({ props: { v: 1 } });`,
     'pages/off.js': `${view}export const getStaticProps = () => ({ props: { v: 1 }, revalidate: false });`,
     'pages/open/[id].js': `import { get } from "../../lib/cms"; ${view}${list('fallback: "blocking"')}export const getStaticProps = async ({ params }) => params.id === "b" ? { notFound: true, revalidate: 9 } : { props: await get(params.id) };`,
@@ -764,10 +835,6 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   assert.match(home, /^export default function Page\(\{ kept \}: \{ kept: string \| null \}\) \{$/m);
   // The build's answer is there in fixed props, which the build can render.
   assert.match(home, /return <HomePage json="?\{?"\{\\"pageProps\\":\{\\"v\\":\\"home8\\"\}/);
-  // A rewrite shows the same page at an address, which gets an answer of its own.
-  const also = await read('also/here');
-  assert.match(also, /^export const kept = /m);
-  assert.equal(/from "(.*)\/data\/pages\/index\.js"/.exec(also)[1], '../../../components');
   assert.ok(Number(/"a": -1,\n {2}"b": (\d+),/.exec(open)[1]) >= Math.floor(before / 1000) + 9);
   // 0 is an address to load, and -1 one that is not found.
   assert.match(open, /until: \(\{ params \}: \{ params: \{ "id": string \} \}\) => Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0,/);
@@ -1500,10 +1567,10 @@ test('a handler reads its cookies back as a list', async () => {
 
 test('the config Next.js reads is the one that is checked', async (t) => {
   const manifest = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
-  const rules = 'module.exports = { async headers() { return []; } };';
+  const rules = 'module.exports = { i18n: {} };';
   // A linter that is given `.next src` doesn't run Next.js there.
   for (const lint of ['next lint --dir src', 'next lint src', 'eslint --ignore-pattern .next src', 'eslint -c next src/', 'eslint --plugin @next/next src'])
-    await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build', lint }), 'next.config.js': rules, 'app/page.tsx': page }, /next\.config\.js next\.config `headers` changes/);
+    await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build', lint }), 'next.config.js': rules, 'app/page.tsx': page }, /next\.config\.js next\.config `i18n` changes/);
   await refuses(t, { 'package.json': manifest({ build: 'cd src && next build' }), 'src/next.config.js': rules, 'app/page.tsx': page }, /src\/next\.config\.js can't tell whether Next\.js reads this config/);
   await refuses(t, { 'package.json': manifest({ dev: 'next dev src', build: 'next build --webpack src' }), 'next.config.js': rules, 'src/next.config.js': '', 'app/page.tsx': page }, /next\.config\.js Next\.js runs in src\/ here/);
   // A public/ folder Next.js never served would become public.

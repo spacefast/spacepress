@@ -10,6 +10,7 @@ fn root() -> PathBuf {
 /// `spacepress <args> <project>`.
 fn cli_args(args: &[&str], project: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(args)
         .arg(project)
         .output()

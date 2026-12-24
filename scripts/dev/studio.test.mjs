@@ -197,6 +197,39 @@ test('lifecycle commands use the site list for missing registrations and leave W
   await writeFile(join(output, 'plugins/spacepress-app-test.zip'), '');
   const slow = run(['start', process.execPath, output, '8787', '--no-watch'], { SP_DEV_BUILD_TIMEOUT_MS: '100' });
   assert.match(slow.stderr, /Timed out: build/);
+  // A build's wait shows while it waits, however its output is cut. The rest stays in the failure.
+  const notice = 'waiting up to 30 seconds for another spacepress build\n';
+  for (const cut of [0, 20, notice.length]) {
+    const seen = join(root, `seen-${cut}`);
+    await writeFile(join(root, 'build'), `
+      const { existsSync } = require('node:fs');
+      process.stderr.write(${JSON.stringify('first\n' + notice.slice(0, cut))});
+      setTimeout(() => {
+        process.stderr.write(${JSON.stringify(notice.slice(cut) + 'last\n')});
+        setInterval(() => { if (existsSync(${JSON.stringify(seen)})) process.exit(1); }, 20);
+      }, 200);
+    `);
+    const child = spawn(process.execPath, [runner, 'start', project, process.execPath, output, '8787', '--no-watch'], {
+      cwd: root, env: { ...process.env, PATH: bin + delimiter + process.env.PATH, SP_DEV_BUILD_TIMEOUT_MS: '10000' }, stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+      if (stderr === notice) writeFileSync(seen, '');
+    });
+    await once(child, 'close');
+    assert.equal(stderr.split(notice).length, 2, stderr);
+    assert.match(stderr.slice(notice.length), /Failed \(1\): build\nfirst\nlast\n/);
+  }
+  // A long error arrives whole. Only its start is searched for the wait, not all of it on each chunk.
+  const long = 'error: a diagnostic\n'.repeat(25_000) + notice + 'last\n';
+  await writeFile(join(root, 'long'), long);
+  await writeFile(join(root, 'build'), `
+    process.stderr.write(require('node:fs').readFileSync(${JSON.stringify(join(root, 'long'))}));
+    process.exitCode = 1;
+  `);
+  const failed = run(['start', process.execPath, output, '8787', '--no-watch']).stderr;
+  assert.ok(failed.includes(`Failed (1): build\n${long}`), `${failed.length} characters: ${failed.slice(0, 200)}`);
   await writeFile(join(root, 'build'), '');
   const start = (url, version) => run(['start', process.execPath, output, '8787', '--no-watch'], { SP_TEST_RUNNING: running, SP_TEST_URL: url, SP_TEST_WP: version });
   assert.match(start().stderr, /Invalid URL/);

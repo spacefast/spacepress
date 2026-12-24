@@ -2281,7 +2281,8 @@ final class AppRouter {
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
 			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && self::is_date( $v ),
-			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
+			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType', 'url' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) )
+				&& self::page_url( $v['url'] ?? '/' ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
 			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
 				$v,
@@ -2665,6 +2666,13 @@ final class AppRouter {
 		return static fn () => wp_scripts()->do_items( array( $handle ) );
 	}
 
+	/** A page's address, as `page_url()` in src/pipeline/app.rs explains it: what `esc_url()` prints unchanged, without a user name. */
+	public static function page_url( string $url ): bool {
+		return 0 === preg_match( '#[\x00-\x1f\x7f"<>\\\\^`{}]|%0[ad]|;//#i', $url )
+			&& ( 1 === preg_match( '#^/(?!/)#', $url )
+				|| ( 1 === preg_match( '#^https?://(?!/)(?![^/?\#]*@)#i', $url ) && \SpacePress\JsUrl::canParse( $url ) ) );
+	}
+
 	/** A path on this site (`/og/a.png`) as an absolute URL; anything else as it is. */
 	private static function absolute( string $url ): string {
 		return str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' ) ? home_url( $url ) : $url;
@@ -2707,7 +2715,8 @@ final class AppRouter {
 	/**
 	 * The head's Open Graph and Twitter card tags and its extra `<link>`s, from `metadata.openGraph`,
 	 * `metadata.twitter` and `metadata.links`. Open Graph's title and description default to the
-	 * page's own, and its URL is the canonical one; a path is made absolute, as the protocol wants.
+	 * page's own, and its URL is `openGraph.url`, else the canonical one; a path is made absolute,
+	 * as the protocol wants.
 	 *
 	 * @param array<string, mixed> $head
 	 */
@@ -2729,7 +2738,8 @@ final class AppRouter {
 			$meta( 'property', 'og:locale', $graph['locale'] ?? null );
 			$meta( 'property', 'og:title', $graph['title'] ?? $head['title'] ?? null );
 			$meta( 'property', 'og:description', $graph['description'] ?? $head['description'] ?? null );
-			$meta( 'property', 'og:url', is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ? self::absolute( self::href( $head['canonical'] ) ) : null, true );
+			$url = $graph['url'] ?? $head['canonical'] ?? null;
+			$meta( 'property', 'og:url', is_string( $url ) ? self::absolute( self::href( $url ) ) : null, true );
 			$image = $asset( $graph['image'] ?? null );
 			if ( null !== $image ) {
 				$meta( 'property', 'og:image', $image, true );

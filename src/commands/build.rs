@@ -1,5 +1,5 @@
 use crate::diag::{Diag, Span};
-use crate::emit::{app_files, emit_runtime, require_runtime_file, runtime_tree, write};
+use crate::emit::{app_files, emit_runtime, read_migrations, require_runtime_file, runtime_tree, write};
 use crate::pipeline::{self, Built};
 use crate::{diag, layout, loader, platform, wp_plugins};
 use std::path::{Path, PathBuf};
@@ -398,6 +398,73 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Set for the programs a build runs: a build one of them starts would wait for its own parent.
+pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
+
+/// The project's real path and the file in the user's cache that its builds lock. The file is never
+/// deleted: two builds could then hold different files. A cache inside the project gets none: the
+/// file would be published with the app.
+fn build_lock(project: &Path) -> Option<(PathBuf, std::fs::File)> {
+    use sha2::{Digest, Sha256};
+    let project = project.canonicalize().ok().filter(|project| project.is_dir())?;
+    let cache = crate::frontend::user_cache().filter(|cache| cache.is_absolute())?;
+    let locks = cache.join("sp/build-locks");
+    // Where the folder is or will be. A missing `..` can't be resolved, so it gets no lock either.
+    let existing = locks.ancestors().find(|dir| dir.exists() || dir.ends_with(".."))?;
+    if existing.canonicalize().ok()?.starts_with(&project) {
+        return None;
+    }
+    crate::frontend::private_dir(&locks).ok()?;
+    let name = crate::hex(Sha256::digest(project.as_os_str().as_encoded_bytes()));
+    let lock = crate::frontend::lock_file(&locks.join(name)).ok()?;
+    Some((project, lock))
+}
+
+/// One build of a project at a time, by an operating-system lock that ends with the process. Take it
+/// before reading any source, so a build that waited publishes the sources of now. Without it,
+/// [`emit_wp_content`]'s own locks still refuse a second build. `dev` accepts only the migrations it
+/// knows: none may change while it waits.
+pub(super) fn wait_for_builds(project: &Path, dev: bool) -> Result<Option<std::fs::File>, String> {
+    let Some((locked, lock)) = build_lock(project) else {
+        return Ok(None);
+    };
+    let migrations = || {
+        let layout = layout::Layout::from_project(project).ok()?;
+        read_migrations(project, &migrations_dir(project, &layout)).ok()
+    };
+    let inside_build = std::env::var_os(INSIDE_BUILD).is_some_and(|v| v == "1");
+    let seconds = if inside_build { 0 } else { 30 };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut waited = false;
+    let mut before = None;
+    while let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "another spacepress build of {} is still running",
+                project.display()
+            ));
+        }
+        if !waited {
+            waited = true;
+            if dev {
+                before = migrations();
+            }
+            eprintln!("waiting up to 30 seconds for another spacepress build");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if waited && project.canonicalize().ok() != Some(locked) {
+        return Err(format!(
+            "{} was moved or replaced while this build waited. Run it again",
+            project.display()
+        ));
+    }
+    if waited && dev && before != migrations() {
+        return Err("the migrations changed while this build waited. Inspect them, then restart once with --allow-destructive to apply deliberately".into());
+    }
+    Ok(Some(lock))
+}
+
 /// Stage the complete artifact, publish it, then persist the sole dependency lock.
 pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
     let empty = wp_plugins::Config { plugins: Vec::new() };
@@ -574,6 +641,7 @@ fn php_lint(files: &[PathBuf]) -> Result<(), String> {
         let child = std::process::Command::new("php")
             .arg("-l")
             .arg(path)
+            .env(INSIDE_BUILD, "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -805,6 +873,14 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         eprintln!("error: {error}");
         return ExitCode::from(1);
     }
+    let wait = || wait_for_builds(&project, args.preserve_data.is_some());
+    let _lock = match (args.command == "build").then(wait).transpose() {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
     let compiled = if args.command == "build" {
         build_site(&project, frozen)
     } else if args.command == "check" {

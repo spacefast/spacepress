@@ -120,7 +120,7 @@ export const releases: Release[] = [
       {
         topic: "Client writes",
         href: "/docs/integrations/astro-and-clients",
-        text: "`@spacepress/client` now refuses `ifUnmodifiedSince`, which it used to ignore. Send the row’s `_rev` as `ifMatch` instead.",
+        text: "The typed client (`spacepress/client` and the generated one) now refuses `ifUnmodifiedSince`, which it used to ignore. Send the row’s `_rev` as `ifMatch` instead.",
       },
       {
         topic: "Changing feeds",

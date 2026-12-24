@@ -700,12 +700,16 @@ $plugin   = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstance
 ( new ReflectionProperty( $plugin, 'schema' ) )->setValue( $plugin, $schema );
 $instance->setValue( null, null );
 EditableTsx::register( $plugin );
-eq( 'Also once no page can be edited', array( EditableTsx::can_export(), array_keys( $changes() ) ), array( true, array( 'components/moved.tsx' ) ) );
+$left = $changes();
+check( 'Also once no page can be edited, with the edits of every file', EditableTsx::can_export() && isset( $left['components/moved.tsx'], $left[ $banner ], $left[ $words ] ) && array( true ) === array_unique( array_column( $left, 'gone' ) ), $left );
 wp_set_current_user( $editor );
 eq( 'But not to an editor', EditableTsx::can_export(), false );
 $site->actAs( 'admin' );
-delete_option( $option( 'components/moved.tsx' ) );
+$none = static fn ( array $options ): array => array_filter( $options, static fn ( string $name ): bool => ! str_starts_with( $name, 'sp_words_tsx_' ), ARRAY_FILTER_USE_KEY );
+add_filter( 'alloptions', $none );
 eq( 'And with nothing left there is nothing to export', EditableTsx::can_export(), false );
+remove_filter( 'alloptions', $none );
+delete_option( $option( 'components/moved.tsx' ) );
 $instance->setValue( null, $was );
 
 // Last, because core stops keeping revisions for the rest of a request that autosaves.

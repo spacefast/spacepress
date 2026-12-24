@@ -108,3 +108,30 @@ export async function webCryptoGenerated() {
   const rawKey = await subtle.importKey("raw", raw, pair.publicKey.algorithm, true, ["verify"]);
   return [pair.privateKey.extractable, pair.publicKey.extractable, signature.byteLength, await subtle.verify(params, imported, signature, data), raw.byteLength, await subtle.verify(params, rawKey, signature, data)];
 }
+
+export async function webCryptoUndefinedOptions() {
+  const data = new Uint8Array([1, 2, 3]);
+  const key = await subtle.importKey("raw", new Uint8Array(32), "AES-GCM", false, ["encrypt"]);
+  const encrypted = await subtle.encrypt({ name: "AES-GCM", iv: new Uint8Array(12), additionalData: undefined, tagLength: undefined }, key, data);
+  const hmac = await subtle.importKey("raw", data, { name: "HMAC", hash: "SHA-256", length: undefined }, false, ["sign"]);
+  const pair = await subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { kty, crv, x, y } = await subtle.exportKey("jwk", pair.privateKey);
+  const publicKey = await subtle.importKey("jwk", { kty, crv, x, y, d: undefined }, pair.publicKey.algorithm, true, ["verify"]);
+  return [hex(encrypted), hmac.algorithm.length, publicKey.type];
+}
+
+export async function webCryptoJwkMembers() {
+  const outcomes = [];
+  for (const members of [
+    { alg: undefined, ext: undefined, key_ops: undefined, use: undefined }, { ext: null }, { ext: 0 }, { ext: true },
+    { alg: null }, { use: null }, { key_ops: null }, { key_ops: [] }, { key_ops: ["decrypt"] }, { key_ops: ["encrypt", "custom"] },
+  ]) {
+    for (const extractable of [true, false]) {
+      try {
+        await subtle.importKey("jwk", { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", ...members }, "AES-GCM", extractable, ["encrypt"]);
+        outcomes.push("imported");
+      } catch (error) { outcomes.push(error.name); }
+    }
+  }
+  return outcomes;
+}

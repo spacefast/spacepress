@@ -208,6 +208,7 @@ final class NativePosts {
 		$moved = count( $moved );
 		update_option( $done, (string) $moved, false );
 		if ( $moved > 0 ) {
+			BuiltIns::ask_again( $plugin->schema );
 			error_log( sprintf( 'SpacePress: %d %s items are now WordPress posts', $moved, $old ) );
 		}
 

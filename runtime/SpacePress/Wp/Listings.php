@@ -403,7 +403,8 @@ final class Listings {
 			return $posts;
 		}
 
-		return self::known( $posts, $query, $sql );
+		// Without a read rule there is nothing a total could give away: the plugin's stand.
+		return self::absent( $GLOBALS['wpdb']->posts ) === $sql ? self::readable( $posts, $sql ) : self::known( $posts, $query, $sql );
 	}
 
 	/**

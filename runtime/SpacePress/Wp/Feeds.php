@@ -664,7 +664,7 @@ final class Feeds {
 	 * Whether `$feed` names one of core's formats, not a feed a plugin registered (`add_feed()`).
 	 * Core takes a padded name too (`_rss2`, `comments-_rss2`: do_feed()).
 	 */
-	private static function core( mixed $feed ): bool {
+	public static function core( mixed $feed ): bool {
 		if ( ! is_string( $feed ) ) {
 			return false;
 		}

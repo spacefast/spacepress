@@ -2515,6 +2515,23 @@ fn posts_are_opt_in() {
     assert_eq!(off["menu"], serde_json::json!(["users"]));
     assert!(off["hint"].as_str().unwrap().contains("extend(\"posts\")"), "{off}");
     assert_eq!(off["row"], "Hello world!", "nothing is deleted");
+    // What isn't about posts still answers: a Page whatever its query names, a plugin's feed, a search
+    // service's own total (asked once), and categories another post type uses.
+    assert_eq!(off["page"], serde_json::json!([200, 200, 200]));
+    assert_eq!(off["feeds"], serde_json::json!([true, 404]));
+    assert_eq!(off["search"], serde_json::json!(["250", 1]));
+    assert_eq!(off["shared"], serde_json::json!([200, 200, 404, 404, 200]));
+    // The first request after an upgrade decides, keeps the site's posts and migrates nothing.
+    assert_eq!(
+        off["upgraded"],
+        serde_json::json!([{ "api": true, "sample": true, "posts": true }, 200, true])
+    );
+    assert_eq!(off["purged"], true, "{off}");
+    // Preparing a build that declares posts changes nothing for the live one, which the next deploy asks.
+    assert_eq!(
+        off["prepared"],
+        serde_json::json!([true, { "api": false, "sample": true, "posts": false, "ask": true }, 404, true])
+    );
     // A plugin's later post does not turn the blog on. Only who may read every post hears of it.
     assert_eq!(off["later"], serde_json::json!([false, 404]));
     assert_eq!(
@@ -2554,6 +2571,12 @@ fn posts_are_opt_in() {
     // An editor can still open the installer's post to keep it, and saving it once publishes it.
     assert_eq!(declared["editor"], serde_json::json!({ "list": [], "item": 200 }));
     assert_eq!(declared["saved"]["status"]["post"], 200, "{declared}");
+    assert_eq!(declared["by name"], serde_json::json!([404, null]));
+    assert_eq!(
+        declared["rollback"],
+        serde_json::json!({ "api": true, "sample": true, "posts": false, "ask": true })
+    );
+    assert_eq!(declared["synced"], 1);
 }
 
 /// One variant of tests/fixtures/frontend-modes, built and served: what each URL answers.

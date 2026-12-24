@@ -5316,6 +5316,50 @@ fn save_words(site: &Site, from: &str, to: &str) {
     assert_eq!(status, 200, "{response}");
 }
 
+/// The editor can't know every type. An edit that would break `spacepress check` waits for a person.
+#[test]
+fn an_edit_that_does_not_fit_the_types_is_kept_for_review() {
+    // The compiler reads no `Capitalize`, so only TypeScript knows that this takes two texts.
+    let words = "export const editable = true;\nconst DEAL = { label: \"New\" } satisfies { label: Capitalize<\"new\" | \"sale\"> };\nexport function Words() { return <p>{DEAL.label}</p>; }\n";
+    let page = |dots: &str| {
+        format!(
+            "import {{ Words }} from \"{dots}components/words\";\nexport const editable = true;\nexport default function Page() {{ return <main><h1>Free</h1><Words /></main>; }}\n"
+        )
+    };
+    let (project, site) = setup_pages(
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "typesync" });"#,
+        &[("SP_WP_THEMES", "1")],
+        &[
+            ("sp/app/page.tsx", &page("../")),
+            ("sp/app/two/page.tsx", &page("../../")),
+            (WORDS_FILE, words),
+        ],
+    );
+    save_words(&site, "New", "Featured");
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    assert_eq!(read(&project, WORDS_FILE), words);
+    let told = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        told.contains("don't fit the project's types") && told.contains("Featured"),
+        "{told}"
+    );
+    // An error the project already has is not the edit's.
+    save_words(&site, "Featured", "Sale");
+    std::fs::write(project.join("sp/lib.ts"), "export const wrong: number = \"text\";\n").unwrap();
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        read(&project, WORDS_FILE),
+        words.replace("{ label: \"New\" }", "{ label: \"Sale\" }")
+    );
+    let _ = std::fs::remove_dir_all(&project);
+}
+
 /// Pages were editable by default once. What people saved then still shows and syncs without the opt-in.
 #[test]
 fn edits_from_before_the_opt_in_still_show_and_sync() {

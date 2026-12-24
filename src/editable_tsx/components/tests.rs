@@ -91,7 +91,9 @@ fn a_text_that_a_type_names_stays_in_code() {
             "export const L = ['New'] as const; export type A = (typeof L)[number]; f('New');",
             "New",
         ),
-        ("export const kind = select(['New', 'Sale']);", "New"),
+        ("export const kind = f.select(['New', 'Sale']);", "New"),
+        ("export type A = `${number}-${number}`;", "12-24"),
+        ("export type A = `${string}x${number}`;", "Box x4"),
     ] {
         assert!(!offered(types, text), "{types}");
     }
@@ -99,6 +101,9 @@ fn a_text_that_a_type_names_stays_in_code() {
         "",
         "export type A = 'Newer';",
         "export type A = `${string}`;",
+        "export type A = `${number}-${number}-${number}`;",
+        "export type A = `${number}x${number}`;",
+        "export type A = `${string}-${string}`;",
         "export const a = { New: 'New' };",
     ] {
         assert!(offered(types, "New"), "{types}");
@@ -135,6 +140,19 @@ fn a_page_uses_the_texts_its_code_reads() {
         ),
         ("export default ({ k }) => <p>{WORDS[k]}</p>;", vec![0, 1]),
         ("export default () => <A {...WORDS} />;", vec![0, 1]),
+        (
+            "function A({ slogan }) { return <p>{slogan}</p>; } export default () => <A slogan=\"x\" />;",
+            vec![],
+        ),
+        (
+            "function A({ slogan }) { return <p>{slogan}</p>; } export default () => <main>{A(x)}</main>;",
+            vec![0],
+        ),
+        (
+            "const a = function ({ slogan }) { return slogan; }; export default () => <p>{a(x)}</p>;",
+            vec![0],
+        ),
+        ("export default () => <p>{format(WORDS)}</p>;", vec![0, 1]),
         ("export default () => <p>{Object.values(WORDS)}</p>;", vec![0, 1]),
     ] {
         assert_eq!(used(page), texts, "{page}");

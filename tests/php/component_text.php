@@ -667,11 +667,11 @@ eq( 'Only text that can say anything is a field', $offers, array( 'Both words', 
 // Text in a constant follows it to every page, also to one whose own text stays in code.
 $hours = 'lib/hours.ts';
 $open_ = $name( $hours, 'copy_1' );
-eq( 'A page that does not opt in is named beside the text it shows', $given['tsxFields'][ $open_ ]['sharedWith'] ?? null, array( '/awning/', '/blind/', '/door/', '/window/' ) );
+eq( 'A page that does not opt in is named beside the text it shows', $given['tsxFields'][ $open_ ]['sharedWith'] ?? null, array( '/awning/', '/blind/', '/call/', '/door/', '/eave/', '/window/' ) );
 check( 'A page whose code hides it from them is not', ! str_contains( (string) wp_json_encode( $given ), 'hush' ) && ! empty( $given['tsxFields'][ $open_ ]['sharedMore'] ), $given['tsxFields'][ $open_ ] );
 $who = get_current_user_id();
 $site->actAs( 'admin' );
-eq( 'Someone who gets that page sees it named', $read( $stand )['tsxFields'][ $open_ ]['sharedWith'], array( '/awning/', '/blind/', '/door/', '/hush/', '/window/' ) );
+eq( 'Someone who gets that page sees it named', $read( $stand )['tsxFields'][ $open_ ]['sharedWith'], array( '/awning/', '/blind/', '/call/', '/door/', '/eave/', '/hush/', '/window/' ) );
 wp_set_current_user( $who );
 $visit( '/window/' );
 eq( 'The text saves', $save( $record( $given, 'Hours' ), array( $open_ => 'Hours edit' ), $stand )->get_status(), 200 );

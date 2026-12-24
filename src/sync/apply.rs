@@ -1113,6 +1113,48 @@ fn keep_edits(project: &Path, extension: &str, content: &str) -> Result<Option<P
     Ok(Some(copy))
 }
 
+/// Tells whether an edit still fits the project's types. Compiled once, for the first edit.
+#[derive(Default)]
+struct Types {
+    /// None when the project does not compile, which `spacepress check` reports.
+    built: Option<Option<crate::pipeline::Built>>,
+    /// The errors the project had before.
+    known: Option<Vec<String>>,
+}
+
+impl Types {
+    /// The first type error that `source` as the text of `path` adds.
+    fn added(&mut self, project: &Path, path: &Path, source: &str) -> Option<String> {
+        let built = self
+            .built
+            .get_or_insert_with(|| crate::commands::build::check_source(project, true).ok())
+            .as_ref()?;
+        // An edit can move a line, so an error is the same one wherever it is in its file.
+        let errors = |changed| -> Vec<(String, String)> {
+            let report = crate::typecheck::check_with(project, built, changed);
+            let errors = report.diagnostics.into_iter().filter(|d| d.severity == "error");
+            errors
+                .map(|d| (format!("{:?} {} {}", d.file, d.code, d.message), d.to_string()))
+                .collect()
+        };
+        let found = errors(Some((path, source)));
+        if found.is_empty() {
+            return None;
+        }
+        let mut known = self
+            .known
+            .get_or_insert_with(|| errors(None).into_iter().map(|(id, _)| id).collect())
+            .clone();
+        found.into_iter().find_map(|(id, error)| {
+            let Some(at) = known.iter().position(|known| *known == id) else {
+                return Some(error);
+            };
+            known.swap_remove(at);
+            None
+        })
+    }
+}
+
 /// Page files belong to the app router. Publish sends file changes to the site, and sync only
 /// brings edits back. Never let a site name anything outside the configured app's existing pages and
 /// the component files they import.
@@ -1122,6 +1164,7 @@ fn sync_page(
     site_id: &str,
     record: &Value,
     check: bool,
+    types: &mut Types,
     report: &mut Report,
 ) -> Result<(), String> {
     use crate::app::{Segment, parse_segment};
@@ -1245,6 +1288,12 @@ fn sync_page(
     if !can_write {
         return conflict("local file missing or changed since the site was built");
     }
+    if tsx
+        && !check
+        && let Some(error) = types.added(project, &path, source)
+    {
+        return conflict(&format!("the edits don't fit the project's types. {error}"));
+    }
     if tsx && !component && !crate::editable_tsx::opts_in(source) {
         report.note(format!(
             "{name} doesn't say `export const editable = true`, so its text can't be edited on the site. Add the line after this sync if people should edit it."
@@ -1279,13 +1328,14 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
         _ => "",
     };
     let mut after = 0;
+    let mut types = Types::default();
     loop {
         let page = client
             .get(&format!("/sync/pages/export?after={after}{tsx}"))
             .map_err(|p| report.problem("reading editor changes", &p))?;
         let records = page["records"].as_array().ok_or("invalid content page export")?;
         for record in records {
-            sync_page(project, &root, site_id, record, check, report)?;
+            sync_page(project, &root, site_id, record, check, &mut types, report)?;
         }
         match page.get("next") {
             Some(Value::Null) => return Ok(()),
@@ -2447,7 +2497,15 @@ mod tests {
             let record = json!({ "kind": kind, "file": file, "base": crate::editable_tsx::source_hash(text),
                 "overrides": { "text_1": "Changed" } });
             let mut report = Report::new(project);
-            let result = sync_page(project, &root, "site", &record, false, &mut report);
+            let result = sync_page(
+                project,
+                &root,
+                "site",
+                &record,
+                false,
+                &mut Types::default(),
+                &mut report,
+            );
             (result.is_ok(), report.conflicts.len())
         };
         for file in [
@@ -2480,7 +2538,16 @@ mod tests {
             "overrides": { "text_1": "Left behind" }, "gone": true });
         let pull = |check: bool| {
             let mut report = Report::new(project);
-            sync_page(project, &project.join("sp"), "site", &record, check, &mut report).unwrap();
+            sync_page(
+                project,
+                &project.join("sp"),
+                "site",
+                &record,
+                check,
+                &mut Types::default(),
+                &mut report,
+            )
+            .unwrap();
             assert!(report.conflicts.is_empty() && report.pending.is_empty());
             report.notes.len()
         };
@@ -2522,10 +2589,28 @@ mod tests {
             "app/page.md",
         ] {
             record["file"] = json!(file);
-            sync_page(project.path(), &root, "site", &record, false, &mut report).unwrap_err();
+            sync_page(
+                project.path(),
+                &root,
+                "site",
+                &record,
+                false,
+                &mut Types::default(),
+                &mut report,
+            )
+            .unwrap_err();
         }
         record["file"] = json!("app/page.tsx");
-        sync_page(project.path(), &root, "site", &record, false, &mut report).unwrap();
+        sync_page(
+            project.path(),
+            &root,
+            "site",
+            &record,
+            false,
+            &mut Types::default(),
+            &mut report,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(&page).unwrap(),
             original.replace(">Home<", ">Welcome<")

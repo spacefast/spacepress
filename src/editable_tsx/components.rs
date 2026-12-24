@@ -23,8 +23,7 @@ pub struct Components {
     pub names: HashSet<String>,
     modules: HashMap<usize, Module>,
     types: uses::Types,
-    /// Constants whose properties are objects.
-    tables: HashSet<String>,
+    constants: uses::Constants,
     /// Texts that a type may not let anyone change.
     fixed: HashSet<FieldRef>,
     /// By page or layout, the texts its code uses where a render does not tell.
@@ -36,7 +35,7 @@ pub struct Components {
 struct Module {
     file: Option<String>,
     imports: Vec<usize>,
-    /// None for one that runs in the browser or is JavaScript: its texts are those in the code.
+    /// None for JavaScript.
     reads: Option<uses::Reads>,
 }
 
@@ -90,7 +89,7 @@ impl Components {
         let alloc = Allocator::default();
         let parsed = Parser::new(&alloc, source, source_type(path)).parse();
         self.types.read(&parsed.program);
-        let reads = file.map(|file| {
+        let reads = if let Some(file) = file {
             let (extracted, found) = extract(file, source);
             let reads = uses::Reads::of(&parsed.program, &found.reads);
             if !found.reads.is_empty() {
@@ -101,13 +100,21 @@ impl Components {
                 && let Some(component) = ComponentFile::new(file_id, file, extracted, found.names)
             {
                 self.names.extend(component.names.values().cloned());
-                self.tables.extend(found.tables);
+                self.constants.texts.extend(found.constants.texts);
+                self.constants.tables.extend(found.constants.tables);
                 self.files.insert(file.to_owned(), component);
             }
             reads
-        });
-        let file = file.map(str::to_owned);
-        self.modules.insert(id, Module { file, imports, reads });
+        } else {
+            // One that runs in the browser shows the text of its props from the code.
+            uses::Reads::of(&parsed.program, &[])
+        };
+        let module = Module {
+            file: file.map(str::to_owned),
+            imports,
+            reads: Some(reads),
+        };
+        self.modules.insert(id, module);
     }
 
     /// Adds a JavaScript module.
@@ -156,11 +163,16 @@ impl Components {
         // One file can hand an object to another, so a read of any property can be one of any object.
         let mut any = false;
         let mut used = BTreeSet::new();
-        for (id, module) in tree.iter().filter_map(|id| Some((id, self.modules.get(id)?))) {
+        let modules = || tree.iter().filter_map(|id| Some((id, self.modules.get(id)?)));
+        let called = modules().filter_map(|(_, module)| module.reads.as_ref());
+        let called: HashSet<&str> = called.flat_map(uses::Reads::called).collect();
+        for (id, module) in modules() {
             if let Some(reads) = &module.reads {
-                names.extend(reads.names());
-                any |= reads.any(&self.tables);
-            } else {
+                names.extend(reads.names(&called));
+                any |= reads.any(&self.constants, &called);
+            }
+            // Browser code and JavaScript have the texts of the code they import.
+            if module.file.is_none() {
                 for (index, file) in self.tree(*id).into_iter().filter_map(|id| self.text_file(id)) {
                     used.extend((0..file.fields.len()).map(|at| (index, at)));
                 }
@@ -229,7 +241,7 @@ struct Copy {
     reads: Vec<Read>,
     /// The name of each text by the key of its field.
     names: HashMap<String, String>,
-    tables: HashSet<String>,
+    constants: uses::Constants,
 }
 
 fn extract(file: &str, source: &str) -> (ExtractedSource, Copy) {
@@ -294,11 +306,12 @@ fn extract(file: &str, source: &str) -> (ExtractedSource, Copy) {
                     && let a::Expression::ObjectExpression(object) = init.get_inner_expression()
                 {
                     walk.copy_object(object);
+                    walk.copy.constants.texts.insert(id.name.to_string());
                     if object.properties.iter().all(|property| {
                         matches!(property, a::ObjectPropertyKind::ObjectProperty(p)
                             if matches!(p.value.get_inner_expression(), a::Expression::ObjectExpression(_)))
                     }) {
-                        walk.copy.tables.insert(id.name.to_string());
+                        walk.copy.constants.tables.insert(id.name.to_string());
                     }
                 }
             }

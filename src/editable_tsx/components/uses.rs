@@ -8,8 +8,8 @@ use oxc_syntax::scope::ScopeFlags;
 #[derive(Debug, Clone, Default)]
 pub struct Types {
     named: HashSet<String>,
-    /// The fixed start and end of types such as `/${string}`.
-    templates: Vec<(String, String)>,
+    /// The parts of types such as `/${string}`.
+    templates: Vec<Vec<Part>>,
     /// The fewest and most items of each tuple.
     tuples: Vec<(usize, Option<usize>)>,
     /// Property names, which `keyof` turns into strings.
@@ -51,20 +51,46 @@ impl Types {
         self.named.contains(text)
             || self.keyof && self.keys.contains(text)
             || self.query && self.constants.contains(text) && self.written.get(text).is_some_and(|n| *n > 1)
-            || self.templates.iter().any(|(start, end)| {
-                text.len() >= start.len() + end.len() && text.starts_with(start) && text.ends_with(end)
-            })
+            || self.templates.iter().any(|parts| fits(parts, text))
     }
 
-    fn template(&mut self, parts: &[a::TemplateElement<'_>]) {
-        let text =
-            |part: Option<&a::TemplateElement<'_>>| part.map(|part| part.value.raw.to_string()).unwrap_or_default();
-        let (start, end) = (text(parts.first()), text(parts.last()));
-        if parts.len() == 1 {
-            self.named.insert(start);
-        } else if parts.iter().any(|part| !part.value.raw.is_empty()) {
-            self.templates.push((start, end));
+    fn template(&mut self, texts: &[a::TemplateElement<'_>], types: &[a::TSType<'_>]) {
+        let mut parts = Vec::new();
+        for (at, text) in texts.iter().enumerate() {
+            let fixed = text.value.cooked.as_ref().and_then(|text| text.as_str());
+            parts.extend(
+                fixed
+                    .filter(|text| !text.is_empty())
+                    .map(|text| Part::Fixed(text.to_owned())),
+            );
+            parts.extend(types.get(at).map(|ty| match ty {
+                a::TSType::TSNumberKeyword(_) | a::TSType::TSBigIntKeyword(_) => Part::Number,
+                _ => Part::Any,
+            }));
         }
+        // `${string}` and `${Size}${Color}` say nothing here. `spacepress sync` checks every edit.
+        if parts.iter().any(|part| !matches!(part, Part::Any)) {
+            self.templates.push(parts);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Part {
+    Fixed(String),
+    Number,
+    Any,
+}
+
+fn fits(parts: &[Part], text: &str) -> bool {
+    let Some((part, rest)) = parts.split_first() else {
+        return text.is_empty();
+    };
+    let ends = || text.char_indices().map(|(at, _)| at).chain([text.len()]);
+    match part {
+        Part::Fixed(fixed) => text.strip_prefix(fixed.as_str()).is_some_and(|text| fits(rest, text)),
+        Part::Number => ends().any(|end| text[..end].parse::<f64>().is_ok() && fits(rest, &text[end..])),
+        Part::Any => ends().any(|end| fits(rest, &text[end..])),
     }
 }
 
@@ -83,13 +109,13 @@ impl<'a> Visit<'a> for Types {
     fn visit_ts_literal_type(&mut self, it: &a::TSLiteralType<'a>) {
         match &it.literal {
             a::TSLiteral::StringLiteral(text) => self.named.extend(text.value.as_str().map(str::to_owned)),
-            a::TSLiteral::TemplateLiteral(template) => self.template(&template.quasis),
+            a::TSLiteral::TemplateLiteral(template) => self.template(&template.quasis, &[]),
             _ => {}
         }
     }
 
     fn visit_ts_template_literal_type(&mut self, it: &a::TSTemplateLiteralType<'a>) {
-        self.template(&it.quasis);
+        self.template(&it.quasis, &it.types);
         walk::walk_ts_template_literal_type(self, it);
     }
 
@@ -141,10 +167,11 @@ impl<'a> Visit<'a> for Types {
         walk::walk_variable_declarator(self, it);
     }
 
-    /// The options of a `select()` field are the type of its values.
+    /// The options of an `f.select()` field are the type of its values.
     fn visit_call_expression(&mut self, it: &a::CallExpression<'a>) {
         let outer = self.in_options;
-        self.in_options |= matches!(&it.callee, a::Expression::Identifier(id) if id.name == "select");
+        self.in_options |=
+            matches!(&it.callee, a::Expression::StaticMemberExpression(method) if method.property.name == "select");
         walk::walk_call_expression(self, it);
         self.in_options = outer;
     }
@@ -156,10 +183,32 @@ pub(super) struct Reads {
     names: Vec<((u32, u32), String)>,
     /// Constants read by a computed name.
     indexed: HashSet<String>,
+    /// Constants given to a function as they are.
+    given: HashSet<String>,
     /// Reads whose property can be any.
     any: bool,
-    /// The props a component takes. What they hold is read where the component is used.
-    props: HashSet<u32>,
+    /// The components of the file by the start of their props, and what those take.
+    components: HashMap<u32, Props>,
+    /// Functions used in another way than as a tag, by name. A default export is `default`.
+    called: HashSet<String>,
+    /// Local names of imports that have another name in their file.
+    imports: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Props {
+    component: String,
+    names: Vec<String>,
+    any: bool,
+}
+
+/// What the constants of the files with editable text hold, by name.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Constants {
+    /// Those with texts, at any depth.
+    pub texts: HashSet<String>,
+    /// Those whose properties are all objects. Reading one of those shows no text yet.
+    pub tables: HashSet<String>,
 }
 
 impl Reads {
@@ -172,18 +221,46 @@ impl Reads {
         reads
     }
 
-    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
-        self.names.iter().map(|(_, name)| name.as_str())
+    pub(super) fn called(&self) -> impl Iterator<Item = &str> {
+        self.called.iter().map(|name| self.original(name))
     }
 
-    /// `tables`: constants whose properties are objects. Reading one of those shows no text yet.
-    pub(super) fn any(&self, tables: &HashSet<String>) -> bool {
-        self.any || self.indexed.iter().any(|name| !tables.contains(name))
+    /// `called`: by this file or another one of the page. A component used as a tag takes its props from
+    /// there, and that place is read by itself. One that is called can be given an object of texts.
+    pub(super) fn names<'s>(&'s self, called: &HashSet<&str>) -> impl Iterator<Item = &'s str> {
+        let props = self.components.values();
+        let props = props.filter(|props| called.contains(props.component.as_str()));
+        let names = self.names.iter().map(|(_, name)| name);
+        names.chain(props.flat_map(|props| &props.names)).map(String::as_str)
     }
 
-    fn component(&mut self, params: &a::FormalParameters<'_>) {
+    pub(super) fn any(&self, constants: &Constants, called: &HashSet<&str>) -> bool {
+        self.any
+            || self
+                .given
+                .iter()
+                .any(|name| constants.texts.contains(self.original(name)))
+            || self
+                .indexed
+                .iter()
+                .any(|name| !constants.tables.contains(self.original(name)))
+            || self
+                .components
+                .values()
+                .any(|props| props.any && called.contains(props.component.as_str()))
+    }
+
+    fn original<'s>(&'s self, name: &'s str) -> &'s str {
+        self.imports.get(name).map_or(name, String::as_str)
+    }
+
+    fn component(&mut self, name: &str, params: &a::FormalParameters<'_>) {
         if let Some(a::BindingPattern::ObjectPattern(props)) = params.items.first().map(|param| &param.pattern) {
-            self.props.insert(props.span.start);
+            let component = name.to_owned();
+            self.components.entry(props.span.start).or_insert(Props {
+                component,
+                ..Default::default()
+            });
         }
     }
 }
@@ -198,7 +275,47 @@ impl<'a> Visit<'a> for Reads {
     fn visit_static_member_expression(&mut self, it: &a::StaticMemberExpression<'a>) {
         self.names
             .push(((it.span.start, it.span.end), it.property.name.to_string()));
+        self.called.insert(it.property.name.to_string());
         walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_identifier_reference(&mut self, it: &a::IdentifierReference<'a>) {
+        self.called.insert(it.name.to_string());
+    }
+
+    /// `<Heading />` is no other use of `Heading`.
+    fn visit_jsx_element_name(&mut self, _: &a::JSXElementName<'a>) {}
+
+    fn visit_import_specifier(&mut self, it: &a::ImportSpecifier<'a>) {
+        let (name, local) = (it.imported.name(), it.local.name.as_str());
+        if name != local {
+            self.imports.insert(local.to_owned(), name.to_string());
+        }
+    }
+
+    fn visit_import_default_specifier(&mut self, it: &a::ImportDefaultSpecifier<'a>) {
+        self.imports.insert(it.local.name.to_string(), "default".into());
+    }
+
+    /// Another name can be called anywhere.
+    fn visit_export_specifier(&mut self, it: &a::ExportSpecifier<'a>) {
+        let (name, exported) = (it.local.name(), it.exported.name());
+        if name != exported {
+            self.called.insert(name.to_string());
+        }
+    }
+
+    fn visit_export_default_declaration(&mut self, it: &a::ExportDefaultDeclaration<'a>) {
+        match &it.declaration {
+            a::ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                self.component("default", &function.params);
+            }
+            a::ExportDefaultDeclarationKind::ArrowFunctionExpression(function) => {
+                self.component("default", &function.params);
+            }
+            _ => {}
+        }
+        walk::walk_export_default_declaration(self, it);
     }
 
     fn visit_computed_member_expression(&mut self, it: &a::ComputedMemberExpression<'a>) {
@@ -217,24 +334,27 @@ impl<'a> Visit<'a> for Reads {
     }
 
     fn visit_object_pattern(&mut self, it: &a::ObjectPattern<'a>) {
-        if !self.props.contains(&it.span.start) {
-            self.any |= it.rest.is_some();
-            for property in &it.properties {
-                match property.key.static_name() {
-                    Some(name) => {
-                        let name = name.as_str().map(str::to_owned);
-                        self.names.extend(name.map(|name| ((it.span.start, it.span.end), name)));
-                    }
-                    None => self.any = true,
-                }
+        let mut names = Vec::new();
+        let mut any = it.rest.is_some();
+        for property in &it.properties {
+            match property.key.static_name() {
+                Some(name) => names.extend(name.as_str().map(str::to_owned)),
+                None => any = true,
             }
+        }
+        if let Some(props) = self.components.get_mut(&it.span.start) {
+            (props.names, props.any) = (names, any);
+        } else {
+            self.any |= any;
+            let at = (it.span.start, it.span.end);
+            self.names.extend(names.into_iter().map(|name| (at, name)));
         }
         walk::walk_object_pattern(self, it);
     }
 
     fn visit_function(&mut self, it: &a::Function<'a>, flags: ScopeFlags) {
-        if it.id.as_ref().is_none_or(|id| is_component(&id.name)) {
-            self.component(&it.params);
+        if let Some(id) = it.id.as_ref().filter(|id| is_component(&id.name)) {
+            self.component(&id.name, &it.params);
         }
         walk::walk_function(self, it, flags);
     }
@@ -244,7 +364,7 @@ impl<'a> Visit<'a> for Reads {
             (&it.id, &it.init)
             && is_component(&id.name)
         {
-            self.component(&function.params);
+            self.component(&id.name, &function.params);
         }
         walk::walk_variable_declarator(self, it);
     }
@@ -267,12 +387,17 @@ impl<'a> Visit<'a> for Reads {
         walk::walk_for_in_statement(self, it);
     }
 
-    /// `Object.values(TEXTS)`, `JSON.stringify(TEXTS)`.
+    /// `Object.values(TEXTS)`, `JSON.stringify(TEXTS)`, `format(TEXTS)`.
     fn visit_call_expression(&mut self, it: &a::CallExpression<'a>) {
         if let a::Expression::StaticMemberExpression(method) = &it.callee
             && let a::Expression::Identifier(object) = &method.object
         {
             self.any |= matches!(object.name.as_str(), "Object" | "JSON");
+        }
+        for argument in it.arguments.iter().filter_map(|argument| argument.as_expression()) {
+            if let a::Expression::Identifier(id) = argument.get_inner_expression() {
+                self.given.insert(id.name.to_string());
+            }
         }
         walk::walk_call_expression(self, it);
     }

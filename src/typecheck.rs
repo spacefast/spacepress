@@ -65,8 +65,17 @@ impl std::fmt::Display for TypeDiagnostic {
 
 /// Type-checks `project` as `built` compiled it.
 pub fn check(project: &Path, built: &Built) -> Report {
+    check_with(project, built, None)
+}
+
+/// The same with another text for a file of the project, which stays as it is on disk.
+pub fn check_with(project: &Path, built: &Built, changed: Option<(&Path, &str)>) -> Report {
     let project = normalize_fs_path(project);
-    let overlay = Overlay::new(&project, built);
+    let mut overlay = Overlay::new(&project, built);
+    if let Some((file, text)) = changed {
+        let key = overlay.key(&normalize_fs_path(file));
+        overlay.files.insert(key, text.to_owned().into());
+    }
     let roots = root_files(&project, &built.layout, &overlay);
     let browser_files: BTreeMap<_, _> = built
         .browser_files

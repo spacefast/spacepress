@@ -164,7 +164,8 @@ For a new `table()` or custom `collection()`, anyone can read by default.
 Creating, updating, and deleting records require an editor. The restore rule
 inherits the delete rule. Only the system can purge records by default.
 For native WordPress posts and pages, the user's WordPress capabilities
-still apply.
+for that post type still apply to creating, changing and deleting them,
+also through SpacePress's API and in actions.
 
 Choose a rule for each operation you need to change.
 

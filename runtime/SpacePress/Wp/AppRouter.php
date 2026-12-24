@@ -721,6 +721,9 @@ final class AppRouter {
 			}
 			return;
 		}
+		if ( is_robots() || is_trackback() || is_favicon() ) {
+			return;
+		}
 		$path = $this->path();
 		if ( null === $path || $this->reserved( $path ) ) {
 			return;
@@ -1393,7 +1396,9 @@ final class AppRouter {
 	/** Whether an unrouted 404 at `$path` may use the short shared edge cache. */
 	private function shareable_unrouted_miss( string $path ): bool {
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		// A hidden record's 404 is never shared: it can become visible without a save. Nor is any other then, or the headers would tell them apart.
 		if ( $this->rewritten_miss
+			|| Listings::ruling()
 			|| null !== $this->plugin->schema->locales()
 			|| ! RoutePlan::requestAllowsSharing( $this->plugin )
 			|| \SpacePress\Render\Forms::marked()
@@ -1418,10 +1423,7 @@ final class AppRouter {
 			return false;
 		}
 		$types = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
-		$there = array() === $types ? null : get_page_by_path( $trimmed, OBJECT, $types );
-
-		// A published record its rule hides from visitors gets the headers of an address with nothing at it.
-		return null === $there || ( 'publish' === $there->post_status && ! Listings::admits( $there, $viewer ) );
+		return array() === $types || null === get_page_by_path( $trimmed, OBJECT, $types );
 	}
 
 	/** Core purges the canonical address when a public post is published or moves here. */

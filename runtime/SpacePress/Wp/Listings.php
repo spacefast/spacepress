@@ -159,6 +159,11 @@ final class Listings {
 		return 'anyone' !== ( $rule['role'] ?? null ) && true !== ( $rule['allow'] ?? null );
 	}
 
+	/** Whether any kind of this site has a read rule that can hide a record. */
+	public static function ruling(): bool {
+		return array() !== self::$kinds;
+	}
+
 	/** Whether a query made now is part of what a visitor is shown. */
 	private static function rendering(): bool {
 		// WordPress stores the embed it builds in `pre_oembed_result` for every visitor: embed() decides.
@@ -460,7 +465,8 @@ final class Listings {
 
 	/** `pre_get_comments`: WordPress caches comments by the query's arguments, so the condition joins them. */
 	public static function comments( \WP_Comment_Query $query ): void {
-		$sql = self::on( $GLOBALS['wpdb']->comments, true === ( $query->query_vars[ self::VISIBLE ] ?? null ) );
+		$asked = true === ( $query->query_vars[ self::VISIBLE ] ?? null );
+		$sql   = self::on( $GLOBALS['wpdb']->comments, $asked );
 		if ( '' !== $sql ) {
 			$query->query_vars['cache_domain'] = ( $query->query_vars['cache_domain'] ?? 'core' ) . ':' . md5( $sql . wp_cache_get_last_changed( 'posts' ) );
 		}

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -216,12 +216,36 @@ test('a package alias leaves an app\'s own function called require alone', async
   assert.match(loader, /require\("gate"\)/);
 });
 
-test('CSS a document writes for itself is named in the report when it is left out', async (t) => {
+test('CSS a document writes for itself moves to the site, or is named in the report', async (t) => {
   const helper = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const sheet = (css) => <style dangerouslySetInnerHTML={{ __html: css }} />; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [sheet("p { color: red }")] }; } }' });
   assert.match(helper.notes.map(({ reason }) => reason).join('\n'), /the CSS in this <style> was left out/);
   const state = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': 'import Document from "next/document"; const css = "#__next { display: flex }"; export default class D extends Document { static async getInitialProps({ renderPage }) { const page = await renderPage(); return { ...page, styles: [<style dangerouslySetInnerHTML={{ __html: css }} />] }; } }' });
   assert.equal(reasons(state), '');
-  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /_document\.js:1 the CSS in this <style> was left out/);
+  assert.doesNotMatch(state.notes.map(({ reason }) => reason).join('\n'), /was left out/);
+  assert.match(state.files.get('sp/app/document.css'), /^#__next \{ display: flex \}$/m);
+  // It applies where it did, and only when the document really prints it.
+  const css = async (code, more = '') => { const made = await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'pages/_document.js': `import Document from "next/document"; ${more} export default class D extends Document { static async getInitialProps(ctx) { const page = await Document.getInitialProps(ctx); ${code} } }` }); return [made.files.get('sp/app/document.css'), made.notes.some(({ reason }) => /the CSS in this <style> was left out/.test(reason))]; };
+  const style = (attributes = '') => `<style ${attributes} dangerouslySetInnerHTML={{ __html: "nav { display: none }" }} />`;
+  const print = await css(`return { ...page, styles: <>{page.styles}${style('media="print"')}</> };`);
+  assert.match(print[0], /@media print \{\nnav \{ display: none \}\n\}/);
+  assert.equal(print[1], false);
+  assert.match((await css(`try { return { ...page, styles: [page.styles, ${style('nonce="a"')}] }; } finally { done(); }`, 'const done = () => {};'))[0], /^nav \{ display: none \}$/m);
+  // The last rule wins, so they keep the order the document returns them in.
+  const [ordered] = await css(`const show = <style dangerouslySetInnerHTML={{ __html: "nav { display: block }" }} />; const hide = ${style()}; return { ...page, styles: [hide, show] };`);
+  assert.ok(ordered.indexOf('nav { display: none }') >= 0 && ordered.indexOf('nav { display: none }') < ordered.indexOf('nav { display: block }'), ordered);
+  // The build would look for a file of the site on disk.
+  for (const [address, kept] of [['/theme.css', false], ['https://fonts.example/a.css', true]]) {
+    const [text, noted] = await css(`return { ...page, styles: <style dangerouslySetInnerHTML={{ __html: "@import url('${address}');" }} /> };`);
+    assert.deepEqual([text.includes(address), noted], [kept, !kept], address);
+  }
+  for (const [code, more] of [
+    ['return page;', `function Unused() { return ${style()}; }`], [`if (ctx.query.print) return { ...page, styles: ${style()} }; return page;`],
+    [`return { styles: ${style()}, ...page };`], [`return { ...page, styles: ctx.query.print && ${style()} };`], [`return { ...page, styles: ${style('media={ctx.query.media}')} };`], [`return { ...page, styles: ${style('{...ctx.query}')} };`],
+  ]) {
+    const [text, noted] = await css(code, more);
+    assert.doesNotMatch(text, /nav \{/, code);
+    assert.equal(noted, true, code);
+  }
 });
 
 test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
@@ -580,7 +604,9 @@ test('a Markdown page keeps its front matter and _app\'s stylesheet, or is refus
   const files = { 'next.config.mjs': 'export default { pageExtensions: ["tsx", "ts", "js", "md", "mdx"] };', 'styles/site.css': 'p { color: red; }', 'pages/_app.js': 'import "../styles/site.css"; export default function App({ Component, pageProps }) { return <Component {...pageProps} />; }', 'pages/index.md': '---\ntitle: "Hi there"\n---\n\n# Hi\n' };
   const state = await pagesApp(t, files);
   assert.deepEqual(state.blocks, []);
-  assert.equal(state.files.get('sp/app/page.md'), '---\ntitle: "Hi there"\n---\n\n# Hi\n');
+  // Next.js never showed this title. SpacePress would print it above the page's own heading.
+  assert.equal(state.files.get('sp/app/page.md'), '---\n---\n\n# Hi\n');
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /title is now its heading, "Hi"/);
   assert.match(state.files.get('sp/app/layout.tsx'), /import "\.\.\/components\/styles\/site\.css";/);
   assert.match(reasons(await pagesApp(t, { ...files, 'pages/_app.js': 'export default function App({ Component, pageProps }) { return <main><nav>Menu</nav><Component {...pageProps} /></main>; }' })), /shown inside _app/);
 });
@@ -1412,6 +1438,66 @@ test('every way to read a public Vite variable is renamed or refused', async (t)
   for (const [value, before] of [['env.VITE_A', 'const env = import.meta.env;'], ['m.env.VITE_A', 'const m = import.meta;'], ['VITE_A', 'const { VITE_A } = import.meta.env;']]) assert.match((await route(value, before)).reasons, /read each environment variable by its own name/, before);
 });
 
+test('islands with links load the router, and a page keeps the margin browsers give it', async (t) => {
+  const link = { 'app/page.tsx': '"use client"; import Link from "next/link"; export default function Page() { return <Link href="/a">a</Link>; }' };
+  const moves = (state) => [...state.files].filter(([file, text]) => file.startsWith('sp/components/islands/') && /export const islandRouter = true;/.test(text)).length;
+  assert.equal(moves(plan(await app(t, link))), 1);
+  assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
+  // Browser code imports this stylesheet, so it comes before the site's own.
+  const margin = async (css, name = 'page.css', want = 'margin: revert-layer') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes(want);
+  for (const reset of ['* { box-sizing: border-box; margin: 0; }', ':where(*) { margin: 0 }', '@import "x.css"; *, p { margin-block: 0; margin-inline: 0; }']) assert.equal(await margin(reset), false, reset);
+  for (const other of ['body { color: red; }', '/* * { margin: 0 } */ p { margin: 0; }', '@media print { * { margin: 0 } }', '.card { * { margin: 0 } }', '* { scroll-margin: 0; }', '* { margin-bottom: 0; }']) assert.equal(await margin(other), true, other);
+  assert.equal(await margin('* { margin: 0; }', 'unused.css'), true);
+  // Browsers' margin comes back on the axis the styles leave alone.
+  assert.equal(await margin('* { margin-block: 0; }', 'page.css', ':where(body) { margin-inline: revert-layer; }'), true);
+});
+
+test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
+  const files = { 'app/layout.tsx': `import "./globals.css"; ${layout}`, 'app/globals.css': '@tailwind base;\nbody { color: red; }', 'app/page.tsx': page };
+  const without = plan(await app(t, files));
+  assert.ok(!without.tailwind);
+  assert.match(without.notes.map(({ reason }) => reason).join(), /a PostCSS config/);
+  // Tailwind's own files hold the same lines, and the package is no longer installed.
+  const imported = plan(await app(t, { ...files, 'app/globals.css': '@import "tailwindcss/base";\n@import "tailwindcss/utilities.css";\nbody { color: red; }' }));
+  const sheets = [...imported.files].filter(([name]) => name.endsWith('.css')).map(([, text]) => String(text)).join('\n');
+  assert.ok(!imported.tailwind);
+  assert.match(sheets, /body \{ color: red; \}/);
+  assert.doesNotMatch(sheets, /tailwindcss/);
+  const config = 'module.exports = { plugins: { tailwindcss: {} } };';
+  assert.ok(plan(await app(t, { ...files, 'postcss.config.js': config })).tailwind);
+  // In a workspace, Next.js finds the one in a folder above the app.
+  const workspace = await app(t, { 'postcss.config.js': config });
+  await cp(await app(t, files), join(workspace, 'apps/web'), { recursive: true });
+  assert.ok(plan(join(workspace, 'apps/web')).tailwind);
+  // Next.js reads one in src/ only when it runs there.
+  const inSrc = async (dev) => { const root = await app(t, { 'src/app/layout.tsx': files['app/layout.tsx'], 'src/app/globals.css': files['app/globals.css'], 'src/app/page.tsx': page, 'src/postcss.config.js': config, 'package.json': JSON.stringify({ name: 'demo', scripts: { dev }, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } }) }); await rm(join(root, 'app'), { recursive: true, force: true }); return Boolean(plan(root).tailwind); };
+  assert.deepEqual([await inSrc('next dev src'), await inSrc('next dev')], [true, false]);
+});
+
+test('a Markdown page with its own heading gets no second one from its front matter', async (t) => {
+  const page = async (body) => (await pagesApp(t, { 'next.config.mjs': 'export default { pageExtensions: ["js", "md"] };', 'pages/index.md': `---\ntitle: From the file\ndescription: About\n---\n\n${body}\n` })).files.get('sp/app/page.md');
+  assert.equal(await page('# Own #\n\nText'), '---\ndescription: "About"\n---\n\n# Own #\n\nText\n');
+  assert.match(await page('Text\n\n# Later'), /^title: "From the file"$/m);
+  assert.match(await page('# From the file'), /^title: "From the file"$/m);
+});
+
+test('app/icon.ico becomes the icon SpacePress reads', async (t) => {
+  const { copies } = plan(await app(t, { 'app/icon.ico': 'x', 'app/page.tsx': page }));
+  assert.equal(copies.get('sp/app/favicon.ico'), 'app/icon.ico');
+  const both = plan(await app(t, { 'app/icon.ico': 'x', 'app/favicon.ico': 'y', 'app/page.tsx': page }));
+  assert.equal(both.copies.get('sp/app/favicon.ico'), 'app/favicon.ico');
+  assert.match(both.notes.map(({ reason }) => reason).join(), /also has favicon\.ico/);
+});
+
+test('a handler reads its cookies back as a list', async () => {
+  const { answer } = await import('../lib/import/files/next-api.js');
+  const request = { query: { entries: () => [], getAll: () => [] }, params: {}, headers: {}, url: '/', method: 'GET', body: '' };
+  const seen = {};
+  const sent = JSON.parse(await answer((_req, res) => { seen.none = res.getHeader('Set-Cookie'); res.setHeader('Set-Cookie', 'a=1'); res.setHeader('X-One', 'b'); seen.one = res.getHeader('set-cookie'); seen.all = res.getHeaders(); res.end(); }, request, []));
+  assert.deepEqual(seen, { none: undefined, one: ['a=1'], all: { 'set-cookie': ['a=1'], 'x-one': 'b' } });
+  assert.equal(sent.headers['set-cookie'], 'a=1');
+});
+
 test('the config Next.js reads is the one that is checked', async (t) => {
   const manifest = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
   const rules = 'module.exports = { async headers() { return []; } };';
@@ -1507,7 +1593,7 @@ test('Tailwind stays installed only for the plugins that load it', async (t) => 
   const files = (peer) => ({
     'package.json': JSON.stringify({ name: 'demo', dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' }, devDependencies: { tailwindcss: '^3.4.0', '@tailwindcss/aspect-ratio': '^0.4.0' } }),
     'node_modules/@tailwindcss/aspect-ratio/package.json': JSON.stringify(peer ? { peerDependencies: { tailwindcss: '>=3' } } : {}),
-    'tailwind.config.js': 'module.exports = { content: ["./app/**/*.tsx"], plugins: [require("@tailwindcss/aspect-ratio")] };',
+    'tailwind.config.js': 'module.exports = { content: ["./app/**/*.tsx"], plugins: [require("@tailwindcss/aspect-ratio")] };', 'postcss.config.js': 'module.exports = { plugins: { tailwindcss: {} } };',
     'app/globals.css': '@tailwind base;\n@tailwind utilities;\n', 'app/page.tsx': page, 'app/layout.tsx': `import "./globals.css"; ${layout}`,
   });
   for (const [peer, expected] of [[true, '^4'], [false, undefined]]) {

@@ -26,6 +26,11 @@ final class Navigation {
 		return self::$used;
 	}
 
+	/** Whether this page loads the module, which also removes a form's one-use flash marker from the address bar. */
+	private static function loads(): bool {
+		return self::$used || Forms::marked();
+	}
+
 	public static function reset(): void {
 		self::$used = false;
 	}
@@ -43,7 +48,20 @@ final class Navigation {
 			$value = preg_match( '/(?:^|\s)' . $name . '=(["\'])(.*?)\1/', $language, $m ) === 1 ? $m[2] : '';
 			$data .= ' data-sp-' . $name . '="' . esc_attr( html_entity_decode( $value, ENT_QUOTES ) ) . '"';
 		}
+		// The scripts of the React islands on this page, for a page shown without loading a new document. A
+		// page with no link of its own can be reached by one, so this doesn't ask whether it has any.
+		$islands = null !== $language ? \SpacePress\Islands::reactScripts() : array();
+		$data   .= array() === $islands ? '' : ' data-sp-islands="' . esc_attr( implode( ' ', $islands ) ) . '"';
 		return '<div class="' . esc_attr( $class ) . '"' . $data . ' data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
+	}
+
+	/**
+	 * Printed after the region on a page that can navigate. WordPress reads the interactive elements of a
+	 * page in order, so by the time this one starts it has read the region, and React may draw in it
+	 * (client/router.js, @spacepress/frontend).
+	 */
+	public static function ready(): string {
+		return self::loads() ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready"></span>' . "\n" : '';
 	}
 
 	/**
@@ -52,10 +70,11 @@ final class Navigation {
 	 * processor seeds `core/router`'s `state.url`, enqueues the navigation animation styles and
 	 * prints the loading bar in the footer, as on a block theme's page. The page's HTML is final
 	 * already (compiled components print their own values), so it is not processed again.
+	 *
+	 * @param list<string> $search the query names the app's pages declare
 	 */
-	public static function enqueue( string $url ): void {
-		// The module also removes a form's one-use flash marker from the address bar.
-		if ( ( ! self::$used && ! Forms::marked() ) || ! function_exists( 'wp_register_script_module' ) ) {
+	public static function enqueue( string $url, array $search = array() ): void {
+		if ( ! self::loads() || ! function_exists( 'wp_register_script_module' ) ) {
 			return;
 		}
 		wp_register_script_module(
@@ -81,6 +100,8 @@ final class Navigation {
 				'failed'    => __( 'Something went wrong sending this form. Reload the page to see whether it went through.' ),
 				// And when another form on the page was sent after it, whose answer is the one shown.
 				'overtaken' => __( 'Another form on this page was sent after this one, and its result is the one shown.' ),
+				// An island's `sp:navigate` shows an address in place only when its query has no other name.
+				'search'    => $search,
 			)
 		);
 		wp_interactivity_process_directives( self::region() . '</div>' );

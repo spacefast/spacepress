@@ -245,6 +245,62 @@ cases.backAtRouter = async (page) => {
   await settled(page);
   return at(page);
 };
+/** Does `act` in the page at the moment an island on /alone is started, before React has taken over its HTML. */
+const atStart = async (page, act) => {
+  await open(page, "/words/");
+  await page.evaluate((code) => new Promise((resolve) => {
+    new MutationObserver((_, observer) => {
+      window.button = document.querySelector("#count");
+      window.island = window.button?.closest("[data-sp-react-island]");
+      if (window.island?.dataset.spHydrated !== "1") return;
+      observer.disconnect();
+      queueMicrotask(() => { new Function(code)(); resolve(); });
+    }).observe(document, { childList: true, subtree: true, attributes: true });
+    document.querySelector("#to-alone").click();
+  }), act);
+};
+// Its page is left again: the other page is whole, and its islands work.
+cases.backAtStart = async (page) => {
+  await atStart(page, "history.back()");
+  await heading(page, "Words");
+  await settled(page);
+  await page.click("#to-alone");
+  await page.waitForFunction(() => document.querySelector("#count")?.closest("[data-sp-react-island]").dataset.spHydrated === "1");
+  await settledFrames(page);
+  await page.click("#count");
+  await page.waitForFunction(() => document.querySelector("#count").textContent === "first 1");
+  return page.evaluate(() => [location.pathname, window.mark]);
+};
+// It gets new props: they are shown in the server's own elements, which can hold what a visitor typed.
+cases.propsAtStart = async (page) => {
+  await atStart(page, 'island.dataset.spProps = JSON.stringify({ ...JSON.parse(island.dataset.spProps), name: "new" })');
+  await page.waitForFunction(() => document.querySelector("#count").textContent === "new 0");
+  return page.evaluate(() => window.button.isConnected);
+};
+// It is taken out of the page and put back.
+cases.movedAtStart = async (page) => {
+  await atStart(page, "const { parentNode, nextSibling } = island; island.remove(); queueMicrotask(() => parentNode.insertBefore(island, nextSibling))");
+  await settledFrames(page);
+  await page.click("#count");
+  await page.waitForFunction(() => document.querySelector("#count").textContent === "first 1");
+  return page.evaluate(() => window.button.isConnected);
+};
+// It throws, and gets another try with new props.
+cases.throwsAtStart = async (page) => {
+  await open(page, "/alone/");
+  await page.evaluate(async () => {
+    window.addEventListener("error", (event) => { window.thrown = event.message; event.preventDefault(); });
+    const html = new DOMParser().parseFromString(await (await fetch("/alone/")).text(), "text/html");
+    window.island = document.importNode(html.querySelector("#count").closest("[data-sp-react-island]"), true);
+    window.props = island.dataset.spProps;
+    island.dataset.spProps = JSON.stringify({ name: "third" });
+    document.body.append(island);
+  });
+  await page.waitForFunction(() => window.thrown && !island.querySelector("#count"));
+  await page.evaluate(() => { island.dataset.spProps = window.props; });
+  await page.waitForFunction(() => island.querySelector("#count")?.textContent === "first 0", null, { timeout: 2000 });
+  return page.evaluate(() => /undefined/.test(window.thrown));
+};
 cases.acts = async (page) => {
   const seen = {};
   const count = async (name) => (await fetch(`${url}/?acts=${name}`)).json();

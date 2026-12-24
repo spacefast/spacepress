@@ -643,13 +643,15 @@ function Guest({ guest, tree }) {
   return ready ? createPortal(createElement(GuestBoundary, { tree }), el) : null;
 }
 
+function report(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
+
 // Each island used to be its own root. One that throws must still leave the others on the page, and
 // gets another try when its props change.
 class GuestBoundary extends Component {
   constructor(props) { super(props); this.state = { failed: false, tree: props.tree }; }
   static getDerivedStateFromProps({ tree }, state) { return tree === state.tree ? null : { failed: false, tree }; }
   static getDerivedStateFromError() { return { failed: true }; }
-  componentDidCatch(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
+  componentDidCatch(error) { report(error); }
   render() { return this.state.failed ? null : this.props.tree; }
 }
 
@@ -776,7 +778,21 @@ function expected(at) {
   return Date.now() - since.get(at) < WAIT;
 }
 
+// React takes over the server's HTML after hydrateRoot() returns. Until this has run, new props or an unmount
+// would make it drop that HTML and report an error, so they wait.
+function Started({ run, children }) {
+  useEffect(() => { queueMicrotask(run); }, [run]);
+  return children;
+}
+const leaving = new WeakMap();
+function stop(el, state) {
+  if (state.starting && !el.isConnected) { leaving.set(el, state); return; }
+  leaving.delete(el);
+  state.root?.unmount();
+}
+
 function render(el, state) {
+  if (state.starting) return;
   if (!state.root) {
     if (!readable(el)) { waiting.add(el); return; }
     const host = findHost(el);
@@ -809,10 +825,20 @@ function render(el, state) {
   }
   const tree = createElement(state.island.component, props);
   if (adopt) {
-    state.root = hydrateRoot(el, tree);
+    state.starting = true;
+    state.run = () => {
+      if (!state.starting) return;
+      state.starting = false;
+      if (leaving.get(el) === state) stop(el, state);
+      else if (roots.get(el) === state) render(el, state);
+    };
+    // One that throws never gets there, and one that waits for data may not for long.
+    const onUncaughtError = (error) => { report(error); queueMicrotask(state.run); };
+    setTimeout(state.run, WAIT);
+    state.root = hydrateRoot(el, createElement(Started, { run: state.run }, tree), { onUncaughtError });
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
-    state.root.render(tree);
+    state.root.render(state.run ? createElement(Started, { run: state.run }, tree) : tree);
   }
   state.props = spProps;
   state.children = spHasChildren;
@@ -871,11 +897,22 @@ function update(el) {
     }
     roots.delete(el);
     current.cancel?.();
-    current.root?.unmount();
+    stop(el, current);
     delete el.dataset.spScheduled;
     delete el.dataset.spHydrated;
   }
   if (!island) return;
+  const before = leaving.get(el);
+  if (before) {
+    // It is back in the page before React had started it.
+    leaving.delete(el);
+    if (before.island === island) {
+      roots.set(el, before);
+      el.dataset.spScheduled = el.dataset.spHydrated = "1";
+      return;
+    }
+    before.root.unmount();
+  }
   const listeners = new Set();
   const state = { island, policy, guests: none, owner: null, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
   roots.set(el, state);

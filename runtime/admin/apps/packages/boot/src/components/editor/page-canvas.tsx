@@ -241,14 +241,14 @@ export function PageNavigation( { page, site, pageStyles, body, deck, canvas, ch
 			{ revisions && hasStyles && <IconButton variant="minimal" tone="neutral" icon={ styles }
 				label={ __( 'Use page styles', 'spacepress-admin' ) }
 				aria-pressed={ styled } onClick={ () => void toggle( CANVAS_PREFERENCES, 'pageStyles' ) } /> }
-			{ page && body && ! canvas.fixed && <SectionFocus key={ page.postId } body={ body } deck={ deck }
+			{ page && body && ! canvas.fixed && <SectionFocus key={ `focus-${ page.postId }` } body={ body } deck={ deck }
 				initial={ page.block } design={ canvas.mode === 'design' } /> }
 			{ canvas.mode === 'design' && <>
 				{ body && <ComponentLibrary layout={ site?.layout } styles={ pageStyles } /> }
 				<BlockPlacement />
 			</> }
 			{ site?.canCopyPage && <NewFromPage postId={ site.postId } postType={ site.postType } /> }
-			{ site?.versionId && <RevisionVersions key={ site.postId } postId={ site.postId } current={ site.versionId } /> }
+			{ site?.versionId && <RevisionVersions key={ `versions-${ site.postId }` } postId={ site.postId } current={ site.versionId } /> }
 			{ ( page?.history || canvas.fixed ) && <PostLastRevision /> }
 		</nav>
 	);

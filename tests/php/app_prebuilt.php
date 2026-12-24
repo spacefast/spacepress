@@ -421,6 +421,10 @@ $rows = array();
 for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
 	$rows[] = array( 'title' => "Page $i", 'slug' => "page-$i", 'status' => 'published' );
 }
+// Together these addresses are longer than Action Scheduler lets one action's arguments be.
+for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
+	$rows[] = array( 'title' => "Long $i", 'slug' => str_repeat( 'long-', 32 ) . $i, 'status' => 'published' );
+}
 $added = \SpacePress\db()->insert( 'notes', $rows, true );
 \SpacePress\Wp\Purges::flush();
 $site->actAs( null );
@@ -435,7 +439,7 @@ $drain();
 $out['revoked batch'] = is_link( "$cold/c" );
 \SpacePress\Render\Prebuilt::build();
 // Withdraw an article already staged in the first batch, before the next one activates it.
-$staged = glob( "$cold/v/*/notes/page-*/index.html" );
+$staged = glob( "$cold/v/*/notes/long-*/index.html" );
 $slug   = basename( dirname( $staged[1] ) );
 $ids    = array_column( $added, 'id', 'slug' );
 wp_set_current_user( 1 );

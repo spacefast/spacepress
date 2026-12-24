@@ -790,7 +790,8 @@ final class Prebuilt {
 	 * write their files. More than BATCH paths continue in another action.
 	 *
 	 * @param list<string> $paths
-	 * @param ?array{scope: string, began: float} $continuation A full build's next batch.
+	 * @param ?array{scope: string, began: float, after: string} $continuation A full build's next batch: the paths after the
+	 *        last one built. All of their names can be more than one action's arguments hold ({@see QUEUED}).
 	 */
 	public static function build( array $paths = array(), ?array $continuation = null ): void {
 		$plugin = self::$plugin;
@@ -798,6 +799,7 @@ final class Prebuilt {
 			return;
 		}
 		$all   = array() === $paths || null !== $continuation;
+		$after = $continuation['after'] ?? '';
 		$began = $continuation['began'] ?? microtime( true );
 		$fence = \SpacePress\Wp\NginxStatic::fenceToken();
 		// A continuation may run after a deploy, a host generation switch or revocation.
@@ -813,10 +815,13 @@ final class Prebuilt {
 			);
 		}
 		$listed = array_column( self::list_urls( $plugin )['urls'], 'path' );
-		if ( array() === $paths ) {
-			self::sweep();
-			self::prune( $listed );
-			$paths = $listed;
+		if ( $all ) {
+			if ( '' === $after ) {
+				self::sweep();
+				self::prune( $listed );
+			}
+			sort( $listed, SORT_STRING );
+			$paths = array_values( array_filter( $listed, static fn ( string $path ): bool => strcmp( $path, $after ) > 0 ) );
 		} else {
 			// A path no longer listed (an unpublished item, a value staticParams dropped) loses
 			// its files and is not built again.
@@ -845,7 +850,7 @@ final class Prebuilt {
 		// could publish an unfinished mirror or mark a failed build complete.
 		$rest = array_slice( $paths, self::BATCH );
 		if ( array() !== $rest ) {
-			$args = $all ? array( $rest, $continuation ) : array( $rest );
+			$args = $all ? array( array(), $continuation + array( 'after' => $paths[ self::BATCH - 1 ] ) ) : array( $rest );
 			if ( ! as_enqueue_async_action( self::ACTION, $args, 'spacepress' ) ) {
 				self::save_schedule( 'failed', 60 );
 			}

@@ -905,10 +905,11 @@ pub(crate) fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
     (1..=max_day).contains(&d).then_some((y, mo, d))
 }
 
+const MIN_MS: i64 = -62_167_219_200_000;
+const MAX_MS: i64 = 253_402_300_799_999;
+
 /// Epoch ms or ISO-8601 timestamp matching PHP `Schema::timestamp()` (four-digit UTC year `0000..=9999`).
 pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
-    const MIN_MS: i64 = -62_167_219_200_000;
-    const MAX_MS: i64 = 253_402_300_799_999;
     if let Some(n) = value.as_number() {
         if let Some(i) = n.as_i64() {
             return (MIN_MS..=MAX_MS).contains(&i);
@@ -917,23 +918,25 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
             .as_f64()
             .is_some_and(|f| f.is_finite() && f.fract() == 0.0 && f >= MIN_MS as f64 && f <= MAX_MS as f64);
     }
-    let Some(s) = value.as_str() else { return false };
+    value.as_str().is_some_and(|s| timestamp_ms(s).is_some())
+}
+
+/// The epoch milliseconds of an ISO-8601 timestamp [`is_valid_timestamp`] accepts.
+pub(crate) fn timestamp_ms(s: &str) -> Option<i64> {
     if !s.is_ascii() {
-        return false;
+        return None;
     }
     let bytes = s.as_bytes();
     if bytes.len() < 10 {
-        return false;
+        return None;
     }
-    let Some((y, mo, d)) = parse_date(&s[..10]) else {
-        return false;
-    };
+    let (y, mo, d) = parse_date(&s[..10])?;
     let day_ms = crate::num::days_from_civil(y, mo, d) * 86_400_000;
     if bytes.len() == 10 {
-        return (MIN_MS..=MAX_MS).contains(&day_ms);
+        return (MIN_MS..=MAX_MS).contains(&day_ms).then_some(day_ms);
     }
     if bytes[10] != b'T' {
-        return false;
+        return None;
     }
     let rest = &s[11..];
     let rb = rest.as_bytes();
@@ -944,29 +947,29 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
         || !rb[3].is_ascii_digit()
         || !rb[4].is_ascii_digit()
     {
-        return false;
+        return None;
     }
     let Ok(hh) = rest[0..2].parse::<i64>() else {
-        return false;
+        return None;
     };
     let Ok(mm) = rest[3..5].parse::<i64>() else {
-        return false;
+        return None;
     };
     if hh > 23 || mm > 59 {
-        return false;
+        return None;
     }
     let mut pos = 5;
     let mut ss: i64 = 0;
     let mut ms: i64 = 0;
     if rb.get(pos) == Some(&b':') {
         if pos + 3 > rb.len() || !rb[pos + 1].is_ascii_digit() || !rb[pos + 2].is_ascii_digit() {
-            return false;
+            return None;
         }
         let Ok(parsed_ss) = rest[pos + 1..pos + 3].parse::<i64>() else {
-            return false;
+            return None;
         };
         if parsed_ss > 59 {
-            return false;
+            return None;
         }
         ss = parsed_ss;
         pos += 3;
@@ -977,7 +980,7 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
                 pos += 1;
             }
             if pos == frac_start {
-                return false;
+                return None;
             }
             let frac = &rb[frac_start..pos];
             let d0 = i64::from(frac[0] - b'0');
@@ -994,24 +997,24 @@ pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
                 || !rb[pos + 4].is_ascii_digit()
                 || !rb[pos + 5].is_ascii_digit()
             {
-                return false;
+                return None;
             }
             let Ok(oh) = rest[pos + 1..pos + 3].parse::<i64>() else {
-                return false;
+                return None;
             };
             let Ok(om) = rest[pos + 4..pos + 6].parse::<i64>() else {
-                return false;
+                return None;
             };
             if oh > 23 || om > 59 {
-                return false;
+                return None;
             }
             let total = (oh * 60 + om) * 60_000;
             if sign == b'+' { total } else { -total }
         }
-        _ => return false,
+        _ => return None,
     };
     let utc_ms = day_ms + (hh * 3600 + mm * 60 + ss) * 1000 + ms - offset_ms;
-    (MIN_MS..=MAX_MS).contains(&utc_ms)
+    (MIN_MS..=MAX_MS).contains(&utc_ms).then_some(utc_ms)
 }
 
 fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {

@@ -552,6 +552,15 @@ const DATE_NOW: &str = "1970-01-01";
 
 fn sql_default(col: &Column) -> Json {
     match &col.default {
+        // MySQL refuses a default longer than its column. A timestamp is CHAR(24), so one written with an
+        // offset or more than three decimals gets the UTC form the runtime stores for it.
+        Some(DefaultKind::Value(Json::String(s)))
+            if col.ty == crate::schema::ColType::Timestamp && s.len() > TIMESTAMP_NOW.len() =>
+        {
+            crate::bundle::timestamp_ms(s)
+                .map_or_else(|| s.clone(), crate::num::iso_from_epoch_ms)
+                .into()
+        }
         Some(DefaultKind::Value(v)) if !v.is_null() => v.clone(),
         // `defaultNow()` columns are populated by the runtime on every insert; giving the SQL column a
         // valid ISO-8601 fallback lets forward-only migrations add required ones safely. MySQL refuses
@@ -2359,6 +2368,21 @@ mod tests {
         apply_step(&mut history, &with(&earlier)).unwrap().unwrap();
         assert!(history[0].1.to_string().contains("1970-01-01T00:00:00.000Z"));
         assert!(apply_step(&mut history, &with(&day)).unwrap().is_none());
+    }
+
+    /// A longer spelling than the column holds is written in its stored form; one that fits is left
+    /// as committed migrations have it.
+    #[test]
+    fn a_timestamp_default_fits_its_column() {
+        let mut c = crate::schema::Column::new("at", crate::schema::ColType::Timestamp);
+        for (written, stored) in [
+            ("2026-01-31T09:00:00+02:00", "2026-01-31T07:00:00.000Z"),
+            ("2026-01-31T09:00:00.123456Z", "2026-01-31T09:00:00.123Z"),
+            ("2026-01-31T09:00:00Z", "2026-01-31T09:00:00Z"),
+        ] {
+            c.default = Some(DefaultKind::Value(json!(written)));
+            assert_eq!(sql_default(&c), json!(stored));
+        }
     }
 
     #[test]

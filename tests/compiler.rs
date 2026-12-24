@@ -597,18 +597,6 @@ fn core_creates_a_translated_page_under_its_parent() {
     );
 }
 
-/// tests/php/markdown_overtaken.php: a Markdown copy is shared only when no write came between what it read
-/// and its record.
-#[test]
-fn a_markdown_copy_a_write_overtakes_is_not_shared() {
-    run_php_on_app(
-        "overtaken",
-        "admin: false",
-        "import { extend } from \"spacepress\";\nexport const posts = extend(\"posts\", { access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\n",
-        "markdown_overtaken.php",
-    );
-}
-
 /// tests/php/native_writes_test.php: an app's rules never replace WordPress's capabilities for posts and
 /// pages, whichever of them it extends, in whatever order.
 #[test]

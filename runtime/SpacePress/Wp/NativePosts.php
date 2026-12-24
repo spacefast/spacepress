@@ -229,7 +229,7 @@ final class NativePosts {
 
 	/**
 	 * Which unpublished posts $viewer may read, as core's `read_post` answers it: none for a visitor,
-	 * their own for an author, all for whoever has `read_others_posts`-level rights (`edit_others_posts`
+	 * their own for whoever wrote them, whatever else they may do with that type, all for whoever has `read_others_posts`-level rights (`edit_others_posts`
 	 * and `read_private_posts`), by the capabilities of $type: a page's are its own. Null when the viewer
 	 * reads every post. A SQL predicate on `{a}`.
 	 */
@@ -240,8 +240,8 @@ final class NativePosts {
 			return null;
 		}
 		// Published (and scheduled, which core shows to no visitor but whose row the API lists as
-		// `scheduled` to its writers only): visible; anything else only to its author with edit_posts.
-		if ( $user > 0 && user_can( $user, $can->edit_posts ) ) {
+		// `scheduled` to its writers only): visible; anything else only to its author.
+		if ( $user > 0 && user_can( $user, $can->read ) ) {
 			return new \SpacePress\SqlPredicate( "({a}.post_status = 'publish' OR {a}.post_author = ?)", array( $user ) );
 		}
 

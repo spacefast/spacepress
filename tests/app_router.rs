@@ -6781,6 +6781,16 @@ fn one_write_announces_its_purges_once() {
         json!({ "index alone": true, "union over": true, "calls": [["/*"]], "in transaction": [false], "rebuilds": 0 }),
         "{seen}"
     );
+    // The index is read once the write is committed, so it holds what was recorded until then.
+    assert!(once("recorded meanwhile").contains(&"/meanwhile/"), "{seen}");
+    assert_eq!(
+        (&seen["unreadable"], &seen["unreadable title"]),
+        (
+            &json!({ "calls": [["/*"]], "in transaction": [false], "rebuilds": 0 }),
+            &json!("Hello without an index")
+        ),
+        "{seen}"
+    );
 }
 
 /// A relation filter returns none of the related rows, but a write to one of them changes its answer,

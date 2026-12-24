@@ -744,8 +744,8 @@ final class Cache {
 
 	/**
 	 * The lookup runs after the commit, on the primary: a first render can be recorded between the write's
-	 * snapshot and its commit ({@see versions()}). By then the write stands, so a lookup that fails purges
-	 * everything instead of failing it.
+	 * snapshot and its commit. By then the write stands, so a lookup that fails purges everything instead
+	 * of failing it.
 	 */
 	private static function changed( string $key, string $item ): void {
 		$limit = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
@@ -762,22 +762,6 @@ final class Cache {
 				);
 			}
 		);
-	}
-
-	/**
-	 * How often each kind was written, for a render that a shared cache may keep: read before it and again
-	 * once its reads are on record. Between the two a write finds no record of this render, or purges the
-	 * address before the answer is there to purge, so an answer with other numbers after it is not shared.
-	 * Empty where nothing listens for purges.
-	 *
-	 * @return list<int>
-	 */
-	public static function versions(): array {
-		$store = self::listening() ? db()->store() : null;
-
-		return $store instanceof CompositeStore
-			? \SpacePress\Live\Versions::read( $store->db, array_map( static fn ( int|string $kind ): array => array( (string) $kind, \SpacePress\Live\Versions::ALL ), array_keys( db()->schema()->collections() ) ), true )
-			: array();
 	}
 
 	/**

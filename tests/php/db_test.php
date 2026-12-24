@@ -2372,6 +2372,16 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	$columns = $raw['collections']['loans']['columns'];
 	eq( 'MySQL names the index', \SpacePress\Schema::index_fields( $columns, 'idx_work_id_borrower' ), array( 'workId', 'borrower' ) );
 	eq( 'SQLite names the columns, with the soft-delete marker', \SpacePress\Schema::index_fields( $columns, 'work_id_borrower__live' ), array( 'workId', 'borrower' ) );
+	$overlap = array(
+		'work'     => array( 'type' => 'text' ),
+		'id'       => PK,
+		'borrower' => array( 'type' => 'text' ),
+		'workId'   => array( 'type' => 'integer', 'column' => 'work_id' ),
+	);
+	foreach ( array( 'idx_work_id_borrower', 'work_id_borrower__live' ) as $key ) {
+		eq( "a name two sets of columns share names none: $key", \SpacePress\Schema::index_fields( $overlap, $key ), array() );
+	}
+	eq( 'a unique column is found by its stored name', \SpacePress\Schema::index_fields( $overlap, 'work_id_unique' ), array( 'workId' ) );
 	eq( 'an index of other columns names none', \SpacePress\Schema::index_fields( $columns, 'idx_work_id_shelf' ), array() );
 } )();
 

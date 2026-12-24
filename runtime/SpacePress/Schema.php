@@ -627,33 +627,40 @@ final class Schema {
 	}
 
 	/**
-	 * The fields of a unique index over several, from the key a duplicate names: `idx_` and the columns
-	 * joined by `_` on MySQL, the columns alone on SQLite. Empty when they aren't columns of the kind.
+	 * The fields of a unique index, from the key a duplicate names: `<column>_unique`, or `idx_` and the
+	 * columns joined by `_`; on SQLite the columns alone. Empty when they aren't columns of the kind, or
+	 * when the name can be read as more than one set of them.
 	 *
 	 * @return list<string>
 	 */
 	public static function index_fields( array $columns, string $key ): array {
+		if ( 'translationGroup_locale' === $key ) { // One row per locale per group: the store names the locale.
+			return array();
+		}
 		$rest  = (string) preg_replace( array( '/^idx_/', '/__live$/' ), '', $key );
 		$names = array();
 		foreach ( $columns as $name => $col ) {
 			$names[ (string) $name ] = (string) ( $col['column'] ?? $name );
 		}
 		$split = static function ( string $rest, array $found ) use ( &$split, $names ): array {
+			$sets = array();
 			foreach ( $names as $name => $column ) {
 				if ( $rest === $column ) {
-					return array( ...$found, $name );
-				}
-				if ( str_starts_with( $rest, $column . '_' ) ) {
-					$fields = $split( substr( $rest, strlen( $column ) + 1 ), array( ...$found, $name ) );
-					if ( array() !== $fields ) {
-						return $fields;
-					}
+					$sets[] = array( ...$found, (string) $name );
+				} elseif ( str_starts_with( $rest, $column . '_' ) ) {
+					array_push( $sets, ...$split( substr( $rest, strlen( $column ) + 1 ), array( ...$found, (string) $name ) ) );
 				}
 			}
-			return array();
+			return $sets;
 		};
+		$sets  = $split( $rest, array() );
+		if ( preg_match( '/^(?:.*__)?(.+)_unique$/', $rest, $m ) === 1 ) {
+			foreach ( array_keys( $names, $m[1], true ) as $name ) {
+				$sets[] = array( (string) $name );
+			}
+		}
 
-		return $split( $rest, array() );
+		return 1 === count( $sets ) ? $sets[0] : array();
 	}
 
 	/** @param non-empty-list<string> $fields */

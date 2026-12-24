@@ -142,13 +142,26 @@ title: Grid example
 
   await page.goto(url + '/about/?section=slides');
   await page.getByText('Mission', { exact: true }).evaluate((node) => node.closest('.slide').scrollIntoView());
+  const opening = page.locator('sp-dev-bar dialog').getByRole('status');
+  // A page that isn't the editor is shown as it is, also when it has no button.
+  await page.route(/[?&]embed=1/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.fulfill({ contentType: 'text/html', body: '<p>The site has a problem.</p>' });
+  }, { times: 1 });
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(opening).toHaveText('Opening the editor…');
+  await expect(page.frameLocator('iframe[title="Edit page"]').getByText('The site has a problem.')).toBeVisible();
+  await expect(opening).toHaveCount(0);
+  await page.getByRole('button', { name: 'Back to page', exact: true }).click();
+  await page.waitForLoadState();
+  await page.getByText('Mission', { exact: true }).evaluate((node) => node.closest('.slide').scrollIntoView());
   // A lost file leaves the editor blank. The dialog says that it is opening, then offers another try.
   let lost = 0;
   await page.route(/\/packages\/boot\/index/, (route) => (lost++ ? route.continue() : route.abort()));
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
-  const opening = page.locator('sp-dev-bar dialog').getByRole('status');
   await expect(opening).toHaveText('Opening the editor…');
-  await opening.getByRole('button', { name: 'Try again' }).click({ timeout: 30000 });
+  await opening.getByRole('button', { name: 'Try again' }).press('Enter', { timeout: 30000 });
+  await expect(page.locator('iframe[title="Edit page"]')).toBeFocused();
   await expect(opening).toHaveCount(0, { timeout: 60000 });
   const host = page.frameLocator('iframe[title="Edit page"]');
   const canvas = host.frameLocator('iframe[name="editor-canvas"]');
@@ -380,7 +393,8 @@ title: Grid example
     frame.src = url.href;
   });
   await expect(host.getByRole('navigation', { name: 'Page editing' })).toBeVisible();
-  await expect(exit).toBeVisible();
+  // The exit is back once the other screen has loaded.
+  await expect(exit).toBeVisible({ timeout: 60000 });
   await exit.click();
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeVisible();
 

@@ -56,7 +56,10 @@ $wp = wpSite(
 		'schema'    => $schema,
 		'functions' => file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ) . <<<'PHP'
 
-function onPublish(\SpacePress\JsObject $ctx) { $GLOBALS['test_hooks'][] = 'onPublish'; }
+function onPublish(\SpacePress\JsObject $ctx) {
+    $GLOBALS['test_hooks'][] = 'onPublish';
+    ($GLOBALS['test_on_publish'] ?? static fn () => null)();
+}
 function beforeDelete(\SpacePress\JsObject $ctx) {
     $GLOBALS['test_hooks'][] = 'beforeDelete';
     $GLOBALS['test_actor'] = \SpacePress\Js::prop($ctx, 'user') === null ? 'anonymous' : 'signed in';
@@ -211,6 +214,37 @@ add_action( 'publish_future_post', $deliver, 10 );
 $delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );
 eq( 'events delivered inside another publish their posts, and onPublish runs once for each of ours', array( $statuses( $outer, ...$inner ), $delivered['hooks'] ), array( array( 'publish', 'publish', 'publish' ), array( 'onPublish', 'onPublish' ) ) );
 
+// A callback can deliver the same post's event again, before or after core's callback.
+$once = static function ( int $id, int $priority ): void {
+	$redeliver = static function ( int $due ) use ( $id, $priority, &$redeliver ): void {
+		if ( $due === $id ) {
+			remove_action( 'publish_future_post', $redeliver, $priority );
+			do_action( 'publish_future_post', $id );
+		}
+	};
+	add_action( 'publish_future_post', $redeliver, $priority );
+};
+foreach ( array( 9, 10 ) as $priority ) {
+	$twice = $overdue( get_post_type( $post ) );
+	$once( $twice, $priority );
+	$delivered = $seen( static fn () => do_action( 'publish_future_post', $twice ) );
+	eq(
+		"the same post's event inside itself at priority $priority: one onPublish and one notice",
+		array( get_post_status( $twice ), $delivered['hooks'], array_merge( ...array_map( static fn ( array $notice ): array => array_filter( $notice, static fn ( array $change ): bool => array( $twice ) === $change[2] ), $delivered['notices'] ) ) ),
+		array( 'publish', array( 'onPublish' ), array( array( 'posts', array( 'update' ), array( $twice ) ) ) )
+	);
+}
+
+$again_inside = $overdue( get_post_type( $post ) );
+$GLOBALS['test_on_publish'] = static function () use ( $again_inside ): void {
+	if ( count( $GLOBALS['test_hooks'] ) < 3 ) { // Stops a runtime that would call it forever.
+		do_action( 'publish_future_post', $again_inside );
+	}
+};
+$delivered = $seen( static fn () => do_action( 'publish_future_post', $again_inside ) );
+unset( $GLOBALS['test_on_publish'] );
+eq( 'onPublish that delivers its own post again is not called again', array( get_post_status( $again_inside ), $delivered['hooks'] ), array( 'publish', array( 'onPublish' ) ) );
+
 // Another request holds the first post's lock and never releases it: that post is left alone and its
 // event comes back once the lock has expired. The posts delivered inside its event still publish.
 $outer      = $overdue( get_post_type( $post ) );
@@ -243,6 +277,16 @@ $again = $waiting( $outer );
 check( 'its event comes back after the lock expires', 1 === count( $again ) && $again[0] > $until, $again );
 do_action( 'publish_future_post', $outer );
 eq( 'a second busy delivery adds no second event', $waiting( $outer ), $again );
+// Its event delivered again inside itself, while the lock is held, leaves it to the other request too.
+add_action( 'publish_future_post', $deliver_busy = static function ( int $id ) use ( $outer, &$deliver_busy ): void {
+	if ( $id === $outer ) {
+		remove_action( 'publish_future_post', $deliver_busy, 9 );
+		do_action( 'publish_future_post', $id );
+	}
+}, 9 );
+$delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );
+eq( 'a nested delivery does not hand a withheld post to core', array( get_post_status( $outer ), $delivered['hooks'], $waiting( $outer ) ), array( 'future', array(), $again ) );
+check( 'and core has its callback back after both', false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) );
 $connection->run( 'UPDATE `' . $connection->prefix() . 'sp__locks` SET `expires_at` = ? WHERE `expires_at` = ?', array( time() - 1, $until ) );
 wp_clear_scheduled_hook( 'publish_future_post', array( $outer ) );
 $delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );

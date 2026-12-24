@@ -37,9 +37,9 @@ final class Plugin {
 	private array $before = array();
 	/** @var array<int, array{string, array}> post id → [collection, row] captured before an editor delete */
 	private array $deleting = array();
-	/** @var array<int, true> posts WP cron is publishing right now (`publish_future_post`) */
+	/** @var array<int, bool> posts WP cron is publishing right now (`publish_future_post`) => whether `onPublish` is still to run */
 	private array $promoting = array();
-	/** @var array<int, true> posts core must not publish in the `publish_future_post` event running for them */
+	/** @var array<int, int> posts core must not publish => how many `publish_future_post` events run for them, one inside another */
 	private static array $withheld = array();
 	/** @var array<int, list<string>> post id → columns fillEditorDefaults generated in this save */
 	private array $filled = array();
@@ -1525,7 +1525,16 @@ final class Plugin {
 	public function promoting( mixed $post ): void {
 		$id   = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
 		$core = false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) || array() !== self::$withheld;
-		if ( ! $core || isset( self::$withheld[ $id ] ) || $this->collection_of( $id ) === null ) {
+		// Withheld at priority 0 while storage is behind.
+		if ( ! $core || $this->unavailable() !== null || $this->collection_of( $id ) === null ) {
+			return;
+		}
+		// A callback of this post's event delivered it again: what the outer delivery decided stands.
+		if ( isset( $this->promoting[ $id ] ) ) {
+			return;
+		}
+		if ( isset( self::$withheld[ $id ] ) ) {
+			self::withhold_core_publish( $id );
 			return;
 		}
 		$connection = $this->connection();
@@ -1568,7 +1577,7 @@ final class Plugin {
 			add_action( 'publish_future_post', array( self::class, 'publish_unless_withheld' ) );
 			add_action( 'publish_future_post', array( self::class, 'end_withholding' ), PHP_INT_MAX );
 		}
-		self::$withheld[ $id ] = true;
+		self::$withheld[ $id ] = ( self::$withheld[ $id ] ?? 0 ) + 1;
 	}
 
 	/** Core's callback, while a post is withheld from it. */
@@ -1580,7 +1589,12 @@ final class Plugin {
 
 	/** The event of a withheld post is over: put core's callback back once none is left. */
 	public static function end_withholding( mixed $post ): void {
-		unset( self::$withheld[ (int) ( $post instanceof \WP_Post ? $post->ID : $post ) ] );
+		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
+		if ( ( self::$withheld[ $id ] ?? 0 ) > 1 ) {
+			--self::$withheld[ $id ];
+			return;
+		}
+		unset( self::$withheld[ $id ] );
 		if ( array() === self::$withheld ) {
 			remove_action( 'publish_future_post', array( self::class, 'publish_unless_withheld' ) );
 			remove_action( 'publish_future_post', array( self::class, 'end_withholding' ), PHP_INT_MAX );
@@ -1590,7 +1604,11 @@ final class Plugin {
 
 	public function promoted( mixed $post ): void {
 		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
+		if ( false === ( $this->promoting[ $id ] ?? null ) ) {
+			return; // Delivered again from its own `onPublish`.
+		}
 		if ( isset( $this->promoting[ $id ] ) && ( $collection = $this->collection_of( $id ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+			$this->promoting[ $id ] = false;
 			// Promotion runs no write hooks but `onPublish`; watchers still need to see the row appear.
 			$db = $this->app()->db;
 			$db->current( static fn () => \SpacePress\Realtime\Module::promoted( $collection, array( $id ) ) );

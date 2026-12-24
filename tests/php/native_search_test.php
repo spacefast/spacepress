@@ -51,15 +51,16 @@ foreach ( array( null, 'sub', 'au' ) as $who ) {
 }
 eq( 'an editor finds what they may read', array( $search( 'ed', 'payroll' ), $search( 'ed', 'acquisition' ) ), array( $found( 'Staff notes' ), $found( 'Hidden by app' ) ) );
 eq( 'several words can be anywhere in one post', array( $search( null, 'marmot meadow' ), $search( null, 'field meadow' ), $search( null, 'meadow burrow' ) ), array( $found( 'By its field' ), $found( 'By its field' ), $found() ) );
-// The index knows no excluded words: to it, `-title` is one more word to find.
-eq( 'an excluded word leaves out what neither finds', array( $search( null, 'marmot -title' ), $search( null, 'marmot -page' ) ), array( $found( 'Marmot title', 'Marmot in both', 'Marmot page' ), $found( 'Marmot title', 'Marmot in both' ) ) );
+// The index knows no excluded words, so WordPress's search answers alone.
+eq( 'an excluded word stays excluded', array( $search( null, 'marmot -title' ), $search( null, 'marmot -both' ), $search( null, 'field -meadow' ) ), array( $found( 'Marmot in both', 'Marmot page' ), $found( 'Marmot title', 'Marmot page' ), $found( 'By its field', 'Page by its field' ) ) );
+eq( 'a hyphen inside a word excludes nothing', $search( null, 'marmot-meadow' ), $found( 'By its field' ) );
 eq( 'a type and a status still count', array( $search( null, 'marmot', array( 'subtype' => 'page' ) ), $search( null, 'marmot', array( 'subtype' => 'post' ) ) ), array( $found( 'Marmot page' ), $found( 'Marmot title', 'Marmot in both', 'By its field' ) ) );
 $pages = array( $search( null, 'marmot', array( 'per_page' => 3 ) ), $search( null, 'marmot', array( 'per_page' => 3, 'page' => 2 ) ) );
 eq( 'the pages hold all of them once', array( $found( ...$pages[0][0], ...$pages[1][0] ), $pages[0][1], $pages[1][1] ), array( $found( ...$common ), 4, 4 ) );
 
 // Only this route's own query changes.
 $sql    = array();
-$listen = static function ( string $where ) use ( &$sql ): string {
+$listen = static function ( ?string $where ) use ( &$sql ): ?string {
 	$sql[] = $where;
 	return $where;
 };
@@ -67,6 +68,22 @@ add_filter( 'posts_search', $listen, PHP_INT_MAX );
 $search( null, 'marmot' );
 $other = new WP_Query( array( 's' => 'marmot', 'post_type' => 'post' ) );
 check( 'another search is WordPress\'s own', str_contains( $sql[0], 'sp__search' ) && ! str_contains( end( $sql ), 'sp__search' ), $sql );
+$inner  = null;
+$nested = static function ( string $where ) use ( &$inner, $search ): string {
+	if ( null === $inner ) {
+		$inner = array();
+		$inner = $search( null, 'both' );
+	}
+	return $where;
+};
+add_filter( 'posts_where', $nested );
+$outer = $search( null, 'marmot' );
+remove_filter( 'posts_where', $nested );
+eq( 'a search inside a search finds its own words only', array( $inner, $outer ), array( $found( 'Marmot in both' ), $found( ...$common ) ) );
+$none = static fn (): mixed => null;
+add_filter( 'posts_search', $none, PHP_INT_MIN );
+check( 'a plugin may return nothing for the words', is_array( $search( null, 'marmot' )[0] ) );
+remove_filter( 'posts_search', $none, PHP_INT_MIN );
 $fail = static fn () => throw new RuntimeException( 'No database' );
 add_filter( 'posts_pre_query', $fail );
 try {

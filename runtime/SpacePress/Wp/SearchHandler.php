@@ -181,7 +181,8 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		$viewer = CoreAccess::viewer();
 		$posts  = $GLOBALS['wpdb']->posts;
 		$index  = '';
-		$asks   = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
+		// The index knows no excluded words (`-word`): with one, WordPress's search answers alone.
+		$asks   = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && 1 !== preg_match( '/(?:^|[\s",+])-[^\s",+]/', $request['search'] ) && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
 		foreach ( $asks ? $this->native : array() as $type => $kind ) {
 			try {
 				if ( KindUrls::patternReadable( $this->plugin->schema->collection( $kind ), $viewer ) ) {
@@ -196,10 +197,11 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		if ( '' === $index ) {
 			return $search();
 		}
-		// WordPress's caches don't see the index change.
-		$args   = static fn ( mixed $args ): mixed => array( 'sp_index' => true, 'cache_results' => false ) + (array) $args; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- Two flags.
+		// WordPress's caches don't see the index change. The token is this request's: a search inside it has its own.
+		$token  = SpacePressQuery::token();
+		$args   = static fn ( mixed $args ): mixed => array( 'sp_index' => $token, 'cache_results' => false ) + (array) $args; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- Two flags.
 		$locked = is_user_logged_in() ? '' : " AND ($posts.post_password = '') ";
-		$either = static fn ( mixed $words, mixed $query ): mixed => true === $query->get( 'sp_index' ) && str_starts_with( $words, ' AND (' ) && str_ends_with( $words, $locked )
+		$either = static fn ( mixed $words, mixed $query ): mixed => $token === $query->get( 'sp_index' ) && is_string( $words ) && str_starts_with( $words, ' AND (' ) && str_ends_with( $words, $locked )
 			? ' AND (' . substr( $words, 5, strlen( $words ) - 5 - strlen( $locked ) ) . "$index)$locked"
 			: $words;
 

@@ -95,6 +95,13 @@ export function island(plan, target, name, { provider = false, error = false } =
 const GATE = /(^|[@/-])(auth|authkit|auth0|clerk|kinde|stytch|logto|descope|supertokens|better-auth|permit|casl|launchdarkly)([/-]|\d|$)|^(@vercel\/)?flags(\/|$)|^next-auth|^@supabase\/auth/i;
 /** Whether the file that a package's component comes from is marked for the browser, whichever file passes it on. */
 function saysClient(require, name, part) { return marked(require, name, part) === true; }
+/**
+ * Whether a package's component is server markup, as in Next.js: nothing marks it for the browser. It is compiled to
+ * PHP then, so visitors get what it draws and never what it was given. `plan.react` has the packages PHP can't run.
+ */
+function drawnHere({ project, react }, name, part) {
+  return !react.has(name) && !packageRefusal(project, name, false, part) && !saysClient(createRequire(join(project.root, 'package.json')), name, part);
+}
 /** Whether a file starts with "use client", after comments and other directives. */
 function directed(text) {
   for (let at = 0; ;) {
@@ -330,11 +337,15 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
         const name = specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.type === 'ImportSpecifier' ? specifier.imported.name ?? specifier.imported.value : null;
         if (specifier.importKind === 'type' || !live.has(specifier.local.name)) continue;
         if (!name) { block(node, `import each browser component by name instead of "* as ${specifier.local.name}"`); continue; }
-        if (/^[A-Z]/.test(specifier.local.name)) islands.set(specifier.local.name, { target: target ?? spec, name });
+        if (!target && /^[A-Z]/.test(specifier.local.name) && plan.framework === 'Next.js' && holdsNothing(specifier.local.name) && drawnHere(plan, spec, name)) {
+          (plan.renders.get(out) ?? plan.renders.set(out, new Set()).get(out)).add(spec);
+          kept.push([specifier, name]);
+        } else if (/^[A-Z]/.test(specifier.local.name)) islands.set(specifier.local.name, { target: target ?? spec, name });
         else kept.push([specifier, name]);
       }
       if (kept.length && target) block(node, `server code uses ${kept.map(([item]) => item.local.name).join(', ')} from a browser module. Move it to a file without "use client"`);
-      edits.replace(node.start, node.end, kept.length && !target ? `import { ${kept.map(([item, name]) => `${name} as ${item.local.name}`).join(', ')} } from ${JSON.stringify(spec)};` : () => islandImports(node));
+      const names = kept.map(([item, name]) => name === item.local.name ? name : `${name} as ${item.local.name}`);
+      edits.replace(node.start, node.end, () => [...(names.length && !target ? [`import { ${names.join(', ')} } from ${JSON.stringify(spec)};`] : []), islandImports(node)].filter(Boolean).join('\n'));
       continue;
     }
     if (target) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
@@ -428,6 +439,16 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   function renameTag(element, to) {
     edits.replace(element.openingElement.name.start, element.openingElement.name.end, to);
     if (element.closingElement) edits.replace(element.closingElement.name.start, element.closingElement.name.end, to);
+  }
+  /** Whether every use of a component is a plain tag with no elements in it. One that has some may be deciding who sees them. */
+  function holdsNothing(local) {
+    if (uses(program).found.some((use) => use.name === local && !use.type && !/^JSX(Opening|Closing)Element$/.test(use.parent.type))) return false;
+    let nothing = true;
+    walk(program, (node) => {
+      if (node.type !== 'JSXElement' || tagName(node) !== local) return;
+      if (node.children.some((child) => child.type !== 'JSXText' || child.value.trim()) || node.openingElement.attributes.some((item) => item.name?.name === 'children' || notJson(item.argument ?? item.value ?? item) === 'an element')) nothing = false;
+    });
+    return nothing;
   }
   /** What a prop's value holds that JSON can't carry. Follows names declared in this file. */
   function notJson(root, seen = new Set()) {
@@ -641,7 +662,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       else if (tag === names.NextImage) image(node);
       else if (tag === names.Outlet) edits.replace(node.start, node.end, ['JSXElement', 'JSXFragment'].includes(parent?.type) ? '{children}' : 'children');
       const html = attribute(node, 'dangerouslySetInnerHTML');
-      if (html) {
+      // The compiler takes a JSON-LD block as it is, and refuses any other script.
+      if (html && tag !== 'script') {
         const inner = property(unwrap(html.value.expression), '__html');
         if (!inner) block(html, 'write this as dangerouslySetInnerHTML={{ __html: value }}');
         else {

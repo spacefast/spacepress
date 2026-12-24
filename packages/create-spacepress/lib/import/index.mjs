@@ -461,7 +461,9 @@ async function check(root, bin, scratch, version) {
     for (const { file, message } of problems) for (const page of loadersIn(state, state.origins.get(file) ?? (/node_modules\//.test(file) ? file : undefined))) if (!still.has(page)) { still.set(page, message); retry = true; }
     if (retry) continue;
     // Back to React for a component the compiler refuses, here or where a page renders it.
-    for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? [])]) if (!react.has(name)) { react.add(name); retry = true; }
+    const rendered = new Set([...state.renders.values()].flatMap((names) => [...names]));
+    const inPackage = (file) => { const name = /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(file ?? '')?.[1]; return [...rendered].filter((one) => name && (one === name || one.startsWith(`${name}/`))); };
+    for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? []), ...inPackage(file)]) if (!react.has(name)) { react.add(name); retry = true; }
     if (retry) continue;
     // The import wrote these files. Where they don't suit the app's types, their check is turned off.
     const written = new Set([...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, ...[...state.islands.values()].map((item) => item.file)]);

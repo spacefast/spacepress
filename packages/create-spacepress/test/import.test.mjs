@@ -1335,9 +1335,24 @@ test('only the addresses a page listed are answered, or it is refused', async (t
 test('a package\'s server component doesn\'t send visitors what it was given', async (t) => {
   const card = (own = '') => ({ 'node_modules/card/package.json': '{"name":"card","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/card/i.js': `${own}exports.Card = (p) => p.user.name;` });
   const show = (props) => ({ 'app/page.tsx': `import { Card } from "card"; const user = { name: "Ada", hash: "h" }; export default function P() { return <Card ${props} />; }` });
-  await refuses(t, { ...card(), ...show('user={user}') }, /ran on the server, and an island would send all of its user/);
-  await refuses(t, { ...card(), ...show('{...user}') }, /ran on the server/);
-  assert.deepEqual(plan(await app(t, { ...card(), ...show('user={{ name: "Ada" }} on') })).blocks, []);
+  // PHP draws it. Only when PHP can't, it would have to become an island.
+  const page = async (files, react = new Set()) => plan(await app(t, files), undefined, undefined, undefined, react);
+  const drawn = await page({ ...card(), ...show('user={user}') });
+  assert.deepEqual(drawn.blocks, []);
+  assert.equal(drawn.islands.size, 0);
+  assert.match(drawn.files.get('sp/app/page.tsx'), /import \{ Card \} from "card";[^]*<Card user=\{user\} \/>/);
+  assert.match(reasons(await page({ ...card(), ...show('user={user}') }, new Set(['card']))), /ran on the server, and an island would send all of its user/);
+  assert.match(reasons(await page({ ...card(), ...show('{...user}') }, new Set(['card']))), /ran on the server/);
+  assert.deepEqual((await page({ ...card(), ...show('user={{ name: "Ada" }} on') }, new Set(['card']))).blocks, []);
+  // One that gets elements may decide who sees them, however it gets them.
+  for (const use of ['<Card><p>salary</p></Card>', '<Card children={<p>salary</p>} />', '<Card show={<p>salary</p>} />', '<Card {...{ show: <p>salary</p> }} />', '<Tag><p>salary</p></Tag>']) {
+    const state = await page({ ...card(), 'app/page.tsx': `import { Card } from "card"; const Tag = Card; export default function P() { return ${use}; }` });
+    assert.notDeepEqual(state.blocks, [], use);
+  }
+  // One marked for the browser beside one that isn't.
+  const both = await page({ 'node_modules/kit/package.json': '{"name":"kit","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/kit/i.js': 'exports.Tab = require("./tab").Tab; exports.Card = (p) => p.name;', 'node_modules/kit/tab.js': '"use client"; exports.Tab = (p) => p.name;', 'app/page.tsx': 'import { Card, Tab } from "kit"; export default function P() { return <><Card name="a" /><Tab name="b" /></>; }' });
+  assert.deepEqual(both.blocks, []);
+  assert.match(both.files.get('sp/app/page.tsx'), /import \{ Card \} from "kit";\nimport \{ TabIsland \}/);
   assert.deepEqual(plan(await app(t, { ...card('"use client";'), ...show('user={user}') })).blocks, []);
 });
 

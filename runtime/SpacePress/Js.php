@@ -2480,6 +2480,29 @@ final class Js {
 		return $value;
 	}
 
+	/** `value` as `JSON.stringify(value, replacer)` writes it: the replacer sees each value after its `toJSON`, and then what it answered. */
+	private static function jsonReplaced( mixed $holder, string $key, mixed $value, \Closure $replacer, \SplObjectStorage $stack ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the other JSON helpers here.
+		$value = self::jsonClassValue( $value, $key );
+		if ( $value instanceof JsDate || $value instanceof JsUrl ) {
+			$value = self::jsonValueTree( $value, new \SplObjectStorage() );
+		}
+		$value = self::dynamicInvoke( $replacer, $holder, new JsArray( array( $key, $value ) ) );
+		if ( ! $value instanceof JsObject && ! $value instanceof JsArray ) {
+			return $value;
+		}
+		if ( $stack->offsetExists( $value ) ) {
+			throw new JsError( 'Converting circular structure to JSON', 'TypeError' );
+		}
+		$stack->offsetSet( $value );
+		$items = $value instanceof JsArray ? $value->a : $value->p;
+		$out   = array();
+		foreach ( self::ownKeys( $items ) as $name ) {
+			$out[ $name ] = self::jsonReplaced( $value, (string) $name, $items[ $name ], $replacer, $stack );
+		}
+		$stack->offsetUnset( $value );
+		return $value instanceof JsArray ? new JsArray( $out ) : new JsObject( $out );
+	}
+
 	private static function jsonValueTree( mixed $value, \SplObjectStorage $stack ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ( $value instanceof JsObject || $value instanceof JsArray || $value instanceof JsArguments )
 			&& array_key_exists( 'toJSON', $value->p ) && $value->p['toJSON'] instanceof \Closure ) {

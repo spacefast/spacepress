@@ -8478,7 +8478,8 @@ fn a_packages_compiled_markup_and_json_ld_render_in_php() {
         assert!(stderr.contains(message), "{message}: {stderr}");
     };
     let package = r#"import { Fragment, jsx, jsxs as jsxs2 } from "react/jsx-runtime";
-const safe = (data) => JSON.stringify(data).replace(/<\/script>/gi, "\\u003C/script>");
+const known = (_, value) => value === null || typeof value === "function" ? undefined : value;
+const safe = (data) => JSON.stringify({ ...data, gone: null, list: data.items?.concat(null) }, known).replace(/<\/script>/gi, "\\u003C/script>");
 function Block({ data, id }) {
   if (data == null) return null;
   return /* @__PURE__ */ jsx("script", { type: "application/ld+json", id, dangerouslySetInnerHTML: { __html: safe(data) } }, id);
@@ -8501,11 +8502,18 @@ export function Page({ name, show, raw }: { name: string; show: boolean; raw: st
 }
 "#;
     let tmp = project(package, page);
-    let program = spacepress::loader::load(&tmp.path().join("spacepress.config.ts")).unwrap();
-    let built =
-        spacepress::pipeline::build(tmp.path(), &program, || Ok(spacepress::pipeline::Previous::none())).unwrap();
     let functions = tmp.path().join("functions.php");
-    std::fs::write(&functions, &built.functions_php).unwrap();
+    // The command compiles on a large stack too.
+    std::thread::scope(|scope| {
+        let compile = || {
+            let program = spacepress::loader::load(&tmp.path().join("spacepress.config.ts")).unwrap();
+            let previous = || Ok(spacepress::pipeline::Previous::none());
+            let built = spacepress::pipeline::build(tmp.path(), &program, previous).unwrap();
+            std::fs::write(&functions, &built.functions_php).unwrap();
+        };
+        let large = std::thread::Builder::new().stack_size(64 << 20);
+        large.spawn_scoped(scope, compile).unwrap().join().unwrap();
+    });
     let render = |show: bool| {
         let out = Command::new("php")
             .args(["-r", r#"require $argv[1]; require $argv[2];
@@ -8527,7 +8535,7 @@ export function Page({ name, show, raw }: { name: string; show: boolean; raw: st
     assert_eq!(
         render(true),
         format!(
-            r#"<main><script type="application/ld+json" id="facts">{{"@type":"FAQPage","name":"{name}","items":[{{"@type":"Question","q":"Why?"}}]}}</script>{rest}"#
+            r#"<main><script type="application/ld+json" id="facts">{{"@type":"FAQPage","name":"{name}","items":[{{"@type":"Question","q":"Why?"}}],"list":[{{"@type":"Question","q":"Why?"}},null]}}</script>{rest}"#
         )
     );
     assert_eq!(render(false), format!("<main>{rest}"));

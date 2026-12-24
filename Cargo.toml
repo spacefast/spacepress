@@ -44,8 +44,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.3"
 # The Open Graph card renderer (`spacepress::og`, the `og` feature): native only, never in the wasm build.
-# Takumi 2.23 requires ICU 2.4, while tsrs_core pins icu_normalizer to 2.3.0.
-takumi = { version = "=2.22.1", default-features = false, features = ["raster-backend", "svg-source", "woff2", "png", "jpeg", "webp"], optional = true }
+takumi = { version = "=2.23.2", default-features = false, features = ["raster-backend", "svg-source", "woff2", "png", "jpeg", "webp"], optional = true }
 flate2 = { version = "1.1.11", optional = true }
 tempfile = { version = "3.27.0", optional = true }
 ureq = { version = "3.6.0", features = ["rustls"], optional = true }
@@ -63,13 +62,13 @@ ttf2woff2 = { version = "0.14.1", default-features = false, optional = true }
 
 # The type checker `spacepress check` runs (src/typecheck.rs): tsrs, a Rust port of TypeScript 7.
 # Native only; pinned together.
-tsrs_ast = { version = "=7.1.0-rc.4", optional = true }
-tsrs_compiler = { version = "=7.1.0-rc.4", optional = true }
-tsrs_core = { version = "=7.1.0-rc.4", optional = true }
-tsrs_module = { version = "=7.1.0-rc.4", optional = true }
-tsrs_scanner = { version = "=7.1.0-rc.4", optional = true }
-tsrs_tsoptions = { version = "=7.1.0-rc.4", optional = true }
-tsrs_vfs = { version = "=7.1.0-rc.4", optional = true }
+tsrs_ast = { version = "=7.1.0", optional = true }
+tsrs_compiler = { version = "=7.1.0", optional = true }
+tsrs_core = { version = "=7.1.0", optional = true }
+tsrs_module = { version = "=7.1.0", optional = true }
+tsrs_scanner = { version = "=7.1.0", optional = true }
+tsrs_tsoptions = { version = "=7.1.0", optional = true }
+tsrs_vfs = { version = "=7.1.0", optional = true }
 
 [build-dependencies]
 flate2 = "1.1.11"
@@ -111,6 +110,8 @@ cli = ["dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "host",
 # a crate with the same types and no queries stands in (crates/oxc-browserslist/Cargo.toml).
 [patch.crates-io]
 oxc-browserslist = { path = "crates/oxc-browserslist" }
+# tsrs_core pins ICU 2.3 while takumi needs 2.4 (crates/icu_normalizer/Cargo.toml).
+icu_normalizer = { path = "crates/icu_normalizer" }
 
 [[bin]]
 name = "spacepress"

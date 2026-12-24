@@ -291,6 +291,9 @@ impl Compiler<'_, '_> {
             ExprKind::Member {
                 obj, prop, prop_span, ..
             } => {
+                if self.is_subtle(obj)? {
+                    self.crypto_hint(crypto_literals::subtle(prop, args));
+                }
                 if self.is_global(obj, "crypto") {
                     return self.web_crypto_call(prop, args, *prop_span, span).map(Some);
                 }
@@ -414,6 +417,7 @@ impl Compiler<'_, '_> {
             return Ok(None);
         }
         self.host_use(HostUse::Crypto("createHash"), obj.span)?;
+        self.crypto_hint(crypto_literals::node("createHash", create_args));
         let algorithm = self.javascript_arg(algorithm)?;
         let data = self.javascript_arg(data)?;
         let encoding = self.javascript_arg(encoding)?;
@@ -441,6 +445,9 @@ impl Compiler<'_, '_> {
             }
         }
         self.host_use(HostUse::Crypto(f), span)?;
+        if module == BuiltinModule::Crypto {
+            self.crypto_hint(crypto_literals::node(f, args));
+        }
         let mut parts = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             match arg {
@@ -791,6 +798,28 @@ impl Compiler<'_, '_> {
             format!("\\SpacePress\\Fetch::call({url_php}, {init}{})", self.fetch_hosts()),
             Ty::Promise(Box::new(Ty::Host(HostTy::Response))),
         ))
+    }
+
+    /// Hints at what a literal check found, once however often the call is compiled. The code may sit
+    /// behind a flag or in a `try`, so the build goes on. Imported JavaScript isn't the app's to fix.
+    fn crypto_hint(&mut self, checked: Result<()>) {
+        if let Err(found) = checked
+            && !self.in_javascript()
+        {
+            let help = found.help.map(|help| format!("; {help}")).unwrap_or_default();
+            let hint = (found.span, format!("{}{help}", found.message));
+            if !self.hints.contains(&hint) {
+                self.hints.push(hint);
+            }
+        }
+    }
+
+    /// `crypto.subtle`, or `subtle` from node:crypto.
+    fn is_subtle(&mut self, e: &Expr) -> Result<bool> {
+        Ok(match &e.kind {
+            ExprKind::Member { obj, prop, .. } if prop == "subtle" && self.is_global(obj, "crypto") => true,
+            _ => self.node_export(e)? == Some((BuiltinModule::Crypto, "subtle")),
+        })
     }
 
     pub(super) fn web_crypto_value(&self) -> Out {

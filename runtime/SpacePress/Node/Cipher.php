@@ -135,11 +135,7 @@ final class Cipher implements Dispatch {
 
 	public function update( mixed $data, mixed $input_encoding = JsUndefined::Value, mixed $output_encoding = JsUndefined::Value ): JsTypedArray|string {
 		if ( \is_string( $data ) ) {
-			$encoding = Buffer::encoding( $input_encoding ) ?? 'utf8';
-			if ( 'hex' === $encoding && 0 !== Js::length( $data ) % 2 ) {
-				throw JsError::node( 'Hex input must contain an even number of characters', 'TypeError', 'ERR_INVALID_ARG_VALUE' );
-			}
-			$bytes = Buffer::decode( $data, $encoding );
+			$bytes = Buffer::data_bytes( $data, $input_encoding );
 		} elseif ( Buffer::isView( $data ) ) {
 			$bytes = Buffer::bytes( $data, 'data' );
 		} else {
@@ -281,7 +277,8 @@ final class Cipher implements Dispatch {
 		return Buffer::bytes( $value, $name );
 	}
 
-	private static function option_encoding( mixed $options ): mixed {
+	/** The `encoding` option Node reads for a string key or AAD. */
+	public static function option_encoding( mixed $options ): mixed {
 		$encoding = $options instanceof JsObject ? $options->p['encoding'] ?? null : null;
 		if ( null !== $encoding && JsUndefined::Value !== $encoding && ! \is_string( $encoding ) ) {
 			throw JsError::node( 'The "options.encoding" property must be of type string', 'TypeError', 'ERR_INVALID_ARG_TYPE' );

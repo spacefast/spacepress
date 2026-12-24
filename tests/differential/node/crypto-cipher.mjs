@@ -96,3 +96,8 @@ export function phpOnlyCipherDoesNotReleaseUnauthenticatedBytes() {
   decipher.setAuthTag(Buffer.alloc(16));
   return [decipher.update(Buffer.from(gcmCiphertext, "hex")).length, errorOf(() => decipher.final())];
 }
+
+export function phpOnlyGcmCipherReturnsCiphertextAtFinal() {
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(gcmKey, "hex"), Buffer.from(gcmIv, "hex"));
+  return [cipher.update("a secret", "utf8").length, cipher.final().length];
+}

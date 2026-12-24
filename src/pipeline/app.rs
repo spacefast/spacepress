@@ -1006,7 +1006,7 @@ pub(super) fn register(
                 } else if name == "template" {
                     "move the template’s header and footer into layout.tsx, then remove `export const template`"
                         .to_string()
-                } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !path.ends_with("route.ts") {
                     "move components into sp/components/ (or a `_private` folder) and import them".to_string()
                 } else {
                     format!(
@@ -1295,7 +1295,7 @@ pub(super) fn register(
         if handler && file.methods.is_empty() {
             diagnostics.push(
                 Diag::new(span, format!("{path} exports no HTTP handler"))
-                    .help("export `GET`, `POST`, `PUT`, `PATCH` or `DELETE`")
+                    .help("export `GET`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`")
                     .phase(crate::diag::Code::Schema),
             );
         }

@@ -458,7 +458,7 @@ final class NginxStatic {
 				}
 				$tmp = $root . '/.c-tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Symlink creation may be restricted by host filesystem.
-				if ( ! @symlink( 'v/' . $build, $tmp ) ) {
+				if ( ! function_exists( 'symlink' ) || ! @symlink( 'v/' . $build, $tmp ) ) {
 					return false;
 				}
 				if ( ! @rename( $tmp, $c ) ) {

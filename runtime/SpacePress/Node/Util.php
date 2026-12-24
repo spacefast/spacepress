@@ -21,11 +21,17 @@ use SpacePress\JsSymbol;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 use SpacePress\JsUrl;
+use SpacePress\JsWeakMap;
+use SpacePress\JsWeakSet;
 use SpacePress\RegExp;
 
 /** Formatting, type checks, and callback adapters for Node-compatible packages. */
 final class Util {
 	public static function exports(): array {
+		$typed_arrays = array();
+		foreach ( array_keys( JsTypedArray::KINDS ) as $kind ) {
+			$typed_arrays[ 'is' . $kind ] = static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && $kind === $value->kind;
+		}
 		return array(
 			'format'            => self::format( ... ),
 			'inspect'           => self::inspect( ... ),
@@ -38,19 +44,20 @@ final class Util {
 					'isTypedArray'      => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray,
 					'isArrayBufferView' => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray || $value instanceof JsDataView,
 					'isDataView'        => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsDataView,
-					'isUint8Array'      => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && 'Uint8Array' === $value->kind,
-					'isUint16Array'     => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && 'Uint16Array' === $value->kind,
 					'isArrayBuffer'     => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArrayBuffer,
+					'isAnyArrayBuffer'  => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArrayBuffer,
 					'isDate'            => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsDate,
 					'isRegExp'          => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof RegExp,
 					'isPromise'         => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsPromise,
 					'isMap'             => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsMap,
 					'isSet'             => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsSet,
+					'isWeakMap'         => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsWeakMap,
+					'isWeakSet'         => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsWeakSet,
 					'isNativeError'     => static fn ( mixed $value = JsUndefined::Value ): bool => Js::isError( $value ),
 					'isArgumentsObject' => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArguments,
 					'isKeyObject'       => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof KeyObject,
 					'isCryptoKey'       => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof CryptoKey,
-				)
+				) + $typed_arrays
 			),
 			'isDeepStrictEqual' => self::deep_equal( ... ),
 			'TextEncoder'       => JsConstructor::of( 'TextEncoder' ),
@@ -154,13 +161,22 @@ final class Util {
 			$limit = null === $limit ? PHP_INT_MAX : Js::toInteger( Js::toNumber( $limit ) );
 			$limit = (int) max( -PHP_INT_MAX, min( PHP_INT_MAX, $limit ) );
 		}
+		// How many nested levels may share a line of any length, or null to wrap at 80 columns.
+		$one_line = null;
+		if ( $options instanceof JsObject && INF === ( $options->p['breakLength'] ?? null ) ) {
+			$one_line = match ( array_key_exists( 'compact', $options->p ) ? $options->p['compact'] : 3 ) {
+				true => INF,
+				3 => 3,
+				default => null,
+			};
+		}
 		$references = array();
 		$deepest    = 0;
-		return self::render( $value, $depth, $hidden, $limit, 0, array(), $references, $deepest );
+		return self::render( $value, $depth, $hidden, $limit, $one_line, 0, array(), $references, $deepest );
 	}
 
 	/** @param array<int, true> $ancestors */
-	private static function render( mixed $value, int|float $depth, bool $hidden, int $limit, int $indent, array $ancestors, array &$references, int &$deepest ): string {
+	private static function render( mixed $value, int|float $depth, bool $hidden, int $limit, int|float|null $one_line, int $indent, array $ancestors, array &$references, int &$deepest ): string {
 		if ( is_string( $value ) ) {
 			return self::quote( $value );
 		}
@@ -183,7 +199,7 @@ final class Util {
 			return '<Buffer ' . self::hex_preview( $value->buffer->bytes, $value->offset, $value->length, 50 ) . '>';
 		}
 		if ( $value instanceof KeyObject ) {
-			return self::inspect_key( $value, $hidden, $indent );
+			return self::inspect_key( $value, $hidden, $indent, $one_line );
 		}
 		if ( Js::isError( $value ) ) {
 			$name    = Js::dynamicGet( $value, 'name' );
@@ -204,8 +220,8 @@ final class Util {
 		}
 		$ancestors[ $id ] = true;
 		$child_depth      = $indent;
-		$render           = static function ( mixed $item ) use ( $depth, $hidden, $limit, $indent, $ancestors, &$references, &$child_depth ): string {
-			return self::render( $item, $depth - 1, $hidden, $limit, $indent + 2, $ancestors, $references, $child_depth );
+		$render           = static function ( mixed $item ) use ( $depth, $hidden, $limit, $one_line, $indent, $ancestors, &$references, &$child_depth ): string {
+			return self::render( $item, $depth - 1, $hidden, $limit, $one_line, $indent + 2, $ancestors, $references, $child_depth );
 		};
 		$parts            = array();
 		$opening          = '{';
@@ -267,7 +283,7 @@ final class Util {
 			$opening = '<ref *' . $references[ $id ] . '> ' . $opening;
 		}
 		$deepest = max( $deepest, $child_depth );
-		return self::group( $opening, $closing, $parts, $indent, $child_depth - $indent >= 6 );
+		return self::group( $opening, $closing, $parts, $indent, $one_line, $child_depth - $indent >= 2 * ( $one_line ?? 3 ) );
 	}
 
 	private static function remaining( int $count, string $unit = 'item' ): string {
@@ -282,7 +298,7 @@ final class Util {
 		return $length > $limit ? $hex . ' ' . self::remaining( $length - $limit, 'byte' ) : $hex;
 	}
 
-	private static function inspect_key( KeyObject $value, bool $hidden, int $indent ): string {
+	private static function inspect_key( KeyObject $value, bool $hidden, int $indent, int|float|null $one_line ): string {
 		$opening = ucfirst( $value->type ) . 'KeyObject {';
 		$parts   = array( "[Symbol(kKeyType)]: '$value->type'" );
 		if ( $hidden ) {
@@ -296,7 +312,7 @@ final class Util {
 			$parts[] = '[type]: [Getter]';
 			$parts[] = "[Symbol(Symbol.toStringTag)]: 'KeyObject'";
 		}
-		return self::group( $opening, '}', $parts, $indent );
+		return self::group( $opening, '}', $parts, $indent, $one_line );
 	}
 
 	private static function object_fields( array $properties, array $symbols, \Closure $render ): array {
@@ -311,13 +327,13 @@ final class Util {
 		return $parts;
 	}
 
-	private static function group( string $opening, string $closing, array $parts, int $indent, bool $multiline = false ): string {
+	private static function group( string $opening, string $closing, array $parts, int $indent, int|float|null $one_line, bool $multiline = false ): string {
 		if ( ! $parts ) {
 			return $opening . $closing;
 		}
 		$preview = $opening . ' ' . implode( ', ', $parts ) . ' ' . $closing;
 		// Node reserves ten columns in its 80-column layout. Our preview already includes the closer.
-		$width = 80 - 9 - $indent;
+		$width = null === $one_line ? 80 - 9 - $indent : INF;
 		if ( ! $multiline && ! str_contains( $preview, "\n" )
 			&& ( strlen( $preview ) <= $width || ( strlen( $preview ) <= 3 * $width && Js::length( $preview ) <= $width ) ) ) {
 			return $preview;

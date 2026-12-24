@@ -92,8 +92,8 @@
   "content/docs/operations/cli-and-deploy.md": {
     "uid": "zr_3f4039830d3c09ef98d3",
     "before": "sha256:7efd802310f2c9abf09d048521066930a7f36cd1b95d2549b75390edfd9f0a48",
-    "after": "sha256:ca230d7412696195372347cd52d98c29bf02d915974c7380edf046285d24116c",
-    "source": "sha256:f730fb6497b1dbe5c0503a1017f370ffc9752d869f245356fb79df9aed9380e6"
+    "after": "sha256:31d05215bd4d8905ce11d6694d50c38380554b3555bc6b8cf938446e0652d607",
+    "source": "sha256:157880c9a3114a80018422f49f8988c50be39511a12ddb19ee03dc09e2971edc"
   },
   "content/docs/operations/deploy-self-hosted.md": {
     "uid": "zr_41c9d0b1a28e7f34c004",
@@ -122,8 +122,8 @@
   "content/docs/operations/mcp-and-agents.md": {
     "uid": "zr_4adbd715279f7cefffe5",
     "before": "sha256:8f2723f0714944894ae9db5308c88e143d71a4dcaef914c8aa420749bd096ab7",
-    "after": "sha256:eaa928b222cd0ef2252794e79f5dc14b46bdb443777ee025f38ee5c107caa941",
-    "source": "sha256:c0b7134d7f79d700d1f7e2cae6d4490b4ad56c5a5eaacae1b3d5ec1e2246e037"
+    "after": "sha256:a5725187c42ac998249f58a356495783123ddb49440bf2aaaac58795f5870f48",
+    "source": "sha256:7381ad58ece2ce9e37ffa71d1b1220fbd704f7d3429cb6a16fc90bba6a4e11e3"
   },
   "content/docs/reference/host-contract.md": {
     "uid": "zr_9d24b40254b01bf6ed82",

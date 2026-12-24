@@ -751,8 +751,9 @@ pub fn settle(
                         // A new package source: the entry becomes what it uses now, shown as a
                         // diff. A host list the owner wrote in place of `*` stays.
                         let mut next = inferred.clone();
-                        if !granted["http"].contains("*") && !granted["http"].is_empty() {
-                            next.get_mut("http").expect("every kind").remove("*");
+                        let http = next.get_mut("http").expect("every kind");
+                        if !granted["http"].contains("*") && !granted["http"].is_empty() && http.remove("*") {
+                            http.extend(granted["http"].iter().cloned());
                         }
                         changes.push(format!(
                             "plugin \"{}\" ({}@{}) changed its grant:",

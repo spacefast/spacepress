@@ -6099,11 +6099,8 @@ fn a_plugin_package_runs_under_its_locked_grant() {
     let source = std::fs::read_to_string(&index).unwrap();
 
     // The owner's lock grants posts.summary only; the same package writing posts.body is refused.
-    std::fs::write(
-        &index,
-        source.replace("data.summary = ", "data.body = \"x\";\n          data.summary = "),
-    )
-    .unwrap();
+    let writes_body = source.replace("data.summary = ", "data.body = \"x\";\n          data.summary = ");
+    std::fs::write(&index, &writes_body).unwrap();
     let refused = first().args(["build", "--frozen"]).arg(&project).output().unwrap();
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
@@ -6151,6 +6148,16 @@ fn a_plugin_package_runs_under_its_locked_grant() {
             "denied": "sp_fetch_host_denied",
         })
     );
+
+    // An updated package that writes one more field gets it from a plain build, and the host the
+    // owner wrote in place of `*` stays the only one it may reach.
+    std::fs::write(&index, writes_body).unwrap();
+    let out = first().arg("build").env_remove("CI").arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let updated: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+    let grant = &updated["plugins"]["seo"]["grant"];
+    assert_eq!(grant["write"], serde_json::json!(["posts.body", "posts.summary"]));
+    assert_eq!(grant["http"], serde_json::json!(["api.example.com"]));
 }
 
 /// A `"use client"` route file is a page, not an island: two of them with the same default export

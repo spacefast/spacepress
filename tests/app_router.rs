@@ -5297,9 +5297,10 @@ fn refuses_comments_without_the_kind_option() {
 }
 
 /// `redirect()` and `notFound()` stop a page's render. An action or an HTTP handler that calls one,
-/// itself or through a helper, answered 500 and lost its writes. A page may share that helper.
+/// itself or through a helper, answers 500 and loses its writes, so the check says so. It is a hint: the
+/// call can sit in a branch only a page takes, and such an app keeps building.
 #[test]
-fn refuses_page_only_calls_in_actions_and_handlers() {
+fn hints_at_page_only_calls_in_actions_and_handlers() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let page = "import { leave } from \"../lib/leave\";\nexport default function P() { leave(); return <p/>; }\n";
@@ -5313,7 +5314,13 @@ fn refuses_page_only_calls_in_actions_and_handlers() {
     let with = |file: &'static str, source: &str, message: &str, at: &str| {
         let mut files = shared.to_vec();
         files.push((file, source));
-        rejects(dir, &files, message, at);
+        let out = check_project(dir, &files);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{message}: still builds:\n{stderr}");
+        assert!(
+            stderr.contains(message) && stderr.contains(&format!("--> {at}")),
+            "expected {message:?} at {at} in:\n{stderr}"
+        );
     };
     let inside = "`redirect()` only works while a page renders, and `send` is an action";
     with(
@@ -5323,6 +5330,12 @@ fn refuses_page_only_calls_in_actions_and_handlers() {
         "sp/server.ts",
     );
     with("sp/server.ts", &action("leave();"), inside, "sp/lib/leave.ts");
+    with(
+        "sp/server.ts",
+        "import { mutation } from \"spacepress\";\nimport { redirect } from \"spacepress/app\";\nfunction done(onPage: boolean) { if (onPage) redirect(\"/thanks\"); }\nexport const send = mutation({ access: \"anyone\" }, () => { done(false); });\n",
+        &format!("hint: {inside}"),
+        "sp/server.ts",
+    );
     with(
         "sp/server.ts",
         &action("notFound();"),

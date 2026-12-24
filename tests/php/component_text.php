@@ -496,6 +496,36 @@ add_filter( 'get_the_excerpt', $nothing, PHP_INT_MAX - 1 );
 $plain_post = get_post( wp_insert_post( array( 'post_title' => 'Plain', 'post_status' => 'publish' ) ) );
 eq( 'What another plugin put in place of a post or an excerpt passes through', array( apply_filters( 'xmlrpc_prepare_post', $refusal, get_post( $home, ARRAY_A ), array() ), apply_filters( 'get_the_excerpt', 'x', $plain_post ) ), array( $refusal, null ) );
 remove_filter( 'get_the_excerpt', $nothing, PHP_INT_MAX - 1 );
+// These run for every post of a site. Whatever core and plugins hand over, they answer as if they were not there.
+$with = static function ( string $hook, mixed $value, callable $act ): mixed {
+	$put = static fn (): mixed => $value;
+	add_filter( $hook, $put, 9 );
+	try {
+		return $act();
+	} finally {
+		remove_filter( $hook, $put, 9 );
+	}
+};
+$by_object = wp_insert_post( (object) array( 'post_title' => 'By object', 'post_status' => 'publish' ) );
+$by_string = wp_insert_post( 'post_title=By string&post_status=publish' );
+eq( 'A post can be saved from an object and from a query string', array( get_the_title( $by_object ), get_the_title( $by_string ) ), array( 'By object', 'By string' ) );
+foreach ( array( 'post_title', array( 'post_title' ), null, false ) as $columns ) {
+	$found_plain = $with( 'post_search_columns', $columns, static fn (): array => get_posts( array( 's' => 'By object', 'fields' => 'ids' ) ) );
+	eq( 'A search works with the columns ' . wp_json_encode( $columns ), $found_plain, array( $by_object ) );
+}
+foreach ( array( $refusal, null, array( 'x' ) ) as $answer ) {
+	eq( 'A revision another plugin answered for passes through', $with( 'rest_prepare_revision', $answer, static fn (): mixed => apply_filters( 'rest_prepare_revision', new WP_REST_Response(), $plain_post, new WP_REST_Request() ) ), $answer );
+}
+$current = $GLOBALS['post'] ?? null;
+$GLOBALS['post'] = $plain_post; // Core takes no post for the current one.
+foreach ( array( $by_object, $plain_post, (object) array( 'ID' => $by_object ), array( 'ID' => $by_object ), false, null ) as $given ) {
+	eq( 'An excerpt can be asked for with any post', apply_filters( 'get_the_excerpt', 'Short', $given ), 'Short' );
+}
+$GLOBALS['post'] = $current;
+foreach ( array( $plain_post, null, array( 'x' ) ) as $given ) {
+	eq( 'Other hooks take what is not theirs', array( apply_filters( 'xmlrpc_prepare_post', array( 'post_content' => 'x' ), $given, array() ), apply_filters( 'block_editor_settings_all', array( 'autosave' => array() ), $given )['autosave'], apply_filters( '_wp_post_revision_field_post_content', 'x', null, $given, 'to' ) ), array( array( 'post_content' => 'x' ), array(), 'x' ) );
+}
+eq( 'But a stored text stays hidden, however it is asked for', array( apply_filters( 'get_the_excerpt', 'Zebra', $tale ), apply_filters( 'xmlrpc_prepare_post', array( 'post_excerpt' => 'Zebra' ), get_post( $tale ), array() ) ), array( '', array() ) );
 $site->actAs( 'admin' );
 eq( 'Other people\'s records keep their names', $record( $read( $one ), 'Secret plan' )['title']['raw'], 'Secret plan' );
 wp_set_current_user( $editor );
@@ -837,6 +867,10 @@ foreach ( $hooks as $hook => $known ) {
 	}
 }
 EditableTsx::register( $plugin );
+$types = new ReflectionMethod( EditableTsx::class, 'register_post_type' );
+$types->invoke( $instance->getValue() );
+eq( 'The API says nothing of the types', array( get_post_type_object( 'sp_tsx_page' )->show_in_rest, get_post_type_object( 'sp_tsx_text' )->show_in_rest ), array( false, false ) );
+$types->invoke( $was );
 $left = $changes();
 check( 'Also once no page can be edited, with the edits of every file', EditableTsx::can_export() && isset( $left['components/moved.tsx'], $left[ $banner ], $left[ $words ] ) && array( true ) === array_unique( array_column( $left, 'gone' ) ), $left );
 $pull = static function ( bool $components, int $limit ): array {

@@ -70,7 +70,7 @@ trait ComponentTexts {
 				),
 				'public'          => false,
 				'show_ui'         => false,
-				'show_in_rest'    => true,
+				'show_in_rest'    => array() !== $this->pages,
 				'can_export'      => false,
 				'rest_base'       => self::TEXT_BASE,
 				'capability_type' => 'page',
@@ -1176,7 +1176,10 @@ trait ComponentTexts {
 	}
 
 	/** The types of post a query can find text of. */
-	private static function searched_types( \WP_Query $query ): array {
+	private static function searched_types( ?\WP_Query $query ): array {
+		if ( null === $query ) {
+			return array();
+		}
 		$types = array_filter( (array) $query->get( 'post_type' ) );
 		if ( in_array( 'revision', $types, true ) ) {
 			$parents = array_filter( array( $query->get( 'post_parent' ), ...(array) $query->get( 'post_parent__in' ) ) );
@@ -1188,9 +1191,15 @@ trait ComponentTexts {
 	}
 
 	/** A stored text must not answer a search: a match would say that text nobody was shown exists. */
-	public function search_columns( array $columns, string $search, \WP_Query $query ): array {
-		$types  = self::searched_types( $query );
-		$hidden = in_array( self::TEXT_TYPE, $types, true ) ? array( 'post_content', 'post_excerpt' ) : ( in_array( self::POST_TYPE, $types, true ) ? array( 'post_excerpt' ) : array() );
+	public function search_columns( mixed $columns, mixed $search = '', ?\WP_Query $query = null ): array {
+		// Core casts what the filters return.
+		$columns = (array) $columns;
+		$types   = self::searched_types( $query );
+		$hidden  = in_array( self::TEXT_TYPE, $types, true ) ? array( 'post_content', 'post_excerpt' ) : ( in_array( self::POST_TYPE, $types, true ) ? array( 'post_excerpt' ) : array() );
+
+		if ( array() === $hidden ) {
+			return $columns;
+		}
 
 		// Core searches every column when none is left.
 		return array_values( array_diff( $columns, $hidden ) ) ?: array( 'post_title' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An empty list is what to replace.
@@ -1213,13 +1222,16 @@ trait ComponentTexts {
 	}
 
 	/** A list of posts in wp-admin can print it. */
-	public function hide_excerpt( mixed $excerpt, ?\WP_Post $post = null ): mixed {
+	public function hide_excerpt( mixed $excerpt, mixed $post = null ): mixed {
+		// Themes also pass an ID, an array or nothing.
+		$post = get_post( is_array( $post ) ? ( $post['ID'] ?? null ) : $post );
 		return in_array( get_post_type( 'revision' === $post?->post_type ? $post->post_parent : $post ), array( self::POST_TYPE, self::TEXT_TYPE ), true ) ? '' : $excerpt;
 	}
 
 	/** Another filter may have refused the post already, with an error in place of its data. */
-	public function hide_xmlrpc_text( mixed $data, array $post ): mixed {
-		if ( ! is_array( $data ) ) {
+	public function hide_xmlrpc_text( mixed $data, mixed $post = null ): mixed {
+		$post = $post instanceof \WP_Post ? $post->to_array() : $post;
+		if ( ! is_array( $data ) || ! isset( $post['post_type'] ) ) {
 			return $data;
 		}
 		if ( 'revision' === $post['post_type'] ) {
@@ -1235,7 +1247,7 @@ trait ComponentTexts {
 	}
 
 	/** wp-admin's comparison screen has no page to check the text against. */
-	public function hide_revision_text( mixed $value, string $field, mixed $revision ): mixed {
+	public function hide_revision_text( mixed $value, mixed $field = null, mixed $revision = null ): mixed {
 		$parent = $revision instanceof \WP_Post ? get_post_type( 'revision' === $revision->post_type ? $revision->post_parent : $revision->ID ) : null;
 
 		return self::TEXT_TYPE === $parent || ( self::POST_TYPE === $parent && 'post_excerpt' === $field ) ? '' : $value;

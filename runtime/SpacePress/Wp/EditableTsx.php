@@ -91,7 +91,8 @@ final class EditableTsx {
 				'public'          => false,
 				'show_ui'         => true,
 				'show_in_menu'    => false,
-				'show_in_rest'    => true,
+				// Without an editable page there is nothing to edit, and the API stays as it was.
+				'show_in_rest'    => array() !== $this->pages,
 				'rest_base'       => self::REST_BASE,
 				'capability_type' => 'page',
 				'capabilities'    => array( 'create_posts' => 'do_not_allow' ),
@@ -135,9 +136,9 @@ final class EditableTsx {
 	}
 
 	/** Core links a newer autosave only for someone who may edit the revision itself. */
-	public function link_autosave( array $settings, \WP_Block_Editor_Context $context ): array {
-		$post = $context->post ?? null;
-		if ( isset( $settings['autosave'] ) && in_array( $post?->post_type, array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
+	public function link_autosave( mixed $settings, mixed $context = null ): mixed {
+		$post = $context instanceof \WP_Block_Editor_Context ? $context->post : null;
+		if ( is_array( $settings ) && isset( $settings['autosave'] ) && in_array( $post?->post_type, array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
 			$autosave = wp_get_post_autosave( $post->ID );
 			if ( false !== $autosave ) {
 				$settings['autosave']['editLink'] = admin_url( 'revision.php?revision=' . $autosave->ID );
@@ -747,7 +748,11 @@ final class EditableTsx {
 	}
 
 	/** The history previews and restores a revision from this copy. Give it every field, as an opened document has. */
-	public function prepare_revision( \WP_REST_Response $response, \WP_Post $revision, \WP_REST_Request $request ): \WP_REST_Response {
+	public function prepare_revision( mixed $response, \WP_Post $revision, \WP_REST_Request $request ): mixed {
+		// Another plugin's answer for the revision.
+		if ( ! $response instanceof \WP_REST_Response ) {
+			return $response;
+		}
 		if ( self::TEXT_TYPE === get_post_type( $revision->post_parent ) ) {
 			return $this->prepare_text_revision( $response, $revision, $request );
 		}
@@ -920,8 +925,16 @@ final class EditableTsx {
 			: null;
 	}
 
-	/** Also cover classic saves and revision restores, which skip the REST controller. */
-	public function protect_post( array $data, array $postarr, array $sent ): array {
+	/**
+	 * Also cover classic saves and revision restores, which skip the REST controller. This sees every
+	 * post of the site: core takes `$sent` as an object or a query string too, and a plugin can have
+	 * put anything in place of `$data`.
+	 */
+	public function protect_post( mixed $data, array $postarr = array(), mixed $sent = array() ): mixed {
+		if ( ! is_array( $data ) || ! isset( $data['post_type'] ) ) {
+			return $data;
+		}
+		$sent = wp_parse_args( $sent );
 		if ( self::TEXT_TYPE === $data['post_type'] ) {
 			return $this->protect_text( $data, $postarr, $sent );
 		}

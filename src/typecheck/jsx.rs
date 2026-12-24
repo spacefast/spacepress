@@ -4,12 +4,12 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::Expression;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
-use std::collections::{BTreeMap, btree_map::Entry};
-use std::sync::Arc;
-use tsrs_core::{P, RESOLUTION_MODE_ESM, ResolutionMode, tspath};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::sync::{Arc, Mutex};
+use tsrs_core::{CompilerOptions, P, RESOLUTION_MODE_ESM, ResolutionMode, tspath};
 use tsrs_module::{
     DefaultResolver, DiagAndArgs, ResolutionData, ResolvedModule, ResolvedProjectReference,
-    ResolvedTypeReferenceDirective, Resolver,
+    ResolvedTypeReferenceDirective, Resolver, ResolverOptions,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,38 +19,69 @@ pub enum BrowserRuntime {
     Interactivity,
 }
 
+/// The project's code outside the app folder, which reads names by its own `tsconfig.json`.
+#[derive(Clone)]
+pub(super) struct Outside {
+    /// The canonical app folder, ending in `/`.
+    pub app: String,
+    pub options: P<CompilerOptions>,
+    /// Its `jsxImportSource`.
+    pub jsx: String,
+    /// It imports an image as `{ src, width, height }` (`imageImports`).
+    pub images: bool,
+}
+
+impl Outside {
+    fn holds(&self, file: &str) -> bool {
+        !file.starts_with(&self.app) && !file.contains("/node_modules/") && !file.contains("/.sp/")
+    }
+}
+
+/// `classified` gets the browser files outside the app folder.
 pub(super) fn configure(
     options: &mut tsrs_compiler::ProgramOptions,
     files: BTreeMap<String, BrowserRuntime>,
+    outside: Option<Outside>,
+    classified: Arc<Mutex<BTreeSet<String>>>,
     case_sensitive: bool,
 ) {
     options.create_module_resolver = Some(Arc::new(move |opts| {
         let fs = opts.host.fs();
-        let base = tsrs_module::new_resolver(opts);
-        let mut files = files.clone();
-        classify_dependencies(&mut files, &base, fs, case_sensitive);
-        Box::new(JsxResolver {
-            base,
-            files,
+        let own = outside.clone().map(|outside| {
+            let mut own = ResolverOptions::new(opts.host, outside.options);
+            own.typings_location.clone_from(&opts.typings_location);
+            own.project_name.clone_from(&opts.project_name);
+            (tsrs_module::new_resolver(own), outside)
+        });
+        let mut resolver = JsxResolver {
+            base: tsrs_module::new_resolver(opts),
+            own,
+            files: files.clone(),
             case_sensitive,
-        })
+        };
+        let found = classify_dependencies(&resolver, fs);
+        *classified.lock().expect("the resolver never panics") = found
+            .iter()
+            .filter(|(file, _)| resolver.outside(file).is_some())
+            .map(|(file, _)| file.clone())
+            .collect();
+        resolver.files = found;
+        Box::new(resolver)
     }));
 }
 
 // Files inside the app are also independent TypeScript roots. Classify them
 // before parallel resolution can request their JSX runtime ahead of their importer.
-fn classify_dependencies(
-    files: &mut BTreeMap<String, BrowserRuntime>,
-    resolver: &dyn Resolver,
-    fs: &dyn tsrs_vfs::FS,
-    case_sensitive: bool,
-) {
+// What a React island imports from outside the app folder is React too. PHP can render
+// the same component inside it, so a file there says when it is React.
+fn classify_dependencies(resolver: &JsxResolver, fs: &dyn tsrs_vfs::FS) -> BTreeMap<String, BrowserRuntime> {
+    let mut files = resolver.files.clone();
     let mut pending: Vec<_> = files
         .iter()
-        .filter(|(_, target)| **target == BrowserRuntime::PageEntry)
-        .map(|(path, _)| path.clone())
+        .filter(|(_, target)| matches!(target, BrowserRuntime::PageEntry | BrowserRuntime::React))
+        .map(|(path, target)| (path.clone(), *target == BrowserRuntime::PageEntry))
         .collect();
-    while let Some(file) = pending.pop() {
+    while let Some((file, entry)) = pending.pop() {
         let Ok(kind) = SourceType::from_path(&file) else {
             continue;
         };
@@ -74,7 +105,11 @@ fn classify_dependencies(
                 _ => None,
             }
         });
-        for name in imports.chain(lazy).filter(|name| tspath::path_is_relative(name)) {
+        for name in imports.chain(lazy) {
+            let own = resolver.outside(&file).is_some();
+            if !own && !tspath::path_is_relative(name) {
+                continue;
+            }
             let Ok((target, _)) = resolver.resolve_module_name(name, &file, RESOLUTION_MODE_ESM, None) else {
                 continue;
             };
@@ -82,19 +117,42 @@ fn classify_dependencies(
             if !target.is_resolved() || target.is_external_library_import || tspath::is_declaration_file_name(path) {
                 continue;
             }
+            let key = super::overlay_key(path, resolver.case_sensitive);
+            if !entry && resolver.outside(&key).is_none() {
+                continue;
+            }
             // Keep explicit component runtimes and visit each dependency only once, including cycles.
-            if let Entry::Vacant(entry) = files.entry(super::overlay_key(path, case_sensitive)) {
-                pending.push(path.to_string());
-                entry.insert(BrowserRuntime::React);
+            if let Entry::Vacant(vacant) = files.entry(key) {
+                pending.push((path.to_string(), entry));
+                vacant.insert(BrowserRuntime::React);
             }
         }
     }
+    files
 }
 
 struct JsxResolver {
     base: DefaultResolver<'static>,
+    /// Resolves what files outside the app folder import, when the project has its own settings for them.
+    own: Option<(DefaultResolver<'static>, Outside)>,
     files: BTreeMap<String, BrowserRuntime>,
     case_sensitive: bool,
+}
+
+fn is_image(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp"]
+        .iter()
+        .any(|ext| name.strip_suffix(ext).is_some_and(|stem| stem.ends_with('.')))
+}
+
+impl JsxResolver {
+    fn outside(&self, file: &str) -> Option<(&DefaultResolver<'static>, &Outside)> {
+        let (resolver, outside) = self.own.as_ref()?;
+        outside
+            .holds(&super::overlay_key(file, self.case_sensitive))
+            .then_some((resolver, outside))
+    }
 }
 
 impl Resolver for JsxResolver {
@@ -105,18 +163,23 @@ impl Resolver for JsxResolver {
         mode: ResolutionMode,
         reference: Option<&dyn ResolvedProjectReference>,
     ) -> Result<(P<ResolvedModule>, Vec<DiagAndArgs>), String> {
+        let outside = self.outside(file);
+        let resolver = outside.map_or(&self.base, |(resolver, _)| resolver);
+        let source;
         let runtime = || self.files.get(&super::overlay_key(file, self.case_sensitive));
         // Only the checker's implicit JSX import is dispatched. Explicit imports of
         // either public JSX runtime retain their declared meaning.
         let name = match name {
             "#sp/check/jsx-runtime" if matches!(runtime(), Some(BrowserRuntime::React | BrowserRuntime::PageEntry)) => {
-                "react/jsx-runtime"
+                source = format!("{}/jsx-runtime", outside.map_or("react", |(_, own)| own.jsx.as_str()));
+                &source
             }
             "#sp/check/jsx-runtime" => "spacepress/jsx-runtime",
+            _ if outside.is_some_and(|(_, own)| own.images) && is_image(name) => "spacepress/image-object",
             "react" if runtime() == Some(&BrowserRuntime::Interactivity) => "spacepress/react-shim",
             _ => name,
         };
-        self.base.resolve_module_name(name, file, mode, reference)
+        resolver.resolve_module_name(name, file, mode, reference)
     }
     fn resolve_module_name_from_directory(
         &self,

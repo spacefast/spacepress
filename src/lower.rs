@@ -5,6 +5,7 @@
 use crate::diag::{Diag, Result, Span};
 use crate::ir::*;
 use oxc_ast::ast as a;
+use oxc_ast_visit::Visit;
 use oxc_syntax::operator::{
     AssignmentOperator as AO, BinaryOperator as BO, LogicalOperator as LO, UnaryOperator as UO, UpdateOperator,
 };
@@ -33,6 +34,40 @@ pub struct Lowerer {
     pub erase_types: bool,
     /// Names of the type declarations erased so far.
     pub erased_types: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Imported names this module uses only as types ([`type_names_only`]): `import { Props } from "./x"`
+    /// is a type-only import with or without the `type` keyword, as in TypeScript.
+    pub only_types: std::collections::HashSet<String>,
+}
+
+/// The names a program mentions in its types and never uses as a value. A name that a local
+/// declaration hides somewhere counts as a value, so an import is never dropped by mistake.
+pub fn type_names_only(program: &a::Program<'_>) -> std::collections::HashSet<String> {
+    #[derive(Default)]
+    struct Names<'a> {
+        types: std::collections::HashSet<&'a str>,
+        values: std::collections::HashSet<&'a str>,
+    }
+    impl<'a> Visit<'a> for Names<'a> {
+        fn visit_identifier_reference(&mut self, it: &a::IdentifierReference<'a>) {
+            self.values.insert(it.name.as_str());
+        }
+        fn visit_ts_type_name(&mut self, it: &a::TSTypeName<'a>) {
+            let mut name = it;
+            while let a::TSTypeName::QualifiedName(qualified) = name {
+                name = &qualified.left;
+            }
+            if let a::TSTypeName::IdentifierReference(root) = name {
+                self.types.insert(root.name.as_str());
+            }
+        }
+    }
+    let mut names = Names::default();
+    names.visit_program(program);
+    names
+        .types
+        .difference(&names.values)
+        .map(|name| (*name).to_string())
+        .collect()
 }
 
 /// The binding the evaluator gives a CommonJS module's top-level `this`. Not a valid JS
@@ -55,6 +90,7 @@ impl Lowerer {
             super_call: std::cell::Cell::new(false),
             erase_types: false,
             erased_types: Default::default(),
+            only_types: Default::default(),
         }
     }
 
@@ -515,6 +551,8 @@ impl Lowerer {
         match s {
             a::Statement::ImportDeclaration(d) => {
                 let type_only = d.import_kind == a::ImportOrExportKind::Type;
+                let only_type =
+                    |local: &a::BindingIdentifier<'_>| type_only || self.only_types.contains(local.name.as_str());
                 let mut specs = Vec::new();
                 for spec in d.specifiers.iter().flatten() {
                     match spec {
@@ -528,20 +566,20 @@ impl Lowerer {
                             specs.push(ImportSpec {
                                 imported,
                                 local: self.binding_name(s.local.name.as_str(), s.local.span)?,
-                                type_only: type_only || s.import_kind == a::ImportOrExportKind::Type,
+                                type_only: only_type(&s.local) || s.import_kind == a::ImportOrExportKind::Type,
                                 span: self.sp(s.span),
                             });
                         }
                         a::ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => specs.push(ImportSpec {
                             imported: ImportName::Default,
                             local: self.binding_name(s.local.name.as_str(), s.local.span)?,
-                            type_only,
+                            type_only: only_type(&s.local),
                             span: self.sp(s.span),
                         }),
                         a::ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => specs.push(ImportSpec {
                             imported: ImportName::Namespace,
                             local: self.binding_name(s.local.name.as_str(), s.local.span)?,
-                            type_only,
+                            type_only: only_type(&s.local),
                             span: self.sp(s.span),
                         }),
                     }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { buildReactIslands } from '../src/index.mjs';
+import { imageSize } from '../src/project-names.mjs';
 
 test('a symlinked spacepress/app renders with the React installed by the island project', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.linked-app-', import.meta.url)));
@@ -402,4 +403,39 @@ test('an island that a broken package file keeps out of the HTML is named', asyn
     assert.equal(said.length, 1, `${broken}: ${said.join('\n')}`);
     assert.match(said[0], /sp\/components\/Kit\.tsx isn't in the HTML until its JavaScript runs/);
   }
+});
+
+test('code outside the app folder uses the project\'s own names, and images can be objects', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.own-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const dir of ['sp/components', 'parts', 'lib', 'public']) await mkdir(path.join(root, dir), { recursive: true });
+  const files = {
+    'package.json': '{"name":"own","private":true,"type":"module"}',
+    'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@parts/*": ["./parts/*"], "next/link": ["./lib/link.tsx"], "react": ["./lib/react.d.ts"] } } }',
+    'lib/react.d.ts': 'export {};',
+    'lib/link.tsx': 'export default function Link({ children }: any) { return <a data-own="">{children}</a>; }',
+    'parts/word.ts': 'export interface Word { text: string }\nexport const word: Word = { text: "hi" };',
+    'public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="18"/>',
+    'parts/Hero.tsx': 'import { useState } from "react"; import Link from "next/link"; import { Word, word } from "@parts/word"; import logo from "public/logo.svg"; export function Hero() { const [w] = useState<Word>(word); return <Link>{w.text} {typeof logo} {(logo as any).width}x{(logo as any).height}</Link>; }',
+    'sp/components/View.tsx': '"use client"; import { Hero } from "../../parts/Hero"; import own from "../../public/logo.svg"; export function View() { return <p title={typeof own}><Hero /></p>; }',
+  };
+  await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(root, file), text)));
+  const draw = async (imageObjects) => (await buildReactIslands({ root, dir: 'sp', imageObjects, logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr.k.replaceAll('<!-- -->', '');
+  assert.equal(await draw(true), '<p title="string"><a data-own="">hi object 15x18</a></p>');
+  assert.equal(await draw(false), '<p title="string"><a data-own="">hi string x</a></p>');
+});
+
+test('image sizes are the ones Next.js reads', () => {
+  const svg = (text) => imageSize(Buffer.from(text));
+  assert.deepEqual(svg('<?xml version="1.0"?><svg width="1em" height="1em" viewBox="0 0 24 24"/>'), { width: 16, height: 16 });
+  assert.deepEqual(svg('<svg width="96" viewBox="0 0 364 154"/>'), { width: 96, height: 40 });
+  assert.deepEqual(svg('<svg width="100%" viewBox="0 0 24 12"/>'), { width: 24, height: 12 });
+  assert.equal(svg('<svg/>'), undefined);
+  assert.equal(imageSize(Buffer.from('not an image')), undefined);
+  assert.deepEqual(imageSize(Buffer.from('R0lGODlhAwAFAIAAAAAAAP///ywAAAAAAwAFAAACBISPqVgAOw==', 'base64')), { width: 3, height: 5 });
+  // A photo whose Exif data turns it on its side.
+  const exif = Buffer.from([0xff, 0xe1, 0, 34, ...Buffer.from('Exif\0\0II'), 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+  const frame = Buffer.from([0xff, 0xc0, 0, 11, 8, 0, 10, 0, 20, 1, 1, 0x11, 0, 0xff, 0xd9]);
+  assert.deepEqual(imageSize(Buffer.concat([Buffer.from([0xff, 0xd8]), frame])), { width: 20, height: 10 });
+  assert.deepEqual(imageSize(Buffer.concat([Buffer.from([0xff, 0xd8]), exif, frame])), { width: 10, height: 20 });
 });

@@ -13,7 +13,7 @@ import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { mdxComponent } from './mdx.mjs';
 import { native } from './native.mjs';
 import { convertStyle } from './styles.mjs';
-import { fontClasses, isScript, isStyle, manifestAt, relativeImport, slug } from './project.mjs';
+import { fontClasses, isScript, isImage, isStyle, manifestAt, relativeImport, slug } from './project.mjs';
 
 /** Typed as any text, so comparing it with "development" still type-checks. */
 const PRODUCTION = '("production" as string)';
@@ -23,6 +23,7 @@ const DEVTOOLS = /^@tanstack\/(react-devtools|react-router-devtools)$/;
 const PANELS = new Set(['TanStackDevtools', 'TanStackRouterDevtools', 'TanStackRouterDevtoolsPanel']);
 const TYPES = new Set(['ReactNode', 'ReactElement', 'PropsWithChildren']);
 const WITH_CHILDREN = '\ntype PropsWithChildren<P = {}> = P & { children?: ReactNode };';
+const IMAGE_DATA = '\ntype StaticImageData = { src: string; width: number; height: number };';
 const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: number; height?: number; sizes?: string; priority?: boolean; loading?: "lazy" | "eager"; className?: string };';
 const IMAGE = new Set(['src', 'alt', 'width', 'height', 'sizes', 'priority', 'loading', 'decoding', 'className', 'id', 'style', 'key']);
 const LINK = new Set(['href', 'className', 'id', 'title', 'rel', 'target', 'aria-current', 'key']);
@@ -317,7 +318,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     }
     if (target && !isScript(target)) {
       const spot = asset(plan, target);
-      edits.replace(src.start, src.end, JSON.stringify(withDot(posix.relative(posix.dirname(out), spot)) + (/\?raw$/.test(spec) ? '?raw' : '')));
+      edits.replace(src.start, src.end, JSON.stringify(withDot(posix.relative(posix.dirname(out), spot)) + (/\?raw$/.test(spec) ? '?raw' : plan.framework === 'Next.js' && isImage(target) ? '?meta' : '')));
       continue;
     }
     // A file without markup calls packages. It never draws their components.
@@ -403,6 +404,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     if (typeOnly || spec === 'next' || spec === 'server-only') return;
     for (const specifier of specifiers) {
       // A type, so it never counts as used by code that runs.
+      if (spec === 'next/image' && specifier.imported?.name === 'StaticImageData') { head.push(IMAGE_DATA.replace('StaticImageData', specifier.local.name)); continue; }
       if (spec === 'next/image' && specifier.imported?.name === 'ImageProps') { head.push(IMAGE_PROPS.replace('ImageProps', specifier.local.name)); continue; }
       if (api.used && !api.used.has(specifier.local.name)) continue;
       const name = specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.imported?.name;
@@ -552,6 +554,13 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     if (element.openingElement.attributes.some((item) => item.type === 'JSXSpreadAttribute')) {
       renameTag(element, 'img');
       for (const item of element.openingElement.attributes) if (['priority', 'preload', 'quality', 'placeholder', 'blurDataURL', 'unoptimized', 'loader', 'fill'].includes(item.name?.name)) edits.replace(item.start, item.end, '');
+      // An imported image is an object, and <img> takes its address.
+      const src = attribute(element, 'src');
+      const from = unwrap(src?.value?.expression);
+      if (from?.type === 'Identifier' && module.imports.some((item) => item.target && isImage(item.target) && item.node?.specifiers?.some((part) => part.local.name === from.name))) {
+        const has = (name) => attribute(element, name);
+        edits.replace(src.start, src.end, `src={${from.name}.src}${has('width') || has('height') || has('fill') ? '' : ` width={${from.name}.width} height={${from.name}.height}`}`);
+      }
       plan.note(where(element), 'became a plain <img>, because its props are spread. SpacePress no longer resizes it');
       return;
     }

@@ -7,6 +7,18 @@ declare module "*.module.css" {
   export default classes;
 }
 
+// Sass, in React code that the browser build bundles.
+declare module "*.module.scss" {
+  const classes: { readonly [className: string]: string };
+  export default classes;
+}
+declare module "*.module.sass" {
+  const classes: { readonly [className: string]: string };
+  export default classes;
+}
+declare module "*.scss" {}
+declare module "*.sass" {}
+
 /** A stylesheet, linked on every page whose page or layouts import it. */
 declare module "*.css" {}
 

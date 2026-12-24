@@ -1752,3 +1752,36 @@ test('a rejected MDX conversion keeps the compiler\'s own reason', async (t) => 
   assert.deepEqual(report.problems.map(({ at }) => at), ['app/note.mdx']);
   assert.match(report.problems[0].reason, /don't draw iframes/);
 });
+
+test('browser files that stay in their place keep every byte, and tsconfig.json names the stand-ins', async (t) => {
+  const settings = '{\n  // ours\n  "compilerOptions": {\n    "strict": false,\n    "paths": {\n      "@parts/*": ["./parts/*"]\n    }\n  }\n}\n';
+  const files = {
+    'tsconfig.json': settings,
+    'public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="18"/>',
+    'parts/types.ts': 'export interface Props { label: string }',
+    'parts/Hero.tsx': '"use client";\nimport React, { ButtonHTMLAttributes, useState } from "react";\nimport Link from "next/link";\nimport Image from "next/image";\nimport { Props } from "@parts/types";\nimport logo from "../public/logo.svg";\nexport function Hero({ label }: Props & ButtonHTMLAttributes<HTMLButtonElement>) { const [n] = useState(0); return <Link href="/start">{label}{n}<Image src={logo} alt="" /></Link>; }\n',
+    'app/page.tsx': 'import { Hero } from "@parts/Hero"; import logo from "../public/logo.svg"; export default function Page() { return <main style={{ width: logo.width }}><Hero label="Hi" /></main>; }',
+  };
+  const state = plan(await app(t, files));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.files.get('parts/Hero.tsx') ?? files['parts/Hero.tsx'], files['parts/Hero.tsx']);
+  assert.equal(state.files.get('tsconfig.json'), settings.replace('"paths": {\n', '"paths": {\n      "next/link": ["./src/spacepress/link.tsx"],\n      "next/image": ["./src/spacepress/image.tsx"],\n'));
+  assert.ok(state.files.has('src/spacepress/link.tsx') && state.files.has('src/spacepress/image.tsx') && !state.files.has('src/spacepress/dynamic.tsx'));
+  assert.match(state.files.get('spacepress.config.ts'), /imageImports: ?"object"/);
+  assert.match(state.files.get('sp/app/page.tsx'), /logo\.svg\?meta"/);
+  // These settings keep an import that only names types, so the build has to be told.
+  const kept = plan(await app(t, { ...files, 'tsconfig.json': settings.replace('"strict": false', '"verbatimModuleSyntax": true') }));
+  assert.match(kept.files.get('parts/Hero.tsx'), /import type \{ Props \} from "@parts\/types"/);
+});
+
+test('an imported image keeps its size in server components', async (t) => {
+  const state = plan(await app(t, {
+    'public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="18"/>',
+    'parts/pic.tsx': 'import Image, { type StaticImageData } from "next/image"; import logo from "../public/logo.svg"; export function Pic({ image, ...rest }: { image: StaticImageData; id: string }) { return <p><Image src={image} alt="" /><Image src={logo} alt="" {...rest} /><Image src={logo} width={5} alt="" {...rest} /></p>; }',
+    'app/page.tsx': 'import { Pic } from "../parts/pic"; import logo from "../public/logo.svg"; export default function Page() { return <Pic image={logo} id="i" />; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  const text = state.files.get('sp/components/parts/pic.tsx');
+  assert.match(text, /type StaticImageData = \{ src: string; width: number; height: number \};/);
+  assert.match(text, /<img src=\{logo\.src\} width=\{logo\.width\} height=\{logo\.height\} alt="" \{\.\.\.rest\} \/><img src=\{logo\.src\} width=\{5\} alt="" \{\.\.\.rest\} \/>/);
+});

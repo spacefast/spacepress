@@ -185,6 +185,7 @@ const CONFIG_KEYS: &[&str] = &[
     "use",
     "frontend",
     "browser",
+    "imageImports",
     "output",
     "runtimeSchema",
     "seed",

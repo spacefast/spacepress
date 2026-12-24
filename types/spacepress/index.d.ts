@@ -1848,6 +1848,12 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    */
   browser?: boolean | Record<string, string>;
   /**
+   * What an imported image is in React code outside the app folder. `"url"` (the default): its address.
+   * `"object"`: `{ src, width, height }`, as in Next.js. In the app folder, `import logo from "./logo.svg?meta"`
+   * gives the object. Written out literally: the build reads it before compiling.
+   */
+  imageImports?: "url" | "object";
+  /**
    * `"server"` (the default): `sp/app/` pages render on WordPress per request, and a page that
    * exports `prerender = true` is prebuilt. `"static"`: every page is prebuilt, and `spacepress export`
    * writes a site that needs no WordPress to serve it.

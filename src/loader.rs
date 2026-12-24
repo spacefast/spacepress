@@ -2859,6 +2859,12 @@ fn parse(
             commonjs_candidate(fs, path, ret.module_record.has_module_syntax)?
         },
         erase_types: source_type.is_typescript() && crate::ir::dynamic_source(path),
+        // Vite drops these itself from an island, whose imports can name files outside the app folder.
+        only_types: if source_type.is_typescript() && !react_island {
+            crate::lower::type_names_only(&ret.program)
+        } else {
+            Default::default()
+        },
         ..Lowerer::new(file, module)
     };
     let (body, errors) = if react_island {

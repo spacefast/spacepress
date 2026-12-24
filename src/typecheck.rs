@@ -10,11 +10,13 @@
 //!   (`<dir>/_generated/`) from the build that just ran, so a stale or missing `_generated/` on disk
 //!   does not change the result.
 //!
-//! A tsconfig.json the author keeps is not read.
+//! React code outside the app folder, which islands import, came with settings of its own: its files are
+//! checked as strictly as the project's `tsconfig.json` asks, with its `paths` and `baseUrl`
+//! ([`own_options`]). The app folder never reads that file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde_json::json;
@@ -81,11 +83,16 @@ pub fn check(project: &Path, built: &Built) -> Report {
         .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
     let config = config(&built.layout, &roots, has_react);
     let browser_files = has_react.then_some(browser_files);
+    // The build has already refused a value that isn't one of the two.
+    let images = crate::layout::image_objects(&crate::loader::Disk, &Path::new(&project).join(crate::layout::CONFIG))
+        .unwrap_or_default();
+    let app =
+        (!built.layout.is_root()).then(|| overlay.key(&tspath::combine_paths(&project, &[built.layout.root()])) + "/");
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     std::thread::Builder::new()
         .name("typecheck".into())
         .stack_size(512 << 20)
-        .spawn(move || run(project, overlay, &config, browser_files))
+        .spawn(move || run(project, overlay, &config, browser_files, app, images))
         .expect("spawn the type checker")
         .join()
         .expect("the type checker panicked")
@@ -266,6 +273,8 @@ fn run(
     overlay: Overlay,
     config: &serde_json::Value,
     browser_files: Option<BTreeMap<String, BrowserRuntime>>,
+    app: Option<String>,
+    images: bool,
 ) -> Report {
     tsrs_compiler::worker_pool();
     let fs: Arc<dyn FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(overlay));
@@ -279,30 +288,82 @@ fn run(
     let (json, mut errors) = tsrs_tsoptions::parse_config_file_text_to_json(&config_file, path, &config.to_string());
     let parsed =
         tsrs_tsoptions::parse_json_config_file_content(json, &host, &config_dir, None, &config_file, &[], None);
-    let compiler_host = tsrs_compiler::new_cached_fs_compiler_host(
-        &project,
-        Arc::clone(&fs),
-        &tsrs_vfs::bundled::lib_path(),
-        None,
-        None,
-        None,
-    );
-    let mut options = tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host);
-    if let Some(files) = browser_files {
-        jsx::configure(&mut options, files, fs.use_case_sensitive_file_names());
-    }
-    let ctx = tsrs_compiler::Context::default();
-    let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
-    errors.extend(tsrs_compiler::get_diagnostics_of_any_program(
-        &ctx,
-        program,
-        None,
-        false,
-        &mut |ctx, file| program.get_bind_diagnostics(ctx, file),
-        &mut |ctx, file| program.get_semantic_diagnostics(ctx, file),
-    ));
-    let diagnostics = tsrs_compiler::sort_and_deduplicate_diagnostics(&errors);
     let case_sensitive = fs.use_case_sensitive_file_names();
+    let outside = browser_files.is_some().then_some(app).flatten().and_then(|app| {
+        let (options, ambient) = own_options(&project, &host, &parsed)?;
+        let jsx = if options.jsx_import_source.is_empty() {
+            "react".to_string()
+        } else {
+            options.jsx_import_source.clone()
+        };
+        let options = P::new(tsrs_core::CompilerOptions {
+            jsx_import_source: parsed.compiler_options()?.jsx_import_source.clone(),
+            ..options
+        });
+        Some((
+            jsx::Outside {
+                app,
+                options,
+                jsx,
+                images,
+            },
+            ambient,
+        ))
+    });
+    let own = Arc::new(Mutex::new(BTreeSet::new()));
+    let program = |config, outside: Option<jsx::Outside>, found: &Arc<Mutex<BTreeSet<String>>>| {
+        let compiler_host = tsrs_compiler::new_cached_fs_compiler_host(
+            &project,
+            Arc::clone(&fs),
+            &tsrs_vfs::bundled::lib_path(),
+            None,
+            None,
+            None,
+        );
+        let mut options = tsrs_compiler::ProgramOptions::new(P::new(config), compiler_host);
+        if let Some(files) = &browser_files {
+            jsx::configure(&mut options, files.clone(), outside, Arc::clone(found), case_sensitive);
+        }
+        let ctx = tsrs_compiler::Context::default();
+        let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
+        tsrs_compiler::get_diagnostics_of_any_program(
+            &ctx,
+            program,
+            None,
+            false,
+            &mut |ctx, file| program.get_bind_diagnostics(ctx, file),
+            &mut |ctx, file| program.get_semantic_diagnostics(ctx, file),
+        )
+    };
+    // The first pass names what the islands import from outside; the second checks those files.
+    let (own_options, ambient) = outside.unzip();
+    let app_files = parsed.file_names().to_vec();
+    errors.extend(program(parsed, own_options.clone(), &own));
+    let own = std::mem::take(&mut *own.lock().expect("the resolver never panics"));
+    if let (Some(outside), Some(ambient)) = (own_options, ambient)
+        && !own.is_empty()
+    {
+        let of_own = |d: &P<tsrs_ast::Diagnostic>| {
+            diagnostic_file(*d).is_some_and(|source| own.contains(&overlay_key(source.file_name(), case_sensitive)))
+        };
+        errors.retain(|d| !of_own(d));
+        let declared = app_files.into_iter().filter(|file| file.ends_with(".d.ts"));
+        let config = tsrs_tsoptions::new_parsed_command_line(
+            outside.options,
+            own.iter().cloned().chain(ambient).chain(declared).collect(),
+            Vec::new(),
+            tspath::ComparePathsOptions {
+                use_case_sensitive_file_names: case_sensitive,
+                current_directory: project.clone(),
+            },
+        );
+        errors.extend(
+            program(config, Some(outside), &Arc::default())
+                .into_iter()
+                .filter(of_own),
+        );
+    }
+    let diagnostics = tsrs_compiler::sort_and_deduplicate_diagnostics(&errors);
     let mut report = Report {
         diagnostics: Vec::new(),
         errors: 0,
@@ -342,6 +403,92 @@ fn run(
         });
     }
     report
+}
+
+/// How the project's own `tsconfig.json` checks its code, over the options every SpacePress file needs,
+/// and the declaration files it names. `None` without one.
+fn own_options(
+    project: &str,
+    host: &Host,
+    app: &tsrs_tsoptions::ParsedCommandLine,
+) -> Option<(tsrs_core::CompilerOptions, Vec<String>)> {
+    let file = ["tsconfig.json", "jsconfig.json"]
+        .map(|name| tspath::combine_paths(project, &[name]))
+        .into_iter()
+        .find(|file| host.fs.file_exists(file))?;
+    let (parsed, _) = tsrs_tsoptions::get_parsed_command_line_of_config_file(&file, None, None, host, None);
+    let parsed = parsed?;
+    let own = parsed.compiler_options()?;
+    let base = app.compiler_options()?;
+    let absolute = |options: &tsrs_core::CompilerOptions| {
+        let from = options.get_paths_base_path(project);
+        options
+            .paths
+            .iter()
+            .flat_map(|paths| paths.iter())
+            .map(|(name, targets)| {
+                let targets = targets.as_ref().map(|targets| {
+                    targets
+                        .iter()
+                        .map(|target| tspath::get_normalized_absolute_path(target, &from))
+                        .collect::<Vec<_>>()
+                });
+                (name.clone(), targets)
+            })
+            .collect::<Vec<_>>()
+    };
+    // Its own names come first: it can map `spacepress/react` too.
+    let mut paths = tsrs_core::collections::OrderedMap::default();
+    // The starter maps `react` to SpacePress's own small declaration, which is for code in the app folder.
+    let shim = |targets: &Option<Vec<String>>| {
+        targets
+            .iter()
+            .flatten()
+            .any(|target| target.contains("/node_modules/spacepress/"))
+    };
+    let named = absolute(&own).into_iter().filter(|(_, targets)| !shim(targets));
+    for (name, targets) in named.chain(absolute(&base)) {
+        paths.entry(name).or_insert(targets);
+    }
+    // TypeScript 7 has no `baseUrl`. This is what it was short for.
+    if !own.base_url.is_empty() {
+        let from = tspath::get_normalized_absolute_path(&own.base_url, project);
+        paths.entry("*".to_string()).or_insert(Some(vec![format!("{from}/*")]));
+    }
+    let options = tsrs_core::CompilerOptions {
+        paths: Some(Arc::new(paths)),
+        lib: own.lib.clone(),
+        jsx_import_source: own.jsx_import_source.clone(),
+        check_js: own.check_js,
+        exact_optional_property_types: own.exact_optional_property_types,
+        experimental_decorators: own.experimental_decorators,
+        no_fallthrough_cases_in_switch: own.no_fallthrough_cases_in_switch,
+        no_implicit_any: own.no_implicit_any,
+        no_implicit_override: own.no_implicit_override,
+        no_implicit_returns: own.no_implicit_returns,
+        no_implicit_this: own.no_implicit_this,
+        no_property_access_from_index_signature: own.no_property_access_from_index_signature,
+        no_unchecked_indexed_access: own.no_unchecked_indexed_access,
+        no_unused_locals: own.no_unused_locals,
+        no_unused_parameters: own.no_unused_parameters,
+        // What TypeScript before 7 did without the setting, which is what the code was written against.
+        strict: own.strict.default_if_unknown(tsrs_core::Tristate::False),
+        strict_bind_call_apply: own.strict_bind_call_apply,
+        strict_builtin_iterator_return: own.strict_builtin_iterator_return,
+        strict_function_types: own.strict_function_types,
+        strict_null_checks: own.strict_null_checks,
+        strict_property_initialization: own.strict_property_initialization,
+        use_unknown_in_catch_variables: own.use_unknown_in_catch_variables,
+        skip_lib_check: own.skip_lib_check,
+        ..(*base).clone()
+    };
+    let ambient = parsed
+        .file_names()
+        .iter()
+        .filter(|file| file.ends_with(".d.ts") && !file.contains("/node_modules/"))
+        .cloned()
+        .collect();
+    Some((options, ambient))
 }
 
 struct Host {

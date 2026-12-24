@@ -3,6 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+mod common;
+
 fn write(dir: &Path, rel: &str, content: &str) {
     let path = dir.join(rel);
     if let Some(parent) = path.parent() {
@@ -1158,4 +1160,89 @@ export default defineConfig({ name: "filters" });
         let refused = built.expect_err(message);
         assert!(refused.contains(message), "expected {message:?} in {refused}");
     }
+}
+
+/// React code outside the app folder is checked with the project's own `tsconfig.json`: its `paths`,
+/// `baseUrl` and strictness. The app folder stays strict, and there an import that only names a type
+/// needs no `type` keyword.
+#[test]
+fn own_react_code_is_checked_by_the_projects_own_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let write = |file: &str, text: &str| {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let config = |more: &str| {
+        format!(
+            "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"own\"{more} }});\n"
+        )
+    };
+    write("spacepress.config.ts", &config(", imageImports: \"object\""));
+    let settings = |strict: bool| {
+        format!(
+            "{{ \"compilerOptions\": {{ \"strict\": {strict}, \"baseUrl\": \".\", \"paths\": {{ \"next/link\": [\"./lib/link.tsx\"], \"@parts/*\": [\"./parts/*\"] }} }} }}"
+        )
+    };
+    write("tsconfig.json", &settings(false));
+    write(
+        "lib/link.tsx",
+        "export default function Link({ href, children }: { href: string; children?: any }) { return <a href={href}>{children}</a>; }",
+    );
+    write("parts/props.ts", "export interface Props { label: string }");
+    write(
+        "parts/logo.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"15\" height=\"18\"/>",
+    );
+    write(
+        "parts/Hero.tsx",
+        "import Link from 'next/link';\nimport { Props } from '@parts/props';\nimport logo from 'parts/logo.svg';\nconst same = (x) => x;\nexport default function Hero({ label }: Props) { return <Link href=\"/\">{same(label)}{logo.width}</Link>; }\n",
+    );
+    write(
+        "sp/components/hero.tsx",
+        "\"use client\";\nimport Hero from \"../../parts/Hero\";\nexport const islandRuntime = \"react\";\nexport function HeroIsland() { return <Hero label=\"Hi\" />; }\n",
+    );
+    write(
+        "sp/lib/seed.ts",
+        "export interface Seed { name: string }\nexport const first = { name: \"Bean\" };\n",
+    );
+    let page = |body: &str| {
+        format!(
+            "import {{ HeroIsland }} from \"../components/hero\";\nimport {{ Seed, first }} from \"../lib/seed\";\n{body}\nexport default function Page() {{ const seed: Seed = first; return <main>{{seed.name}}<HeroIsland /></main>; }}\n"
+        )
+    };
+    write("sp/app/page.tsx", &page(""));
+    for package in ["@types/react", "csstype"] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/host-types/node_modules")
+            .join(package);
+        assert!(from.is_dir(), "run npm ci --prefix tests/host-types");
+        common::copy_tree(&from, &root.join("node_modules").join(package), &[]);
+    }
+    let check = || -> serde_json::Value {
+        let out = cli(&["check", "--json", root.to_str().unwrap()]);
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let codes = |answer: &serde_json::Value| -> Vec<String> {
+        answer["typeDiagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| format!("{} {}", d["file"].as_str().unwrap_or(""), d["code"].as_str().unwrap()))
+            .collect()
+    };
+    let answer = check();
+    assert_eq!(answer["ok"], true, "{answer}");
+    write("tsconfig.json", &settings(true));
+    assert_eq!(codes(&check()), ["parts/Hero.tsx TS7006"]);
+    // The project's own settings never relax the app folder.
+    write("tsconfig.json", &settings(false));
+    write("sp/app/page.tsx", &page("const same = (x) => x;\nsame(first);"));
+    let answer = check();
+    assert_eq!(codes(&answer), ["sp/app/page.tsx TS7006"], "{answer}");
+    // Without the setting, an image is its address there too.
+    write("sp/app/page.tsx", &page(""));
+    write("spacepress.config.ts", &config(""));
+    assert_eq!(codes(&check()), ["parts/Hero.tsx TS2339"]);
 }

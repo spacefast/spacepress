@@ -24,6 +24,10 @@ const PACKAGE: &[(&str, &str)] = &[
         "src/react-fields.mjs",
         include_str!("../packages/frontend/src/react-fields.mjs"),
     ),
+    (
+        "src/project-names.mjs",
+        include_str!("../packages/frontend/src/project-names.mjs"),
+    ),
     ("src/index.d.ts", include_str!("../packages/frontend/src/index.d.ts")),
     ("app.mjs", include_str!("../types/spacepress/stubs/app.mjs")),
     ("ui/index.mjs", include_str!("../packages/ui/src/index.mjs")),
@@ -721,6 +725,10 @@ pub(crate) fn build_react_islands(
     react_islands_with(project, dir, islands, &Module::default())
 }
 
+fn image_objects(project: &Path) -> Result<bool> {
+    crate::layout::image_objects(&crate::loader::Disk, &project.join(crate::layout::CONFIG))
+}
+
 fn react_islands_with(
     project: &Path,
     dir: &str,
@@ -729,6 +737,7 @@ fn react_islands_with(
 ) -> Result<()> {
     let input = serde_json::to_vec(&serde_json::json!({
         "dir": dir,
+        "imageObjects": image_objects(project)?,
         "islands": islands,
         "module": module.url()?,
     }))
@@ -739,7 +748,7 @@ fn react_islands_with(
 import { readFileSync } from 'node:fs';
 const payload = JSON.parse(readFileSync(0, 'utf8'));
 const { buildReactIslands } = await import(payload.module);
-await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, logLevel: 'warn' });
+await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, imageObjects: payload.imageObjects, logLevel: 'warn' });
 "#,
     );
     let (status, write) = run_with_stdin(node, &input, "the React islands build")?;
@@ -782,6 +791,7 @@ await buildFrontend({
         "SP_FRONTEND_OPTIONS",
         serde_json::json!({
             "entries": entries, "pageImports": page_imports, "configured": configured,
+            "imageObjects": image_objects(project)?,
         })
         .to_string(),
     )

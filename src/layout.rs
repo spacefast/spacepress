@@ -402,6 +402,31 @@ impl Browser {
     }
 }
 
+/// `defineConfig({ imageImports: "object" })`: React code outside the app folder imports an image as
+/// `{ src, width, height }`, as Next.js gives it, and not as its address. Read before the browser build.
+pub fn image_objects(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<bool> {
+    let Some(source) = read_config(fs, entry)? else {
+        return Ok(false);
+    };
+    with_config_object(entry, &source, |obj, span_of| {
+        let Some(prop) = obj.properties.iter().find(|prop| has_config_key(prop, "imageImports")) else {
+            return Ok(false);
+        };
+        match prop.as_property().map(|property| unwrap_expr(&property.value)) {
+            Some(Expression::StringLiteral(value)) if value.value.as_str() == Some("object") => Ok(true),
+            Some(Expression::StringLiteral(value)) if value.value.as_str() == Some("url") => Ok(false),
+            Some(Expression::Identifier(id)) if id.name == "undefined" => Ok(false),
+            _ => Err(Diag::new(
+                span_of(prop.span()),
+                "`imageImports` in defineConfig() must be \"url\" or \"object\", written out literally",
+            )
+            .help("remove it to import an image as its address")
+            .code(Code::Schema)),
+        }
+    })
+    .map(Option::unwrap_or_default)
+}
+
 /// `defineConfig({ dir })` and `defineConfig({ browser })` from one parse of the config at `entry`,
 /// for a caller that needs both. Each is what [`Layout::from_fs`] and [`Browser::from_fs`] answer,
 /// with a `dir` error reported first.

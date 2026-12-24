@@ -10,6 +10,8 @@ export interface FrontendOptions {
     preact?: string[];
     vue?: boolean;
   };
+  /** Code outside the app directory imports an image as `{ src, width, height }`, as in Next.js. Defaults to its address. */
+  imageObjects?: boolean;
 }
 
 export interface EntryMetadata {

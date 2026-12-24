@@ -9,7 +9,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { lasting } from './kept.mjs';
-import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
+import { SERVER_IMPORT, SHIM, place, renamed, shimSource, standSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { outside } from './starts.mjs';
@@ -42,7 +42,7 @@ function planOnce(root, forced, version, unchecked, react, still) {
   const notes = new Map();
   const state = {
     project, forced, version, unchecked, react, still, live: new Set(), native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
-    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
+    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), stands: new Set(), names: new Map(), serverCode: new Map(), bodyClasses: [], routes: [],
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
@@ -100,17 +100,19 @@ function output(state) {
   const { project, files } = state;
   for (const [file, text] of state.browser) if (text !== null) files.set(place(state, file), text);
   if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource}`);
+  for (const file of state.stands) if (file !== SHIM) files.set(file, `${state.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${standSource(file)}`);
+  if (state.names.size) files.set(...project.withNames(state.names));
   if (state.googleShim) files.set(GOOGLE_SHIM, `${state.unchecked.has(GOOGLE_SHIM) ? '// @ts-nocheck\n' : ''}${googleShimSource}`);
   if (state.pagesShim) files.set(PAGES_SHIM, `${state.unchecked.has(PAGES_SHIM) ? '// @ts-nocheck\n' : ''}${pagesShimSource}`);
   const name = (project.manifest.name ?? basename(project.root)).replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'site';
-  const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}) };
+  const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.images ? { imageImports: 'object' } : {}) };
   files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${source(options)});\n`);
   if (state.tailwind) files.set('browser/index.ts', '// Turns on the browser build, which compiles Tailwind. Import browser code from pages instead.\nexport {};\n');
   const react = state.islands.size > 0;
   if (state.moves) for (const { file } of state.islands.values()) files.set(file, files.get(file).replace('export const islandRuntime = "react";\n', 'export const islandRuntime = "react";\n/** Its links show the next page without loading a new document. */\nexport const islandRouter = true;\n'));
   for (const { file } of state.islands.values()) if (state.unchecked.has(file) && !files.get(file).startsWith('// @ts-nocheck')) files.set(file, `// @ts-nocheck\n${files.get(file)}`);
   files.set('sp/tsconfig.json', `${JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'bundler', strict: true, noEmit: true, allowImportingTsExtensions: true, jsx: 'react-jsx', jsxImportSource: 'spacepress', rootDirs: ['..', './_generated/types/'], types: ['node'], ...(react ? {} : { paths: { react: ['../node_modules/spacepress/types/react-shim.d.ts'] } }) }, include: ['../spacepress.config.ts', '.'], exclude: ['dist'] }, null, 2)}\n`);
-  const sources = new Set([...state.moved, ...state.browser.keys(), 'package.json']);
+  const sources = new Set([...state.moved, ...state.browser.keys(), 'package.json', project.settings?.file]);
   if (react) for (const dep of ['@types/react', '@types/react-dom']) if (!project.dependency(dep)) state.typesFor = true;
   for (const file of [...files.keys(), ...state.copies.keys()]) if (existsSync(join(project.root, file)) && !sources.has(file)) state.block(file, 'the import needs to write this file, and it already exists. Rename yours first');
   wordPressQueries(state);
@@ -400,12 +402,16 @@ async function check(root, bin, scratch, version) {
     const foreign = problems.filter((item) => item.typed && (/(^|\/)(node_modules|\.sp\/types)\//.test(item.file ?? '') || (state.project.has(item.file) && !state.files.has(item.file))));
     for (const item of foreign) problems.splice(problems.indexOf(item), 1);
     if (foreign.length) state.notes.push({ at: 'package.json', reason: `spacepress check may report type errors in ${[...new Set(foreign.map((item) => /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(item.file)?.[1] ?? item.file))].join(', ')}. The build isn't affected. Update ${foreign.length > 1 ? 'these packages' : 'the package'} to fix them` });
+    // The app's own files are checked by its own settings, so what they report was there before.
+    const mine = problems.filter((item) => item.typed && [...state.browser.keys()].some((name) => place(state, name) === item.file));
+    for (const item of mine) problems.splice(problems.indexOf(item), 1);
+    if (mine.length) { const own = [...new Set(mine.map((item) => item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${mine.length} type error${mine.length === 1 ? '' : 's'} in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), by your own ${state.project.settings?.file ?? 'tsconfig.json'}. The build isn't affected` }); }
     state.stage = stage;
     if (!problems.length && (state.islands.size || state.tailwind)) {
       const failed = await loaders(state, stage) ?? await bundles(bin, stage);
       if (failed) { state.blocks = [failed]; return state; }
     }
-    if (!problems.length) { const own = [...unchecked].filter((name) => state.project.has(name)); if (own.length) state.notes.push({ at: own[0], reason: `type checking is off in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), which SpacePress's stricter check refuses. They run as before. Remove // @ts-nocheck when you fix their types` }); for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
+    if (!problems.length) { for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
     let retry = false;
     // A loader the compiler refuses still runs before each build.
     for (const { file, message } of problems) for (const page of loadersIn(state, state.origins.get(file) ?? (/node_modules\//.test(file) ? file : undefined))) if (!still.has(page)) { still.set(page, message); retry = true; }
@@ -413,9 +419,9 @@ async function check(root, bin, scratch, version) {
     // Back to React for a component the compiler refuses, here or where a page renders it.
     for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? [])]) if (!react.has(name)) { react.add(name); retry = true; }
     if (retry) continue;
-    // Browser code runs as it did before. A type it never had doesn't stop that, so its check is turned off.
-    const browser = new Map([...[...state.browser.keys()].map((name) => [place(state, name), name]), ...[SHIM, PAGES_SHIM, GOOGLE_SHIM].map((name) => [name, name]), ...[...state.islands.values()].map((item) => [item.file, item.file])]);
-    for (const { file, typed } of problems) if (typed && browser.has(file) && !unchecked.has(browser.get(file))) { unchecked.add(browser.get(file)); retry = true; }
+    // The import wrote these files. Where they don't suit the app's types, their check is turned off.
+    const written = new Set([...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, ...[...state.islands.values()].map((item) => item.file)]);
+    for (const { file, typed } of problems) if (typed && written.has(file) && !unchecked.has(file)) { unchecked.add(file); retry = true; }
     for (const { file, message } of problems) {
       const from = state.origins.get(file);
       if (from && !forced.has(from) && canRunInBrowser(state, from, file)) { forced.add(from); why.set(from, message); retry = true; }

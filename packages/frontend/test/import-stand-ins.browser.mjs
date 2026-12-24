@@ -15,7 +15,9 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
     'package.json': '{"name":"stand-ins","private":true,"type":"module"}',
     'sp/components/View.tsx': `"use client";
       import { useState } from "react";
-      import { NextImage, NextLink, useRouter } from "../../src/spacepress/browser";
+      import NextImage from "../../src/spacepress/image";
+      import NextLink from "../../src/spacepress/link";
+      import { useRouter } from "../../src/spacepress/browser";
       import { PageRoot, usePagesRouter } from "../../src/spacepress/pages";
       const links: Record<string, any> = {
         as: { href: "/post/[id]", as: "/post/7" }, both: { href: "/?postId=7", as: "/post/7" },
@@ -47,7 +49,8 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
           <NextLink id="top" href="#">top</NextLink>
           <button id="shallow" onClick={() => pages.push("/?tab=1", undefined, { shallow: true })}>shallow</button>
           <button id="dynamic" onClick={() => pages.push({ pathname: "/users/[id]", query: { id: 7 } })}>dynamic</button>
-          <div style={{ width: 300 }}><NextImage id="responsive" layout="responsive" src="/a.png" width={700} height={350} alt="" /></div></>;
+          <div style={{ width: 300 }}><NextImage id="responsive" layout="responsive" src="/a.png" width={700} height={350} alt="" /></div>
+          <div style={{ position: "relative", width: 40, height: 30 }}>{Object.entries({ own: {}, narrow: { width: 20 }, covers: { fill: true } }).map(([id, props]) => <NextImage key={id} id={id} src={{ src: "/a.png", width: 40, height: 30 }} {...props} alt="" />)}</div></>;
       }`,
   });
   await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files', import.meta.url)), path.join(root, 'src/spacepress'), { recursive: true });
@@ -71,6 +74,8 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
     as: '/post/7', both: '/post/7', filled: '/users/a%20b?tab=x#top', rest: '/docs/a/b', empty: '/[...path]?path=&path=evil.test', hole: '/docs/[...path]?path=a&path=&path=b', optional: '/docs', root: '/', missing: '/users/[id]',
     list: '/s?q=1&q=2', plain: '/next', hash: '#here', away: 'https://other.test/x', tab: '/next', stopped: '/next', top: '#',
   });
+  // An imported image brings its size, and one side given alone keeps its shape.
+  assert.deepEqual(await page.$$eval('#own, #narrow, #covers', (images) => images.map((image) => [image.getAttribute('width'), image.getAttribute('height')])), [['40', '30'], ['20', '15'], [null, null]]);
   assert.deepEqual(await page.$eval('#responsive', (image) => { const box = image.getBoundingClientRect(); return [box.width, box.height]; }), [300, 150]);
 
   // SpacePress's router takes the event. Every click that isn't a plain one on this site stays the browser's.

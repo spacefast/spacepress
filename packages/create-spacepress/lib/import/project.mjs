@@ -4,7 +4,7 @@ import { join, posix, resolve } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
 import { hosts, uses } from './scope.mjs';
 import { stripFlow } from './types.mjs';
-import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, walk } from './ast.mjs';
+import { Edits, ImportError, attribute, declarations, localNames, parseModule, property, unwrap, walk } from './ast.mjs';
 
 const IGNORED = new Set(['.spacepress-import-backup', '.spacepress-import-kept', 'node_modules', '.git', '.next', '.output', '.nitro', '.tanstack', '.vinxi', '.sp', '.vercel']);
 // Build output at the root. The same names are ordinary route folders further down.
@@ -49,14 +49,47 @@ export class Project {
 
   readAliases() {
     const file = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(this.root, name)));
-    if (!file) return [];
+    // An app without one gets a jsconfig.json for the names the import adds.
+    if (!file) { this.settings = { file: 'jsconfig.json', text: '{\n  "compilerOptions": {}\n}\n', base: '.' }; return []; }
     let config;
-    try { config = jsonc(this.read(file)); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); }
+    try { config = jsonc(this.read(file).replace(/^\uFEFF/, '')); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); }
     const base = config.compilerOptions?.baseUrl ?? '.';
     this.base = config.compilerOptions?.baseUrl && posix.normalize(base);
+    // `paths` here would replace the ones a shared config gives.
+    if (!config.extends || config.compilerOptions?.paths) this.settings = { file, text: this.read(file), base };
+    const { verbatimModuleSyntax, preserveValueImports, importsNotUsedAsValues } = config.compilerOptions ?? {};
+    this.keepsTypeImports = Boolean(verbatimModuleSyntax || preserveValueImports || (importsNotUsedAsValues && importsNotUsedAsValues !== 'remove'));
     return Object.entries(config.compilerOptions?.paths ?? {}).flatMap(([pattern, targets]) =>
       targets.map((target) => ({ pattern, target: posix.normalize(posix.join(base, target)) })))
       .sort((a, b) => b.pattern.length - a.pattern.length);
+  }
+
+  /** Whether the browser build finds this name by itself: a path, or a name from the project's own settings. */
+  names(specifier) {
+    if (specifier.startsWith('.')) return true;
+    // A stylesheet's `@/` has one meaning in the build, so code can't try several folders for it.
+    return this.aliases.filter(({ pattern }) => /^@\/\*?$/.test(pattern)).length < 2 || !specifier.startsWith('@/');
+  }
+
+  /** The settings file with `names` added to its `paths`, and everything else in it as it was. */
+  withNames(names) {
+    const { file, text, base } = this.settings;
+    const edits = new Edits(text);
+    const at = (node) => node.start - 1;
+    const [statement] = parseModule(`(${text.replace(/^\uFEFF/, ' ')}\n)`, 'settings.js').body;
+    const object = (node, key) => node?.properties?.find((item) => (item.key.value ?? item.key.name) === key)?.value;
+    const root = unwrap(statement.expression);
+    const options = object(root, 'compilerOptions');
+    const paths = object(options, 'paths');
+    const parent = paths ?? options ?? root;
+    const unit = /\n([ \t]+)"/.exec(text)?.[1] ?? '  ';
+    const deep = unit.repeat(paths ? 3 : options ? 2 : 1);
+    const lines = (indent) => [...names].map(([name, to]) => { const path = posix.relative(base, to); return `\n${indent}${JSON.stringify(name)}: [${JSON.stringify(path.startsWith('.') ? path : `./${path}`)}]`; }).join(',');
+    const made = paths ? lines(deep) : options ? `\n${deep}"paths": {${lines(deep + unit)}\n${deep}}` : `\n${deep}"compilerOptions": {\n${deep + unit}"paths": {${lines(deep + unit + unit)}\n${deep + unit}}\n${deep}}`;
+    const end = parent.properties.length ? (/^\s*\n/.test(text.slice(at(parent) + 1)) ? ',' : `,\n${deep}`) : `\n${deep.slice(unit.length)}`;
+    const rest = parent.properties.length ? 0 : /^\s*/.exec(text.slice(at(parent) + 1))[0].length;
+    edits.replace(at(parent) + 1, at(parent) + 1 + rest, made + end);
+    return [file, edits.render()];
   }
 
   /** The project file `specifier` names, or null for a package. Throws for a missing local file. */
@@ -190,6 +223,8 @@ export class Project {
 export const slug = (text) => text.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
 export const fontClasses = (name, variable) => ({ className: `font-${slug(name)}`, variable: variable ? `font-${slug(name)}-variable` : '' });
 export const isScript = (file) => SCRIPT.some((ext) => file.endsWith(ext));
+/** An image Next.js imports as `{ src, width, height }`. */
+export const isImage = (file) => /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i.test(file);
 export const isStyle = (file) => /\.(css|scss|sass|less)$/.test(file);
 export function relativeImport(from, to) {
   const path = posix.relative(posix.dirname(from), to.replace(/\.[cm]?[jt]sx?$/, ''));

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
+import { projectAlias, projectNames } from './project-names.mjs';
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
 
@@ -82,7 +83,7 @@ function frontendResolve(root, { react = true } = {}) {
   const req = projectRequire(root);
   return {
     alias: [
-      { find: /^@\//, replacement: `${path.join(root, 'src')}/` },
+      { find: /^@\//, replacement: projectAlias(root) },
       ...tailwindFallback(req),
       ...uiFallback(req),
       ...appFallback(req),
@@ -340,7 +341,7 @@ async function recordedFrontend(root) {
     if (typeof entry?.source !== 'string' || (entry.compiler ?? recorded.pageImports)) continue;
     if (await statIfPresent(path.resolve(root, entry.source), stat)) entries.push([name, entry.source]);
   }
-  return { entries, frameworks: recorded.frameworks ?? {} };
+  return { entries, frameworks: recorded.frameworks ?? {}, imageObjects: recorded.imageObjects === true };
 }
 
 export async function buildFrontend({
@@ -349,6 +350,7 @@ export async function buildFrontend({
   entries = { main: 'browser/index.ts' },
   pageImports = false,
   configured = false,
+  imageObjects,
   frameworks,
   logLevel = 'info',
 } = {}) {
@@ -358,6 +360,7 @@ export async function buildFrontend({
   if (!requested.length && !pageImports) throw new Error('Declare at least one frontend entry.');
   // Explicit browser config still replaces any earlier Node build.
   const recorded = pageImports && !configured ? await recordedFrontend(root) : undefined;
+  imageObjects ??= recorded?.imageObjects ?? false;
   frameworks ??= recorded?.frameworks ?? {};
   const resolveEntry = async ([name, file]) => {
     if (!entryName.test(name)) throw new Error(`Invalid frontend entry name "${name}".`);
@@ -380,7 +383,8 @@ export async function buildFrontend({
   }
   return publishFrontend({
     root, appDir, inputs: [...inputs], frameworks, compilerEntries,
-    pageImports: pageImports && requested.length > 0, logLevel, plugins: await frameworkPlugins(root, frameworks),
+    pageImports: pageImports && requested.length > 0, logLevel, imageObjects,
+    plugins: [projectNames(root, appDir, { imageObjects }), ...await frameworkPlugins(root, frameworks)],
   });
 }
 
@@ -399,8 +403,8 @@ export async function rebuildFrontend({ root = process.cwd(), dir } = {}) {
     await rm(path.join(root, record), { force: true });
     return false;
   }
-  const { entries, frameworks } = recorded;
-  await buildFrontend({ root, dir, entries: Object.fromEntries(entries), frameworks, logLevel: 'warn' });
+  const { entries, frameworks, imageObjects } = recorded;
+  await buildFrontend({ root, dir, entries: Object.fromEntries(entries), frameworks, imageObjects, logLevel: 'warn' });
   return true;
 }
 
@@ -411,7 +415,7 @@ export async function rebuildFrontend({ root = process.cwd(), dir } = {}) {
  * server also takes the process's SIGTERM and exits, which would skip `spacepress dev`'s cleanup and
  * leave WordPress running. `entries` maps an entry's name to its source file.
  */
-export async function serveFrontend({ root, dir, host, port = 0, site, reach, entries, frameworks = {} }) {
+export async function serveFrontend({ root, dir, host, port = 0, site, reach, entries, frameworks = {}, imageObjects = false }) {
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const rootPosix = normalizePath(root).replace(/\/+$/, '');
@@ -496,7 +500,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
         // build still refuses a page that uses one.
         rolldownOptions: { shimMissingExports: true },
       },
-      plugins: [tailwind(), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }),
+      plugins: [tailwind(), projectNames(root, await resolveAppDir(root, dir), { imageObjects }), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }),
         ...await frameworkPlugins(root, frameworks), {
           name: 'spacepress:dev-launchers',
           resolveId(id) { if (modules.has(id)) return `\0${id}`; },
@@ -1022,7 +1026,7 @@ function builtAssets(root, manifest, assets) {
   };
 }
 
-async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
+async function renderStaticSsr(root, islands, { manifest, assets, names, logLevel }) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
   const ssrByNamespace = new Map();
@@ -1058,6 +1062,7 @@ async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
     },
     plugins: [
       tailwind(),
+      names,
       builtAssets(root, manifest, assets),
       {
         name: 'spacepress:ssr-external-react',
@@ -1285,7 +1290,7 @@ const frontendLeftovers = ['.frontend-'];
  * optionally runs build-time `renderToString` SSR for static-prop call sites, and writes
  * `<dir>/_generated/react-islands.json`.
  */
-export async function buildReactIslands({ root = process.cwd(), dir, islands = [], logLevel = 'warn' } = {}) {
+export async function buildReactIslands({ root = process.cwd(), dir, islands = [], imageObjects = false, logLevel = 'warn' } = {}) {
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const header = '{"generatedBy":"spacepress-frontend","islands":';
@@ -1328,8 +1333,9 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       // take turns, and so do builds that run at once.
       const assets = new Map();
       const turn = islandBuilds.then(async () => {
-        const built = await viteBuild({ root, output, inputs, plugins: [reactFields(), bundledAssets(root, assets)], logLevel });
-        return [built, await renderStaticSsr(root, islands, { manifest: built, assets, logLevel })];
+        const names = () => projectNames(root, appDir, { imageObjects });
+        const built = await viteBuild({ root, output, inputs, plugins: [names(), reactFields(), bundledAssets(root, assets)], logLevel });
+        return [built, await renderStaticSsr(root, islands, { manifest: built, assets, names: names(), logLevel })];
       });
       islandBuilds = turn.catch(() => {});
       const [manifest, ssrByNamespace] = await turn;
@@ -1364,7 +1370,7 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
   }));
 }
 
-async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntries, pageImports, logLevel, plugins }) {
+async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntries, pageImports, logLevel, imageObjects, plugins }) {
   return withGeneratedLock(root, appDir, assetDirectory, async ({ publicDir, generated }) => {
     const output = await publishStaged({
       appDir, publicDir, generated, directory: assetDirectory, metadataName: 'frontend.ts', leftovers: frontendLeftovers,
@@ -1401,7 +1407,7 @@ async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntri
     const temp = path.join(state, `frontend-dev-${randomUUID()}.json`);
     try {
       // Removing the last page import must retire its output even when the source still exists.
-      await writeFile(temp, JSON.stringify({ entries: built, frameworks, pageImports }));
+      await writeFile(temp, JSON.stringify({ entries: built, frameworks, pageImports, imageObjects }));
       await rename(temp, path.join(root, record));
     } finally {
       await rm(temp, { force: true });

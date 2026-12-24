@@ -128,7 +128,23 @@ $out['rolled back'] = $announced(
 	)
 );
 
-// Over the limit across both sources (neither alone over it): one whole-host purge.
+// The prebuilt pages and their Nginx copies: the note's, and one that reads nothing.
+add_filter( 'sp_nginx_static_mirror', '__return_true' );
+add_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge' ), 10, 2 );
+$copies = static function (): array {
+	clearstatcache();
+	$dir    = \SpacePress\Render\Prebuilt::dir();
+	$mirror = \SpacePress\Wp\NginxStatic::mirrorRoot() . '/c';
+	return array(
+		'about' => array( is_file( "$dir/about.html" ), is_file( "$mirror/about/index.html" ) ),
+		'note'  => array( is_file( "$dir/notes/hello.html" ), is_file( "$mirror/notes/hello/index.html" ) ),
+	);
+};
+\SpacePress\Render\Prebuilt::build();
+$out['built'] = $copies();
+
+// Over the limit across both sources (neither alone over it): one whole-host purge, and only the
+// prebuilt pages the write changed go.
 $own    = count( $out['edit']['calls'][0] ?? array() );
 $listed = intdiv( \SpacePress\Wp\Purges::PURGE_LIMIT - $own, 2 ) + 1; // each listed page: its address and its twin
 $seenAt = gmdate( 'Y-m-d\TH:i:s.000\Z' );
@@ -141,7 +157,32 @@ $wpdb->query(
 $out['limit'] = array(
 	'index alone' => 2 * $listed <= \SpacePress\Wp\Purges::PURGE_LIMIT,
 	'union over'  => $own + 2 * $listed > \SpacePress\Wp\Purges::PURGE_LIMIT,
-) + $announced( $edit( 'Hello at last' ) );
+) + $announced( $edit( 'Hello at last' ) ) + $copies();
+
+// The note's page comes last among more recorded URLs than the edge limit: it is still found.
+$record = static function ( int $rows ) use ( $wpdb, $reads, $seenAt ): void {
+	foreach ( array_chunk( range( 1, $rows ), 500 ) as $chunk ) {
+		$wpdb->query(
+			$wpdb->prepare(
+				"INSERT IGNORE INTO `$reads` (`kind`, `item`, `url`, `seenAt`) VALUES " . implode( ', ', array_fill( 0, count( $chunk ), '(%s, %s, %s, %s)' ) ),
+				...array_merge( ...array_map( static fn ( int $i ): array => array( 'notes', '*', "/many/$i/", $seenAt ), $chunk ) )
+			)
+		);
+	}
+};
+\SpacePress\Render\Prebuilt::build();
+$wpdb->insert( $reads, array( 'kind' => 'notes', 'item' => '*', 'url' => '/notes/zeta/', 'seenAt' => $seenAt ) );
+$record( 2 * \SpacePress\Wp\Purges::PURGE_LIMIT );
+$out['index over'] = $announced( $edit( 'Hello from many' ) ) + $copies();
+$marks             = get_option( 'sp_prebuilt_stale' );
+$out['last found'] = isset( $marks['/notes/zeta'] );
+
+// More recorded URLs than one lookup reads: which pages changed is unknown, so all of them go.
+\SpacePress\Render\Prebuilt::build();
+$record( \SpacePress\Wp\Purges::PREBUILT_LIMIT + 1 );
+$out['too many'] = $announced( $edit( 'Hello from everywhere' ) ) + $copies();
+remove_filter( 'sp_nginx_static_mirror', '__return_true' );
+remove_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge' ) );
 
 $wpdb->query( "DELETE FROM $reads WHERE url LIKE '/many/%'" );
 

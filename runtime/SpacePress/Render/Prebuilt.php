@@ -48,6 +48,8 @@ final class Prebuilt {
 	public const ROUTE  = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
 	public const BATCH = 50;
+	/** Changed paths one action rebuilds: Action Scheduler refuses more than 8000 characters of arguments. */
+	private const QUEUED = 20;
 	/**
 	 * A file older than this is not served; the next full build replaces it. What a page shows that
 	 * no write announces (an option, a menu, another plugin's data, the time) is never older.
@@ -1120,9 +1122,16 @@ final class Prebuilt {
 		if ( array() === $batch || ! function_exists( 'as_enqueue_async_action' ) ) {
 			return;
 		}
+		sort( $batch, SORT_STRING );
+		foreach ( array_chunk( $batch, self::QUEUED ) as $paths ) {
+			self::schedule_paths( $paths );
+		}
+	}
+
+	/** @param list<string> $batch at most QUEUED paths, sorted */
+	private static function schedule_paths( array $batch ): void {
 		// A pending batch will read the latest data. A running one may already have
 		// rendered an older value, so it must not suppress the next rebuild.
-		sort( $batch, SORT_STRING );
 		$args    = array( $batch );
 		$pending = as_get_scheduled_actions(
 			array(

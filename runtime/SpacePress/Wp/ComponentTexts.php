@@ -130,9 +130,15 @@ trait ComponentTexts {
 		return empty( self::$instance?->files ) ? array() : array( self::TEXT_BLOCK => array( 'attributes' => array( self::STORED => array( 'type' => 'object' ) ) ) );
 	}
 
-	/** The live attributes of a stored copy. Whoever saves them again did not write them. */
+	/**
+	 * The live attributes of the document being saved. Whoever saves them again did not write them. An
+	 * ordinary post with such a block gets none, or its author could tell what a hidden text says.
+	 */
 	public static function live( string $block ): array {
 		$self = self::$instance;
+		if ( empty( $self->answering ) ) {
+			return array();
+		}
 		if ( self::TEXT_BLOCK === $block ) {
 			return array( self::STORED => array_map( static fn ( string $file ): array => array( 'texts' => $self->component_overrides( $file ) ), array_combine( array_keys( $self->files ), array_keys( $self->files ) ) ) );
 		}
@@ -647,6 +653,8 @@ trait ComponentTexts {
 		// Preserve a deliberate revert even when a sync already pulled the first edit.
 		foreach ( $this->files[ $file ]['fields'] as $key => $field ) {
 			$value = $texts[ $key ] ?? $field['default'];
+			// The compiler reads `{" "}` as space between texts, so a sync could not write it.
+			$value = is_string( $value ) && $value !== $field['default'] && '' === trim( $value ) ? '' : $value;
 			if ( $value !== $field['default'] || isset( $before[ $key ] ) ) {
 				$after[ $key ] = $value;
 			}

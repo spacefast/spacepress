@@ -2028,14 +2028,28 @@ final class AppRouter {
 	 * part that the region alone never runs, so a region with edits also renders the rest.
 	 */
 	private function region_as_shown( array $page, array $layouts, JsObject $props ): void {
-		EditableTsx::with_edits(
-			function () use ( $page, $layouts, $props ): void {
-				$this->render_region( $page, $layouts, $props );
-				if ( EditableTsx::shows_edits() ) {
-					\SpacePress\Render\Live::apart( fn () => $this->render_once( $page, $layouts, $props, true ) );
+		$rest   = false;
+		$region = fn () => $this->render_region( $page, $layouts, $props );
+		try {
+			EditableTsx::with_edits(
+				function () use ( $page, $layouts, $props, $region, &$rest ): void {
+					$again = $rest;
+					$region();
+					$rest = $again || EditableTsx::shows_edits();
+					if ( $rest ) {
+						\SpacePress\Render\Live::apart( fn () => $this->render_once( $page, $layouts, $props, true ) );
+					}
 				}
+			);
+		} catch ( \SpacePress\DbError $error ) {
+			throw $error; // The caller may have to run the whole transaction again.
+		} catch ( \Throwable $error ) {
+			if ( ! $rest ) {
+				throw $error;
 			}
-		);
+			// The rest fails with the text of its code too, so the edits stay.
+			EditableTsx::with_edits( $region );
+		}
 	}
 
 	/**

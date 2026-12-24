@@ -449,7 +449,7 @@ final class KeyObject implements Dispatch, \Stringable {
 				throw self::optionError( 'type' );
 			}
 			$labels = $implicit_der ? array_values( $labels ) : array( $labels[ $type ] );
-			if ( OPENSSL_VERSION_NUMBER < 0x30000000 && in_array( self::PRIVATE_LABELS['pkcs8'], $labels, true ) ) {
+			if ( defined( 'OPENSSL_VERSION_NUMBER' ) && OPENSSL_VERSION_NUMBER < 0x30000000 && in_array( self::PRIVATE_LABELS['pkcs8'], $labels, true ) ) {
 				// OpenSSL 1.1.1 opens an encrypted key only under its own label.
 				$labels[] = 'ENCRYPTED PRIVATE KEY';
 			}

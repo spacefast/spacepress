@@ -133,7 +133,7 @@ decide which fields each visitor may read.
 
 ## Search
 
-`list({ search })` and `count({ search })` on a kind, `?search=` on its API and core list routes, `GET /search` and core's `/wp/v2/search` match words at the start of a word in the kind's searchable fields. Results keep the list's own order.
+`list({ search })` and `count({ search })` on a kind, `?search=` on its API and core list routes, `GET /search` and core's `/wp/v2/search` match words at the start of a word in the kind's searchable fields. Results keep the list's own order. In SpacePress's own lists, and wherever a request names a SpacePress `orderBy`, records that sort alike come in the order of their primary key, so pages don't repeat or skip a match. WordPress's routes keep WordPress's order otherwise.
 
 By default the searchable fields are the title, the content and every `f.text()` or `f.richText()` field. Mark fields with `.searchable()` to choose them yourself. Once any field of a kind is marked, only the title, the content and the marked fields are searched. `.searchable(false)` removes a field, including the title or content:
 

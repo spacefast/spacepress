@@ -4091,8 +4091,16 @@ fn search_pages_answer_as_the_visitor() {
     // A signed-in editor finds the draft and the hidden-field match, in a private response.
     assert_eq!(seen["editor"]["cache"], private, "{seen}");
     assert_eq!(seen["editor"]["count"], "4 results", "{seen}");
+    // Results come in the order the notes were made: the draft is the last of the four.
     assert_eq!(
-        seen["editor"]["results"][0], "Draft about tea /notes/draft-about-tea/",
+        (&seen["editor"]["results"], &seen["editor page two"]),
+        (
+            &json!(["Tea ceremony /notes/tea-ceremony/", "Tea gardens /notes/tea-gardens/"]),
+            &json!([
+                "Tea history /notes/tea-history/",
+                "Draft about tea /notes/draft-about-tea/"
+            ])
+        ),
         "{seen}"
     );
     assert_eq!(

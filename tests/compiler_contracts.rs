@@ -9920,3 +9920,108 @@ export default defineConfig({ name: "async-edge-cases" });
         })
     );
 }
+
+/// The rounding options don't apply to a bigint ICU can't hold exactly: it prints what it did before they existed.
+#[test]
+fn intl_rounding_options_leave_wide_bigints_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import {defineConfig, mutation} from 'spacepress';export const probe = mutation({}, () => [{ maximumFractionDigits: 0, roundingIncrement: 500 }, { notation: 'compact', roundingMode: 'ceil' }, { notation: 'engineering', roundingMode: 'ceil' }, { maximumSignificantDigits: 3, roundingMode: 'floor' }].map((options) => { return 1000000000000000001n.toLocaleString('en-US', options as object); }));export default defineConfig({ name: 'literals' });",
+    )
+    .unwrap();
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!([
+            "1,000,000,000,000,000,001",
+            "1,000,000T",
+            "1E18",
+            "1,000,000,000,000,000,000"
+        ])
+    );
+}
+
+/// The options may sit in an unannotated variable, whose types are plain `string` and `number`.
+#[test]
+fn intl_rounding_options_check_inline_and_in_a_variable() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import {defineConfig, mutation} from 'spacepress';
+export const probe = mutation({}, () => {
+  const mode = { maximumFractionDigits: 0, roundingMode: 'halfEven' };
+  const step = { maximumFractionDigits: 0, roundingIncrement: 5 };
+  const zeros = { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' };
+  const text = { maximumFractionDigits: 0, roundingIncrement: '5' };
+  return [
+    (12).toLocaleString('en-US', text),
+    new Intl.NumberFormat('en-US', mode).format(2.5),
+    (12).toLocaleString('en-US', step),
+    (10).toLocaleString('en-US', zeros),
+    new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' }).format(2.5),
+    (12).toLocaleString('en-US', { maximumFractionDigits: 0, roundingIncrement: 5 }),
+    (10).toLocaleString('en-US', { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' }),
+  ];
+});
+export default defineConfig({ name: 'literals' });"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(out.status.success(), "{report}");
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!(["10", "2", "10", "10", "2", "10", "10"])
+    );
+}
+
+/// A misspelled literal `Intl` option is a hint naming its place. The app still builds, because it may catch the error.
+#[test]
+fn misspelled_intl_options_are_build_hints() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import {defineConfig, mutation} from 'spacepress';
+const attempt = (f: () => unknown) => { try { return f(); } catch (e) { return (e as Error).name; } };
+const dollars = { style: 'currency', currency: 'USD' } as const;
+export const probe = mutation({}, () => [
+  attempt(() => new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'lnog' })),
+  attempt(() => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', formatMatcher: 'bad' }).format(new Date(0))),
+  attempt(() => 'a'.localeCompare('b', 'en', { sensitivity: 'bas' })),
+  attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 3 }).format(13)),
+  new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: '05' }).format(13),
+  attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 5000.5 }).format(13)),
+  new Intl.NumberFormat('en-US', { style: 'money', ...dollars }).format(13),
+  new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', style: 'short' } as object),
+]);
+export default defineConfig({ name: 'literals' });"#,
+    )
+    .unwrap();
+    let out = first().arg("build").arg(tmp.path()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let hints: Vec<&str> = stderr.lines().filter(|line| line.contains("Intl option")).collect();
+    assert_eq!(
+        hints,
+        [
+            "hint: spacepress.config.ts:5:83: `lnog` isn't a value of the Intl option `month`; did you mean `long`?",
+            "hint: spacepress.config.ts:6:84: `bad` isn't a value of the Intl option `formatMatcher`; use one of: basic, best fit",
+            "hint: spacepress.config.ts:7:61: `bas` isn't a value of the Intl option `sensitivity`; did you mean `base`?",
+            "hint: spacepress.config.ts:8:95: `3` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
+            "hint: spacepress.config.ts:10:95: `5000.5` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
+        ]
+    );
+    let content = tmp.path().join("sp/dist/wp-content");
+    assert_eq!(
+        run_probe(&content, "literals", "$fn()"),
+        json!([
+            "RangeError",
+            "1/1/1970",
+            "RangeError",
+            "RangeError",
+            "15",
+            "RangeError",
+            "$13.00",
+            "1/1/1970"
+        ])
+    );
+}

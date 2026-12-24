@@ -5888,7 +5888,8 @@ fn live_rows_keep_what_a_visitor_is_doing() {
 }
 
 /// Rows keyed by their place, rows with no key, and a form about the newest record: what a visitor
-/// typed for one record is saved to that record after others come and go.
+/// typed for one record is saved to that record after others come and go, also when the button or a select
+/// names it, or the action refused it first. A component's own hidden field keeps its value.
 #[test]
 fn live_forms_save_to_the_record_they_were_typed_for() {
     assert_eq!(
@@ -5898,6 +5899,11 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
             "typed for B in .placed, A removed": "mine,C",
             "typed for B in .shown, A removed": "mine,C",
             "a reply to the newest, and a newer one arrives": ["A,B,mine,D", "A,B,mine,next"],
+            "a form nobody filled in follows the newest": "A,B,C,for D",
+            "a reply whose button names the record": "A,B,mine,D",
+            "a reply to a chosen record that goes": "A,B",
+            "a refused reply, corrected after a newer record": ["A,B,C", "A,B,mine,D"],
+            "a component's own hidden field, sent twice": "4 stars,B,C",
         })
     );
 }

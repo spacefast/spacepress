@@ -136,9 +136,10 @@ const panels = async () => {
 const turns = async () => {
   const count = (page, n) => ask(page).then(() => page.waitForFunction((n) => document.querySelectorAll(".shown li").length === n, n, { timeout: 10000 })).then(() => page.evaluate(() => globalThis[Symbol.for("sp/forms")].live));
   const saved = async (page, form) => {
-    const answered = page.waitForResponse((r) => r.url().includes("/actions/rename"));
-    await form.locator("button").click();
+    const answered = page.waitForResponse((r) => r.url().includes("/actions/"));
+    await form.locator("[type=submit]").click();
     await answered;
+    await page.waitForFunction(() => !document.querySelector("[data-sp-pending]"));
     return (await write({ op: "list" })).join();
   };
   for (const list of [".placed", ".shown"]) {
@@ -160,6 +161,39 @@ const turns = async () => {
     await page.waitForFunction(() => !document.querySelector(".newest [name=name]").value && !document.querySelector("[data-sp-pending]"));
     await page.fill(".newest textarea", "next");
     return [first, await saved(page, page.locator(".newest"))];
+  });
+  await scenario("a form nobody filled in follows the newest", async (page) => {
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    await page.fill(".newest textarea", "for D");
+    return saved(page, page.locator(".newest"));
+  });
+  await scenario("a reply whose button names the record", async (page) => {
+    await page.fill(".button textarea", "mine");
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    return saved(page, page.locator(".button"));
+  });
+  await scenario("a reply to a chosen record that goes", async (page, [, , c]) => {
+    await page.selectOption(".picked select", String(c));
+    await page.fill(".picked textarea", "for C");
+    await remove(c);
+    await count(page, 2);
+    return saved(page, page.locator(".picked"));
+  });
+  await scenario("a refused reply, corrected after a newer record", async (page) => {
+    await page.fill(".refused textarea", "much too long");
+    const refused = await saved(page, page.locator(".refused"));
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    await page.fill(".refused textarea", "mine");
+    return [refused, await saved(page, page.locator(".refused"))];
+  });
+  await scenario("a component's own hidden field, sent twice", async (page) => {
+    await page.locator(".rated [type=button]").click();
+    await page.waitForFunction(() => document.querySelector(".rated [name=name]").value === "4 stars");
+    await saved(page, page.locator(".rated"));
+    return saved(page, page.locator(".rated"));
   });
 };
 

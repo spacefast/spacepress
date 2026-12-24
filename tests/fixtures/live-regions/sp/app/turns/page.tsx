@@ -1,8 +1,10 @@
 import { db } from "spacepress/server";
 import { Live } from "spacepress/app";
-import { rename } from "../../actions";
+import { rename, shorten } from "../../actions";
+import { Rating } from "../../components/Rating";
 
-// Rows whose key is their place, rows without one that show their id, and a form about the newest record.
+// Rows whose key is their place, rows without one that show their id, and forms about the newest record
+// that name it in a hidden field, on the button and in a select. One has a component with its own hidden field.
 export default async function Turns() {
   const all = await db.signatures.list({ orderBy: { id: "asc" } });
   return (
@@ -32,8 +34,33 @@ export default async function Turns() {
         </ul>
         <form action={rename} className="newest">
           <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+          <select name="note">
+            <option>short</option>
+            <option>long</option>
+          </select>
           <textarea name="name" />
           <button type="submit">Reply</button>
+        </form>
+        <form action={rename} className="button">
+          <textarea name="name" />
+          <button type="submit" name="id" value={all.at(-1)?.id ?? 0}>Reply</button>
+        </form>
+        <form action={rename} className="picked">
+          <select name="id">
+            {all.map((s) => <option value={s.id}>{s.name}</option>)}
+          </select>
+          <textarea name="name" />
+          <button type="submit">Reply</button>
+        </form>
+        <form action={shorten} className="refused">
+          <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+          <textarea name="name" />
+          <button type="submit">Reply</button>
+        </form>
+        <form action={rename} className="rated">
+          <input type="hidden" name="id" value={all[0]?.id ?? 0} />
+          <Rating />
+          <button type="submit">Rate</button>
         </form>
       </Live>
     </main>

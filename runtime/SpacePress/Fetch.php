@@ -283,8 +283,9 @@ final class Fetch {
 	}
 
 	/**
-	 * An address with a space, a control character or a `\` after its host, percent-encoded so that it can be
-	 * sent. Any other stays as written.
+	 * An address with a space, a control character, a `\` or a letter outside ASCII after its host, with those
+	 * percent-encoded so that it can be sent. The rest stays as written. cURL would encode the letters too, but
+	 * some versions write `%c3` and others `%C3`; Node writes `%C3`.
 	 *
 	 * Node parses the address and writes it anew. Here an app's address is sent as written, on purpose.
 	 */
@@ -296,7 +297,7 @@ final class Fetch {
 		if ( 1 === preg_match( '/[\x80-\xFF]/', $host ) && false === strpbrk( $host, '@\\' ) ) {
 			$host = JsUrl::parse( $scheme . $host )?->get( 'host' ) ?? $host;
 		}
-		if ( 1 === preg_match( '/[\x00-\x20\x7F\\\\]/', $rest ) ) {
+		if ( 1 === preg_match( '/[\x00-\x20\x7F-\xFF\\\\]/', $rest ) ) {
 			$rest = preg_replace_callback( '/[^\x21-\x5B\x5D-\x7E]/', static fn ( array $m ): string => rawurlencode( $m[0] ), $rest );
 		}
 

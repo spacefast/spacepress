@@ -602,6 +602,28 @@ fn native_writes_need_wordpress_capabilities() {
     });
 }
 
+/// tests/php/native_trash_test.php: neither do they for taking one out of the trash or deleting it for good, on
+/// its own, with the record it belongs to, or by a file push.
+#[test]
+fn restores_and_purges_need_wordpress_capabilities() {
+    let kind = |name: &str, one: &str| {
+        format!(
+            "export const {name} = extend(\"{name}\", {{ fields: {{ topic: f.ref(topics).optional().onDelete(\"cascade\") }}, sync: \"content/{name}/*.md\", access: {{ create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\", purge: \"authenticated\", restore: ({{ user }}) => user ? {{ title: {{ ne: \"Kept away\" }} }} : false }} }});\nexport const restore{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ id }}: {{ id: number }}) => {{ await db.{name}.restore(id); return true; }});\nexport const purge{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ id }}: {{ id: number }}) => {{ await db.{name}.purge(id); return true; }});\n"
+        )
+    };
+    let (posts, pages) = (kind("posts", "Post"), kind("pages", "Page"));
+    let topics = "import { collection, extend, f, mutation } from \"spacepress\";\nexport const topics = collection({ name: f.text() }, { title: \"name\", uid: true, access: { delete: \"authenticated\", purge: \"authenticated\" } });\n";
+    std::thread::scope(|scope| {
+        for (name, kinds) in [
+            ("restorepages", pages.clone()),
+            ("restorepagesfirst", format!("{pages}{posts}")),
+            ("restorepostsfirst", format!("{posts}{pages}")),
+        ] {
+            scope.spawn(move || run_php_on_schema(name, &format!("{topics}{kinds}"), "native_trash_test.php"));
+        }
+    });
+}
+
 /// tests/php/native_rule_relations_test.php: a rule that refuses posts linked to a row of a kind whose post
 /// type looks like an SQL alias holds in WordPress's lists too.
 #[test]

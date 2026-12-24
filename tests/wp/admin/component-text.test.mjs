@@ -184,6 +184,21 @@ test('edit text of a shared component beside the page and sync it into its file'
   assert.ok((await colleague()).content.raw.includes('Note by a colleague'));
   await shows('/story/', 'Story typed');
 
+  // Nor does restoring earlier text replace what this tab never showed.
+  await title.evaluate((node) => {
+    const { dispatch, select } = node.ownerDocument.defaultView.parent.wp.data;
+    const { parse, serialize } = node.ownerDocument.defaultView.parent.wp.blocks;
+    const blocks = parse(select('core/editor').getEditedPostContent());
+    delete blocks[0].attributes._rev;
+    dispatch('core/editor').editPost({ content: serialize(blocks), blocks });
+  });
+  const restored = story.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-pages\/\d+(\?|$)/.test(res.url()));
+  await storyHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+  const restore = await restored;
+  assert.ok(!/"_rev":"/.test(JSON.parse(restore.request().postData()).content));
+  assert.equal(restore.status(), 409);
+  assert.ok((await colleague()).content.raw.includes('Note by a colleague'));
+
   // The page can be saved without the shared change made beside it.
   const mixed = await context.newPage();
   await mixed.goto(url + '/mixed/');

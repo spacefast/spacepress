@@ -341,6 +341,14 @@ struct ListRow {
     values: Vec<(String, oxc_span::Span)>,
 }
 
+impl EditableField {
+    /// Every literal of a list.
+    pub fn literal_spans(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let rows = self.literals.iter();
+        rows.flat_map(|row| row.values.iter().map(|(_, span)| (span.start, span.end)))
+    }
+}
+
 struct ArrayCandidate {
     name: String,
     span: (u32, u32),

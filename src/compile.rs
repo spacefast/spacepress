@@ -665,7 +665,7 @@ pub struct Compiler<'a, 'p> {
     editable_fields: HashMap<Span, EditableText<'a>>,
     /// Reads of an object's property that can show its text, and whether it goes straight into the markup.
     copy_reads: HashMap<Span, bool>,
-    /// Texts given to a prop that takes only some strings (`"New" | "Sale"`). Another one would not compile.
+    /// Literals and reads in places that take only some strings (`"New" | "Sale"`). Another one would not compile.
     fixed_texts: HashSet<Span>,
     type_aliases: HashMap<(usize, String), TypeAlias>,
     duplicate_type_aliases: HashSet<(usize, String)>,
@@ -915,7 +915,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     };
                     editable_fields.insert(span(field.expr_span), text);
                 }
-                copy_reads.extend(component.reads.iter().map(|&(at, shown)| (span(at), shown)));
+            }
+            for (&file, reads) in &app.editable_components.reads {
+                let span = |(start, end)| Span { file, start, end };
+                copy_reads.extend(reads.iter().map(|&(at, shown)| (span(at), shown)));
             }
         }
         Compiler {
@@ -1459,6 +1462,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // Solve all roots together before emitting shared helper signatures.
         self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program(), precision);
         self.route_columns = projection::analyze_roots(roots, self.ev_program());
+        self.note_fixed_constants();
         let mut out = Vec::new();
         let mut errors = Vec::new();
         for i in 0..self.plugin_names.len() {
@@ -1490,6 +1494,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if !errors.is_empty() {
             return Err(errors);
         }
+        self.drop_fixed_texts();
         self.finalize_async_lowering();
         if self.uses_jobs {
             self.wrap_roots_with_job_queue(&out);
@@ -2938,6 +2943,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     None => None,
                 };
+                if let (Some(declared), Some(init)) = (&declared, init) {
+                    self.note_fixed_texts(init, declared);
+                }
                 if let (Pat::Id(name, binding), Some(f)) = (pat, init.as_ref().and_then(function_initializer)) {
                     // A self-reference reads the binding as it is when the closure runs. A `const`, or a
                     // typed `let` whose later assignments are held to the function's own type, still
@@ -5271,8 +5279,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ExprKind::Jsx(jsx) => self.jsx(jsx, span)?,
             ExprKind::Yield { arg, delegate } => self.yield_expr(arg.as_deref(), *delegate, span)?,
             ExprKind::As(x, ann) => {
-                let v = self.expr(x)?;
                 let module = self.fx().module;
+                self.note_annotated(x, ann, module);
+                let v = self.expr(x)?;
                 let t = self.resolve_runtime_ann(ann, module)?;
                 if classes::wire_type(&t) != t && !assignable(&v.ty, &t) {
                     return err(
@@ -5321,10 +5330,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             owner,
             field,
             component,
-        }) = self
-            .editable_fields
-            .get(&span)
-            .filter(|_| self.client.is_none() && !self.fixed_texts.contains(&span))
+        }) = self.editable_fields.get(&span).filter(|_| self.client.is_none())
         {
             if let Some(component) = component {
                 let current = self.current.clone();
@@ -5351,6 +5357,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         } else if let ExprKind::Member { obj, prop, .. } = &e.kind
             && out.ty.is_str()
             && self.client.is_none()
+            && self
+                .schema
+                .app
+                .as_ref()
+                .is_some_and(|app| app.editable_components.names.contains(prop))
             && !self.fixed_texts.contains(&span)
             && let Some(&shown) = self.copy_reads.get(&span)
             && let Ok(object) = self.attempt(|this| this.expr(obj))
@@ -6315,28 +6326,149 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(format!("\\SpacePressApp\\{name}()"))
     }
 
-    /// Leaves out of the editor the component texts that a prop's type does not let anyone change.
-    fn note_fixed_texts(&mut self, props: &Expr, wants: &IndexMap<String, (Ty, bool)>) {
-        let ExprKind::Object(props) = &props.kind else { return };
-        for prop in props {
-            if let Prop::KV(PropKey::Static(name), value) = prop
-                && let Some((want, _)) = wants.get(name.as_str())
-                && !assignable(&Ty::Str, want)
-            {
-                let mut pending = vec![value];
-                while let Some(e) = pending.pop() {
-                    match &e.kind {
-                        ExprKind::Cond(_, a, b) | ExprKind::Logical(_, a, b) => pending.extend([&**a, &**b]),
-                        // A page's own fields are stored with its document, so those stay.
-                        ExprKind::Str(_)
-                            if self.editable_fields.get(&e.span).is_some_and(|t| t.component.is_none()) => {}
-                        ExprKind::Str(_) | ExprKind::Member { .. } => {
-                            self.fixed_texts.insert(e.span);
+    /// Notes the texts in `value` that `want` does not let anyone change, however deep they sit.
+    fn note_fixed_texts(&mut self, value: &Expr, want: &Ty) {
+        if self.editable_fields.is_empty() {
+            return;
+        }
+        let want = want.unfold().non_null();
+        match &value.kind {
+            ExprKind::Cond(_, a, b) | ExprKind::Logical(_, a, b) => {
+                self.note_fixed_texts(a, &want);
+                self.note_fixed_texts(b, &want);
+            }
+            ExprKind::As(inner, _) | ExprKind::NonNull(inner) => self.note_fixed_texts(inner, &want),
+            ExprKind::Str(_) => {
+                if !assignable(&Ty::Str, &want) {
+                    self.fixed_texts.insert(value.span);
+                }
+            }
+            ExprKind::Member { obj, prop, .. } => {
+                if !assignable(&Ty::Str, &want) {
+                    self.fixed_texts.insert(value.span);
+                    let literal = self.constant(obj).and_then(|obj| self.ev.key_span(&obj, prop));
+                    self.fixed_texts.extend(literal);
+                }
+            }
+            ExprKind::Array(items) => {
+                // An editor can add and remove items, which a tuple does not take.
+                if matches!(want, Ty::Tuple(_)) {
+                    self.fixed_texts.insert(value.span);
+                }
+                for (index, item) in items.iter().enumerate() {
+                    match item {
+                        ArrEl::Item(item) => {
+                            if let Some(want) = element_type(&want, index) {
+                                self.note_fixed_texts(item, &want);
+                            }
                         }
-                        _ => {}
+                        ArrEl::Spread(items) => self.note_fixed_texts(items, &want),
                     }
                 }
             }
+            ExprKind::Object(props) => {
+                if let Ty::Union(types) = &want {
+                    for want in types.iter().filter(|want| can_be(props, want)) {
+                        self.note_fixed_texts(value, want);
+                    }
+                    return;
+                }
+                for prop in props {
+                    match prop {
+                        Prop::KV(PropKey::Static(name), value) => {
+                            if let Some((want, _)) = want.field(name) {
+                                self.note_fixed_texts(value, &want);
+                            }
+                        }
+                        Prop::KV(PropKey::Computed(_), value) => {
+                            if let Ty::Map(want) = &want {
+                                self.note_fixed_texts(value, want);
+                            }
+                        }
+                        Prop::Spread(value) => self.note_fixed_texts(value, &want),
+                        Prop::NullPrototype => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The build-time value of a constant or a property of one.
+    fn constant(&mut self, e: &Expr) -> Option<Value> {
+        self.fx.as_ref()?;
+        match &e.kind {
+            ExprKind::Ident(name) => match self.resolve(name, e.span) {
+                Ok(Resolved::Value(value, _)) => Some(value),
+                _ => None,
+            },
+            ExprKind::Member { obj, prop, .. } => match self.constant(obj)? {
+                Value::Object(object) => object.borrow().get(prop).cloned(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn note_annotated(&mut self, value: &Expr, ann: &TyAnn, module: usize) {
+        if !self.editable_fields.is_empty()
+            && let Ok(want) = self.attempt(|this| this.resolve_runtime_ann(ann, module))
+        {
+            self.note_fixed_texts(value, &want);
+        }
+    }
+
+    /// The same for the constants of the files that hold editable text. Their values are known at
+    /// build time, so nothing compiles these declarations.
+    fn note_fixed_constants(&mut self) {
+        let Some(app) = &self.schema.app else { return };
+        let files: HashSet<u32> = app
+            .editable_components
+            .files
+            .values()
+            .map(|file| file.file_id)
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        for module in self.ev_program().modules.iter().filter(|m| files.contains(&m.file)) {
+            let satisfies = module.satisfies.iter();
+            found.extend(satisfies.map(|(value, ann)| (value.clone(), ann.clone(), module.id)));
+            for stmt in &module.body {
+                let stmt = if let Stmt::Exported(inner) = stmt {
+                    &**inner
+                } else {
+                    stmt
+                };
+                if let Stmt::Decl {
+                    ann, init: Some(init), ..
+                } = stmt
+                {
+                    annotated(init, ann.as_ref(), module.id, &mut found);
+                }
+            }
+        }
+        for (value, ann, module) in found {
+            self.note_annotated(&value, &ann, module);
+        }
+    }
+
+    /// Takes the noted texts off every page: no editor is offered one. A page's own fields are stored
+    /// with its document, so those stay.
+    fn drop_fixed_texts(&mut self) {
+        let fixed: HashSet<_> = self
+            .editable_fields
+            .iter()
+            .filter(|(span, text)| {
+                let mut literals = text.field.literal_spans();
+                self.fixed_texts.contains(span)
+                    || literals.any(|(start, end)| self.fixed_texts.contains(&Span { start, end, ..**span }))
+            })
+            .filter_map(|(_, text)| text.component)
+            .collect();
+        for texts in self.route_effects.texts.values_mut() {
+            texts.retain(|text| !fixed.contains(text));
         }
     }
 
@@ -8570,7 +8702,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     );
                 };
                 if let Some(Ty::Obj(wants)) = callable_argument(&params, 0).map(|t| t.non_null()) {
-                    self.note_fixed_texts(props_expr, &wants);
+                    self.note_fixed_texts(props_expr, &Ty::Obj(wants));
                 }
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
@@ -16254,6 +16386,59 @@ fn stmt_completions(
 
 /// A `type` alias's parameters and body, shared by every use that instantiates it.
 type TypeAlias = Rc<(Vec<TypeParam>, TyAnn)>;
+
+/// Every value in `init` with a type written on it: `const a: T = value`, `value as T`.
+fn annotated(init: &Expr, ann: Option<&TyAnn>, module: usize, out: &mut Vec<(Expr, TyAnn, usize)>) {
+    if let Some(ann) = ann {
+        out.push((init.clone(), ann.clone(), module));
+    }
+    match &init.kind {
+        ExprKind::As(inner, ann) => annotated(inner, Some(ann), module, out),
+        ExprKind::NonNull(inner) => annotated(inner, None, module, out),
+        ExprKind::Cond(_, a, b) | ExprKind::Logical(_, a, b) => {
+            annotated(a, None, module, out);
+            annotated(b, None, module, out);
+        }
+        ExprKind::Array(items) => {
+            for item in items {
+                annotated(item.expr(), None, module, out);
+            }
+        }
+        ExprKind::Object(props) => {
+            for prop in props {
+                if let Prop::KV(_, value) | Prop::Spread(value) = prop {
+                    annotated(value, None, module, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether these properties can be this member of a union, going by the strings that tell members apart.
+fn can_be(props: &[Prop], member: &Ty) -> bool {
+    props.iter().all(|prop| match prop {
+        Prop::KV(PropKey::Static(name), value) => match (&value.kind, member.field(name)) {
+            (ExprKind::Str(text), Some((want, _))) => assignable(&Ty::StrLit(text.clone()), &want),
+            _ => true,
+        },
+        _ => true,
+    })
+}
+
+/// What a list of this type takes at `index`.
+fn element_type(list: &Ty, index: usize) -> Option<Ty> {
+    match list {
+        Ty::Array(item) | Ty::NonEmptyArray(item) => Some((**item).clone()),
+        Ty::Tuple(items) | Ty::ArrayLiteral(items) => items.get(index).cloned(),
+        Ty::Rec { .. } => element_type(&list.unfold(), index),
+        Ty::Union(types) => {
+            let found: Vec<Ty> = types.iter().filter_map(|t| element_type(t, index)).collect();
+            (!found.is_empty()).then(|| Ty::union(found))
+        }
+        _ => None,
+    }
+}
 
 fn collect_aliases(
     body: &[Stmt],

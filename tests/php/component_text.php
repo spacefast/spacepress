@@ -62,7 +62,7 @@ check( 'A page whose only text is in components can be edited', is_string( $rout
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that does not opt in', $route( '/plain/' ), null );
 eq( 'It opens no component either, not even one that opts in', array_column( $app['editableTsx'], 'components', 'path' )['/plain'] ?? null, array() );
-eq( 'A component that does not opt in, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', 'app/tags/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, 'components/tags.tsx', $words ) );
+eq( 'A component that does not opt in, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', 'app/tags/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/shelf.tsx', 'components/site-footer.tsx', $story, 'components/tags.tsx', 'lib/hours.ts', $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -388,7 +388,21 @@ eq( 'Nothing pending is dropped', (array) $changes()[ $words ]['overrides'], arr
 wp_set_current_user( $editor );
 // A build that has the edit in its code ends the wait, for good.
 update_option( $option( $words ), array( 'sourceHash' => str_repeat( 'a', 64 ), 'overrides' => array( 'copy_1' => 'Opening one' ) ) + $moved, true );
+// Files made with the edit go too, or a rollback would serve them. This build need not prebuild anything.
+$prebuild();
+$old_build = dirname( \SpacePress\Render\Prebuilt::dir() ) . '/0123456789abcdef';
+wp_mkdir_p( $old_build );
+file_put_contents( "$old_build/index.html", 'Opening edit' );
+eq( 'Two builds have files', array( $prebuilt(), is_file( "$old_build/index.html" ) ), array( true, true ) );
+$builder = new ReflectionProperty( \SpacePress\Render\Prebuilt::class, 'plugin' );
+$mounted = $builder->getValue();
+$builder->setValue( null, null );
 EditableTsx::install();
+$builder->setValue( null, $mounted );
+eq( 'Neither has any once the edit is in the code', array( $prebuilt(), is_dir( $old_build ) ), array( false, false ) );
+$prebuild();
+EditableTsx::install();
+eq( 'Installing the same build again drops nothing', $prebuilt(), true );
 eq( 'An incorporated edit is no longer pending', array( isset( $changes()[ $words ] ), get_option( $option( $words ) )['published'] ?? null ), array( false, true ) );
 EditableTsx::ensure_post( $route( '/' ) );
 $fresh = $record( $read( $home ), 'Words' );
@@ -625,6 +639,28 @@ eq( 'To fill it again', $save( $record( $read( $one ), 'Rating' ), array( $words
 $fields = array_column( $read( $one )['tsxFields'], 'label' );
 check( 'A child used as a key leaves the other text editable', isset( $read( $one )['tsxFields'][ $words_field ], $read( $one )['tsxFields'][ $name( $rating, 'badge_label_1' ) ] ), $fields );
 check( 'A prop that takes only some strings is no field', ! in_array( 'New', array_map( static fn ( array $field ): string => (string) $field['default'], $app['editableTsxFiles'][ $rating ]['fields'] ), true ) || ! isset( $read( $one )['tsxFields'][ $name( $rating, 'tag_title_1' ) ] ) );
+// A type can take only some strings, at any depth. Another one would not compile after a sync.
+$shelf  = 'components/shelf.tsx';
+$stand  = $open( '/shelf/' );
+$given  = $read( $stand );
+$offers = array();
+foreach ( $app['editableTsxFiles'][ $shelf ]['fields'] as $key => $field ) {
+	if ( isset( $given['tsxFields'][ $name( $shelf, $key ) ] ) ) {
+		$offers[] = is_string( $field['default'] ) ? $field['default'] : implode( ',', array_merge( ...array_map( 'array_values', $field['default'] ) ) );
+	}
+}
+sort( $offers );
+eq( 'Only text that can say anything is a field', $offers, array( 'Both words', 'Deal words', 'Info words', 'Note words', 'Plain words', 'Plan words', 'Shelf words' ) );
+
+// Text in a constant follows it to every page, also to one whose own text stays in code.
+$hours = 'lib/hours.ts';
+$open_ = $name( $hours, 'copy_1' );
+eq( 'A page that does not opt in is named beside the text it shows', $given['tsxFields'][ $open_ ]['sharedWith'] ?? null, array( '/window/' ) );
+$visit( '/window/' );
+eq( 'The text saves', $save( $record( $given, 'Hours' ), array( $open_ => 'Hours edit' ), $stand )->get_status(), 200 );
+check( 'And changes on both', str_contains( $visit( '/shelf/' ), '<h1>Hours edit</h1>' ) && str_contains( $visit( '/window/' ), '<h1>Hours edit</h1>' ) );
+check( 'Text only another page shows stays there', ! isset( $given['tsxFields'][ $name( $hours, 'copy_2' ) ] ) && str_contains( $visit( '/window/a/' ), 'Late words' ) );
+
 $refused = $save( $record( $read( $one ), 'Rating' ), array( $name( $rating, 'badge_label_1' ) => 'Moon' ), $one );
 eq( 'A text that breaks another page is refused', array( $refused->get_status(), str_contains( $refused->get_data()['message'], 'Another page' ) ), array( 422, true ) );
 $visit( '/two/' );

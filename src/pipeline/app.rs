@@ -1579,12 +1579,12 @@ pub(super) fn register(
     ext.schema.app = Some(app);
 }
 
-/// The text of every server component file the editable pages import, wherever it is used.
+/// The text of every server component file the editable pages import, and where the app reads it.
 fn component_text(
     program: &loader::Program,
     pages: &indexmap::IndexMap<String, crate::editable_tsx::EditableTsxPage>,
 ) -> crate::editable_tsx::components::Components {
-    use crate::editable_tsx::components::{ComponentFile, Components, is_component_path};
+    use crate::editable_tsx::components::Components;
     let root = program.layout.root_path(&program.root);
     let mut imports: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
     for ((from, _), to) in &program.resolved {
@@ -1595,7 +1595,6 @@ fn component_text(
         .filter(|page| page.open)
         .filter_map(|page| app_module(program, &page.file))
         .collect();
-    let mut found = std::collections::BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
     while let Some(id) = pending.pop() {
         let module = &program.modules[id];
@@ -1603,19 +1602,23 @@ fn component_text(
             continue;
         }
         pending.extend(imports.get(&id).into_iter().flatten().copied());
+    }
+    let mut components = Components::default();
+    if seen.is_empty() {
+        return components;
+    }
+    for module in &program.modules {
         if !module.dynamic
+            && !module.is_browser_component()
             && let Ok(file) = module.path.strip_prefix(&root)
-            && let file = file.to_string_lossy().replace('\\', "/")
-            && is_component_path(&file)
             && let Some(source) = crate::diag::file_source(module.file)
-            && let Some(text) = ComponentFile::new(module.file, &file, &source)
         {
-            found.insert(file, text);
+            let file = file.to_string_lossy().replace('\\', "/");
+            components.add(module.file, &file, &source, seen.contains(&module.id));
         }
     }
-    Components {
-        files: found.into_iter().collect(),
-    }
+    components.files.sort_keys();
+    components
 }
 
 /// WordPress functions whose answer depends on who is asking: a prebuilt page is one file for every

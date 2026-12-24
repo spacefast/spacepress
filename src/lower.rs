@@ -33,6 +33,8 @@ pub struct Lowerer {
     pub erase_types: bool,
     /// Names of the type declarations erased so far.
     pub erased_types: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Values with `satisfies T` so far, and `T`.
+    pub satisfies: std::cell::RefCell<Vec<(Expr, TyAnn)>>,
 }
 
 /// The binding the evaluator gives a CommonJS module's top-level `this`. Not a valid JS
@@ -55,6 +57,7 @@ impl Lowerer {
             super_call: std::cell::Cell::new(false),
             erase_types: false,
             erased_types: Default::default(),
+            satisfies: Default::default(),
         }
     }
 
@@ -2175,7 +2178,15 @@ impl Lowerer {
             }
             E::AwaitExpression(aw) => self.mk(span, ExprKind::Await(Box::new(self.expr(&aw.argument)?))),
             E::TSAsExpression(x) => self.cast(span, &x.expression, &x.type_annotation)?,
-            E::TSSatisfiesExpression(x) => self.expr(&x.expression)?,
+            E::TSSatisfiesExpression(x) => {
+                let value = self.expr(&x.expression)?;
+                if !self.erase_types
+                    && let Ok(ann) = self.ty(&x.type_annotation)
+                {
+                    self.satisfies.borrow_mut().push((value.clone(), ann));
+                }
+                value
+            }
             E::TSTypeAssertion(x) => self.cast(span, &x.expression, &x.type_annotation)?,
             E::TSNonNullExpression(x) => self.mk(span, ExprKind::NonNull(Box::new(self.expr(&x.expression)?))),
             E::TSInstantiationExpression(x) => self.expr(&x.expression)?,

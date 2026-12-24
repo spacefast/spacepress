@@ -50,7 +50,7 @@ export function Hero({ lang }: { lang: string }) {
   const t = lang === "es" ? COPY.es : COPY.en;
   return <section className={t.tone} aria-label={t.start}><h1>{t.title}</h1><button>{t.start}</button><p>{`${t.title} and`}</p></section>;
 }"#;
-    let (extracted, reads) = extract("components/a.tsx", &open(source));
+    let (extracted, found) = extract("components/a.tsx", &open(source));
     let copy: Vec<_> = extracted
         .fields
         .iter()
@@ -60,11 +60,16 @@ export function Hero({ lang }: { lang: string }) {
     assert_eq!(copy[1], ("copy_2", "Button text"));
     assert!(extracted.fields.iter().all(|f| f.default_value != "Page title"));
     // A class name and an accessible name are never offered as text to click.
-    let read: Vec<&str> = reads
+    let read: Vec<&str> = found
+        .reads
         .iter()
         .map(|((s, e), _)| &source[*s as usize..*e as usize])
         .collect();
     assert_eq!(read, ["t.title", "t.start", "t.title"]);
+    // A file that stays in code has no text to edit, and still shows that of a file that opts in.
+    let (closed, found) = extract("components/a.tsx", source);
+    assert!(closed.fields.is_empty());
+    assert_eq!(found.reads.len(), 3);
 }
 
 #[test]

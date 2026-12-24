@@ -1151,7 +1151,8 @@ final class EditableTsx {
 		self::$instance?->install_texts();
 		foreach ( self::$instance?->pages ?? array() as $route => $page ) {
 			$entry = self::$instance->entry( (string) $route );
-			if ( ! empty( $entry['overrides'] ) && self::incorporated( $page, $entry ) ) {
+			if ( ! empty( $entry['overrides'] ) && self::incorporated( $page, $entry ) && get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'] ) {
+				\SpacePress\Render\Prebuilt::forget_builds();
 				update_post_meta( $entry['post'], '_sp_tsx_published', $entry['save'] );
 			}
 		}

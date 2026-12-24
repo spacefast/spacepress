@@ -20,6 +20,7 @@
 	// A page's block names the copy it was read from (`_rev`), and keeps that name after a save. A save
 	// goes out as that copy, or as what this tab's own saves made of it. The record can't tell: it may
 	// have been read again since, with a colleague's text that the canvas doesn't show.
+	const shown = new Map(); // The last copy each page's block named, by post.
 	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
 		const saves = new Map();
 		wp.apiFetch.use((options, next) => {
@@ -27,8 +28,8 @@
 			if (!id || !['POST', 'PUT', 'PATCH'].includes((options.method ?? 'GET').toUpperCase())) return next(options);
 			// Quotes in a text are escaped, so this only finds the attribute.
 			const read = /"_rev":("(?:[^"\\]|\\.)*")/.exec(options.data?.content?.raw ?? options.data?.content ?? '')?.[1];
-			// A restored revision names no copy. It replaces the page as the record has it.
-			const copy = read ? JSON.parse(read) : select('core').getEntityRecord('postType', 'sp_tsx_page', Number(id))?._rev;
+			// A restored revision names no copy. It replaces the page as this tab last showed it.
+			const copy = read ? JSON.parse(read) : shown.get(Number(id)) ?? select('core').getEntityRecord('postType', 'sp_tsx_page', Number(id))?._rev;
 			if (!copy) return next(options);
 			const _rev = saves.get(copy) ?? copy;
 			return next({ ...options, data: { ...options.data, _rev } }).then((saved) => {
@@ -750,6 +751,10 @@
 	function pageEdit(name, spec) {
 		const Edit = edit(name, spec);
 		return function PageEdit(props) {
+			const { _rev } = props.attributes;
+			useEffect(() => {
+				if (_rev) shown.set(Number(select('core/editor').getCurrentPostId()), _rev);
+			}, [_rev]);
 			return el(Edit, { ...props, ...window.spComponentText.useComponentText(spec, props.attributes, props.setAttributes) });
 		};
 	}

@@ -1319,6 +1319,7 @@ trait ComponentTexts {
 			if ( empty( $entry['overrides'] ) || ! empty( $entry['published'] ) || ! self::incorporated( $spec, $entry ) ) {
 				continue;
 			}
+			\SpacePress\Render\Prebuilt::forget_builds();
 			Migrator::locked(
 				$this->plugin->connection(),
 				$this->option( $owner ),

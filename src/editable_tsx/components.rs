@@ -14,6 +14,11 @@ const OWNER: &str = "file:";
 #[derive(Debug, Clone, Default)]
 pub struct Components {
     pub files: IndexMap<String, ComponentFile>,
+    /// By file id, the reads that can show text of an object. Any file can read the text of one that
+    /// opts in, so a page shows an edit whether or not its own text can be edited.
+    pub reads: HashMap<u32, Vec<Read>>,
+    /// The names of those texts in their objects.
+    pub names: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -23,8 +28,6 @@ pub struct ComponentFile {
     pub owner: String,
     pub source_hash: String,
     pub fields: Vec<EditableField>,
-    /// Reads that can show text of an object, and whether the value goes straight into the markup.
-    pub reads: Vec<((u32, u32), bool)>,
     /// More than one page, layout or other view can show text of this file.
     shared: bool,
     /// The fixed paths that can show each field: open pages, then guarded ones.
@@ -34,18 +37,33 @@ pub struct ComponentFile {
 }
 
 impl ComponentFile {
-    pub fn new(file_id: u32, file: &str, source: &str) -> Option<Self> {
-        let (extracted, reads) = extract(file, source);
-        (!extracted.fields.is_empty() || !reads.is_empty()).then(|| Self {
+    fn new(file_id: u32, file: &str, extracted: ExtractedSource) -> Option<Self> {
+        (!extracted.fields.is_empty()).then(|| Self {
             file_id,
             owner: format!("{OWNER}{file}"),
             source_hash: extracted.source_hash,
             shown_on: vec![Default::default(); extracted.fields.len()],
             fields: extracted.fields,
-            reads,
             shared: false,
             elsewhere: BTreeSet::new(),
         })
+    }
+}
+
+impl Components {
+    /// Adds a server file of the app. `listed`: an open page imports it, so its text can be edited.
+    pub fn add(&mut self, file_id: u32, file: &str, source: &str, listed: bool) {
+        let (extracted, found) = extract(file, source);
+        if !found.reads.is_empty() {
+            self.reads.insert(file_id, found.reads);
+        }
+        if listed
+            && is_component_path(file)
+            && let Some(component) = ComponentFile::new(file_id, file, extracted)
+        {
+            self.names.extend(found.names);
+            self.files.insert(file.to_owned(), component);
+        }
     }
 }
 
@@ -91,9 +109,17 @@ pub fn apply_overrides(file: &str, source: &str, overrides: &Map<String, Value>)
     patch(source, overrides, &|source| extract(file, source).0)
 }
 
-type Reads = Vec<((u32, u32), bool)>;
+/// A read's place, and whether its value goes straight into the markup.
+type Read = ((u32, u32), bool);
 
-fn extract(file: &str, source: &str) -> (ExtractedSource, Reads) {
+/// What a file says about the texts of objects, its own and those of other files.
+#[derive(Default)]
+struct Copy {
+    reads: Vec<Read>,
+    names: HashSet<String>,
+}
+
+fn extract(file: &str, source: &str) -> (ExtractedSource, Copy) {
     let alloc = Allocator::default();
     let parsed = Parser::new(&alloc, source, source_type(file)).parse();
     let program = &parsed.program;
@@ -116,7 +142,10 @@ fn extract(file: &str, source: &str) -> (ExtractedSource, Reads) {
             .map(|field| field.expr_span)
             .collect();
     }
-    if !closed {
+    if closed {
+        walk.visit_program(program);
+        walk.fields.fields.clear();
+    } else {
         walk.fields.uses.visit_program(program);
         let constants = || {
             program.body.iter().filter_map(|stmt| match stmt {
@@ -139,7 +168,7 @@ fn extract(file: &str, source: &str) -> (ExtractedSource, Reads) {
                     && let Some(init) = &d.init
                     && let a::Expression::ObjectExpression(object) = init.get_inner_expression()
                 {
-                    walk.copy(object);
+                    walk.copy_object(object);
                 }
             }
         }
@@ -150,7 +179,7 @@ fn extract(file: &str, source: &str) -> (ExtractedSource, Reads) {
             fields: walk.fields.fields,
             comments: program.comments.iter().map(|comment| comment.span).collect(),
         },
-        walk.reads,
+        walk.copy,
     )
 }
 
@@ -166,7 +195,7 @@ enum Spot<'t> {
 #[derive(Default)]
 struct Walk {
     fields: Extractor,
-    reads: Reads,
+    copy: Copy,
     /// What an editor calls each property read above, from where it is shown first.
     labels: HashMap<String, String>,
 }
@@ -202,7 +231,7 @@ impl Walk {
     }
 
     /// Every string of an object of texts. Only one that a page shows can be edited.
-    fn copy(&mut self, object: &a::ObjectExpression<'_>) {
+    fn copy_object(&mut self, object: &a::ObjectExpression<'_>) {
         for property in &object.properties {
             let a::ObjectPropertyKind::ObjectProperty(p) = property else {
                 continue;
@@ -213,6 +242,7 @@ impl Walk {
             match &p.value {
                 a::Expression::StringLiteral(literal) => {
                     let name = p.key.static_name().and_then(|name| name.as_str().map(str::to_owned));
+                    self.copy.names.extend(name.clone());
                     let label = name.and_then(|name| self.labels.get(&name).cloned());
                     // The compiler gives the object the literal's span, not a JSX expression.
                     self.push("copy", label.unwrap_or_else(|| "Text".into()), literal, true);
@@ -222,7 +252,7 @@ impl Walk {
                 }
                 value => {
                     if let a::Expression::ObjectExpression(inner) = value.get_inner_expression() {
-                        self.copy(inner);
+                        self.copy_object(inner);
                     }
                 }
             }
@@ -349,7 +379,8 @@ impl Walk {
             Spot::Prop { name, .. } => value_label(name),
         };
         self.labels.entry(member.property.name.to_string()).or_insert(label);
-        self.reads
+        self.copy
+            .reads
             .push(((member.span.start, member.span.end), matches!(spot, Spot::Shown(_))));
     }
 }

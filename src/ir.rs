@@ -24,6 +24,8 @@ pub struct Module {
     /// Type declarations erased from a dynamic module. Imports and re-exports
     /// of these names are elided, as TypeScript elides them.
     pub type_names: std::collections::HashSet<String>,
+    /// Values with `satisfies T`, and `T`. Compiled code has no use for it; an edit has to fit it.
+    pub satisfies: Vec<(Expr, TyAnn)>,
     /// A `.tsx` source: it may contain JSX (docs/decisions/2026-11-08-tsx-to-php.md).
     pub jsx: bool,
     /// The source starts with the `"use client"` directive.

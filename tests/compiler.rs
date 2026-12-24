@@ -641,6 +641,18 @@ fn restores_and_purges_need_wordpress_capabilities() {
     });
 }
 
+/// tests/php/native_search_test.php: WordPress's search route finds posts by the app's fields, each once, and
+/// only by those the reader may read.
+#[test]
+fn core_search_finds_posts_by_the_apps_fields() {
+    run_php_on_app(
+        "coresearch",
+        "admin: false, permalinks: { posts: \"/blog/:slug\" }",
+        "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { keywords: f.text().optional(), internal: f.text().optional().access({ read: \"editor\" }) }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\nexport const pages = extend(\"pages\", { fields: { keywords: f.text().optional() } });\n",
+        "native_search_test.php",
+    );
+}
+
 /// tests/php/native_rule_relations_test.php: a rule that refuses posts linked to a row of a kind whose post
 /// type looks like an SQL alias holds in WordPress's lists too.
 #[test]

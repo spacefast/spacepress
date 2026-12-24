@@ -314,6 +314,12 @@ final class Routes {
 				);
 			}
 			self::raise_missing( $missing );
+			// `draft` also stands for WordPress statuses the collection has no name for, such as `private`:
+			// sent back as it was read, it is not a change of status.
+			if ( 'draft' === ( $data['status'] ?? null ) && 'draft' === ( $current['row']['status'] ?? null ) && Trash::postBacked( $spec )
+				&& ! in_array( get_post_status( (int) $current['row'][ $pk ] ), array( 'draft', 'auto-draft' ), true ) ) {
+				unset( $data['status'] );
+			}
 		}
 		$content_col       = $spec['content'] ?? null;
 		$can_store_fn      = null !== $content_col

@@ -430,27 +430,42 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> Files {
         .map(|(path, uid)| (uid.as_str(), path.as_str()))
         .collect();
     let settled = |path: &str| {
-        let mut path = path.to_string();
-        for _ in 0..places.len() {
-            let parts: Vec<&str> = path.split('/').collect();
-            let Some(next) = parts.iter().enumerate().rev().skip(1).find_map(|(at, part)| {
-                let folder = places.get(*part)?.strip_suffix(&format!("/index.{}", c.format))?;
-                (folder != parts[..=at].join("/")).then(|| format!("{folder}/{}", parts[at + 1..].join("/")))
-            }) else {
-                break;
-            };
-            path = next;
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let mut below: Vec<&str> = Vec::new();
+        let mut seen = HashSet::new();
+        // The last folder named by a uid says which draft the rest of the path is below, whatever is above
+        // it: go on from where that draft's own folder is. Folders moved into each other end at `seen`.
+        while let Some((at, place)) = parts
+            .iter()
+            .enumerate()
+            .rev()
+            .skip(1)
+            .find_map(|(at, part)| Some((at, *places.get(part)?)))
+            && seen.insert(parts[at])
+        {
+            below.extend(parts[at + 1..].iter().rev());
+            let folder = place.strip_suffix(&format!(".{}", c.format)).unwrap_or(place);
+            parts = folder.strip_suffix("/index").unwrap_or(folder).split('/').collect();
+            below.extend(parts.pop());
         }
-        path
+        parts.extend(below.iter().rev());
+        parts.join("/")
     };
-    let ends_up: HashMap<String, &String> = by_path.iter().map(|(path, uid)| (settled(path), uid)).collect();
+    // Two pages that end up at one path are neither the parent of a page there.
+    let mut ends_up: HashMap<String, Option<&String>> = HashMap::new();
+    for (path, uid) in &by_path {
+        ends_up
+            .entry(settled(path))
+            .and_modify(|found| *found = None)
+            .or_insert(Some(uid));
+    }
     // Each file's parent is its folder's index file, by uid, as the site stores it.
     for (uid, parent) in parents {
         let value = match parent {
             None => Value::Null,
             Some(p) => match by_path
                 .get(&p)
-                .or_else(|| ends_up.get(&settled(&p)).copied())
+                .or_else(|| ends_up.get(&settled(&p)).copied().flatten())
                 .map(String::as_str)
                 .or_else(|| layout::folder_uid(&p).filter(|draft| read.contains_key(*draft) || held.contains(*draft)))
             {
@@ -512,14 +527,10 @@ fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
         let text = std::fs::read_to_string(file).ok()?;
         c.parse(&text).ok().map(|(front, _)| front)
     };
-    // The uids of files outside a folder of that name, read once and only when a folder has no index.
-    let elsewhere = std::cell::LazyCell::new(|| {
-        let outside = |file: &PathBuf| {
-            let uid = front(file)?.get("uid")?.as_str()?.to_string();
-            let inside = file.ancestors().skip(1).any(|folder| folder.ends_with(&uid));
-            (!inside).then_some(uid)
-        };
-        files.iter().filter_map(outside).collect::<HashSet<String>>()
+    // Every file by its uid, read once and only when a folder has no index.
+    let uids = std::cell::LazyCell::new(|| {
+        let uid = |file: &PathBuf| Some((front(file)?.get("uid")?.as_str()?.to_string(), file.clone()));
+        files.iter().filter_map(uid).collect::<Vec<_>>()
     });
     let mut hold = true;
     for folder in folders {
@@ -528,7 +539,14 @@ fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .filter(|name| valid_uid(name));
-        if !index.exists() && uid.is_some_and(|uid| elsewhere.contains(uid)) {
+        if let Some(uid) = uid.filter(|_| !index.exists()) {
+            if !uids.iter().any(|(of, file)| of == uid && !file.starts_with(&folder)) {
+                report.fail(format!(
+                    "{}: the folder is named by a draft that has no file: restore it here with `uid: {uid}`, or move the pages out if the draft was deleted",
+                    report.rel(&index)
+                ));
+                hold = false;
+            }
             continue;
         }
         let front = front(&index).unwrap_or_default();

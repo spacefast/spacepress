@@ -4068,6 +4068,37 @@ fn php_case(runtime: &Path, app: &Path, case: &str, args: serde_json::Value) -> 
         .unwrap()
 }
 
+/// MySQL refuses a table whose text default is longer than its VARCHAR. A LONGTEXT column, or a field
+/// kept in post meta, holds any default, so those still build.
+#[test]
+fn a_table_default_longer_than_its_column_is_refused() {
+    let check = |schema: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            format!("import {{ collection, defineConfig, f, table }} from \"spacepress\";\n{schema}\nexport default defineConfig({{ name: \"defaults\" }});\n"),
+        )
+        .unwrap();
+        let out = first().arg("check").arg(tmp.path()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (ok, stderr) = check("export const a = table({ code: f.text().max(3).default(\"abcd\") });");
+    assert!(!ok);
+    assert!(
+        stderr.contains("`code` defaults to \"abcd\", which is longer than its `.max(3)`"),
+        "{stderr}"
+    );
+    for schema in [
+        "export const a = table({ code: f.text().max(3).default(\"abc\") });",
+        "export const a = table({ code: f.text().max(3).default(\"abcd\") }, { existingTable: \"legacy_codes\" });",
+        "export const a = table({ code: f.text().max(200).default(\"x\".repeat(201)) });",
+        "export const a = collection({ title: f.text(), code: f.text().max(3).default(\"abcd\") }, { title: \"title\" });",
+    ] {
+        let (ok, stderr) = check(schema);
+        assert!(ok, "{schema}\n{stderr}");
+    }
+}
+
 /// Locales are turned off for apps: only the test suite's SPACEPRESS_LOCALES=1 (.cargo/config.toml) keeps them.
 #[test]
 fn locales_are_turned_off() {

@@ -979,6 +979,12 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         let coll = out.schema.collections.get_mut(c.table()).expect("collection");
         coll.columns = columns;
         coll.existing_table = opts.existing_table;
+        // An adopted table is never created or altered, so its columns keep their own defaults.
+        if c.kind == StorageKind::Table && coll.existing_table.is_none() {
+            for (name, b) in &c.columns {
+                default_fits(name, b, &coll.columns[name])?;
+            }
+        }
         coll.label = opts.label;
         coll.ui = opts.ui;
         coll.editor = opts.editor;
@@ -3909,6 +3915,22 @@ fn check_value(name: &str, b: &ColBuilder, v: &Value) -> Result<Json> {
             format!("`{name}` defaults to {}, which isn't plain data", v.describe()),
         )
     })
+}
+
+/// Refuses a default longer than the VARCHAR its table column becomes: MySQL refuses the whole table.
+fn default_fits(name: &str, b: &ColBuilder, col: &Column) -> Result<()> {
+    let (Some(DefaultKind::Value(Json::String(text))), Some(max)) = (&col.default, col.rules.max) else {
+        return Ok(());
+    };
+    // A column with a larger `.max()` is LONGTEXT, which holds any default.
+    if !col.ty.is_stringy() || max > MAX_UNIQUE_TEXT || text.chars().count() as f64 <= max {
+        return Ok(());
+    }
+    Err(Diag::new(
+        b.span_of("default"),
+        format!("`{name}` defaults to {text:?}, which is longer than its `.max({max})`"),
+    )
+    .help("shorten the default or raise `.max()`; MySQL can't create the table with it"))
 }
 
 /// `YYYY-MM-DD` naming a real calendar day (the runtime's date codec).

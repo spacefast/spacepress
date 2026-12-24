@@ -545,10 +545,11 @@ fn description(site: &str, base: &str, listed: &[String], report: &Report, confl
             report.conflicts.len().max(conflicts.len())
         ));
     }
-    // The project is in another folder on every run, which must not change the text.
-    let folder = report.project().to_string_lossy();
     for note in &report.notes {
-        s.push_str(&format!("\n**Note:** {}\n", note.replace(&*folder, ".")));
+        s.push_str(&format!(
+            "\n**Note:** {}\n",
+            as_code(&note_text(note, report.project()))
+        ));
     }
     s.push_str(&format!(
         "\nEach run of `spacepress sync --pr` builds this branch again from `{base}` and the site and adds one commit, so \
@@ -556,6 +557,26 @@ fn description(site: &str, base: &str, listed: &[String], report: &Report, confl
          the next runs until this pull request is merged or closed.\n"
     ));
     s
+}
+
+/// A note without the folder of this run, which is another one each time. It is above the project when the
+/// project is in a subdirectory of its repository.
+fn note_text(note: &str, project: &Path) -> String {
+    let folder = project.to_string_lossy();
+    let mut text = note.replace(&*folder, ".");
+    if let Some(run) = project.ancestors().find(|dir| dir.join(".git").is_file()) {
+        text = text.replace(&*run.to_string_lossy(), "<repository>");
+    }
+    text
+}
+
+/// Text as inline code. A note can name a file of the site or a package of the project, and GitHub would
+/// read `@scope/package` as a mention.
+fn as_code(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    format!("{fence} {text} {fence}")
 }
 
 /// The comment listing the conflicts: the same text for the same set, so a run can tell whether it
@@ -604,13 +625,25 @@ mod tests {
 
     #[test]
     fn the_description_carries_the_notes_of_the_run() {
-        let mut report = Report::new(Path::new("/tmp/run-1/w"));
-        report.note("The edits weren't type-checked: /tmp/run-1/w/sp/a.ts".into());
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("site");
+        std::fs::write(dir.path().join(".git"), "gitdir: elsewhere").unwrap();
+        let mut report = Report::new(&project);
+        report.note(format!("Not checked: {}/sp/a.ts", project.display()));
+        report.note(format!(
+            "Missing `@acme/widgets`\n\n# [x](y) in {}/lib",
+            dir.path().display()
+        ));
+        // Backticks in a note, also at its ends, do not close the code.
+        report.note("``` @a `` `".into());
         let text = description("https://example.test", "main", &[], &report, &[]);
-        assert!(
-            text.contains("**Note:** The edits weren't type-checked: ./sp/a.ts\n"),
-            "{text}"
-        );
+        for line in [
+            "**Note:** ` Not checked: ./sp/a.ts `\n",
+            "**Note:** `` Missing `@acme/widgets` # [x](y) in <repository>/lib ``\n",
+            "**Note:** ```` ``` @a `` ` ````\n",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
     }
 
     #[test]

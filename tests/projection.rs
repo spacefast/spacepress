@@ -925,3 +925,35 @@ export default async function Home() {{
         }
     }
 }
+
+/// A call used as a condition is compiled for its value, and once more to see if it is a type guard.
+/// With nothing to narrow, the second compile doubled the work for every callback nested in another.
+#[test]
+fn nested_callbacks_in_conditions_compile_once() {
+    let mut value = "n > 0".to_string();
+    for i in 0..24 {
+        value = format!("(xs.filter((a) => {value}).includes({i}) && n > {i})");
+    }
+    let page = format!(
+        r#"
+export default function Home() {{
+  const xs = [1, 2, 3];
+  const n: number = xs.length;
+  return <main>{{{value} ? "yes" : "no"}}</main>;
+}}
+"#
+    );
+    let (done, built) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(move || {
+            let _ = done.send(build_php(&[
+                ("spacepress.config.ts", BASE_CONFIG),
+                ("sp/app/page.tsx", &page),
+            ]));
+        })
+        .unwrap();
+    built
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("24 nested callbacks compile");
+}

@@ -6640,6 +6640,10 @@ CODE
 		eq( 'a long quoted value stays in its statement', $fit( array( sprintf( $create, '1970-01-01T00:00:00.000Z' ) ) ) === array( sprintf( $create, '1970-01-01' ) ), true );
 	}
 	$huge = "CREATE TABLE `t` (`body` LONGTEXT DEFAULT ('" . str_repeat( "''", 2000000 ) . "'), `day` CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z' NOT NULL);";
+	$word = "CREATE TABLE `t` (`code` CHAR(10) DEFAULT 'not a date at all' NOT NULL);";
+	eq( 'a default that is no date stays', $fit( array( $word ) ), array( $word ) );
+	$inherited = static fn ( string $brand ): string => "CREATE TABLE `{prefix}{$brand}_t` (`http_code` VARCHAR(80), `body` LONGTEXT DEFAULT ('" . str_repeat( "it''s \\\\ `{prefix}tp_t` ", 20000 ) . "'), CONSTRAINT `{$brand}_fk` FOREIGN KEY (`a`) REFERENCES `{prefix}{$brand}_u` (`id`));";
+	eq( 'an inherited statement with long text gets its new names', \SpacePress\Wp\Legacy::migrationStatement( $inherited( 'tp' ) ) === $inherited( 'sp' ), true );
 	eq( 'a statement PCRE gives up on runs as it was committed', $fit( array( $huge ) ) === array( $huge ), true );
 
 	// Two committed steps: optional columns with rows, then required ones, whose NULL rows are filled first.

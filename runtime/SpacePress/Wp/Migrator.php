@@ -228,6 +228,16 @@ final class Migrator {
 	}
 
 	/**
+	 * Compilers up to 1.1.0 gave a `date().defaultNow()` column (CHAR(10)) a whole timestamp as its
+	 * default, which MySQL refuses in every SQL mode. A committed migration still holds it, so it is
+	 * corrected here; the file's own bytes still identify it in the ledger. The text can't be part of
+	 * a quoted value: quotes are doubled there.
+	 */
+	private static function date_defaults( string $statement ): string {
+		return str_replace( "CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z'", "CHAR(10) DEFAULT '1970-01-01'", $statement );
+	}
+
+	/**
 	 * This app's migration files (id => statements, `{prefix}` replaced; id => hash of the file) and
 	 * what the ledger records as done, read without changing anything.
 	 *
@@ -241,7 +251,7 @@ final class Migrator {
 			$hashes[ $id ]     = hash( 'sha256', $raw );
 			$prefix            = $this->db->prefix();
 			$migrations[ $id ] = array_map(
-				static fn ( string $statement ): string => str_replace( '{prefix}', $prefix, Legacy::migrationStatement( $statement ) ),
+				static fn ( string $statement ): string => str_replace( '{prefix}', $prefix, self::date_defaults( Legacy::migrationStatement( $statement ) ) ),
 				self::statements( $raw ),
 			);
 		}

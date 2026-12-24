@@ -545,12 +545,19 @@ fn column_snapshot(col: &Column, schema: &Schema) -> Json {
     })
 }
 
+/// The stored fallback of a `timestamp().defaultNow()` column.
+const TIMESTAMP_NOW: &str = "1970-01-01T00:00:00.000Z";
+/// The stored fallback of a `date().defaultNow()` column.
+const DATE_NOW: &str = "1970-01-01";
+
 fn sql_default(col: &Column) -> Json {
     match &col.default {
         Some(DefaultKind::Value(v)) if !v.is_null() => v.clone(),
-        // `defaultNow()` timestamps are populated by the runtime on every insert; giving the SQL column
-        // a valid ISO-8601 fallback lets forward-only migrations add required timestamp columns safely.
-        Some(DefaultKind::Now) => Json::String("1970-01-01T00:00:00.000Z".into()),
+        // `defaultNow()` columns are populated by the runtime on every insert; giving the SQL column a
+        // valid ISO-8601 fallback lets forward-only migrations add required ones safely. MySQL refuses
+        // a default longer than its column, and a date is CHAR(10).
+        Some(DefaultKind::Now) if col.ty == crate::schema::ColType::Date => Json::String(DATE_NOW.into()),
+        Some(DefaultKind::Now) => Json::String(TIMESTAMP_NOW.into()),
         _ => Json::Null,
     }
 }
@@ -1166,6 +1173,24 @@ fn legacy_revisions(doc: &Json, system: &mut bool) -> Json {
     doc
 }
 
+/// Reads a date column's fallback as compilers up to 1.1.0 wrote it in `ops.json` (a whole timestamp)
+/// as the one written now. No MySQL table ever had it, because MySQL refuses it, and the runtime
+/// corrects it when it applies the file, so the two are the same column and plan nothing.
+fn legacy_date_defaults(value: &mut Json) {
+    match value {
+        Json::Object(map) => {
+            if map.get("type").is_some_and(|t| t == "date")
+                && let Some(default) = map.get_mut("default").filter(|d| **d == TIMESTAMP_NOW)
+            {
+                *default = DATE_NOW.into();
+            }
+            map.values_mut().for_each(legacy_date_defaults);
+        }
+        Json::Array(items) => items.iter_mut().for_each(legacy_date_defaults),
+        _ => {}
+    }
+}
+
 /// Adds `items` missing from the table metadata list `key`.
 fn list_add(obj: &mut Map, key: &str, items: &Json) {
     let mut arr = obj.get(key).and_then(Json::as_array).cloned().unwrap_or_default();
@@ -1220,7 +1245,11 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
     let mut system = false;
     let current: Vec<(String, Json)> = sorted
         .iter()
-        .map(|(id, doc)| (id.clone(), legacy_revisions(doc, &mut system)))
+        .map(|(id, doc)| {
+            let mut doc = legacy_revisions(doc, &mut system);
+            legacy_date_defaults(&mut doc["ops"]);
+            (id.clone(), doc)
+        })
         .collect();
     let sorted: Vec<&(String, Json)> = current.iter().collect();
 
@@ -2302,6 +2331,34 @@ mod tests {
             "{}",
             m3.sql
         );
+    }
+
+    /// MySQL refuses a default longer than its column: a date is CHAR(10), a timestamp CHAR(24).
+    #[test]
+    fn default_now_fits_its_column_and_an_earlier_migration_plans_nothing() {
+        use crate::schema::{ColType, Column};
+        let now = |ty| {
+            let mut c = Column::new("at", ty);
+            c.not_null = true;
+            c.default = Some(DefaultKind::Now);
+            json!(sql_default(&c))
+        };
+        let mut day = col("date");
+        day["notNull"] = json!(true);
+        day["default"] = now(ColType::Date);
+        assert_eq!(column_sql("at", &day), "`at` CHAR(10) DEFAULT '1970-01-01' NOT NULL");
+        assert_eq!(now(ColType::Timestamp), json!("1970-01-01T00:00:00.000Z"));
+
+        // The ledger an earlier compiler wrote holds the timestamp form.
+        let with = |day: &Json| {
+            snap(json!({ "items": { "editor": false, "drafts": false, "columns": { "id": id(), "day": day } } }))
+        };
+        let mut earlier = day.clone();
+        earlier["default"] = now(ColType::Timestamp);
+        let mut history = Vec::new();
+        apply_step(&mut history, &with(&earlier)).unwrap().unwrap();
+        assert!(history[0].1.to_string().contains("1970-01-01T00:00:00.000Z"));
+        assert!(apply_step(&mut history, &with(&day)).unwrap().is_none());
     }
 
     #[test]

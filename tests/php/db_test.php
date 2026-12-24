@@ -6466,6 +6466,32 @@ CODE
 	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $crash_id . '%' ) );
 	exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
 
+	// 2a. A migration an earlier compiler wrote gives a date column a default MySQL refuses.
+	$date_dir = sys_get_temp_dir() . '/spacepress-date-mig-' . bin2hex( random_bytes( 4 ) );
+	$date_id  = '20261201000001_date01_default';
+	mkdir( "$date_dir/$date_id", 0755, true );
+	$date_tbl = $conn->prefix() . 'sp_date_probe';
+	file_put_contents(
+		"$date_dir/$date_id/migration.sql",
+		"CREATE TABLE `{prefix}sp_date_probe` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`day` CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z' NOT NULL,\n\t`at` CHAR(24) DEFAULT '1970-01-01T00:00:00.000Z' NOT NULL,\n\t`note` VARCHAR(80) DEFAULT 'CHAR(10) DEFAULT ''1970-01-01T00:00:00.000Z''' NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
+	);
+	( new \SpacePress\Wp\Migrator( $conn, $date_dir, $wp->plugin()->schema ) )->migrate();
+	$conn->run( "INSERT INTO `$date_tbl` (`id`) VALUES (1)" );
+	eq(
+		'a date default an earlier compiler wrote is applied as a date, and nothing else changes',
+		$conn->run( "SELECT `day`, `at`, `note` FROM `$date_tbl`" ),
+		array(
+			array(
+				'day'  => '1970-01-01',
+				'at'   => '1970-01-01T00:00:00.000Z',
+				'note' => "CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z'",
+			),
+		)
+	);
+	$conn->run( "DROP TABLE IF EXISTS `$date_tbl`" );
+	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $date_id . '%' ) );
+	exec( 'rm -rf ' . escapeshellarg( $date_dir ) );
+
 	// 2b. Crash-recovery MUST refuse incompatible existing objects (missing PK, wrong column width/default, wrong FK rule).
 	/**
 	 * Whether migrate() refuses migration $id ($sql) over tables $setup already created, as recovery

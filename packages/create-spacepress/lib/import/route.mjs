@@ -25,6 +25,14 @@ export function stripDocument(plan, api, file) {
         // `{hide && <meta />}`: only text and comments say nothing.
         if (child.type !== 'JSXElement' && child.type !== 'JSXText' && !/^(JSXEmptyExpression|StringLiteral)$/.test(child.expression?.type)) { api.block(child, 'the importer can\'t read this part of <head>. Write its tags in the layout\'s metadata'); continue; }
         if (child.type !== 'JSXElement' || api.headTags?.has(tagName(child))) continue;
+        // `<ScriptOnce>` runs its text once, before the page is drawn. So does an inline script in metadata.
+        if (api.once?.names.has(tagName(child))) {
+          const parts = child.children.filter((part) => part.type !== 'JSXText' || part.value.trim());
+          const code = parts.length === 1 ? parts[0].type === 'JSXText' ? parts[0].value.trim() : evaluate(parts[0].expression, plan.project.scopeAt(file, child)) : undefined;
+          if (node.children.slice(0, node.children.indexOf(child)).some((part) => part.type === 'JSXElement' && /^[A-Z]/.test(tagName(part)) && !api.once.names.has(tagName(part)))) { api.block(child, 'this script runs after the tags from head() or another component, and in metadata it would run first. Move it above them'); continue; }
+          if (typeof code === 'string' && !child.openingElement.attributes.length) api.once.scripts.push(code); else api.block(child, 'write this script as one fixed text');
+          continue;
+        }
         // A component here draws no visible tag. It works the same at the start of the page.
         if (/^[A-Z]/.test(tagName(child)) && !child.children.length) { (api.fromHead ??= []).push(child); continue; }
         const values = Object.fromEntries(child.openingElement.attributes.map((item) => [item.name?.name ?? '...', !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, plan.project.scopeAt(file, item))]));
@@ -73,12 +81,16 @@ export function finishDocument(plan) {
   if (plan.bodyClasses.length) plan.files.set('sp/document.ts', `import { wp } from "spacepress/server/wp";\n\nexport const bodyClass = wp.filter("body_class", (_ctx, classes: string[]) => [...classes, ${[...new Set(plan.bodyClasses)].map((name) => JSON.stringify(name)).join(', ')}]);\n`);
   if (plan.activeLinks) {
     plan.files.set('sp/app/active-links.client.ts', `// Marks links to the current page, as the router's activeProps did.
+/** The classes each link has whether or not it is active. */
+const always = new WeakMap<Element, string[]>();
 function update() {
   const path = location.pathname.replace(/(.)\\/$/, "$1");
   for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-active-class]")) {
     const own = new URL(link.href).pathname.replace(/(.)\\/$/, "$1");
     const active = path === own || (!link.hasAttribute("data-active-exact") && own !== "/" && path.startsWith(own + "/"));
-    for (const name of (link.dataset.activeClass ?? "").split(" ").filter(Boolean)) link.classList.toggle(name, active);
+    const kept = always.get(link) ?? [...link.classList];
+    always.set(link, kept);
+    for (const name of (link.dataset.activeClass ?? "").split(" ").filter(Boolean)) if (!kept.includes(name)) link.classList.toggle(name, active);
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }

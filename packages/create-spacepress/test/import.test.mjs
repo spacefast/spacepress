@@ -700,8 +700,138 @@ test('a page with thousands of addresses stays a size the compiler can read', as
   await exec(process.execPath, ['data/build.mjs'], { cwd: root });
   const many = await readFile(join(root, 'sp/app/many/page.tsx'), 'utf8');
   assert.equal(many.match(/if \(/g).length, 1);
-  assert.match(many, /"1999": "\{\\"pageProps\\":\{\\"id\\":\\"1999\\"\}[\s\S]*const json = pages\[params\["id"\]\];/);
+  assert.match(many, /"1999": "\{\\"pageProps\\":\{\\"id\\":\\"1999\\"\}[\s\S]*const json = Object\.hasOwn\(pages, params\["id"\]\) \? pages\[params\["id"\]\] : undefined;/);
   assert.match(await readFile(join(root, 'sp/app/few/page.tsx'), 'utf8'), /if \(params\["id"\] === "1"\) return <View json=/);
+});
+
+test('getStaticProps with revalidate or fallback also runs on the site, and any other only before the build', async (t) => {
+  const view = 'export default function P({ v }) { return <p>{v}</p>; }\n';
+  const list = (rest) => `export const getStaticPaths = () => ({ paths: [{ params: { id: "a" } }, { params: { id: "b" } }], ${rest} });\n`;
+  const directory = await app(t, {
+    'lib/cms.js': 'const KEY = process.env.CMS_KEY; export const get = async (id) => ({ v: `${id}${KEY.length}` });',
+    'pages/index.js': `import { get } from "../lib/cms"; ${view}export async function getStaticProps() { return { props: await get("home"), revalidate: 60 }; }`,
+    'next.config.js': 'module.exports = { rewrites: async () => [{ source: "/also/here", destination: "/" }] };',
+    'pages/fixed.js': `${view}export const getStaticProps = () => ({ props: { v: 1 } });`,
+    'pages/off.js': `${view}export const getStaticProps = () => ({ props: { v: 1 }, revalidate: false });`,
+    'pages/open/[id].js': `import { get } from "../../lib/cms"; ${view}${list('fallback: "blocking"')}export const getStaticProps = async ({ params }) => params.id === "b" ? { notFound: true, revalidate: 9 } : { props: await get(params.id) };`,
+    'pages/shut/[id].js': `${view}${list('fallback: false')}export const getStaticProps = ({ params }) => ({ props: { v: params.id }, revalidate: 0.5 });`,
+    'pages/json/[id].js': `import paths from "../../lib/paths.json"; ${view}export const getStaticPaths = () => paths;\nexport const getStaticProps = ({ params }) => ({ props: { v: params.id } });`,
+    'lib/paths.json': '{"paths":[{"params":{"id":"__proto__"}}],"fallback":"blocking"}',
+    'pages/plain/[id].js': `${view}${list('fallback: false')}export const getStaticProps = ({ params }) => ({ props: { v: params.id } });`,
+  }, only);
+  await rm(join(directory, 'app'), { recursive: true, force: true });
+  const state = plan(directory);
+  assert.deepEqual(state.blocks, []);
+  assert.deepEqual([...state.live].sort(), ['pages/index.js', 'pages/json/[id].js', 'pages/open/[id].js', 'pages/shut/[id].js']);
+  // The compiler checks the pages before their data is loaded.
+  for (const [file, text] of state.files) if (file.startsWith('sp/app/')) assert.doesNotMatch(text, /\b(BUILT|UNTIL)\b/, file);
+  // The loader and its variable stay in server code.
+  for (const [file, text] of state.files) if (file.startsWith('src/')) assert.doesNotMatch(text, /CMS_KEY|getStaticProps|lib\/cms/, file);
+  for (const [file, text] of state.files) { await mkdir(dirname(join(directory, file)), { recursive: true }); await writeFile(join(directory, file), text); }
+  const before = Date.now();
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory, env: { ...process.env, CMS_KEY: 'a-secret' } });
+  const read = (route) => readFile(join(directory, 'sp/app', route, 'page.tsx'), 'utf8');
+  const [home, open, shut] = await Promise.all(['', 'open/[id]', 'shut/[id]'].map(read));
+  // The loader is an export of the module, which gets the params and nothing else.
+  const until = Number(/^export const kept = \{\n {2}built: \d+,\n {2}until: \(\) => (\d+),\n {2}load: async \(\) => /m.exec(home)[1]) - 60;
+  assert.ok(until >= Math.floor(before / 1000) && until <= Date.now() / 1000);
+  assert.match(home, /^export default function Page\(\{ kept \}: \{ kept: string \| null \}\) \{$/m);
+  // The build's answer is there in fixed props, which the build can render.
+  assert.match(home, /return <HomePage json="?\{?"\{\\"pageProps\\":\{\\"v\\":\\"home8\\"\}/);
+  // A rewrite shows the same page at an address, which gets an answer of its own.
+  const also = await read('also/here');
+  assert.match(also, /^export const kept = /m);
+  assert.equal(/from "(.*)\/data\/pages\/index\.js"/.exec(also)[1], '../../../components');
+  assert.ok(Number(/"a": -1,\n {2}"b": (\d+),/.exec(open)[1]) >= Math.floor(before / 1000) + 9);
+  // 0 is an address to load, and -1 one that is not found.
+  assert.match(open, /until: \(\{ params \}: \{ params: \{ "id": string \} \}\) => Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0,/);
+  assert.match(shut, /\?\? 0 : -1,/);
+  // The compiler refuses a plain `__proto__` key.
+  assert.match(await read('json/[id]'), /\n {2}\["__proto__"\]: -1,/);
+  for (const text of [home, open, shut]) assert.doesNotMatch(text, /a-secret|CMS_KEY/);
+  for (const route of ['fixed', 'off', 'plain/[id]']) assert.doesNotMatch(await read(route), /kept|async/, route);
+  // Another build with the same data still tells the site to drop its answers. A page that keeps none stays the same.
+  const texts = () => Promise.all(['json/[id]', 'plain/[id]'].map(read));
+  const [json, plain] = await texts();
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory, env: { ...process.env, CMS_KEY: 'a-secret' } });
+  const [again, same] = await texts();
+  assert.notEqual(again, json);
+  assert.equal(again.replace(/built: \d+/, ''), json.replace(/built: \d+/, ''));
+  assert.equal(same, plain);
+  assert.ok(state.notes.some(({ at, reason }) => at === 'pages/index.js' && /also runs in PHP on the site/.test(reason)));
+});
+
+test('the build and the site give a page the same params', async (t) => {
+  const { pageData } = await import('../lib/import/files/next-data.js');
+  const view = 'export default function P({ v }) { return <p>{v}</p>; }\n';
+  const loader = 'export const getStaticProps = ({ params }) => ({ props: { v: Object.keys(params).join() }, revalidate: 5 });';
+  const directory = await app(t, {
+    'pages/two/[a]/[b].js': `${view}export const getStaticPaths = () => ({ paths: [{ params: { b: "y", a: "x" } }], fallback: false });\n${loader}`,
+    'pages/docs/[[...path]].js': `${view}export const getStaticPaths = () => ({ paths: [{ params: { path: false } }], fallback: false });\n${loader}`,
+  }, only);
+  await rm(join(directory, 'app'), { recursive: true, force: true });
+  for (const [file, text] of plan(directory).files) { await mkdir(dirname(join(directory, file)), { recursive: true }); await writeFile(join(directory, file), text); }
+  await exec(process.execPath, ['data/build.mjs'], { cwd: directory });
+  for (const [route, at, params] of [['/two/[a]/[b]', 'two/[a]/[b]', { a: 'x', b: 'y' }], ['/docs/[[...path]]', 'docs/[[...path]]', { path: [] }]]) {
+    const built = JSON.parse(/return <\w+ json=\{("(?:\\.|[^"\\])*")\} \/>/.exec(await readFile(join(directory, 'sp/app', at, 'page.tsx'), 'utf8'))[1]);
+    const { json } = await pageData(({ params: given }) => ({ props: { v: Object.keys(given).join() } }), { params }, route);
+    // The same text, so the HTML the build rendered still fits after a refresh.
+    assert.equal(json, built, route);
+  }
+});
+
+test('a loader PHP can\'t run stays as at the build, and the report says why', async (t) => {
+  const { importApp } = await import('../lib/import/index.mjs');
+  const directory = await app(t, {
+    'pages/index.js': 'import { readFileSync } from "node:fs"; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => ({ props: { v: readFileSync("package.json", "utf8").length }, revalidate: 5 });',
+    'node_modules/cms-kit/package.json': '{"main":"index.js"}', 'node_modules/cms-kit/index.js': 'exports.get = () => 1;',
+    'pages/kit.js': 'import { get } from "cms-kit"; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => ({ props: { v: get() }, revalidate: 5 });',
+    'pages/kept.js': 'let count = 0; export default function P({ v }) { return <p>{v}</p>; }\nexport const getStaticProps = () => { count += 1; return { props: { v: count }, revalidate: 5 }; };',
+  }, only);
+  await rm(join(directory, 'app'), { recursive: true, force: true });
+  // Stands in for the compiler: it refuses Node's file system and the package's own code, as the real one does.
+  const bin = join(directory, 'compiler.mjs');
+  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync } from "node:fs"; const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst kit = "sp/components/data/pages/kit.js"; const bad = [];\nif (existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"))) bad.push({ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } });\nif (existsSync(process.argv[3] + "/" + kit)) bad.push({ severity: "error", message: "can't read this package", location: { file: "/else/where/node_modules/cms-kit/index.js", line: 1 } });\nconsole.log(JSON.stringify({ diagnostics: bad })); process.exit(bad.length ? 1 : 0);\n`, { mode: 0o755 });
+  const before = process.env.SP_BIN;
+  process.env.SP_BIN = bin;
+  t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
+  let said = '';
+  const write = process.stdout.write; process.stdout.write = (text) => { said += text; return true; };
+  let code;
+  try { code = await importApp([directory, '--allow-dirty', '--no-install', '--json'], '1.0.1'); } finally { process.stdout.write = write; }
+  assert.equal(code, 0, said);
+  const { notes } = JSON.parse(said);
+  assert.match(notes.find(({ at }) => at === 'pages/index.js').reason, /stays as it was at the last build.*PHP can't run its getStaticProps: can't import node:fs/);
+  assert.match(notes.find(({ at }) => at === 'pages/kit.js').reason, /PHP can't run its getStaticProps: can't read this package/);
+  assert.match(notes.find(({ at }) => at === 'pages/kept.js').reason, /stays as it was at the last build/);
+  assert.doesNotMatch(await readFile(join(directory, 'data/pages.mjs'), 'utf8'), /live:/);
+});
+
+test('an App Router page\'s revalidate becomes its shared cache window', async (t) => {
+  const page = 'export default function Page() { return <p>x</p>; }';
+  const state = plan(await app(t, { 'app/page.tsx': page, 'app/a/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }', 'app/a/page.tsx': page, 'app/a/b/page.tsx': `export const revalidate = 10; ${page}`, 'app/a/c/page.tsx': `export const revalidate = 600; ${page}`, 'app/d/page.tsx': `export const revalidate = false; ${page}` }));
+  assert.deepEqual(state.blocks, []);
+  const window = (file) => /^export const revalidate = (\d+);$/m.exec(state.files.get(`sp/app/${file}`))?.[1];
+  const own = plan(await app(t, {
+    'app/page.tsx': `export const revalidate = 9999999999; ${page}`,
+    'app/u/page.tsx': 'export const revalidate = 30; export default async function P() { const res = await fetch("https://api.test/", { next: { revalidate } }); return <p>{await res.text()}</p>; }',
+    'app/n/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }',
+    'app/n/both/page.tsx': 'export const revalidate = 90; export default function P() { return <p>{revalidate} {JSON.stringify({ revalidate })}</p>; }',
+    'app/n/from/page.tsx': 'import { revalidate } from "../../../lib/times"; export default function P() { return <p>{revalidate}</p>; }',
+    'lib/times.ts': 'export const revalidate = 7;',
+    'app/n/word/page.tsx': 'export default function P() { return <p>revalidate</p>; }',
+    'app/n/page.tsx': 'const revalidate = "a word"; export default function P() { return <p>{revalidate}</p>; }',
+  }));
+  assert.equal(/^export const revalidate = (\d+);$/m.exec(own.files.get('sp/app/page.tsx'))[1], '31536000');
+  assert.match(own.files.get('sp/app/n/word/page.tsx'), /^export const revalidate = 60;$/m);
+  for (const file of ['u', 'n']) assert.equal(own.files.get(`sp/app/${file}/page.tsx`).match(/const revalidate\b/g).length, 1, file);
+  // The page still reads its own value, and the layout's shorter one is the window.
+  const both = own.files.get('sp/app/n/both/page.tsx');
+  assert.match(both, /^const ownRevalidate = 90;/m);
+  assert.match(both, /\{ownRevalidate\} \{JSON\.stringify\(\{ revalidate: ownRevalidate \}\)\}/);
+  assert.match(both, /^export const revalidate = 60;$/m);
+  assert.match(own.files.get('sp/app/n/from/page.tsx'), /import \{ revalidate as ownRevalidate\s*\} from[\s\S]*\{ownRevalidate\}[\s\S]*^export const revalidate = 60;$/m);
+  assert.deepEqual(['page.tsx', 'a/page.tsx', 'a/b/page.tsx', 'a/c/page.tsx', 'd/page.tsx', 'a/layout.tsx'].map(window), [undefined, '60', '10', '60', undefined, undefined]);
 });
 
 test('an import keeps only the names the page still uses', async (t) => {

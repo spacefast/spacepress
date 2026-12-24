@@ -70,6 +70,12 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(section.getByRole('listitem')).toHaveText(others);
   if (process.env.SP_COMPONENT_SHOT) await page.screenshot({ path: process.env.SP_COMPONENT_SHOT + '.click.png', animations: 'disabled' });
 
+  // Escape closes the note, though the focus is in the canvas.
+  await closing.click();
+  await expect(note).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(note).toHaveCount(0);
+
   // One undo history, and a panel that names what else the change touches.
   await edit(closing, 'Closing typed');
   await button('Undo').click();

@@ -328,7 +328,7 @@ foreach ( array( 'post', 'sp_notes' ) as $type ) {
 	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
 }
 // Two posts trashed from one old address: core stores the second as `old_name__trashed-2`.
-foreach ( array( 'old_name', sanitize_title( '古い投稿' ) ) as $old ) {
+foreach ( array( 'old_name', sanitize_title( '古い投稿' ), str_repeat( 'old_name_', 22 ) . 'x' ) as $old ) {
 	$pair = array();
 	foreach ( array( 'One', 'Two' ) as $title ) {
 		$pair[] = $id = $publish( '/wp/v2/posts', array( 'title' => $title, 'status' => 'publish' ) )[2];
@@ -336,7 +336,7 @@ foreach ( array( 'old_name', sanitize_title( '古い投稿' ) ) as $old ) {
 		clean_post_cache( $id );
 		wp_trash_post( $id );
 	}
-	eq( "the second trashed $old", get_post_field( 'post_name', $pair[1] ), wp_truncate_slug( $old, 191 ) . '__trashed-2' );
+	eq( "the second trashed $old", get_post_field( 'post_name', $pair[1] ), wp_truncate_slug( wp_truncate_slug( $old, 191 ) . '__trashed', 198 ) . '-2' );
 	wp_untrash_post( $pair[1] );
 	wp_publish_post( $pair[1] );
 	eq( "restored, it is $old again", get_post_field( 'post_name', $pair[1] ), $old );

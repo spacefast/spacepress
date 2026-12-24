@@ -94,11 +94,18 @@ final class EditorSave {
 		return true;
 	}
 
-	/** Whether the post is stored under $slug, or was until it was trashed (core then adds `__trashed`, and `-2` when that is taken). */
+	/**
+	 * Whether the post is stored under $slug, or was until it was trashed: core then adds `__trashed`, and
+	 * `-2` when that is taken, and shortens a long name to fit them.
+	 */
 	private static function has_slug( int $id, string $slug ): bool {
 		$stored = get_post_field( 'post_name', $id, 'raw' );
+		if ( $slug === $stored || 'trash' !== get_post_status( $id ) ) {
+			return $slug === $stored;
+		}
+		$suffix = 1 === preg_match( '/-\d+$/D', $stored, $taken ) ? $taken[0] : '';
 
-		return $slug === $stored || ( 'trash' === get_post_status( $id ) && wp_truncate_slug( $slug, 191 ) . '__trashed' === preg_replace( '/__trashed-\d+$/D', '__trashed', $stored ) );
+		return wp_truncate_slug( wp_truncate_slug( $slug, 191 ) . '__trashed', 200 - strlen( $suffix ) ) . $suffix === $stored;
 	}
 
 	/**

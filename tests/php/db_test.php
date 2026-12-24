@@ -6491,6 +6491,15 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$date_tbl`" );
 	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $date_id . '%' ) );
 
+	// Long text in a statement doesn't get it lost, before or after a default that is corrected.
+	$fit = ( new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'fit_date_defaults' ) )->getClosure();
+	foreach ( array( str_repeat( 'a', 300000 ), str_repeat( "it''s ", 50000 ) ) as $long ) {
+		$create = "CREATE TABLE `t` (`body` VARCHAR(80) DEFAULT '$long' NOT NULL, `day` CHAR(10) DEFAULT '%s' NOT NULL, `more` LONGTEXT DEFAULT ('$long'));";
+		eq( 'a long quoted value stays in its statement', $fit( array( sprintf( $create, '1970-01-01T00:00:00.000Z' ) ) ) === array( sprintf( $create, '1970-01-01' ) ), true );
+	}
+	$huge = "CREATE TABLE `t` (`body` LONGTEXT DEFAULT ('" . str_repeat( "''", 2000000 ) . "'), `day` CHAR(10) DEFAULT '1970-01-01T00:00:00.000Z' NOT NULL);";
+	eq( 'a statement PCRE gives up on runs as it was committed', $fit( array( $huge ) ) === array( $huge ), true );
+
 	// Two committed steps: optional columns with rows, then required ones, whose NULL rows are filled first.
 	$date_later = '20261201000002_date02_required';
 	mkdir( "$date_dir/$date_later", 0755, true );

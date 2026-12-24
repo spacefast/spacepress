@@ -237,7 +237,8 @@ final class Migrator {
 	 * @return list<string>
 	 */
 	private static function fit_date_defaults( array $statements ): array {
-		$quoted = "'(?:''|[^'])*'";
+		// Possessive, so a long value doesn't use up PCRE's stack.
+		$quoted = "'[^']*+(?:''[^']*+)*+'";
 		// Comments and other quoted values are skipped, so text that resembles a definition stays.
 		$definition = "~(?:^--[^\n]*|$quoted)(*SKIP)(*F)|\bCHAR\((10|24)\) DEFAULT '([^']*)'~m";
 		$fits       = static function ( int $width, string $value ): string {
@@ -247,11 +248,12 @@ final class Migrator {
 			return substr( \SpacePress\Js::iso( \SpacePress\Js::date( $value ) ), 0, $width );
 		};
 		foreach ( $statements as $i => $statement ) {
-			$statements[ $i ] = (string) preg_replace_callback(
+			// Null when PCRE reaches a limit: the statement then runs as it was committed.
+			$statements[ $i ] = preg_replace_callback(
 				$definition,
 				static fn ( array $m ): string => "CHAR($m[1]) DEFAULT '" . $fits( (int) $m[1], $m[2] ) . "'",
 				$statement
-			);
+			) ?? $statement;
 			// The compiler writes a fill just before the MODIFY that makes its column required.
 			if ( 1 === preg_match( "~\AUPDATE (`[^`]+`) SET (`[^`]+`) = '([^']*)' WHERE \\2 IS NULL;\z~", $statement, $fill )
 				&& 1 === preg_match( '~\AALTER TABLE ' . preg_quote( $fill[1], '~' ) . ' MODIFY COLUMN ' . preg_quote( $fill[2], '~' ) . ' CHAR\((10|24)\) ~', $statements[ $i + 1 ] ?? '', $column ) ) {

@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
-import { projectAlias, projectNames } from './project-names.mjs';
+import { loadedFiles, projectAlias, projectNames } from './project-names.mjs';
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
 
@@ -1250,7 +1250,7 @@ async function viteBuild({ root, output, inputs, plugins, logLevel }) {
     base: './',
     publicDir: false,
     envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins, browserOnly()],
+    plugins: [tailwind(), ...plugins, browserOnly(), ...(process.env.SP_FRONTEND_LOADED ? [loadedFiles(process.env.SP_FRONTEND_LOADED)] : [])],
     oxc: { jsx: { runtime: 'automatic' } },
     css: cssModules(root),
     resolve: frontendResolve(root),

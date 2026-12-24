@@ -5,7 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { lasting } from './kept.mjs';
@@ -359,8 +359,9 @@ async function loaders(state, stage) {
 }
 
 /** Builds the browser code. An app whose types are fine can still fail here. */
-async function bundles(bin, stage) {
-  try { await exec(bin, ['frontend', stage], { maxBuffer: 64 * 1024 * 1024 }); return undefined; } catch (error) {
+async function bundles(bin, stage, state) {
+  const loaded = join(stage, '.sp-loaded');
+  try { await exec(bin, ['frontend', stage], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, SP_FRONTEND_LOADED: loaded } }); return strangers(state, await realpath(stage), await readFile(loaded, 'utf8').catch(() => undefined)); } catch (error) {
     const text = `${error.stderr || error.stdout || error.message}`.replaceAll(`${stage}/`, '');
     const lines = text.split('\n').map((item) => item.trim());
     const why = lines.find((item) => /^(\[(?!MODULE_LEVEL)[A-Z_]+\]|\[plugin (?!rolldown)|Error:)/.test(item)) ?? lines.find((item) => /^error/.test(item)) ?? 'the browser build failed';
@@ -368,6 +369,20 @@ async function bundles(bin, stage) {
     const at = /╭─\[ ([^ ]+?):\d+:\d+ \]/.exec(text.slice(text.indexOf(why)))?.[1];
     return { at: at ?? 'browser build', reason: `the browser code doesn't build: ${[why, more].filter(Boolean).join(' ').slice(0, 400)}` };
   }
+}
+
+/** Whatever the build read for visitors must be code the import followed and checked, whichever way it found the file. */
+export function strangers(state, stage, loaded) {
+  const known = new Set([...[...state.browser.keys()].map((file) => place(state, file)), ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', ...[...state.islands.values()].map((item) => item.file)]);
+  if (loaded === undefined) return state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
+  for (const id of new Set(loaded.split('\n').filter(Boolean))) {
+    const file = relative(stage, id).split(sep).join('/');
+    if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !isScript(file) || known.has(file)) continue;
+    // The build's own entry files, one for each island.
+    if (/^(public|sp\/_generated|\.sp)\//.test(file) && !state.project.has(file)) continue;
+    return { at: file, reason: 'the browser build reads this file, and the import had found another one or only a type there. It could hold server code. Import it by a relative path, or mark a type import with `import type`' };
+  }
+  return undefined;
 }
 
 /** Compiles the plan in a copy. Components PHP can't run become browser components, then it tries again. */
@@ -408,7 +423,7 @@ async function check(root, bin, scratch, version) {
     if (mine.length) { const own = [...new Set(mine.map((item) => item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${mine.length} type error${mine.length === 1 ? '' : 's'} in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), by your own ${state.project.settings?.file ?? 'tsconfig.json'}. The build isn't affected` }); }
     state.stage = stage;
     if (!problems.length && (state.islands.size || state.tailwind)) {
-      const failed = await loaders(state, stage) ?? await bundles(bin, stage);
+      const failed = await loaders(state, stage) ?? await bundles(bin, stage, state);
       if (failed) { state.blocks = [failed]; return state; }
     }
     if (!problems.length) { for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }

@@ -59,8 +59,7 @@ export function planNext(plan) {
   if (!appDir && !pages.length) { plan.block('app', 'found no app/ or pages/ folder with pages'); return; }
   // The layout in app/ never wrapped pages/. A route group keeps it that way.
   const group = appDir && pages.length ? '(app)' : '';
-  const source = project.files.find((file) => /^(tsconfig|jsconfig)\.json$/.test(file));
-  plan.jsxSource = source && project.json(source).compilerOptions?.jsxImportSource;
+  plan.jsxSource = project.options.jsxImportSource;
   hostRules(plan);
   const telemetry = (file) => {
     const { imports, program } = project.module(file);

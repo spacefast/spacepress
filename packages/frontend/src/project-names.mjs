@@ -1,18 +1,31 @@
-import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { appendFile, readFile } from 'node:fs/promises';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { normalizePath } from 'vite';
 import { ResolverFactory, resolveTsconfig } from 'rolldown/experimental';
 
 const inside = (dir, file) => !path.relative(dir, file).startsWith('..') && !path.isAbsolute(path.relative(dir, file));
 
-const settings = (root) => ['tsconfig.json', 'jsconfig.json'].map((name) => path.join(root, name)).find(existsSync);
+// The settings of React code that isn't SpacePress's: a tsconfig.json for SpacePress's own JSX describes the app
+// folder, and changes nothing here.
+function settings(root) {
+  const file = ['tsconfig.json', 'jsconfig.json'].map((name) => path.join(root, name)).find(existsSync);
+  if (!file) return undefined;
+  // `include` can leave the root itself out, so the settings are asked for from each folder until they answer.
+  const folders = ['', ...readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'node_modules').map((entry) => entry.name)];
+  let options = {};
+  for (const folder of folders) {
+    let found;
+    try { found = resolveTsconfig(path.join(root, folder, 'settings.ts')); } catch { /* the build says what is wrong with it */ }
+    if (found && path.resolve(found.tsconfigFilePaths[0]) === path.resolve(file)) { options = found.tsconfig.compilerOptions ?? {}; break; }
+  }
+  return options.jsxImportSource === 'spacepress' ? undefined : { file, options };
+}
 
-/** What `@/` means: what the project's own `paths` say, and `src/` without them. Stylesheets use it too. */
+/** What `@/` means: the project's root when its own `paths` say exactly that, and `src/`. Stylesheets use it too. */
 export function projectAlias(root) {
-  const file = settings(root);
-  const target = file && new ResolverFactory({ tsconfig: { configFile: file }, extensions: [''] }).sync(root, '@/package.json').path;
-  return `${target === path.join(root, 'package.json') ? root : path.join(root, 'src')}/`;
+  const targets = settings(root)?.options.paths?.['@/*'] ?? [];
+  return `${targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*') ? root : path.join(root, 'src')}/`;
 }
 
 // React code outside the app folder came with a tsconfig.json of its own. The names it gives in `paths` and
@@ -20,10 +33,11 @@ export function projectAlias(root) {
 // also follow a name to a declaration file, which is how the starter types `react`.
 export function projectNames(root, appDir, { imageObjects = false } = {}) {
   const app = path.resolve(root, appDir);
-  const configFile = settings(root);
+  const configFile = settings(root)?.file;
   const resolver = configFile && app !== root ? new ResolverFactory({
     tsconfig: { configFile },
-    extensions: ['.tsx', '.ts', '.jsx', '.mjs', '.js', '.json'],
+    // The order in which `create-spacepress --import` looks for a file.
+    extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts', '.json'],
     conditionNames: ['import', 'browser', 'module', 'default'],
   }) : undefined;
   const own = (importer) => {
@@ -87,10 +101,10 @@ export function imageSize(bytes) {
     }
     return best;
   }
-  const tag = /<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(bytes.toString('utf8'))?.[0];
+  const tag = svgTag(bytes.toString('utf8'));
   if (!tag) return undefined;
   const attribute = (name) => { const found = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag); return found?.[1] ?? found?.[2]; };
-  const length = (name) => { const found = /^\s*(\d*\.?\d+)(px|r?em|ex|pt|pc|cm|mm|in)?\s*$/.exec(attribute(name) ?? ''); return found ? Math.round(Number(found[1]) * UNITS[found[2] ?? 'px']) : undefined; };
+  const length = (name) => { const found = /^\s*(\d{0,9}\.?\d{1,20})(px|r?em|ex|pt|pc|cm|mm|in)?\s*$/.exec(attribute(name) ?? ''); return found ? Math.round(Number(found[1]) * UNITS[found[2] ?? 'px']) : undefined; };
   const [width, height] = [length('width'), length('height')];
   if (width && height) return size(width, height);
   const [, , across, down] = (attribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number);
@@ -98,6 +112,21 @@ export function imageSize(bytes) {
   if (width) return size(width, Math.floor(width * down / across));
   if (height) return size(Math.floor(height * across / down), height);
   return size(Math.round(across), Math.round(down));
+}
+
+/** The first <svg> tag that isn't in a comment. */
+function svgTag(text) {
+  for (let at = 0; ;) {
+    const open = text.indexOf('<', at);
+    if (open < 0) return undefined;
+    if (text.startsWith('<!--', open)) { at = text.indexOf('-->', open + 4); if (at < 0) return undefined; continue; }
+    if (/^<svg[\s/>]/i.test(text.slice(open, open + 5))) {
+      const tag = /(?:[^>"']|"[^"]*"|'[^']*')*>/y;
+      tag.lastIndex = open;
+      return tag.exec(text)?.[0];
+    }
+    at = open + 1;
+  }
 }
 
 function jpegSize(bytes, size) {
@@ -126,4 +155,15 @@ function sideways(tiff) {
   if (start + 2 > tiff.length) return false;
   for (let i = 0, count = u16(start); i < count && start + 14 + i * 12 <= tiff.length; i++) if (u16(start + 2 + i * 12) === 0x0112) return u16(start + 10 + i * 12) >= 5;
   return false;
+}
+
+/** Tells `create-spacepress --import` which files the browser build read, so none goes to visitors unchecked. */
+export function loadedFiles(file) {
+  return {
+    name: 'spacepress:loaded-files',
+    async buildEnd() {
+      const names = [...this.getModuleIds()].map((id) => (id.startsWith(prefix) ? id.slice(prefix.length, -'.mjs'.length) : id.replace(/^\0/, '')).split('?')[0]).filter((id) => path.isAbsolute(id));
+      await appendFile(file, `${names.join('\n')}\n`);
+    },
+  };
 }

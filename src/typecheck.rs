@@ -70,12 +70,15 @@ pub fn check(project: &Path, built: &Built) -> Report {
     let project = normalize_fs_path(project);
     let overlay = Overlay::new(&project, built);
     let roots = root_files(&project, &built.layout, &overlay);
+    let mut names = BTreeMap::new();
     let browser_files: BTreeMap<_, _> = built
         .browser_files
         .iter()
         .map(|(file, runtime)| {
             let path = tspath::combine_paths(&project, &[&normalize_fs_path(file)]);
-            (overlay.key(&path), *runtime)
+            let key = overlay.key(&path);
+            names.insert(key.clone(), path);
+            (key, *runtime)
         })
         .collect();
     let has_react = browser_files
@@ -92,7 +95,7 @@ pub fn check(project: &Path, built: &Built) -> Report {
     std::thread::Builder::new()
         .name("typecheck".into())
         .stack_size(512 << 20)
-        .spawn(move || run(project, overlay, &config, browser_files, app, images))
+        .spawn(move || run(project, overlay, &config, browser_files, names, app, images))
         .expect("spawn the type checker")
         .join()
         .expect("the type checker panicked")
@@ -273,6 +276,7 @@ fn run(
     overlay: Overlay,
     config: &serde_json::Value,
     browser_files: Option<BTreeMap<String, BrowserRuntime>>,
+    names: BTreeMap<String, String>,
     app: Option<String>,
     images: bool,
 ) -> Report {
@@ -310,8 +314,8 @@ fn run(
             ambient,
         ))
     });
-    let own = Arc::new(Mutex::new(BTreeSet::new()));
-    let program = |config, outside: Option<jsx::Outside>, found: &Arc<Mutex<BTreeSet<String>>>| {
+    let own = Arc::new(Mutex::new(BTreeMap::new()));
+    let program = |config, outside: Option<jsx::Outside>, found: &Arc<Mutex<BTreeMap<String, String>>>| {
         let compiler_host = tsrs_compiler::new_cached_fs_compiler_host(
             &project,
             Arc::clone(&fs),
@@ -322,7 +326,14 @@ fn run(
         );
         let mut options = tsrs_compiler::ProgramOptions::new(P::new(config), compiler_host);
         if let Some(files) = &browser_files {
-            jsx::configure(&mut options, files.clone(), outside, Arc::clone(found), case_sensitive);
+            jsx::configure(
+                &mut options,
+                files.clone(),
+                names.clone(),
+                outside,
+                Arc::clone(found),
+                case_sensitive,
+            );
         }
         let ctx = tsrs_compiler::Context::default();
         let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
@@ -344,13 +355,13 @@ fn run(
         && !own.is_empty()
     {
         let of_own = |d: &P<tsrs_ast::Diagnostic>| {
-            diagnostic_file(*d).is_some_and(|source| own.contains(&overlay_key(source.file_name(), case_sensitive)))
+            diagnostic_file(*d).is_some_and(|source| own.contains_key(&overlay_key(source.file_name(), case_sensitive)))
         };
         errors.retain(|d| !of_own(d));
         let declared = app_files.into_iter().filter(|file| file.ends_with(".d.ts"));
         let config = tsrs_tsoptions::new_parsed_command_line(
             outside.options,
-            own.iter().cloned().chain(ambient).chain(declared).collect(),
+            own.values().cloned().chain(ambient).chain(declared).collect(),
             Vec::new(),
             tspath::ComparePathsOptions {
                 use_case_sensitive_file_names: case_sensitive,
@@ -419,9 +430,17 @@ fn own_options(
     let (parsed, _) = tsrs_tsoptions::get_parsed_command_line_of_config_file(&file, None, None, host, None);
     let parsed = parsed?;
     let own = parsed.compiler_options()?;
+    // These settings describe SpacePress's own code, as the starter's do.
+    if own.jsx_import_source == "spacepress" {
+        return None;
+    }
     let base = app.compiler_options()?;
     let absolute = |options: &tsrs_core::CompilerOptions| {
-        let from = options.get_paths_base_path(project);
+        let from = if options.base_url.is_empty() {
+            options.get_paths_base_path(project)
+        } else {
+            tspath::get_normalized_absolute_path(&options.base_url, project)
+        };
         options
             .paths
             .iter()
@@ -439,15 +458,7 @@ fn own_options(
     };
     // Its own names come first: it can map `spacepress/react` too.
     let mut paths = tsrs_core::collections::OrderedMap::default();
-    // The starter maps `react` to SpacePress's own small declaration, which is for code in the app folder.
-    let shim = |targets: &Option<Vec<String>>| {
-        targets
-            .iter()
-            .flatten()
-            .any(|target| target.contains("/node_modules/spacepress/"))
-    };
-    let named = absolute(&own).into_iter().filter(|(_, targets)| !shim(targets));
-    for (name, targets) in named.chain(absolute(&base)) {
+    for (name, targets) in absolute(&own).into_iter().chain(absolute(&base)) {
         paths.entry(name).or_insert(targets);
     }
     // TypeScript 7 has no `baseUrl`. This is what it was short for.
@@ -455,24 +466,22 @@ fn own_options(
         let from = tspath::get_normalized_absolute_path(&own.base_url, project);
         paths.entry("*".to_string()).or_insert(Some(vec![format!("{from}/*")]));
     }
+    // They can make this check milder and never stricter, so a project that passed before still does.
     let options = tsrs_core::CompilerOptions {
         paths: Some(Arc::new(paths)),
-        lib: own.lib.clone(),
+        // Newer language features they name, beside the ones and the DOM every file here has.
+        lib: own.lib.as_ref().map(|lib| {
+            let newer = lib.iter().filter(|name| name.starts_with("lib.es")).cloned();
+            std::iter::once("lib.es2022.full.d.ts".to_string())
+                .chain(newer)
+                .collect()
+        }),
         jsx_import_source: own.jsx_import_source.clone(),
-        check_js: own.check_js,
-        exact_optional_property_types: own.exact_optional_property_types,
         experimental_decorators: own.experimental_decorators,
-        no_fallthrough_cases_in_switch: own.no_fallthrough_cases_in_switch,
-        no_implicit_any: own.no_implicit_any,
-        no_implicit_override: own.no_implicit_override,
-        no_implicit_returns: own.no_implicit_returns,
-        no_implicit_this: own.no_implicit_this,
-        no_property_access_from_index_signature: own.no_property_access_from_index_signature,
-        no_unchecked_indexed_access: own.no_unchecked_indexed_access,
-        no_unused_locals: own.no_unused_locals,
-        no_unused_parameters: own.no_unused_parameters,
         // What TypeScript before 7 did without the setting, which is what the code was written against.
         strict: own.strict.default_if_unknown(tsrs_core::Tristate::False),
+        no_implicit_any: own.no_implicit_any,
+        no_implicit_this: own.no_implicit_this,
         strict_bind_call_apply: own.strict_bind_call_apply,
         strict_builtin_iterator_return: own.strict_builtin_iterator_return,
         strict_function_types: own.strict_function_types,

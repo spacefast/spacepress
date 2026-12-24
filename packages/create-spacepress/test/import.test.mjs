@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BACKUP, KEPT, apply, installed, undo } from '../lib/import/apply.mjs';
-import { plan } from '../lib/import/index.mjs';
+import { plan, strangers } from '../lib/import/index.mjs';
 
 const exec = promisify(execFile);
 const command = fileURLToPath(new URL('../bin/create-spacepress.mjs', import.meta.url));
@@ -1784,4 +1784,48 @@ test('an imported image keeps its size in server components', async (t) => {
   const text = state.files.get('sp/components/parts/pic.tsx');
   assert.match(text, /type StaticImageData = \{ src: string; width: number; height: number \};/);
   assert.match(text, /<img src=\{logo\.src\} width=\{logo\.width\} height=\{logo\.height\} alt="" \{\.\.\.rest\} \/><img src=\{logo\.src\} width=\{5\} alt="" \{\.\.\.rest\} \/>/);
+});
+
+test('settings a tsconfig.json extends count, so a type never brings server code along', async (t) => {
+  const files = (name, base) => ({
+    'config/base.json': JSON.stringify({ compilerOptions: base }),
+    'parts/menu.tsx': `"use client"; import { Db } from "${name}"; export function Menu({ db }: { db?: Db }) { return <p>{String(db)}</p>; }`,
+    'lib/db.ts': 'export class Db {} export const db = "postgres://admin:TOPSECRET@db";',
+    'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }',
+  });
+  const menu = async (settings, base = {}, name = '../lib/db', more = {}) => { const state = plan(await app(t, { ...files(name, base), 'tsconfig.json': JSON.stringify(settings), ...more })); assert.deepEqual(state.blocks, []); return state.files.get('parts/menu.tsx') ?? files(name, base)['parts/menu.tsx']; };
+  assert.match(await menu({ compilerOptions: {} }), /import \{ Db \}/);
+  for (const [settings, base, more] of [
+    [{ extends: './config/base' }, { verbatimModuleSyntax: true }],
+    [{ extends: ['./config/base.json'], compilerOptions: { strict: true } }, { importsNotUsedAsValues: 'preserve' }],
+    [{ files: [], references: [{ path: './tsconfig.app.json' }] }, {}, { 'tsconfig.app.json': '{"compilerOptions":{"verbatimModuleSyntax":true}}' }],
+    [{}, {}, { 'parts/tsconfig.json': '{"compilerOptions":{"preserveValueImports":true}}' }],
+    [{ extends: 'shared' }, {}, { 'node_modules/shared/package.json': '{"name":"shared"}', 'node_modules/shared/tsconfig.json': '{"compilerOptions":{"verbatimModuleSyntax":true}}' }],
+  ]) assert.match(await menu(settings, base, undefined, more), /import type \{ Db \}/, JSON.stringify(settings));
+  // A name from the settings above finds the file too, and with it a server action.
+  const action = await app(t, { 'tsconfig.json': '{"extends":"./config/base.json"}', 'config/base.json': '{"compilerOptions":{"paths":{"~/*":["../*"]}}}', 'lib/act.ts': '"use server"; export async function save() { return "SECRETACTION"; }', 'parts/menu.tsx': '"use client"; import { save } from "~/lib/act"; export function Menu() { return <button onClick={() => save()}>x</button>; }', 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' });
+  assert.match(reasons(plan(action)), /lib\/act\.ts:1 browser code calls this "use server" module/);
+  // Stand-ins are named from the folder that `paths` start at.
+  const inherited = plan(await app(t, { 'tsconfig.json': '{"extends":"./config/base.json","compilerOptions":{"paths":{"#/*":["./*"]}}}', 'config/base.json': '{"compilerOptions":{"baseUrl":"../src"}}', 'src/a.ts': 'export const a = 1;', 'app/page.tsx': 'import { Menu } from "./menu"; export default function Page() { return <Menu />; }', 'app/menu.tsx': '"use client"; import Link from "next/link"; import { a } from "#/a"; export function Menu() { return <Link href="/">{a}</Link>; }' }));
+  assert.deepEqual(inherited.blocks, []);
+  assert.match(inherited.files.get('tsconfig.json'), /"next\/link": \["\.\/spacepress\/link\.tsx"\]/);
+});
+
+test('`@/` stays only where the build reads it the same way', async (t) => {
+  const menu = async (paths, folder) => { const text = '"use client"; import { w } from "@/lib/w"; export function Menu() { return <p>{w}</p>; }'; const state = plan(await app(t, { 'tsconfig.json': JSON.stringify({ compilerOptions: { paths } }), [`${folder}lib/w.ts`]: 'export const w = 1;', 'parts/menu.tsx': text, 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' })); assert.deepEqual(state.blocks, []); return /from "([^"]+)"/.exec(state.files.get('parts/menu.tsx') ?? text)[1]; };
+  assert.equal(await menu({ '@/*': ['./*'] }, ''), '@/lib/w');
+  assert.equal(await menu({ '@/*': ['./src/*'] }, 'src/'), '@/lib/w');
+  assert.equal(await menu({ '@/*': ['./code/*'] }, 'code/'), '../code/lib/w');
+  assert.equal(await menu({ '@/*': ['./src/*', './*'] }, ''), '../lib/w');
+  assert.equal(await menu({ '@/lib/*': ['./lib/*'] }, ''), '../lib/w');
+});
+
+test('code the build bundled and the import never checked stops the import', async (t) => {
+  const root = await app(t, { 'lib/db.ts': 'export const key = 1;', 'parts/menu.tsx': '"use client"; import Link from "next/link"; export function Menu() { return <Link href="/">x</Link>; }', 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' });
+  const state = plan(root);
+  const at = (...files) => strangers(state, '/stage', files.map((file) => `/stage/${file}`).join('\n'));
+  assert.equal(at('parts/menu.tsx', 'sp/components/islands/menu-island.tsx', 'src/spacepress/link.tsx', 'node_modules/react/index.js', 'public/spacepress-islands.x/entries/menu.mjs', 'app/logo.svg'), undefined);
+  assert.equal(at('parts/menu.tsx', 'lib/db.ts').at, 'lib/db.ts');
+  assert.equal(at('sp/server.ts').at, 'sp/server.ts');
+  assert.match(strangers(state, '/stage', undefined).reason, /doesn't say which files it bundled/);
 });

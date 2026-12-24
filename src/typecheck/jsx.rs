@@ -4,7 +4,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::Expression;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::{Arc, Mutex};
 use tsrs_core::{CompilerOptions, P, RESOLUTION_MODE_ESM, ResolutionMode, tspath};
 use tsrs_module::{
@@ -37,12 +37,14 @@ impl Outside {
     }
 }
 
-/// `classified` gets the browser files outside the app folder.
+/// `files` and `names` are the browser components the loader found, by canonical path. `classified` gets the
+/// browser files outside the app folder, each with its path as written.
 pub(super) fn configure(
     options: &mut tsrs_compiler::ProgramOptions,
     files: BTreeMap<String, BrowserRuntime>,
+    names: BTreeMap<String, String>,
     outside: Option<Outside>,
-    classified: Arc<Mutex<BTreeSet<String>>>,
+    classified: Arc<Mutex<BTreeMap<String, String>>>,
     case_sensitive: bool,
 ) {
     options.create_module_resolver = Some(Arc::new(move |opts| {
@@ -59,12 +61,9 @@ pub(super) fn configure(
             files: files.clone(),
             case_sensitive,
         };
-        let found = classify_dependencies(&resolver, fs);
-        *classified.lock().expect("the resolver never panics") = found
-            .iter()
-            .filter(|(file, _)| resolver.outside(file).is_some())
-            .map(|(file, _)| file.clone())
-            .collect();
+        let (found, mut names) = classify_dependencies(&resolver, fs, names.clone());
+        names.retain(|key, _| resolver.outside(key).is_some());
+        *classified.lock().expect("the resolver never panics") = names;
         resolver.files = found;
         Box::new(resolver)
     }));
@@ -74,7 +73,11 @@ pub(super) fn configure(
 // before parallel resolution can request their JSX runtime ahead of their importer.
 // What a React island imports from outside the app folder is React too. PHP can render
 // the same component inside it, so a file there says when it is React.
-fn classify_dependencies(resolver: &JsxResolver, fs: &dyn tsrs_vfs::FS) -> BTreeMap<String, BrowserRuntime> {
+fn classify_dependencies(
+    resolver: &JsxResolver,
+    fs: &dyn tsrs_vfs::FS,
+    mut names: BTreeMap<String, String>,
+) -> (BTreeMap<String, BrowserRuntime>, BTreeMap<String, String>) {
     let mut files = resolver.files.clone();
     let mut pending: Vec<_> = files
         .iter()
@@ -124,11 +127,12 @@ fn classify_dependencies(resolver: &JsxResolver, fs: &dyn tsrs_vfs::FS) -> BTree
             // Keep explicit component runtimes and visit each dependency only once, including cycles.
             if let Entry::Vacant(vacant) = files.entry(key) {
                 pending.push((path.to_string(), entry));
+                names.insert(vacant.key().clone(), path.to_string());
                 vacant.insert(BrowserRuntime::React);
             }
         }
     }
-    files
+    (files, names)
 }
 
 struct JsxResolver {

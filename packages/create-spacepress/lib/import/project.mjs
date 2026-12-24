@@ -1,6 +1,7 @@
 // The source project on disk: its files, its import aliases and what each module imports.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, posix, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { withoutServerBranches } from './constant.mjs';
 import { hosts, uses } from './scope.mjs';
 import { stripFlow } from './types.mjs';
@@ -43,32 +44,54 @@ export class Project {
     this.aliases = this.readAliases();
   }
   read(file) { return readFileSync(join(this.root, file), 'utf8'); }
-  json(file) { try { return jsonc(this.read(file)); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); } }
+  json(file) { try { return jsonc(this.read(file).replace(/^\uFEFF/, '')); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); } }
   has(file) { return this.known.has(file); }
   dependency(name) { return this.manifest.dependencies?.[name] ?? this.manifest.devDependencies?.[name]; }
 
+  /** A settings file with everything it extends, as TypeScript reads it. Paths are from the project's root. */
+  settingsOf(file, seen = new Set()) {
+    const path = resolve(this.root, file);
+    if (seen.has(path)) return {};
+    let config;
+    try { config = jsonc(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); }
+    const dir = dirname(path);
+    const own = config.compilerOptions ?? {};
+    const near = (to) => relative(this.root, resolve(dir, to)).split(sep).join('/') || '.';
+    const above = [config.extends ?? []].flat().map((name) => {
+      const local = /^\.{0,2}[\\/]|^[a-z]:/i.test(name);
+      const tries = local ? [name, `${name}.json`].map((one) => resolve(dir, one)) : [name, `${name}.json`, `${name}/tsconfig.json`].flatMap((one) => { try { return [createRequire(path).resolve(one)]; } catch { return []; } });
+      if (!local) tries.push(...[name, `${name}.json`, `${name}/tsconfig.json`].map((one) => join(this.root, 'node_modules', one)));
+      const found = tries.find((one) => { try { return statSync(one).isFile(); } catch { return false; } });
+      if (!found) throw new ImportError(`${file}: can't find "${name}", which it extends. Install the app's dependencies first`);
+      return this.settingsOf(found, new Set([...seen, path]));
+    });
+    return Object.assign({}, ...above, own, own.baseUrl === undefined ? {} : { baseUrl: near(own.baseUrl) }, own.paths ? { paths: own.paths, pathsFrom: near('.') } : {});
+  }
+
   readAliases() {
     const file = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(this.root, name)));
+    this.options = {};
     // An app without one gets a jsconfig.json for the names the import adds.
     if (!file) { this.settings = { file: 'jsconfig.json', text: '{\n  "compilerOptions": {}\n}\n', base: '.' }; return []; }
-    let config;
-    try { config = jsonc(this.read(file).replace(/^\uFEFF/, '')); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); }
-    const base = config.compilerOptions?.baseUrl ?? '.';
-    this.base = config.compilerOptions?.baseUrl && posix.normalize(base);
+    this.options = this.settingsOf(file);
+    const { baseUrl, paths = {}, pathsFrom = '.' } = this.options;
+    this.base = baseUrl && posix.normalize(baseUrl);
     // `paths` here would replace the ones a shared config gives.
-    if (!config.extends || config.compilerOptions?.paths) this.settings = { file, text: this.read(file), base };
-    const { verbatimModuleSyntax, preserveValueImports, importsNotUsedAsValues } = config.compilerOptions ?? {};
-    this.keepsTypeImports = Boolean(verbatimModuleSyntax || preserveValueImports || (importsNotUsedAsValues && importsNotUsedAsValues !== 'remove'));
-    return Object.entries(config.compilerOptions?.paths ?? {}).flatMap(([pattern, targets]) =>
-      targets.map((target) => ({ pattern, target: posix.normalize(posix.join(base, target)) })))
+    if (!this.options.paths || this.json(file).compilerOptions?.paths) this.settings = { file, text: this.read(file), base: baseUrl ?? '.' };
+    // The build reads the settings nearest to each file, so any of them can keep an import that only names types.
+    const all = this.files.filter((name) => /(^|\/)[\w.-]*[jt]sconfig[\w.-]*\.json$/.test(name)).map((name) => { try { return this.settingsOf(name); } catch { return { verbatimModuleSyntax: true }; } });
+    this.keepsTypeImports = [this.options, ...all].some((one) => one.verbatimModuleSyntax || one.preserveValueImports || (one.importsNotUsedAsValues && one.importsNotUsedAsValues !== 'remove'));
+    return Object.entries(paths).flatMap(([pattern, targets]) =>
+      targets.map((target) => ({ pattern, target: posix.normalize(posix.join(baseUrl ?? pathsFrom, target)) })))
       .sort((a, b) => b.pattern.length - a.pattern.length);
   }
 
   /** Whether the browser build finds this name by itself: a path, or a name from the project's own settings. */
   names(specifier) {
-    if (specifier.startsWith('.')) return true;
-    // A stylesheet's `@/` has one meaning in the build, so code can't try several folders for it.
-    return this.aliases.filter(({ pattern }) => /^@\/\*?$/.test(pattern)).length < 2 || !specifier.startsWith('@/');
+    if (!specifier.startsWith('@/')) return true;
+    // Stylesheets use `@/` too, so in the build it is one folder: the project's root or src/.
+    const own = this.aliases.filter(({ pattern }) => pattern.startsWith('@/'));
+    return own.length === 1 && own[0].pattern === '@/*' && /^(src\/)?\*$/.test(own[0].target);
   }
 
   /** The settings file with `names` added to its `paths`, and everything else in it as it was. */

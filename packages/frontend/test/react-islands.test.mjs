@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { buildReactIslands } from '../src/index.mjs';
-import { imageSize } from '../src/project-names.mjs';
+import { imageSize, projectAlias } from '../src/project-names.mjs';
 
 test('a symlinked spacepress/app renders with the React installed by the island project', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.linked-app-', import.meta.url)));
@@ -423,6 +423,28 @@ test('code outside the app folder uses the project\'s own names, and images can 
   const draw = async (imageObjects) => (await buildReactIslands({ root, dir: 'sp', imageObjects, logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr.k.replaceAll('<!-- -->', '');
   assert.equal(await draw(true), '<p title="string"><a data-own="">hi object 15x18</a></p>');
   assert.equal(await draw(false), '<p title="string"><a data-own="">hi string x</a></p>');
+  // The import asks which files the bundle read. A type isn't one of them, and neither is what `src/` hides.
+  await writeFile(path.join(root, 'parts/types.ts'), 'export interface Only { a: 1 }');
+  await writeFile(path.join(root, 'parts/word.ts'), 'import { Only } from "./types"; export interface Word { text: string }\nexport const word: Word & Partial<Only> = { text: "hi" };');
+  process.env.SP_FRONTEND_LOADED = path.join(root, 'loaded.txt');
+  try { await draw(true); } finally { delete process.env.SP_FRONTEND_LOADED; }
+  const real = await realpath(root);
+  const loaded = new Set((await readFile(path.join(root, 'loaded.txt'), 'utf8')).split('\n').map((file) => path.relative(real, file).split(path.sep).join('/')));
+  for (const file of ['sp/components/View.tsx', 'parts/Hero.tsx', 'parts/word.ts', 'lib/link.tsx', 'public/logo.svg']) assert.ok(loaded.has(file), `${file} in ${[...loaded].filter((name) => !name.includes('node_modules'))}`);
+  assert.ok(!loaded.has('parts/types.ts'));
+});
+
+test('`@/` is the project\'s root only when its own settings say exactly that', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.alias-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, 'base.json'), '{"compilerOptions":{"paths":{"@/*":["./*"]}}}');
+  const alias = async (settings) => { await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify(settings)); return path.relative(root, projectAlias(root)); };
+  assert.equal(await alias({}), 'src');
+  assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./*'] } } }), '');
+  assert.equal(await alias({ extends: './base.json' }), '');
+  assert.equal(await alias({ compilerOptions: { paths: { '@/*': ['./src/*', './*'] } } }), 'src');
+  // The starter's settings describe the app folder.
+  assert.equal(await alias({ extends: './base.json', compilerOptions: { jsxImportSource: 'spacepress' } }), 'src');
 });
 
 test('image sizes are the ones Next.js reads', () => {
@@ -430,7 +452,12 @@ test('image sizes are the ones Next.js reads', () => {
   assert.deepEqual(svg('<?xml version="1.0"?><svg width="1em" height="1em" viewBox="0 0 24 24"/>'), { width: 16, height: 16 });
   assert.deepEqual(svg('<svg width="96" viewBox="0 0 364 154"/>'), { width: 96, height: 40 });
   assert.deepEqual(svg('<svg width="100%" viewBox="0 0 24 12"/>'), { width: 24, height: 12 });
+  assert.deepEqual(svg('<!-- <svg width="1" height="1"/> --><svg width="7" height="8"/>'), { width: 7, height: 8 });
   assert.equal(svg('<svg/>'), undefined);
+  const before = performance.now();
+  assert.equal(svg('<svg '.repeat(50_000)), undefined);
+  assert.equal(svg(`<svg width="${'9'.repeat(50_000)}"/>`), undefined);
+  assert.ok(performance.now() - before < 2000);
   assert.equal(imageSize(Buffer.from('not an image')), undefined);
   assert.deepEqual(imageSize(Buffer.from('R0lGODlhAwAFAIAAAAAAAP///ywAAAAAAwAFAAACBISPqVgAOw==', 'base64')), { width: 3, height: 5 });
   // A photo whose Exif data turns it on its side.

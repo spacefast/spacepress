@@ -1242,6 +1242,32 @@ fn own_react_code_is_checked_by_the_projects_own_settings() {
     write("sp/app/page.tsx", &page("const same = (x) => x;\nsame(first);"));
     let answer = check();
     assert_eq!(codes(&answer), ["sp/app/page.tsx TS7006"], "{answer}");
+    // Settings for SpacePress's own code, as the starter's are, or ones that leave out the DOM change nothing.
+    write("sp/app/page.tsx", &page(""));
+    let hero = std::fs::read_to_string(root.join("parts/Hero.tsx")).unwrap();
+    write(
+        "parts/Hero.tsx",
+        "const unused = 1;\nexport default function Hero({ label }: { label: string }) { return <b>{label}{document.title}</b>; }\n",
+    );
+    for more in [
+        "\"jsxImportSource\": \"spacepress\"",
+        "\"lib\": [\"ES2022\"], \"noUnusedLocals\": true",
+    ] {
+        write(
+            "tsconfig.json",
+            &format!("{{ \"compilerOptions\": {{ \"strict\": true, {more} }} }}"),
+        );
+        assert_eq!(codes(&check()), Vec::<String>::new(), "{more}");
+    }
+    // `paths` start at `baseUrl`.
+    write("parts/Hero.tsx", &hero.replace("(x) => x", "(x: string) => x"));
+    write(
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"strict\": true, \"baseUrl\": \"./parts\", \"paths\": { \"next/link\": [\"../lib/link.tsx\"], \"@parts/*\": [\"./*\"], \"parts/*\": [\"./*\"] } } }",
+    );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    write("parts/Hero.tsx", &hero);
+    write("tsconfig.json", &settings(false));
     // Without the setting, an image is its address there too.
     write("sp/app/page.tsx", &page(""));
     write("spacepress.config.ts", &config(""));

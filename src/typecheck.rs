@@ -472,9 +472,19 @@ fn own_options(
         // Newer language features they name, beside the ones and the DOM every file here has.
         lib: own.lib.as_ref().map(|lib| {
             let newer = lib.iter().filter(|name| name.starts_with("lib.es")).cloned();
-            std::iter::once("lib.es2022.full.d.ts".to_string())
-                .chain(newer)
-                .collect()
+            // The parts of the default library. The checker skips the name of the whole, without an error.
+            [
+                "es2022",
+                "dom",
+                "dom.iterable",
+                "dom.asynciterable",
+                "webworker.importscripts",
+                "scripthost",
+            ]
+            .map(|part| format!("lib.{part}.d.ts"))
+            .into_iter()
+            .chain(newer)
+            .collect()
         }),
         jsx_import_source: own.jsx_import_source.clone(),
         experimental_decorators: own.experimental_decorators,

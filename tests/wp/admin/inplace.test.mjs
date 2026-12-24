@@ -142,7 +142,14 @@ title: Grid example
 
   await page.goto(url + '/about/?section=slides');
   await page.getByText('Mission', { exact: true }).evaluate((node) => node.closest('.slide').scrollIntoView());
+  // A lost file leaves the editor blank. The dialog says that it is opening, then offers another try.
+  let lost = 0;
+  await page.route(/\/packages\/boot\/index/, (route) => (lost++ ? route.continue() : route.abort()));
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  const opening = page.locator('sp-dev-bar dialog').getByRole('status');
+  await expect(opening).toHaveText('Opening the editor…');
+  await opening.getByRole('button', { name: 'Try again' }).click({ timeout: 30000 });
+  await expect(opening).toHaveCount(0, { timeout: 60000 });
   const host = page.frameLocator('iframe[title="Edit page"]');
   const canvas = host.frameLocator('iframe[name="editor-canvas"]');
   const selected = canvas.locator('.is-selected .slide');

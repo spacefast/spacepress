@@ -53,6 +53,14 @@ function isWrite(path) {
 /** Names code still in the file reads when it runs, once `gone` statements or declarators are out. */
 export const liveNames = (program, gone = new Set()) => new Set([...uses(program).found].filter((use) => !use.type && !gone.has(use.part) && !gone.has(use.statement)).map((use) => use.name));
 
+/** Each statement that loads another file or a package when this file loads, and the names it brings. Type imports load nothing. */
+export const loads = (program) => program.body.flatMap((node) => {
+  const source = node.type === 'TSImportEqualsDeclaration' ? node.moduleReference.expression : /^(Import|ExportNamed|ExportAll)Declaration$/.test(node.type) ? node.source : undefined;
+  const parts = node.specifiers ?? [];
+  if (!source || [node.importKind, node.exportKind].includes('type') || (parts.length && parts.every((part) => [part.importKind, part.exportKind].includes('type')))) return [];
+  return [{ source: source.value, names: node.type.startsWith('Export') ? [] : node.id ? [node.id.name] : parts.map((part) => part.local.name) }];
+});
+
 /** The pieces of a statement that can be kept or cut on their own. */
 export const units = (statement) => {
   const node = statement.declaration ?? statement;

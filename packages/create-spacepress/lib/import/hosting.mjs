@@ -4,15 +4,17 @@ import { posix } from 'node:path';
 import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
 import { sameRobots } from './robots.mjs';
-import { isType } from './scope.mjs';
+import { isType, loads, uses } from './scope.mjs';
 import { atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
+import { nextFolders, startScripts } from './starts.mjs';
 
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
 /** Host config stays in the project, but its rules stop applying. */
 export function hostRules(plan) {
   const { project } = plan;
+  startScripts(plan);
   if (project.has('vercel.json')) {
     let keys;
     try { keys = Object.keys(JSON.parse(project.read('vercel.json'))).filter((key) => !VERCEL.has(key)); } catch { keys = ['contents']; }
@@ -25,7 +27,7 @@ export function hostRules(plan) {
   if (project.has('public/robots.txt')) sameRobots(plan, 'public/robots.txt');
   for (const file of ['public/sitemap.xml', 'public/llms.txt']) if (project.has(file)) plan.note(file, `no longer served: WordPress answers /${file.slice('public/'.length)} itself. Check its version before you launch`);
   for (const file of project.files) {
-    if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. It only served the exported files'); continue; }
+    if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. WordPress serves the site'); continue; }
     if (/^(functions|netlify|api|edge-functions)\/.+\.[cm]?[jt]sx?$|^(public\/)?(_worker\.js(\/.*)?|_routes\.json|\.htaccess|web\.config)$|^(staticwebapp\.config\.json|firebase\.json|nginx\.conf|Caddyfile|amplify\.yml|customHttp\.yml)$/.test(file)) plan.block(file, 'this runs or sets rules at your current host, and won\'t apply to a WordPress site. Move what it does into the app, then remove it');
     if (/^wrangler\.(toml|jsonc?)$/.test(file)) { const main = /["']?main["']?\s*[=:]\s*["']([^"']+)["']/.exec(project.read(file))?.[1]; if (main && !main.startsWith('@tanstack/')) plan.block(file, `it starts ${main}, which handles every request. Move what that does into the app, then remove it`); }
     if (/^vercel\.[cm]?[jt]s$/.test(file) || /^(public\/)?_(headers|redirects)$/.test(file) || (/^netlify\.toml$/.test(file) && /^\s*\[\[?(headers|redirects|edge_functions)/m.test(project.read(file)))) plan.block(file, 'these host rules won\'t apply to a WordPress site. Move them into pages, route.ts files or your new host\'s rules, then remove them');
@@ -209,20 +211,35 @@ const COMPILERS = { styledComponents: '', emotion: '', relay: null, removeConsol
 export function nextConfig(plan) {
   const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
   babelConfig(plan);
-  const file = plan.project.files.find((name) => /^next\.config\.\w+$/.test(name));
+  // `next build src/` runs in src/, and reads its settings there.
+  const folders = nextFolders(plan.project);
+  const under = folders.includes('src');
+  if (under && folders.some((folder) => folder !== 'src')) plan.block('package.json', 'some scripts run Next.js in src/ and others in the project\'s own folder. Use one of them');
+  const { files } = plan.project;
+  for (const name of files) {
+    if (under && /^(app|pages|public)\/|^next\.config\.\w+$/.test(name)) plan.block(name, 'Next.js runs in src/ here, so it never read or served this. Move it, or run Next.js from the project\'s own folder');
+    else if (under && /^src\/(public\/|\.babelrc|babel\.config\.|\.env|vercel\.json|[jt]sconfig\.json)/.test(name)) plan.block(name, 'Next.js runs in src/ here, and reads this file there. Move it to the project\'s own folder, and run Next.js from there');
+    else if (!under && /^src\/next\.config\.\w+$/.test(name)) plan.block(name, 'can\'t tell whether Next.js reads this config. Move it to the project\'s own folder, or delete it');
+  }
+  const file = files.find((name) => (under ? /^src\/next\.config\.\w+$/ : /^next\.config\.\w+$/).test(name));
   if (!file) return rules;
   const { program } = plan.project.module(file);
   const scope = plan.project.scope(file);
   let node = config(program);
   if (!node) { plan.block(file, CHANGES); return rules; }
   const { imports, text } = plan.project.module(file);
+  for (const { source, names } of loads(program)) if (!/^next(\/|$)/.test(posix.normalize(source)) && !WRAPPERS.test(source) && ![...uses(program).found].some((use) => names.includes(use.name) && use.parent.type !== 'TSImportEqualsDeclaration')) plan.block(file, `it loads ${source} and uses nothing from it. Loading it may run a check. Move that into the pages it protects, or remove the import`);
   const from = (name) => imports.find((item) => item.node?.specifiers?.some((part) => part.local.name === name))?.source ?? new RegExp(`\\b${name}\\s*=\\s*require\\(["']([^"']+)["']\\)`).exec(text)?.[1] ?? '';
   node = unwrap(node);
   // `withMDX(config)`, `wrap()(config)`, or `const withMDX = require("@next/mdx")()` before it.
   const maker = (callee) => callee.type === 'CallExpression' ? maker(callee.callee) : callee.name ?? '';
+  // Whether MDX is compiled with no plugins, and by which compiler.
+  const makers = [];
+  walk(program, (item) => { if (item.type === 'CallExpression' && ((item.callee.type === 'CallExpression' && item.callee.callee.name === 'require' && item.callee.arguments[0]?.value === '@next/mdx') || (item.callee.type === 'Identifier' && imports.some((one) => one.source === '@next/mdx' && one.node?.specifiers?.some((part) => part.local.name === item.callee.name))))) makers.push(item); });
   while (node?.type === 'CallExpression' && node.arguments.length === 1 && WRAPPERS.test(from(maker(node.callee)))) node = unwrap(node.arguments[0]);
   if (node?.type === 'Identifier') { const { name } = node; node = unwrap(scope(name)?.node ?? program.body.flatMap((item) => item.declarations ?? []).find((item) => item.id.name === name)?.init); }
   if (node?.type !== 'ObjectExpression') { plan.block(file, 'this config is built by a function or a plugin. Remove the wrapper, or check that the site works without it'); return rules; }
+  let rust;
   for (const item of node.properties) {
     const key = keyOf(item);
     const value = key === 'pageExtensions' ? evaluate(item.value, scope) : undefined;
@@ -230,6 +247,7 @@ export function nextConfig(plan) {
     else if (key === 'pageExtensions') rules.extensions = value;
     if (key === 'basePath' && typeof evaluate(item.value, scope) === 'string') { plan.note(file, `basePath was removed. Pages move from ${evaluate(item.value, scope)}/… to /…. Set the site's folder in WordPress if you need it`); continue; }
     if (key === 'turbopack') { turbopack(plan, file, item.value, scope); continue; }
+    if (key === 'experimental') { const own = evaluate(item.value, scope); rust = own && typeof own === 'object' ? own.mdxRs : 'unknown'; }
     if (key === 'experimental') for (const part of unwrap(item.value)?.properties ?? [undefined]) {
       const name = part && keyOf(part);
       if (name === 'turbo') turbopack(plan, file, part.value, scope);
@@ -253,6 +271,7 @@ export function nextConfig(plan) {
     if (key === 'output' && evaluate(item.value, scope) !== 'standalone') plan.exported = true;
     if (!HARMLESS.has(key)) plan.block(file, `next.config \`${key ?? 'spread'}\` changes how requests are answered and has no automatic equivalent. Move it into a page, a route.ts or your host's rules, then remove it`);
   }
+  if (makers.length === 1 && !makers[0].arguments.length && [undefined, false, true].includes(rust)) plan.mdx = { rust: rust === true };
   return rules;
 }
 

@@ -13,6 +13,7 @@ export default defineConfig({
   ],
   redirects: [
     { source: "/Old/:slug", destination: "/blog/:slug", permanent: true },
+    { source: "/plans/hidden", destination: "/fixed", permanent: false },
     { source: "/ext", destination: "https://garden.example", permanent: false },
     { source: "/deep/:path*", destination: "/docs/:path*?from=deep", permanent: false },
     { source: "/who", has: [{ type: "query", key: "name", value: "(?<name>.+)" }], destination: "/blog/:name", permanent: false },
@@ -32,6 +33,6 @@ export default defineConfig({
       { source: "/fixed", destination: "/blog/never" },
       { source: "/list/:kind", destination: "/blog/list" },
     ],
-    fallback: [{ source: "/:any", destination: "/blog/fallback" }],
+    fallback: [{ source: "/:any(\\w+)", destination: "/blog/fallback" }],
   },
 });

@@ -32,5 +32,9 @@ foreach ( $requests as [$path, $headers] ) {
 		str_replace( $url, '', $canonical[1] ?? '' ),
 	);
 }
+$seen['lists'] = '';
+foreach ( array( '/llms.txt', '/wp-sitemap.xml', '/wp-sitemap-spacepress-app-pages-1.xml', '/markdown-export.json', '/wp-json/wp/v2/search?search=hidden', '/wp-json/wp/v2/pages?search=hidden' ) as $list ) {
+	$seen['lists'] .= wpHttp( $url . $list )['body'];
+}
 echo json_encode( $seen, JSON_UNESCAPED_SLASHES ), "\n";
 $site->destroy();

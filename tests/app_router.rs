@@ -9282,6 +9282,13 @@ fn request_rules_answer_as_nextjs_does() {
         ("/fixed", "Accept: text/markdown", 200, "", "", "docs markdown|fixed"),
         ("/blog/x.md", "", 200, "", "is-x.md", "docs markdown|blog|x"),
         ("/nothing", "", 200, "", "", "blog fallback any=nothing"),
+        // Next.js never shows this page, so no copy of it may show here.
+        ("/plans/hidden", "", 307, "/fixed", "", ""),
+        ("/plans/HIDDEN", "", 307, "/fixed", "", ""),
+        ("/plans/hidden.md", "", 307, "/fixed", "", ""),
+        ("/plans/%68idden.md", "", 307, "/fixed", "", ""),
+        ("/plans/hidden", "Accept: text/markdown", 307, "/fixed", "", ""),
+        ("/plans/hidden", "X-SP-Navigate: 1", 307, "/fixed", "", ""),
         ("/nothing/else", "", 404, "", "", "Page not found"),
     ];
     let asked = cases
@@ -9306,6 +9313,12 @@ fn request_rules_answer_as_nextjs_does() {
     assert_eq!(seen["/blog/x"][4], "private", "{seen}");
     assert_eq!(seen["/"][4], "public", "{seen}");
     assert_eq!(seen["/fixed"][6], "/fixed", "{seen}");
+    let lists = seen["lists"].as_str().unwrap();
+    assert!(lists.contains("/fixed"), "{lists}");
+    assert!(
+        !lists.contains("plans/hidden") && !lists.contains("hidden plan"),
+        "{lists}"
+    );
     let _ = std::fs::remove_dir_all(&project);
 }
 

@@ -362,10 +362,13 @@ final class AppRouter {
 			|| ( ! preg_match( '#/[:*]#', $pattern ) && array() !== Feeds::route_bases( $pattern ) );
 	}
 
-	/** Whether the app has a page, a handler or a public file at a path. Without `$dynamic`, only one written for exactly that address. */
+	/**
+	 * Whether a page, a handler, a public file or WordPress itself answers a path. Without `$dynamic`,
+	 * only what the app wrote for exactly that address.
+	 */
 	public function has( string $path, bool $dynamic = true ): bool {
 		if ( $this->reserved( $path ) ) {
-			return false;
+			return $dynamic;
 		}
 		$found = $this->match_path( $path );
 		return ( null !== $found && ( $dynamic || array() === $found['params'] ) ) || PublicFiles::serves( $this->plugin, $path );
@@ -1691,7 +1694,7 @@ final class AppRouter {
 		}
 		$route  = $match['route'];
 		$viewer = new Viewer( null );
-		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
+		if ( ! $this->page_allowed( $route['guards'], $viewer ) || ( null !== $path && RequestRules::hides( $this->plugin, $this, $path ) ) ) {
 			return true;
 		}
 		$layouts = implode( '|', $route['layouts'] );
@@ -1745,7 +1748,7 @@ final class AppRouter {
 		if ( null === $match || ( $match['route']['page'] ?? null ) === null ) {
 			return null;
 		}
-		if ( array() !== $match['route']['guards'] ) {
+		if ( array() !== $match['route']['guards'] || RequestRules::hides( $this->plugin, $this, $path ) ) {
 			return null;
 		}
 		return $match;
@@ -1850,6 +1853,9 @@ final class AppRouter {
 			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
 		}
 		$route = $match['route'];
+		if ( RequestRules::hides( $this->plugin, $this, $path ) ) {
+			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
+		}
 		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
 			throw null === $viewer->user
 				? new \SpacePress\HttpError( 401, 'unauthenticated', 'Sign in to see this page' )

@@ -62,22 +62,75 @@ final class RequestRules {
 			self::redirect( 308, $base . $clean . ( null === $text ? '' : '?' . $text ) );
 		}
 		$query = self::query( (string) $text );
-
 		foreach ( $rules['headers'] ?? array() as $rule ) {
 			$params = self::matches( $rule, $path, $query );
 			foreach ( null === $params ? array() : $rule['set'] as [$name, $value] ) {
 				self::set( self::fill( $name, $params ), self::fill( $value, $params ) );
 			}
 		}
+		$found = self::resolve( $rules, $router, $path, $query );
+		// Next.js has no Markdown copies. One is as open as its page: the page's rules decide.
+		if ( null !== $found && array( $path, $query ) === $found && str_ends_with( $path, '.md' ) && ! $router->has( $path ) ) {
+			$page  = '/index.md' === $path ? '/' : substr( $path, 0, -3 );
+			$found = self::resolve( $rules, $router, $page, $query );
+			if ( null !== $found ) {
+				$found[0] = $page === $found[0] ? $path : ( '/' === $found[0] ? '/index' : $found[0] ) . '.md';
+			}
+		}
+		if ( null === $found ) {
+			self::redirect( self::$moved[0], ( str_starts_with( self::$moved[1], '/' ) ? $base : '' ) . self::$moved[1] );
+		}
+		self::send();
+		if ( array( $path, $query ) !== $found ) {
+			self::become( $base . $router->canonical( $found[0] ), $found[1] );
+			// A write purges the address the page has, and never this one.
+			Cache::ask();
+		}
+	}
+
+	/** @var array{int, string} the redirect resolve() found: its status and address */
+	private static array $moved = array( 0, '' );
+	/** Whether a signed-out visitor's plain request is being worked out, and not the one being answered. */
+	private static bool $plain = false;
+	/** @var array<string, bool> */
+	private static array $hides = array();
+
+	/**
+	 * Whether the rules send a signed-out visitor somewhere else from a page's address, so nothing may
+	 * list the page or show a copy of it.
+	 */
+	public static function hides( Plugin $plugin, AppRouter $router, string $path ): bool {
+		$rules = $plugin->schema->requests();
+		if ( array() === $rules ) {
+			return false;
+		}
+		if ( ! isset( self::$hides[ $path ] ) ) {
+			$before      = self::$plain;
+			self::$plain = true;
+			$path_sent   = self::ascii( '/' === $path ? '/' : AppRouter::address( $path ) );
+			try {
+				self::$hides[ $path ] = array( $path_sent, array() ) !== self::resolve( $rules, $router, $path_sent, array() );
+			} finally {
+				self::$plain = $before;
+			}
+		}
+		return self::$hides[ $path ];
+	}
+
+	/**
+	 * The path and query a page is chosen by, or null for a redirect ({@see $moved}).
+	 *
+	 * @param array<string, string|list<string>> $query
+	 * @return ?array{string, array<string, string|list<string>>}
+	 */
+	private static function resolve( array $rules, AppRouter $router, string $path, array $query ): ?array {
 		foreach ( $rules['redirects'] ?? array() as $rule ) {
 			$params = self::matches( $rule, $path, $query );
 			if ( null !== $params ) {
-				self::redirect( $rule['status'], self::address( $rule['to'], $params, $query, $base ) );
+				self::$moved = array( $rule['status'], self::address( $rule['to'], $params, $query ) );
+				return null;
 			}
 		}
-		self::send();
-
-		$from    = array( $path, $query );
 		$rewrite = static function ( array $rule ) use ( &$path, &$query ): bool {
 			$params = self::matches( $rule, $path, $query );
 			if ( null === $params ) {
@@ -94,27 +147,20 @@ final class RequestRules {
 		foreach ( $rules['beforeFiles'] ?? array() as $rule ) {
 			$rewrite( $rule );
 		}
-		if ( ! $router->has( $path, false ) ) {
-			$found = false;
-			foreach ( $rules['afterFiles'] ?? array() as $rule ) {
+		if ( $router->has( $path, false ) ) {
+			return array( $path, $query );
+		}
+		foreach ( array( 'afterFiles', 'fallback' ) as $group ) {
+			foreach ( $rules[ $group ] ?? array() as $rule ) {
 				if ( $rewrite( $rule ) && $router->has( $path ) ) {
-					$found = true;
-					break;
+					return array( $path, $query );
 				}
 			}
-			if ( ! $found && isset( $rules['fallback'] ) && ! $router->has( $path ) ) {
-				foreach ( $rules['fallback'] as $rule ) {
-					if ( $rewrite( $rule ) && $router->has( $path ) ) {
-						break;
-					}
-				}
+			if ( $router->has( $path ) ) {
+				break;
 			}
 		}
-		if ( array( $path, $query ) !== $from ) {
-			self::become( $base . $router->canonical( $path ), $query );
-			// A write purges the address the page has, and never this one.
-			Cache::ask();
-		}
+		return array( $path, $query );
 	}
 
 	/**
@@ -154,7 +200,7 @@ final class RequestRules {
 		}
 		foreach ( array( 'has', 'missing' ) as $kind ) {
 			foreach ( $rule[ $kind ] ?? array() as [$type, $key, $value] ) {
-				if ( 'header' === $type || 'cookie' === $type ) {
+				if ( ! self::$plain && ( 'header' === $type || 'cookie' === $type ) ) {
 					// Whatever the answer, another visitor's could differ.
 					Cache::ask();
 				}
@@ -196,8 +242,8 @@ final class RequestRules {
 	/** One `has` or `missing` condition: the values it gives, or null when the request doesn't meet it. */
 	private static function condition( string $type, string $key, ?string $value, array $query ): ?array {
 		$found = match ( $type ) {
-			'header' => Facade::headers()[ $key ] ?? null,
-			'cookie' => self::cookies()[ $key ] ?? null,
+			'header' => self::$plain ? null : Facade::headers()[ $key ] ?? null,
+			'cookie' => self::$plain ? null : self::cookies()[ $key ] ?? null,
 			'query' => $query[ $key ] ?? null,
 			default => strtolower( explode( ':', (string) ( $_SERVER['HTTP_HOST'] ?? '' ), 2 )[0] ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Compared only.
 		};
@@ -300,10 +346,10 @@ final class RequestRules {
 	}
 
 	/** Where a redirect goes: its own query names win over the visitor's. */
-	private static function address( array $to, array $params, array $query, string $base ): string {
+	private static function address( array $to, array $params, array $query ): string {
 		[$path, $hash] = array_pad( explode( '#', self::build( $to['path'], $params ), 2 ), 2, '' );
 		$path          = (string) preg_replace( '#/{2,}#', '/', strtr( $path, '\\', '/' ) );
-		$origin        = $base;
+		$origin        = '';
 		if ( isset( $to['host'] ) ) {
 			$origin = $to['scheme'] . '://' . self::build( $to['host'], $params, true ) . ( isset( $to['port'] ) ? ':' . $to['port'] : '' );
 		}

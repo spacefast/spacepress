@@ -73,7 +73,7 @@ final class EditableTsx {
 		add_filter( '_wp_post_revision_field_post_content', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( '_wp_post_revision_field_post_excerpt', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( 'get_the_excerpt', array( $self, 'hide_excerpt' ), PHP_INT_MAX, 2 );
-		add_filter( 'the_excerpt_export', static fn ( string $excerpt ): string => $self->hide_excerpt( $excerpt, get_post() ), PHP_INT_MAX );
+		add_filter( 'the_excerpt_export', static fn ( mixed $excerpt ): mixed => $self->hide_excerpt( $excerpt, get_post() ), PHP_INT_MAX );
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 3 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );

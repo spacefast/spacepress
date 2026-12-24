@@ -1213,11 +1213,15 @@ trait ComponentTexts {
 	}
 
 	/** A list of posts in wp-admin can print it. */
-	public function hide_excerpt( string $excerpt, ?\WP_Post $post = null ): string {
+	public function hide_excerpt( mixed $excerpt, ?\WP_Post $post = null ): mixed {
 		return in_array( get_post_type( 'revision' === $post?->post_type ? $post->post_parent : $post ), array( self::POST_TYPE, self::TEXT_TYPE ), true ) ? '' : $excerpt;
 	}
 
-	public function hide_xmlrpc_text( array $data, array $post ): array {
+	/** Another filter may have refused the post already, with an error in place of its data. */
+	public function hide_xmlrpc_text( mixed $data, array $post ): mixed {
+		if ( ! is_array( $data ) ) {
+			return $data;
+		}
 		if ( 'revision' === $post['post_type'] ) {
 			$post = get_post( $post['post_parent'], ARRAY_A ) ?? $post;
 		}

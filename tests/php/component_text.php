@@ -490,6 +490,8 @@ $answers = array( $read( $one ), $rest( 'GET', 'sp-tsx-text', array( 'context' =
 $told    = (string) wp_json_encode( $answers );
 check( 'Not even the name of the file', 1 !== preg_match( '/secret.plan|zebra|quokka|margin/i', $told ), $told );
 check( 'The post list prints none of it', '' === get_the_excerpt( $tale ) );
+$refusal = new WP_Error( 'refused' );
+eq( 'What another plugin put in place of a post or an excerpt passes through', array( apply_filters( 'xmlrpc_prepare_post', $refusal, get_post( $home, ARRAY_A ), array() ), apply_filters( 'get_the_excerpt', null, get_post( wp_insert_post( array( 'post_title' => 'Plain', 'post_status' => 'publish' ) ) ) ) ), array( $refusal, null ) );
 $site->actAs( 'admin' );
 eq( 'Other people\'s records keep their names', $record( $read( $one ), 'Secret plan' )['title']['raw'], 'Secret plan' );
 wp_set_current_user( $editor );

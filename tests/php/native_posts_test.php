@@ -280,6 +280,35 @@ check( 'publishedAt is the post date', is_string( $row['publishedAt'] ?? null ) 
 // The post's URL is the kind's pattern, through core's post_link.
 check( 'get_permalink follows url', get_permalink( $hello ) === home_url( '/blog/hello-native/' ) || get_permalink( $hello ) === home_url( '/blog/hello-native' ), get_permalink( $hello ) );
 
+// A title WordPress makes no SpacePress slug from publishes at the address the API gives it, on posts and
+// on the app's own collection, whether published at once or from a draft.
+$wp->actAs( 'ed' );
+$publish = static function ( string $path, array $body ): array {
+	$request = new WP_REST_Request( 'POST', $path );
+	$request->set_header( 'content-type', 'application/json' );
+	$request->set_body( (string) wp_json_encode( $body ) );
+	$answer = rest_do_request( $request );
+	$post   = $answer->get_data();
+
+	return array( $answer->get_status(), $post['slug'] ?? $post['message'] ?? null, (int) ( $post['id'] ?? 0 ) );
+};
+foreach ( array( 'post', 'sp_notes' ) as $type ) {
+	$route = '/wp/v2/' . ( get_post_type_object( $type )->rest_base ?: $type );
+	foreach ( array( '犬の散歩', 'Привет мир', 'snake_case title' ) as $title ) {
+		$want = \SpacePress\Db::slugify( $title );
+		eq( "$type: '$title' publishes", array_slice( $publish( $route, array( 'title' => $title, 'status' => 'publish' ) ), 0, 2 ), array( 201, $want ) );
+		$draft = $publish( $route, array( 'title' => $title, 'status' => 'draft' ) )[2];
+		eq( "$type: a draft '$title' publishes, and a taken address is made unique", array_slice( $publish( "$route/$draft", array( 'status' => 'publish' ) ), 0, 2 ), array( 200, "$want-2" ) );
+	}
+	[$s, $slug, $id] = $publish( $route, array( 'title' => '🎉', 'status' => 'publish' ) );
+	check( "$type: a title with nothing to spell gets the post's id", 201 === $s && str_starts_with( (string) $slug, (string) $id ), array( $s, $slug, $id ) );
+	// An imported post keeps the encoded address it has when it is edited.
+	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
+}
+$wp->actAs( null );
+
 // The fields are an SCF field group on posts, so the block editor shows them.
 $groups = array_column( acf_get_field_groups( array( 'post_type' => 'post' ) ), 'key' );
 check( 'posts get the app\'s field group', in_array( 'group_sp_wp_posts', $groups, true ), $groups );

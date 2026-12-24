@@ -284,8 +284,8 @@ final class Fetch {
 
 	/**
 	 * An address with a space, a control character, a `\` or a letter outside ASCII after its host, with those
-	 * percent-encoded so that it can be sent. The rest stays as written. cURL would encode the letters too, but
-	 * some versions write `%c3` and others `%C3`; Node writes `%C3`.
+	 * percent-encoded so that it can be sent. The rest stays as written. cURL would encode the letters in a path
+	 * too, but some versions write `%c3` and others `%C3`, and it leaves a query alone; Node writes `%C3` in both.
 	 *
 	 * Node parses the address and writes it anew. Here an app's address is sent as written, on purpose.
 	 */

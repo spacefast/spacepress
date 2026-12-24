@@ -1963,6 +1963,11 @@ pub(crate) fn valid_ident(s: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Locales are turned off until they come back; SPACEPRESS_LOCALES=1 keeps them for the test suite.
+fn locales_on() -> bool {
+    std::env::var("SPACEPRESS_LOCALES").as_deref() == Ok("1")
+}
+
 /// One input field (an action's `input`, a page's typed `search`), checked as action inputs are.
 pub fn input_column(name: &str, b: &ColBuilder, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<Column> {
     column(name, b, &Owner::Action(String::new()), &[], Place::Input, ev, out)
@@ -3331,6 +3336,12 @@ fn column(
             );
         }
         if out.schema.locales.is_none() {
+            if !locales_on() {
+                return Err(
+                    Diag::new(b.span_of("localized"), "localized fields are turned off for now")
+                        .help("remove `.localized()`; `locales` in defineConfig is off too"),
+                );
+            }
             return Err(Diag::new(b.span_of("localized"), ".localized() requires locales")
                 .help("configure locales: { default: \"en\", all: [\"en\"] }"));
         }
@@ -4629,8 +4640,7 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
         out.schema.uploads = Some(config.into());
     }
     if let Some(v) = cfg.get("locales").filter(|v| !matches!(v, Value::Undef)) {
-        // Locales are turned off until they come back; SPACEPRESS_LOCALES=1 keeps them for the test suite.
-        if std::env::var("SPACEPRESS_LOCALES").as_deref() != Ok("1") {
+        if !locales_on() {
             return Err(Diag::new(span, "locales are turned off for now").help("remove locales from defineConfig"));
         }
         let o = object(v, span, "locales")?;

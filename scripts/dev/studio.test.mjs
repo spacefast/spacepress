@@ -1455,7 +1455,7 @@ test('a site created by watching dev restarts with --no-watch, and watches again
   t.after(() => rm(root, { recursive: true, force: true }));
   const [bin, project, output, studio] = ['bin', 'app', 'output', 'wp-studio/dist/cli'].map((name) => join(root, name));
   await Promise.all([bin, project, studio, join(output, 'plugins')].map((path) => mkdir(path, { recursive: true })));
-  const { marker, owner } = await ownedState(project, true);
+  const { state, marker, owner } = await ownedState(project, true);
   // Studio's own server, and the port the watcher's proxy listens on.
   const direct = createServer((_request, response) => response.end('{}'));
   direct.listen(0, '127.0.0.1');
@@ -1519,7 +1519,8 @@ test('a site created by watching dev restarts with --no-watch, and watches again
   const watched = async () => {
     const session = start();
     assert.equal(await Promise.race([session.watching, session.exited]), 'watching', session.text());
-    session.child.kill('SIGTERM');
+    // As `spacepress dev stop` asks: a signal would end the process on Windows without its handlers.
+    await writeFile(join(state, 'stop'), String(session.child.pid));
     assert.equal(await session.exited, 0, session.text());
     assert.match(session.text(), new RegExp(`Website:   http://localhost:${proxyPort}/`));
   };

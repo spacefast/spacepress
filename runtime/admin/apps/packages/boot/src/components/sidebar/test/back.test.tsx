@@ -108,7 +108,7 @@ test( 'Back from a top-level submenu lists the main menu again', async () => {
 	expect( mockPath ).toBe( '/' );
 } );
 
-test( 'Back from a nested submenu lists the level above it', async () => {
+test( 'Back from a nested submenu lists each level above it', async () => {
 	open( '/settings/advanced/cache' );
 	expect( screen.getByRole( 'link', { name: 'Cache' } ) ).toBeInTheDocument();
 
@@ -117,4 +117,9 @@ test( 'Back from a nested submenu lists the level above it', async () => {
 	expect( screen.getByRole( 'link', { name: 'General' } ) ).toBeInTheDocument();
 	expect( screen.getByRole( 'link', { name: 'Advanced' } ) ).toBeInTheDocument();
 	expect( mockPath ).toBe( '/settings/general' );
+
+	await userEvent.click( await back() );
+	await waitFor( () => expect( screen.queryByRole( 'button', { name: 'Back' } ) ).not.toBeInTheDocument() );
+	expect( screen.getByRole( 'link', { name: 'Home' } ) ).toBeInTheDocument();
+	expect( mockPath ).toBe( '/' );
 } );

@@ -2987,6 +2987,51 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// A schema change the migrations refuse names the line of the field, so a host's build says it too.
+#[test]
+fn a_refused_schema_change_names_the_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |fields: &str| {
+        std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
+        std::fs::write(
+            tmp.path().join("sp/schema.ts"),
+            format!("import {{ f, table }} from \"spacepress\";\nexport const works = table({{\n  title: f.text(),\n{fields}}});\n"),
+        )
+        .unwrap();
+    };
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"works\" });\n",
+    )
+    .unwrap();
+    write("  sku: f.text().max(40),\n  day: f.date(),\n");
+    let out = first().arg("build").arg(tmp.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for (fields, message, line) in [
+        (
+            "  sku: f.text().max(10),\n  day: f.date(),\n",
+            "narrowing `works.sku`",
+            4,
+        ),
+        (
+            "  sku: f.text().max(40),\n  day: f.integer(),\n",
+            "narrowing `works.day`",
+            5,
+        ),
+        (
+            "  sku: f.text().max(40),\n  day: f.date(),\n  size: f.integer(),\n",
+            "cannot add required column `works.size`",
+            6,
+        ),
+    ] {
+        write(fields);
+        let out = first().arg("check").arg(tmp.path()).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(stderr.contains(&format!("--> sp/schema.ts:{line}:")), "{stderr}");
+    }
+}
+
 /// The migration folders of a built project (sp/_generated/migrations/*/), in ledger order.
 fn migration_dirs(project: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(project.join("sp/_generated/migrations"))
@@ -8546,4 +8591,12 @@ fn a_runtime_of_another_series_is_refused_before_anything_is_written() {
         );
     }
     assert!(snapshot(work.path()) == before, "a refused command wrote something");
+}
+
+/// The planner is public: a program that uses the crate calls it with these three arguments.
+#[test]
+fn the_migration_planner_keeps_its_public_signature() {
+    use spacepress::migrate::{fold, plan_forward_only};
+    let empty = fold(&[]).unwrap();
+    assert!(plan_forward_only(&empty, &empty.to_snapshot(), &[]).unwrap().is_none());
 }

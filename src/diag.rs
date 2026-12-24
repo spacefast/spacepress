@@ -239,6 +239,12 @@ pub fn render_with_code(diag: &Diag, root: &Path) -> String {
     render_headed(diag, root, &format!("error[{}]", code.trim_matches('"')))
 }
 
+/// [`render`] for a line the command line prints after `hint: `.
+pub(crate) fn render_as_hint(diag: &Diag, root: &Path) -> String {
+    let text = render(diag, root);
+    text.strip_prefix("error: ").unwrap_or(&text).trim_end().to_owned()
+}
+
 fn render_headed(diag: &Diag, root: &Path, heading: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{heading}: {}", diag.message);

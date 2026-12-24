@@ -156,6 +156,34 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(storyHost.locator('.entities-saved-states__panel')).toHaveCount(0);
   await shows('/story/', 'Story typed');
 
+  // A colleague saves another text, and this tab reads the page's record again. Its canvas still has
+  // the text from before, so the next save is refused instead of putting that back.
+  const id = /sp-tsx-pages\/(\d+)/.exec((await own).url())[1];
+  const colleague = async (data) => {
+    const answer = await fetch(`${url}/wp-json/wp/v2/sp-tsx-pages/${id}?context=edit`, { method: data ? 'POST' : 'GET', body: data && JSON.stringify(data),
+      headers: { 'content-type': 'application/json', authorization: 'Basic ' + Buffer.from(users.admin.appPassword).toString('base64') } });
+    assert.equal(answer.status, 200);
+    return answer.json();
+  };
+  const read = await colleague();
+  assert.ok(read.content.raw.includes('Story staff note'));
+  await colleague({ content: read.content.raw.replace('Story staff note', 'Note by a colleague'), _rev: read._rev });
+  const again = story.waitForResponse((res) => res.request().method() === 'GET' && new RegExp(`/sp-tsx-pages/${id}\\b`).test(res.url()));
+  await title.click();
+  await title.evaluate((node, page) => {
+    const { dispatch, select } = node.ownerDocument.defaultView.parent.wp.data;
+    dispatch('core').invalidateResolution('getEntityRecord', ['postType', 'sp_tsx_page', page]);
+    select('core').getEntityRecord('postType', 'sp_tsx_page', page);
+  }, Number(id));
+  assert.equal((await again).status(), 200);
+  await title.fill('Story late');
+  await title.press('Enter');
+  const stale = story.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-pages\/\d+(\?|$)/.test(res.url()));
+  await storyHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+  assert.equal((await stale).status(), 409);
+  assert.ok((await colleague()).content.raw.includes('Note by a colleague'));
+  await shows('/story/', 'Story typed');
+
   // The page can be saved without the shared change made beside it.
   const mixed = await context.newPage();
   await mixed.goto(url + '/mixed/');

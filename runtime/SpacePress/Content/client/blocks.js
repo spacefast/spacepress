@@ -17,15 +17,27 @@
 	const { resolveSelect, select, useSelect } = wp.data;
 	const { __ } = wp.i18n;
 
-	// A page is saved as the copy from its last successful read or save, even when Undo restored earlier
-	// blocks. The save panel saves it twice, as a changed record and as the open post: the second save
-	// starts from the first one's answer.
+	// A page's block names the copy it was read from (`_rev`), and keeps that name after a save. A save
+	// goes out as that copy, or as what this tab's own saves made of it. The record can't tell: it may
+	// have been read again since, with a colleague's text that the canvas doesn't show.
 	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
+		const saves = new Map();
 		wp.apiFetch.use((options, next) => {
 			const id = /^\/?wp\/v2\/sp-tsx-pages\/(\d+)(?=\?|$)/.exec(options.path ?? '')?.[1];
 			if (!id || !['POST', 'PUT', 'PATCH'].includes((options.method ?? 'GET').toUpperCase())) return next(options);
-			const { _rev } = select('core').getEntityRecord('postType', 'sp_tsx_page', Number(id)) ?? {};
-			return next({ ...options, data: { ...options.data, _rev } });
+			// Quotes in a text are escaped, so this only finds the attribute.
+			const read = /"_rev":("(?:[^"\\]|\\.)*")/.exec(options.data?.content?.raw ?? options.data?.content ?? '')?.[1];
+			// A restored revision names no copy. It replaces the page as the record has it.
+			const copy = read ? JSON.parse(read) : select('core').getEntityRecord('postType', 'sp_tsx_page', Number(id))?._rev;
+			if (!copy) return next(options);
+			const _rev = saves.get(copy) ?? copy;
+			return next({ ...options, data: { ...options.data, _rev } }).then((saved) => {
+				if (saved?._rev) {
+					for (const [from, to] of saves) if (to === _rev) saves.set(from, saved._rev);
+					saves.set(_rev, saved._rev);
+				}
+				return saved;
+			});
 		});
 	}
 
@@ -368,9 +380,14 @@
 				setShared(null);
 			}, [isSelected]);
 
+			// With the panel closed, as on a phone, list items are edited beside the element.
+			const panel = useSelect((read) => wp.hooks.hasFilter('spacepress.blockFields', 'spacepress/editor') &&
+				read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block', []);
+
 			// A click leaves the focus in the canvas, where the popovers it opened never hear Escape.
 			useEffect(() => {
-				if (!link && !item && !locked && !shared) return;
+				// The sidebar shows an item's fields itself, without a box.
+				if (!link && !(item && !panel) && !locked && !shared) return;
 				const doc = container.current.ownerDocument;
 				const escape = (event) => {
 					// A box that has the focus closes itself, and gives the focus back.
@@ -387,7 +404,7 @@
 				};
 				doc.addEventListener('keydown', escape, true);
 				return () => doc.removeEventListener('keydown', escape, true);
-			}, [link, item, locked, shared]);
+			}, [link, item, locked, shared, panel]);
 
 			// The preview's HTML is placed by hand, so React never re-renders over a prop being typed.
 			useLayoutEffect(() => {
@@ -608,9 +625,6 @@
 				setTimeout(() => target.removeAttribute('data-sp-revealed'), 1600);
 			}
 
-			// With the panel closed, as on a phone, list items are edited beside the element.
-			const panel = useSelect((read) => wp.hooks.hasFilter('spacepress.blockFields', 'spacepress/editor') &&
-				read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block', []);
 			const listPath = item && item.path.slice(0, item.path.lastIndexOf('.'));
 			const index = item ? Number(item.path.slice(item.path.lastIndexOf('.') + 1)) : -1;
 			const list = item ? inline.get(attributes, listPath) || [] : [];

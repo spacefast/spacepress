@@ -462,18 +462,11 @@ fn invalid_download_archive_and_output_collisions_preserve_previous_build() {
     let dist = p.root.join("sp/dist");
     let held = p.root.join("sp/.wp-plugins.build.lock");
     std::fs::write(&held, "").unwrap();
-    // A build that another build's own program starts can't wait for it: it is refused at once.
-    let out = Command::new(env!("CARGO_BIN_EXE_spacepress"))
-        .args(["build", p.root.to_str().unwrap(), "--out", dist.to_str().unwrap()])
-        .env("SP_INSIDE_BUILD", "1")
-        .output()
-        .unwrap();
+    let out = p.run("build", &["--out", dist.to_str().unwrap()]);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("cannot acquire build lock")
-            && stderr.contains("sp/.wp-plugins.build.lock")
-            && !stderr.contains("waiting"),
+        stderr.contains("cannot acquire build lock") && stderr.contains("sp/.wp-plugins.build.lock"),
         "{stderr}"
     );
     std::fs::remove_file(&held).unwrap();

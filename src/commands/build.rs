@@ -1,5 +1,5 @@
 use crate::diag::{Diag, Span};
-use crate::emit::{app_files, emit_runtime, require_runtime_file, runtime_tree, write};
+use crate::emit::{app_files, emit_runtime, read_migrations, require_runtime_file, runtime_tree, write};
 use crate::pipeline::{self, Built};
 use crate::{diag, layout, loader, platform, wp_plugins};
 use std::path::{Path, PathBuf};
@@ -409,66 +409,45 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
 /// Set for the programs a build runs: a build one of them starts would wait for its own parent.
 pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
 
-/// Lock files, each before the directories made for it: the order to remove them in.
-#[derive(Default)]
-pub(super) struct Locks(Vec<PathBuf>);
-
-impl Locks {
-    fn take(&mut self, path: PathBuf) -> std::io::Result<()> {
-        let missing = path.ancestors().skip(1).take_while(|dir| !dir.exists());
-        let made: Vec<_> = missing.map(Path::to_path_buf).collect();
-        std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
-        std::fs::File::create_new(&path).map_err(|e| {
-            let said = format!("cannot acquire build lock {}: {e}", path.display());
-            std::io::Error::new(e.kind(), said + ". If it exists and no build runs, delete it")
-        })?;
-        self.0.splice(0..0, std::iter::once(path).chain(made));
-        Ok(())
-    }
-}
-
-impl Drop for Locks {
-    fn drop(&mut self) {
-        for path in &self.0 {
-            // A directory goes only while it is empty: a refused build leaves nothing.
-            let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+/// One build of a project at a time, by an operating-system lock on its directory: it writes nothing
+/// and ends with the process. Take it before reading any source, so a build that waited publishes the
+/// sources of now. Where a directory can't be locked, [`emit_wp_content`]'s own locks still refuse a
+/// second build. `dev` accepts only the migrations it knows: none may change while it waits.
+pub(super) fn wait_for_builds(project: &Path, dev: bool) -> Result<Option<std::fs::File>, String> {
+    let Ok(directory) = std::fs::File::open(project) else {
+        return Ok(None);
+    };
+    let migrations = || {
+        let layout = layout::Layout::from_project(project).ok()?;
+        read_migrations(project, &migrations_dir(project, &layout)).ok()
+    };
+    let mut before = None;
+    let mut tries = if std::env::var_os(INSIDE_BUILD).is_some() {
+        0
+    } else {
+        300
+    };
+    while let Err(std::fs::TryLockError::WouldBlock) = directory.try_lock() {
+        if tries == 0 {
+            return Err(format!(
+                "another spacepress build of {} is still running",
+                project.display()
+            ));
         }
-    }
-}
-
-/// Locks the output root, which projects can share, and the project. Taken before the build reads
-/// any source: one that waited, for up to 30 seconds, then publishes the sources of now. `dev` has
-/// checked the migrations, and accepts none that another build adds meanwhile.
-pub(super) fn lock_build(project: &Path, out: Option<&Path>, dev: bool) -> std::io::Result<Locks> {
-    let layout = || layout::Layout::from_project(project).unwrap_or_default(); // The compile reports an error.
-    let history = || read_previous(project, &layout()).ok().map(|previous| previous.ids);
-    let known = history();
-    let mut tries = 300 * u32::from(std::env::var_os(INSIDE_BUILD).is_none());
-    loop {
-        // Neither is in the output, which publication renames.
-        let root = std::path::absolute(out.unwrap_or(&project.join(layout().wp_content())))?;
-        let name = root.file_name().unwrap_or_default().to_string_lossy();
-        let output = root.with_file_name(format!(".{name}.spacepress-build.lock"));
-        let own = layout().root_path(project).join(".wp-plugins.build.lock");
-        let mut locks = Locks::default();
-        match locks.take(output).and_then(|()| locks.take(own)) {
-            Err(e) if tries > 0 && e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if tries == 300 {
-                    eprintln!("waiting up to 30 seconds for another spacepress build");
-                }
-                tries -= 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Ok(()) if dev && history() != known => {
-                return Err(std::io::Error::other("another build added a migration meanwhile"));
-            }
-            taken => return taken.map(|()| locks),
+        if before.is_none() {
+            before = Some(migrations());
+            eprintln!("waiting up to 30 seconds for another spacepress build");
         }
+        tries -= 1;
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    if dev && before.is_some_and(|before| before != migrations()) {
+        return Err("the migrations changed while this build waited. Inspect them, then restart once with --allow-destructive to apply deliberately".into());
+    }
+    Ok(Some(directory))
 }
 
 /// Stage the complete artifact, publish it, then persist the sole dependency lock.
-/// The caller holds [`lock_build`]'s locks.
 pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
     let empty = wp_plugins::Config { plugins: Vec::new() };
     let config = built.plugins.as_ref().unwrap_or(&empty);
@@ -495,8 +474,31 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
             "wp-content output cannot contain the project or its dependency lock",
         ));
     }
+    struct Guard(PathBuf, std::fs::File);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.1.sync_all();
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    fn guard(path: PathBuf) -> std::io::Result<Guard> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| std::io::Error::other(format!("cannot acquire build lock {}: {e}", path.display())))?;
+        Ok(Guard(path, file))
+    }
     let lock = project.join(built.layout.wp_plugins_lock());
     std::fs::create_dir_all(lock.parent().unwrap())?;
+    // Serialize the project lockfile and publication to a shared output root. The guard lives in
+    // the SpacePress root, which no output may contain (checked above), so publication never renames it
+    // away while a build holds it.
+    let _project_guard = guard(built.layout.root_path(project).join(".wp-plugins.build.lock"))?;
+    let _output_guard = guard(parent.join(format!(
+        ".{}.spacepress-build.lock",
+        root.file_name().unwrap().to_string_lossy()
+    )))?;
     let mut prepared = wp_plugins::Prepared::acquire(&plan, &lock, &platform::cache(project))?;
     let temp = tempfile::tempdir_in(&parent)?;
     let stage = temp.path().join("wp-content");
@@ -901,10 +903,13 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         eprintln!("error: {error}");
         return ExitCode::from(1);
     }
-    let lock = || lock_build(&project, args.out.as_deref(), args.preserve_data.is_some());
-    let locks = (args.command == "build" && project.is_dir()).then(lock).transpose();
-    let Ok(_locks) = locks.inspect_err(|e| eprintln!("error: {e}")) else {
-        return ExitCode::from(1);
+    let wait = || wait_for_builds(&project, args.preserve_data.is_some());
+    let _lock = match (args.command == "build").then(wait).transpose() {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
     };
     let compiled = if args.command == "build" {
         build_site(&project, frozen)

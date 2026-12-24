@@ -4098,83 +4098,27 @@ fn mcp_killed_by_its_client_leaves_no_command_running() {
     assert_command_stopped(&command, std::time::Duration::from_secs(30));
 }
 
-/// A build waits for the one that holds any of the project's locks, and writes no migration until
-/// then: `spacepress dev` and a build run by hand take turns.
-#[test]
-fn a_build_waits_for_the_build_that_holds_its_locks() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = scaffold(tmp.path());
-    let ledger = project.join("sp/_generated/migrations");
-    std::fs::create_dir_all(project.join("sp/dist")).unwrap();
-    for name in ["sp/.wp-plugins.build.lock", "sp/dist/.wp-content.spacepress-build.lock"] {
-        let _ = std::fs::remove_dir_all(&ledger);
-        let held = project.join(name);
-        std::fs::write(&held, "").unwrap();
-        let mut build = first()
-            .arg("build")
-            .arg(&project)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stderr = std::io::BufReader::new(build.stderr.take().unwrap());
-        let mut said = String::new();
-        while !said.contains("waiting up to 30 seconds for another spacepress build") {
-            assert_ne!(
-                stderr.read_line(&mut said).unwrap(),
-                0,
-                "did not wait for {name}: {said}"
-            );
-        }
-        assert!(!ledger.exists(), "a waiting build wrote a migration");
-        std::fs::remove_file(&held).unwrap();
-        std::io::Read::read_to_string(&mut stderr, &mut said).unwrap();
-        assert!(build.wait().unwrap().success(), "{said}");
-        assert_eq!(std::fs::read_dir(&ledger).unwrap().count(), 1);
-        assert!(!held.exists());
-    }
-}
-
-/// A refused build names the lock file, writes no migration and leaves no lock of its own.
-#[test]
-fn a_build_that_is_refused_writes_no_migration() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = scaffold(tmp.path());
-    std::fs::create_dir_all(project.join("sp/dist")).unwrap();
-    let own = project.join("sp/.wp-plugins.build.lock");
-    let output = project.join("sp/dist/.wp-content.spacepress-build.lock");
-    for (held, other) in [(&own, &output), (&output, &own)] {
-        std::fs::write(held, "").unwrap();
-        // As inside another build, so that it doesn't wait.
-        let mut build = first();
-        let out = build
-            .arg("build")
-            .arg(&project)
-            .env("SP_INSIDE_BUILD", "1")
-            .output()
-            .unwrap();
-        let stderr = text(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        assert!(
-            stderr.contains(held.to_str().unwrap()) && stderr.contains("delete it"),
-            "{stderr}"
-        );
-        assert!(!project.join("sp/_generated/migrations").exists() && !other.exists());
-        std::fs::remove_file(held).unwrap();
-    }
-
-    // Nor the directories it made for its locks.
-    let empty = tmp.path().join("empty");
-    std::fs::create_dir(&empty).unwrap();
-    let out = first().arg("build").arg(&empty).output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
-}
-
-/// Builds while a lock file is held, and frees it once the build waits and `meanwhile` is done.
+/// Builds while the test holds the project as another build does, and lets go once the build waits
+/// and `meanwhile` is done.
+#[cfg(unix)]
 fn build_after_waiting(project: &Path, args: &[&OsStr], meanwhile: impl FnOnce()) -> Output {
-    let held = project.join("sp/dist/.wp-content.spacepress-build.lock");
-    std::fs::write(&held, "").unwrap();
+    let held = std::fs::File::open(project).unwrap();
+    held.lock().unwrap();
+    let mut build = waiting_build(project, args);
+    meanwhile();
+    drop(held);
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(build.stderr.as_mut().unwrap(), &mut rest).unwrap();
+    Output {
+        status: build.wait().unwrap(),
+        stdout: Vec::new(),
+        stderr: rest,
+    }
+}
+
+/// A build that has said it waits.
+#[cfg(unix)]
+fn waiting_build(project: &Path, args: &[&OsStr]) -> Child {
     let mut command = first();
     command.arg("build").arg(project).args(args);
     let mut build = command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
@@ -4184,19 +4128,19 @@ fn build_after_waiting(project: &Path, args: &[&OsStr], meanwhile: impl FnOnce()
         .read_line(&mut line)
         .unwrap();
     assert!(line.starts_with("waiting up to 30 seconds"), "{line}");
-    meanwhile();
-    std::fs::remove_file(&held).unwrap();
-    build.wait_with_output().unwrap()
+    build
 }
 
-fn migrations(project: &Path) -> Vec<std::ffi::OsString> {
+fn migrations(project: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(project.join("sp/_generated/migrations")).unwrap();
-    let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
-    names.sort();
-    names
+    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    paths.sort();
+    paths
 }
 
-/// A field that is reverted while the build waits is in neither the output nor the ledger.
+/// A build that waited reads the sources after the wait: a field reverted meanwhile is in neither
+/// the output nor the ledger.
+#[cfg(unix)]
 #[test]
 fn a_build_that_waited_publishes_the_sources_of_now() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4210,7 +4154,7 @@ fn a_build_that_waited_publishes_the_sources_of_now() {
     assert_ne!(edited, source);
     std::fs::write(&config, edited).unwrap();
     let out = build_after_waiting(&project, &[], || {
-        // Time to read the sources, for a build that reads them before it has the locks.
+        // Time to read the sources, for a build that reads them before it waits.
         std::thread::sleep(std::time::Duration::from_secs(1));
         std::fs::write(&config, &source).unwrap();
     });
@@ -4220,10 +4164,11 @@ fn a_build_that_waited_publishes_the_sources_of_now() {
     assert!(!published.contains("temporary"));
 }
 
-/// `spacepress dev` checks the migrations before it starts a build. One that another build adds
-/// while that build waits is refused, not taken as dev's own.
+/// `spacepress dev` checks the migrations before it starts a build. One edited while that build
+/// waits is refused, not taken as dev's own.
+#[cfg(unix)]
 #[test]
-fn a_dev_build_that_waited_refuses_another_builds_migration() {
+fn a_dev_build_that_waited_refuses_an_edited_migration() {
     let tmp = tempfile::tempdir().unwrap();
     let project = scaffold(tmp.path());
     assert!(first().arg("build").arg(&project).output().unwrap().status.success());
@@ -4232,26 +4177,51 @@ fn a_dev_build_that_waited_refuses_another_builds_migration() {
     let preserve = tmp.path().join("preserve.json");
     std::fs::write(&preserve, deployment["snapshot"].to_string()).unwrap();
     let args = [OsStr::new("--preserve-data"), preserve.as_os_str()];
-    let id = "20991231235959_aaaaaa_other";
-    let added = project.join("sp/_generated/migrations").join(id);
-    let out = build_after_waiting(&project, &args, || {
-        std::fs::create_dir(&added).unwrap();
-        std::fs::write(added.join("migration.sql"), "").unwrap();
-        std::fs::write(
-            added.join("ops.json"),
-            format!(r#"{{"version":1,"id":"{id}","ops":[]}}"#),
-        )
-        .unwrap();
-    });
+    let sql = migrations(&project)[0].join("migration.sql");
+    let edited = std::fs::read_to_string(&sql).unwrap() + "-- edited\n";
+    let out = build_after_waiting(&project, &args, || std::fs::write(&sql, &edited).unwrap());
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        text(&out.stderr).contains("another build added a migration"),
+        text(&out.stderr).contains("the migrations changed while this build waited"),
         "{}",
         text(&out.stderr)
     );
-    std::fs::remove_dir_all(&added).unwrap();
     let out = build_after_waiting(&project, &args, || {});
     assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+/// A build killed while it waits, or while it reads the sources, keeps no later build waiting.
+#[cfg(unix)]
+#[test]
+fn a_killed_build_leaves_no_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let held = std::fs::File::open(&project).unwrap();
+    held.lock().unwrap();
+    let mut waiting = waiting_build(&project, &[]);
+    waiting.kill().unwrap();
+    waiting.wait().unwrap();
+    held.unlock().unwrap();
+
+    // The lock comes first: once it is taken, the build has only begun to read.
+    let mut reading = first()
+        .arg("build")
+        .arg(&project)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    while held.try_lock().is_ok() {
+        held.unlock().unwrap();
+        assert!(reading.try_wait().unwrap().is_none(), "the build ended without a lock");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    reading.kill().unwrap();
+    reading.wait().unwrap();
+    assert!(!project.join("sp/_generated").exists(), "killed too late to test this");
+
+    let out = first().arg("build").arg(&project).output().unwrap();
+    let stderr = text(&out.stderr);
+    assert!(out.status.success() && !stderr.contains("waiting"), "{stderr}");
 }
 
 /// The programs a build runs know that they are inside one: a build that `php -l` starts is refused
@@ -4279,35 +4249,31 @@ fn a_build_started_from_inside_a_build_fails_at_once() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let log = std::fs::read_to_string(nested.join("log")).unwrap();
     assert!(
-        log.contains("cannot acquire build lock") && log.contains("exit 1") && !log.contains("waiting"),
+        log.contains("is still running") && log.contains("exit 1") && !log.contains("waiting"),
         "{log}"
     );
 }
 
 /// Two first builds at once both succeed, and the project gets one migration.
+#[cfg(unix)]
 #[test]
 fn two_builds_at_once_write_one_migration() {
     let tmp = tempfile::tempdir().unwrap();
     let project = scaffold(tmp.path());
     let build = || {
-        first()
+        let mut command = first();
+        command
             .arg("build")
             .arg(&project)
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
+            .stderr(Stdio::piped());
+        command.spawn().unwrap()
     };
     for build in [build(), build()] {
         let out = build.wait_with_output().unwrap();
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
-    assert_eq!(
-        std::fs::read_dir(project.join("sp/_generated/migrations"))
-            .unwrap()
-            .count(),
-        1
-    );
+    assert_eq!(migrations(&project).len(), 1);
 }
 
 #[cfg(target_os = "linux")]

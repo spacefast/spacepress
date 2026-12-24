@@ -144,8 +144,8 @@ fn run(flags: Flags) -> Result<(), String> {
     if flags.site.is_none() {
         crate::runtime_assets::resolve_runtime_dir().map_err(|e| e.to_string())?;
     }
-    let lock = || super::build::lock_build(&project, None, false).map_err(|e| e.to_string());
-    let locks = flags.site.is_none().then(lock).transpose()?;
+    let wait = || super::build::wait_for_builds(&project, false);
+    let lock = flags.site.is_none().then(wait).transpose()?;
     let (built, _frontend) = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
         ds.iter()
             .map(|d| crate::diag::render(d, &project).trim_end().to_string())
@@ -181,7 +181,7 @@ fn run(flags: Flags) -> Result<(), String> {
                 .map_err(|e| format!("couldn't write {}: {e}", layout.generated()))?;
             let content = super::build::emit_wp_content(&project, &project.join(layout.wp_content()), &built)
                 .map_err(|e| format!("couldn't write wp-content: {e}"))?;
-            drop(locks);
+            drop(lock);
             let seeds = crate::bundle::seed_records(&crate::loader::Disk, &project, &built.schema, true)
                 .map_err(|d| crate::diag::render(&d, &project).trim_end().to_string())?;
             let local = Local::start(&content, &seeds)?;

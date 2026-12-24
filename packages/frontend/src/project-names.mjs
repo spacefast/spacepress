@@ -34,6 +34,9 @@ function projectFiles(root) {
   if (!configFile) return () => undefined;
   const resolver = new ResolverFactory({
     tsconfig: { configFile },
+    // Only `paths` and `baseUrl`. Vite finds packages, also one that is a link to a folder beside the project: it
+    // reads their `browser` and `module` fields, and this would take the server's `main`.
+    modules: [],
     // The order in which `create-spacepress --import` looks for a file.
     extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts'],
     conditionNames: ['import', 'browser', 'module', 'default'],

@@ -455,6 +455,20 @@ test('code outside the app folder uses the project\'s own names, and images can 
   await writeFile(path.join(root, 'node_modules/next/package.json'), '{"name":"next","version":"1.0.0"}');
   await writeFile(path.join(root, 'node_modules/next/link.js'), 'module.exports = () => "the package";');
   assert.equal(await draw('vite'), '<p title="string"><a data-own="">hi string x</a></p>');
+  // A package can be a link to a folder beside the project. Visitors still get its browser file.
+  const api = await mkdtemp(fileURLToPath(new URL('../test/.api-', import.meta.url)));
+  t.after(() => rm(api, { recursive: true, force: true }));
+  await writeFile(path.join(api, 'package.json'), '{"name":"@repo/api","type":"module","main":"./server.js","browser":"./client.js"}');
+  await writeFile(path.join(api, 'server.js'), 'export const label = "TOPSECRET";');
+  await writeFile(path.join(api, 'client.js'), 'export const label = "from the browser file";');
+  await mkdir(path.join(root, 'node_modules/@repo'));
+  await symlink(api, path.join(root, 'node_modules/@repo/api'), 'junction');
+  await writeFile(path.join(root, 'lib/linked.tsx'), 'import { label } from "@repo/api"; export const Linked = () => <button onClick={() => alert(label)}>x</button>;');
+  await writeFile(path.join(root, 'sp/components/View.tsx'), '"use client"; import { Linked } from "../../lib/linked"; export function View() { return <p><Linked /></p>; }');
+  await draw('vite');
+  const shipped = async () => { const out = path.join(root, 'public/spacepress-islands'); return (await Promise.all((await readdir(out, { recursive: true })).filter((file) => /\.js$/.test(file)).map((file) => readFile(path.join(out, file), 'utf8')))).join('\n'); };
+  assert.match(await shipped(), /from the browser file/);
+  assert.doesNotMatch(await shipped(), /TOPSECRET/);
   // JSX, `export from` and a name after other characters are read the same way.
   await writeFile(path.join(root, 'lib/again.jsx'), '/* 🦊 é */ export { default as Again } from "next/link"; export const mark = <i />;');
   await writeFile(path.join(root, 'sp/components/View.tsx'), '"use client"; import { Again, mark } from "../../lib/again.jsx"; export function View() { return <p><Again>{mark}</Again></p>; }');

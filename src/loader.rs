@@ -1479,13 +1479,13 @@ fn settle_type_imports(program: &mut Program) {
 }
 
 /// Whether `source`, as module `from` names it, exports a value called `name`. A module this can't
-/// follow counts as one that does.
+/// follow counts as one that does. Modules can pass on each other's names, so `seen` holds what was asked.
 fn exports_value(
     program: &Program,
     from: usize,
     source: &str,
     name: &str,
-    seen: &mut std::collections::HashSet<usize>,
+    seen: &mut std::collections::HashSet<(usize, String)>,
 ) -> bool {
     let Some(&id) = program.resolved.get(&(from, source.to_string())) else {
         return true;
@@ -1497,6 +1497,9 @@ fn exports_value(
     if let Some(names) = &module.commonjs {
         return name == "default" || names.iter().any(|exported| exported == name);
     }
+    if !seen.insert((id, name.to_string())) {
+        return false;
+    }
     let mut stars = Vec::new();
     for stmt in &module.body {
         match stmt {
@@ -1507,7 +1510,7 @@ fn exports_value(
             Stmt::ExportNames { names, from, .. } => {
                 if let Some((local, _)) = names.iter().find(|(_, exported)| exported == name) {
                     return match from {
-                        Some(from) => exports_value(program, id, from, local, &mut Default::default()),
+                        Some(from) => exports_value(program, id, from, local, seen),
                         None => !module.type_names.contains(local),
                     };
                 }
@@ -1520,11 +1523,9 @@ fn exports_value(
             _ => {}
         }
     }
-    // Two modules can pass on each other's names.
-    seen.insert(id)
-        && stars
-            .into_iter()
-            .any(|from| exports_value(program, id, from, name, seen))
+    stars
+        .into_iter()
+        .any(|from| exports_value(program, id, from, name, seen))
 }
 
 /// JSX belongs to components: a `.tsx` module that `spacepress.config.ts` or an app module

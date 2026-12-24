@@ -1806,6 +1806,22 @@ test('settings a tsconfig.json extends count', async (t) => {
   const both = plan(shared);
   assert.deepEqual(both.blocks, []);
   assert.match(both.files.get('parts/menu.tsx'), /@jsxImportSource other/);
+  // Settings above the app can give the app's own folder, by its path from there, or one beside it.
+  const above = await mkdtemp(join(tmpdir(), 'spacepress-import-above-'));
+  t.after(() => rm(above, { recursive: true, force: true }));
+  const beside = async (base, name, lib = 'lib', use = 'db') => {
+    const web = await app(t, { 'tsconfig.json': '{"extends":"../tsconfig.base.json"}', 'lib/db.ts': 'import fs from "node:fs"; export class Db {} export const db = () => fs.readFileSync("k", "utf8");', 'parts/menu.tsx': `"use client"; import { Db, db } from "${name}"; export function Menu({ d }: { d?: Db }) { return <p>{String(${use})}</p>; }`, 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' });
+    await rm(join(above, 'web'), { recursive: true, force: true });
+    await cp(web, join(above, 'web'), { recursive: true });
+    await mkdir(join(above, 'packages/db'), { recursive: true });
+    await writeFile(join(above, 'packages/db/index.ts'), 'export class Db {} export const db = 1;');
+    await writeFile(join(above, 'tsconfig.base.json'), JSON.stringify({ compilerOptions: base }));
+    return reasons(plan(join(above, 'web')));
+  };
+  assert.match(await beside({ paths: { '@lib/*': ['./web/lib/*'] } }, '@lib/db'), /lib\/db\.ts:1 browser code reaches this file, which uses node:fs/);
+  assert.match(await beside({ baseUrl: '.' }, 'web/lib/db'), /lib\/db\.ts:1 browser code reaches this file, which uses node:fs/);
+  assert.match(await beside({ paths: { '@db': ['./packages/db/index.ts'] } }, '@db'), /parts\/menu\.tsx:1 @db is \.\.\/packages\/db\/index\.ts, outside this app's folder/);
+  assert.equal(await beside({ paths: { '@db': ['./packages/db'] } }, '@db', undefined, 'd'), '');
   // Stand-ins are named from the folder that `paths` start at.
   const inherited = plan(await app(t, { 'tsconfig.json': '{"extends":"./config/base.json","compilerOptions":{"paths":{"#/*":["./*"]}}}', 'config/base.json': '{"compilerOptions":{"baseUrl":"../src"}}', 'src/a.ts': 'export const a = 1;', 'app/page.tsx': 'import { Menu } from "./menu"; export default function Page() { return <Menu />; }', 'app/menu.tsx': '"use client"; import Link from "next/link"; import { a } from "#/a"; export function Menu() { return <Link href="/">{a}</Link>; }' }));
   assert.deepEqual(inherited.blocks, []);

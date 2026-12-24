@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 const phpOnly = {
   phpOnlyPbkdf2WorkCap: ["accepted", "RangeError:ERR_OUT_OF_RANGE"],
   phpOnlyZlibOutputCap: ["no error", "RangeError:ERR_BUFFER_TOO_LARGE"],
+  phpOnlyGcmCipherReturnsCiphertextAtFinal: [[8, 0], [0, 8]],
   phpOnlyCipherDoesNotReleaseUnauthenticatedBytes: [[64, "Error:undefined"], [0, "Error:undefined"]],
 };
 

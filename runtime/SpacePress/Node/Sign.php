@@ -107,7 +107,7 @@ final class Sign implements Dispatch {
 			throw self::invalidState();
 		}
 		$bytes      = is_string( $data )
-			? Buffer::decode( $data, Buffer::encoding( $encoding ) ?? 'utf8' )
+			? Buffer::data_bytes( $data, $encoding )
 			: self::byteInput( $data, 'data' );
 		$this->data = KeyObject::bounded( $this->data . $bytes );
 		return $this;
@@ -204,7 +204,7 @@ final class Sign implements Dispatch {
 		if ( ! extension_loaded( 'openssl' ) ) {
 			throw KeyObject::unsupported( 'This operation requires the PHP openssl extension' );
 		}
-		$name           = strtolower( $algorithm );
+		$name           = Crypto::digest_alias( $algorithm );
 		$name           = preg_replace( '/^(?:rsa-)|(?:withrsaencryption)$/i', '', $name );
 		static $digests = null;
 		$digests      ??= array_fill_keys( array_map( 'strtolower', openssl_get_md_methods( true ) ), true );
@@ -291,7 +291,7 @@ final class Sign implements Dispatch {
 		if ( JsUndefined::Value !== $hash && ! is_string( $hash ) ) {
 			throw KeyObject::argument( 'options.oaepHash', 'a string' );
 		}
-		$digest = JsUndefined::Value === $hash ? 'sha1' : strtolower( $hash );
+		$digest = JsUndefined::Value === $hash ? 'sha1' : Crypto::digest_alias( $hash );
 		if ( self::OAEP_PADDING === $padding && 'sha1' !== $digest ) {
 			if ( ! in_array( $digest, array_map( 'strtolower', openssl_get_md_methods( true ) ), true ) ) {
 				throw JsError::node( 'Invalid digest used', 'Error', 'ERR_OSSL_EVP_INVALID_DIGEST' );

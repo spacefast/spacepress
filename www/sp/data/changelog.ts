@@ -68,6 +68,11 @@ export const releases: Release[] = [
         text: "Dates now follow Node in two places, so check code that parses or shows them. Text without a date, such as `new Date(\"10:30\")`, is an invalid date instead of today at that time, so add the date yourself. `toLocaleDateString()` now includes the date and `toLocaleTimeString()` the time even if you only pass options for the other, such as `hour` or `year`.",
       },
       {
+        topic: "Crypto",
+        href: "/docs/reference/language-support#node-crypto-keys",
+        text: "`node:crypto` and Web Crypto now follow Node in four more places. `createHmac()` uses its `encoding` option. If your app passes a text key with an encoding such as `hex`, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. `crypto.subtle.importKey()` refuses a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. A private key can now be exported encrypted, with a `cipher` such as `aes-256-cbc` and a `passphrase`. Everything else you encrypted or signed before still opens and verifies.",
+      },
+      {
         topic: "Search",
         href: "/docs/core/queries-and-access#search",
         text: "Most searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, SpacePress’s own lists now show matches by ID, lowest first. Set one if your site relies on another order.",

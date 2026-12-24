@@ -1,2 +1,2 @@
 import { Questions } from "../../components/q&a";
-export default function Page() { return <main><h1>Faq page</h1><Questions /></main>; }
+export default function Page() { return <main><h1>Faq page</h1><p>{"Use <Hero> now"}</p><Questions /></main>; }

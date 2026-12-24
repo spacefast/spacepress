@@ -72,7 +72,7 @@ final class EditableTsx {
 		add_filter( 'get_the_excerpt', array( $self, 'hide_excerpt' ), PHP_INT_MAX, 2 );
 		add_filter( 'the_excerpt_export', static fn ( string $excerpt ): string => $self->hide_excerpt( $excerpt, get_post() ), PHP_INT_MAX );
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
-		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 2 );
+		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 3 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
 	}
 
@@ -554,7 +554,7 @@ final class EditableTsx {
 			// protect_post() trims an existing document, and refuses one that lost a field.
 			'post_content' => $id ? get_comment_delimited_block_content( $page['block'], $attrs, '' ) : self::stored_content( $page, $attrs ),
 		);
-		$id   = wp_insert_post( wp_slash( $data ), true );
+		$id   = self::write_document( $data );
 		if ( is_wp_error( $id ) || ! $id ) {
 			return null;
 		}
@@ -874,13 +874,22 @@ final class EditableTsx {
 	}
 
 	/** Also cover classic saves and revision restores, which skip the REST controller. */
-	public function protect_post( array $data, array $postarr ): array {
+	public function protect_post( array $data, array $postarr, array $sent ): array {
 		if ( self::TEXT_TYPE === $data['post_type'] ) {
-			return $this->protect_text( $data, $postarr );
+			return $this->protect_text( $data, $postarr, $sent );
 		}
-		if ( 'revision' === $data['post_type'] && str_contains( $data['post_name'], '-autosave' ) ) {
+		if ( 'revision' === $data['post_type'] ) {
 			$parent = get_post( $data['post_parent'] );
-			return null === $parent ? $data : $this->protect_autosave( $data, $parent );
+			if ( ! in_array( $parent?->post_type, array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
+				return $data;
+			}
+			if ( str_contains( $data['post_name'], '-autosave' ) ) {
+				return $this->protect_autosave( $data, $parent, $sent );
+			}
+			foreach ( array( 'post_content', 'post_excerpt' ) as $part ) {
+				$data[ $part ] = wp_slash( $this->unfiltered( $parent, $part, $data, $sent ) );
+			}
+			return $data;
 		}
 		if ( self::POST_TYPE !== $data['post_type'] ) {
 			return $data;
@@ -890,18 +899,18 @@ final class EditableTsx {
 			$id       = (int) $postarr['ID'];
 			$route    = get_post_meta( $id, self::ROUTE_META, true );
 			$page     = $this->pages[ $route ] ?? null;
-			$content  = get_post( $id )->post_content;
-			$incoming = wp_unslash( $data['post_content'] );
+			$document = get_post( $id );
+			$incoming = $this->unfiltered( $document, 'post_content', $data, $sent );
 			$stored   = self::is_revision_content( $id, $incoming ) ? array() : self::stored_attributes( $id );
 			$attrs    = null === $page ? null : self::document( $page, $incoming, $stored );
 			if ( null === $attrs ) {
-				$data['post_content'] = wp_slash( $content );
+				$data['post_content'] = wp_slash( $document->post_content );
 			} else {
 				$data['post_content'] = wp_slash( self::stored_content( $page, $attrs ) );
 			}
 			if ( null !== $page ) {
 				$data['post_title']   = wp_slash( self::label( $page['path'] ) );
-				$data['post_excerpt'] = wp_slash( $this->restored_texts( $page, $id, wp_unslash( $data['post_excerpt'] ) ) );
+				$data['post_excerpt'] = wp_slash( $this->restored_texts( $page, $id, $this->unfiltered( $document, 'post_excerpt', $data, $sent ) ) );
 			}
 			$this->track_write( $id, $route );
 		}

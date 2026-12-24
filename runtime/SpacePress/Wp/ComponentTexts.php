@@ -131,25 +131,73 @@ trait ComponentTexts {
 	}
 
 	/**
-	 * The live attributes of the document being saved. Whoever saves them again did not write them. An
-	 * ordinary post with such a block gets none, or its author could tell what a hidden text says.
+	 * One part of a write to this document, with each text that KSES changed put back when the document
+	 * holds or held it in the same place: whoever saves it again did not write it. An ordinary post with
+	 * such a block gets nothing back, or its author could tell what a hidden text says.
+	 *
+	 * @param string $part post_content or post_excerpt.
+	 * @param array  $data The slashed post after KSES.
+	 * @param array  $sent The same before it.
 	 */
-	public static function live( string $block ): array {
-		$self = self::$instance;
-		if ( empty( $self->answering ) ) {
-			return array();
+	private function unfiltered( \WP_Post $document, string $part, array $data, array $sent ): string {
+		$clean = wp_unslash( (string) $data[ $part ] );
+		$sent  = wp_unslash( (string) ( $sent[ $part ] ?? '' ) );
+		if ( $clean === $sent ) {
+			return $clean;
 		}
-		if ( self::TEXT_BLOCK === $block ) {
-			return array( self::STORED => array_map( static fn ( string $file ): array => array( 'texts' => $self->component_overrides( $file ) ), array_combine( array_keys( $self->files ), array_keys( $self->files ) ) ) );
+		$attrs = static fn ( string $content ): array => ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'] ?? array();
+		$block = ( new \WP_Block_Parser() )->parse( trim( $clean ) );
+		if ( 1 !== count( $block ) || null === $block[0]['blockName'] || $block[0]['innerBlocks'] ) {
+			return $clean;
 		}
-		foreach ( $self->pages ?? array() as $route => $page ) {
-			if ( $block === $page['block'] ) {
-				$entry = $self->entry( (string) $route );
-				return ( self::current( $page, $entry ) ? $entry['overrides'] : array() ) + array_map( static fn ( array $field ): mixed => $field['default'], $page['fields'] );
+		$known = array( $attrs( $document->$part ) );
+		foreach ( wp_get_post_revisions( $document->ID ) as $revision ) {
+			$known[] = $attrs( $revision->$part );
+		}
+		$default = static fn ( array $fields ): array => array_map( static fn ( array $field ): mixed => $field['default'], $fields );
+		$route   = get_post_meta( $document->ID, self::ROUTE_META, true );
+		if ( self::TEXT_BLOCK !== $block[0]['blockName'] ) {
+			$known[] = $default( $this->pages[ $route ]['fields'] ?? array() );
+			$known[] = $this->entry( (string) $route )['overrides'] ?? array();
+		} else {
+			foreach ( $this->files as $file => $spec ) {
+				$known[] = array( self::STORED => array( $file => array( 'texts' => $default( $spec['fields'] ) ) ) );
+				$known[] = array( self::STORED => array( $file => array( 'texts' => $this->component_overrides( $file ) ) ) );
 			}
 		}
 
-		return array();
+		return get_comment_delimited_block_content( $block[0]['blockName'], self::put_back( $block[0]['attrs'], $attrs( trim( $sent ) ), $known ), $block[0]['innerHTML'] );
+	}
+
+	/** @param list<mixed> $known What this place holds or held. An item of a list can move. */
+	private static function put_back( mixed $clean, mixed $sent, array $known ): mixed {
+		if ( ! is_array( $clean ) || ! is_array( $sent ) ) {
+			return in_array( $sent, $known, true ) ? $sent : $clean;
+		}
+		$known = array_values( array_filter( $known, 'is_array' ) );
+		$items = array_is_list( $sent ) ? array_merge( ...array_map( 'array_values', $known ) ) : null;
+		foreach ( array_intersect_key( $clean, $sent ) as $key => $value ) {
+			$clean[ $key ] = self::put_back( $value, $sent[ $key ], $items ?? array_column( $known, $key ) );
+		}
+
+		return $clean;
+	}
+
+	/**
+	 * Write a document whose text the code or an earlier save holds, whoever opens the page.
+	 *
+	 * @return int|\WP_Error
+	 */
+	private static function write_document( array $post ): int|\WP_Error {
+		$content = wp_slash( $post['post_content'] );
+
+		return Hooks::with(
+			'wp_insert_post_data',
+			static fn ( array $data, array $postarr, array $sent ): array => ( $sent['post_content'] ?? null ) === $content ? array( 'post_content' => $content ) + $data : $data,
+			9,
+			3,
+			static fn () => wp_insert_post( wp_slash( $post ), true )
+		);
 	}
 
 	/** The edits of a file that are live: made to this version of it, and not yet part of the code. */
@@ -562,17 +610,15 @@ trait ComponentTexts {
 		$post      = $page_id;
 		if ( $this->files[ $file ]['shared'] ) {
 			if ( ! self::is_text( $record ) ) {
-				$record = wp_insert_post(
-					wp_slash(
-						array(
-							'post_type'    => self::TEXT_TYPE,
-							'post_status'  => 'private',
-							'post_title'   => self::TEXT_TITLE,
-							'post_content' => $this->text_document( array( $file => $overrides ) ),
-						)
+				$record = self::write_document(
+					array(
+						'post_type'    => self::TEXT_TYPE,
+						'post_status'  => 'private',
+						'post_title'   => self::TEXT_TITLE,
+						'post_content' => $this->text_document( array( $file => $overrides ) ),
 					)
 				);
-				if ( ! $record ) {
+				if ( is_wp_error( $record ) || ! $record ) {
 					return;
 				}
 				update_post_meta( $record, self::FILE_META, wp_slash( $file ) );
@@ -647,7 +693,7 @@ trait ComponentTexts {
 		foreach ( $this->files[ $file ]['fields'] as $key => $field ) {
 			$value = $texts[ $key ] ?? $field['default'];
 			// The compiler reads `{" "}` as space between texts, so a sync could not write it.
-			$value = is_string( $value ) && $value !== $field['default'] && '' === trim( $value ) ? '' : $value;
+			$value = is_string( $value ) && $value !== $field['default'] && 1 === preg_match( '/^[\s\p{Z}\x{85}]*$/u', $value ) ? '' : $value;
 			if ( $value !== $field['default'] || isset( $before[ $key ] ) ) {
 				$after[ $key ] = $value;
 			}
@@ -731,7 +777,7 @@ trait ComponentTexts {
 	}
 
 	/** Also cover PHP saves and revision restores of a shared record, which skip the REST controller. */
-	private function protect_text( array $data, array $postarr ): array {
+	private function protect_text( array $data, array $postarr, array $sent ): array {
 		$data['post_status']  = 'private';
 		$data['post_excerpt'] = '';
 		$data['post_title']   = self::TEXT_TITLE;
@@ -739,7 +785,7 @@ trait ComponentTexts {
 		if ( 0 === $id ) {
 			return $data;
 		}
-		$data['post_content'] = wp_slash( $this->restored_text( $id, wp_unslash( $data['post_content'] ) ) );
+		$data['post_content'] = wp_slash( $this->restored_text( $id, $this->unfiltered( get_post( $id ), 'post_content', $data, $sent ) ) );
 		$this->track_write( $id, self::FILE . get_post_meta( $id, self::FILE_META, true ) );
 
 		return $data;
@@ -755,13 +801,14 @@ trait ComponentTexts {
 	}
 
 	/** Someone else can restore an autosave, so it may hold no text that its writer cannot see. */
-	private function protect_autosave( array $data, \WP_Post $document ): array {
+	private function protect_autosave( array $data, \WP_Post $document, array $sent ): array {
 		if ( self::TEXT_TYPE === $document->post_type ) {
-			$data['post_content'] = wp_slash( $this->restored_text( $document->ID, wp_unslash( $data['post_content'] ) ) );
+			$data['post_content'] = wp_slash( $this->restored_text( $document->ID, $this->unfiltered( $document, 'post_content', $data, $sent ) ) );
 			$data['post_excerpt'] = '';
 		} elseif ( self::POST_TYPE === $document->post_type ) {
 			$page                 = $this->pages[ get_post_meta( $document->ID, self::ROUTE_META, true ) ] ?? null;
-			$data['post_excerpt'] = null === $page ? '' : wp_slash( $this->restored_texts( $page, $document->ID, wp_unslash( $data['post_excerpt'] ) ) );
+			$data['post_content'] = wp_slash( $this->unfiltered( $document, 'post_content', $data, $sent ) );
+			$data['post_excerpt'] = null === $page ? '' : wp_slash( $this->restored_texts( $page, $document->ID, $this->unfiltered( $document, 'post_excerpt', $data, $sent ) ) );
 		}
 
 		return $data;

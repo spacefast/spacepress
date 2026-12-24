@@ -891,9 +891,8 @@ final class Blocks {
 		foreach ( $blocks as $i => $block ) {
 			$name = $block['blockName'] ?? null;
 			if ( is_string( $name ) && isset( self::$registered[ $name ], $all[ $name ] ) && is_array( $block['attrs'] ?? null ) ) {
-				$live = EditableTsx::live( $name );
 				foreach ( array_intersect_key( $block['attrs'], $all[ $name ]['attributes'] ?? array() ) as $key => $value ) {
-					$blocks[ $i ]['attrs'][ $key ] = self::mask_text( $value, $live[ $key ] ?? null, $tokens );
+					$blocks[ $i ]['attrs'][ $key ] = self::mask_text( $value, $tokens );
 				}
 			}
 			if ( array() !== ( $block['innerBlocks'] ?? array() ) ) {
@@ -903,12 +902,11 @@ final class Blocks {
 		return $blocks;
 	}
 
-	/** @param mixed $live What this place already holds. Its author could write it, whoever saves it again. */
-	private static function mask_text( mixed $value, mixed $live, array &$tokens ): mixed {
+	private static function mask_text( mixed $value, array &$tokens ): mixed {
 		if ( is_array( $value ) ) {
 			$masked = array();
 			foreach ( $value as $key => $item ) {
-				$masked[ is_string( $key ) ? self::mask_text( $key, null, $tokens ) : $key ] = self::mask_text( $item, $live[ $key ] ?? null, $tokens );
+				$masked[ is_string( $key ) ? self::mask_text( $key, $tokens ) : $key ] = self::mask_text( $item, $tokens );
 			}
 			return $masked;
 		}
@@ -917,7 +915,7 @@ final class Blocks {
 		}
 		// A tag starts with `<` and one of these. Without one, every `<`, `>` and `&` is plain text. What
 		// follows the value, or a control character that KSES removes, could still complete one.
-		if ( $value === $live || 1 !== preg_match( '~<(?:[a-z/!?]|\z)|[\x00-\x08\x0b\x0c\x0e-\x1f]~i', $value ) ) {
+		if ( 1 !== preg_match( '~<(?:[a-z/!?]|\z)|[\x00-\x08\x0b\x0c\x0e-\x1f]~i', $value ) ) {
 			return self::kses_token( $value, $tokens );
 		}
 		// Leave named and numeric (with or without `;`) character references unmasked so `wp_kses()`

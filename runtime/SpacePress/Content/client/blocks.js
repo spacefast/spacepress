@@ -17,11 +17,15 @@
 	const { resolveSelect, select, useSelect } = wp.data;
 	const { __ } = wp.i18n;
 
-	// Keep the revision from the last successful read or save even when Undo restores earlier blocks.
+	// A page is saved as the copy from its last successful read or save, even when Undo restored earlier
+	// blocks. The save panel saves it twice, as a changed record and as the open post: the second save
+	// starts from the first one's answer.
 	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
-		wp.hooks.addFilter('editor.preSavePost', 'spacepress/tsx-revision', (edits) => {
-			const post = select('core/editor')?.getCurrentPost();
-			return post?.type === 'sp_tsx_page' && post.id === edits.id ? { ...edits, _rev: post._rev } : edits;
+		wp.apiFetch.use((options, next) => {
+			const id = /^\/?wp\/v2\/sp-tsx-pages\/(\d+)(?=\?|$)/.exec(options.path ?? '')?.[1];
+			if (!id || !['POST', 'PUT', 'PATCH'].includes((options.method ?? 'GET').toUpperCase())) return next(options);
+			const { _rev } = select('core').getEntityRecord('postType', 'sp_tsx_page', Number(id)) ?? {};
+			return next({ ...options, data: { ...options.data, _rev } });
 		});
 	}
 

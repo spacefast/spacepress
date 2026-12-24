@@ -1,7 +1,7 @@
-// Usage: node live-rows.mjs <site url> </queue or /plain>   (served with SP_SERVE_MU=live-regions-mu.php)
+// Usage: node live-rows.mjs <site url> </queue, /plain or /panels>   (served with SP_SERVE_MU=live-regions-mu.php)
 // Rows of records inside `<Live>` in Chromium (tests/app_router.rs `live_rows_*`), each with a `<Link>`,
 // a form that edits the record and one that removes it. /queue also has a component in each row, whose
-// text WordPress's router may have to draw; /plain has none. Another visitor renames, removes and adds
+// text WordPress's router may have to draw; /plain has none; in /panels the row's form is inside it. Another visitor renames, removes and adds
 // records while this one clicks, types and tabs. Prints JSON: what each case left on the page.
 import { launch } from "./chromium.mjs";
 
@@ -56,8 +56,97 @@ const focus = (page) => page.evaluate(() => {
   return el.closest("li.row") ? `${el.closest("li.row").querySelector("a").textContent} ${el.textContent || el.name}` : el.tagName;
 });
 
+// /panels: the rows' forms are inside their components, and the region is in a layout.
+const panels = async () => {
+  const reads = (page) => page.$$eval("li.row b", (all) => all.map((b) => b.textContent).join());
+  const settled = async (page, names) => {
+    await ask(page);
+    await page.waitForFunction((n) => [...document.querySelectorAll("li.row b")].map((b) => b.textContent).join() === n, names, { timeout: 10000 });
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+  };
+  // Clicks a link whose page is held until the returned function is called.
+  const hold = async (page, path) => {
+    let load;
+    const held = new Promise((resolve) => { load = resolve; });
+    await page.route(`**${path}/`, async (r) => { await held; await r.continue(); });
+    await page.locator(`a[href$="${path}/"]`).click();
+    return load;
+  };
+  const asked = async (page) => {
+    const answer = page.waitForResponse((r) => r.url().endsWith("/_live"));
+    await ask(page);
+    await answer;
+  };
+
+  await scenario("typing in a component's form", async (page, [a]) => {
+    await row(page, 1).locator(".more button").first().click();
+    await row(page, 1).locator("summary").click();
+    await row(page, 1).locator("[name=name]").pressSequentially("mine");
+    await remove(a);
+    await settled(page, "B,C");
+    await page.keyboard.type(", still");
+    const open = await page.$$eval("li.row", (all) => all.map((li) => li.querySelector("details").open));
+    const answered = page.waitForResponse((r) => r.url().includes("/actions/rename"));
+    await page.keyboard.press("Enter");
+    await answered;
+    return [open, (await write({ op: "list" })).join()];
+  });
+  await scenario("a form whose hidden field follows the list", async (page) => {
+    await page.fill(".say [name=note]", "half a message");
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    return [await page.inputValue(".say [name=note]"), await page.evaluate(() => document.activeElement.name ?? null)];
+  });
+  await scenario("text a component wrote", async (page) => {
+    await page.waitForFunction(() => document.querySelector("time").textContent === "local time");
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    return page.textContent("time");
+  });
+  await scenario("two links clicked in turn", async (page) => {
+    const first = await hold(page, "/panels/1");
+    await write({ op: "add", name: "D" }); // a new component, which the router draws
+    await asked(page);
+    const second = await hold(page, "/panels/2");
+    first();
+    await page.waitForTimeout(300);
+    second();
+    await page.waitForSelector(".entry", { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelectorAll("li.row").length === 4, null, { timeout: 10000 });
+    return [new URL(page.url()).pathname, await reads(page)];
+  });
+  await scenario("focus moved on during an update", async (page, [a]) => {
+    await row(page, 1).locator(".more button").first().click();
+    await row(page, 1).locator("summary").click();
+    await row(page, 1).locator("[name=name]").fill("mine");
+    const load = await hold(page, "/panels/1");
+    await remove(a);
+    await write({ op: "add", name: "D" });
+    await asked(page);
+    await page.locator(".outside").focus();
+    await page.keyboard.type("he");
+    load();
+    await page.waitForFunction(() => [...document.querySelectorAll("li.row b")].map((b) => b.textContent).join() === "B,C,D", null, { timeout: 10000 });
+    await page.keyboard.type("llo");
+    return page.inputValue(".outside");
+  });
+};
+
+if (path === "/panels") {
+  try {
+    await panels();
+    process.stdout.write(JSON.stringify(out));
+  } finally {
+    await browser.close();
+  }
+  process.exit(0);
+}
+
 try {
   await scenario("rows", async (page, [a, b]) => {
+    // The author's key names each row, without showing what it is.
+    const keys = await page.$$eval("li.row", (all) => all.map((li) => li.getAttribute("data-wp-key")));
+    const named = new Set(keys).size === 3 && keys.every((key) => /^[0-9a-f]{16}$/.test(key));
     await rename(b, "B2");
     await shows(page, "A,B2,C");
     const renamed = await fresh(page);
@@ -70,7 +159,7 @@ try {
     const answered = page.waitForResponse((r) => r.url().includes("/actions/remove"));
     await form(page, 0, "remove").locator("button").click();
     await answered;
-    return { renamed, removed, added, left: (await write({ op: "list" })).join() };
+    return { named, renamed, removed, added, left: (await write({ op: "list" })).join() };
   });
   await scenario("typed text and caret follow the record", async (page, [a, b]) => {
     await note(page, 2).fill("for C");
@@ -99,6 +188,15 @@ try {
     await remove(b);
     await shows(page, "A,C");
     return [await note(page, 1).inputValue(), await focus(page)];
+  });
+  await scenario("a field left after typing, and one nobody edited", async (page, [a, b]) => {
+    const name = (n) => form(page, n, "rename").locator("[name=name]");
+    await name(1).fill("mine");
+    await name(2).focus();
+    await rename(a, "A2");
+    await rename(b, "B2");
+    await shows(page, "A2,B2,C");
+    return [await name(0).inputValue(), await name(1).inputValue()];
   });
   await scenario("a field outside the forms", async (page, [a]) => {
     await page.fill(".loose", "typed");

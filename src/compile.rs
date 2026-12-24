@@ -8395,11 +8395,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let [ArrEl::Item(props_expr)] = args.as_slice() else {
                     unreachable!("a component call has one props object")
                 };
-                if let Some(name) = self.app_builtin(callee)? {
-                    return self.app_component(name, props_expr, span);
-                }
-                if let Some(name) = self.ui_builtin(callee)? {
-                    return self.ui_component(name, props_expr, span);
+                let app = self.app_builtin(callee)?;
+                let ui = if app.is_none() { self.ui_builtin(callee)? } else { None };
+                if app.is_some() || ui.is_some() {
+                    let row_key = match jsx.attrs.as_slice() {
+                        [JsxAttr::Named { value, .. }] if self.client.is_none() => Some(self.value(value)?.wrapped()),
+                        _ => None,
+                    };
+                    let out = match (app, ui) {
+                        (Some(name), _) => self.app_component(name, props_expr, span)?,
+                        (_, Some(name)) => self.ui_component(name, props_expr, span)?,
+                        _ => unreachable!("one of them is a built-in"),
+                    };
+                    return Ok(match row_key {
+                        Some(key) => Out::atom(keyed(Some(key), out.php), out.ty),
+                        None => out,
+                    });
                 }
                 let prev_in_jsx = std::mem::replace(&mut self.async_lowering.in_jsx_component_callee, true);
                 let f = self.expr(callee);
@@ -8415,7 +8426,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
-                // `key` evaluates for its effects and is then dropped, as React drops it from props. An island keeps it.
+                // `key` isn't a prop, as in React. It goes on what the component renders.
                 let key = match jsx.attrs.as_slice() {
                     [JsxAttr::Named { value, .. }] => {
                         let v = self.expr(value)?;
@@ -8470,9 +8481,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 })?;
                 let island = matches!(self.static_receiver(callee)?, Some((_, Value::Closure(c), _))
                     if self.ev_program().modules[c.func.module].react_island);
+                let mut row_key = None;
                 let props = match key {
                     // An island's key goes on its element, where WordPress's router reads it.
                     Some(key) if island => format!("\\SpacePress\\Islands::withKey({}, {key})", props.php),
+                    Some(key) if self.client.is_none() => {
+                        row_key = Some(key);
+                        props.php
+                    }
                     // `[props, key][0]` evaluates both in source order and keeps the props.
                     Some(key) => format!("[{}, {key}][0]", props.php),
                     None => props.php,
@@ -8491,9 +8507,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             props_php: props,
                             fallback_php: fallback,
                         });
-                    return Ok(Out::atom(token, Ty::Html));
+                    return Ok(Out::atom(keyed(row_key, token), Ty::Html));
                 }
-                Ok(Out::atom(fallback, Ty::Html))
+                Ok(Out::atom(keyed(row_key, fallback), Ty::Html))
             }
             JsxKind::Fragment => {
                 if self.client.is_none() {
@@ -8630,6 +8646,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn jsx_element(&mut self, tag: &str, jsx: &Jsx, span: Span) -> Result<Out> {
+        let mut row_key = None;
         // Browsers lowercase tag names, so every tag rule matches the lowercased name
         // (docs/decisions/2026-11-08-tsx-to-php.md, "Contexts text escaping can't make safe").
         let folded_tag = tag.to_ascii_lowercase();
@@ -8765,7 +8782,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     if name == "key" && self.client.is_some() {
                         continue;
                     }
-                    let v = self.value(value)?;
+                    let mut v = self.value(value)?;
+                    // The author's key names a row, for `<Live>` (`Html::keyed`); a literal names none. It is
+                    // evaluated here, in source order, and read again around the element.
+                    if name == "key" && !matches!(value.kind, ExprKind::Str(_) | ExprKind::Num(_)) {
+                        if !is_php_variable(&v.php) {
+                            let key = self.tmp_var();
+                            v = Out::atom(format!("({key} = {})", v.php), v.ty);
+                            row_key = Some(key);
+                        } else {
+                            row_key = Some(v.php.clone());
+                        }
+                    }
                     let php = if name == "children" && !self.jsx_children_prop(&folded_tag, &v.ty, value.span) {
                         // Evaluated, and left out.
                         format!("[{}, null][1]", v.php)
@@ -8956,12 +8984,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             &compiled_attrs,
             &compiled_children,
         ) {
-            return Ok(Out::atom(folded, Ty::Html));
+            return Ok(Out::atom(keyed(row_key, folded), Ty::Html));
         }
-        Ok(Out::atom(
-            format!("\\SpacePress\\Html::element({})", args.join(", ")),
-            Ty::Html,
-        ))
+        let element = format!("\\SpacePress\\Html::element({})", args.join(", "));
+        Ok(Out::atom(keyed(row_key, element), Ty::Html))
     }
 
     /// A field inside `<form action={name}>` (`<input>`, `<textarea>`, `<select>`, `<button>`) with a
@@ -16356,6 +16382,14 @@ fn merge_static(parts: Vec<String>) -> Vec<String> {
         out.push(html_raw(&markup));
     }
     out
+}
+
+/// `php`, an element or component with the author's `key`, when it has one.
+fn keyed(key: Option<String>, php: String) -> String {
+    match key {
+        Some(key) => format!("\\SpacePress\\Html::keyed({php}, {key})"),
+        None => php,
+    }
 }
 
 /// Whether `ty` may hold rendered HTML (`JSX.Element` / `ReactNode`) or an array/tuple:

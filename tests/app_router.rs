@@ -5764,11 +5764,12 @@ fn live_rows(path: &str, more: serde_json::Value) {
     let seen = drive_live_regions(&path[1..], "live-rows.mjs", &[path]);
     let mut want = serde_json::json!({
         "errors": [],
-        "rows": { "renamed": true, "removed": true, "added": true, "left": "C,D" },
+        "rows": { "named": true, "renamed": true, "removed": true, "added": true, "left": "C,D" },
         "typed text and caret follow the record": ["for B", "for C", "B2 note"],
         "a record added above": [true, "", "for A", "for C", "A note"],
         "a focused link": "B B",
         "typed text goes with its record": ["", "BODY"],
+        "a field left after typing, and one nobody edited": ["A2", "mine"],
         "a field outside the forms": "typed",
         "a focused button": ["B Remove B", "BODY"],
         "a form that failed to send": ["B", "B"],
@@ -5792,6 +5793,25 @@ fn live_rows_follow_their_records() {
 #[test]
 fn live_rows_with_components_follow_their_records() {
     live_rows("/queue", serde_json::json!({ "an open component": ["true", "false"] }));
+}
+
+/// Rows whose form is inside a component, in a region a layout keeps while its page changes. What the
+/// visitor types is saved to the record they typed it for; a form that names no record keeps its text
+/// when its hidden field changes; text a component wrote stays; an update waits for the page of the
+/// last link clicked, still shows on it, and never takes the focus back.
+#[test]
+fn live_rows_keep_what_a_visitor_is_doing() {
+    assert_eq!(
+        drive_live_regions("panels", "live-rows.mjs", &["/panels"]),
+        serde_json::json!({
+            "errors": [],
+            "typing in a component's form": [[true, false], "mine, still,C"],
+            "a form whose hidden field follows the list": ["half a message", "note"],
+            "text a component wrote": "local time",
+            "two links clicked in turn": ["/panels/2/", "A,B,C,D"],
+            "focus moved on during an update": "hello",
+        })
+    );
 }
 
 /// `<Live>` without a literal id, or inside a client component, is a build error at the element.

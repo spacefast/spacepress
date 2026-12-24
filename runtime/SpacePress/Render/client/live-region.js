@@ -66,9 +66,13 @@ function formRecord(form) {
     .filter((el) => isOwn(form, el) && !/^_(sp_|wp)/.test(el.name))
     .map((el) => [el.name, el.getAttribute("value")]);
   const action = form.getAttribute("action");
-  const ids = pairs.filter(([name]) => NAMES_RECORD.test(name));
+  const named = pairs.filter(([name]) => /^(id|key|slug|uuid)$/.test(name));
+  const ids = named.length > 0 ? named : pairs.filter(([name]) => NAMES_RECORD.test(name));
   return {
     form,
+    row: rowKey(form),
+    action,
+    named: named.length > 0,
     exact: JSON.stringify([action, pairs]),
     about: JSON.stringify([action, ids.length > 0 ? ids : pairs.filter(([name]) => !CHANGES_WITH_IT.test(name))]),
   };
@@ -102,7 +106,7 @@ function setField(el, from, typed) {
 
 const holdField = (el) => ({ el, name: el.name, type: el.type, ...fieldState(el) });
 
-// Puts back what was typed into `el`, unless the server sent the field something new meanwhile.
+// Puts back what was typed into `el`; a field nobody edited shows what the server sent.
 function restoreField(el, from, was, reset) {
   const same = (a) => !!a && a.name === el.name && a.type === el.type;
   if (el.type === "file") {
@@ -110,7 +114,7 @@ function restoreField(el, from, was, reset) {
     return;
   }
   if (!same(from)) return;
-  const keep = same(was) && was.now !== was.served && (was.focused || was.served === fieldState(from).served);
+  const keep = same(was) && was.now !== was.served;
   if (keep || reset) setField(el, from, keep ? was.now : undefined);
 }
 
@@ -154,9 +158,17 @@ function holdForms(target) {
       }
     };
     const only = (list, about) => (list.filter((x) => x.about === about).length === 1 ? list.find((x) => x.about === about) : undefined);
+    // The author's `key` says which row a form is in, whatever the form itself carries.
+    pair((f) => (f.row === "" ? undefined : [...left].find((h) => h.form === f.form && h.row === f.row)));
     pair((f) => [...left].find((h) => h.form === f.form && h.exact === f.exact));
     pair((f) => [...left].find((h) => h.exact === f.exact));
     pair((f) => only(forms.filter((x) => !owner.has(x)), f.about) && only([...left], f.about));
+    // The region's one form for an action that names no record: a message box that carries a last id.
+    const alone = (list, f) => {
+      const same = list.filter((x) => !x.named && x.row === "" && x.action === f.action);
+      return same.length === 1 ? same[0] : undefined;
+    };
+    pair((f) => (alone(forms, f) === f && left.has(alone(held, f)) ? alone(held, f) : undefined));
 
     const served = [...answer.querySelectorAll("form")].map(formRecord);
     for (const f of forms) {
@@ -168,8 +180,7 @@ function holdForms(target) {
       if (!from || !(moved || swapped)) continue;
       const theirs = [...from.form.querySelectorAll(FIELDS)];
       [...f.form.querySelectorAll(FIELDS)].forEach((el, n) => {
-        // A component stays where it is on the page, and its fields with it.
-        if (!moved || isOwn(f.form, el)) restoreField(el, theirs[n], was?.fields[n], moved);
+        restoreField(el, theirs[n], was?.fields[n], moved);
       });
     }
     if (swapped) {
@@ -185,12 +196,22 @@ function holdForms(target) {
     }
 
     const was = held.find((h) => h.focus >= 0);
-    if (was ? about.get(was) === was.form : !address || focused.getAttribute("href") === address) return;
+    // The visitor has moved on, or nothing has moved: a row the patch moved in the page lost its focus.
+    if (document.activeElement !== focused && document.activeElement !== document.body) return;
+    const kept = was ? about.get(was) === was.form : !address || focused.getAttribute("href") === address || focused.closest("[data-wp-key]") !== null;
+    if (kept) {
+      if (focused?.isConnected && document.activeElement !== focused) {
+        focused.focus({ preventScroll: true });
+        if (range && typeof focused.selectionStart === "number") focused.setSelectionRange(...range);
+      }
+      return;
+    }
     const el = was ? about.get(was)?.elements[was.focus] : [...now.querySelectorAll("a[href]")].find((a) => a.getAttribute("href") === address);
     if (el) {
       el.focus({ preventScroll: true });
+      if (document.activeElement !== el) return void document.activeElement?.blur(); // in a closed panel
       if (range && typeof el.selectionStart === "number") el.setSelectionRange(...range);
-    } else if (document.activeElement === focused) {
+    } else if (was && document.activeElement === focused) {
       focused.blur(); // Its record left: typing or pressing Enter would act on another one.
     }
   };
@@ -255,12 +276,25 @@ function baseWpKey(el) {
   return cleaned || null;
 }
 
+// The author's `key` of the rows `el` is in, outermost last. The router's own regions aren't rows.
+function rowKey(el) {
+  let key = "";
+  for (let row = el?.closest("[data-wp-key]"); row; row = row.parentElement?.closest("[data-wp-key]")) {
+    if (!row.hasAttribute("data-wp-router-region")) key += `${baseWpKey(row)}/`;
+  }
+  return key;
+}
+
+// `Render/Ui.php` counts its components down the page, so such an id is a place, not a name.
+const isCounted = (el) => el.getAttribute("data-wp-interactive") === "spacepress/ui" && /^sp-[a-z]+-\d+$/.test(el.id);
+
 function islandIdentityKey(el, contextValue) {
-  if (el.id) return `id:${el.id}`;
+  if (el.id && !isCounted(el)) return `id:${el.id}`;
+  const row = rowKey(el.parentElement);
   const wpKey = baseWpKey(el);
-  if (wpKey) return `wp:${wpKey}`;
+  if (wpKey) return `${row}wp:${wpKey}`;
   const ns = el.getAttribute("data-wp-interactive") ?? "";
-  return `island:${el.tagName}:${ns}:${contextValue ?? ""}`;
+  return `${row}island:${el.tagName}:${ns}:${contextValue ?? ""}`;
 }
 
 // What a component's directives write: the attribute of a `data-wp-bind--x`, and `class` or `style`.
@@ -280,7 +314,8 @@ const serverNodes = (el) => [...el.childNodes].filter((n) => n.nodeType !== 8 &&
 function patchComponent(live, was, next, write) {
   if (live.nodeName !== next.nodeName) return false;
   if (next.nodeType === 3) {
-    if (write && live.nodeValue !== next.nodeValue) live.nodeValue = next.nodeValue;
+    // Text the server didn't change may be the component's own by now.
+    if (write && was?.nodeValue !== next.nodeValue && live.nodeValue !== next.nodeValue) live.nodeValue = next.nodeValue;
     return true;
   }
   if (next.hasAttribute("data-sp-react-island")) return live.getAttribute("data-sp-props") === next.getAttribute("data-sp-props");
@@ -294,11 +329,13 @@ function patchComponent(live, was, next, write) {
     });
   }
   const theirs = serverNodes(next);
-  if (next.nodeName === "TEXTAREA" || next.hasAttribute("data-wp-text") || theirs.some((n) => n.nodeName === "TEMPLATE")) return true;
+  if (next.nodeName === "TEXTAREA" || next.hasAttribute("data-wp-text")) return true;
   const mine = serverNodes(live);
+  // The component adds nodes of its own beside these: only the router can tell them apart.
+  if (theirs.some((n) => n.nodeName === "TEMPLATE") || mine.length !== theirs.length) return !!was?.isEqualNode(next);
   const before = was ? serverNodes(was) : [];
   const known = before.length === theirs.length;
-  return mine.length === theirs.length && theirs.every((n, i) =>
+  return theirs.every((n, i) =>
     patchComponent(mine[i], known && before[i].nodeName === n.nodeName ? before[i] : undefined, n, write));
 }
 
@@ -327,7 +364,7 @@ export function needsIslandHydration(target, incomingRoot) {
 function nodeKey(node) {
   if (!node || node.nodeType !== 1) return null;
   if (node.hasAttribute(FORM_ERROR)) return FORM_ERROR;
-  if (node.id) return `id:${node.id}`;
+  if (node.id && !isCounted(node)) return `id:${node.id}`;
   const liveId = node.getAttribute("data-sp-live");
   if (liveId) return `live:${liveId}`;
   const wpKey = baseWpKey(node);
@@ -345,7 +382,7 @@ function syncAttributes(current, incoming) {
   for (const attr of [...current.attributes]) {
     if (!incoming.hasAttribute(attr.name)) {
       // Preserve runtime-only markers like `data-sp-pending` when absent on server.
-      if (attr.name === "data-sp-pending") continue;
+      if (attr.name === "data-sp-pending" || (attr.name === "open" && current.tagName === "DETAILS")) continue;
       current.removeAttribute(attr.name);
     }
   }
@@ -359,29 +396,32 @@ function syncAttributes(current, incoming) {
 
 // Runs `sync` on an element's attributes, keeping a field's typed state. Whether it was such a field.
 function morphField(current, incoming, sync) {
-  // Preserve user-typed text in <textarea> when the server rendered identical default content.
+  // Preserve user-typed text in <textarea>.
   if (current.tagName === "TEXTAREA" && incoming.tagName === "TEXTAREA") {
     const prevDefault = current.defaultValue;
+    const typed = current.value !== prevDefault;
     const nextDefault = incoming.textContent ?? "";
     sync();
     if (prevDefault !== nextDefault) {
       current.defaultValue = nextDefault;
-      if (document.activeElement !== current) current.value = nextDefault;
+      if (document.activeElement !== current && !typed) current.value = nextDefault;
     }
     return true;
   }
 
-  // Preserve user-typed text / checked state in <input> unless server changed default value/checked.
+  // Preserve user-typed text / checked state in <input>.
   if (current.tagName === "INPUT" && incoming.tagName === "INPUT") {
+    const { now, served } = fieldState(current);
+    const typed = now !== served;
     const prevDefaultVal = current.getAttribute("value");
     const nextDefaultVal = incoming.getAttribute("value");
     const prevDefaultChecked = current.hasAttribute("checked");
     const nextDefaultChecked = incoming.hasAttribute("checked");
     sync();
-    if (prevDefaultVal !== nextDefaultVal && nextDefaultVal !== null && document.activeElement !== current) {
+    if (prevDefaultVal !== nextDefaultVal && nextDefaultVal !== null && document.activeElement !== current && !typed) {
       current.value = nextDefaultVal;
     }
-    if (prevDefaultChecked !== nextDefaultChecked && document.activeElement !== current) {
+    if (prevDefaultChecked !== nextDefaultChecked && document.activeElement !== current && !typed) {
       current.checked = nextDefaultChecked;
     }
     return true;
@@ -441,6 +481,14 @@ function morphChildren(currentParent, incomingParent) {
     const match = queue && queue.length > 0 ? queue.shift() : null;
 
     if (match) {
+      // Rows that left go first: moving the ones that stay would drop their focus.
+      while (cursor && cursor !== match) {
+        const cursorKey = nodeKey(cursor);
+        if (!cursorKey || cursorKey === FORM_ERROR || incomingKeyCounts.has(cursorKey)) break;
+        const next = cursor.nextSibling;
+        currentParent.removeChild(cursor);
+        cursor = next;
+      }
       if (match.tagName === incoming.tagName && match.namespaceURI === incoming.namespaceURI) {
         if (match !== cursor) {
           currentParent.insertBefore(match, cursor);
@@ -596,8 +644,15 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
 }
 
 async function apply(id, region, again) {
+  const template = document.createElement("template");
+  template.innerHTML = region;
+  const find = () => document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
+  const needsRouter = (target) => needsIslandHydration(target, template.content) || needsRedraw(target, template.content);
+  const { pathname, search } = window.location;
+  let waited = false;
   // Coordinate with in-flight form submits (client/router.js) so a stale region answer never
-  // overwrites a form submit's fresher render.
+  // overwrites a form submit's fresher render, and with a clicked link, whose page the router would
+  // drop for this one. A page that never arrives must not hold the region for good.
   for (;;) {
     if (forms.pending > 0) {
       const seen = forms.renders;
@@ -612,28 +667,27 @@ async function apply(id, region, again) {
       await forms.live;
       continue;
     }
+    const target = find();
+    if (forms.going && !waited && target && needsRouter(target)) {
+      const late = new Promise((resolve) => { setTimeout(resolve, 10_000, true); });
+      while (forms.going && !waited) waited = (await Promise.race([forms.going, late])) === true;
+      continue;
+    }
     break;
   }
 
-  const target = document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
+  const target = find();
   if (!target) return;
+  if (window.location.pathname !== pathname || window.location.search !== search) return again();
 
   forms.living = true;
   const held = holdForms(target);
   const run = (async () => {
     try {
-      const template = document.createElement("template");
-      template.innerHTML = region;
-      const redraw = needsIslandHydration(target, template.content) || needsRedraw(target, template.content);
-      if (redraw && forms.going) {
-        // A clicked link's page is loading: the router would drop it for this one.
-        const { pathname, search } = window.location;
-        await forms.going;
-        if (!target.isConnected || window.location.pathname !== pathname || window.location.search !== search) return;
-      }
+      const redraw = needsRouter(target);
       const { scrollX, scrollY } = window;
       const swapped = redraw && (await hydrateViaRouter(id, target, region));
-      const shown = swapped ? document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`) : target;
+      const shown = swapped ? find() : target;
       if (!shown) return;
       // The router goes to the address's fragment, as if the visitor had followed a link to it.
       if (swapped && window.location.hash) window.scrollTo({ left: scrollX, top: scrollY, behavior: "instant" });

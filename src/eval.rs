@@ -3325,6 +3325,24 @@ impl<'p> Evaluator<'p> {
         Ok(value)
     }
 
+    /// The `actions` and `jobs` of a `definePlugin()` get their names from its keys, so registration
+    /// doesn't ask for an export of them.
+    fn name_plugin_members(&mut self, config: &Value) {
+        let Value::Object(config) = config else { return };
+        let config = config.borrow();
+        for key in ["actions", "jobs"] {
+            let Some(Value::Object(members)) = config.get(key) else {
+                continue;
+            };
+            for member in members.borrow().values() {
+                if let Value::Action(member) | Value::Job(member) = member {
+                    self.built
+                        .retain(|b| !matches!(b, Value::Action(b) | Value::Job(b) if Rc::ptr_eq(b, member)));
+                }
+            }
+        }
+    }
+
     /// `wp.action(hook, [options,] handler)` and `wp.filter(hook, [options,] handler)` from `"spacepress/server/wp"`.
     fn wp_hook(&mut self, m: &str, args: Vec<Value>, span: Span) -> R<Value> {
         crate::builtins::check("wp", m, args.len(), crate::builtins::Phase::Evaluator, span).map_err(Ctl::Err)?;
@@ -3654,7 +3672,10 @@ impl<'p> Evaluator<'p> {
                 ),
             },
             Builtin::DefinePlugin => match arg(0) {
-                config @ Value::Object(_) => Ok(Value::Plugin(Rc::new(ActionVal::object(config, span)))),
+                config @ Value::Object(_) => {
+                    self.name_plugin_members(&config);
+                    Ok(Value::Plugin(Rc::new(ActionVal::object(config, span))))
+                }
                 _ => err_help(
                     span,
                     "definePlugin() needs `{ name, hooks?, actions?, jobs? }`",

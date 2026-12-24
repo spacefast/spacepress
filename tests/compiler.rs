@@ -4136,6 +4136,28 @@ fn a_mistake_in_an_exported_kind_is_one_error_where_it_is_written() {
     );
 }
 
+/// A plugin's own package may live in the project. Its actions and jobs are named by the keys of
+/// `definePlugin()`, so no export is asked for; one no plugin lists still needs it.
+#[test]
+fn a_local_plugin_packages_actions_and_jobs_need_no_export() {
+    let config = "import { defineConfig } from \"spacepress\";\nimport { x } from \"./sp/plugins/x/index.ts\";\nexport default defineConfig({ name: \"demo\", use: [x] });\n";
+    let plugin = "import { definePlugin, job, mutation } from \"spacepress\";\nexport const x = definePlugin({\n  name: \"x\",\n  actions: { ping: mutation({ access: \"anyone\" }, () => { return \"pong\"; }) },\n  jobs: { tick: job(async () => {}) },\n});\n";
+    let package = "{\"name\":\"x-plugin\",\"version\":\"1.0.0\"}";
+    let files = |index: &str| {
+        diagnostics_of(&[
+            ("spacepress.config.ts", config),
+            ("sp/plugins/x/index.ts", index),
+            ("sp/plugins/x/package.json", package),
+        ])
+    };
+    let found = files(plugin);
+    assert!(found.is_empty(), "{found:?}");
+    let stray = format!("{plugin}const lost = job(async () => {{}});\n");
+    let found = files(&stray);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].0.contains("`lost` is a job but isn't exported"), "{found:?}");
+}
+
 /// An app may name a kind after any type the client declares or uses, such as `hubs` for the client's
 /// internal `Hub`. The app's type keeps its name, and the client keeps its meaning. The names come from
 /// the client itself, so a type added to it is covered here without a change. The

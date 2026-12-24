@@ -330,7 +330,20 @@ isProblem( 'the create rule applies at issuance', call( 'POST', $issue, 'sub', $
 $roleless = get_userdata( $wp->userId( 'sub' ) );
 $roleless->set_role( '' );
 isProblem( 'a roleless site user cannot issue grants even in an authenticated-only bucket', call( 'POST', '/files/shared/upload', 'sub', $spec ), 403, 'forbidden' );
+// A host can give members their role for each request and store none (`user_has_cap`).
+$lent = static fn ( array $caps, array $required, array $args, \WP_User $user ): array => $user->ID === $roleless->ID ? get_role( 'author' )->capabilities + $caps : $caps;
+foreach ( array( '/files/shared/upload', $issue ) as $path ) {
+	add_filter( 'user_has_cap', $lent, 10, 4 );
+	[$status, $lent_ticket] = call( 'POST', $path, 'sub', $spec );
+	remove_filter( 'user_has_cap', $lent, 10 );
+	parse_str( (string) parse_url( $lent_ticket['url'] ?? '', PHP_URL_QUERY ), $lent_grant );
+	eq( "a member whose role the host gives per request can upload through $path", array( $status, call( 'PUT', $path, null, $raw, $lent_grant )[0] ), array( 200, 201 ) );
+}
+\SpacePress\Identity\Plugin::$accounts->suspend( $roleless->ID, true );
+isProblem( 'suspending that member stops the link', call( 'PUT', $issue, null, $raw, $lent_grant ), 403, 'suspended' );
+\SpacePress\Identity\Plugin::$accounts->suspend( $roleless->ID, false );
 $roleless->set_role( 'subscriber' );
+isProblem( 'a role stored since decides, not the one in the link', call( 'PUT', $issue, null, $raw, $lent_grant ), 403, 'forbidden' );
 isProblem( 'the filename must already be canonical', call( 'POST', $issue, 'alice', array( 'filename' => '../report.txt' ) + $spec ), 422, 'invalid_input', '/filename' );
 isProblem( 'over-limit grant', call( 'POST', $issue, 'alice', array( 'size' => 65 ) + $spec ), 413, 'payload_too_large', '/size' );
 isProblem( 'missing digest', call( 'POST', $issue, 'alice', array( 'sha256' => null ) + $spec ), 422, 'invalid_input', '/sha256' );

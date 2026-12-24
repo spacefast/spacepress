@@ -4103,9 +4103,9 @@ fn php_case(runtime: &Path, app: &Path, case: &str, args: serde_json::Value) -> 
 }
 
 /// MySQL refuses a table whose text default is longer than its VARCHAR. A LONGTEXT column, or a field
-/// kept in post meta, holds any default, so those still build.
+/// kept in post meta, holds any default, so those get no hint.
 #[test]
-fn a_table_default_longer_than_its_column_is_refused() {
+fn a_table_default_longer_than_its_column_gets_a_hint() {
     let check = |schema: &str| {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -4114,13 +4114,22 @@ fn a_table_default_longer_than_its_column_is_refused() {
         )
         .unwrap();
         let out = first().arg("check").arg(tmp.path()).output().unwrap();
-        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+        assert!(
+            out.status.success(),
+            "{schema}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
     };
-    let (ok, stderr) = check("export const a = table({ code: f.text().max(3).default(\"abcd\") });");
-    assert!(!ok);
+    let output = check("export const a = table({ code: f.text().max(3).default(\"abcd\") });");
     assert!(
-        stderr.contains("`code` defaults to \"abcd\", which is longer than its `.max(3)`"),
-        "{stderr}"
+        output.contains("spacepress.config.ts:2:")
+            && output.contains("`code` defaults to \"abcd\", which is longer than its `.max(3)`"),
+        "{output}"
     );
     for schema in [
         "export const a = table({ code: f.text().max(3).default(\"abc\") });",
@@ -4128,8 +4137,8 @@ fn a_table_default_longer_than_its_column_is_refused() {
         "export const a = table({ code: f.text().max(200).default(\"x\".repeat(201)) });",
         "export const a = collection({ title: f.text(), code: f.text().max(3).default(\"abcd\") }, { title: \"title\" });",
     ] {
-        let (ok, stderr) = check(schema);
-        assert!(ok, "{schema}\n{stderr}");
+        let output = check(schema);
+        assert!(!output.contains("is longer than its"), "{schema}\n{output}");
     }
 }
 

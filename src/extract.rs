@@ -982,7 +982,8 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         // An adopted table is never created or altered, so its columns keep their own defaults.
         if c.kind == StorageKind::Table && coll.existing_table.is_none() {
             for (name, b) in &c.columns {
-                default_fits(name, b, &coll.columns[name])?;
+                out.hints
+                    .extend(default_too_long(name, b, &coll.columns[name], &ev.program().root));
             }
         }
         coll.label = opts.label;
@@ -3928,20 +3929,20 @@ fn check_value(name: &str, b: &ColBuilder, v: &Value) -> Result<Json> {
     })
 }
 
-/// Refuses a default longer than the VARCHAR its table column becomes: MySQL refuses the whole table.
-fn default_fits(name: &str, b: &ColBuilder, col: &Column) -> Result<()> {
+/// The hint for a default longer than the VARCHAR its table column becomes. SQLite takes it; MySQL refuses the
+/// whole table.
+fn default_too_long(name: &str, b: &ColBuilder, col: &Column, root: &std::path::Path) -> Option<String> {
     let (Some(DefaultKind::Value(Json::String(text))), Some(max)) = (&col.default, col.rules.max) else {
-        return Ok(());
+        return None;
     };
     // A column with a larger `.max()` is LONGTEXT, which holds any default.
     if !col.ty.is_stringy() || max > MAX_UNIQUE_TEXT || text.chars().count() as f64 <= max {
-        return Ok(());
+        return None;
     }
-    Err(Diag::new(
-        b.span_of("default"),
-        format!("`{name}` defaults to {text:?}, which is longer than its `.max({max})`"),
-    )
-    .help("shorten the default or raise `.max()`; MySQL can't create the table with it"))
+    let (file, line, column) = crate::diag::position(b.span_of("default"), root).unwrap_or_default();
+    Some(format!(
+        "{file}:{line}:{column}: `{name}` defaults to {text:?}, which is longer than its `.max({max})`. MySQL can't create the table with it; shorten the default or raise `.max()`"
+    ))
 }
 
 /// `YYYY-MM-DD` naming a real calendar day (the runtime's date codec).

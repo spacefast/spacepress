@@ -123,8 +123,9 @@ title: Grid example
 <!-- /wp:paragraph --></div>
 <!-- /wp:group -->
 `);
+  // On a hosted site, the editor's bar also has the version history.
   const { url, users, browser } = await serveApp(t, app,
-    "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
+    "<?php $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = 'build-A'; add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
 
   async function visit(name) {
     const page = await browser.newPage();
@@ -171,6 +172,8 @@ title: Grid example
   const placement = host.getByRole('button', { name: 'Block placement', exact: true });
   const action = (name) => host.getByRole('button', { name, exact: true });
   const focus = action('Focus section');
+  await expect(host.getByRole('button', { name: 'Spacefast version history', exact: true })).toHaveCount(1);
+  await expect(focus).toHaveCount(1);
   await expect(focus).toHaveAttribute('aria-pressed', 'false');
   await focus.click();
   await expect(canvas.locator('.slide:visible')).toHaveText(['Mission']);

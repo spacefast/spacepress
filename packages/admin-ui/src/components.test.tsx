@@ -354,6 +354,30 @@ describe("@spacepress/admin-ui components", () => {
     expect(changes).toEqual([local.toISOString()]);
   });
 
+  test("a time the day skips is announced from the time field", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <Fields fields={NOTES.columns} values={{ publishedAt: "2026-03-08T17:00:00Z" }} onChange={() => {}} />
+      </AdminClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /Published At/ }));
+    const time = await screen.findByLabelText("Time");
+    expect(time).not.toHaveAttribute("aria-invalid");
+    // What a clock reads when 02:30 falls in the hour skipped in spring, in any test time zone.
+    const clock = jest.spyOn(Date.prototype, "toTimeString").mockReturnValue("03:30:00 GMT-0400");
+    try {
+      fireEvent.change(time, { target: { value: "02:30:00" } });
+      expect(screen.getByRole("alert")).toHaveTextContent("exists on this day");
+      expect(time).toHaveAttribute("aria-invalid", "true");
+      expect(time).toHaveAccessibleDescription(expect.stringContaining("Choose a time that exists on this day."));
+      expect(time).toHaveAccessibleDescription(expect.stringContaining(Intl.DateTimeFormat().resolvedOptions().timeZone));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test("editing minutes keeps the saved occurrence of a repeated local hour", async () => {
     // With TZ=America/New_York, this is the second 01:30 after the clocks fall back.
     const saved = "2017-11-05T06:30:00.123Z";
@@ -584,11 +608,14 @@ describe("@spacepress/admin-ui components", () => {
     await user.type(slug, "!");
     expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("single hyphens");
+    expect(slug).toHaveAccessibleDescription(expect.stringContaining("Short identifier"));
+    expect(slug).toHaveAccessibleDescription(expect.stringContaining("single hyphens"));
     expect(save).toBeDisabled();
     expect(states.at(-1)).toMatchObject({ valid: false, dirty: true });
     await expect(states.at(-1)?.save()).rejects.toThrow("Fix errors");
     await user.click(screen.getByRole("button", { name: "Use Title" }));
     expect(slug).toHaveValue("cafe-by-the-river");
+    expect(slug).toHaveAccessibleDescription("Short identifier");
     expect(states.at(-1)).toMatchObject({ valid: true });
     await user.click(save);
     await waitFor(() => expect(sent).toEqual([
@@ -817,6 +844,7 @@ describe("@spacepress/admin-ui components", () => {
     await user.clear(jsonBox);
     await user.type(jsonBox, "not json");
     expect(screen.getByRole("alert")).toHaveTextContent("Enter valid JSON");
+    expect(jsonBox).toHaveAccessibleDescription("JSON value Enter valid JSON before saving.");
     expect(states[states.length - 1]?.valid).toBe(false);
     expect(states[states.length - 1]?.dirty).toBe(true);
     expect(submitBtn).toBeDisabled();

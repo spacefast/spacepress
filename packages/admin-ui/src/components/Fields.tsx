@@ -465,6 +465,7 @@ function JsonField({
   disabled: boolean;
   path: string;
 }) {
+  const id = useId();
   const validation = useContext(EditingState)?.validation;
   const serialized = useMemo(() => JSON.stringify(value ?? null), [value]);
   const [accepted, setAccepted] = useState(() => ({
@@ -485,6 +486,7 @@ function JsonField({
         value={source}
         disabled={disabled}
         aria-invalid={invalid}
+        aria-describedby={invalid ? `${id}-help ${id}-error` : `${id}-help`}
         ref={(element) =>
           element?.setCustomValidity(invalid ? "Enter valid JSON before saving." : "")
         }
@@ -504,11 +506,11 @@ function JsonField({
         }}
       />
       {invalid ? (
-        <span role="alert" className="sp-ui-field-error">
+        <span id={`${id}-error`} role="alert" className="sp-ui-field-error">
           Enter valid JSON before saving.
         </span>
       ) : null}
-      <Field.Description className="sp-ui-help">{column.help || "JSON value"}</Field.Description>
+      <Field.Description id={`${id}-help`} className="sp-ui-help">{column.help || "JSON value"}</Field.Description>
     </Field.Root>
   );
 }
@@ -579,6 +581,7 @@ function SlugField({
   disabled: boolean;
   onChange: (value: string | null) => void;
 }) {
+  const errorId = useId();
   const validation = useContext(EditingState)?.validation;
   const draft = validation?.drafts.get(path);
   const strict = column.type === "slug";
@@ -608,6 +611,7 @@ function SlugField({
         required={column.required}
         maxLength={strict ? 200 : undefined}
         aria-invalid={draft !== undefined}
+        aria-describedby={draft !== undefined ? errorId : undefined}
         placeholder={source ? `Generated from ${source.label} on save` : undefined}
         onValueChange={change}
         suffix={
@@ -623,7 +627,7 @@ function SlugField({
         }
       />
       {draft !== undefined && (
-        <span role="alert" className="sp-ui-field-error">
+        <span id={errorId} role="alert" className="sp-ui-field-error">
           {draft === "" ? "Enter a slug." : "Use lowercase letters, numbers and single hyphens."}
         </span>
       )}

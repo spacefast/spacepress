@@ -104,13 +104,15 @@ export function DateTimeField({
             label="Time"
             description={display.resolvedOptions().timeZone}
             value={time}
+            aria-invalid={invalid || undefined}
+            aria-describedby={invalid ? `${id}-error` : undefined}
             onValueChange={setTime}
             onKeyDown={(event) => {
               if (event.key === "Enter") event.preventDefault();
             }}
           />
           {invalid && (
-            <span role="alert" className="sp-ui-field-error">
+            <span id={`${id}-error`} role="alert" className="sp-ui-field-error">
               Choose a time that exists on this day.
             </span>
           )}

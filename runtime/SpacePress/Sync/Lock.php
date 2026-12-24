@@ -20,7 +20,7 @@ final class Lock {
 	public static function fresh( string $collection, int|string $pk ): bool {
 		$queries    = self::row_queries( $collection );
 		$connection = Plugin::instance()->connection();
-		$locked     = array_map( static fn ( string $sql ): array => $connection->run( "$sql FOR UPDATE", array( $pk ) ), $queries );
+		$locked     = array_map( static fn ( string $sql ): array => $connection->run_shared( "$sql FOR UPDATE", array( $pk ) ), $queries );
 		$snapshot   = array_map( static fn ( string $sql ): array => $connection->run( $sql, array( $pk ) ), $queries );
 
 		return $locked === $snapshot;
@@ -31,19 +31,19 @@ final class Lock {
 		$spec       = db()->schema()->collection( $collection );
 		$connection = Plugin::instance()->connection();
 		foreach ( self::row_queries( $collection ) as $sql ) {
-			$connection->run( "$sql FOR UPDATE", array( $pk ) );
+			$connection->run_shared( "$sql FOR UPDATE", array( $pk ) );
 		}
 		if ( $spec['taxonomy'] ?? false ) {
 			$meta = $connection->wpdb()->termmeta;
-			$uid  = $connection->run( "SELECT meta_value FROM `$meta` WHERE term_id = ? AND meta_key = ? FOR UPDATE", array( $pk, \SpacePress\Wp\WpPostStore::UID_META ) )[0]['meta_value'] ?? null;
+			$uid  = $connection->run_shared( "SELECT meta_value FROM `$meta` WHERE term_id = ? AND meta_key = ? FOR UPDATE", array( $pk, \SpacePress\Wp\WpPostStore::UID_META ) )[0]['meta_value'] ?? null;
 			return null === $uid || '' === $uid ? null : (string) $uid;
 		}
 		if ( Trash::postBacked( $spec ) ) {
 			$meta = $connection->wpdb()->postmeta;
-			$uid  = $connection->run( "SELECT meta_value FROM `$meta` WHERE post_id = ? AND meta_key = ? FOR UPDATE", array( $pk, \SpacePress\Wp\WpPostStore::UID_META ) )[0]['meta_value'] ?? null;
+			$uid  = $connection->run_shared( "SELECT meta_value FROM `$meta` WHERE post_id = ? AND meta_key = ? FOR UPDATE", array( $pk, \SpacePress\Wp\WpPostStore::UID_META ) )[0]['meta_value'] ?? null;
 		} else {
 			$quote = db()->store()->dialect()->quote( ... );
-			$uid   = $connection->run(
+			$uid   = $connection->run_shared(
 				'SELECT ' . $quote( 'uid' ) . ' AS uid FROM ' . db()->store()->source( $collection )->table
 				. ' WHERE ' . $quote( $spec['primaryKey'] ) . ' = ? FOR UPDATE',
 				array( $pk )

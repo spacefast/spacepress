@@ -181,8 +181,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		$viewer = CoreAccess::viewer();
 		$posts  = $GLOBALS['wpdb']->posts;
 		$index  = '';
-		// The index knows no excluded words (`-word`): with one, WordPress's search answers alone.
-		$asks = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && 1 !== preg_match( '/(?:^|[\s",+])-[^\s",+]/', $request['search'] ) && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
+		$asks = null !== $viewer && is_string( $request['search'] ) && '' !== $request['search'] && null === $this->plugin->unavailable() && \SpacePress\Extensions::constraintReadsSafe();
 		foreach ( $asks ? $this->native : array() as $type => $kind ) {
 			try {
 				if ( KindUrls::patternReadable( $this->plugin->schema->collection( $kind ), $viewer ) ) {
@@ -197,16 +196,21 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		if ( '' === $index ) {
 			return $search();
 		}
-		// WordPress's caches don't see the index change. The token is this request's: a search inside it has its own.
+		// WordPress's caches don't see the index change. Only for this request: a search inside it is on its own.
 		$token  = SpacePressQuery::token();
-		$args   = static fn ( mixed $args ): mixed => array( 'sp_index' => $token, 'cache_results' => false ) + (array) $args; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- Two flags.
+		$args   = static fn ( mixed $args, mixed $asked = null ): mixed => $asked !== $request ? $args : array( 'sp_index' => $token, 'cache_results' => false ) + (array) $args; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- Two flags.
 		$locked = is_user_logged_in() ? '' : " AND ($posts.post_password = '') ";
-		$either = static fn ( mixed $words, mixed $query ): mixed => $token === $query->get( 'sp_index' ) && is_string( $words ) && str_starts_with( $words, ' AND (' ) && str_ends_with( $words, $locked )
+		// The index knows no excluded words (`-word`): with one, WordPress's search answers alone.
+		$without = static function ( mixed $query ): bool {
+			$prefix = (string) apply_filters( 'wp_query_search_exclusion_prefix', '-' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's, as it parses the words.
+			return '' !== $prefix && array_any( (array) $query->get( 'search_terms' ), static fn ( mixed $term ): bool => str_starts_with( (string) $term, $prefix ) );
+		};
+		$either  = static fn ( mixed $words, mixed $query ): mixed => $token === $query->get( 'sp_index' ) && is_string( $words ) && str_starts_with( $words, ' AND (' ) && str_ends_with( $words, $locked ) && ! $without( $query )
 			? ' AND (' . substr( $words, 5, strlen( $words ) - 5 - strlen( $locked ) ) . "$index)$locked"
 			: $words;
 
 		// `posts_search` first: on WordPress's own text.
-		return Hooks::with( 'rest_post_search_query', $args, PHP_INT_MAX, 1, static fn (): array => Hooks::with( 'posts_search', $either, PHP_INT_MIN, 2, $search ) );
+		return Hooks::with( 'rest_post_search_query', $args, PHP_INT_MAX, 2, static fn (): array => Hooks::with( 'posts_search', $either, PHP_INT_MIN, 2, $search ) );
 	}
 
 	/** Published items, narrowed by core's `include` and `exclude`. */

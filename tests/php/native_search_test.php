@@ -52,7 +52,11 @@ foreach ( array( null, 'sub', 'au' ) as $who ) {
 eq( 'an editor finds what they may read', array( $search( 'ed', 'payroll' ), $search( 'ed', 'acquisition' ) ), array( $found( 'Staff notes' ), $found( 'Hidden by app' ) ) );
 eq( 'several words can be anywhere in one post', array( $search( null, 'marmot meadow' ), $search( null, 'field meadow' ), $search( null, 'meadow burrow' ) ), array( $found( 'By its field' ), $found( 'By its field' ), $found() ) );
 // The index knows no excluded words, so WordPress's search answers alone.
-eq( 'an excluded word stays excluded', array( $search( null, 'marmot -title' ), $search( null, 'marmot -both' ), $search( null, 'field -meadow' ) ), array( $found( 'Marmot in both', 'Marmot page' ), $found( 'Marmot title', 'Marmot page' ), $found( 'By its field', 'Page by its field' ) ) );
+eq( 'an excluded word stays excluded', array( $search( null, 'marmot -title' ), $search( null, 'marmot -both' ), $search( null, 'marmot \\-both' ) ), array( $found( 'Marmot in both', 'Marmot page' ), $found( 'Marmot title', 'Marmot page' ), $found( 'Marmot title', 'Marmot page' ) ) );
+$prefix = static fn (): string => '!';
+add_filter( 'wp_query_search_exclusion_prefix', $prefix );
+eq( 'also with the prefix a site chose', $search( null, 'marmot !both' ), $found( 'Marmot title', 'Marmot page' ) );
+remove_filter( 'wp_query_search_exclusion_prefix', $prefix );
 eq( 'a hyphen inside a word excludes nothing', $search( null, 'marmot-meadow' ), $found( 'By its field' ) );
 eq( 'a type and a status still count', array( $search( null, 'marmot', array( 'subtype' => 'page' ) ), $search( null, 'marmot', array( 'subtype' => 'post' ) ) ), array( $found( 'Marmot page' ), $found( 'Marmot title', 'Marmot in both', 'By its field' ) ) );
 $pages = array( $search( null, 'marmot', array( 'per_page' => 3 ) ), $search( null, 'marmot', array( 'per_page' => 3, 'page' => 2 ) ) );
@@ -72,14 +76,14 @@ $inner  = null;
 $nested = static function ( string $where ) use ( &$inner, $search ): string {
 	if ( null === $inner ) {
 		$inner = array();
-		$inner = $search( null, 'both' );
+		$inner = array( $search( null, 'both' ), $search( null, 'marmot -both' ) );
 	}
 	return $where;
 };
 add_filter( 'posts_where', $nested );
 $outer = $search( null, 'marmot' );
 remove_filter( 'posts_where', $nested );
-eq( 'a search inside a search finds its own words only', array( $inner, $outer ), array( $found( 'Marmot in both' ), $found( ...$common ) ) );
+eq( 'a search inside a search finds its own words only', array( $inner, $outer ), array( array( $found( 'Marmot in both' ), $found( 'Marmot title', 'Marmot page' ) ), $found( ...$common ) ) );
 $none = static fn (): mixed => null;
 add_filter( 'posts_search', $none, PHP_INT_MIN );
 check( 'a plugin may return nothing for the words', is_array( $search( null, 'marmot' )[0] ) );

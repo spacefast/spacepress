@@ -756,6 +756,7 @@ try {
 	[, , $cache_sql] = wpCaptureSql(
 		static function () use ( $post_id ): void {
 			RenderCache::written( 'update', 'posts', array( 'id' => $post_id ), null );
+			Purges::flush(); // The lookup runs after the commit.
 			RenderCache::itemUrls( 'posts', $post_id );
 		},
 		static fn ( string $sql ): bool => str_contains( $sql, 'sp__app_reads' ) && str_starts_with( $sql, 'SELECT DISTINCT' )

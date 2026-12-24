@@ -17,6 +17,14 @@ function Tag({ title }: { title: Mark }) {
 function Info({ info }: { info: { label: Mark; summary: string } }) {
   return <p><b>{info.label}</b>{info.summary}</p>;
 }
+type Row = { title: Mark; text: string };
+const CARD = { title: "Sale", text: "Card row words" };
+const ROW: Row = CARD as Row;
+const PATH: `No. ${string}` = "No. 7";
+const PAIR: [{ label: string }, { label: string }, { label: string }] = [{ label: "First" }, { label: "Second" }, { label: "Third" }];
+function Chip(props: { label: "New"; title: string } | { label: "Sale"; title: string }) {
+  return <b>{props.label} {props.title}</b>;
+}
 export function Shelf() {
   return (
     <section>
@@ -28,6 +36,11 @@ export function Shelf() {
       <ul>{PLAIN.map((row) => <li>{row.title}</li>)}</ul>
       <Badges items={[{ label: "New", text: "Badge words" }]} />
       <Notes items={[{ label: "Note words" }]} />
+      <p><b>{ROW.title}</b>{ROW.text}</p>
+      <p>{PATH}</p>
+      <Tag title={CARD.title as Mark} />
+      <Chip label="New" title="Chip words" />
+      <ul>{PAIR.map((item) => <li>{item.label}</li>)}</ul>
       <Info info={{ label: "New", summary: "Info words" }} />
     </section>
   );

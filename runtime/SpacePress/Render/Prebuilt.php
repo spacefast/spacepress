@@ -1046,8 +1046,9 @@ final class Prebuilt {
 	private static function sweep( ?string $keep ): void {
 		$root = self::root();
 		foreach ( is_dir( $root ) ? (array) scandir( $root ) : array() as $entry ) {
-			if ( '.' !== $entry && '..' !== $entry && preg_match( '/^[0-9a-f]{16}$/', (string) $entry ) === 1 && $root . '/' . $entry !== $keep ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				\SpacePress\Wp\NginxStatic::removeTree( $root . '/' . $entry );
+			$dir = $root . '/' . $entry;
+			if ( 1 === preg_match( '/^[0-9a-f]{16}$/', (string) $entry ) && $dir !== $keep && ! is_link( $dir ) && is_dir( $dir ) ) {
+				\SpacePress\Wp\NginxStatic::removeTree( $dir );
 			}
 		}
 	}

@@ -8,6 +8,8 @@ use indexmap::{IndexMap, IndexSet};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+mod uses;
+
 /// How compiled code names a file as the owner of a field. A route id never holds a colon.
 const OWNER: &str = "file:";
 
@@ -19,6 +21,23 @@ pub struct Components {
     pub reads: HashMap<u32, Vec<Read>>,
     /// The names of those texts in their objects.
     pub names: HashSet<String>,
+    modules: HashMap<usize, Module>,
+    types: uses::Types,
+    /// Constants whose properties are objects.
+    tables: HashSet<String>,
+    /// Texts that a type may not let anyone change.
+    fixed: HashSet<FieldRef>,
+    /// By page or layout, the texts its code uses where a render does not tell.
+    used: HashMap<String, BTreeSet<FieldRef>>,
+}
+
+/// A module of the app, as far as its use of texts goes.
+#[derive(Debug, Clone)]
+struct Module {
+    file: Option<String>,
+    imports: Vec<usize>,
+    /// None for one that runs in the browser or is JavaScript: its texts are those in the code.
+    reads: Option<uses::Reads>,
 }
 
 #[derive(Debug, Clone)]
@@ -34,10 +53,14 @@ pub struct ComponentFile {
     shown_on: Vec<(BTreeSet<String>, BTreeSet<String>)>,
     /// Fields that pages without one fixed address can show too.
     elsewhere: BTreeSet<usize>,
+    /// The fixed paths whose code uses a field where a render does not tell.
+    used_on: HashMap<usize, BTreeSet<String>>,
+    /// The name of each field that is a property of an object, by key.
+    names: HashMap<String, String>,
 }
 
 impl ComponentFile {
-    fn new(file_id: u32, file: &str, extracted: ExtractedSource) -> Option<Self> {
+    fn new(file_id: u32, file: &str, extracted: ExtractedSource, names: HashMap<String, String>) -> Option<Self> {
         (!extracted.fields.is_empty()).then(|| Self {
             file_id,
             owner: format!("{OWNER}{file}"),
@@ -46,24 +69,112 @@ impl ComponentFile {
             fields: extracted.fields,
             shared: false,
             elsewhere: BTreeSet::new(),
+            used_on: HashMap::new(),
+            names,
         })
     }
 }
 
 impl Components {
-    /// Adds a server file of the app. `listed`: an open page imports it, so its text can be edited.
-    pub fn add(&mut self, file_id: u32, file: &str, source: &str, listed: bool) {
-        let (extracted, found) = extract(file, source);
-        if !found.reads.is_empty() {
-            self.reads.insert(file_id, found.reads);
+    /// Adds a module of the app. `file`: its path below the source root, for one that runs on the server.
+    /// `listed`: an open page imports it, so its text can be edited.
+    pub fn add(
+        &mut self,
+        (id, file_id): (usize, u32),
+        path: &str,
+        file: Option<&str>,
+        source: &str,
+        imports: Vec<usize>,
+        listed: bool,
+    ) {
+        let alloc = Allocator::default();
+        let parsed = Parser::new(&alloc, source, source_type(path)).parse();
+        self.types.read(&parsed.program);
+        let reads = file.map(|file| {
+            let (extracted, found) = extract(file, source);
+            let reads = uses::Reads::of(&parsed.program, &found.reads);
+            if !found.reads.is_empty() {
+                self.reads.insert(file_id, found.reads);
+            }
+            if listed
+                && is_component_path(file)
+                && let Some(component) = ComponentFile::new(file_id, file, extracted, found.names)
+            {
+                self.names.extend(component.names.values().cloned());
+                self.tables.extend(found.tables);
+                self.files.insert(file.to_owned(), component);
+            }
+            reads
+        });
+        let file = file.map(str::to_owned);
+        self.modules.insert(id, Module { file, imports, reads });
+    }
+
+    /// Adds a JavaScript module.
+    pub fn add_script(&mut self, id: usize, imports: Vec<usize>) {
+        let module = Module {
+            file: None,
+            imports,
+            reads: None,
+        };
+        self.modules.insert(id, module);
+    }
+
+    /// Once every module is there: which texts have to stay as they are, and which of them the code of
+    /// each of these pages and layouts uses.
+    pub fn finish(&mut self, views: impl Iterator<Item = (String, usize)>) {
+        self.files.sort_keys();
+        for (index, file) in self.files.values().enumerate() {
+            let fixed = file
+                .fields
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| self.types.fix(field));
+            self.fixed.extend(fixed.map(|(at, _)| (index, at)));
         }
-        if listed
-            && is_component_path(file)
-            && let Some(component) = ComponentFile::new(file_id, file, extracted)
-        {
-            self.names.extend(found.names);
-            self.files.insert(file.to_owned(), component);
+        self.used = views.map(|(view, id)| (view, self.used_by(id))).collect();
+    }
+
+    fn tree(&self, id: usize) -> HashSet<usize> {
+        let (mut seen, mut pending) = (HashSet::new(), vec![id]);
+        while let Some(id) = pending.pop() {
+            if seen.insert(id) {
+                pending.extend(self.modules.get(&id).into_iter().flat_map(|module| &module.imports));
+            }
         }
+        seen
+    }
+
+    fn text_file(&self, id: usize) -> Option<(usize, &ComponentFile)> {
+        let (index, _, file) = self.files.get_full(self.modules.get(&id)?.file.as_ref()?)?;
+        Some((index, file))
+    }
+
+    fn used_by(&self, id: usize) -> BTreeSet<FieldRef> {
+        let tree = self.tree(id);
+        let mut names = HashSet::new();
+        // One file can hand an object to another, so a read of any property can be one of any object.
+        let mut any = false;
+        let mut used = BTreeSet::new();
+        for (id, module) in tree.iter().filter_map(|id| Some((id, self.modules.get(id)?))) {
+            if let Some(reads) = &module.reads {
+                names.extend(reads.names());
+                any |= reads.any(&self.tables);
+            } else {
+                for (index, file) in self.tree(*id).into_iter().filter_map(|id| self.text_file(id)) {
+                    used.extend((0..file.fields.len()).map(|at| (index, at)));
+                }
+            }
+        }
+        for (index, file) in tree.iter().filter_map(|id| self.text_file(*id)) {
+            for (at, field) in file.fields.iter().enumerate() {
+                let name = file.names.get(&field.key);
+                if name.is_some_and(|name| any || names.contains(name.as_str())) {
+                    used.insert((index, at));
+                }
+            }
+        }
+        used
     }
 }
 
@@ -116,7 +227,9 @@ type Read = ((u32, u32), bool);
 #[derive(Default)]
 struct Copy {
     reads: Vec<Read>,
-    names: HashSet<String>,
+    /// The name of each text by the key of its field.
+    names: HashMap<String, String>,
+    tables: HashSet<String>,
 }
 
 fn extract(file: &str, source: &str) -> (ExtractedSource, Copy) {
@@ -147,6 +260,18 @@ fn extract(file: &str, source: &str) -> (ExtractedSource, Copy) {
         walk.fields.fields.clear();
     } else {
         walk.fields.uses.visit_program(program);
+        // Another file can read an exported list, and would show the one in the code.
+        for stmt in &program.body {
+            if let a::Statement::ExportDeclaration(export) = stmt
+                && let a::Declaration::VariableDeclaration(decl) = &export.declaration
+            {
+                for d in &decl.declarations {
+                    if let a::BindingPattern::BindingIdentifier(id) = &d.id {
+                        *walk.fields.uses.reads.entry(id.name.to_string()).or_default() += 1;
+                    }
+                }
+            }
+        }
         let constants = || {
             program.body.iter().filter_map(|stmt| match stmt {
                 a::Statement::VariableDeclaration(decl) => Some(&**decl),
@@ -169,6 +294,12 @@ fn extract(file: &str, source: &str) -> (ExtractedSource, Copy) {
                     && let a::Expression::ObjectExpression(object) = init.get_inner_expression()
                 {
                     walk.copy_object(object);
+                    if object.properties.iter().all(|property| {
+                        matches!(property, a::ObjectPropertyKind::ObjectProperty(p)
+                            if matches!(p.value.get_inner_expression(), a::Expression::ObjectExpression(_)))
+                    }) {
+                        walk.copy.tables.insert(id.name.to_string());
+                    }
                 }
             }
         }
@@ -242,12 +373,12 @@ impl Walk {
             match &p.value {
                 a::Expression::StringLiteral(literal) => {
                     let name = p.key.static_name().and_then(|name| name.as_str().map(str::to_owned));
-                    self.copy.names.extend(name.clone());
-                    let label = name.and_then(|name| self.labels.get(&name).cloned());
+                    let label = name.as_ref().and_then(|name| self.labels.get(name).cloned());
                     // The compiler gives the object the literal's span, not a JSX expression.
                     self.push("copy", label.unwrap_or_else(|| "Text".into()), literal, true);
                     if let Some(field) = self.fields.fields.last_mut() {
                         field.prop = false;
+                        self.copy.names.extend(name.map(|name| (field.key.clone(), name)));
                     }
                 }
                 value => {
@@ -491,12 +622,24 @@ pub fn settle(
     texts: &HashMap<String, HashSet<FieldRef>>,
     calls: &HashMap<String, HashSet<String>>,
 ) {
+    let fixed = std::mem::take(&mut app.editable_components.fixed);
+    let used = std::mem::take(&mut app.editable_components.used);
+    let used_by = |files: Vec<&String>| -> BTreeSet<FieldRef> {
+        let used = files.into_iter().filter_map(|file| used.get(file)).flatten();
+        used.filter(|text| !fixed.contains(text)).copied().collect()
+    };
     let component = |file: &str| app.files.get(file).and_then(|f| f.component.as_deref());
     let reach = |roots: Vec<&str>| -> BTreeSet<FieldRef> {
         let (mut seen, mut pending, mut found) = (HashSet::new(), roots, BTreeSet::new());
         while let Some(name) = pending.pop() {
             if seen.insert(name) {
-                found.extend(texts.get(name).into_iter().flatten().copied());
+                found.extend(
+                    texts
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .filter(|text| !fixed.contains(text)),
+                );
                 pending.extend(calls.get(name).into_iter().flatten().map(String::as_str));
             }
         }
@@ -512,31 +655,35 @@ pub fn settle(
     let mut bodies: HashMap<String, BTreeSet<FieldRef>> = HashMap::new();
     for route in app.routes.iter().chain(&app.not_found).chain(&app.login) {
         let parts = route.layouts.iter().chain(&route.page).chain(&route.error);
-        let found = reach(parts.filter_map(|file| component(file)).collect());
+        let mut found = reach(parts.clone().filter_map(|file| component(file)).collect());
+        found.extend(used_by(parts.collect()));
         count(&found);
         let guarded = route
             .layouts
             .iter()
             .chain(&route.page)
             .any(|file| app.files.get(file).is_some_and(|f| f.guard.is_some()));
-        for (file, field) in reach(
-            route
-                .layouts
-                .iter()
-                .chain(&route.page)
-                .filter_map(|f| component(f))
-                .collect(),
-        ) {
+        let parts = route.layouts.iter().chain(&route.page);
+        let used = used_by(parts.clone().collect());
+        let mut found = reach(parts.filter_map(|f| component(f)).collect());
+        found.extend(&used);
+        for (file, field) in found {
+            let unseen = used.contains(&(file, field));
             let file = &mut files[file];
             let (open, closed) = &mut file.shown_on[field];
             // A pattern such as `/team/:id` is no address to name.
             if route.is_literal() && route.page.is_some() {
                 if guarded { closed } else { open }.insert(route.pattern.clone());
+                if unseen {
+                    file.used_on.entry(field).or_default().insert(route.pattern.clone());
+                }
             } else {
                 file.elsewhere.insert(field);
             }
         }
-        for (file, field) in reach(route.error.iter().filter_map(|f| component(f)).collect()) {
+        let mut found = reach(route.error.iter().filter_map(|f| component(f)).collect());
+        found.extend(used_by(route.error.iter().collect()));
+        for (file, field) in found {
             files[file].elsewhere.insert(field);
         }
         if app.editable_tsx.get(&route.id).is_some_and(|page| page.open) {
@@ -547,7 +694,8 @@ pub fn settle(
     // Every ordinary WordPress page has this layout around it.
     if let Some(layout) = &app.page_layout {
         let parts = layout.layouts.iter().chain(&layout.error);
-        let found = reach(parts.filter_map(|file| component(file)).collect());
+        let mut found = reach(parts.clone().filter_map(|file| component(file)).collect());
+        found.extend(used_by(parts.collect()));
         count(&found);
         for (file, field) in found {
             files[file].elsewhere.insert(field);
@@ -597,6 +745,9 @@ impl Components {
                 }
                 if file.elsewhere.contains(&at) {
                     spec["more"] = Value::Bool(true);
+                }
+                if let Some(paths) = file.used_on.get(&at) {
+                    spec["usedOn"] = paths.iter().cloned().collect();
                 }
                 spec["on"] = sets.insert_full(shown_on).0.into();
                 fields.insert(field.key.clone(), spec);

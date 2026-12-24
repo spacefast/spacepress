@@ -1154,6 +1154,8 @@ final class EditableTsx {
 			if ( ! empty( $entry['overrides'] ) && self::incorporated( $page, $entry ) && get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'] ) {
 				\SpacePress\Render\Prebuilt::forget_builds();
 				update_post_meta( $entry['post'], '_sp_tsx_published', $entry['save'] );
+				// A page rendered in the meantime still had the edit.
+				\SpacePress\Render\Prebuilt::forget_builds();
 			}
 		}
 	}

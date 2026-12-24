@@ -1609,16 +1609,24 @@ fn component_text(
         return components;
     }
     for module in &program.modules {
-        if !module.dynamic
-            && !module.is_browser_component()
-            && let Ok(file) = module.path.strip_prefix(&root)
-            && let Some(source) = crate::diag::file_source(module.file)
-        {
-            let file = file.to_string_lossy().replace('\\', "/");
-            components.add(module.file, &file, &source, seen.contains(&module.id));
-        }
+        let imports = imports.remove(&module.id).unwrap_or_default();
+        let source = crate::diag::file_source(module.file).filter(|_| !module.dynamic);
+        let Some(source) = source else {
+            components.add_script(module.id, imports);
+            continue;
+        };
+        let file = module.path.strip_prefix(&root).ok();
+        let file = file.map(|file| file.to_string_lossy().replace('\\', "/"));
+        components.add(
+            (module.id, module.file),
+            &module.path.to_string_lossy(),
+            file.as_deref().filter(|_| !module.is_browser_component()),
+            &source,
+            imports,
+            seen.contains(&module.id),
+        );
     }
-    components.files.sort_keys();
+    components.finish(program.app_files.iter().cloned());
     components
 }
 

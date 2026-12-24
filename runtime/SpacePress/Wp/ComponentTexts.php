@@ -992,15 +992,14 @@ trait ComponentTexts {
 				continue;
 			}
 			$spec                      = $this->files[ $file ];
-			$out['tsxFields'][ $name ] = array_diff_key( $field, array_flip( array( 'default', 'prop', 'on', 'more' ) ) )
+			$out['tsxFields'][ $name ] = array_diff_key( $field, array_flip( array( 'default', 'prop', 'on', 'more', 'usedOn' ) ) )
 				+ ( 'list' === $field['kind'] ? array( 'minItems' => 1 ) : array() )
 				+ array( 'file' => $file );
 			if ( $spec['shared'] ) {
 				$out['tsxFields'][ $name ] += array(
 					'sharedName' => $spec['name'],
-					'sharedWith' => $this->shared_with( $spec, $field, $name, $this->pages[ $route ]['path'] ),
 					'record'     => $this->entry( self::FILE . $file )['post'],
-				) + ( empty( $field['more'] ) && array() === $this->closed( $spec, $field ) ? array() : array( 'sharedMore' => true ) );
+				) + $this->shared_with( $spec, $field, $name, $this->pages[ $route ]['path'] );
 				$shared[ $file ][ $name ]   = $value;
 			}
 		}
@@ -1021,12 +1020,25 @@ trait ComponentTexts {
 		return $out;
 	}
 
-	/** The other pages that show a field. One this viewer cannot open is never named. */
+	/**
+	 * What an editor learns about the other pages that show a field, or whose code uses its text in a
+	 * way a render does not tell. Only a page that renders for this viewer is named: its code can hide
+	 * it from them, as a guard can.
+	 */
 	private function shared_with( array $spec, array $field, string $name, string $path ): array {
-		$others = array_filter( array_diff( $this->paths( $spec, $field ), array( $path ) ), fn ( string $other ): bool => ( $this->read_on( $other ) ?? array( $name => true ) )[ $name ] ?? false );
+		$more   = ! empty( $field['more'] ) || array() !== $this->closed( $spec, $field );
+		$others = array();
+		foreach ( array_diff( $this->paths( $spec, $field ), array( $path ) ) as $other ) {
+			$read = $this->read_on( $other );
+			if ( null === $read ) {
+				$more = true;
+			} elseif ( isset( $read[ $name ] ) || in_array( $other, $field['usedOn'] ?? array(), true ) ) {
+				$others[] = $other;
+			}
+		}
 		sort( $others );
 
-		return array_map( AppRouter::address( ... ), $others );
+		return array( 'sharedWith' => array_map( AppRouter::address( ... ), $others ) ) + ( $more ? array( 'sharedMore' => true ) : array() );
 	}
 
 	/** The fields of a shared file that a page shows this viewer. */
@@ -1332,6 +1344,8 @@ trait ComponentTexts {
 					}
 				}
 			);
+			// A page rendered in the meantime still had the edit.
+			\SpacePress\Render\Prebuilt::forget_builds();
 		}
 	}
 }

@@ -73,6 +73,84 @@ export function Hero({ lang }: { lang: string }) {
 }
 
 #[test]
+fn a_text_that_a_type_names_stays_in_code() {
+    let offered = |types: &str, text: &str| {
+        let mut components = Components::default();
+        let source = open(&format!("export function A() {{ return <p>{text}</p>; }}"));
+        components.add((0, 0), "a.tsx", Some("components/a.tsx"), &source, Vec::new(), true);
+        components.add((1, 1), "types.ts", Some("lib/types.ts"), types, Vec::new(), false);
+        components.finish(std::iter::empty());
+        components.fixed.is_empty()
+    };
+    for (types, text) in [
+        ("export type A = 'New' | 'Sale';", "New"),
+        ("export interface A { b?: { c: 'New' }[] }", "New"),
+        ("export type A = `No. ${string}`;", "No. 7"),
+        ("export type A = keyof { New: 1 };", "New"),
+        (
+            "export const L = ['New'] as const; export type A = (typeof L)[number]; f('New');",
+            "New",
+        ),
+        ("export const kind = select(['New', 'Sale']);", "New"),
+    ] {
+        assert!(!offered(types, text), "{types}");
+    }
+    for types in [
+        "",
+        "export type A = 'Newer';",
+        "export type A = `${string}`;",
+        "export const a = { New: 'New' };",
+    ] {
+        assert!(offered(types, "New"), "{types}");
+    }
+}
+
+#[test]
+fn a_page_uses_the_texts_its_code_reads() {
+    let words = open("export const WORDS = { slogan: 'Slogan', foot: 'Foot' };");
+    let used = |page: &str| {
+        let mut components = Components::default();
+        components.add((0, 0), "words.ts", Some("lib/words.ts"), &words, Vec::new(), true);
+        components.add((1, 1), "page.tsx", Some("app/b/page.tsx"), page, vec![0], false);
+        components.finish([("app/b/page.tsx".to_owned(), 1)].into_iter());
+        components.used["app/b/page.tsx"]
+            .iter()
+            .map(|(_, at)| *at)
+            .collect::<Vec<_>>()
+    };
+    for (page, texts) in [
+        ("export default () => <p>{WORDS.slogan}</p>;", vec![]),
+        (
+            "export default () => { const t = WORDS.slogan; return <p>{t}</p>; };",
+            vec![0],
+        ),
+        (
+            "export default () => { const { slogan: t } = WORDS; return <p>{t}</p>; };",
+            vec![0],
+        ),
+        ("export default () => <p title={WORDS['foot']}>x</p>;", vec![1]),
+        (
+            "export const metadata = { title: WORDS.slogan }; export default () => <p>x</p>;",
+            vec![0],
+        ),
+        ("export default ({ k }) => <p>{WORDS[k]}</p>;", vec![0, 1]),
+        ("export default () => <A {...WORDS} />;", vec![0, 1]),
+        ("export default () => <p>{Object.values(WORDS)}</p>;", vec![0, 1]),
+    ] {
+        assert_eq!(used(page), texts, "{page}");
+    }
+    // Another file can take the object and read it.
+    let mut components = Components::default();
+    components.add((0, 0), "words.ts", Some("lib/words.ts"), &words, Vec::new(), true);
+    let list = "export const List = ({ of }) => <p>{Object.values(of)}</p>;";
+    components.add((1, 1), "list.tsx", Some("components/list.tsx"), list, Vec::new(), false);
+    let page = "export default () => <List of={WORDS} />;";
+    components.add((2, 2), "page.tsx", Some("app/b/page.tsx"), page, vec![0, 1], false);
+    components.finish([("app/b/page.tsx".to_owned(), 2)].into_iter());
+    assert_eq!(components.used["app/b/page.tsx"].len(), 2);
+}
+
+#[test]
 fn code_and_browser_files_have_no_fields() {
     for source in [
         "\"use client\";\nexport function A() { return <p>Text</p>; }",

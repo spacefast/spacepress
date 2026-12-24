@@ -126,8 +126,8 @@ eq(
 		'label'      => 'Heading',
 		'file'       => $banner,
 		'sharedName' => 'Closing banner',
-		'sharedWith' => array( '/built/', '/plain/', '/story/' ),
 		'record'     => $record( $first, 'Closing banner' )['id'],
+		'sharedWith' => array( '/built/', '/plain/', '/story/' ),
 		'sharedMore' => true,
 	)
 );
@@ -393,12 +393,24 @@ $prebuild();
 $old_build = dirname( \SpacePress\Render\Prebuilt::dir() ) . '/0123456789abcdef';
 wp_mkdir_p( $old_build );
 file_put_contents( "$old_build/index.html", 'Opening edit' );
+// Only directories are builds.
+$stray = dirname( $old_build ) . '/fedcba9876543210';
+file_put_contents( $stray, 'x' );
+// A page rendered while the edit is being marked still has it.
+$late = static function () use ( $old_build ): void {
+	wp_mkdir_p( $old_build );
+	file_put_contents( "$old_build/index.html", 'Opening edit' );
+};
+add_action( 'update_option_' . $option( $words ), $late );
 eq( 'Two builds have files', array( $prebuilt(), is_file( "$old_build/index.html" ) ), array( true, true ) );
 $builder = new ReflectionProperty( \SpacePress\Render\Prebuilt::class, 'plugin' );
 $mounted = $builder->getValue();
 $builder->setValue( null, null );
 EditableTsx::install();
 $builder->setValue( null, $mounted );
+remove_action( 'update_option_' . $option( $words ), $late );
+eq( 'A stray file stays', is_file( $stray ), true );
+unlink( $stray );
 eq( 'Neither has any once the edit is in the code', array( $prebuilt(), is_dir( $old_build ) ), array( false, false ) );
 $prebuild();
 EditableTsx::install();
@@ -650,12 +662,17 @@ foreach ( $app['editableTsxFiles'][ $shelf ]['fields'] as $key => $field ) {
 	}
 }
 sort( $offers );
-eq( 'Only text that can say anything is a field', $offers, array( 'Both words', 'Deal words', 'Info words', 'Note words', 'Plain words', 'Plan words', 'Shelf words' ) );
+eq( 'Only text that can say anything is a field', $offers, array( 'Both words', 'Card row words', 'Chip words', 'Deal words', 'Info words', 'Note words', 'Plain words', 'Plan words', 'Shelf words' ) );
 
 // Text in a constant follows it to every page, also to one whose own text stays in code.
 $hours = 'lib/hours.ts';
 $open_ = $name( $hours, 'copy_1' );
-eq( 'A page that does not opt in is named beside the text it shows', $given['tsxFields'][ $open_ ]['sharedWith'] ?? null, array( '/window/' ) );
+eq( 'A page that does not opt in is named beside the text it shows', $given['tsxFields'][ $open_ ]['sharedWith'] ?? null, array( '/awning/', '/blind/', '/door/', '/window/' ) );
+check( 'A page whose code hides it from them is not', ! str_contains( (string) wp_json_encode( $given ), 'hush' ) && ! empty( $given['tsxFields'][ $open_ ]['sharedMore'] ), $given['tsxFields'][ $open_ ] );
+$who = get_current_user_id();
+$site->actAs( 'admin' );
+eq( 'Someone who gets that page sees it named', $read( $stand )['tsxFields'][ $open_ ]['sharedWith'], array( '/awning/', '/blind/', '/door/', '/hush/', '/window/' ) );
+wp_set_current_user( $who );
 $visit( '/window/' );
 eq( 'The text saves', $save( $record( $given, 'Hours' ), array( $open_ => 'Hours edit' ), $stand )->get_status(), 200 );
 check( 'And changes on both', str_contains( $visit( '/shelf/' ), '<h1>Hours edit</h1>' ) && str_contains( $visit( '/window/' ), '<h1>Hours edit</h1>' ) );

@@ -91,7 +91,9 @@ fn duplicate(root: &Path, name: &str, first: Span, second: Span) -> Diag {
         crate::diag::position(first, root).map_or_else(|| "the config".to_string(), |(f, l, _)| format!("{f}:{l}"));
     Diag::new(second, format!("`{name}` names two things: at {at} and here"))
         .code(Code::DuplicateExport)
-        .help("export names are the API (first.<name>(), its route and its Ability); rename one")
+        .help(format!(
+            "`{name}` would be the client name, the route and the Ability of both; rename one"
+        ))
 }
 
 /// The `defineConfig` keys that registered named things before exports did (ruling 36): each is
@@ -275,8 +277,13 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
     }
     let mut taken: IndexMap<String, Taken> = IndexMap::new();
     let mut found: Vec<(&'static str, String, Value)> = Vec::new();
+    // Definitions an error above already names, and whether a module stopped before its exports were
+    // known: neither says anything about a missing export.
+    let mut refused: Vec<Value> = Vec::new();
+    let mut stopped = false;
     for module in std::iter::once(program.entry).chain(program.app_modules.iter().copied()) {
         let Some(exports) = super::run_module(ev, module, diagnostics) else {
+            stopped = true;
             continue;
         };
         super::drain_eval(ev, diagnostics);
@@ -290,6 +297,7 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
                         .code(Code::DuplicateExport)
                         .help("export it by name, e.g. `export const notes = table({ ... })`; the name is its API"),
                 );
+                refused.push(value);
                 continue;
             }
             if let Some(other) = taken.get(&name) {
@@ -298,6 +306,7 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
                     continue;
                 }
                 diagnostics.push(duplicate(&program.root, &name, other.span, span));
+                refused.push(value);
                 continue;
             }
             if let Some((other, _)) = taken.iter().find(|(_, t)| same(&t.value, &value)) {
@@ -318,9 +327,15 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
             found.push((registry, name, value));
         }
     }
-    for value in &ev.built {
+    for value in ev.built.iter().filter(|_| !stopped) {
         let span = span_of(value);
-        if !app_source(program, span.file) || taken.values().any(|t| same(&t.value, value)) {
+        if !app_source(program, span.file)
+            || taken
+                .values()
+                .map(|t| &t.value)
+                .chain(&refused)
+                .any(|known| same(known, value))
+        {
             continue;
         }
         let local = program

@@ -12,6 +12,7 @@ mod async_lowering;
 mod classes;
 mod client;
 mod content;
+mod crypto_literals;
 mod effects;
 mod host;
 mod html;
@@ -749,6 +750,8 @@ pub struct Compiler<'a, 'p> {
     /// Where each compiled function writes (a kind write, a queued job, an email), for the check
     /// that a query never writes.
     writes: HashMap<String, Vec<(Span, &'static str)>>,
+    /// Where each function calls `redirect()` or `notFound()`, which only a page's render answers.
+    halts: HashMap<String, Vec<(Span, &'static str)>>,
     /// The compiled functions that read a WooCommerce order kind, or call an ability that needs the
     /// `personal` grant ([`Catalog::personal`](crate::wordpress::abilities::Catalog)).
     pub personal: HashSet<String>,
@@ -926,6 +929,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             uses: Vec::new(),
             calls: HashMap::new(),
             writes: HashMap::new(),
+            halts: HashMap::new(),
             personal: HashSet::new(),
             ability_calls: HashMap::new(),
             route_effects: RouteEffects::default(),
@@ -1100,35 +1104,71 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if !self.schema.actions[action].query {
                 continue;
             }
-            let mut seen = HashSet::from([name.clone()]);
-            let mut stack = vec![name.clone()];
-            while let Some(f) = stack.pop() {
-                if let Some((span, what)) = self.writes.get(&f).and_then(|w| w.first()) {
-                    let via = if &f == name {
-                        ""
-                    } else {
-                        " (in a function the query calls)"
-                    };
-                    errors.push(
-                        Diag::new(
-                            *span,
-                            format!("`{action}` is a query, so it can't write: this {what}{via}"),
-                        )
-                        .help(format!(
-                            "make it a mutation (`export const {action} = mutation({{ ... }}, ...)`), which runs in one transaction; or move the write into a mutation or a job"
-                        ))
-                        .phase(crate::diag::Code::Compile),
-                    );
-                    break;
-                }
-                for callee in self.calls.get(&f).into_iter().flatten() {
-                    if seen.insert(callee.clone()) {
-                        stack.push(callee.clone());
-                    }
-                }
+            if let Some((span, what, direct)) = self.first_reached(name, &self.writes) {
+                let via = if direct { "" } else { " (in a function the query calls)" };
+                errors.push(
+                    Diag::new(
+                        span,
+                        format!("`{action}` is a query, so it can't write: this {what}{via}"),
+                    )
+                    .help(format!(
+                        "make it a mutation (`export const {action} = mutation({{ ... }}, ...)`), which runs in one transaction; or move the write into a mutation or a job"
+                    ))
+                    .phase(crate::diag::Code::Compile),
+                );
             }
         }
         errors
+    }
+
+    /// The first record of `root`, or of a function it calls, and whether it is `root`'s own.
+    fn first_reached(
+        &self,
+        root: &str,
+        records: &HashMap<String, Vec<(Span, &'static str)>>,
+    ) -> Option<(Span, &'static str, bool)> {
+        let mut seen = HashSet::from([root]);
+        let mut stack = vec![root];
+        while let Some(f) = stack.pop() {
+            if let Some((span, what)) = records.get(f).and_then(|r| r.first()) {
+                return Some((*span, what, f == root));
+            }
+            for callee in self.calls.get(f).into_iter().flatten() {
+                if seen.insert(callee) {
+                    stack.push(callee);
+                }
+            }
+        }
+        None
+    }
+
+    /// `redirect()` and `notFound()` stop a page's render. An action and an HTTP handler have no
+    /// render, so the call would answer 500 and undo what they wrote.
+    pub(crate) fn halts_outside_pages(&self, slots: &[(Slot, String)]) -> Vec<Diag> {
+        let mut found = Vec::new();
+        for (slot, name) in slots {
+            let place = match slot {
+                Slot::ActionHandler { action } => format!("`{action}` is an action"),
+                Slot::AppHandler { file, method } => format!("{method} in {file} is an HTTP handler"),
+                _ => continue,
+            };
+            let Some((span, call, _)) = self.first_reached(name, &self.halts) else {
+                continue;
+            };
+            let help = match (slot, call) {
+                (Slot::ActionHandler { .. }, "redirect") => {
+                    "return a value, and let the form's page read it with `useFormState()` and call `redirect()`"
+                }
+                (_, "redirect") => "return the redirect: `return { status: 303, headers: { location: \"/thanks\" } }`",
+                _ => "throw `new HttpError(404, \"not_found\", \"...\")` from \"spacepress/server\"",
+            };
+            found.push(
+                Diag::new(span, format!("`{call}()` only works while a page renders, and {place}"))
+                    .help(help)
+                    .phase(crate::diag::Code::Compile),
+            );
+        }
+        found
     }
 
     /// What `kept` loads is shown to everyone, so its code gets the address and nothing of the visit. WordPress,
@@ -6579,6 +6619,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let calls = std::mem::take(&mut self.calls);
         let ability_calls = std::mem::take(&mut self.ability_calls);
         let writes = std::mem::take(&mut self.writes);
+        let halts = std::mem::take(&mut self.halts);
         let personal = std::mem::take(&mut self.personal);
         let job_functions = std::mem::take(&mut self.job_functions);
         let route_effects = std::mem::take(&mut self.route_effects);
@@ -6594,10 +6635,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
         }
         // A discarded helper's name can be reused, so its writes mustn't outlive it.
-        let added = std::mem::replace(&mut self.writes, writes);
-        if built.is_ok() {
-            for (function, records) in added {
-                self.writes.entry(function).or_default().extend(records);
+        for (records, prior) in [(&mut self.writes, writes), (&mut self.halts, halts)] {
+            let added = std::mem::replace(records, prior);
+            if built.is_ok() {
+                for (function, found) in added {
+                    records.entry(function).or_default().extend(found);
+                }
             }
         }
         let added = std::mem::replace(&mut self.route_effects, route_effects);

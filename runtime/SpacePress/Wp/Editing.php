@@ -345,14 +345,7 @@ final class Editing {
 	/** A single untouched installer post should not turn a React app into a blog in Admin. */
 	private static function has_authored_posts(): bool {
 		global $wpdb;
-		$first = get_post( 1 );
-		if ( $first instanceof \WP_Post && 'post' === $first->post_type && 'publish' === $first->post_status
-			&& __( 'Hello world!' ) === $first->post_title && $first->post_modified_gmt === $first->post_date_gmt
-			&& __( 'Welcome to WordPress. This is your first post. Edit or delete it, then start writing!' ) === trim( wp_strip_all_tags( $first->post_content ) ) ) {
-			$ignore = 1;
-		} else {
-			$ignore = 0;
-		}
+		$ignore = self::untouched_starter_post( get_post( 1 ) ) ? 1 : 0;
 		return null !== $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'post' AND ID <> %d"
@@ -360,6 +353,13 @@ final class Editing {
 				$ignore
 			)
 		);
+	}
+
+	/** Whether a post is the installer's own "Hello world!" (#1), which nobody has saved since. */
+	public static function untouched_starter_post( ?\WP_Post $post ): bool {
+		return null !== $post && 1 === $post->ID && 'post' === $post->post_type && 'publish' === $post->post_status
+			&& __( 'Hello world!' ) === $post->post_title && $post->post_modified_gmt === $post->post_date_gmt
+			&& __( 'Welcome to WordPress. This is your first post. Edit or delete it, then start writing!' ) === trim( wp_strip_all_tags( $post->post_content ) );
 	}
 
 	/**

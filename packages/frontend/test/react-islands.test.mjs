@@ -82,6 +82,12 @@ export function AllUi() {
       </Modal>
       <CopyButton id="cp" text="hello" label="Copy code" copiedLabel="Done" />
       <ThemeToggle id="th" defaultTheme="dark" lightLabel="Sun" darkLabel="Moon" />
+      <ThemeToggle id="both-light" defaultTheme="light" label="Light / Dark" />
+      <ThemeToggle id="both-dark" defaultTheme="dark" label="Light / Dark" />
+      <ThemeToggle id="empty-light" defaultTheme="light" lightLabel="" darkLabel="" />
+      <ThemeToggle id="empty-dark" defaultTheme="dark" lightLabel="" darkLabel="" />
+      <ThemeToggle id="equal-light" defaultTheme="light" lightLabel="Theme" darkLabel=" Theme " />
+      <ThemeToggle id="equal-dark" defaultTheme="dark" lightLabel="Theme" darkLabel=" Theme " />
     </div>
   );
 }
@@ -120,9 +126,21 @@ export function AllUi() {
   assert.match(html, /<p>Body text<\/p>/);
   assert.match(html, /class="sp-copy-button"/);
   assert.match(html, />Copy code<\/span>/);
-  assert.match(html, /aria-pressed="true"/);
+  // The name carries the theme, so it is not a pressed state as well.
+  for (const id of ["th", "both-light", "both-dark"]) {
+    assert.doesNotMatch(html.match(new RegExp(`<button id="${id}"[^>]*>`))[0], /aria-pressed/);
+  }
+  // Words that don't tell the themes apart: the name stays, and the pressed state says it.
+  for (const words of ["empty", "equal"]) {
+    assert.match(html, new RegExp(`<button id="${words}-light"[^>]* aria-label="Toggle theme" aria-pressed="false"`));
+    assert.match(html, new RegExp(`<button id="${words}-dark"[^>]* aria-label="Toggle theme" aria-pressed="true"`));
+  }
   assert.match(html, /data-theme="dark"/);
   assert.match(html, />Moon<\/span>/);
+  assert.match(html, /aria-label="Moon: Toggle theme"/);
+  // A label with both words still says which theme is on.
+  assert.match(html, /aria-label="Light: Light \/ Dark"/);
+  assert.match(html, /aria-label="Dark: Light \/ Dark"/);
 });
 
 test('buildReactIslands bundles React 19 islands (useContext + useReducer + npm + @spacepress/ui) with build-time renderToString SSR and Gutenberg block bundle', async (t) => {

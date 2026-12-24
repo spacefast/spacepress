@@ -1677,14 +1677,27 @@ fn check_accepts_fix_and_changes_nothing() {
     let source = format!("{CONFIG}const about = \"Built on Wordpress\";\n");
     std::fs::write(&config, &source).unwrap();
     let check = |flags: &[&str]| first().arg("check").arg(project.path()).args(flags).output().unwrap();
-    for flags in [&["--json"][..], &[]] {
-        let plain = check(flags);
-        let fixed = check(&[flags, &["--fix"]].concat());
-        assert!(plain.status.success(), "{}{}", text(&plain.stdout), text(&plain.stderr));
-        assert_eq!(fixed.status.code(), plain.status.code());
-        assert_eq!(text(&fixed.stdout), text(&plain.stdout));
-        assert!(!text(&fixed.stderr).contains("Wordpress"), "{}", text(&fixed.stderr));
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), source);
+    for flags in [
+        &["--json"][..],
+        &["--json", "--fix"],
+        &["--fix", "--json"],
+        &[],
+        &["--fix"],
+    ] {
+        let out = check(flags);
+        assert!(
+            out.status.success(),
+            "{flags:?}: {}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stderr), "", "{flags:?}");
+        if flags.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["ok"], true, "{report}");
+            assert!(report.get("warnings").is_none(), "{report}");
+        }
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), source, "{flags:?}");
     }
 }
 

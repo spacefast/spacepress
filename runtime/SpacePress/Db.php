@@ -1931,7 +1931,7 @@ final class Db {
 							$restored = $this->restore( (string) $child, array( $cpk => $dep[ $cpk ] ), true, $viewer ) ?? array();
 						} catch ( \Throwable $e ) {
 							error_log( '[spacepress] a restore side effect refused: ' . $e::class . ': ' . $e->getMessage() );
-							throw self::hidden_reference();
+							throw $this->dependent_conflict( (string) $child, $e, $viewer ) ?? self::hidden_reference();
 						}
 						if ( count( $restored ) !== 1 ) {
 							throw self::hidden_reference();
@@ -1944,6 +1944,21 @@ final class Db {
 		} finally {
 			$this->restoringGroup = $prev; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
+	}
+
+	/** What a cascaded row's unique conflict tells a viewer who may read every row of its kind; null for anything else. */
+	private function dependent_conflict( string $child, \Throwable $e, Viewer $viewer ): ?HttpError {
+		if ( ! $e instanceof HttpError || 'unique_violation' !== $e->errorCode || null === $e->pointer ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- The class's public property.
+			return null;
+		}
+		$column = $this->schema->collection( $child )['columns'][ substr( $e->pointer, 1 ) ] ?? null;
+		try {
+			$readable = null !== $column && ! FieldAccess::mayHide( $column, $viewer ) && $this->reads_all_rows( $child, $viewer );
+		} catch ( HttpError ) {
+			$readable = false;
+		}
+
+		return $readable ? new HttpError( 409, 'unique_violation', str_replace( 'A row with', "A row in $child with", $e->getMessage() ), $e->pointer ) : null;
 	}
 
 	/** A prior row's cascade purge can purge a later row in the same selection. */

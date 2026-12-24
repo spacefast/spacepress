@@ -5365,6 +5365,11 @@ CODE
 							'type'    => 'text',
 							'notNull' => true,
 						),
+						'sku'          => array(
+							'type'   => 'text',
+							'unique' => true,
+							'access' => array( 'read' => array( 'role' => 'admin' ) ),
+						),
 						...systemColumns( live: true ),
 					),
 				),
@@ -5429,7 +5434,7 @@ CODE
 		)
 	);
 	$wp->exec( 'CREATE TABLE {prefix}sp_sd_parents (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `email` VARCHAR(191) NOT NULL, `bio` LONGTEXT, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `email_unique` (`email`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
-	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
+	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `sku` VARCHAR(191), `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `sku_unique` (`sku`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
 	$db     = scratchDb( $sdSchema );
 	$editor = new \SpacePress\Viewer(
 		array(
@@ -5508,6 +5513,22 @@ CODE
 	)[0];
 	eq( 'unique email reused while original row is soft-deleted', $p2['email'], 'alice@x.test' );
 	problem( 'restore collides with active row holding same unique email (409)', fn () => $db->restore( 'sd_parents', array( 'id' => $p1['id'] ), true, $editor ), 409, 'unique_violation', '/email' );
+
+	// A cascaded child's unique value was taken since: its own conflict, unless the viewer can't read every child.
+	$taker = $db->insert( 'sd_parents', array( 'email' => 'taker@x.test' ), true )[0];
+	$own   = $db->insert( 'sd_parents', array( 'email' => 'own@x.test' ), true )[0];
+	$db->insert( 'sd_children', array( 'parentId' => $own['id'], 'note' => 'mine', 'sku' => 'U-1' ) );
+	$db->delete( 'sd_parents', array( 'id' => $own['id'] ), true, $editor );
+	$taken = $db->insert( 'sd_children', array( 'parentId' => $taker['id'], 'note' => 'taken', 'sku' => 'U-1' ), true )[0];
+	$again = static fn ( \SpacePress\Viewer $as ) => $db->restore( 'sd_parents', array( 'id' => $own['id'] ), true, $as );
+	$admin = new \SpacePress\Viewer( array( 'role' => 'admin' ) + $editor->user );
+	$error = problem( 'restore names the unique field a cascaded child lost', static fn () => $again( $admin ), 409, 'unique_violation', '/sku' );
+	eq( 'and its kind', $error?->getMessage(), 'A row in sd_children with this sku already exists' );
+	problem( 'a viewer who may not read that field learns nothing of it', static fn () => $again( $editor ), 409, 'reference_violation' );
+	$db->delete( 'sd_children', array( 'id' => $taken['id'] ) );
+	$db->purge( 'sd_children', array( 'sku' => 'U-1' ) );
+	$db->purge( 'sd_parents', array( 'id' => array( 'in' => array( $own['id'], $taker['id'] ) ) ) );
+	$purgedLog = array();
 
 	// Delete second row, then restore first -> restores parent AND cascaded child via deletedGroup!
 	$db->delete( 'sd_parents', array( 'id' => $p2['id'] ), true, $editor );

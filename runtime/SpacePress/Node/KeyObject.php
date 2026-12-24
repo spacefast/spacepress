@@ -279,7 +279,7 @@ final class KeyObject implements Dispatch, \Stringable {
 				: self::unsupported( "SpacePress encrypts an exported private key only with the type pkcs8, not $type" );
 		}
 		self::requireExtension( 'openssl' );
-		$cipher_id  = match ( strtolower( $cipher ) ) {
+		$cipher_id = match ( strtolower( $cipher ) ) {
 			'aes-256-cbc', 'aes256' => OPENSSL_CIPHER_AES_256_CBC,
 			'aes-192-cbc', 'aes192' => OPENSSL_CIPHER_AES_192_CBC,
 			'aes-128-cbc', 'aes128' => OPENSSL_CIPHER_AES_128_CBC,
@@ -291,11 +291,12 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( strlen( $passphrase ) > 1024 ) {
 			throw self::optionError( 'passphrase' );
 		}
-		$key = 'ed25519' === $this->algorithm ? @openssl_pkey_get_private( Asn1::pem( $this->der(), 'PRIVATE KEY' ) ) : $this->nativeKey();
-		if ( false === $key || ! @openssl_pkey_export( $key, $pem, $passphrase, array(
+		$key    = 'ed25519' === $this->algorithm ? @openssl_pkey_get_private( Asn1::pem( $this->der(), 'PRIVATE KEY' ) ) : $this->nativeKey();
+		$config = array(
 			'encrypt_key'        => true,
 			'encrypt_key_cipher' => $cipher_id,
-		) ) || ! str_starts_with( $pem, '-----BEGIN ENCRYPTED PRIVATE KEY-----' ) ) {
+		);
+		if ( false === $key || ! @openssl_pkey_export( $key, $pem, $passphrase, $config ) || ! str_starts_with( $pem, '-----BEGIN ENCRYPTED PRIVATE KEY-----' ) ) {
 			throw self::unsupported( 'OpenSSL could not encrypt the private key' );
 		}
 		return $pem;

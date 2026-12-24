@@ -107,6 +107,7 @@
 		} );
 
 		frame.onload = () => {
+			if ( ! frame.getAttribute( 'src' ) ) return;
 			observer?.disconnect();
 			back.hidden = false;
 			const doc = frame.contentDocument;
@@ -171,9 +172,9 @@
 			close();
 		};
 		dialog.append( frame, back );
-		root.append( dialog );
 		if ( instant ) {
 			dialog.setAttribute( 'data-sp-warming', '' );
+			root.append( dialog );
 			// Yield one paint + brief input window before starting the same-origin iframe
 			// so warm-cache Gutenberg script parsing does not starve the user's first keystroke.
 			requestAnimationFrame( () => {
@@ -184,6 +185,7 @@
 			} );
 		} else {
 			frame.src = url.href;
+			root.append( dialog );
 			dialog.showModal();
 		}
 	}

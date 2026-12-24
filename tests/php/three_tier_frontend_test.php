@@ -130,7 +130,20 @@ $theme = Html::child(
 	)
 );
 check( 'ThemeToggle binds initTheme and toggleTheme', str_contains( $theme, 'data-wp-init="callbacks.initTheme"' ) && str_contains( $theme, 'data-wp-on--click="actions.toggleTheme"' ) );
-check( 'ThemeToggle respects dark defaultTheme SSR', str_contains( $theme, 'aria-pressed="true" data-theme="dark"' ) && str_contains( $theme, '>Dark</span>' ) );
+check( 'ThemeToggle respects dark defaultTheme SSR', str_contains( $theme, 'data-theme="dark"' ) && str_contains( $theme, '>Dark</span>' ) );
+check( 'ThemeToggle gives the theme once, in its name, not as a pressed state too', ! str_contains( $theme, 'aria-pressed' ), $theme );
+check( 'ThemeToggle has the word it shows in its name', str_contains( $theme, 'aria-label="Dark: Toggle theme"' ) && str_contains( $theme, 'data-wp-bind--aria-label="state.themeName"' ), $theme );
+check( 'ThemeToggle keeps a name that already has it', str_contains( Html::child( Ui::themeToggle( array( 'label' => 'Light theme' ) ) ), 'aria-label="Light theme"' ) );
+foreach ( array( array( '', '' ), array( 'Light', ' ' ), array( 'Theme', ' Theme ' ) ) as [$light, $dark] ) {
+	foreach ( array( 'light' => 'false', 'dark' => 'true' ) as $initial => $pressed ) {
+		$same = Html::child( Ui::themeToggle( array( 'lightLabel' => $light, 'darkLabel' => $dark, 'defaultTheme' => $initial ) ) );
+		check( "ThemeToggle keeps its name and is pressed when '$light' and '$dark' don't differ: $initial", str_contains( $same, 'aria-label="Toggle theme"' ) && str_contains( $same, 'aria-pressed="' . $pressed . '"' ) && ! str_contains( $same, 'bind--aria-label' ), $same );
+	}
+}
+foreach ( array( 'light' => 'Light: Light / Dark', 'dark' => 'Dark: Light / Dark' ) as $initial => $name ) {
+	$both = Html::child( Ui::themeToggle( array( 'label' => 'Light / Dark', 'defaultTheme' => $initial ) ) );
+	check( "ThemeToggle says which theme is on when its label has both: $initial", str_contains( $both, 'aria-label="' . $name . '"' ), $both );
+}
 
 // ------------------------------------------------------------------ Tier 3: React 19 islands + SSR slots
 

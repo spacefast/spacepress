@@ -823,8 +823,8 @@ final class MarkdownTwins {
 			return false;
 		}
 
-		// The router answers the installer's untouched sample page with a 404.
-		return null === AppRouter::instance() || ! Editing::untouched_starter_page( $post );
+		// The installer's untouched page and post say nothing about an app's site.
+		return null === AppRouter::instance() || ! ( Editing::untouched_starter_page( $post ) || Editing::untouched_starter_post( $post ) );
 	}
 
 	/**

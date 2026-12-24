@@ -498,15 +498,14 @@ impl Fs for Overlay {
 }
 
 /// Loads the project at `project`: its `spacepress.config.ts`, or, for a folder of Markdown files
-/// with none, the project SpacePress writes for it. The second value is the generated paths, which
-/// no lint fix may write to.
-pub fn load(fs: Rc<dyn Fs>, project: &Path) -> Result<(crate::loader::Program, BTreeSet<PathBuf>), Vec<Diag>> {
+/// with none, the project SpacePress writes for it.
+pub fn load(fs: Rc<dyn Fs>, project: &Path) -> Result<crate::loader::Program, Vec<Diag>> {
     let root =
         crate::project_root::ProjectRoot::new(&*fs, project).map_err(|e| vec![Diag::new(Span::NONE, e.to_string())])?;
     let project = root.real();
     let entry = project.join(crate::layout::CONFIG);
     if fs.is_file(&entry) {
-        return crate::loader::load_from(fs, &entry).map(|program| (program, BTreeSet::new()));
+        return crate::loader::load_from(fs, &entry);
     }
     let Some(site) = detect_within(&root.scoped(&*fs), project).map_err(|d| vec![d])? else {
         return Err(vec![
@@ -515,12 +514,11 @@ pub fn load(fs: Rc<dyn Fs>, project: &Path) -> Result<(crate::loader::Program, B
                 .code(Code::Import),
         ]);
     };
-    let generated = site.files.keys().cloned().collect();
     let overlay = Overlay {
         inner: fs,
         files: site.files,
     };
-    crate::loader::load_from(Rc::new(overlay), &entry).map(|program| (program, generated))
+    crate::loader::load_from(Rc::new(overlay), &entry)
 }
 
 #[cfg(test)]
@@ -651,8 +649,7 @@ mod tests {
             ("/p/index.md", "# Welcome\n\nHi.\n"),
             ("/p/about.md", "---\ndescription: Who we are.\n---\nWe write.\n"),
         ]));
-        let (program, generated) = load(fs, Path::new("/p")).unwrap_or_else(|d| panic!("{d:?}"));
-        assert!(generated.contains(Path::new("/p/sp/app/layout.tsx")));
+        let program = load(fs, Path::new("/p")).unwrap_or_else(|d| panic!("{d:?}"));
         let built = crate::pipeline::build(Path::new("/p"), &program, || Ok(crate::pipeline::Previous::none()))
             .unwrap_or_else(|d| panic!("{d:?}"));
         let content = &built.schema.app.as_ref().unwrap().content;

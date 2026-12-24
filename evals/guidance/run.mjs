@@ -46,18 +46,10 @@ async function check(c) {
     const errorMatch = !c.expectErrorCode || (report.diagnostics || []).some(
       (d) => d.severity === "error" && d.code === c.expectErrorCode,
     );
-    const warnings = [
-      ...(report.warnings || []),
-      ...(report.diagnostics || []).filter((d) => d.severity === "warning"),
-    ];
-    const warnMatch = c.expectWarningCode
-      ? warnings.some((w) => w.code === c.expectWarningCode || w.rule === c.expectWarningCode)
-      : true;
-
-    if (okMatch && warnMatch && errorMatch) return { ok: true, log: [`PASS ${c.id}`] };
+    if (okMatch && errorMatch) return { ok: true, log: [`PASS ${c.id}`] };
     return {
       ok: false,
-      log: [`FAIL ${c.id}: expected ok=${c.expectOk}${c.expectErrorCode ? ` error=${c.expectErrorCode}` : ""}${c.expectWarningCode ? ` warning=${c.expectWarningCode}` : ""}, got ok=${report.ok}`, report.diagnostics],
+      log: [`FAIL ${c.id}: expected ok=${c.expectOk}${c.expectErrorCode ? ` error=${c.expectErrorCode}` : ""}, got ok=${report.ok}`, report.diagnostics],
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -149,6 +149,28 @@ eq( 'shared caches keep an old answer for a second, and no longer while they fet
 $twin = $get( '/index.md' );
 eq( 'and so does its Markdown copy', array( $twin['cache'], $twin['edge'] ), array( $first['cache'], 'cache' ) );
 
+// A page with a kept answer can list records under a read rule too: its copies leave with the answer,
+// and go when a write changes the list.
+wp_set_current_user( 1 );
+$entry = static fn ( string $title, string $type, string $content = '' ): int => (int) wp_insert_post( array( 'post_type' => $type, 'post_status' => 'publish', 'post_title' => $title, 'post_content' => $content ) );
+$entry( 'Entries', 'page', '<!-- wp:latest-posts {"postsToShow":50} /-->' );
+$soon = $entry( 'Not yet', 'post' );
+wp_set_current_user( 0 );
+foreach ( array( '/listed/', '/listed.md' ) as $path ) {
+	$copy = $get( $path );
+	eq( "$path shows its kept answer and only the entries the rule allows", array( $copy['status'], str_contains( $copy['body'], 'from the build' ), str_contains( $copy['body'], 'Hello world!' ), str_contains( $copy['body'], 'Not yet' ) ), array( 200, true, true, false ) );
+	eq( "$path is shared no longer than the answer", array( $copy['cache'], $copy['edge'] ), array( $first['cache'], 'cache' ) );
+}
+\SpacePress\Wp\Purges::flush(); // What the setup above queued.
+delete_option( 'test_purges' );
+wp_update_post( array( 'ID' => $soon, 'post_title' => 'Out now' ) );
+\SpacePress\Wp\Purges::flush();
+eq( 'an entry the rule starts to allow purges the page and its copy', array_values( array_intersect( array( '/listed/', '/listed.md' ), (array) $option( 'test_purges' ) ) ), array( '/listed/', '/listed.md' ) );
+check( 'and the copy lists it', str_contains( $get( '/listed.md' )['body'], 'Out now' ) );
+delete_option( 'test_purges' );
+wp_unschedule_hook( 'sp_revalidate' );
+$get( '/' );
+
 $cron();
 $fresh = $get( '/' );
 eq( 'the refresh asks the CMS once, with its secret', $asked(), array( '/home Bearer secret-token' ) );

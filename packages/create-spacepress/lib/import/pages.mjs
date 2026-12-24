@@ -455,12 +455,25 @@ function document(plan, file) {
     else refuse(node, 'move this part of _document into _app');
     return false;
   });
-  walk(module.program, (node, ancestors) => {
-    if (node.type !== 'JSXElement' || tagName(node) !== 'style' || ancestors.some((item) => item.type === 'JSXElement' && tagName(item) === 'Html')) return;
-    plan.note(`${file}:${line(module.text, node.start)}`, 'the CSS in this <style> was left out. Put it in a stylesheet that _app imports. SpacePress pages have no #__next element, so rules for it need another selector');
-  });
   const from = origin(plan.project, file, 'default');
   const base = (at) => { const node = nodeOf(plan.project, at.file, at.local); const value = unwrap(node?.type === 'VariableDeclarator' ? node.init : node?.declaration ?? node); return isFunction(value) || /^Class/.test(value?.type ?? '') ? value : undefined; };
+  // The CSS of each one, in the order the document returns them: the last rule wins.
+  const drawn = new Map([...(from?.file === file ? drawnStyles(base(from)) : [])].map((node) => [node, undefined]));
+  walk(module.program, (node, ancestors) => {
+    if (node.type !== 'JSXElement' || tagName(node) !== 'style' || ancestors.some((item) => item.type === 'JSXElement' && tagName(item) === 'Html')) return;
+    // Fixed CSS moves to the site's own stylesheet. A page is in #__next here too.
+    const given = Object.fromEntries(node.openingElement.attributes.map((item) => [item.name?.name ?? '...', read(item)]));
+    const css = given.dangerouslySetInnerHTML?.__html;
+    const media = 'media' in given ? given.media : 'all';
+    const always = /^\s*(all)?\s*$/i.test(media);
+    // Inside @media, an @import does nothing. One from `/` is a file of the site, which the build would look for on disk.
+    if (drawn.has(node) && !('...' in given) && !('type' in given && given.type !== 'text/css') && typeof css === 'string' && !/<\/style/i.test(css) && typeof media === 'string' && !/@import\s+(url\(\s*)?["']?\/(?!\/)/i.test(css) && (always || !/[{};]/.test(media) && !/@(import|namespace)\b/i.test(css))) {
+      drawn.set(node, always ? css.trim() : `@media ${media.trim()} {\n${css.trim()}\n}`);
+      return;
+    }
+    plan.note(`${file}:${line(module.text, node.start)}`, 'the CSS in this <style> was left out. Put it in a stylesheet that _app imports');
+  });
+  for (const css of drawn.values()) if (css) plan.fontCss.add(css);
   if (from?.spec ? !STYLES.test(from.spec) : !from?.file || !base(from)) plan.block(file, 'can\'t see what this document does, and it may check the request. Write it as one class or function, with no wrapper');
   else if (from.file && !onlyStyles(plan.project, from.file)) { let loads = false; for (const name of [file, from.file]) walk(plan.project.module(name).program, (node) => { if ((node.type === 'Identifier' && node.name === 'getInitialProps') || (/^Class/.test(node.type) && node.superClass && through2(plan.project, name, node.superClass))) loads = true; }); if (loads) plan.block(file, 'its getInitialProps does more than collect styles, and may check the request. Move that into `export const access` or getServerSideProps, then remove it'); }
   for (const name of new Set([file, from?.file].filter(Boolean))) walk(plan.project.module(name).program, (node) => { if (node.type === 'ThrowStatement') plan.block(`${name}:${line(plan.project.module(name).text, node.start)}`, 'this can stop every page from being shown, and SpacePress would drop it. Move the check into the pages it protects'); });
@@ -469,6 +482,37 @@ function document(plan, file) {
   load(file);
   if (from?.file && from.file !== file) plan.block(from.file, 'write this document in pages/_document itself, so its markup can move');
   return out;
+}
+
+/** The <style> elements that the document's getInitialProps always returns in `styles`. */
+function drawnStyles(view) {
+  const found = new Set();
+  const own = view?.body?.body?.find?.((item) => /^Class.*Method$/.test(item.type) && item.static && item.key.name === 'getInitialProps');
+  let body = own?.body.body ?? [];
+  // As styled-components writes it: `try { return … } finally { sheet.seal(); }`.
+  if (body.at(-1)?.type === 'TryStatement' && !body.at(-1).handler) body = [...body, ...body.at(-1).block.body];
+  const constant = new Map(body.flatMap((item) => item.type === 'VariableDeclaration' && item.kind === 'const' ? item.declarations : []).map((item) => [item.id.name, item.init]));
+  const visit = (raw, depth = 0) => {
+    const node = unwrap(raw);
+    if (!node || depth > 20) return;
+    if (node.type === 'JSXElement' && tagName(node) === 'style') found.add(node);
+    else if (node.type === 'JSXFragment') for (const child of node.children) visit(child, depth + 1);
+    else if (node.type === 'JSXExpressionContainer') visit(node.expression, depth + 1);
+    else if (node.type === 'ArrayExpression') for (const item of node.elements) visit(item, depth + 1);
+    else if (node.type === 'SpreadElement') visit(node.argument, depth + 1);
+    else if (node.type === 'CallExpression' && node.callee.property?.name === 'toArray' && (node.callee.object.name ?? node.callee.object.property?.name) === 'Children') visit(node.arguments[0], depth + 1);
+    else if (node.type === 'Identifier') visit(constant.get(node.name), depth + 1);
+  };
+  // One way out, so nothing decides whether these are drawn.
+  let exits = 0;
+  if (own) walk(own.body, (node) => { if (node.type === 'ReturnStatement') exits++; return isFunction(node) ? false : undefined; });
+  const last = body.at(-1);
+  if (exits === 1 && last?.type === 'ReturnStatement' && unwrap(last.argument)?.type === 'ObjectExpression') {
+    // What is spread after it could have styles of its own.
+    const item = unwrap(last.argument).properties.findLast((one) => one.type === 'SpreadElement' || keyName(one) === 'styles');
+    if (item?.type === 'ObjectProperty') visit(item.value);
+  }
+  return found;
 }
 
 /** Whether a class extends one of the project's own, whose loader would come along. */
@@ -611,7 +655,7 @@ function island(plan, file, route, app, id) {
   browserModule(plan, file);
   if (app) browserModule(plan, app);
   plan.pagesShim = plan.shim = true;
-  plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return ${/#__next\b/.test(plan.nextRoot ??= plan.project.files.filter((name) => /\.([cm]?[jt]sx?|s?css)$/.test(name)).map((name) => plan.project.read(name)).join('\n')) ? '<div id="__next">' : ''}<PageRoot json={json}${app ? ' app={App}' : ''} page={Page} />${/#__next\b/.test(plan.nextRoot) ? '</div>' : ''};\n}\n`);
+  plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return <div id="__next"><PageRoot json={json}${app ? ' app={App}' : ''} page={Page} /></div>;\n}\n`);
   plan.islands.set(`${file}#default#page`, { id, file: out });
   return out;
 }

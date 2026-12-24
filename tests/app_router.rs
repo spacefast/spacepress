@@ -5909,6 +5909,102 @@ fn react_islands_hydrate_server_rendered_views() {
     );
 }
 
+/// React islands while the WordPress router moves between pages: a page's plain elements never take over
+/// an island's element or the reverse, so Back shows the page again; what a layout's island holds
+/// stays; an island can ask for a page itself (`sp:navigate`); an address that isn't a page loads in
+/// full; and two routes that end in the same name each answer at their own address.
+#[test]
+fn react_islands_survive_navigation() {
+    require_playwright();
+    let project = fixture("island-navigation", "navigation");
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env(
+            "SP_SERVE_MU",
+            root().join("tests/differential/client/island-moves-mu.php"),
+        )
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/island-navigation.mjs"))
+        .arg(&url)
+        .output()
+        .unwrap();
+    let moves = Command::new("node")
+        .arg(root().join("tests/differential/client/island-moves.mjs"))
+        .arg(&url)
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            "kept": "total 1", "pushed": "#label", "document": "first document", "api": { "hello": "file" },
+            "alone": "kept", "items": ["two", "three", "four"], "colors": ["rgb(1, 2, 3)", "rgb(1, 2, 3)"], "drawn": ["kept", 1], "slow": "/words/", "gets": [204, 200],
+            "/about/": [200, false], "/home/about/": [200, true], "errors": []
+        })
+    );
+    assert!(moves.status.success(), "{}", String::from_utf8_lossy(&moves.stderr));
+    let seen: serde_json::Value = serde_json::from_slice(&moves.stdout).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            // Stylesheets that scripts added keep the state the scripts gave them.
+            "sameByIsland": ["rgb(1, 2, 3)", true], "sameByLink": ["rgb(1, 2, 3)", true], "form": ["rgb(1, 2, 3)", true],
+            "theme": ["dark", "dark", "dark"], "themeAfterSlow": ["light", "/styled Styled"], "themeBeforeSlow": ["dark", "/styled Styled"],
+            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "released": true,
+            // Back wins until the page is shown, and a new fragment or address isn't Back.
+            "fragment": "/words Words", "fragmentBack": "/styled#a Styled", "address": "/words Words", "addressByLink": "/words Words",
+            "backByLink": "/styled?t=1 Styled", "backByIsland": ["/styled?t=1 Styled", 1],
+            "backAtStyles": "/styled?t=1 Styled", "backAtRouter": "/styled?t=1 Styled",
+            // Plugins act on each address once (`init`, `wp_loaded`). Only app pages stay in the document, and only
+            // with query names the app declares.
+            "acts": {
+                "nothing": [1, 1, false], "handler": [1, 1, false], "archive": [1, 1, false],
+                "missing": [1, 1, true], "page": [1, 1, true],
+                "unknown": [1, 1, false], "taken": [1, 1, false]
+            },
+            "oneReact": [true, true], "errors": []
+        })
+    );
+}
+
 /// The record's browser check: compiled client components on a real WordPress page, in Chromium
 /// with `SCRIPT_DEBUG` (the Interactivity runtime's development build, the one that warns).
 /// Hydration changes nothing in the server HTML, the runtime logs no warnings, a click calls the

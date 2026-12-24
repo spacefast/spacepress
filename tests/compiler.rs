@@ -556,11 +556,16 @@ fn core_rest_follows_the_read_rule() {
 
 /// Builds an app of one `sp/schema.ts` and runs a test of tests/php on it.
 fn run_php_on_schema(name: &str, schema: &str, test: &str) {
+    run_php_on_app(name, "admin: false", schema, test);
+}
+
+/// The same with the options of its `defineConfig()`.
+fn run_php_on_app(name: &str, options: &str, schema: &str, test: &str) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("sp")).unwrap();
     std::fs::write(
         dir.path().join("spacepress.config.ts"),
-        format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"{name}\", admin: false }});\n"),
+        format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"{name}\", {options} }});\n"),
     )
     .unwrap();
     std::fs::write(dir.path().join("sp/schema.ts"), schema).unwrap();
@@ -568,6 +573,7 @@ fn run_php_on_schema(name: &str, schema: &str, test: &str) {
     assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
     let out = std::process::Command::new("php")
         .args(["-d", "zend.assertions=1", "-d", "memory_limit=512M"])
+        .env("SP_WP_THEMES", "1")
         .arg(root().join("tests/php").join(test))
         .arg(dir.path().join("sp/dist/wp-content"))
         .output()
@@ -580,13 +586,36 @@ fn run_php_on_schema(name: &str, schema: &str, test: &str) {
     );
 }
 
+/// tests/php/native_translations_test.php: WordPress's own route makes a translated page under its parent.
+#[test]
+fn core_creates_a_translated_page_under_its_parent() {
+    run_php_on_app(
+        "translatedpages",
+        "admin: false, locales: { default: \"en\", all: [\"en\", \"de\"] }",
+        "import { extend, f } from \"spacepress\";\nexport const pages = extend(\"pages\", { fields: { tagline: f.text().optional().localized() }, access: { read: ({ user }) => user ? true : { title: { ne: \"Hidden by app\" } } } });\n",
+        "native_translations_test.php",
+    );
+}
+
+/// tests/php/markdown_overtaken.php: a Markdown copy is shared only when no write came between what it read
+/// and its record.
+#[test]
+fn a_markdown_copy_a_write_overtakes_is_not_shared() {
+    run_php_on_app(
+        "overtaken",
+        "admin: false",
+        "import { extend } from \"spacepress\";\nexport const posts = extend(\"posts\", { access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\n",
+        "markdown_overtaken.php",
+    );
+}
+
 /// tests/php/native_writes_test.php: an app's rules never replace WordPress's capabilities for posts and
 /// pages, whichever of them it extends, in whatever order.
 #[test]
 fn native_writes_need_wordpress_capabilities() {
     let kind = |name: &str, one: &str| {
         format!(
-            "export const {name} = extend(\"{name}\", {{ access: {{ create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\" }} }});\nexport const add{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ title }}: {{ title: string }}) => {{ await db.{name}.create({{ title }}); return true; }});\n"
+            "export const {name} = extend(\"{name}\", {{ access: {{ read: ({{ user }}) => user ? true : {{ title: {{ ne: \"Hidden by app\" }} }}, create: \"authenticated\", update: \"authenticated\", delete: \"authenticated\" }} }});\nexport const add{one} = mutation({{ access: \"authenticated\" }}, async ({{ db }}, {{ title }}: {{ title: string }}) => {{ await db.{name}.create({{ title }}); return true; }});\n"
         )
     };
     let (posts, pages) = (kind("posts", "Post"), kind("pages", "Page"));

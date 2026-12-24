@@ -705,14 +705,14 @@ final class Cache {
 	 */
 	public static function globalWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::listening() ) {
-			self::changed( 'global:' . $name, '*', true );
+			self::changed( 'global:' . $name, '*' );
 		}
 	}
 
 	/** A compiled WordPress option was added, changed or deleted. */
 	public static function optionWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::listening() ) {
-			self::changed( 'option:' . $name, '*', true );
+			self::changed( 'option:' . $name, '*' );
 		}
 	}
 
@@ -724,7 +724,7 @@ final class Cache {
 	/** A post was written: the native pages that show it, or have it in their address, wherever they were when they rendered. */
 	public static function post_written( int $id ): void {
 		if ( self::listening() ) {
-			self::changed( self::post_key( $id ), '*', true );
+			self::changed( self::post_key( $id ), '*' );
 		}
 	}
 
@@ -742,24 +742,42 @@ final class Cache {
 		self::changed( $collection, (string) ( $row[ $pk ] ?? $previous[ $pk ] ?? '' ) );
 	}
 
-	/** @param bool $stored the write may stand already (an option saved outside a transaction): finding what it changed must not fail it */
-	private static function changed( string $key, string $item, bool $stored = false ): void {
-		$later  = $stored || false !== has_action( 'sp_purge_urls', array( ImageCache::class, 'purge' ) );
-		$limit  = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
-		$lookup = static function () use ( $key, $item, $later, $limit ): array {
-			$found = self::run(
-				'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?) LIMIT ' . $limit,
-				array( $key, '*', $item ),
-				$later
-			);
-			return array(
-				...RoutePlan::urls( Plugin::instance(), $key ),
-				...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
-			);
-		};
-		// With private image files, do the lookup after commit on the primary. A first
-		// render might publish between the write transaction's snapshot and its commit.
-		\SpacePress\Wp\Purges::recorded( $later ? $lookup : $lookup() );
+	/**
+	 * The lookup runs after the commit, on the primary: a first render can be recorded between the write's
+	 * snapshot and its commit ({@see versions()}). By then the write stands, so a lookup that fails purges
+	 * everything instead of failing it.
+	 */
+	private static function changed( string $key, string $item ): void {
+		$limit = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
+		\SpacePress\Wp\Purges::recorded(
+			static function () use ( $key, $item, $limit ): array {
+				$found = self::run(
+					'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?) LIMIT ' . $limit,
+					array( $key, '*', $item ),
+					true
+				);
+				return array(
+					...RoutePlan::urls( Plugin::instance(), $key ),
+					...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
+				);
+			}
+		);
+	}
+
+	/**
+	 * How often each kind was written, for a render that a shared cache may keep: read before it and again
+	 * once its reads are on record. Between the two a write finds no record of this render, or purges the
+	 * address before the answer is there to purge, so an answer with other numbers after it is not shared.
+	 * Empty where nothing listens for purges.
+	 *
+	 * @return list<int>
+	 */
+	public static function versions(): array {
+		$store = self::listening() ? db()->store() : null;
+
+		return $store instanceof CompositeStore
+			? \SpacePress\Live\Versions::read( $store->db, array_map( static fn ( int|string $kind ): array => array( (string) $kind, \SpacePress\Live\Versions::ALL ), array_keys( db()->schema()->collections() ) ), true )
+			: array();
 	}
 
 	/**

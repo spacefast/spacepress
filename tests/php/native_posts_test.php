@@ -309,10 +309,7 @@ foreach ( array( 'post', 'sp_notes' ) as $type ) {
 	wp_untrash_post( $id );
 	wp_publish_post( $id );
 	eq( "$type: a restored post has its address back", get_post_field( 'post_name', $id ), $slug );
-	// An imported post keeps the encoded address it has when it is edited.
-	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
-	clean_post_cache( $id );
-	// So do an encoded address and one with an underscore, which the app would not make now.
+	// So does one with an encoded address or an underscore, which the app would not make now.
 	foreach ( array( sanitize_title( '古い投稿' ), 'old_name' ) as $old ) {
 		$wpdb->update( $wpdb->posts, array( 'post_name' => $old ), array( 'ID' => $id ) );
 		clean_post_cache( $id );
@@ -337,13 +334,16 @@ foreach ( array( 'old_name', sanitize_title( '古い投稿' ), str_repeat( 'old_
 		wp_trash_post( $id );
 	}
 	eq( "the second trashed $old", get_post_field( 'post_name', $pair[1] ), wp_truncate_slug( wp_truncate_slug( $old, 191 ) . '__trashed', 198 ) . '-2' );
+	add_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10, 3 );
 	wp_untrash_post( $pair[1] );
-	wp_publish_post( $pair[1] );
+	remove_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status' );
 	eq( "restored, it is $old again", get_post_field( 'post_name', $pair[1] ), $old );
 	foreach ( $pair as $id ) {
 		wp_delete_post( $id, true );
 	}
 }
+// A plugin may leave the parent empty.
+eq( 'a slug without a parent is spelled too', wp_unique_post_slug( sanitize_title( '犬の散歩' ), 0, 'publish', 'sp_notes', '' ), 'quanno-san-bu' );
 // SpacePress's own writes keep the name of the file or route they are for.
 $own = \SpacePress\Wp\EditorSave::asSystem( static fn () => wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'My page', 'post_name' => 'my_page', 'post_status' => 'publish' ), true ), 'post' );
 eq( 'a write of SpacePress\'s own keeps its slug', is_int( $own ) ? get_post_field( 'post_name', $own ) : $own, 'my_page' );

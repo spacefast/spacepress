@@ -117,7 +117,7 @@ final class EditorSave {
 	 *
 	 * Native collision resolution must not reveal competing slugs before save authorization.
 	 */
-	public static function uniqueSlug( mixed $override, string $slug, ?int $postId, string $status, string $postType, ?int $postParent = 0 ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+	public static function uniqueSlug( mixed $override, string $slug, ?int $postId, string $status, string $postType, mixed $postParent = 0 ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$postId ??= 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$plugin   = Plugin::instance();
 		$owner    = null === $plugin ? null : CoreAccess::collection( $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

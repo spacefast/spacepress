@@ -280,6 +280,80 @@ check( 'publishedAt is the post date', is_string( $row['publishedAt'] ?? null ) 
 // The post's URL is the kind's pattern, through core's post_link.
 check( 'get_permalink follows url', get_permalink( $hello ) === home_url( '/blog/hello-native/' ) || get_permalink( $hello ) === home_url( '/blog/hello-native' ), get_permalink( $hello ) );
 
+// A title WordPress makes no SpacePress slug from publishes at the address the API gives it, on posts and
+// on the app's own collection, whether published at once or from a draft.
+$wp->actAs( 'ed' );
+$publish = static function ( string $path, array $body ): array {
+	$request = new WP_REST_Request( 'POST', $path );
+	$request->set_header( 'content-type', 'application/json' );
+	$request->set_body( (string) wp_json_encode( $body ) );
+	$answer = rest_do_request( $request );
+	$post   = $answer->get_data();
+
+	return array( $answer->get_status(), $post['slug'] ?? $post['message'] ?? null, (int) ( $post['id'] ?? 0 ) );
+};
+foreach ( array( 'post', 'sp_notes' ) as $type ) {
+	$route = '/wp/v2/' . ( get_post_type_object( $type )->rest_base ?: $type );
+	foreach ( array( '犬の散歩', 'Привет мир', 'snake_case title' ) as $title ) {
+		$want = \SpacePress\Db::slugify( $title );
+		eq( "$type: '$title' publishes", array_slice( $publish( $route, array( 'title' => $title, 'status' => 'publish' ) ), 0, 2 ), array( 201, $want ) );
+		$draft = $publish( $route, array( 'title' => $title, 'status' => 'draft' ) )[2];
+		eq( "$type: a draft '$title' publishes, and a taken address is made unique", array_slice( $publish( "$route/$draft", array( 'status' => 'publish' ) ), 0, 2 ), array( 200, "$want-2" ) );
+	}
+	[$s, $slug, $id] = $publish( $route, array( 'title' => '🎉', 'status' => 'publish' ) );
+	// WordPress adds a suffix to a post named by a number alone, which could be a year in an address.
+	eq( "$type: a title with nothing to spell gets the post's id", array( $s, $slug ), array( 201, 'post' === $type ? "$id-2" : (string) $id ) );
+	// Trashed, its address is freed; restored, it has it back.
+	wp_trash_post( $id );
+	eq( "$type: a trashed post frees its address", get_post_field( 'post_name', $id ), "{$slug}__trashed" );
+	wp_untrash_post( $id );
+	wp_publish_post( $id );
+	eq( "$type: a restored post has its address back", get_post_field( 'post_name', $id ), $slug );
+	// An imported post keeps the encoded address it has when it is edited.
+	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+	// So do an encoded address and one with an underscore, which the app would not make now.
+	foreach ( array( sanitize_title( '古い投稿' ), 'old_name' ) as $old ) {
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $old ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+		wp_trash_post( $id );
+		eq( "$type: trashed, $old is free", get_post_field( 'post_name', $id ), "{$old}__trashed" );
+		add_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10, 3 );
+		wp_untrash_post( $id );
+		remove_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status' );
+		eq( "$type: restored, it is $old again", array( get_post_status( $id ), get_post_field( 'post_name', $id ) ), array( 'publish', $old ) );
+	}
+	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
+}
+// Two posts trashed from one old address: core stores the second as `old_name__trashed-2`.
+foreach ( array( 'old_name', sanitize_title( '古い投稿' ), str_repeat( 'old_name_', 22 ) . 'x' ) as $old ) {
+	$pair = array();
+	foreach ( array( 'One', 'Two' ) as $title ) {
+		$pair[] = $id = $publish( '/wp/v2/posts', array( 'title' => $title, 'status' => 'publish' ) )[2];
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $old ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+		wp_trash_post( $id );
+	}
+	eq( "the second trashed $old", get_post_field( 'post_name', $pair[1] ), wp_truncate_slug( wp_truncate_slug( $old, 191 ) . '__trashed', 198 ) . '-2' );
+	wp_untrash_post( $pair[1] );
+	wp_publish_post( $pair[1] );
+	eq( "restored, it is $old again", get_post_field( 'post_name', $pair[1] ), $old );
+	foreach ( $pair as $id ) {
+		wp_delete_post( $id, true );
+	}
+}
+// SpacePress's own writes keep the name of the file or route they are for.
+$own = \SpacePress\Wp\EditorSave::asSystem( static fn () => wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'My page', 'post_name' => 'my_page', 'post_status' => 'publish' ), true ), 'post' );
+eq( 'a write of SpacePress\'s own keeps its slug', is_int( $own ) ? get_post_field( 'post_name', $own ) : $own, 'my_page' );
+wp_delete_post( (int) $own, true );
+// A post type the app has no collection for is WordPress's own to name.
+register_post_type( 'plain', array( 'public' => false ) );
+$plain = wp_insert_post( array( 'post_type' => 'plain', 'post_title' => '犬の散歩', 'post_status' => 'publish' ), true );
+eq( 'a post type outside the app keeps the slug WordPress makes', is_int( $plain ) ? get_post_field( 'post_name', $plain ) : $plain, sanitize_title( '犬の散歩' ) );
+$wp->actAs( null );
+
 // The fields are an SCF field group on posts, so the block editor shows them.
 $groups = array_column( acf_get_field_groups( array( 'post_type' => 'post' ) ), 'key' );
 check( 'posts get the app\'s field group', in_array( 'group_sp_wp_posts', $groups, true ), $groups );

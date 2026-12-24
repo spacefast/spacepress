@@ -1,80 +1,176 @@
-// Usage: node live-rows.mjs <site url>
-// A list of records inside `<Live>` in Chromium (tests/app_router.rs `live_rows_follow_their_records`):
-// each row has a `<Link>`, a form that edits it, a component around its text and a form that removes
-// it. Another visitor renames, removes and adds records; every row must still be about one record,
-// what this visitor typed must stay with the record they typed it for, and a component stays open.
-// Prints JSON.
+// Usage: node live-rows.mjs <site url> </queue or /plain>   (served with SP_SERVE_MU=live-regions-mu.php)
+// Rows of records inside `<Live>` in Chromium (tests/app_router.rs `live_rows_*`), each with a `<Link>`,
+// a form that edits the record and one that removes it. /queue also has a component in each row, whose
+// text WordPress's router may have to draw; /plain has none. Another visitor renames, removes and adds
+// records while this one clicks, types and tabs. Prints JSON: what each case left on the page.
 import { launch } from "./chromium.mjs";
 
-const [url] = process.argv.slice(2);
-const api = `${url}/wp-json/spacepress/v1`;
-const post = async (path, body) => {
-  const r = await fetch(`${api}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`);
-  return (await r.json()).data;
+const [url, path] = process.argv.slice(2);
+// Another visitor's write, straight to the store.
+const write = async (query) => {
+  const r = await fetch(`${url}/__sp_test/signatures?${new URLSearchParams(query)}`, { method: "POST" });
+  if (!r.ok) throw new Error(`${JSON.stringify(query)}: ${r.status}`);
+  return r.json();
 };
-const add = async (name) => (await post("/signatures", { name })).id;
-// Each row as what it says and what pressing it would act on.
-const rows = (page) => page.$$eval("li.row", (list) => list.map((row) => {
-  const [edit, remove] = row.querySelectorAll("form");
-  const link = row.querySelector("a");
-  return [link.textContent, link.pathname.split("/")[2], edit.elements.id.value, edit.elements.name.value, edit.elements.note.value, row.querySelector(".more button").textContent, remove.elements.id.value, remove.querySelector("button").textContent].join("|");
-}));
+const rename = (id, name) => write({ op: "rename", id, name });
+const remove = (id) => write({ op: "remove", id });
 const browser = await launch();
 const out = { errors: [] };
-try {
-  const alpha = await add("Alpha");
-  const beta = await add("Beta");
-  const gamma = await add("Gamma");
+
+// Each case starts from the records A, B and C on a page of its own.
+const scenario = async (name, run, hash = "") => {
+  const ids = await write({ op: "reset" });
   const page = await browser.newPage();
-  page.on("pageerror", (e) => out.errors.push(String(e)));
-  await page.goto(`${url}/queue`, { waitUntil: "networkidle" });
-  out.start = await rows(page);
+  page.on("pageerror", (e) => out.errors.push(`${name}: ${e}`));
+  await page.goto(`${url}${path}${hash}`, { waitUntil: "networkidle" });
+  out[name] = await run(page, ids);
+  await page.close();
+};
+const row = (page, n) => page.locator("li.row").nth(n);
+const form = (page, n, which) => row(page, n).locator("form").nth(which === "rename" ? 0 : 1);
+const note = (page, n) => form(page, n, "rename").locator("[name=note]");
+// Asks the server now, as a page restored from the back/forward cache does.
+const ask = (page) => page.evaluate(() => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
+// Asks, waits until the links read `names`, and lets the rest of that update finish.
+const shows = async (page, names) => {
+  await ask(page);
+  await page.waitForFunction((n) => [...document.querySelectorAll("li.row a")].map((a) => a.textContent).join() === n, names, { timeout: 10000 });
+  await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+};
+// Each row: its link's text, then every record its link, fields and buttons are about.
+const rows = (page) => page.$$eval("li.row", (all) => all.map((li) => {
+  const [edit, gone] = li.querySelectorAll("form");
+  const link = li.querySelector("a");
+  return [link.textContent, link.pathname.split("/")[2], edit.elements.id.value, edit.elements.name.value, edit.querySelector("button").textContent, gone.elements.id.value, gone.querySelector("button").textContent, li.querySelector(".more")?.textContent ?? ""].join("|");
+}));
+// Whether the page shows what a fresh load of it does.
+const fresh = async (page) => {
+  const other = await browser.newPage();
+  await other.goto(`${url}${path}`, { waitUntil: "domcontentloaded" });
+  const want = await rows(other);
+  await other.close();
+  return JSON.stringify(await rows(page)) === JSON.stringify(want);
+};
+const focus = (page) => page.evaluate(() => {
+  const el = document.activeElement;
+  return el.closest("li.row") ? `${el.closest("li.row").querySelector("a").textContent} ${el.textContent || el.name}` : el.tagName;
+});
 
-  // Asks the server now, as a page restored from the back/forward cache does, and waits for the rows
-  // to match what a fresh load of the page shows, ignoring the typed note. Reports the rows if not.
-  const refresh = async () => {
-    const fresh = await browser.newPage();
-    await fresh.goto(`${url}/queue`, { waitUntil: "domcontentloaded" });
-    const want = (await rows(fresh)).map((row) => row.split("|").toSpliced(4, 1).join("|"));
-    await fresh.close();
-    await page.evaluate(() => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
-    for (let i = 0; i < 60; i++) {
-      const now = (await rows(page)).map((row) => row.split("|").toSpliced(4, 1).join("|"));
-      if (JSON.stringify(now) === JSON.stringify(want)) return true;
-      await page.waitForTimeout(100);
-    }
-    return false;
-  };
-  const focus = () => page.evaluate(() => {
-    const el = document.activeElement;
-    return el?.form ? `${el.form.elements.id.value}:${el.name}` : null;
+try {
+  await scenario("rows", async (page, [a, b]) => {
+    await rename(b, "B2");
+    await shows(page, "A,B2,C");
+    const renamed = await fresh(page);
+    await remove(a);
+    await shows(page, "B2,C");
+    const removed = await fresh(page);
+    await write({ op: "add", name: "D" });
+    await shows(page, "B2,C,D");
+    const added = await fresh(page);
+    const answered = page.waitForResponse((r) => r.url().includes("/actions/remove"));
+    await form(page, 0, "remove").locator("button").click();
+    await answered;
+    return { renamed, removed, added, left: (await write({ op: "list" })).join() };
   });
-
-  // Renamed elsewhere: the row says so, and its open component stays open.
-  await page.locator("li.row").nth(1).locator(".more button").click();
-  await post("/actions/rename", { id: beta, name: "Beta2" });
-  out.renamed = { same: await refresh(), rows: await rows(page), open: await page.locator("li.row").nth(1).locator(".more button").getAttribute("aria-expanded") };
-
-  // Removed elsewhere while this visitor writes in the next two rows: both notes and the caret follow
-  // their records up.
-  await page.locator("li.row").nth(2).locator("[name=note]").fill("for gamma");
-  await page.locator("li.row").nth(1).locator("[name=note]").fill("for beta");
-  await post("/actions/remove", { id: alpha });
-  out.removed = { same: await refresh(), rows: await rows(page), focus: await focus() };
-
-  // The record being written about goes: its note goes with it, not to the row that takes its place.
-  await post("/actions/remove", { id: beta });
-  out.removedWhileTyping = { same: await refresh(), rows: await rows(page), focus: await focus() };
-
-  // Added elsewhere, then this visitor removes the first row: the record it shows is the one that goes.
-  const delta = await add("Delta");
-  out.added = { same: await refresh(), rows: await rows(page) };
-  const answered = page.waitForResponse((r) => r.url().includes("/actions/remove"));
-  await page.locator("li.row").first().locator("form").nth(1).locator("button").click();
-  await answered;
-  out.pressed = (await (await fetch(`${api}/signatures?limit=50`)).json()).data.map((s) => s.name);
-  out.ids = [alpha, beta, gamma, delta];
+  await scenario("typed text and caret follow the record", async (page, [a, b]) => {
+    await note(page, 2).fill("for C");
+    await note(page, 1).fill("for B");
+    await rename(b, "B2"); // a hidden field of the form changes with its record
+    await shows(page, "A,B2,C");
+    await remove(a);
+    await shows(page, "B2,C");
+    return [await note(page, 0).inputValue(), await note(page, 1).inputValue(), await focus(page)];
+  });
+  await scenario("a record added above", async (page) => {
+    await note(page, 2).fill("for C");
+    await note(page, 0).fill("for A");
+    await write({ op: "add", name: "0" });
+    await shows(page, "0,A,B,C");
+    return [await fresh(page), await note(page, 0).inputValue(), await note(page, 1).inputValue(), await note(page, 3).inputValue(), await focus(page)];
+  });
+  await scenario("a focused link", async (page, [a]) => {
+    await row(page, 1).locator("a").focus();
+    await remove(a);
+    await shows(page, "B,C");
+    return focus(page);
+  });
+  await scenario("typed text goes with its record", async (page, [, b]) => {
+    await note(page, 1).fill("for B");
+    await remove(b);
+    await shows(page, "A,C");
+    return [await note(page, 1).inputValue(), await focus(page)];
+  });
+  await scenario("a field outside the forms", async (page, [a]) => {
+    await page.fill(".loose", "typed");
+    await rename(a, "A2");
+    await shows(page, "A2,B,C");
+    return page.inputValue(".loose");
+  });
+  await scenario("a focused button", async (page, [a, b]) => {
+    await form(page, 1, "remove").locator("button").focus();
+    await remove(a);
+    await shows(page, "B,C");
+    const moved = await focus(page);
+    await remove(b);
+    await shows(page, "C");
+    return [moved, await focus(page)];
+  });
+  await scenario("a form that failed to send", async (page, [a, , c]) => {
+    await page.route("**/actions/rename", (r) => r.abort());
+    await form(page, 1, "rename").locator("button").click();
+    await page.waitForSelector("[data-sp-form-error]");
+    const where = () => page.$$eval("[data-sp-form-error]", (all) => all.map((box) => box.closest("li").querySelector("a").textContent).join());
+    await remove(a);
+    await shows(page, "B,C");
+    const first = await where();
+    await rename(c, "C2");
+    await shows(page, "B,C2");
+    return [first, await where()];
+  });
+  await scenario("a link clicked during an update", async (page, [a, , c]) => {
+    let load;
+    const held = new Promise((resolve) => { load = resolve; });
+    await page.route(`**/queue/${a}/`, async (r) => { await held; await r.continue(); });
+    await row(page, 0).locator("a").click();
+    await rename(c, "C2");
+    const answer = page.waitForResponse((r) => r.url().endsWith("/_live"));
+    await ask(page);
+    await answer;
+    load();
+    await page.waitForSelector(".entry", { timeout: 10000 });
+    return new URL(page.url()).pathname === `/queue/${a}/`;
+  });
+  await scenario("the scroll position at a fragment", async (page) => {
+    await page.evaluate(() => {
+      const end = Object.assign(document.createElement("div"), { id: "end" });
+      const space = document.createElement("div");
+      space.style.height = "3000px";
+      document.body.append(space, end, space.cloneNode());
+      window.scrollTo(0, 0);
+    });
+    await write({ op: "add", name: "D" });
+    await shows(page, "A,B,C,D");
+    return page.evaluate(() => window.scrollY);
+  }, "#end");
+  if (path === "/plain") {
+    await scenario("a record named by the button", async (page, [, b]) => {
+      await form(page, 1, "remove").locator("[name=note]").fill("for B");
+      await form(page, 2, "remove").locator("[name=note]").fill("for C");
+      await remove(b);
+      await shows(page, "A,C");
+      return form(page, 1, "remove").locator("[name=note]").inputValue();
+    });
+  } else {
+    await scenario("an open component", async (page, [, b]) => {
+      const more = row(page, 1).locator(".more button");
+      await more.click();
+      await rename(b, "B2");
+      await shows(page, "A,B2,C");
+      const open = await more.getAttribute("aria-expanded");
+      await more.click();
+      return [open, await more.getAttribute("aria-expanded")];
+    });
+  }
   process.stdout.write(JSON.stringify(out));
 } finally {
   await browser.close();

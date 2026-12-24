@@ -4,16 +4,18 @@ import { Disclosure } from "spacepress/ui";
 import { remove, rename } from "../../actions";
 
 export default async function Queue() {
-  const all = await db.signatures.list({ orderBy: { id: "asc" } });
+  const all = await db.signatures.list({ orderBy: { name: "asc" } });
   return (
     <main>
       <Live id="queue">
+        <input className="loose" defaultValue="start" />
         <ul>
           {all.map((s) => (
             <li key={s.id} className="row">
               <Link href={`/queue/${s.id}`}>{s.name}</Link>
               <form action={rename}>
                 <input type="hidden" name="id" value={s.id} />
+                <input type="hidden" name="was" value={s.name} />
                 <input name="name" defaultValue={s.name} />
                 <input name="note" />
                 <button type="submit">Rename {s.name}</button>

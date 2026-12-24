@@ -1,11 +1,11 @@
 import { mutation } from "spacepress";
 
 // One form per row on /queue: the row's hidden id names what it changes.
-export const rename = mutation({ access: "anyone" }, async ({ db }, { id, name }: { id: number; name: string; note?: string }) => {
+export const rename = mutation({ access: "anyone" }, async ({ db }, { id, name }: { id: number; name: string; note?: string; was?: string }) => {
   await db.system.signatures.update(id, { name });
   return id;
 });
-export const remove = mutation({ access: "anyone" }, async ({ db }, { id }: { id: number }) => {
+export const remove = mutation({ access: "anyone" }, async ({ db }, { id }: { id: number; note?: string }) => {
   await db.system.signatures.delete(id);
   return id;
 });

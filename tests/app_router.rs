@@ -5638,7 +5638,7 @@ export default function Ask({ children }: LayoutProps) {
 
 /// Builds the `live-regions` fixture, serves it, and runs a Chromium script from
 /// tests/differential/client against it: the JSON the script prints.
-fn drive_live_regions(tag: &str, script: &str) -> serde_json::Value {
+fn drive_live_regions(tag: &str, script: &str, args: &[&str]) -> serde_json::Value {
     require_playwright();
     let project = fixture("live-regions", tag);
     build(&project);
@@ -5664,6 +5664,7 @@ fn drive_live_regions(tag: &str, script: &str) -> serde_json::Value {
     let out = Command::new("node")
         .arg(root().join("tests/differential/client").join(script))
         .arg(&url)
+        .args(args)
         .output()
         .unwrap();
     let _ = Command::new("kill").arg(server.id().to_string()).output();
@@ -5685,7 +5686,7 @@ fn drive_live_regions(tag: &str, script: &str) -> serde_json::Value {
 /// approved on the server shows at once on the `wp:comments` notice, not after the safety poll.
 #[test]
 fn live_regions_update_in_the_browser() {
-    let seen = drive_live_regions("browser", "live-regions.mjs");
+    let seen = drive_live_regions("browser", "live-regions.mjs", &[]);
     assert_eq!(seen["errors"], serde_json::json!([]), "{seen}");
     // The GET supplies the HTML. Its first subscription request checks the seed by hash once.
     assert_eq!(
@@ -5758,29 +5759,39 @@ fn live_regions_update_in_the_browser() {
     );
 }
 
-/// Rows of records inside `<Live>` (tests/differential/client/live-rows.mjs), each with a `<Link>`,
-/// two forms and a component. After another visitor renames, removes and adds records, each row's
-/// address, fields and buttons are one record's, as on a fresh load; typed text and focus stay with
-/// their record and go when it goes; an open component stays open; and pressing Remove on the first
-/// row removes the record it shows.
+/// What every kind of row leaves on the page in tests/differential/client/live-rows.mjs, plus `more`.
+fn live_rows(path: &str, more: serde_json::Value) {
+    let seen = drive_live_regions(&path[1..], "live-rows.mjs", &[path]);
+    let mut want = serde_json::json!({
+        "errors": [],
+        "rows": { "renamed": true, "removed": true, "added": true, "left": "C,D" },
+        "typed text and caret follow the record": ["for B", "for C", "B2 note"],
+        "a record added above": [true, "", "for A", "for C", "A note"],
+        "a focused link": "B B",
+        "typed text goes with its record": ["", "BODY"],
+        "a field outside the forms": "typed",
+        "a focused button": ["B Remove B", "BODY"],
+        "a form that failed to send": ["B", "B"],
+        "a link clicked during an update": true,
+        "the scroll position at a fragment": 0,
+    });
+    want.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    assert_eq!(seen, want);
+}
+
+/// Rows of records inside `<Live>`, each with a `<Link>` and two forms, after another visitor renames,
+/// removes and adds records: every row is about one record, as on a fresh load. Typed text, focus and
+/// a failed submit's message stay with their record and go when it goes. An update neither cancels a
+/// clicked link nor scrolls the page.
 #[test]
 fn live_rows_follow_their_records() {
-    let seen = drive_live_regions("rows", "live-rows.mjs");
-    let row =
-        |name: &str, id: u8, note: &str| format!("{name}|{id}|{id}|{name}|{note}|About {name}|{id}|Remove {name}");
-    assert_eq!(
-        seen,
-        serde_json::json!({
-            "errors": [],
-            "ids": [1, 2, 3, 4],
-            "start": [row("Alpha", 1, ""), row("Beta", 2, ""), row("Gamma", 3, "")],
-            "renamed": { "same": true, "rows": [row("Alpha", 1, ""), row("Beta2", 2, ""), row("Gamma", 3, "")], "open": "true" },
-            "removed": { "same": true, "rows": [row("Beta2", 2, "for beta"), row("Gamma", 3, "for gamma")], "focus": "2:note" },
-            "removedWhileTyping": { "same": true, "rows": [row("Gamma", 3, "for gamma")], "focus": null },
-            "added": { "same": true, "rows": [row("Gamma", 3, "for gamma"), row("Delta", 4, "")] },
-            "pressed": ["Delta"],
-        })
-    );
+    live_rows("/plain", serde_json::json!({ "a record named by the button": "for C" }));
+}
+
+/// The same for rows with a component around their text, which stays open through the update.
+#[test]
+fn live_rows_with_components_follow_their_records() {
+    live_rows("/queue", serde_json::json!({ "an open component": ["true", "false"] }));
 }
 
 /// `<Live>` without a literal id, or inside a client component, is a build error at the element.

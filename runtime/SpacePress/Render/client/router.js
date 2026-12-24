@@ -29,8 +29,10 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 // - `living`, `live`: whether a `<Live>` swap is in progress, and a promise for its end, which a
 //   submit waits for before rendering;
 // - `navigations`: how many `<Link>` navigations started, so a submit's answer that arrives after
-//   one is dropped (the router changes the URL only once the next page has loaded).
-const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0 });
+//   one is dropped (the router changes the URL only once the next page has loaded);
+// - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
+//   for, or null.
+const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
 let idleNow = () => {};
 const begin = () => {
@@ -366,13 +368,20 @@ store("sp/router", {
       // Counted before anything waits: a submit whose answer comes in after this click drops it.
       const navigation = ++forms.navigations;
       const ticket = forms.ticket;
-      const { actions } = yield import("@wordpress/interactivity-router");
       const href = ref.href;
+      let arrived;
+      const going = (forms.going = new Promise((resolve) => { arrived = resolve; }));
       try {
-        yield show(actions, href);
-      } catch {
-        // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
-        // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
+        const { actions } = yield import("@wordpress/interactivity-router");
+        try {
+          yield show(actions, href);
+        } catch {
+          // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
+          // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
+        }
+      } finally {
+        if (forms.going === going) forms.going = null;
+        arrived();
       }
       document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
       if (forms.navigations === navigation && forms.ticket === ticket && window.location.href === href) settleScroll(href);

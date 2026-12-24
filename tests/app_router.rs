@@ -1927,15 +1927,18 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         "sp/app/api/route.ts",
     );
     // A page's own handlers don't include it: only a route.ts answers a preflight.
+    let preflight = [(
+        "sp/app/page.tsx",
+        "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
+    )];
     rejects(
         &dir,
-        &[(
-            "sp/app/page.tsx",
-            "export async function OPTIONS() { return {}; }\nexport default function P() { return <p/>; }\n",
-        )],
+        &preflight,
         "app/page.tsx can't export `OPTIONS`",
         "sp/app/page.tsx",
     );
+    let out = String::from_utf8_lossy(&check_project(&dir, &preflight).stderr).into_owned();
+    assert!(!out.contains("no `access`"), "one error for one mistake:\n{out}");
     rejects(
         &dir,
         &[(

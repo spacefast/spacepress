@@ -214,7 +214,7 @@ final class Cache {
 			header_remove( 'Expires' ); // WordPress's, for an address it has no post for.
 		}
 		if ( null !== $policy ) {
-			self::$core = self::PRIVATE . ', private';
+			self::$core = self::MARKED;
 			header( 'Cache-Control: ' . self::$core );
 		}
 		$open         = null !== self::$answer;
@@ -447,6 +447,8 @@ final class Cache {
 	/** The WP Cloud edge's per-response cache switch. */
 	public const EDGE_HEADER = 'A8C-Edge-Cache';
 	public const PRIVATE     = 'private, no-store, max-age=0';
+	/** PRIVATE as an open answer carries it, with `private` repeated: {@see asked()} knows nobody asked for it. */
+	public const MARKED = self::PRIVATE . ', private';
 	/** Short shared edge cache for shareable 404 responses (Batcache is always cancelled). */
 	public const NOT_FOUND = 'public, max-age=0, s-maxage=60, must-revalidate';
 

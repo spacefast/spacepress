@@ -602,11 +602,7 @@ final class PostMetaShadow {
 		if ( ! $e instanceof DbError || 1062 !== $e->getCode() ) {
 			return $e;
 		}
-		$key    = $e->duplicateKey();
-		$fields = null === $key ? array() : Schema::index_fields( $this->schema->collection( $collection ), $key );
-		if ( array() !== $fields ) {
-			return Schema::duplicate( $fields );
-		}
+		$key     = $e->duplicateKey();
 		$logical = null === $key ? null : $this->resolve_unique_column( $collection, $key );
 
 		return new HttpError(

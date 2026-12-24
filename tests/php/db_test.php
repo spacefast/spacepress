@@ -2345,55 +2345,6 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	eq( 'onPublish runs once per item that became published, scheduled ones when they come due', $seen, array( 'live', 'draft, edited', 'later' ) );
 } )();
 
-// ================================================================ a unique index over several fields
-( static function (): void {
-	$raw = array(
-		'version'     => 5,
-		'runtime'     => \SpacePress\Schema::SERIES,
-		'collections' => array(
-			'loans' => array(
-				'primaryKey'    => 'id',
-				'editor'        => false,
-				'table'         => 'sp_ix_loans',
-				'uniqueIndexes' => array( array( 'workId', 'borrower' ) ),
-				'columns'       => array(
-					'id'       => PK,
-					'workId'   => array( 'type' => 'integer', 'column' => 'work_id' ),
-					'borrower' => array( 'type' => 'text' ),
-				),
-			),
-		),
-	);
-	$GLOBALS['wp']->exec( 'CREATE TABLE {prefix}sp_ix_loans (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `work_id` BIGINT, `borrower` VARCHAR(191), PRIMARY KEY (`id`), UNIQUE KEY `idx_work_id_borrower` (`work_id`, `borrower`)) ENGINE=InnoDB' );
-	$db   = scratchDb( new \SpacePress\Schema( $raw ) );
-	$loan = array( 'workId' => 3, 'borrower' => 'Ada' );
-	$db->insert( 'loans', $loan );
-	$error = problem( 'the pair is refused at its first field', fn () => $db->insert( 'loans', $loan ), 409, 'unique_violation', '/workId' );
-	eq( 'and the message names both', $error?->getMessage(), 'A row with this workId and borrower already exists' );
-	$loans  = $raw['collections']['loans'];
-	$fields = \SpacePress\Schema::index_fields( ... );
-	eq( 'MySQL names the index', $fields( $loans, 'idx_work_id_borrower' ), array( 'workId', 'borrower' ) );
-	eq( 'SQLite names the columns, with the soft-delete marker', $fields( $loans, 'work_id_borrower__live' ), array( 'workId', 'borrower' ) );
-	eq( 'an index nobody declared names none', $fields( $loans, 'idx_work_id_shelf' ), array() );
-	$text = array( 'type' => 'text' );
-	$near = array(
-		'columns'       => array(
-			'work'     => $text,
-			'id'       => PK,
-			'borrower' => $text,
-			'workId'   => array( 'column' => 'work_id' ) + $text,
-			'sku'      => $text,
-			'idx_sku'  => array( 'unique' => true ) + $text,
-		),
-		'uniqueIndexes' => array( array( 'workId', 'borrower' ) ),
-	);
-	eq( 'the declared index decides between two readings of its name', $fields( $near, 'idx_work_id_borrower' ), array( 'workId', 'borrower' ) );
-	eq( 'a unique column whose name starts with idx_ is that column', array( $fields( $near, 'idx_sku_unique' ), $fields( $near, 'idx_sku__live' ) ), array( array( 'idx_sku' ), array( 'idx_sku' ) ) );
-	eq( 'a column that is not unique is never named', array( $fields( $near, 'sku' ), $fields( $near, 'sku_unique' ) ), array( array(), array() ) );
-	$near['uniqueIndexes'][] = array( 'work', 'id', 'borrower' );
-	eq( 'two declared indexes of one name name none', $fields( $near, 'idx_work_id_borrower' ), array() );
-} )();
-
 // ================================================================ relation filters respect the target's read access
 
 // A relation filter is an oracle over the target's columns, so it may only see target rows a direct
@@ -5394,7 +5345,6 @@ CODE
 						'update' => array( 'role' => 'editor' ),
 						'delete' => array( 'role' => 'editor' ),
 					),
-					'uniqueIndexes' => array( array( 'shelf', 'slot' ) ),
 					'columns'    => array(
 						'id'           => array(
 							'type'          => 'integer',
@@ -5414,23 +5364,6 @@ CODE
 						'note'         => array(
 							'type'    => 'text',
 							'notNull' => true,
-						),
-						'sku'          => array(
-							'type'   => 'text',
-							'unique' => true,
-							'access' => array( 'read' => array( 'role' => 'admin' ) ),
-						),
-						// Beside a readable `code`, whose name MySQL's `idx_code_unique` also contains.
-						'idx_code'     => array(
-							'type'   => 'text',
-							'unique' => true,
-							'access' => array( 'read' => array( 'role' => 'admin' ) ),
-						),
-						'code'         => array( 'type' => 'text' ),
-						'shelf'        => array( 'type' => 'text' ),
-						'slot'         => array(
-							'type'   => 'text',
-							'access' => array( 'read' => array( 'role' => 'admin' ) ),
 						),
 						...systemColumns( live: true ),
 					),
@@ -5496,7 +5429,7 @@ CODE
 		)
 	);
 	$wp->exec( 'CREATE TABLE {prefix}sp_sd_parents (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `email` VARCHAR(191) NOT NULL, `bio` LONGTEXT, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `email_unique` (`email`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
-	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `sku` VARCHAR(191), `shelf` VARCHAR(191), `slot` VARCHAR(191), `idx_code` VARCHAR(191), `code` VARCHAR(191), `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `sku_unique` (`sku`, `_live`), UNIQUE KEY `idx_shelf_slot` (`shelf`, `slot`, `_live`), UNIQUE KEY `idx_code_unique` (`idx_code`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
+	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
 	$db     = scratchDb( $sdSchema );
 	$editor = new \SpacePress\Viewer(
 		array(
@@ -5575,49 +5508,6 @@ CODE
 	)[0];
 	eq( 'unique email reused while original row is soft-deleted', $p2['email'], 'alice@x.test' );
 	problem( 'restore collides with active row holding same unique email (409)', fn () => $db->restore( 'sd_parents', array( 'id' => $p1['id'] ), true, $editor ), 409, 'unique_violation', '/email' );
-
-	// A cascaded child's unique value was taken since: its own conflict, unless the viewer can't read every child.
-	$taker = $db->insert( 'sd_parents', array( 'email' => 'taker@x.test' ), true )[0];
-	$own   = $db->insert( 'sd_parents', array( 'email' => 'own@x.test' ), true )[0];
-	$db->insert( 'sd_children', array( 'parentId' => $own['id'], 'note' => 'mine', 'sku' => 'U-1' ) );
-	$db->delete( 'sd_parents', array( 'id' => $own['id'] ), true, $editor );
-	$taken = $db->insert( 'sd_children', array( 'parentId' => $taker['id'], 'note' => 'taken', 'sku' => 'U-1' ), true )[0];
-	$again = static fn ( \SpacePress\Viewer $as ) => $db->restore( 'sd_parents', array( 'id' => $own['id'] ), true, $as );
-	$admin = new \SpacePress\Viewer( array( 'role' => 'admin' ) + $editor->user );
-	$error = problem( 'restore names the unique field a cascaded child lost', static fn () => $again( $admin ), 409, 'unique_violation', '/sku' );
-	eq( 'and its kind', $error?->getMessage(), 'A row in sd_children with this sku already exists' );
-	problem( 'a viewer who may not read that field learns nothing of it', static fn () => $again( $editor ), 409, 'reference_violation' );
-	$db->delete( 'sd_children', array( 'id' => $taken['id'] ) );
-
-	// An index over two fields: the editor may read the first one only.
-	$pair  = $db->insert( 'sd_parents', array( 'email' => 'pair@x.test' ), true )[0];
-	$place = array( 'shelf' => 'A', 'slot' => '7' );
-	$db->insert( 'sd_children', array( 'parentId' => $pair['id'], 'note' => 'pair' ) + $place );
-	$db->delete( 'sd_parents', array( 'id' => $pair['id'] ), true, $editor );
-	$db->insert( 'sd_children', array( 'parentId' => $taker['id'], 'note' => 'pair taken' ) + $place );
-	$again_pair = static fn ( \SpacePress\Viewer $as ) => $db->restore( 'sd_parents', array( 'id' => $pair['id'] ), true, $as );
-	$error      = problem( 'restore names both fields of an index to someone who may read them', static fn () => $again_pair( $admin ), 409, 'unique_violation', '/shelf' );
-	eq( 'with its kind', $error?->getMessage(), 'A row in sd_children with this shelf and slot already exists' );
-	problem( 'a second field the viewer may not read keeps the general answer', static fn () => $again_pair( $editor ), 409, 'reference_violation' );
-
-	// `idx_code` is restricted, and `code` beside it is not: the conflict is about the first one.
-	$coded = $db->insert( 'sd_parents', array( 'email' => 'coded@x.test' ), true )[0];
-	$db->insert( 'sd_children', array( 'parentId' => $coded['id'], 'note' => 'coded', 'idx_code' => 'C-1' ) );
-	$db->delete( 'sd_parents', array( 'id' => $coded['id'] ), true, $editor );
-	$db->insert( 'sd_children', array( 'parentId' => $taker['id'], 'note' => 'code taken', 'idx_code' => 'C-1' ) );
-	$again_code = static fn ( \SpacePress\Viewer $as ) => $db->restore( 'sd_parents', array( 'id' => $coded['id'] ), true, $as );
-	problem( 'a restricted field named idx_code is not taken for the readable code', static fn () => $again_code( $editor ), 409, 'reference_violation' );
-	problem( 'someone who may read it gets its own name', static fn () => $again_code( $admin ), 409, 'unique_violation', '/idx_code' );
-	$db->delete( 'sd_children', array( 'idx_code' => 'C-1' ) );
-	$db->purge( 'sd_children', array( 'idx_code' => 'C-1' ) );
-	$db->purge( 'sd_parents', array( 'id' => $coded['id'] ) );
-
-	$db->delete( 'sd_children', array( 'shelf' => 'A' ) );
-	$db->purge( 'sd_children', array( 'shelf' => 'A' ) );
-	$db->purge( 'sd_parents', array( 'id' => $pair['id'] ) );
-	$db->purge( 'sd_children', array( 'sku' => 'U-1' ) );
-	$db->purge( 'sd_parents', array( 'id' => array( 'in' => array( $own['id'], $taker['id'] ) ) ) );
-	$purgedLog = array();
 
 	// Delete second row, then restore first -> restores parent AND cascaded child via deletedGroup!
 	$db->delete( 'sd_parents', array( 'id' => $p2['id'] ), true, $editor );

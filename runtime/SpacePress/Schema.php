@@ -626,38 +626,6 @@ final class Schema {
 		return in_array( $type, self::JSON_TYPES, true );
 	}
 
-	/**
-	 * The fields of the declared unique constraint whose key a duplicate names: `<column>_unique`, or
-	 * `idx_` and the columns joined by `_`; on SQLite the columns alone. Empty when no declared one has
-	 * exactly that name, or more than one does.
-	 *
-	 * @return list<string>
-	 */
-	public static function index_fields( array $spec, string $key ): array {
-		$columns = $spec['columns'];
-		$stored  = static fn ( string $field ): string => (string) ( $columns[ $field ]['column'] ?? $field );
-		$found   = array();
-		foreach ( $columns as $name => $col ) {
-			$column = $stored( (string) $name );
-			if ( ( $col['unique'] ?? false ) && in_array( $key, array( $column . '_unique', $column, $column . '__live' ), true ) ) {
-				$found[] = array( (string) $name );
-			}
-		}
-		foreach ( $spec['uniqueIndexes'] ?? array() as $fields ) {
-			$joined = implode( '_', array_map( $stored, $fields ) );
-			if ( in_array( $key, array( 'idx_' . $joined, $joined, $joined . '__live' ), true ) ) {
-				$found[] = $fields;
-			}
-		}
-
-		return 1 === count( $found ) ? $found[0] : array();
-	}
-
-	/** @param non-empty-list<string> $fields */
-	public static function duplicate( array $fields ): HttpError {
-		return new HttpError( 409, 'unique_violation', 'A row with this ' . implode( ' and ', $fields ) . ' already exists', HttpError::seg( $fields[0] ), fields: $fields );
-	}
-
 	/** Resolve a `default` / `onUpdate` spec. */
 	public static function generate( array $spec, array $col ): mixed {
 		$type = $col['type'];

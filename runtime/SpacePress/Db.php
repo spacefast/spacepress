@@ -1624,7 +1624,7 @@ final class Db {
 			$pk = $this->store->insert( $collection, $insert );
 			$this->writeLinks( $columns, $pk, $links );
 		} catch ( \Throwable $e ) {
-			throw $this->store_error( $collection, $e );
+			throw $this->store->mapError( $e );
 		}
 		Access::clearCache();
 		[$row, $raw]  = $this->read_by_pk( $collection, $spec, $pk );
@@ -1639,14 +1639,6 @@ final class Db {
 		Extensions::written( 'create', $collection, $row, null );
 
 		return $row;
-	}
-
-	/** A failed statement as the caller's error. The store can't tell which fields a unique index is over. */
-	private function store_error( string $collection, \Throwable $e ): \Throwable {
-		$key    = $e instanceof Wp\DbError ? $e->duplicateKey() : null;
-		$fields = null === $key ? array() : Schema::index_fields( $this->schema->collection( $collection ), $key );
-
-		return array() === $fields ? $this->store->mapError( $e ) : Schema::duplicate( $fields );
 	}
 
 	/** @param array $values trusted values applied over $patch after access and field rules (updateWithin) */
@@ -1746,7 +1738,7 @@ final class Db {
 			$this->store->update( $collection, $pk_value, $set );
 			$this->writeLinks( $columns, $pk_value, $links );
 		} catch ( \Throwable $e ) {
-			throw $this->store_error( $collection, $e );
+			throw $this->store->mapError( $e );
 		}
 		Access::clearCache();
 		// An empty or link-only patch can leave the locked row outside the transaction's snapshot.
@@ -1855,7 +1847,7 @@ final class Db {
 				try {
 					$this->store->softDelete( $collection, $pk, $at, is_int( $userId ) ? $userId : null, $group ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				} catch ( \Throwable $e ) {
-					throw $this->store_error( $collection, $e );
+					throw $this->store->mapError( $e );
 				}
 				Access::clearCache();
 				$row['deletedAt'] = $at;
@@ -1871,7 +1863,7 @@ final class Db {
 				try {
 					$this->store->delete( $collection, $pk );
 				} catch ( \Throwable $e ) {
-					throw $this->store_error( $collection, $e );
+					throw $this->store->mapError( $e );
 				}
 				Access::clearCache();
 			}
@@ -1901,7 +1893,7 @@ final class Db {
 		try {
 			$this->store->restore( $collection, $pk_value );
 		} catch ( \Throwable $e ) {
-			throw $this->store_error( $collection, $e );
+			throw $this->store->mapError( $e );
 		}
 		Access::clearCache();
 		if ( $cascade_children && ! $this->restoringGroup && null !== $group ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1939,7 +1931,7 @@ final class Db {
 							$restored = $this->restore( (string) $child, array( $cpk => $dep[ $cpk ] ), true, $viewer ) ?? array();
 						} catch ( \Throwable $e ) {
 							error_log( '[spacepress] a restore side effect refused: ' . $e::class . ': ' . $e->getMessage() );
-							throw $this->dependent_conflict( (string) $child, $e, $viewer ) ?? self::hidden_reference();
+							throw self::hidden_reference();
 						}
 						if ( count( $restored ) !== 1 ) {
 							throw self::hidden_reference();
@@ -1952,23 +1944,6 @@ final class Db {
 		} finally {
 			$this->restoringGroup = $prev; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-	}
-
-	/** What a cascaded row's unique conflict tells a viewer who may read every row of its kind; null for anything else. */
-	private function dependent_conflict( string $child, \Throwable $e, Viewer $viewer ): ?HttpError {
-		if ( ! $e instanceof HttpError || array() === $e->fields ) {
-			return null;
-		}
-		$columns = $this->schema->collection( $child )['columns'];
-		try {
-			// The message names every field of the index, so each one has to be the viewer's to read.
-			$readable = array_all( $e->fields, static fn ( string $field ): bool => isset( $columns[ $field ] ) && ! FieldAccess::mayHide( $columns[ $field ], $viewer ) )
-				&& $this->reads_all_rows( $child, $viewer );
-		} catch ( HttpError ) {
-			$readable = false;
-		}
-
-		return $readable ? new HttpError( 409, 'unique_violation', str_replace( 'A row with', "A row in $child with", $e->getMessage() ), $e->pointer ) : null;
 	}
 
 	/** A prior row's cascade purge can purge a later row in the same selection. */
@@ -2005,7 +1980,7 @@ final class Db {
 			try {
 				$this->store->delete( $collection, $pk_value );
 			} catch ( \Throwable $e ) {
-				throw $this->store_error( $collection, $e );
+				throw $this->store->mapError( $e );
 			}
 			$this->deleted[ $collection ][ $pk_value ] = ++$this->deleteSequence; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			Access::clearCache();

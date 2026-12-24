@@ -1268,7 +1268,7 @@ final class WpPostStore implements Store {
 				),
 			};
 			if ( array() !== $hit ) {
-				throw Schema::duplicate( array( (string) $col ) );
+				throw new HttpError( 409, 'unique_violation', "A row with this $col already exists", HttpError::seg( $col ) );
 			}
 		}
 	}

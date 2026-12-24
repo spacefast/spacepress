@@ -8465,7 +8465,7 @@ fn component_blocks_edit_in_the_block_editor() {
     assert_eq!(seen["badgeTyped"], "Fresh", "{seen}");
     assert_eq!(
         seen["badgeEdited"],
-        "<span class=\"badge\"><span data-sp-edit=\"label\">Fresh</span><b> 4</b></span>"
+        "<span class=\"badge\"><sp-text data-sp-edit=\"label\">Fresh</sp-text><b> 4</b></span>"
     );
     assert_eq!(seen["calloutInner"], "Mind the gap.");
     assert_eq!(seen["calloutFields"], serde_json::json!([1, 1]), "{seen}");

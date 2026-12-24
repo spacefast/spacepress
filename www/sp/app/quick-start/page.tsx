@@ -48,7 +48,7 @@ export default function QuickStartPage() {
             <span className="sp-step-num">3</span>
             <h2>{quickStart.step3Title}</h2>
           </div>
-          <p>In another terminal, run the built-in linter and type checker from <code>my-app</code>.</p>
+          <p>In another terminal, run the built-in type checker from <code>my-app</code>.</p>
           <Cmd command={quickStart.checkCommand} />
           <p>Next, <Link href="/handbook#data-modeling">add a table</Link> or <Link href="/docs/integrations/markdown-sync">sync your notes with WordPress</Link>. Run <code>{quickStart.stopCommand}</code> when you finish.</p>
         </section>

@@ -144,13 +144,22 @@ final class JsonSchema {
 		);
 	}
 
+	/** What a kind's rich text holds; the same words as BLOCK_MARKUP in src/json_schema.rs. */
+	private const BLOCK_MARKUP = 'WordPress block markup, stored as sent: `<!-- wp:paragraph --><p>Text</p><!-- /wp:paragraph -->`. HTML or text without block comments becomes one Classic block, which Markdown sync refuses.';
+
+	private static function write_column( array $spec, string $name, array $col ): array {
+		$content = ( $spec['content'] ?? null ) === $name && \SpacePress\Wp\LiveMarkdown::enabled( $spec );
+
+		return self::column( $col ) + ( $content ? array( 'description' => self::BLOCK_MARKUP ) : array() );
+	}
+
 	/** Create input: writable columns plus virtual inputs; required = what the pipeline requires before hooks. */
 	public static function insert( array $spec, array $virtual = array() ): array {
 		$props    = array();
 		$required = array();
 		$fills    = $spec['beforeCreateFills'] ?? array();
 		foreach ( self::writable( $spec, true ) as $name => $col ) {
-			$props[ $name ] = self::column( $col );
+			$props[ $name ] = self::write_column( $spec, $name, $col );
 			if ( Schema::isRequired( $col ) && ! in_array( $name, $fills, true ) && ( $spec['slug'] ?? null ) !== $name ) {
 				$required[] = $name;
 			}
@@ -163,7 +172,7 @@ final class JsonSchema {
 	public static function patch( array $spec ): array {
 		$props = array();
 		foreach ( self::writable( $spec, false ) as $name => $col ) {
-			$props[ $name ] = self::column( $col );
+			$props[ $name ] = self::write_column( $spec, $name, $col );
 		}
 		if ( ( $spec['auth'] ?? false ) && ! isset( $props['password'] ) ) {
 			$props['password'] = array( 'type' => 'string' );

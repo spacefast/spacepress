@@ -327,6 +327,23 @@ foreach ( array( 'post', 'sp_notes' ) as $type ) {
 	clean_post_cache( $id );
 	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
 }
+// Two posts trashed from one old address: core stores the second as `old_name__trashed-2`.
+foreach ( array( 'old_name', sanitize_title( '古い投稿' ) ) as $old ) {
+	$pair = array();
+	foreach ( array( 'One', 'Two' ) as $title ) {
+		$pair[] = $id = $publish( '/wp/v2/posts', array( 'title' => $title, 'status' => 'publish' ) )[2];
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $old ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+		wp_trash_post( $id );
+	}
+	eq( "the second trashed $old", get_post_field( 'post_name', $pair[1] ), wp_truncate_slug( $old, 191 ) . '__trashed-2' );
+	wp_untrash_post( $pair[1] );
+	wp_publish_post( $pair[1] );
+	eq( "restored, it is $old again", get_post_field( 'post_name', $pair[1] ), $old );
+	foreach ( $pair as $id ) {
+		wp_delete_post( $id, true );
+	}
+}
 // SpacePress's own writes keep the name of the file or route they are for.
 $own = \SpacePress\Wp\EditorSave::asSystem( static fn () => wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'My page', 'post_name' => 'my_page', 'post_status' => 'publish' ), true ), 'post' );
 eq( 'a write of SpacePress\'s own keeps its slug', is_int( $own ) ? get_post_field( 'post_name', $own ) : $own, 'my_page' );

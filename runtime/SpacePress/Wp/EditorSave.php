@@ -94,11 +94,11 @@ final class EditorSave {
 		return true;
 	}
 
-	/** Whether the post is stored under $slug, or was until it was trashed (core then adds `__trashed`). */
+	/** Whether the post is stored under $slug, or was until it was trashed (core then adds `__trashed`, and `-2` when that is taken). */
 	private static function has_slug( int $id, string $slug ): bool {
 		$stored = get_post_field( 'post_name', $id, 'raw' );
 
-		return $slug === $stored || ( 'trash' === get_post_status( $id ) && wp_truncate_slug( $slug, 191 ) . '__trashed' === $stored );
+		return $slug === $stored || ( 'trash' === get_post_status( $id ) && wp_truncate_slug( $slug, 191 ) . '__trashed' === preg_replace( '/__trashed-\d+$/D', '__trashed', $stored ) );
 	}
 
 	/**
@@ -116,7 +116,7 @@ final class EditorSave {
 		$owner    = null === $plugin ? null : CoreAccess::collection( $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $override && null !== $owner && '' !== $slug && ! \SpacePress\Schema::isSlug( $slug )
 			&& isset( $plugin->schema->collection( $owner )['slug'] )
-			&& ! self::system_matches( $postType, $postId > 0 ? $postId : null, false ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			&& ! self::system_matches( $postType, $postId > 0 ? $postId : null, 0 === $postId ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			&& ( 0 === $postId || ! self::has_slug( $postId, $slug ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$spelled = \SpacePress\Db::slugify( rawurldecode( $slug ) );
 			if ( '' === $spelled && 0 === $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

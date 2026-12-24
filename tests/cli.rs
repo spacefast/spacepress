@@ -13,7 +13,9 @@ use std::process::{Child, Command, Output, Stdio};
 mod common;
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn root() -> PathBuf {
@@ -4098,12 +4100,27 @@ fn mcp_killed_by_its_client_leaves_no_command_running() {
     assert_command_stopped(&command, std::time::Duration::from_secs(30));
 }
 
-/// Builds while the test holds the project as another build does, and lets go once the build waits
-/// and `meanwhile` is done.
+/// The project's lock file, held as another build holds it.
+#[cfg(unix)]
+fn hold(project: &Path) -> std::fs::File {
+    use sha2::Digest;
+    let path = project.canonicalize().unwrap();
+    let name = spacepress::hex(sha2::Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let locks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sp/build-locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let file = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(locks.join(name))
+        .unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// Builds while the test holds the project, and lets go once the build waits and `meanwhile` is done.
 #[cfg(unix)]
 fn build_after_waiting(project: &Path, args: &[&OsStr], meanwhile: impl FnOnce()) -> Output {
-    let held = std::fs::File::open(project).unwrap();
-    held.lock().unwrap();
+    let held = hold(project);
     let mut build = waiting_build(project, args);
     meanwhile();
     drop(held);
@@ -4196,11 +4213,15 @@ fn a_dev_build_that_waited_refuses_an_edited_migration() {
 fn a_killed_build_leaves_no_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let project = scaffold(tmp.path());
-    let held = std::fs::File::open(&project).unwrap();
-    held.lock().unwrap();
-    let mut waiting = waiting_build(&project, &[]);
-    waiting.kill().unwrap();
-    waiting.wait().unwrap();
+    // Every path to the project is the same project.
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let held = hold(&project);
+    for path in [&project, &link, &project.join("sp/..")] {
+        let mut waiting = waiting_build(path, &[]);
+        waiting.kill().unwrap();
+        waiting.wait().unwrap();
+    }
     held.unlock().unwrap();
 
     // The lock comes first: once it is taken, the build has only begun to read.
@@ -4224,8 +4245,8 @@ fn a_killed_build_leaves_no_lock() {
     assert!(out.status.success() && !stderr.contains("waiting"), "{stderr}");
 }
 
-/// The programs a build runs know that they are inside one: a build that `php -l` starts is refused
-/// at once, and the outer build goes on.
+/// The programs a build runs know that they are inside one: a build that `php -l`, git, the Node.js
+/// version check or npm starts is refused at once, and the outer build goes on.
 #[cfg(unix)]
 #[test]
 fn a_build_started_from_inside_a_build_fails_at_once() {
@@ -4233,24 +4254,130 @@ fn a_build_started_from_inside_a_build_fails_at_once() {
     let project = scaffold(tmp.path());
     let tools = tmp.path().join("bin");
     std::fs::create_dir(&tools).unwrap();
-    let nested = tmp.path().join("nested");
-    executable(
-        &tools.join("php"),
-        &format!(
-            "#!/bin/sh\nmkdir '{nested}' 2>/dev/null || exit 0\n'{first}' build '{project}' > '{nested}/log' 2>&1\necho \"exit $?\" >> '{nested}/log'\n",
-            nested = nested.display(),
-            first = env!("CARGO_BIN_EXE_spacepress"),
-            project = project.display(),
-        ),
-    );
-    let mut command = first();
-    with_path(&mut command, &tools);
-    let out = command.arg("build").arg(&project).output().unwrap();
+    let real = |tool: &str| {
+        let found = Command::new("sh").args(["-c", &format!("command -v {tool}")]).output();
+        format!("exec '{}' \"$@\"", text(&found.unwrap().stdout).trim())
+    };
+    // npm fails once it has tried: this test needs no installed packages.
+    let tools_and_ends = [
+        ("php", "exit 0".to_string()),
+        ("git", real("git")),
+        ("node", real("node")),
+        ("npm", "exit 1".to_string()),
+    ];
+    for (tool, then) in tools_and_ends {
+        executable(
+            &tools.join(tool),
+            &format!(
+                "#!/bin/sh\nif mkdir '{log}' 2>/dev/null; then\n'{first}' build '{project}' > '{log}/out' 2>&1\necho \"exit $?\" >> '{log}/out'\nfi\n{then}\n",
+                log = tmp.path().join(tool).display(),
+                first = env!("CARGO_BIN_EXE_spacepress"),
+                project = project.display(),
+            ),
+        );
+    }
+    let build = || {
+        let mut command = first();
+        with_path(&mut command, &tools);
+        command.env("SP_FRONTEND_CACHE", tmp.path().join("frontend"));
+        command.arg("build").arg(&project).output().unwrap()
+    };
+    let refused = |tool: &str| {
+        let log = std::fs::read_to_string(tmp.path().join(tool).join("out")).unwrap();
+        assert!(
+            log.contains("is still running") && log.contains("exit 1") && !log.contains("waiting"),
+            "{tool}: {log}"
+        );
+    };
+    let out = build();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let log = std::fs::read_to_string(nested.join("log")).unwrap();
+    refused("php");
+    refused("git");
+
+    let config = project.join("spacepress.config.ts");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let browser = source.replacen("defineConfig({", "defineConfig({\n  browser: true,", 1);
+    assert_ne!(browser, source);
+    std::fs::write(&config, browser).unwrap();
+    std::fs::create_dir_all(project.join("browser")).unwrap();
+    std::fs::write(project.join("browser/index.ts"), "export {};\n").unwrap();
+    let out = build();
     assert!(
-        log.contains("is still running") && log.contains("exit 1") && !log.contains("waiting"),
-        "{log}"
+        text(&out.stderr).contains("couldn't install the frontend build's packages"),
+        "{}",
+        text(&out.stderr)
+    );
+    refused("node");
+    refused("npm");
+}
+
+/// The lock belongs to SpacePress: a caller may hold the project directory while it builds.
+#[cfg(unix)]
+#[test]
+fn a_locked_project_directory_does_not_stop_its_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let held = std::fs::File::open(&project).unwrap();
+    held.lock().unwrap();
+    let out = first().arg("build").arg(&project).output().unwrap();
+    let stderr = text(&out.stderr);
+    assert!(out.status.success() && !stderr.contains("waiting"), "{stderr}");
+}
+
+/// A project path that is a named pipe is refused, not opened: opening one waits for a writer.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_not_a_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pipe = tmp.path().join("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    for name in ["build", "export"] {
+        let mut command = first();
+        command.arg(name).arg(&pipe).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > limit {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{name} still runs after 20 seconds");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(
+            text(&out.stderr).contains("Not a directory"),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+    }
+}
+
+/// Without a cache to keep the lock in, builds go on, and the locks of publication still refuse a
+/// second one.
+#[cfg(unix)]
+#[test]
+fn a_build_without_a_writable_cache_goes_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let cache = tmp.path().join("cache");
+    std::fs::write(&cache, "a file, so nothing can be created in it").unwrap();
+    let _held = hold(&project);
+    let build = || {
+        let mut command = first();
+        command.arg("build").arg(&project).env("XDG_CACHE_HOME", &cache);
+        command.output().unwrap()
+    };
+    let out = build();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    std::fs::write(project.join("sp/.wp-plugins.build.lock"), "").unwrap();
+    let out = build();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("cannot acquire build lock"),
+        "{}",
+        text(&out.stderr)
     );
 }
 

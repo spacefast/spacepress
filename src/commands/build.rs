@@ -409,42 +409,53 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
 /// Set for the programs a build runs: a build one of them starts would wait for its own parent.
 pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
 
-/// One build of a project at a time, by an operating-system lock on its directory: it writes nothing
-/// and ends with the process. Take it before reading any source, so a build that waited publishes the
-/// sources of now. Where a directory can't be locked, [`emit_wp_content`]'s own locks still refuse a
-/// second build. `dev` accepts only the migrations it knows: none may change while it waits.
+/// The file in the user's cache that a project's builds lock. It is never deleted: two builds could
+/// then hold different files.
+fn build_lock(project: &Path) -> Option<std::fs::File> {
+    use sha2::{Digest, Sha256};
+    let project = project.canonicalize().ok().filter(|project| project.is_dir())?;
+    let locks = crate::frontend::user_cache()?.join("sp/build-locks");
+    crate::frontend::private_dir(&locks).ok()?;
+    let name = crate::hex(Sha256::digest(project.as_os_str().as_encoded_bytes()));
+    crate::frontend::lock_file(&locks.join(name)).ok()
+}
+
+/// One build of a project at a time, by an operating-system lock that ends with the process. Take it
+/// before reading any source, so a build that waited publishes the sources of now. Without it,
+/// [`emit_wp_content`]'s own locks still refuse a second build. `dev` accepts only the migrations it
+/// knows: none may change while it waits.
 pub(super) fn wait_for_builds(project: &Path, dev: bool) -> Result<Option<std::fs::File>, String> {
-    let Ok(directory) = std::fs::File::open(project) else {
+    let Some(lock) = build_lock(project) else {
         return Ok(None);
     };
     let migrations = || {
         let layout = layout::Layout::from_project(project).ok()?;
         read_migrations(project, &migrations_dir(project, &layout)).ok()
     };
-    let mut before = None;
-    let mut tries = if std::env::var_os(INSIDE_BUILD).is_some() {
+    let seconds = if std::env::var_os(INSIDE_BUILD).is_some() {
         0
     } else {
-        300
+        30
     };
-    while let Err(std::fs::TryLockError::WouldBlock) = directory.try_lock() {
-        if tries == 0 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut before = None;
+    while let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+        if std::time::Instant::now() >= deadline {
             return Err(format!(
                 "another spacepress build of {} is still running",
                 project.display()
             ));
         }
         if before.is_none() {
-            before = Some(migrations());
+            before = Some(dev.then(migrations));
             eprintln!("waiting up to 30 seconds for another spacepress build");
         }
-        tries -= 1;
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    if dev && before.is_some_and(|before| before != migrations()) {
+    if before.flatten().is_some_and(|before| before != migrations()) {
         return Err("the migrations changed while this build waited. Inspect them, then restart once with --allow-destructive to apply deliberately".into());
     }
-    Ok(Some(directory))
+    Ok(Some(lock))
 }
 
 /// Stage the complete artifact, publish it, then persist the sole dependency lock.

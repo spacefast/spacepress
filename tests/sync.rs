@@ -248,7 +248,9 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn git(project: &Path, args: &[&str]) -> String {

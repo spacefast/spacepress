@@ -113,8 +113,8 @@ function execute(file, args, { capture = false, log = false, timeout = 180000, e
         else stderr += chunk;
       });
     } else child.stderr?.on('data', (chunk) => {
-      if (log && /^waiting up to .* for another spacepress build/m.test(chunk)) process.stderr.write(chunk);
-      else stderr += chunk;
+      stderr += chunk;
+      if (log) stderr = stderr.replace(/^waiting up to .* for another spacepress build\r?\n/m, (line) => { process.stderr.write(line); return ''; });
     });
     child.once('error', (error) => { clearTimeout(timer); reject(error); });
     child.once('close', (code, signal) => {

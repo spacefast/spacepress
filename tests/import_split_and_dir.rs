@@ -28,6 +28,7 @@ fn compile_err(dir: &Path) -> String {
 /// `spacepress <args>`, run as the CLI binary.
 fn cli(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(args)
         .output()
         .expect("run spacepress")

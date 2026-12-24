@@ -168,6 +168,7 @@ impl Project {
     }
     fn run(&self, command: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_spacepress"))
+            .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
             .env_remove("SP_WP_PLUGIN_CACHE")
             .arg(command)
             .arg(&self.root)
@@ -306,6 +307,7 @@ fn acquired_plugins_are_built_locked_and_repeatable_without_running_php() {
     assert_eq!(before, tree(&p.out));
     assert_eq!(locked, std::fs::read(lock_path).unwrap());
     let custom = Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(["build", ".", "--out", ".sp/wp/custom-content"])
         .current_dir(&p.root)
         .env_remove("SP_WP_PLUGIN_CACHE")

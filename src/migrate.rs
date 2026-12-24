@@ -550,6 +550,11 @@ const TIMESTAMP_NOW: &str = "1970-01-01T00:00:00.000Z";
 /// The stored fallback of a `date().defaultNow()` column.
 const DATE_NOW: &str = "1970-01-01";
 
+/// A timestamp as the runtime stores it: UTC with milliseconds.
+fn stored_timestamp(s: &str) -> String {
+    crate::bundle::timestamp_ms(s).map_or_else(|| s.to_owned(), crate::num::iso_from_epoch_ms)
+}
+
 fn sql_default(col: &Column) -> Json {
     match &col.default {
         // MySQL refuses a default longer than its column. A timestamp is CHAR(24), so one written with an
@@ -557,9 +562,7 @@ fn sql_default(col: &Column) -> Json {
         Some(DefaultKind::Value(Json::String(s)))
             if col.ty == crate::schema::ColType::Timestamp && s.len() > TIMESTAMP_NOW.len() =>
         {
-            crate::bundle::timestamp_ms(s)
-                .map_or_else(|| s.clone(), crate::num::iso_from_epoch_ms)
-                .into()
+            stored_timestamp(s).into()
         }
         Some(DefaultKind::Value(v)) if !v.is_null() => v.clone(),
         // `defaultNow()` columns are populated by the runtime on every insert; giving the SQL column a
@@ -1182,16 +1185,21 @@ fn legacy_revisions(doc: &Json, system: &mut bool) -> Json {
     doc
 }
 
-/// Reads a date column's fallback as compilers up to 1.1.0 wrote it in `ops.json` (a whole timestamp)
-/// as the one written now. No MySQL table ever had it, because MySQL refuses it, and the runtime
-/// corrects it when it applies the file, so the two are the same column and plan nothing.
+/// Reads a default longer than its date or timestamp column, as compilers up to 1.1.0 wrote it in
+/// `ops.json`, as the one written now. No MySQL table ever had it, because MySQL refuses it, and the
+/// runtime corrects it when it applies the file, so the two are the same column and plan nothing.
 fn legacy_date_defaults(value: &mut Json) {
     match value {
         Json::Object(map) => {
-            if map.get("type").is_some_and(|t| t == "date")
-                && let Some(default) = map.get_mut("default").filter(|d| **d == TIMESTAMP_NOW)
-            {
-                *default = DATE_NOW.into();
+            let fits = match (map.get("type").and_then(Json::as_str), map.get("default")) {
+                (Some("date"), Some(Json::String(s))) if s == TIMESTAMP_NOW => Some(DATE_NOW.to_owned()),
+                (Some("timestamp"), Some(Json::String(s))) if s.len() > TIMESTAMP_NOW.len() => {
+                    Some(stored_timestamp(s))
+                }
+                _ => None,
+            };
+            if let Some(default) = fits {
+                map.insert("default".into(), default.into());
             }
             map.values_mut().for_each(legacy_date_defaults);
         }
@@ -2382,6 +2390,17 @@ mod tests {
         ] {
             c.default = Some(DefaultKind::Value(json!(written)));
             assert_eq!(sql_default(&c), json!(stored));
+
+            // A project that committed the longer spelling plans nothing.
+            let with = |default: &str| {
+                let mut at = col("timestamp");
+                at["default"] = json!(default);
+                snap(json!({ "items": { "editor": false, "drafts": false, "columns": { "id": id(), "at": at } } }))
+            };
+            let mut history = Vec::new();
+            apply_step(&mut history, &with(written)).unwrap().unwrap();
+            assert!(history[0].1.to_string().contains(written));
+            assert!(apply_step(&mut history, &with(stored)).unwrap().is_none(), "{written}");
         }
     }
 

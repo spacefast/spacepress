@@ -183,6 +183,8 @@ test('load the editor of a page before Edit is clicked, without writing or showi
   await edit.click();
   await expect(paragraph).toBeVisible({ timeout: 40000 });
   await expect(frames).toHaveCount(1);
+  assert.ok(errors.every((message) => /Failed to fetch dynamically imported module: .*\/packages\/boot\/index/.test(message)), errors.join());
+  errors.length = 0;
 
   // Someone who was signed out meanwhile gets the login form, not an editor that cannot save.
   await page.goto(url + '/doc/');

@@ -307,7 +307,7 @@ final class Listings {
 		$plugin = Plugin::instance();
 		$key    = serialize( array( $kind, $alias, $filter ) );
 		if ( ! isset( self::$compiled[ $key ] ) ) {
-			$db  = $plugin->db();
+			$db = $plugin->db();
 			// WordPress caches a list by its SQL, which has to be the same on every page: so are its aliases.
 			// Each stays inside its own subquery.
 			$sql                    = Reads::during( static fn (): array => $db->current( static fn (): array => Sql::clauses( $plugin->schema, $db->store(), $kind, $alias, array(), '', array( $filter ), null, false, 'sp_l_' ) ), $reads, $also );

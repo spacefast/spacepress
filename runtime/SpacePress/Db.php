@@ -726,9 +726,10 @@ final class Db {
 	/**
 	 * `search`: the rows whose searchable fields $viewer may read hold every word, as one more
 	 * condition on this same read (docs/decisions/2026-11-13-search-index.md). Consumes the
-	 * `search` and `searchFields` options.
+	 * `search` and `searchFields` options. A search orders by the primary key last: the database reads the
+	 * matches in whatever order it finds them, so a next page could repeat rows or leave some out.
 	 */
-	private static function apply_search( string $collection, array &$opts, string $ptr, ?Viewer $viewer, array &$guards ): void {
+	private static function apply_search( string $collection, array &$opts, string $ptr, ?Viewer $viewer, array &$guards, bool $ordered = true ): void {
 		if ( array_key_exists( 'search', $opts ) ) {
 			$search = $opts['search'];
 			unset( $opts['search'] );
@@ -737,6 +738,10 @@ final class Db {
 			}
 			if ( is_string( $search ) && trim( $search ) !== '' ) {
 				array_push( $guards, ...Search\Module::guard( $collection, $search, $viewer, $opts['searchFields'] ?? null ) );
+				if ( $ordered && is_array( $opts['orderBy'] ?? array() ) ) {
+					$spec            = db()->schema()->collection( $collection );
+					$opts['orderBy'] = Schema::resolveAliases( $spec, $opts['orderBy'] ?? array(), $ptr . '/orderBy' ) + array( $spec['primaryKey'] => 'asc' );
+				}
 			}
 		}
 		unset( $opts['searchFields'] );
@@ -772,7 +777,7 @@ final class Db {
 						}
 					}
 					$fv = $filter_viewer ?? $viewer;
-					self::apply_search( $collection, $opts, $ptr, $fv, $guards );
+					self::apply_search( $collection, $opts, $ptr, $fv, $guards, ! $count );
 					// After the query extensions: they may consume options (`with` on a file column) the selection reads.
 					$only = match ( true ) {
 						$count => array( $spec['primaryKey'] => true ),

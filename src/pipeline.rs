@@ -725,7 +725,7 @@ pub(crate) fn build_with_options(
         kind.map_or(Span::NONE, |kind| field(kind).unwrap_or(kind.span))
     };
     if let Some((entry, notes)) =
-        migrate::plan_forward_only(&previous.folded, &snapshot, &previous.ids, &locate).map_err(|d| vec![d])?
+        migrate::plan_forward_only_at(&previous.folded, &snapshot, &previous.ids, &locate).map_err(|d| vec![d])?
     {
         migrations.push(entry);
         warnings.extend(notes);

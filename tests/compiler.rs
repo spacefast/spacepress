@@ -8427,3 +8427,11 @@ fn a_runtime_of_another_series_is_refused_before_anything_is_written() {
     }
     assert!(snapshot(work.path()) == before, "a refused command wrote something");
 }
+
+/// The planner is public: a program that uses the crate calls it with these three arguments.
+#[test]
+fn the_migration_planner_keeps_its_public_signature() {
+    use spacepress::migrate::{fold, plan_forward_only};
+    let empty = fold(&[]).unwrap();
+    assert!(plan_forward_only(&empty, &empty.to_snapshot(), &[]).unwrap().is_none());
+}

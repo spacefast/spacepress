@@ -1486,8 +1486,18 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
 /// Returns `Ok(None)` when no SQL schema changes are needed, `Ok(Some((entry, warnings)))` when a
 /// new migration folder should be emitted, or `Err(Diag)` when the requested schema change violates
 /// forward-only safety (e.g. adding a required column without a literal default, or lossy type
-/// narrowing). `locate` gives where a table, or one of its columns, is declared, for that error.
+/// narrowing).
 pub fn plan_forward_only(
+    prev: &FoldedState,
+    next: &Json,
+    existing_ids: &[String],
+) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
+    plan_forward_only_at(prev, next, existing_ids, &|_, _| Span::NONE)
+}
+
+/// [`plan_forward_only`] with `locate`, which gives where a table, or one of its columns, is declared,
+/// for the error.
+pub(crate) fn plan_forward_only_at(
     prev: &FoldedState,
     next: &Json,
     existing_ids: &[String],
@@ -1968,7 +1978,7 @@ mod tests {
     ) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
         let folded = fold(history)?;
         let ids: Vec<String> = history.iter().map(|(id, _)| id.clone()).collect();
-        let planned = plan_forward_only(&folded, next, &ids, &|_, _| Span::NONE)?;
+        let planned = plan_forward_only(&folded, next, &ids)?;
         if let Some((entry, _)) = &planned {
             history.push((entry.id.clone(), entry.ops.clone()));
         }
@@ -2114,11 +2124,7 @@ mod tests {
         assert!(legacy[0].1.to_string().contains(LEGACY_REVISIONS));
         let folded = fold(&legacy).unwrap();
         assert!(folded.tables.contains_key(REVISIONS) && !folded.tables.contains_key(LEGACY_REVISIONS));
-        assert!(
-            plan_forward_only(&folded, &v1, &[], &|_, _| Span::NONE)
-                .unwrap()
-                .is_none()
-        );
+        assert!(plan_forward_only(&folded, &v1, &[]).unwrap().is_none());
 
         // A current app's own table under that name (`storageName: "tp__revisions"`) stays the app's.
         let own = snap(json!({ "tp__revisions": table(json!({ "id": id(), "note": col("text") })) }));

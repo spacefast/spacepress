@@ -4305,25 +4305,43 @@ fn shared_state_of_a_package_above_the_project_is_named_after_the_package() {
         "export { Add as ShopAdd, Total as ShopTotal } from \"acme-cart\";\n",
     );
     write(
-        "app/sp/components/shop.tsx",
+        "work/app/sp/components/shop.tsx",
         "export { ShopAdd, ShopTotal } from \"acme-shop\";\n",
     );
+    // The project's own copy, in a `node_modules` nearer to it.
     write(
-        "app/spacepress.config.ts",
+        "work/node_modules/acme-cart/package.json",
+        r#"{"name":"acme-cart","version":"3.0.0","exports":{".":"./src/Cart.tsx"}}"#,
+    );
+    write("work/node_modules/acme-cart/src/Cart.tsx", &cart);
+    write(
+        "node_modules/acme-deck/package.json",
+        r#"{"name":"acme-deck","version":"1.0.0","exports":{".":"./index.ts"}}"#,
+    );
+    write(
+        "node_modules/acme-deck/index.ts",
+        "export { Add as DeckAdd, Total as DeckTotal } from \"acme-cart\";\n",
+    );
+    write(
+        "work/app/sp/components/deck.tsx",
+        "export { DeckAdd, DeckTotal } from \"acme-deck\";\n",
+    );
+    write(
+        "work/app/spacepress.config.ts",
         "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"demo\" });\n",
     );
     write(
-        "app/sp/components/cart.tsx",
+        "work/app/sp/components/cart.tsx",
         "export { Add, Total } from \"acme-cart\";\n",
     );
     write(
-        "app/sp/app/page.tsx",
-        "import { Add, Total } from \"../components/cart\";\nimport { ShopAdd, ShopTotal } from \"../components/shop\";\nexport default function Page() { return <main><Add /><Total /><ShopAdd /><ShopTotal /></main>; }\n",
+        "work/app/sp/app/page.tsx",
+        "import { Add, Total } from \"../components/cart\";\nimport { ShopAdd, ShopTotal } from \"../components/shop\";\nimport { DeckAdd, DeckTotal } from \"../components/deck\";\nexport default function Page() { return <main><Add /><Total /><ShopAdd /><ShopTotal /><DeckAdd /><DeckTotal /></main>; }\n",
     );
-    let out = first().arg("build").arg(tmp.path().join("app")).output().unwrap();
+    let out = first().arg("build").arg(tmp.path().join("work/app")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let mut scripts = String::new();
-    let mut folders = vec![tmp.path().join("app/sp/dist")];
+    let mut folders = vec![tmp.path().join("work/app/sp/dist")];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
@@ -4334,15 +4352,14 @@ fn shared_state_of_a_package_above_the_project_is_named_after_the_package() {
             }
         }
     }
-    for store in [
-        "node_modules/acme-cart/src/Cart.tsx",
-        "node_modules/acme-shop/node_modules/acme-cart/src/Cart.tsx",
-    ] {
-        assert!(
-            scripts.contains(&format!("demo/{store}")),
-            "each copy has a shared store: {store}"
-        );
-    }
+    let stores: std::collections::BTreeSet<&str> = scripts
+        .split("demo/")
+        .skip(1)
+        .filter(|rest| rest.contains("acme-cart/src/Cart.tsx"))
+        .map(|rest| rest.split(['`', '"', '\'']).next().unwrap())
+        .filter(|name| name.contains("Cart.tsx"))
+        .collect();
+    assert_eq!(stores.len(), 3, "each copy has a shared store: {stores:?}");
     let folder = tmp.path().file_name().unwrap().to_str().unwrap();
     assert!(!scripts.contains(folder), "the build folder is in the browser code");
 }

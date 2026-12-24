@@ -1110,80 +1110,258 @@ export const badGlobals = query({ access: "anyone" }, async () => {
                 "{refused}"
             );
         }
+        // So is one with a part of a step that isn't what the compiler writes there.
+        let step = serde_json::json!({ "op": "createTable", "table": "works", "def": { "editor": false, "drafts": false,
+            "columns": { "sku": { "type": "text", "notNull": true, "primaryKey": false, "autoIncrement": false, "unique": false, "references": {} } } } });
+        let refused = check(80, serde_json::json!({ "m": { "version": 1, "ops": [step] } }));
+        assert_eq!(
+            refused["check"]["diagnostics"][0]["message"],
+            "migration `m/ops.json` has a `createTable` step whose `def.columns.sku.references.table` is missing or isn't valid",
+            "{refused}"
+        );
         assert!(check(10, serde_json::Value::Null)["app"].is_string());
-        // So is one with a step that doesn't hold the definition a later step changes.
-        let create = |def: serde_json::Value| serde_json::json!({ "op": "createTable", "table": "items", "def": def });
-        let step = |op: &str, key: &str, value: serde_json::Value| serde_json::json!({ "op": op, "table": "items", "column": "day", key: value });
-        let date = serde_json::json!({ "type": "date" });
-        let table = create(serde_json::json!({ "columns": { "day": date } }));
-        let empty = create(serde_json::json!({ "columns": {} }));
-        let retire = step("retireColumn", "column", "day".into());
-        for (steps, kind, part) in [
-            (
-                vec![create(serde_json::json!({})), step("addColumn", "def", date.clone())],
-                "createTable",
-                "def.columns",
-            ),
-            (
-                vec![create(serde_json::json!({})), step("modifyColumn", "to", date.clone())],
-                "createTable",
-                "def.columns",
-            ),
-            (
-                vec![create("items".into()), retire.clone()],
-                "createTable",
-                "def.columns",
-            ),
-            (
-                vec![create("items".into()), step("unretireColumn", "to", date.clone())],
-                "createTable",
-                "def.columns",
-            ),
-            (
-                vec![
-                    create(serde_json::json!({ "columns": { "day": "date" } })),
-                    retire.clone(),
-                ],
-                "createTable",
-                "def.columns",
-            ),
-            (
-                vec![empty.clone(), step("addColumn", "def", "date".into()), retire.clone()],
-                "addColumn",
-                "def",
-            ),
-            (
-                vec![table.clone(), step("modifyColumn", "to", "date".into()), retire.clone()],
-                "modifyColumn",
-                "to",
-            ),
-            (
-                vec![empty, step("unretireColumn", "to", "date".into()), retire],
-                "unretireColumn",
-                "to",
-            ),
-            (
-                vec![
-                    table,
-                    step("updateTableMeta", "meta", serde_json::json!({ "columns": null })),
-                    step("addColumn", "def", date.clone()),
-                ],
-                "updateTableMeta",
-                "meta.columns",
-            ),
-        ] {
-            let refused = check(
-                80,
-                serde_json::json!({ "20261201000001_date01_default": { "version": 1, "ops": steps } }),
-            );
-            assert_eq!(
-                refused["check"]["diagnostics"][0]["message"],
-                format!(
-                    "migration `20261201000001_date01_default/ops.json` has a `{kind}` step whose `{part}` isn't a definition"
-                ),
-                "{refused}"
-            );
+    }
+
+    /// Every copy of `value` with one part changed: each key and list item, at every depth, left out and
+    /// replaced by a value of each other kind.
+    fn changed_copies(value: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+        fn paths(value: &serde_json::Value, at: &str, out: &mut Vec<String>) {
+            let children: Vec<(String, &serde_json::Value)> = match value {
+                serde_json::Value::Object(map) => map
+                    .iter()
+                    .map(|(key, child)| (key.replace('~', "~0").replace('/', "~1"), child))
+                    .collect(),
+                serde_json::Value::Array(items) => items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, child)| (i.to_string(), child))
+                    .collect(),
+                _ => return,
+            };
+            for (key, child) in children {
+                let path = format!("{at}/{key}");
+                paths(child, &path, out);
+                out.push(path);
+            }
         }
+        let mut all = Vec::new();
+        paths(value, "", &mut all);
+        let kinds = [
+            serde_json::json!(null),
+            serde_json::json!("x"),
+            serde_json::json!(7),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ];
+        let mut out = Vec::new();
+        for path in all {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            let mut copy = value.clone();
+            match copy.pointer_mut(parent).unwrap() {
+                serde_json::Value::Object(map) => {
+                    map.shift_remove(&key.replace("~1", "/").replace("~0", "~"));
+                }
+                serde_json::Value::Array(items) => {
+                    items.remove(key.parse().unwrap());
+                }
+                _ => unreachable!(),
+            }
+            out.push((format!("{path} left out"), copy));
+            for kind in &kinds {
+                let mut copy = value.clone();
+                *copy.pointer_mut(&path).unwrap() = kind.clone();
+                out.push((format!("{path} = {kind}"), copy));
+            }
+        }
+        out
+    }
+
+    /// The histories to damage, each with the project it belongs to: the committed ones of two example
+    /// apps, and one with every kind of step, written by this compiler over three versions of a schema.
+    fn histories() -> Vec<(BTreeMap<String, String>, BTreeMap<String, serde_json::Value>)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spacepress-sources/head");
+        let mut out = Vec::new();
+        for app in ["pantry", "blog"] {
+            let bundle = std::fs::read_to_string(root.join(app).join("sources/app.spacepress.json")).unwrap();
+            let bundle: serde_json::Value = serde_json::from_str(&bundle).unwrap();
+            let mut files: BTreeMap<String, String> = serde_json::from_value(bundle["files"].clone()).unwrap();
+            let history = files
+                .iter()
+                .filter_map(|(path, text)| {
+                    let id = path
+                        .strip_prefix("sp/_generated/migrations/")?
+                        .strip_suffix("/ops.json")?;
+                    Some((id.to_owned(), serde_json::from_str(text).unwrap()))
+                })
+                .collect();
+            files.retain(|path, _| !path.starts_with("sp/_generated/"));
+            out.push((files, history));
+        }
+
+        let mut files = BTreeMap::from([(
+            "spacepress.config.ts".to_owned(),
+            "import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'works' });".to_owned(),
+        )]);
+        let mut history: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        for schema in [
+            "export const makers = table({ name: f.text().max(80), city: f.text().max(40).optional() });
+export const labels = table({ label: f.text().max(40) });
+export const old = table({ n: f.integer() });
+export const bound = table({ code: f.text().max(20) }, { existingTable: 'bound_rows' });
+export const works = table({
+  title: f.text().max(80), makerId: f.ref(makers).onDelete('cascade'), note: f.text().max(40).optional(),
+  year: f.integer().optional(), labels: f.ref(labels).many().optional(),
+}).index(['title', 'year'], { unique: true }).index(['note']);
+export const posts = collection({ title: f.text(), sku: f.text().max(40).unique(), makerId: f.ref(makers).optional() }, { title: 'title' });",
+            "export const makers = table({ name: f.text().max(80) });
+export const labels = table({ label: f.text().max(40) });
+export const bound = table({ code: f.text().max(20) }, { existingTable: 'bound_rows' });
+export const works = table({
+  title: f.text().max(120), makerId: f.ref(makers).onDelete('restrict'), rank: f.integer().optional(),
+  year: f.integer().optional(), labels: f.ref(labels).many().optional(),
+}).index(['title', 'rank']);
+export const posts = collection({ title: f.text(), sku: f.text().max(40).unique(), makerId: f.ref(makers).optional() }, { title: 'title' });",
+            "export const makers = table({ name: f.text().max(80) });
+export const labels = table({ label: f.text().max(40) });
+export const bound = table({ code: f.text().max(20) }, { existingTable: 'bound_rows' });
+export const works = table({
+  title: f.text().max(120), makerId: f.ref(makers).onDelete('restrict'), rank: f.integer().optional(), note: f.text().max(40).optional(),
+  year: f.integer().optional(), labels: f.ref(labels).many().optional(),
+}).index(['title', 'rank']);
+export const posts = collection({ title: f.text(), sku: f.text().max(40).unique(), makerId: f.ref(makers).optional() }, { title: 'title' });",
+        ] {
+            files.insert(
+                "sp/schema.ts".into(),
+                format!("import {{ collection, f, table }} from 'spacepress';\n{schema}\n"),
+            );
+            let mut project = files.clone();
+            for (id, ops) in &history {
+                project.insert(format!("sp/_generated/migrations/{id}/ops.json"), ops.to_string());
+            }
+            let built = compile(&serde_json::json!({ "name": "works", "files": project }).to_string());
+            let built: serde_json::Value = serde_json::from_str(&built).unwrap();
+            let written = built["output"]["migrations"].as_array().unwrap_or_else(|| panic!("{built}"));
+            let before = history.len();
+            for file in written {
+                if let Some(path) = file[0].as_str().unwrap().strip_suffix("/ops.json") {
+                    let id = path.rsplit('/').next().unwrap().to_owned();
+                    history.insert(id, serde_json::from_str(file[1].as_str().unwrap()).unwrap());
+                }
+            }
+            assert_eq!(history.len(), before + 1, "{built}");
+        }
+        // Read by the compiler and the runtime, and written by neither.
+        history.insert(
+            "99991231000000_000000_purge".into(),
+            serde_json::json!({ "version": 1, "id": "99991231000000_000000_purge", "ops": [
+                { "op": "purgeRetiredColumn", "table": "makers", "column": "city" },
+                { "op": "purgeRetiredTable", "table": "old" },
+            ] }),
+        );
+        let steps: BTreeSet<&str> = history
+            .values()
+            .flat_map(|doc| doc["ops"].as_array().unwrap())
+            .map(|op| op["op"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            steps,
+            BTreeSet::from([
+                "addColumn",
+                "addForeignKey",
+                "addIndex",
+                "createTable",
+                "dropForeignKey",
+                "dropIndex",
+                "modifyColumn",
+                "purgeRetiredColumn",
+                "purgeRetiredTable",
+                "retireColumn",
+                "retireTable",
+                "unretireColumn",
+                "updateTableMeta",
+            ])
+        );
+        out.push((files, history));
+        out
+    }
+
+    /// A host passes a history the compiler doesn't control. Whatever part of it is damaged, the check
+    /// answers: with its normal result, or with an error that names a migration or a line of the schema.
+    #[test]
+    fn a_damaged_history_never_stops_the_check() {
+        let histories = histories();
+        let mut cases = Vec::new();
+        // Every copy of the history with every kind of step. Of the example apps', one in four, to keep
+        // this well under a minute: the same ones on each run, chosen by a hash of the change and this seed.
+        const SEED: &str = "1048";
+        let last = histories.len() - 1;
+        for (n, (files, history)) in histories.iter().enumerate() {
+            cases.push((files, history.clone(), "nothing changed".to_owned()));
+            for (id, doc) in history {
+                for (change, copy) in changed_copies(doc) {
+                    if n != last && crate::sha256_hex(format!("{SEED}{id}{change}").as_bytes()).as_bytes()[0] % 4 != 0 {
+                        continue;
+                    }
+                    let mut history = history.clone();
+                    history.insert(id.clone(), copy);
+                    cases.push((files, history, format!("{id}{change}")));
+                }
+            }
+            // An id is the host's too. The planner reads its date.
+            for id in ["", "m", "00000000000000_a", "20260300000000_a", "99999999999999_a", "é"] {
+                let (_, doc) = history.first_key_value().unwrap();
+                cases.push((
+                    files,
+                    BTreeMap::from([(id.to_owned(), doc.clone())]),
+                    format!("id {id:?}"),
+                ));
+            }
+        }
+        let failure =
+            |(files, history, change): &(&BTreeMap<String, String>, BTreeMap<String, serde_json::Value>, String)| {
+                let request = serde_json::json!({ "project": "/app", "files": files, "history": history }).to_string();
+                let Ok(answer) = std::panic::catch_unwind(|| operation("sources", &request)) else {
+                    return Some(format!("{change}: panicked"));
+                };
+                let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                let problems = answer["check"]["diagnostics"].as_array();
+                let named = |problem: &serde_json::Value| {
+                    let message = problem["message"].as_str().unwrap();
+                    problem["location"]["file"].is_string()
+                        || history.keys().any(|id| message.contains(&format!("`{id}")))
+                };
+                let good = match problems {
+                    None => answer["app"].is_string(),
+                    Some(_) if change == "nothing changed" => false,
+                    Some(problems) => !problems.is_empty() && problems.iter().all(named),
+                };
+                (!good).then(|| format!("{change}: {}", answer.to_string().chars().take(400).collect::<String>()))
+            };
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        let failures: Vec<String> = std::thread::scope(|scope| {
+            let (cases, failure) = (&cases, &failure);
+            let running: Vec<_> = (0..workers)
+                .map(|n| {
+                    scope.spawn(move || {
+                        cases
+                            .iter()
+                            .skip(n)
+                            .step_by(workers)
+                            .filter_map(failure)
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            running.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+        });
+        println!("{} damaged histories", cases.len());
+        assert!(
+            failures.is_empty(),
+            "{} of {} failed:\n{}",
+            failures.len(),
+            cases.len(),
+            failures.iter().take(30).cloned().collect::<Vec<_>>().join("\n")
+        );
     }
 
     /// A hosted build can't download a family from the font CDN, so the host's check says so first.

@@ -541,7 +541,8 @@ eq( 'the uploaded digest must match the requested bytes', $serve( array( 'sha256
 eq( 'the uploaded size must match the requested bytes', $serve( array( 'size' => 7 ) + $asset )[0], 404 );
 eq( 'a route may not add cookies to a download', $serve( $asset, extra: array( 'headers' => array( 'Set-Cookie' => 'x=y' ) ) )[0], 500 );
 eq( 'a download cannot mix a remote URL with a file id', $serve( array( 'url' => 'https://example.test/' ) + $asset )[0], 500 );
-$shared_file = glob( WpFiles::root() . '/talks/shared/*' )[0];
+// File names are random and the bucket holds other uploads too, so this one is found by its content.
+$shared_file = array_values( array_filter( glob( WpFiles::root() . '/talks/shared/*' ), static fn ( string $path ): bool => 'everyone' === file_get_contents( $path ) ) )[0];
 $before_cross_bucket = glob( "$private/*" );
 $upload( 'decks', 'everyone', 'private.txt', 'bob' );
 $private_twin = array_values( array_diff( glob( "$private/*" ), $before_cross_bucket ) )[0];

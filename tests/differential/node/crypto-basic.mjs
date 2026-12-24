@@ -1,5 +1,5 @@
 import {
-  createHash, createHmac, createSecretKey, getHashes, hash, hkdf, hkdfSync,
+  createHash, createHmac, createSecretKey, createVerify, getHashes, hash, hkdf, hkdfSync,
   pbkdf2, pbkdf2Sync, randomBytes, randomFillSync, randomInt, randomUUID, timingSafeEqual, webcrypto,
 } from "node:crypto";
 
@@ -118,4 +118,24 @@ export function phpOnlyPbkdf2WorkCap() {
   } catch (error) {
     return error.name + ":" + error.code;
   }
+}
+
+const outcome = (run) => {
+  try { return run(); } catch (error) { return [error.name, error.code]; }
+};
+
+export function hmacKeyEncodings() {
+  const mac = (key, options) => outcome(() => createHmac("sha256", key, options).update("x").digest("hex"));
+  return [
+    [undefined, null, "", "hex", "HEX", "base64", "bogus", 1].map((encoding) => mac("6162", { encoding })),
+    [mac("6162"), mac("6162", null), mac(Buffer.from("ab"), { encoding: "hex" }), mac(createSecretKey(Buffer.from("ab")), { encoding: "hex" })],
+  ];
+}
+
+export function hexInputLengths() {
+  return ["a", "aa", "aaz", "zz"].map((text) => [
+    outcome(() => createHash("sha256").update(text, "hex").digest("hex")),
+    outcome(() => createHmac("sha256", "key").update(text, "hex").digest("hex")),
+    outcome(() => { createVerify("sha256").update(text, "hex"); return "ok"; }),
+  ]);
 }

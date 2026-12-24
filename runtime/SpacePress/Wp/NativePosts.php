@@ -24,8 +24,14 @@ final class NativePosts {
 
 	public const TYPE = 'post';
 	private const PAGE = 'page';
+	/** The site has posts only while its app uses them. It stays when the app is removed: a new one starts there too. */
+	private const OPT_IN = 'sp_posts_opt_in';
 
 	public static function register( \SpacePress\Schema $schema ): void {
+		// Autoloaded: looking up an absent option would query for it on each request.
+		if ( null === self::kind( $schema ) && isset( wp_load_alloptions()[ self::OPT_IN ] ) ) {
+			self::hide();
+		}
 		$native_templates = array();
 		foreach ( $schema->collections() as $spec ) {
 			if ( ! ( $spec['native'] ?? false ) ) {
@@ -128,6 +134,50 @@ final class NativePosts {
 	}
 
 	/**
+	 * The app's first deploy on a site without a post of its own: posts become opt-in, and the installer's
+	 * "Hello world!" a draft.
+	 */
+	public static function start( Plugin $plugin ): void {
+		if ( Editing::has_authored_posts() ) {
+			return;
+		}
+		add_option( self::OPT_IN, '1', '', true );
+		if ( self::TYPE === get_post_type( 1 ) && 'publish' === get_post_status( 1 ) ) {
+			$plugin->connection()->core(
+				static fn () => wp_update_post(
+					array(
+						'ID'          => 1,
+						'post_status' => 'draft',
+					)
+				)
+			);
+		}
+	}
+
+	/** WordPress keeps the type, which plugins expect, without a screen, a REST route or a place in search and sitemaps. */
+	private static function hide(): void {
+		add_filter(
+			'register_post_post_type_args',
+			static fn ( array $args ): array => array(
+				'public'            => false,
+				'show_in_rest'      => false,
+				'show_in_abilities' => false,
+				'randomable'        => false,
+				'capabilities'      => array( 'create_posts' => 'do_not_allow' ),
+			) + $args,
+			PHP_INT_MAX
+		);
+		// WordPress still answers a post's address, the posts feed and the blog page of a type that isn't public.
+		add_filter(
+			'the_posts',
+			static fn ( array $posts, \WP_Query $query ): array => $query->is_main_query() && ! is_admin()
+				? array_values( wp_list_filter( $posts, array( 'post_type' => self::TYPE ), 'NOT' ) ) : $posts,
+			PHP_INT_MAX,
+			2
+		);
+	}
+
+	/**
 	 * A deploy that turns the app's `posts` collection into WordPress's own posts: the collection's
 	 * items (post type `sp_posts`) become core posts in place. IDs, meta (the fields keep their
 	 * `sp_` keys), revisions, comments and uids stay as they were; the excerpt the collection kept as
@@ -208,7 +258,6 @@ final class NativePosts {
 		$moved = count( $moved );
 		update_option( $done, (string) $moved, false );
 		if ( $moved > 0 ) {
-			BuiltIns::ask_again( $plugin->schema );
 			error_log( sprintf( 'SpacePress: %d %s items are now WordPress posts', $moved, $old ) );
 		}
 

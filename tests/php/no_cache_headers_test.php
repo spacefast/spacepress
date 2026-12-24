@@ -75,7 +75,6 @@ $files['app/data.json/route.ts'] = array(
 $site = wpSite(
 	'no-cache-headers',
 	array(
-		'posts'     => true,
 		'schema'    => array(
 			'name'        => 'shop',
 			'collections' => array(),

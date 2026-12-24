@@ -19,7 +19,6 @@ PHP;
 $site = wpSite(
 	'admin-home-fallback',
 	array(
-		'posts'     => true,
 		'schema'    => array(
 			'name'        => 'admin-home-fallback',
 			'collections' => array(),

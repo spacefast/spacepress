@@ -302,7 +302,7 @@ final class Facade {
 			if ( null === $user ) {
 				return self::json( 200, array( 'data' => null ) );
 			}
-			$row = Kinds::row( Kinds::me( $plugin ), self::dispatch( 'GET', '/wp/v2/users/me', array( 'context' => 'edit' ) ) );
+			$row = Kinds::row( Kinds::all( $plugin )['users'], self::dispatch( 'GET', '/wp/v2/users/me', array( 'context' => 'edit' ) ) );
 
 			$contributions = CoreAccess::contributions( $plugin, new \SpacePress\Viewer( $user ) );
 			if ( $contributions ) {
@@ -354,7 +354,7 @@ final class Facade {
 		if ( 'page-fragments' === $name && count( $segments ) === 1 && ! isset( $kinds[ $name ] ) && has_filter( 'sp_public_page_fragments' ) ) {
 			return self::page_fragments( $method, $query );
 		}
-		$kind = $kinds[ $name ] ?? throw HttpError::notFound( "Unknown kind '$name'" . BuiltIns::hint( $name ) );
+		$kind = $kinds[ $name ] ?? throw HttpError::notFound( "Unknown kind '$name'" );
 		if ( 'menus' === $kind['type'] ) {
 			$details = $query['details'] ?? '';
 

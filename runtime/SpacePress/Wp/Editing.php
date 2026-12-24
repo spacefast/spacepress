@@ -336,17 +336,23 @@ final class Editing {
 		}
 		// First: every page a signed-in visitor opens gets here, and most of them can't edit posts.
 		$types = array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
-		// The request that decides registered the type before it did.
-		if ( isset( $types['post'] ) && ( ! BuiltIns::on( $plugin->schema, 'posts' ) || ( null !== $plugin->schema->app() && ! self::has_authored_posts() ) ) ) {
+		if ( isset( $types['post'] ) && null !== $plugin->schema->app() && ! self::has_authored_posts() ) {
 			unset( $types['post'] );
 		}
 		return $types;
 	}
 
-	/** An app that never declared posts lists them only while the site has one of its own. */
-	private static function has_authored_posts(): bool {
+	/** A single untouched installer post should not turn a React app into a blog in Admin. */
+	public static function has_authored_posts(): bool {
 		global $wpdb;
-		$ignore = self::untouched_starter_post( get_post( 1 ) ) ? 1 : 0;
+		$first = get_post( 1 );
+		if ( $first instanceof \WP_Post && 'post' === $first->post_type && 'publish' === $first->post_status
+			&& __( 'Hello world!' ) === $first->post_title && $first->post_modified_gmt === $first->post_date_gmt
+			&& __( 'Welcome to WordPress. This is your first post. Edit or delete it, then start writing!' ) === trim( wp_strip_all_tags( $first->post_content ) ) ) {
+			$ignore = 1;
+		} else {
+			$ignore = 0;
+		}
 		return null !== $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'post' AND ID <> %d"
@@ -354,34 +360,6 @@ final class Editing {
 				$ignore
 			)
 		);
-	}
-
-	/** Whether a post is the installer's own "Hello world!" (#1), which nobody has saved since. */
-	public static function untouched_starter_post( ?\WP_Post $post ): bool {
-		return null !== $post && 1 === $post->ID && 'post' === $post->post_type && 'publish' === $post->post_status
-			&& $post->post_modified_gmt === $post->post_date_gmt && self::is_starter_post_text( $post )
-			// A file of the project holds a post that was synced.
-			&& '' === get_post_meta( 1, WpPostStore::UID_META, true );
-	}
-
-	/** Whether a post has the title and the text of the installer's own, whatever became of it since. */
-	public static function is_starter_post_text( \WP_Post $post ): bool {
-		if ( __( 'Hello world!' ) !== $post->post_title ) {
-			return false;
-		}
-		$content = trim( wp_strip_all_tags( $post->post_content ) );
-		if ( __( 'Welcome to WordPress. This is your first post. Edit or delete it, then start writing!' ) === $content ) {
-			return true;
-		}
-		if ( ! is_multisite() ) {
-			return false;
-		}
-		// A network gives each new site a text of its own, with the name the network had then.
-		$text  = get_site_option( 'first_post' );
-		$text  = is_string( $text ) && '' !== $text ? $text : __( 'Welcome to %s. This is your first post. Edit or delete it, then start writing!' ); // phpcs:ignore WordPress.WP.I18n.MissingTranslatorsComment -- Core's own string.
-		$parts = preg_split( '/%s|SITE_URL|SITE_NAME/', trim( wp_strip_all_tags( $text ) ) );
-
-		return 1 === preg_match( '/\A' . implode( '.*', array_map( static fn ( string $part ): string => preg_quote( $part, '/' ), $parts ) ) . '\z/s', $content );
 	}
 
 	/**

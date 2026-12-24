@@ -136,14 +136,6 @@ $second = wp_insert_site(
 	)
 );
 check( 'the network has a second site', is_int( $second ) && is_multisite(), $second );
-// A network names itself in each new site's first post, which is still nobody's.
-switch_to_blog( $second );
-\SpacePress\Wp\BuiltIns::decide( \SpacePress\Wp\Plugin::instance()->schema, false );
-$decided = get_option( 'sp_shop_builtins' );
-check( "a new network site's own first post counts as none", array( false, true ) === array( $decided['posts'] ?? null, $decided['sample'] ?? null ), array( $decided, get_post( 1 )?->post_content ) );
-update_network_option( 1, 'site_name', 'Renamed network' );
-check( 'also once the network has another name', \SpacePress\Wp\Editing::untouched_starter_post( get_post( 1 ) ) );
-restore_current_blog();
 
 $calls = array();
 add_action(

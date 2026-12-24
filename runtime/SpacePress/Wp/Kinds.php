@@ -31,15 +31,7 @@ final class Kinds {
 	 */
 	public const ROW = '__sp_row';
 
-	/** WordPress's users, for an app without a users kind of its own. */
-	private const USERS = array(
-		'name'  => 'users',
-		'type'  => 'wp-users',
-		'route' => '/wp/v2/users',
-		'spec'  => array( 'builtin' => 'users' ),
-	);
-
-	/** The built-in kinds a site can have without declaring them (spec §2.1), by name: {@see BuiltIns} says which it has. */
+	/** The built-in kinds a site has without declaring them (spec §2.1), by name. */
 	private const BUILTINS = array(
 		'comments'   => array( 'type' => 'comments' ),
 		'posts'      => array(
@@ -108,17 +100,17 @@ final class Kinds {
 			$out['users'] ??= $out[ $auth ]; // the spec's name for the users kind
 		}
 		foreach ( self::BUILTINS as $name => $builtin ) {
-			if ( isset( $out[ $name ] ) || ! BuiltIns::on( $plugin->schema, $name ) ) {
-				continue; // the app's own kind of that name answers, or this site has none
+			if ( isset( $out[ $name ] ) ) {
+				continue; // the app's own kind of that name answers
 			}
 			$route = match ( $builtin['type'] ) {
 				'comments' => '/wp/v2/comments',
-				'wp-post' => self::post_route( $builtin['postType'] ),
+				'wp-post' => rest_get_route_for_post_type_items( $builtin['postType'] ),
 				'media' => '/wp/v2/media',
-				'term' => self::term_route( $builtin['taxonomy'] ),
+				'term' => rest_get_route_for_taxonomy_items( $builtin['taxonomy'] ),
 				'menus' => '/wp/v2/menu-locations',
 			};
-			if ( null !== $route ) {
+			if ( '' !== $route ) {
 				$out[ $name ] = array(
 					'name'  => $name,
 					'route' => $route,
@@ -126,31 +118,20 @@ final class Kinds {
 				) + $builtin;
 			}
 		}
-		if ( BuiltIns::on( $plugin->schema, 'users' ) ) {
-			$out['users'] ??= self::USERS;
-		}
+		$out['users'] ??= array(
+			'name'  => 'users',
+			'type'  => 'wp-users',
+			'route' => '/wp/v2/users',
+			'spec'  => array( 'builtin' => 'users' ),
+		);
 
 		return $out;
-	}
-
-	/** The kind `/me` reads the signed-in user as, whether or not the site offers `users`. */
-	public static function me( Plugin $plugin ): array {
-		return self::all( $plugin )['users'] ?? self::USERS;
 	}
 
 	private static function post_route( string $type ): string {
 		$object = get_post_type_object( $type );
 
 		return '/' . ( $object?->rest_namespace ?: 'wp/v2' ) . '/' . ( $object?->rest_base ?: $type ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-	}
-
-	private static function term_route( string $taxonomy ): ?string {
-		$object = get_taxonomy( $taxonomy );
-		if ( ! $object instanceof \WP_Taxonomy || ! $object->show_in_rest ) {
-			return null;
-		}
-
-		return '/' . ( $object->rest_namespace ?: 'wp/v2' ) . '/' . ( $object->rest_base ?: $taxonomy ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 	}
 
 	/** Whether the kind is one SpacePress's own pipeline answers (its rules, `where`, `with`), not core alone. */

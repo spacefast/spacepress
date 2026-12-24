@@ -9,7 +9,6 @@ $admin = var_export( dirname( __DIR__, 2 ) . '/runtime/admin/spacepress-admin.ph
 $site  = wpSite(
 	'admin-home',
 	array(
-		'posts'     => true,
 		'base'      => '/blog',
 		'schema'    => array(
 			'name'        => 'admin-home',

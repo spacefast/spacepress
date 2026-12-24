@@ -587,10 +587,6 @@ fn app_router_serves_pages_on_wordpress() {
     );
     // /llms.txt lists the app's public static pages that render, titled from their twins.
     let llms = seen["llms"].as_str().unwrap();
-    assert!(
-        !llms.contains("Hello world!") && !llms.contains("Sample Page"),
-        "the installer's own post and page aren't the site's: {llms}"
-    );
     let pages = llms
         .split("## Site pages\n\n")
         .nth(1)
@@ -2451,132 +2447,48 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     );
 }
 
-/// tests/php/builtins.php: an app that never mentions posts has none, whatever WordPress's installer or a
-/// plugin wrote; one that reads `db.posts` has a blog without the installer's post; and a site that had
-/// posts of its own keeps them.
+/// tests/php/posts_opt_in.php: on a new site the installer's post is a draft. An app that never mentions
+/// posts shows none, also when a plugin writes one, and one that reads `db.posts` shows it.
 #[test]
 fn posts_are_opt_in() {
-    let run = |mode: &str, page: &str| -> serde_json::Value {
+    for (page, on) in [
+        ("export default function Home() { return <h1>Home</h1>; }", false),
+        (
+            "import { db } from \"spacepress/server\";\nexport default async function Home() { return <h1>{await db.posts.count()}</h1>; }",
+            true,
+        ),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path();
-        std::fs::create_dir_all(project.join("sp/app")).unwrap();
-        for (path, source) in [
-            (
-                "spacepress.config.ts",
-                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"builtins\" });\n",
-            ),
-            (
-                "sp/schema.ts",
-                "import { collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text() });\n",
-            ),
-            ("sp/app/page.tsx", page),
-        ] {
-            std::fs::write(project.join(path), source).unwrap();
-        }
+        write_files(
+            project,
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"optin\" });\n",
+                ),
+                ("sp/app/page.tsx", page),
+            ],
+        );
         build(project);
         let out = Command::new("php")
             .args(["-d", "memory_limit=512M"])
-            .arg(root().join("tests/php/builtins.php"))
+            .arg(root().join("tests/php/posts_opt_in.php"))
             .arg(project.join("sp/dist/wp-content"))
-            .arg(mode)
             .env("SP_WP_THEMES", "1")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
-        serde_json::from_str(text.trim().lines().last().unwrap()).unwrap()
-    };
-    let (off, declared) = std::thread::scope(|scope| {
-        let off = scope.spawn(|| run("off", "export default function Home() { return <h1>Home</h1>; }"));
-        let declared = scope.spawn(|| {
-            run(
-                "declared",
-                "import { db } from \"spacepress/server\";\nexport default async function Home() { const posts = await db.posts.list({ limit: 5 }); return <main>{posts.map((p) => <p>{p.title}</p>)}</main>; }",
-            )
-        });
-        (off.join().unwrap(), declared.join().unwrap())
-    });
-    let none = serde_json::json!([]);
-
-    assert_eq!(
-        off["installed"],
-        serde_json::json!({ "api": false, "sample": true, "posts": false })
-    );
-    for key in [
-        "post", "by id", "embed", "feed", "category", "rest", "posts", "terms", "users", "menus",
-    ] {
-        assert_eq!(off["fresh"]["status"][key], 404, "{key}: {off}");
+        let seen = json_after_notices(&text);
+        assert_eq!(seen["sample"], "draft");
+        for (path, status) in seen["status"].as_object().unwrap() {
+            assert_eq!(status, if on { 200 } else { 404 }, "{path}: {seen}");
+        }
+        for (path, shown) in seen["shows"].as_object().unwrap() {
+            assert_eq!(shown, on, "{path}: {seen}");
+        }
     }
-    for key in ["home", "pages", "me"] {
-        assert_eq!(off["fresh"]["status"][key], 200, "{key}: {off}");
-    }
-    assert_eq!(off["fresh"]["mentions"], none, "{off}");
-    assert_eq!(off["fresh"]["openapi"], serde_json::json!(["/pages", "/me"]));
-    assert_eq!(off["menu"], serde_json::json!(["users"]));
-    assert!(off["hint"].as_str().unwrap().contains("extend(\"posts\")"), "{off}");
-    assert_eq!(off["row"], "Hello world!", "nothing is deleted");
-    // What isn't about posts still answers: a Page whatever its query names, a plugin's feed, a search
-    // service's own total (asked once), and categories another post type uses.
-    assert_eq!(off["page"], serde_json::json!([200, 200, 200]));
-    assert_eq!(off["feeds"], serde_json::json!([true, 404]));
-    assert_eq!(off["search"], serde_json::json!(["250", 1]));
-    assert_eq!(off["shared"], serde_json::json!([200, 200, 404, 404, 200]));
-    // The first request after an upgrade decides, keeps the site's posts and migrates nothing.
-    assert_eq!(
-        off["upgraded"],
-        serde_json::json!([{ "api": true, "sample": true, "posts": true }, 200, true])
-    );
-    assert_eq!(off["purged"], true, "{off}");
-    // Preparing a build that declares posts changes nothing for the live one, which the next deploy asks.
-    assert_eq!(
-        off["prepared"],
-        serde_json::json!([true, { "api": false, "sample": true, "posts": false, "ask": true }, 404, true])
-    );
-    // A plugin's later post does not turn the blog on. Only who may read every post hears of it.
-    assert_eq!(off["later"], serde_json::json!([false, 404]));
-    assert_eq!(
-        off["reported"],
-        serde_json::json!([{ "posts": "off" }, { "posts": "off", "hidden": true }])
-    );
-    // A site that had posts keeps them, its users and menus, and still not the installer's own.
-    assert_eq!(
-        off["kept"],
-        serde_json::json!({ "api": true, "sample": true, "posts": true })
-    );
-    assert_eq!(off["kept post"], serde_json::json!([200, true]));
-    assert_eq!(off["kept seen"]["status"]["post"], 404, "{off}");
-    assert_eq!(off["kept seen"]["status"]["menus"], 200, "{off}");
-    assert_eq!(off["kept seen"]["mentions"], none, "{off}");
-    assert_eq!(off["kept menu"], serde_json::json!(["post", "users"]));
-    assert_eq!(off["untouched"]["posts"], false);
-    assert_eq!(
-        off["states"],
-        serde_json::json!({
-            "draft": true, "private": true, "trash": true, "sample in trash": false,
-            "sample edited": { "api": true, "sample": false, "posts": true },
-        })
-    );
-
-    for (key, status) in [
-        ("post", 404),
-        ("feed", 200),
-        ("rest", 200),
-        ("posts", 200),
-        ("terms", 200),
-        ("users", 404),
-    ] {
-        assert_eq!(declared["fresh"]["status"][key], status, "{key}: {declared}");
-    }
-    assert_eq!(declared["fresh"]["mentions"], none, "{declared}");
-    // An editor can still open the installer's post to keep it, and saving it once publishes it.
-    assert_eq!(declared["editor"], serde_json::json!({ "list": [], "item": 200 }));
-    assert_eq!(declared["saved"]["status"]["post"], 200, "{declared}");
-    assert_eq!(declared["by name"], serde_json::json!([404, null]));
-    assert_eq!(
-        declared["rollback"],
-        serde_json::json!({ "api": true, "sample": true, "posts": false, "ask": true })
-    );
-    assert_eq!(declared["synced"], 1);
 }
 
 /// One variant of tests/fixtures/frontend-modes, built and served: what each URL answers.
@@ -4686,6 +4598,7 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
                 "Charlie",
                 "Delta",
                 "First post",
+                "Hello world!",
                 "Second post",
                 "Third post"
             ]
@@ -4717,18 +4630,29 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         "{seen}"
     );
     // A password-protected post is in no feed, with or without its password in the reader's
-    // cookie: the posts feed's second page is the oldest open post, and there is no third.
-    assert_eq!(seen["locked post"], json!([["First post"], 404, false]), "{seen}");
+    // cookie: the posts feed's second page is the two oldest open posts, and there is no third.
+    assert_eq!(
+        seen["locked post"],
+        json!([["Second post", "First post"], 404, false]),
+        "{seen}"
+    );
     // A REST request with `?feed=` in its query string is answered as the signed-in user's.
     assert_eq!(seen["rest"], json!([200, true]), "{seen}");
     // A feed a plugin registered prints core's query at core's size, not the posts feed's two, and
     // still without the post a visitor may not read.
-    assert_eq!(seen["plugin feed"], "Third post|Second post|First post", "{seen}");
+    assert_eq!(
+        seen["plugin feed"], "Hello world!|Third post|Second post|First post",
+        "{seen}"
+    );
     // Core's link to that feed is where it answers, not below the posts' permalink, and the
     // validator it sends is core's, which core answers.
     assert_eq!(
         seen["plugin link"],
-        json!(["/feed/dailybrief/", "Third post|Second post|First post", 304]),
+        json!([
+            "/feed/dailybrief/",
+            "Hello world!|Third post|Second post|First post",
+            304
+        ]),
         "{seen}"
     );
     // `?feed=_rss2` is core's `rss2`: the posts feed at its own size, with its document's ETag.
@@ -4923,7 +4847,7 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     );
     assert_eq!(posts["items"].as_array().unwrap().len(), 2, "{seen}");
     assert_eq!(
-        posts["items"][0],
+        posts["items"][1],
         json!({ "title": "Third post", "link": "/blog/third-post/", "pubDate": "Tue, 03 Nov 2026 10:00:00 +0000", "description": "About the Third post", "categories": ["Uncategorized"] }),
         "{seen}"
     );
@@ -6071,7 +5995,6 @@ fn react_islands_hydrate_server_rendered_views() {
         .arg(root().join("tests/php/serve_built.php"))
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
-        .env("SP_WP_POSTS", "1")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();

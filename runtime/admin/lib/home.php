@@ -159,7 +159,6 @@ function sp_admin_recent_posts() {
 		'post_type'              => 'post',
 		'post_status'            => array( 'publish', 'draft', 'pending', 'private', 'future' ),
 		'numberposts'            => 5,
-		'exclude'                => \SpacePress\Wp\BuiltIns::sample( \SpacePress\Wp\Runtime::plugin()->schema ) ? array( 1 ) : array(),
 		'suppress_filters'       => false,
 		'orderby'                => array(
 			'modified' => 'DESC',

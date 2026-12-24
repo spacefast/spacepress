@@ -14,7 +14,6 @@ $admin = var_export( dirname( __DIR__, 2 ) . '/runtime/admin/spacepress-admin.ph
 $site  = wpSite(
 	'wpvip-identity-admin',
 	array(
-		'posts'     => true,
 		'schema'    => array(
 			'name'        => 'wpvip-identity-admin',
 			'collections' => array(),

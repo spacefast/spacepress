@@ -34,10 +34,7 @@ use SpacePress\Viewer;
  *   that is a function keeps the answer out of shared caches ({@see unshared()}).
  * - SQL a plugin writes itself is the plugin's own, like the totals WordPress stores with a term.
  *
- * The same goes for WordPress's posts on a site that has them off, and for the installer's own post
- * ({@see BuiltIns}): nobody is shown those, whoever asks.
- *
- * A build in which anyone may read every kind registers nothing on a site without either.
+ * A build in which anyone may read every kind registers nothing.
  */
 final class Listings {
 
@@ -82,7 +79,7 @@ final class Listings {
 				self::$kinds[ $type ] = (string) $name;
 			}
 		}
-		if ( array() === self::$kinds && BuiltIns::on( $plugin->schema, 'posts' ) && ! BuiltIns::may_have_sample( $plugin->schema ) ) {
+		if ( array() === self::$kinds ) {
 			return;
 		}
 		// Last: a REST request is answered inside this action, and wp-admin's lists fire it too.
@@ -113,8 +110,6 @@ final class Listings {
 		add_filter( 'getarchives_where', static fn ( mixed $where ): mixed => is_string( $where ) ? $where . self::condition( $GLOBALS['wpdb']->posts ) : $where, PHP_INT_MAX );
 		add_action( 'pre_get_comments', array( self::class, 'comments' ), PHP_INT_MAX );
 		add_filter( 'comments_clauses', array( self::class, 'comment_clauses' ), PHP_INT_MAX, 2 );
-		// The site's comments feed joins the posts table itself. Feeds adds the kinds' own rules.
-		add_filter( 'comment_feed_where', static fn ( mixed $where, mixed $query = null ): mixed => is_string( $where ) && $query instanceof \WP_Query && ! $query->is_singular() && self::rendering() ? $where . self::absent( $GLOBALS['wpdb']->posts ) : $where, PHP_INT_MAX, 2 );
 		foreach ( array( 'rest_post_search_query', 'rest_comment_query', 'rest_attachment_query' ) as $hook ) {
 			add_filter( $hook, static fn ( mixed $args ): mixed => is_array( $args ) ? array( self::VISIBLE => true ) + $args : $args, PHP_INT_MAX );
 		}
@@ -231,28 +226,8 @@ final class Listings {
 	 * @param bool          $asked a REST route asked for it ({@see VISIBLE}), so it needs no render
 	 */
 	private static function condition( string $alias, ?array $types = null, bool $asked = false ): string {
-		return self::applies( $asked ) ? ( null === $types || in_array( 'post', $types, true ) ? self::absent( $alias ) : '' ) . self::rules( $alias, $types, $asked ) : '';
-	}
-
-	private static function applies( bool $asked ): bool {
-		return $asked ? ! self::$trusted && get_current_blog_id() === self::$site : self::rendering();
-	}
-
-	/** SQL that leaves out what this site doesn't count as a post ({@see BuiltIns}). */
-	private static function absent( string $alias ): string {
-		$schema = Plugin::instance()->schema;
-
-		return match ( true ) {
-			! BuiltIns::on( $schema, 'posts' ) => " AND $alias.post_type <> 'post'",
-			BuiltIns::sample( $schema ) => " AND $alias.ID <> 1",
-			default => '',
-		};
-	}
-
-	/** SQL for the kinds' read rules alone. */
-	private static function rules( string $alias, ?array $types, bool $asked ): string {
 		$kinds = null === $types ? self::$kinds : array_intersect_key( self::$kinds, array_fill_keys( $types, true ) );
-		if ( array() === $kinds || ! self::applies( $asked ) ) {
+		if ( array() === $kinds || ! ( $asked ? ! self::$trusted && get_current_blog_id() === self::$site : self::rendering() ) ) {
 			return '';
 		}
 
@@ -403,8 +378,7 @@ final class Listings {
 			return $posts;
 		}
 
-		// Without a read rule there is nothing a total could give away: the plugin's stand.
-		return self::absent( $GLOBALS['wpdb']->posts ) === $sql ? self::readable( $posts, $sql ) : self::known( $posts, $query, $sql );
+		return self::known( $posts, $query, $sql );
 	}
 
 	/**
@@ -553,7 +527,7 @@ final class Listings {
 	 * record it is attached to, or uploaded it, as core hides the files of a private post.
 	 */
 	public static function files( string $alias, bool $asked = true ): string {
-		$sql = self::rules( 'sp_of', null, $asked );
+		$sql = self::condition( 'sp_of', null, $asked );
 		if ( '' === $sql ) {
 			return '';
 		}
@@ -687,18 +661,6 @@ final class Listings {
 
 	/** Whether the visitor may open a record at its own address. A file is as open as the record it is attached to. */
 	public static function admits( \WP_Post $post, ?Viewer $viewer = null ): bool {
-		if ( 'post' === $post->post_type ) {
-			$schema = Plugin::instance()?->schema;
-			if ( null !== $schema && ( ! BuiltIns::on( $schema, 'posts' ) || ( 1 === $post->ID && BuiltIns::sample( $schema ) ) ) ) {
-				return false;
-			}
-		}
-
-		return self::permits( $post, $viewer );
-	}
-
-	/** Whether the kinds' read rules alone let the visitor open it. */
-	private static function permits( \WP_Post $post, ?Viewer $viewer ): bool {
 		if ( array() === self::$kinds ) {
 			return true;
 		}
@@ -707,7 +669,7 @@ final class Listings {
 			$on   = $post->post_parent > 0 ? get_post( $post->post_parent ) : null;
 			$user = (int) ( $viewer->user['id'] ?? 0 );
 
-			return ! $on instanceof \WP_Post || 'attachment' === $on->post_type || ( $user > 0 && (int) $post->post_author === $user ) || self::permits( $on, $viewer );
+			return ! $on instanceof \WP_Post || 'attachment' === $on->post_type || ( $user > 0 && (int) $post->post_author === $user ) || self::admits( $on, $viewer );
 		}
 		if ( ! isset( self::$kinds[ $post->post_type ] ) ) {
 			return true;
@@ -744,9 +706,10 @@ final class Listings {
 		$post = $id > 0 ? get_post( $id ) : null;
 		$post = $post instanceof \WP_Post && 'attachment' === $post->post_type && $post->post_parent > 0 ? get_post( $post->post_parent ) : $post;
 		$kind = $post instanceof \WP_Post ? self::$kinds[ $post->post_type ] ?? null : null;
-		if ( null !== $kind ) {
-			Reads::listed( $kind );
+		if ( null === $kind ) {
+			return false;
 		}
+		Reads::listed( $kind );
 
 		return self::hides( $id );
 	}

@@ -76,7 +76,7 @@ final class WpSite {
 	// ================================================================ building the site
 
 	/**
-	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, objectCache?: bool, network?: bool, akismet?: bool, posts?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
+	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, objectCache?: bool, network?: bool, akismet?: bool, fresh?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
 	 *   schema: the app's schema.php array (name, collections, ...); functions: PHP after `namespace SpacePressApp;`;
 	 *   migration: MySQL DDL for the app's `editor: false` tables ({prefix} replaced);
 	 *   identity: install spacepress-identity too; users: extra WordPress users (name => role);
@@ -85,7 +85,7 @@ final class WpSite {
 	 *   network: make the site the first one of a WordPress network (add others with wp_insert_site());
 	 *   akismet: activate the Akismet core ships (Jetpack's), with no key unless the suite sets one;
 	 *   plugins: extra pinned WordPress.org plugins, activated before the runtime;
-	 *   posts: the site had posts of its own before the app, so it keeps them without `extend("posts")`;
+	 *   fresh: the app's first deploy here; every other site is one the app ran on before;
 	 *   base: a path such as `/blog` the site lives under (WordPress in a subdirectory); the web
 	 *   server answers only below it.
 	 */
@@ -160,13 +160,9 @@ add_filter('sp_private_probe_url', static function (string \$url): string {
 });
 PHP
 		);
-		if ( $fixture['posts'] ?? false ) {
-			// The state of a site that already had posts of its own when the app was first deployed.
-			$option = var_export( 'sp_' . $fixture['schema']['name'] . '_builtins', true );
-			file_put_contents(
-				"$dir/content/mu-plugins/spacepress-had-posts.php",
-				"<?php\n\$saved = wp_installing() ? null : get_option( $option );\nif ( ! wp_installing() && true !== ( \$saved['posts'] ?? null ) ) {\n\tupdate_option( $option, array( 'posts' => true, 'api' => true ) + (array) \$saved );\n}\n"
-			);
+		if ( ! ( $fixture['fresh'] ?? false ) ) {
+			$option = 'sp_' . ( $fixture['schema']['name'] ?? 'app' ) . '_schema';
+			file_put_contents( "$dir/content/mu-plugins/ran-before.php", "<?php\nadd_filter( 'default_option_$option', static fn (): string => 'earlier build' );\n" );
 		}
 		// A suite's own must-use plugins (name => PHP source), loaded before anything else boots.
 		foreach ( $fixture['muPlugins'] ?? array() as $file => $code ) {
@@ -1718,13 +1714,8 @@ if ( 'serve' === $wpMode ) {
 			'users'     => $users,
 			'server'    => true,
 			'identity'  => getenv( 'SP_WP_IDENTITY' ) === '1',
-			'posts'     => getenv( 'SP_WP_POSTS' ) === '1',
 		)
 	);
-	if ( getenv( 'SP_WP_POSTS' ) === '1' ) {
-		// Once edited, the installer's post is one of the site's own.
-		wp_update_post( array( 'ID' => 1, 'post_content' => get_post( 1 )->post_content . '<!-- wp:paragraph --><p>Edited.</p><!-- /wp:paragraph -->' ) );
-	}
 	$out  = array(
 		'url'   => $site->url(),
 		'dir'   => $site->dir,

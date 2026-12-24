@@ -50,7 +50,7 @@ $schema   = array(
 		),
 	),
 );
-$site     = wpSite( 'markdown', array( 'schema' => $schema, 'posts' => true ) );
+$site     = wpSite( 'markdown', array( 'schema' => $schema ) );
 $fixtures = dirname( __DIR__ ) . '/fixtures/sync';
 
 // ================================================================ the reading renderer

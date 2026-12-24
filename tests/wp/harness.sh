@@ -174,14 +174,11 @@ print('spacepress-app-'+manifest['app'])
 if 'spacepress-admin' in manifest['plugins']: print('spacepress-admin')
 ACTIVATE
   )
-  # The state of a site that had posts, users and menus before the app: the suites use WordPress's own.
-  if [[ $app != null ]]; then
-    local name
-    name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["app"])' "$SP_WP_CONTENT/spacepress-manifest.json")
-    wp option get "sp_${name}_builtins" >/dev/null 2>&1 || wp option add "sp_${name}_builtins" '{"posts":true,"api":true}' --format=json >/dev/null
-  fi
   # Each activation is checked: a command that ends part way must not leave a half-set-up site.
   for slug in "${activation[@]}"; do
+    # The suites use WordPress's own posts, as a site the app ran on before does.
+    [[ $slug != spacepress-app-* ]] \
+      || sql "INSERT IGNORE INTO wp_options (option_name, option_value, autoload) VALUES ('sp_${slug#spacepress-app-}_schema', 'earlier build', 'off')" >/dev/null
     wp plugin activate "$slug" >/dev/null
     [[ $(wp plugin get "$slug" --field=status) == active ]] || { echo "$slug did not activate" >&2; exit 1; }
   done

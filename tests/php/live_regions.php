@@ -15,7 +15,6 @@ require __DIR__ . '/wp.php';
 $site = wpSite(
 	'live-regions',
 	array(
-		'posts'     => true,
 		'wpContent' => $argv[1],
 		'users'     => array( 'chief' => 'editor' ),
 		'muPlugins' => array(
@@ -337,8 +336,6 @@ $out['region endpoint']    = array(
 	'rendered' => $renders() - $was,
 );
 
-// Once edited, the installer's post is the site's own, and has an address.
-wp_update_post( array( 'ID' => 1, 'post_content' => get_post( 1 )->post_content . '<!-- wp:paragraph --><p>Edited.</p><!-- /wp:paragraph -->' ) );
 // A layout can redirect a visitor or leave its children out. No other address may then show what it
 // kept back, and a signed-in viewer still gets the pages.
 $answer = static function ( string $path, array $headers = array() ) use ( &$url ): array {

@@ -247,23 +247,6 @@ fn remote(
                 "off: Akismet is not active (set it up through Jetpack); comments are not spam-checked".to_string()
             },
         );
-        // A site can keep posts its app never declared, or hold posts nobody sees: said, never a failure.
-        let builtins = &versions["builtins"];
-        if let Some(posts) = builtins["posts"].as_str() {
-            check(
-                checks,
-                "WordPress posts",
-                true,
-                match posts {
-                    "declared" => "on: the app uses them",
-                    "kept" => "on: this site already had posts; export extend(\"posts\") to keep them explicitly",
-                    _ if builtins["hidden"] == true => {
-                        "off: the site has posts nobody can see; export extend(\"posts\") to show them"
-                    }
-                    _ => "off: export extend(\"posts\") to turn them on",
-                },
-            );
-        }
         // Sealed mode (docs/sealed.md). An active plugin the config doesn't list fails doctor. Must-use
         // plugins, drop-ins and theme PHP can't be listed in any config (a host's own are among
         // them), so they are shown and never fail. The site reports; SpacePress stops and removes nothing.

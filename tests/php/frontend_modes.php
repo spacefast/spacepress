@@ -17,7 +17,6 @@ require __DIR__ . '/wp.php';
 $site = wpSite(
 	'modes',
 	array(
-		'posts'     => true,
 		'wpContent' => $argv[1],
 		'muPlugins' => array(
 			'host' => <<<'PHP'
@@ -30,8 +29,6 @@ PHP,
 	)
 );
 wp_set_current_user( 1 );
-// Once edited, the installer's post is the site's own.
-wp_update_post( array( 'ID' => 1, 'post_content' => get_post( 1 )->post_content . '<!-- wp:paragraph --><p>Edited.</p><!-- /wp:paragraph -->' ) );
 \SpacePress\db()->insert(
 	'notes',
 	array(

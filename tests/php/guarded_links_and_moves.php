@@ -7,7 +7,6 @@ require __DIR__ . '/wp.php';
 $site = wpSite(
 	'guard-boundaries',
 	array(
-		'posts'     => true,
 		'wpContent' => $argv[1],
 		'muPlugins' => array(
 			'cache' => <<<'PHP'

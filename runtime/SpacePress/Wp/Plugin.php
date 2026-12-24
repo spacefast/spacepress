@@ -76,7 +76,6 @@ final class Plugin {
 		// so every richText collection keeps SpacePress's footnotes default, sanitization, and auth.
 		add_action( 'init', array( $this, 'registerFootnotesMeta' ), 25 );
 		NativePosts::register( $schema );
-		BuiltIns::register( $schema );
 		add_action( 'acf/init', array( $this, 'registerFields' ), 5 );
 		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
 			add_action( 'acf/init', fn () => WpUserStore::registerFields( $this->schema ), 5 );
@@ -771,7 +770,6 @@ final class Plugin {
 			return;
 		}
 		if ( $this->current() ) {
-			$this->decide_builtins();
 			if ( Runtime::autoMigrates() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
 				$this->ensure_pending_backfill();
 				$this->maybe_sync_roles();
@@ -827,26 +825,6 @@ final class Plugin {
 			}
 		);
 		$this->maybe_sync_roles();
-	}
-
-	/**
-	 * A site whose storage already matches this build only lacks the answer: nothing is migrated for it,
-	 * also where a deploy runs the migrations. A failure is logged and the next request asks again, with
-	 * every kind on until then.
-	 */
-	private function decide_builtins(): void {
-		if ( BuiltIns::decided( $this->schema ) ) {
-			return;
-		}
-		try {
-			Migrator::locked(
-				$this->connection(),
-				$this->schema_option(),
-				fn () => BuiltIns::decided( $this->schema, true ) || BuiltIns::decide( $this->schema, existing: true )
-			);
-		} catch ( \Throwable $error ) {
-			error_log( '[spacepress] ' . $error->getMessage() );
-		}
 	}
 
 	public function installSeed(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -987,9 +965,10 @@ final class Plugin {
 			throw new SchemaRefused( array_map( static fn ( array $r ): array => $r + array( 'rows' => 0 ), $runtime['refusals'] ) );
 		}
 		$applied = $this->migrator()->migrate();
+		if ( false === get_option( $this->schema_option() ) ) {
+			NativePosts::start( $this );
+		}
 		NativePosts::adopt( $this );
-		$existing = false !== get_option( $this->schema_option() );
-		BuiltIns::decide( $this->schema, $existing );
 		if ( ( $compiled = \SpacePress\RuntimeSchema\Loader::compiled() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			// `runtimeSchema`: runtime changes are checked against the fields of every build that ran here.
 			\SpacePress\RuntimeSchema\Loader::rememberDeclared( $compiled );
@@ -1021,7 +1000,7 @@ final class Plugin {
 
 	/** Storage matches this build, read past the option cache: what the install marker records. */
 	public function installed(): bool {
-		return $this->current( true ) && BuiltIns::decided( $this->schema, true ) && ! $this->hasPendingBackfill( true );
+		return $this->current( true ) && ! $this->hasPendingBackfill( true );
 	}
 
 	private function current( bool $fresh = false ): bool {

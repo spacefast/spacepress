@@ -80,18 +80,13 @@ final class Sitemap {
 		// A password-protected post's content is not a visitor's to read: core lists such posts, this
 		// sitemap does not.
 		add_filter( 'wp_sitemaps_posts_query_args', static fn ( mixed $args ): mixed => is_array( $args ) ? $args + array( 'has_password' => false ) : $args, PHP_INT_MAX );
-		// Nor are the installer's own page and post, which say nothing about the app's site.
+		// Nor is the installer's sample page listed while the app router answers it with a 404.
 		if ( null !== $plugin->schema->app() ) {
 			add_filter(
 				'wp_sitemaps_posts_query_args',
 				static function ( mixed $args, string $type ): mixed {
-					$starter = match ( $type ) {
-						'page' => Editing::untouched_starter_page( get_post( 2 ) ) ? 2 : null,
-						'post' => Editing::untouched_starter_post( get_post( 1 ) ) ? 1 : null,
-						default => null,
-					};
-					if ( is_array( $args ) && null !== $starter ) {
-						$args['post__not_in'] = array( ...( $args['post__not_in'] ?? array() ), $starter );
+					if ( is_array( $args ) && 'page' === $type && Editing::untouched_starter_page( get_post( 2 ) ) ) {
+						$args['post__not_in'] = array( ...( $args['post__not_in'] ?? array() ), 2 );
 					}
 
 					return $args;

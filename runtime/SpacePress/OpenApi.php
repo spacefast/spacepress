@@ -62,15 +62,6 @@ final class OpenApi {
 		if ( ! $document instanceof \stdClass ) {
 			return null;
 		}
-		// The build describes every kind WordPress has; a site offers the ones it uses.
-		$kinds   = Wp\Kinds::all( $plugin );
-		$globals = $plugin->schema->globals();
-		foreach ( array_keys( (array) ( $document->paths ?? array() ) ) as $path ) {
-			$kind = explode( '/', $path )[1] ?? '';
-			if ( in_array( $kind, Wp\BuiltIns::OPTIONAL, true ) && ! isset( $kinds[ $kind ] ) && ! ( isset( $globals[ $kind ] ) && "/$kind" === $path ) ) {
-				unset( $document->paths->{$path} );
-			}
-		}
 		[$url, $name]      = self::server();
 		$document->servers = array(
 			array(

@@ -1029,10 +1029,6 @@ final class Db {
 			$guards[] = $draft;
 		}
 
-		if ( $for_select && true === ( $spec['native'] ?? false ) && 'post' === ( $spec['wp']['postType'] ?? null ) && Wp\BuiltIns::sample( $this->schema ) ) {
-			$guards[] = new SqlPredicate( '{a}.ID <> 1' );
-		}
-
 		return array( ...$guards, ...$this->store->readGuards( $collection, $viewer, $for_select ) );
 	}
 

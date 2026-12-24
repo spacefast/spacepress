@@ -12,8 +12,6 @@ the URLs as you like.
 Both pages read `apiReference()` from `"spacepress/app"`. It returns the OpenAPI document
 `spacepress build` writes for this app (`sp/_generated/openapi.json`), as the site serves it at
 `/wp-json/spacepress/v1/openapi.json`, so the reference follows the schema on every build.
-The site leaves out WordPress kinds it doesn't offer: posts, categories, tags, users and menus
-appear once the app uses them.
 
 - Each operation has `method`, `path`, `summary`, `description` and `access`, `params`, `body`
   and `responses` as field lists, and `curl` and `fetch` samples.

@@ -459,7 +459,6 @@ final class Runtime {
 				$description['runtime']['wp']                  = Platform::versions();
 				$description['runtime']['wp']['hardening']     = Hardening::switches( self::$plugin->schema );
 				$description['runtime']['wp']['publicAuthors'] = Authors::public( self::$plugin->schema );
-				$description['runtime']['wp']['builtins']      = BuiltIns::report( self::$plugin->schema );
 				// The names of what is loaded are for the site's administrators (and `spacepress doctor`
 				// signed in as one); anyone else learns only whether the site is sealed.
 				$sealed = Sealed::report();

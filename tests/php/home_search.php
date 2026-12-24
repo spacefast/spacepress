@@ -14,7 +14,6 @@ require __DIR__ . '/wp.php';
 $site = wpSite(
 	'home-search',
 	array(
-		'posts'     => true,
 		'wpContent' => $argv[1],
 		'users'     => array( 'reader' => 'subscriber' ),
 	)

@@ -83,6 +83,9 @@ pub(super) fn build(
         if route.page.is_none() || special.is_some() {
             dependencies.insert(RouteDependency::opaque(special.unwrap_or("HTTP handler")));
         }
+        if page.is_some_and(|page| page.kept.is_some()) {
+            dependencies.insert(RouteDependency::opaque("kept"));
+        }
         // Editor saves purge the fixed route directly. A prebuilt page would
         // bypass its runtime lookup and keep serving the original copy.
         let literal_markup = pure && search.is_none() && dependencies.is_empty() && route.is_literal();
@@ -104,13 +107,21 @@ pub(super) fn build(
         };
         // Keep the default shared window for data and unknown routes while runtime WordPress hooks
         // can still contribute to the response.
-        let window = if private { 0 } else { 300 };
+        let window = if private {
+            0
+        } else {
+            page.and_then(|page| page.revalidate)
+                .map_or(300, |seconds| seconds.min(300))
+        };
         let dependencies = dependencies.into_iter().collect::<Vec<_>>();
         let fixed_purge = route.is_literal()
             && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
-        if immutable && auto_prebuild && page.is_some_and(|page| page.prerender.is_none() && page.methods.is_empty()) {
+        if immutable
+            && auto_prebuild
+            && page.is_some_and(|page| page.prerender.is_none() && page.revalidate.is_none() && page.methods.is_empty())
+        {
             route.prerender = true;
         }
         if paged

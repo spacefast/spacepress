@@ -81,7 +81,7 @@
 
 	/**
 	 * Marks the elements of a rendered preview that show a prop, and removes the marks:
-	 * - text: `data-sp-edit="title"` on the element whose text it is, or a `<span>` around it when
+	 * - text: `data-sp-edit="title"` on the element whose text it is, or an `<sp-text>` around it when
 	 *   it shares its text node;
 	 * - a picture: `data-sp-edit-media="image"` on the element whose `src` (or background) it is;
 	 * - a link: `data-sp-edit-url="ctaHref"` on the element whose `href` it is;
@@ -136,11 +136,12 @@
 			let at = 0;
 			for (const m of texts) {
 				fragment.appendChild(doc.createTextNode(clean.slice(at, m.start)));
-				const span = doc.createElement('span');
-				span.setAttribute('data-sp-edit', m.path);
-				span.textContent = m.text;
-				fragment.appendChild(span);
-				marked.push([span, m.path]);
+				// Not a span: a site's own `h1 span` would style it.
+				const piece = doc.createElement('sp-text');
+				piece.setAttribute('data-sp-edit', m.path);
+				piece.textContent = m.text;
+				fragment.appendChild(piece);
+				marked.push([piece, m.path]);
 				at = m.end;
 			}
 			fragment.appendChild(doc.createTextNode(clean.slice(at)));

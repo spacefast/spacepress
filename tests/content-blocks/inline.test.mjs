@@ -62,14 +62,15 @@ test("a mark spells its path in invisible characters, as the server writes it", 
   assert.equal(inline.strip(mark("a", "x") + mark("b", "/y", true)), "x/y");
 });
 
-test("text marks the element that shows it, or a span when it shares its text", () => {
+test("text marks the element that shows it, or one of its own when it shares its text", () => {
   const root = render(`<header class="hero"><h1>${mark("heading", "Ship faster")}</h1><p>By ${mark("ctaLabel", "us")}, today.</p></header>`);
   const h1 = root.querySelector("h1");
   assert.equal(h1.getAttribute("data-sp-edit"), "heading");
   assert.equal(h1.textContent, "Ship faster");
-  const span = root.querySelector("p [data-sp-edit]");
-  assert.equal(span.tagName, "SPAN");
-  assert.equal(span.getAttribute("data-sp-edit"), "ctaLabel");
+  // Not a span, which a site's own `p span` would style.
+  const piece = root.querySelector("p [data-sp-edit]");
+  assert.equal(piece.localName, "sp-text");
+  assert.equal(piece.getAttribute("data-sp-edit"), "ctaLabel");
   assert.equal(root.querySelector("p").textContent, "By us, today.");
   // Nothing invisible is left: the preview looks as the page will.
   assert.doesNotMatch(root.innerHTML, /[⁠-⁤​-‍]/);

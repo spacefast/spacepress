@@ -508,7 +508,7 @@ fn app_router_serves_pages_on_wordpress() {
         })
     );
     // The address a reader of the page gets is the one the source names.
-    let site = url::Url::parse(&base).unwrap();
+    let site = url::Url::parse(base).unwrap();
     for (i, url) in accepted.iter().enumerate() {
         let named = site.join(url.as_str().unwrap()).unwrap();
         for route in ["og-literal", "og-computed"] {

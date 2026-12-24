@@ -528,14 +528,26 @@ final class JsIntl {
 			$resolved['timeZoneName'] = $tz_opt;
 		}
 
-		if ( '' === $skeleton ) {
+		// A date method always shows a date and a time method a time, whatever else is asked for.
+		$date  = array( 'weekday', 'year', 'month', 'day' );
+		$time  = array( 'dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits' );
+		$shown = match ( $mode ) {
+			'date'  => $date,
+			'time'  => $time,
+			default => array( ...$date, ...$time ),
+		};
+		$asked = array_keys( $resolved );
+		if ( null !== $str_opt( 'dayPeriod' ) ) {
+			$asked[] = 'dayPeriod';
+		}
+		if ( '' === $skeleton || ! array_intersect( $shown, $asked ) ) {
 			if ( 'time' === $mode ) {
-				$skeleton           = $hour_char . 'ms';
+				$skeleton          .= $hour_char . 'ms';
 				$resolved['hour']   = 'numeric';
 				$resolved['minute'] = '2-digit';
 				$resolved['second'] = '2-digit';
 			} elseif ( 'all' === $mode ) {
-				$skeleton           = 'yMd' . $hour_char . 'ms';
+				$skeleton          .= 'yMd' . $hour_char . 'ms';
 				$resolved['year']   = 'numeric';
 				$resolved['month']  = 'numeric';
 				$resolved['day']    = 'numeric';
@@ -543,7 +555,7 @@ final class JsIntl {
 				$resolved['minute'] = '2-digit';
 				$resolved['second'] = '2-digit';
 			} else {
-				$skeleton          = 'yMd';
+				$skeleton         .= 'yMd';
 				$resolved['year']  = 'numeric';
 				$resolved['month'] = 'numeric';
 				$resolved['day']   = 'numeric';

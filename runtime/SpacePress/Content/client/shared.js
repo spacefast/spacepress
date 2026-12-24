@@ -116,12 +116,12 @@
 		const merged = useMemo(() => {
 			const values = Object.assign({}, ...records);
 			const known = Object.entries(page?.tsxFields ?? {}).filter(([key, field]) => Object.hasOwn(field.record ? values : attributes, key));
-			const more = { held: page?.tsxHeld ?? [], written: page?.tsxWritten };
-			if (!known.length) return { spec: { ...spec, ...more }, values: {} };
+			const held = page?.tsxHeld ?? [];
+			if (!known.length) return { spec: { ...spec, held }, values: {} };
 			const shared = describe(known.map(([, field]) => field).filter((field) => field.record));
 			const fields = { ...spec.fields, ...Object.fromEntries(known.map(([key, field]) => [key, field.record ? { ...field, shared: shared(field) } : field])) };
 			return {
-				spec: { ...spec, ...more, fields, required: Object.keys(fields), sections: page.tsxSections ?? spec.sections },
+				spec: { ...spec, held, fields, required: Object.keys(fields), sections: page.tsxSections ?? spec.sections },
 				values: Object.fromEntries(known.filter(([, field]) => field.record).map(([key]) => [key, values[key]])),
 			};
 		}, [spec, page, attributes, ...records]);

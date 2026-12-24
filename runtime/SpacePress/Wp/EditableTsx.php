@@ -29,8 +29,6 @@ final class EditableTsx {
 	private const REST_BASE  = 'sp-tsx-pages';
 	private const ROUTE_META = '_sp_tsx_route';
 	private const SOURCE     = '_spSource';
-	/** Hex digits per text in `editableTsxLiterals`, as in src/editable_tsx.rs. */
-	private const LITERAL = 10;
 
 	private static ?self $instance = null;
 	/** @var ?array{blog: int, route: string, values: array, texts: array, marks: array, evaluated: array} Only while rendering the matching editor block. */
@@ -44,7 +42,7 @@ final class EditableTsx {
 	/** @var array<int, array<string, array>> Overrides by blog and route or component file. */
 	private array $values = array();
 
-	private function __construct( private readonly Plugin $plugin, private readonly array $pages, private readonly array $files, private readonly string $literals ) {
+	private function __construct( private readonly Plugin $plugin, private readonly array $pages, private readonly array $files ) {
 	}
 
 	public static function register( Plugin $plugin ): void {
@@ -52,7 +50,7 @@ final class EditableTsx {
 		if ( array() === $pages || null !== self::$instance ) {
 			return;
 		}
-		$self           = new self( $plugin, $pages, $plugin->schema->app()['editableTsxFiles'] ?? array(), $plugin->schema->app()['editableTsxLiterals'] ?? '' );
+		$self           = new self( $plugin, $pages, $plugin->schema->app()['editableTsxFiles'] ?? array() );
 		self::$instance = $self;
 		add_action( 'init', array( $self, 'register_post_type' ), 4 );
 		if ( Runtime::installs() ) {
@@ -208,32 +206,75 @@ final class EditableTsx {
 				return '';
 			}
 		}
-		$seen   = array_intersect_key( $known, $self->visible( $route )['values'] );
+		$shown  = $self->visible( $route );
+		$seen   = array_intersect_key( $known, $shown['values'] );
 		$texts  = array_intersect_key( $texts, $seen );
-		$fields = $page['fields'] + array_map( static fn ( array $at ): array => $at[2], array_filter( $seen, static fn ( array $at ): bool => $self->provisioned( $at[0] ) ) );
+		$fields = array_diff_key( $page['fields'], $shown['tested'] ) + array_map( static fn ( array $at ): array => $at[2], array_filter( $seen, static fn ( array $at ): bool => $self->provisioned( $at[0] ) ) );
 		$plain  = static fn ( array $field ): bool => empty( $field['added'] ) && ( empty( $field['prop'] ) || ! isset( $field['on'] ) );
 		$known  = array_filter( $fields, $plain );
 		if ( $known === $fields ) {
 			return self::render_with( $route, $attrs, $fields, $texts );
 		}
-		try {
-			$html = self::render_with( $route, $attrs, $fields, $texts );
+		$render = static function ( array $marks ) use ( $route, $attrs, $texts ): ?string {
 			try {
-				$plain = self::render_with( $route, $attrs, $known, $texts );
+				return self::render_with( $route, $attrs, $marks, $texts );
 			} catch ( \Throwable ) {
-				return $html;
+				return null;
 			}
-			// A component can test a prop (`label === "sale"`), which a marked value never equals. Only
-			// the props recognized by their ending are likely to be one, so show those without marks.
-			return Blocks::unmark( $html ) === Blocks::unmark( $plain ) ? $html : $plain;
-		} catch ( \Throwable ) {
-			// It can also be a key (`ICONS[label]`). A failure of the page itself comes back below.
-			try {
-				return self::render_with( $route, $attrs, $known, $texts );
-			} catch ( \Throwable ) {
-				return self::render_with( $route, $attrs, array(), $texts );
+		};
+		$html   = $render( $fields );
+		$plain  = $render( $known );
+		if ( null === $plain ) {
+			// A failure of the page itself is thrown here.
+			return $html ?? self::render_with( $route, $attrs, array(), $texts );
+		}
+		$same = Blocks::unmark( $plain );
+		// A component can test a prop (`label === "sale"`) or use it as a key (`ICONS[label]`), which a
+		// marked value never matches. Show only those without marks. On a page that differs with every
+		// render nothing tells which they are.
+		if ( null !== $html && Blocks::unmark( $html ) === $same ) {
+			return $html;
+		}
+		$again = $render( $known );
+		if ( null === $again || Blocks::unmark( $again ) !== $same ) {
+			return $plain;
+		}
+		$left  = self::MARK_RENDERS;
+		$marks = $known;
+		$html  = $plain;
+		self::add_marks( $render, $same, self::halves( array_diff_key( $fields, $known ) ), $marks, $html, $left );
+
+		return $html;
+	}
+
+	/**
+	 * Marks what the page can show marked: a group that changes the page is tried again in halves.
+	 *
+	 * @param ?string     $plain The page without marks, or null when every render that works will do.
+	 * @param list<array> $queue Groups of fields.
+	 * @return array The fields that change the page by themselves.
+	 */
+	private static function add_marks( callable $render, ?string $plain, array $queue, array &$marks, string &$html, int &$left ): array {
+		$tested = array();
+		for ( ; $left > 0 && array() !== $queue; --$left ) {
+			$group = array_shift( $queue );
+			$next  = $render( $marks + $group );
+			if ( null !== $next && ( null === $plain || Blocks::unmark( $next ) === $plain ) ) {
+				$html   = $next;
+				$marks += $group;
+			} elseif ( count( $group ) > 1 ) {
+				array_push( $queue, ...self::halves( $group ) );
+			} else {
+				$tested += $group;
 			}
 		}
+
+		return $tested;
+	}
+
+	/** @return list<array> */
+	private static function halves( array $group ): array {
+		return count( $group ) > 1 ? array_chunk( $group, (int) ceil( count( $group ) / 2 ), true ) : array_filter( array( $group ) );
 	}
 
 	/** The page with these values. The fields in `$marks` carry their path for the editor. */
@@ -393,7 +434,7 @@ final class EditableTsx {
 	}
 
 	/** `$shown`: every value goes straight into JSX. A component that takes the list can test one. */
-	public static function list( string $route, string $key, JsArray $literal, bool $shown ): JsArray {
+	public static function list( string $route, string $key, JsArray $literal, bool $shown = true ): JsArray {
 		$items = self::value( $route, $key, $shown );
 
 		return null === $items ? $literal : new JsArray( array_map( static fn ( $item ) => is_array( $item ) ? new JsObject( $item ) : $item, $items ) );

@@ -1,6 +1,7 @@
 //! Text of the component files a page renders. The file owns its text, so a literal shown on two
 //! pages has one value. Unlike a page, a component's conditional branches are read too: which text
-//! an editor may see is decided by rendering the page as that editor, never here.
+//! an editor may see is decided by rendering the page as that editor, never here. That goes for the
+//! text of a `page.tsx` that is not one of its own fields too, such as markup in a component's prop.
 
 use super::*;
 use indexmap::{IndexMap, IndexSet};
@@ -13,8 +14,6 @@ const OWNER: &str = "file:";
 #[derive(Debug, Clone, Default)]
 pub struct Components {
     pub files: IndexMap<String, ComponentFile>,
-    /// [`literals`] of every module the editable pages import, and of those pages.
-    pub literals: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -36,7 +35,7 @@ pub struct ComponentFile {
 
 impl ComponentFile {
     pub fn new(file_id: u32, file: &str, source: &str) -> Option<Self> {
-        let (extracted, reads) = extract(source, source_type(file));
+        let (extracted, reads) = extract(file, source);
         (!extracted.fields.is_empty() || !reads.is_empty()).then(|| Self {
             file_id,
             owner: format!("{OWNER}{file}"),
@@ -61,7 +60,7 @@ fn source_type(file: &str) -> SourceType {
     }
 }
 
-/// Whether text in this file, named below the app's source root, may be edited.
+/// Whether text in this file, named below the app's source root, may be edited this way.
 pub fn is_component_path(file: &str) -> bool {
     (file.ends_with(".tsx") || file.ends_with(".ts"))
         && !file.ends_with(".d.ts")
@@ -75,32 +74,28 @@ pub fn is_component_path(file: &str) -> bool {
         && !is_route_file(file)
 }
 
-/// Pages have their own editor, and layouts and error views are never part of one.
+/// Layouts and error views are never part of a page's editor.
 fn is_route_file(file: &str) -> bool {
     file.starts_with("app/")
         && matches!(
             file.rsplit('/').next(),
-            Some(
-                "page.tsx"
-                    | "layout.tsx"
-                    | "route.ts"
-                    | "not-found.tsx"
-                    | "error.tsx"
-                    | "login.tsx"
-                    | "opengraph-image.tsx"
-            )
+            Some("layout.tsx" | "route.ts" | "not-found.tsx" | "error.tsx" | "login.tsx" | "opengraph-image.tsx")
         )
 }
 
+fn is_page(file: &str) -> bool {
+    file.starts_with("app/") && file.ends_with("/page.tsx")
+}
+
 pub fn apply_overrides(file: &str, source: &str, overrides: &Map<String, Value>) -> Result<WritebackResult, String> {
-    patch(source, overrides, &|source| extract(source, source_type(file)).0)
+    patch(source, overrides, &|source| extract(file, source).0)
 }
 
 type Reads = Vec<((u32, u32), bool)>;
 
-fn extract(source: &str, source_type: SourceType) -> (ExtractedSource, Reads) {
+fn extract(file: &str, source: &str) -> (ExtractedSource, Reads) {
     let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, source, source_type).parse();
+    let parsed = Parser::new(&alloc, source, source_type(file)).parse();
     let program = &parsed.program;
     let closed = !parsed.diagnostics.is_empty()
         || program
@@ -112,6 +107,14 @@ fn extract(source: &str, source_type: SourceType) -> (ExtractedSource, Reads) {
             .iter()
             .any(|stmt| matches!(stmt, a::Statement::ExportDeclaration(export) if opts_out(export)));
     let mut walk = Walk::default();
+    walk.fields.checked = true;
+    if is_page(file) {
+        walk.fields.owned = extract_source(source)
+            .fields
+            .iter()
+            .map(|field| field.expr_span)
+            .collect();
+    }
     if !closed {
         walk.fields.uses.visit_program(program);
         let constants = || {
@@ -171,6 +174,9 @@ impl Walk {
     fn push(&mut self, key: &str, label: String, literal: &a::StringLiteral<'_>, prop: bool) {
         let Some(value) = literal.value.as_str() else { return };
         let span = (literal.span.start, literal.span.end);
+        if self.fields.owned.contains(&span) {
+            return;
+        }
         let key = self.fields.alloc_key(key);
         let place = self.fields.place.clone();
         self.fields.fields.push(EditableField {
@@ -219,6 +225,66 @@ impl Walk {
                     }
                 }
             }
+        }
+    }
+
+    /// The strings of a value that a component takes as a prop: `steps={[{ title: "Connect" }]}`. The
+    /// walk has read its markup before.
+    fn data(&mut self, prefix: &str, name: &str, expr: &a::Expression<'_>) {
+        match expr.get_inner_expression() {
+            a::Expression::ArrayExpression(array) => {
+                if let Some(mut list) = extract_literal_array(name, expr)
+                    && list.assign_data_kinds()
+                {
+                    let key = self.fields.alloc_key(prefix);
+                    let place = self.fields.place.clone();
+                    self.fields.fields.push(EditableField {
+                        key,
+                        label: humanize_label(name),
+                        kind: EditableKind::List(list.item_kind),
+                        syntax: EditableSyntax::ArrayLiteral,
+                        expr_span: list.span,
+                        replace_span: list.span,
+                        leading_ws: String::new(),
+                        trailing_ws: String::new(),
+                        literals: list.literals,
+                        default_value: list.default_value,
+                        added: false,
+                        prop: true,
+                        place,
+                    });
+                    return;
+                }
+                for item in array.elements.iter().filter_map(|item| item.as_expression()) {
+                    self.data(prefix, name, item);
+                }
+            }
+            a::Expression::ObjectExpression(object) => {
+                for property in &object.properties {
+                    let a::ObjectPropertyKind::ObjectProperty(p) = property else {
+                        continue;
+                    };
+                    let key = p.key.static_name().and_then(|key| key.as_str().map(str::to_owned));
+                    let Some(key) = key.filter(|_| !p.shorthand && !p.key.is_computed()) else {
+                        continue;
+                    };
+                    let prefix = format!("{prefix}__{}", sanitize_key(&key));
+                    if let a::Expression::StringLiteral(literal) = p.value.get_inner_expression() {
+                        let value = literal.value.as_str();
+                        if let Some(kind) = data_kind(&key)
+                            && value.is_some_and(|value| kind.accepts(value))
+                        {
+                            self.push(&prefix, value_label(&key), literal, true);
+                            if let Some(field) = self.fields.fields.last_mut() {
+                                field.kind = kind.into();
+                            }
+                        }
+                    } else {
+                        self.data(&prefix, &key, &p.value);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -287,16 +353,6 @@ impl Walk {
     }
 }
 
-impl PropData for Walk {
-    fn extractor(&mut self) -> &mut Extractor {
-        &mut self.fields
-    }
-
-    fn other(&mut self, expr: &a::Expression<'_>) {
-        self.visit_expression(expr);
-    }
-}
-
 impl<'a> Visit<'a> for Walk {
     fn visit_variable_declaration(&mut self, decl: &a::VariableDeclaration<'a>) {
         self.fields.collect_arrays(decl);
@@ -336,17 +392,18 @@ impl<'a> Visit<'a> for Walk {
                     ) =>
                 {
                     let expr = c.expression.to_expression();
-                    let kind = classify_jsx_attr(tag, &tag.to_ascii_lowercase(), component, name);
-                    let place = self.fields.place.clone();
-                    if text && component {
-                        self.fields.place.enter_prop(tag, name, attr.span.start);
+                    if !(text && component) {
+                        self.visit_expression(expr);
+                        continue;
                     }
-                    if text && component && kind == Some(EditableScalarKind::Text) {
+                    let shown = self.fields.attr_kind(tag, name) == Some(EditableScalarKind::Text);
+                    let place = self.fields.place.clone();
+                    self.fields.place.enter_value(name, shown, attr.span.start);
+                    if shown {
                         self.value(expr, Spot::Prop { tag, name });
-                    } else if text && component {
-                        self.data(name, expr);
                     } else {
                         self.visit_expression(expr);
+                        self.data(&format!("{}__{}", sanitize_key(tag), sanitize_key(name)), name, expr);
                     }
                     self.fields.place = place;
                 }
@@ -362,6 +419,18 @@ impl<'a> Visit<'a> for Walk {
 
     fn visit_jsx_fragment(&mut self, fragment: &a::JSXFragment<'a>) {
         self.children(&fragment.children, None);
+    }
+
+    fn visit_object_property(&mut self, property: &a::ObjectProperty<'a>) {
+        let place = self.fields.place.clone();
+        if let Some(name) = property.key.static_name()
+            && let Some(name) = name.as_str()
+            && data_kind(name) == Some(EditableScalarKind::Text)
+        {
+            self.fields.place.enter_value(name, true, property.span.start);
+        }
+        walk::walk_object_property(self, property);
+        self.fields.place = place;
     }
 }
 
@@ -527,7 +596,7 @@ fn names<'a>(files: impl Iterator<Item = &'a String>) -> Vec<String> {
         .map(|file| {
             let mut parts: Vec<&str> = file.split('/').collect();
             let mut stem = parts.pop().and_then(|name| name.split('.').next()).unwrap_or_default();
-            if stem == "index" {
+            if matches!(stem, "index" | "page") {
                 stem = parts.pop().unwrap_or(stem);
             }
             (

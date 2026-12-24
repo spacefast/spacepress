@@ -71,6 +71,16 @@ pub enum EditableKind {
     List(EditableListItem),
 }
 
+impl From<EditableScalarKind> for EditableKind {
+    fn from(kind: EditableScalarKind) -> Self {
+        match kind {
+            EditableScalarKind::Text => EditableKind::Text,
+            EditableScalarKind::Url => EditableKind::Url,
+            EditableScalarKind::Media => EditableKind::Media,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditableSyntax {
     JsxText,
@@ -157,9 +167,8 @@ impl Place {
         }
     }
 
-    /// Moves into the value of a component's prop. Its texts are one sentence when the prop is for text.
-    fn enter_prop(&mut self, tag: &str, name: &str, start: u32) {
-        let text = classify_jsx_attr(tag, &tag.to_ascii_lowercase(), true, name) == Some(EditableScalarKind::Text);
+    /// Moves into a value that a component takes under this name.
+    fn enter_value(&mut self, name: &str, text: bool, start: u32) {
         self.line = text.then_some(start);
         self.heading = false;
         self.label = text.then(|| value_label(name));
@@ -276,41 +285,6 @@ fn opts_out(export: &a::ExportDeclaration<'_>) -> bool {
     }))
 }
 
-/// Short hashes of every text a module holds as a literal. The editor tells someone who clicks text
-/// it has no field for whether that text is written in the code or worked out by it.
-pub fn literals(source: &str, tsx: bool) -> std::collections::BTreeSet<String> {
-    #[derive(Default)]
-    struct Literals(std::collections::BTreeSet<String>);
-    impl Literals {
-        fn add(&mut self, text: &str) {
-            if editable_text(text) {
-                self.0
-                    .insert(crate::hex(Sha256::digest(text.trim().as_bytes()))[..LITERAL].to_owned());
-            }
-        }
-    }
-    impl<'a> Visit<'a> for Literals {
-        fn visit_jsx_text(&mut self, text: &a::JSXText<'a>) {
-            if let Some(text) = crate::lower::jsx_text(text.value.as_str()) {
-                self.add(&text);
-            }
-        }
-        fn visit_string_literal(&mut self, literal: &a::StringLiteral<'a>) {
-            if let Some(text) = literal.value.as_str() {
-                self.add(text);
-            }
-        }
-    }
-    let alloc = Allocator::default();
-    let source_type = if tsx { SourceType::tsx() } else { SourceType::ts() };
-    let mut found = Literals::default();
-    found.visit_program(&Parser::new(&alloc, source, source_type).parse().program);
-    found.0
-}
-
-/// Hex digits of each hash. `EditableTsx::LITERAL` in the runtime is the same.
-const LITERAL: usize = 10;
-
 /// Require a unique binding and a single reference. In particular a list used
 /// both for rendering and to check permissions cannot become editable.
 #[derive(Default)]
@@ -335,9 +309,12 @@ struct Extractor {
     arrays: HashMap<String, ArrayCandidate>,
     uses: Uses,
     place: Place,
-    /// The prop of a component that holds what is being read, on a page. Earlier compilers left these
-    /// texts out, so their keys start with it and the numbers of the other fields stay as they are.
-    scope: Option<String>,
+    /// Texts that a page's own fields already have. They take no key here, so an edit of one never
+    /// renumbers the rest.
+    owned: HashSet<(u32, u32)>,
+    /// Rendering decides who may see each field, as for a component file. A page's own fields go to
+    /// everyone who can edit the page.
+    checked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -356,11 +333,7 @@ struct ArrayCandidate {
 
 impl Extractor {
     fn alloc_key(&mut self, prefix: &str) -> String {
-        let prefix = match &self.scope {
-            Some(scope) => format!("{scope}__{prefix}"),
-            None => prefix.to_owned(),
-        };
-        let n = self.counts.entry(prefix.clone()).or_default();
+        let n = self.counts.entry(prefix.to_string()).or_default();
         loop {
             *n += 1;
             let candidate = format!("{prefix}_{n}");
@@ -400,14 +373,13 @@ impl Extractor {
         let Some((arr, span)) = mapped_array(&mut self.arrays, call) else {
             return;
         };
+        if self.owned.contains(&(span.start, span.end)) {
+            return;
+        }
         let mut key = sanitize_key(&arr.name);
-        if self.scope.is_some() || !self.used_keys.insert(key.clone()) {
+        if !self.used_keys.insert(key.clone()) {
             key = self.alloc_key(&key);
         }
-        self.list(key, arr, span, false);
-    }
-
-    fn list(&mut self, key: String, arr: ArrayCandidate, span: oxc_span::Span, prop: bool) {
         self.fields.push(EditableField {
             key,
             label: humanize_label(&arr.name),
@@ -419,10 +391,16 @@ impl Extractor {
             trailing_ws: String::new(),
             literals: arr.literals,
             default_value: arr.default_value,
-            added: self.scope.is_some(),
-            prop,
+            added: false,
+            prop: false,
             place: self.place.clone(),
         });
+    }
+
+    fn attr_kind(&self, tag: &str, name: &str) -> Option<EditableScalarKind> {
+        let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
+        classify_jsx_attr(tag, &tag.to_ascii_lowercase(), component, name)
+            .or_else(|| (self.checked && component && checked_jsx_attr(name)).then_some(EditableScalarKind::Text))
     }
 
     fn attribute(&mut self, tag: &str, attr: &a::JSXAttribute<'_>) {
@@ -432,7 +410,7 @@ impl Extractor {
         let name = id.name.as_str();
         let lower = tag.to_ascii_lowercase();
         let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
-        let Some(scalar) = classify_jsx_attr(tag, &lower, component, name) else {
+        let Some(scalar) = self.attr_kind(tag, name) else {
             return;
         };
         let (span, value, syntax) = match attr.value.as_ref() {
@@ -453,7 +431,7 @@ impl Extractor {
             }
             _ => return,
         };
-        if !scalar.accepts(&value) {
+        if !scalar.accepts(&value) || self.owned.contains(&(span.start, span.end)) {
             return;
         }
         let (prefix, label) = attr_key_and_label(tag, &lower, component, name, &scalar);
@@ -461,11 +439,7 @@ impl Extractor {
         self.fields.push(EditableField {
             key,
             label,
-            kind: match scalar {
-                EditableScalarKind::Text => EditableKind::Text,
-                EditableScalarKind::Url => EditableKind::Url,
-                EditableScalarKind::Media => EditableKind::Media,
-            },
+            kind: scalar.into(),
             syntax,
             expr_span: (span.start, span.end),
             replace_span: (span.start, span.end),
@@ -473,7 +447,7 @@ impl Extractor {
             trailing_ws: String::new(),
             literals: Vec::new(),
             default_value: Value::String(value),
-            added: self.scope.is_some() || component && added_jsx_attr(name),
+            added: component && added_jsx_attr(name),
             prop: component && !matches!(tag, "Link" | "Image"),
             place: self.place.clone(),
         });
@@ -509,10 +483,6 @@ impl Extractor {
                     return;
                 };
                 let Some(value) = lit.value.as_str() else { return };
-                // `{" "}` only separates. Outside a prop it has always had a key.
-                if self.scope.is_some() && !value.is_empty() && value.trim().is_empty() {
-                    return;
-                }
                 (
                     lit.span,
                     (lit.span.start, lit.span.end),
@@ -533,6 +503,9 @@ impl Extractor {
                 return;
             }
         };
+        if self.owned.contains(&(span.start, span.end)) {
+            return;
+        }
         let key = self.alloc_key(text_key(parent));
         self.fields.push(EditableField {
             key,
@@ -544,129 +517,11 @@ impl Extractor {
             leading_ws,
             trailing_ws,
             default_value: Value::String(value),
-            added: self.scope.is_some(),
+            added: false,
             prop: false,
             literals: Vec::new(),
             place: self.place.clone(),
         });
-    }
-}
-
-/// Reads the texts in a value that a component takes as a prop: `steps={[{ title: "Connect" }]}`.
-trait PropData {
-    fn extractor(&mut self) -> &mut Extractor;
-    /// Markup, or an expression that is no plain data.
-    fn other(&mut self, expr: &a::Expression<'_>);
-
-    fn data(&mut self, name: &str, expr: &a::Expression<'_>) {
-        match expr.get_inner_expression() {
-            a::Expression::ArrayExpression(arr) => {
-                let fields = self.extractor();
-                if let Some(mut list) = extract_literal_array(name, expr)
-                    && list.assign_prop_kinds()
-                {
-                    let key = fields.alloc_key(&sanitize_key(name));
-                    return fields.list(key, list, arr.span, true);
-                }
-                for item in arr.elements.iter().filter_map(|item| item.as_expression()) {
-                    self.data(name, item);
-                }
-            }
-            a::Expression::ObjectExpression(object) => {
-                for property in &object.properties {
-                    let a::ObjectPropertyKind::ObjectProperty(p) = property else {
-                        continue;
-                    };
-                    let key = p.key.static_name().and_then(|key| key.as_str().map(str::to_owned));
-                    let Some(key) = key.filter(|_| !p.shorthand && !p.key.is_computed()) else {
-                        continue;
-                    };
-                    match &p.value {
-                        a::Expression::StringLiteral(literal) => self.extractor().data_text(&key, literal),
-                        value => {
-                            let fields = self.extractor();
-                            let outer = fields.place.clone();
-                            if data_kind(&key) == Some(EditableScalarKind::Text) {
-                                fields.place.line = Some(p.span.start);
-                                fields.place.label = Some(value_label(&key));
-                            }
-                            self.data(&key, value);
-                            self.extractor().place = outer;
-                        }
-                    }
-                }
-            }
-            _ => self.other(expr),
-        }
-    }
-}
-
-impl PropData for Extractor {
-    fn extractor(&mut self) -> &mut Extractor {
-        self
-    }
-
-    fn other(&mut self, expr: &a::Expression<'_>) {
-        // Only markup. A condition can hide a private value.
-        match expr.get_inner_expression() {
-            a::Expression::JSXElement(el) => self.visit_jsx_element(el),
-            a::Expression::JSXFragment(fragment) => self.visit_jsx_fragment(fragment),
-            _ => {}
-        }
-    }
-}
-
-impl Extractor {
-    fn data_text(&mut self, name: &str, literal: &a::StringLiteral<'_>) {
-        let (Some(scalar), Some(value)) = (data_kind(name), literal.value.as_str()) else {
-            return;
-        };
-        if !scalar.accepts(value) {
-            return;
-        }
-        let key = self.alloc_key(&sanitize_key(name));
-        let span = (literal.span.start, literal.span.end);
-        self.fields.push(EditableField {
-            key,
-            label: value_label(name),
-            kind: match scalar {
-                EditableScalarKind::Text => EditableKind::Text,
-                EditableScalarKind::Url => EditableKind::Url,
-                EditableScalarKind::Media => EditableKind::Media,
-            },
-            syntax: EditableSyntax::StringLiteral,
-            expr_span: span,
-            replace_span: span,
-            leading_ws: String::new(),
-            trailing_ws: String::new(),
-            literals: Vec::new(),
-            default_value: Value::String(value.to_owned()),
-            added: self.scope.is_some(),
-            prop: true,
-            place: self.place.clone(),
-        });
-    }
-
-    /// Markup or data in a prop of a component on a page.
-    fn prop(&mut self, tag: &str, attr: &a::JSXAttribute<'_>) {
-        let a::JSXAttributeName::Identifier(name) = &attr.name else {
-            return;
-        };
-        let name = name.name.as_str();
-        let outer = (self.place.clone(), self.scope.clone());
-        self.place.enter_prop(tag, name, attr.span.start);
-        self.scope = Some(format!("{}__{}", sanitize_key(tag), sanitize_key(name)));
-        match &attr.value {
-            Some(a::JSXAttributeValue::Element(el)) => self.visit_jsx_element(el),
-            Some(a::JSXAttributeValue::Fragment(fragment)) => self.visit_jsx_fragment(fragment),
-            Some(a::JSXAttributeValue::ExpressionContainer(c))
-                if !matches!(c.expression, a::JSXExpression::EmptyExpression(_)) =>
-            {
-                self.data(name, c.expression.to_expression());
-            }
-            _ => {}
-        }
-        (self.place, self.scope) = outer;
     }
 }
 
@@ -685,7 +540,7 @@ fn data_kind(name: &str) -> Option<EditableScalarKind> {
 
 impl ArrayCandidate {
     /// Whether every value of these items is for a reader. Sets what each one is.
-    fn assign_prop_kinds(&mut self) -> bool {
+    fn assign_data_kinds(&mut self) -> bool {
         let EditableListItem::Obj(props) = &mut self.item_kind else {
             return false;
         };
@@ -784,9 +639,6 @@ impl<'a> Visit<'a> for Extractor {
             for item in &el.opening_element.attributes {
                 if let a::JSXAttributeItem::Attribute(attr) = item {
                     self.attribute(tag, attr);
-                    if tag.starts_with(|c: char| c.is_ascii_uppercase()) {
-                        self.prop(tag, attr);
-                    }
                 }
             }
         }
@@ -1014,14 +866,17 @@ fn classify_jsx_attr(tag: &str, lower_tag: &str, is_component: bool, attr: &str)
     }
 }
 
-/// `ctaHref`, `secondaryLabel`, `imageAlt`: component props recognized by how they end, and other
-/// names for text that earlier compilers did not know.
-fn added_jsx_attr(attr: &str) -> bool {
+/// More props for text. A page's own fields leave them out, because the component can hide them.
+fn checked_jsx_attr(attr: &str) -> bool {
     matches!(attr, "lede" | "intro" | "subheading" | "tagline")
-        || !matches!(attr, "ctaLabel" | "buttonText")
-            && ["Href", "Text", "Label", "Title", "Heading", "Description", "Alt"]
-                .iter()
-                .any(|end| attr.ends_with(end))
+}
+
+/// `ctaHref`, `secondaryLabel`, `imageAlt`: component props recognized by how they end.
+fn added_jsx_attr(attr: &str) -> bool {
+    !matches!(attr, "ctaLabel" | "buttonText")
+        && ["Href", "Text", "Label", "Title", "Heading", "Description", "Alt"]
+            .iter()
+            .any(|end| attr.ends_with(end))
 }
 
 fn text_key(parent_tag: Option<&str>) -> &'static str {
@@ -1098,7 +953,11 @@ fn attr_key_and_label(
     if is_component {
         // `sanitize_key` never doubles a separator, so `Card imageAlt` cannot take the key that
         // `CardImage alt` already has in stored documents.
-        let separator = if added_jsx_attr(attr) { "__" } else { "_" };
+        let separator = if added_jsx_attr(attr) || checked_jsx_attr(attr) {
+            "__"
+        } else {
+            "_"
+        };
         let prefix = format!("{}{separator}{}", sanitize_key(tag), sanitize_key(attr));
         return (prefix, value_label(attr));
     }
@@ -1471,10 +1330,6 @@ pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>, component
             crate::compile::php_json_map(&files)
         );
     }
-    if !components.literals.is_empty() {
-        let hashes: String = components.literals.iter().map(String::as_str).collect();
-        let _ = writeln!(out, "        'editableTsxLiterals' => '{hashes}',");
-    }
     out
 }
 
@@ -1615,86 +1470,6 @@ export default function Home() {
                 ("hero_cta_href_1", false)
             ]
         );
-    }
-
-    #[test]
-    fn markup_and_data_in_a_prop_are_fields_and_leave_stored_keys_alone() {
-        let source = r#"export default () => <>
-          <Hero id="hero" className="wide"
-            title={<>{"Publish from the AI "}<Accent>{"you already use"}</Accent>{" "}</>}
-            lede="Connect once." graph={schema("Not shown")} tone={{ name: "dark" }}
-            beneath={ok && <p>Private</p>} />
-          <Steps steps={[
-            { title: "Connect", body: "It takes a minute." },
-            { title: 'Publish', body: "A link comes back." },
-          ]} />
-          <Tiles entries={[
-            { id: "one", title: <Name name="ChatGPT" />, body: "Install it.", footer: <a href="/a">Guide</a> },
-            { id: "two", title: "Two", body: <>{"One "}<Code>{"add"}</Code>{" command"}</>, secret: "Not shown" },
-          ]} />
-          <h1>Last</h1><p>Text</p>
-        </>"#;
-        let extracted = extract_source(source);
-        let keys: Vec<_> = extracted
-            .fields
-            .iter()
-            .map(|f| (f.key.as_str(), f.label.as_str(), f.added))
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                ("hero__title__text_1", "Heading", true),
-                ("hero__title__text_2", "Heading", true),
-                ("hero__lede_1", "Introduction", true),
-                ("steps__steps__steps_1", "Steps", true),
-                ("tiles__entries__name_name_1", "Name", true),
-                ("tiles__entries__body_1", "Text", true),
-                ("tiles__entries__link_url_1", "Link address", true),
-                ("tiles__entries__link_text_1", "Link text", true),
-                ("tiles__entries__title_1", "Heading", true),
-                ("tiles__entries__text_1", "Text", true),
-                ("tiles__entries__text_2", "Text", true),
-                ("tiles__entries__text_3", "Text", true),
-                ("heading_1", "Heading", false),
-                ("text_1", "Paragraph", false),
-            ]
-        );
-        let sections = serde_json::to_value(sections(&extracted.fields)).unwrap();
-        assert_eq!(
-            sections[0][0],
-            serde_json::json!(["hero__title__text_1", "hero__title__text_2"])
-        );
-
-        let next = patched(
-            source,
-            serde_json::json!({
-                "hero__title__text_2": "you like",
-                "hero__lede_1": "Connect \"first\".",
-                "steps__steps__steps_1": [
-                    { "title": "Link", "body": "It takes a minute." },
-                    { "title": "Publish", "body": "A link comes back." },
-                    { "title": "Share", "body": "Invite people." }
-                ],
-                "tiles__entries__text_2": "remove",
-            }),
-        );
-        assert!(next.contains(r#"<Accent>{"you like"}</Accent>"#), "{next}");
-        assert!(
-            next.contains(r#"{ title: "Link", body: "It takes a minute." },"#),
-            "{next}"
-        );
-        assert!(next.contains(r#"{ title: 'Share', body: "Invite people." }"#), "{next}");
-        assert!(next.contains(r#"<Code>{"remove"}</Code>"#), "{next}");
-    }
-
-    #[test]
-    fn literals_are_the_texts_as_a_page_shows_them() {
-        let hash = |text: &str| source_hash(text)[..LITERAL].to_owned();
-        let found = literals(
-            "const a = [\" Two \"]; export default () => <p title={`no ${a}`}>\n  One &amp;\n  more\n</p>;",
-            true,
-        );
-        assert_eq!(found, [hash("One & more"), hash("Two")].into_iter().collect());
     }
 
     #[test]

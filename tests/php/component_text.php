@@ -61,7 +61,7 @@ $editor = get_current_user_id();
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that opts out', $route( '/plain/' ), null );
-eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
+eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -100,19 +100,16 @@ foreach ( array( 'Title one', 'Start one', 'Opening one', 'Branch one', 'Closing
 foreach ( array( 'Title two', 'Start two', 'Opening two', 'Branch two' ) as $text ) {
 	check( "The other language's text stays with its page: $text", ! str_contains( $given[0], $text ) && str_contains( $given[1], $text ) );
 }
-$private = array( 'Staff note', 'Story staff note', 'Members words', 'Unread one', 'Unread two', 'Never shown one', 'Never shown two', 'tone-one', 'tone-two' );
+$private = array( 'Staff note', 'Story staff note', 'Members words', 'Unread one', 'Unread two', 'Never shown one', 'Never shown two', 'tone-one', 'tone-two', 'Fixed words', 'Browser words' );
 foreach ( $private as $text ) {
 	check( "No editor receives text the page did not show them: $text", ! str_contains( implode( $given ), $text ) );
-}
-foreach ( array( 'Fixed words', 'Browser words' ) as $text ) {
-	eq( "Text on the page without a field is only said to be in the code: $text", array( substr_count( $given[0], $text ), in_array( $text, $first['tsxWritten'], true ) ), array( 1, true ) );
 }
 $assets = static function (): string {
 	do_action( 'enqueue_block_editor_assets' );
 	return (string) wp_json_encode( wp_scripts()->registered['spacepress-content-blocks']->extra ?? array() );
 };
 $script = $assets();
-foreach ( array_merge( $private, array( 'Fixed words', 'Browser words', 'Title one', 'Closing words', 'closing-banner', '/members', 'staff_label', 'badge_label' ) ) as $text ) {
+foreach ( array_merge( $private, array( 'Title one', 'Closing words', 'closing-banner', '/members', 'staff_label', 'badge_label' ) ) as $text ) {
 	check( "The editor's shared script names no component text: $text", ! str_contains( $script, $text ) );
 }
 
@@ -587,25 +584,38 @@ kses_init();
 check( 'Text of the layout around WordPress pages is said to show elsewhere', ! empty( $read( $open( '/mixed/' ) )['tsxFields'][ $name( 'components/site-footer.tsx', 'text_1' ) ]['sharedMore'] ) );
 
 // Text that a page passes to a component as markup or as data.
+$own   = 'app/mixed/page.tsx';
+$parts = array_map( static fn ( string $key ): string => $name( $own, $key ), array( 'accent' => 'text_2', 'lede' => 'slab__lede_1', 'steps' => 'tiles__steps_1' ) );
 $mixed = $open( '/mixed/' );
 $copy  = $read( $mixed );
 $attrs = parse_blocks( $copy['content']['raw'] )[0]['attrs'];
-eq( 'Markup and data in a prop are fields of the page', array( $attrs['slab__title__text_2'] ?? null, $attrs['slab__lede_1'] ?? null, array_column( $attrs['tiles__steps__steps_1'] ?? array(), 'title' ) ), array( 'accent', 'Slab lede', array( 'Tile one', 'Tile two' ) ) );
+eq( 'Markup and data in a prop are fields of the page', array( $attrs[ $parts['accent'] ] ?? null, $attrs[ $parts['lede'] ] ?? null, array_column( $attrs[ $parts['steps'] ] ?? array(), 'title' ) ), array( 'accent', 'Slab lede', array( 'Tile one', 'Tile two' ) ) );
+eq( 'Which are not shared', array( isset( $copy['tsxFields'][ $parts['accent'] ]['sharedName'] ), array_column( array_column( $copy['tsxShared'], 'title' ), 'raw' ) ), array( false, array( 'Site footer' ) ) );
 $order = array_merge( ...$copy['tsxSections'] );
-$lines = array_map( static fn ( array $line ): string => implode( ' ', $line ), $order );
-check( 'The sidebar has them where the page shows them, a sentence together', in_array( 'slab__title__text_1 slab__title__text_2', $lines, true ) && array_search( 'heading_1', $lines, true ) < array_search( 'slab__lede_1', $lines, true ) && array_search( 'slab__lede_1', $lines, true ) < array_search( 'tiles__steps__steps_1', $lines, true ), $copy['tsxSections'] );
-check( 'Nothing is stored for them before an edit', ! str_contains( get_post( $mixed )->post_content, 'slab__' ) );
+$place = static fn ( string $key ): int|false => array_search( true, array_map( static fn ( array $line ): bool => in_array( $key, $line, true ), $order ), true );
+check( 'The sidebar has them where the page shows them, a sentence together', in_array( array( $name( $own, 'text_1' ), $parts['accent'] ), $order, true ) && $place( 'heading_1' ) < $place( $parts['lede'] ) && $place( $parts['lede'] ) < $place( $parts['steps'] ), $copy['tsxSections'] );
+$told = (string) wp_json_encode( $copy );
+foreach ( array( 'Layoff plan', 'Fired one', 'Fired why', 'Private summary', 'Comet' ) as $text ) {
+	check( "Not one that the component leaves out for them, or only tests: $text", ! str_contains( $told, $text ), $told );
+}
 $html = $preview( $mixed, $attrs );
 check( 'The canvas marks both', 1 === preg_match( '~<mark>\x{2063}[^<]*\x{2062}accent\x{2064}</mark>~u', $html ) && 1 === preg_match( '~<b>\x{2063}[^<]*\x{2062}Tile two\x{2064}</b>~u', $html ), $html );
-$steps   = $attrs['tiles__steps__steps_1'];
+check( 'And the texts beside one that a component tests', 1 === preg_match( '~<p>\x{2063}[^<]*\x{2062}Fact words\x{2064}</p><p><i>\x{2063}[^<]*\x{2062}Fact rich\x{2064}</i>\x{2063}[^<]*\x{2062}Fact caption\x{2064}</p>~u', $html ), $html );
+$steps   = $attrs[ $parts['steps'] ];
 $steps[] = array( 'title' => 'Tile three', 'body' => 'Body three' );
-$edit    = parse_blocks( $copy['content']['raw'] )[0];
-$edit['attrs'] = array( 'slab__title__text_2' => 'edited accent', 'tiles__steps__steps_1' => $steps ) + $edit['attrs'];
-eq( 'They save', $rest( 'POST', "sp-tsx-pages/$mixed", array( 'content' => serialize_block( $edit ), '_rev' => $copy['_rev'] ) )->get_status(), 200 );
+eq( 'They save', $page_save( $mixed, $copy, array( $parts['accent'] => 'edited accent', $parts['steps'] => $steps ) )->get_status(), 200 );
 $body = $visit( '/mixed/' );
 check( 'And visitors see them', str_contains( $body, '<h2>Slab <mark>edited accent</mark></h2>' ) && str_contains( $body, '<b>Tile three</b><span>Body three</span>' ), $body );
-eq( 'The editor learns which other text on the page the code holds as it is', array( in_array( 'Fixed in code', $copy['tsxWritten'], true ), in_array( '2 words', $copy['tsxWritten'], true ) ), array( true, false ) );
-check( 'And nothing about text it is not shown', ! str_contains( (string) wp_json_encode( $read( $one )['tsxWritten'] ), 'Margin words' ) && ! array_diff( $read( $one )['tsxWritten'], array_map( static fn ( string $text ): string => trim( html_entity_decode( $text, ENT_QUOTES | ENT_HTML5 ) ), preg_split( '/<[^>]*>/', $visit( '/one/' ) ) ) ), $read( $one )['tsxWritten'] );
+$secret = $name( $own, 'text_3' );
+eq( 'Text that is left out cannot be written', array( $page_save( $mixed, $read( $mixed ), array( $secret => 'Planted' ) )->get_status(), $live( $own, 'text_3' ) ), array( 422, null ) );
+$site->actAs( 'admin' );
+$export = EditableTsx::changes( 0 )['records'];
+eq( 'A sync gets them for the page file', array_column( $export, 'overrides', 'file' )[ $own ]->text_2 ?? null, 'edited accent' );
+check( 'An administrator sees it', str_contains( (string) wp_json_encode( $read( $mixed ) ), 'Layoff plan in March' ) );
+eq( 'And can edit it', $page_save( $mixed, $read( $mixed ), array( $secret => 'Layoff plan in May' ) )->get_status(), 200 );
+wp_set_current_user( $editor );
+check( 'Which tells an editor nothing', ! str_contains( (string) wp_json_encode( $read( $mixed ) ), 'May' ) );
+eq( 'A build from before lists had a third kind still works', EditableTsx::list( 'none', 'x', new \SpacePress\JsArray( array( 'a' ) ) )->a, array( 'a' ) );
 
 // What the code said at each publish is a step in the history of both kinds of document.
 $count = count( wp_get_post_revisions( $ids[0] ) );

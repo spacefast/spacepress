@@ -25,15 +25,6 @@
 		});
 	}
 
-	/** Why text on a React page has no field. */
-	function whyLocked(element, written) {
-		if (!written) return __('This text is set in the page’s code.');
-		const texts = Array.from(element.childNodes, (node) => (node.nodeType === 3 ? node.nodeValue.trim() : '')).filter(Boolean);
-		return texts.every((text) => written.includes(text))
-			? __('This text is written in the code in a way that can’t be edited here yet.')
-			: __('The code works out this text, so it can’t be edited here.');
-	}
-
 	// ------------------------------------------------------------------ sidebar fields
 
 	// The embedded editor can run without the classic wp-admin icon font.
@@ -686,7 +677,7 @@
 					? el(
 							Popover,
 							{ anchor: locked, placement: 'top-start', shift: true, onClose: () => setLocked(null), focusOnMount: false, className: 'sp-inline-note' },
-							el('p', { role: panel ? undefined : 'status', style: { margin: 0, padding: '8px 12px', width: 'max-content', maxWidth: 280 } }, whyLocked(locked, spec.written))
+							el('p', { role: panel ? undefined : 'status', style: { margin: 0, padding: '8px 12px', width: 'max-content', maxWidth: 280 } }, __('This text is set in the page’s code.'))
 						)
 					: null,
 				isSelected && !link && shared && shared.anchor.isConnected && sharedBy(shared.path)

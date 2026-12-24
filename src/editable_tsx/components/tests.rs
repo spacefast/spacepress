@@ -1,7 +1,7 @@
 use super::*;
 
 fn fields(source: &str) -> Vec<(String, String, String)> {
-    extract(source, SourceType::tsx())
+    extract("components/a.tsx", source)
         .0
         .fields
         .into_iter()
@@ -41,7 +41,7 @@ export function Hero({ lang }: { lang: string }) {
   const t = lang === "es" ? COPY.es : COPY.en;
   return <section className={t.tone} aria-label={t.start}><h1>{t.title}</h1><button>{t.start}</button><p>{`${t.title} and`}</p></section>;
 }"#;
-    let (extracted, reads) = extract(source, SourceType::tsx());
+    let (extracted, reads) = extract("components/a.tsx", source);
     let copy: Vec<_> = extracted
         .fields
         .iter()
@@ -70,7 +70,6 @@ fn code_and_browser_files_have_no_fields() {
         assert_eq!(fields(source), [], "{source}");
     }
     for file in [
-        "app/a/page.tsx",
         "app/layout.tsx",
         "app/error.tsx",
         "node_modules/a/b.tsx",
@@ -161,4 +160,77 @@ fn only_files_a_page_imports_can_be_named() {
     let imported = |file: &str| imported_by_page(dir.path(), file);
     assert!(imported("components/a.tsx") && imported("lib/words.ts"));
     assert!(!imported("components/unused.tsx") && !imported("components/none.tsx"));
+}
+
+#[test]
+fn text_a_component_takes_is_checked_and_never_a_field_of_the_page() {
+    let source = r#"export default () => <>
+      <Hero id="hero" title={<>{"Publish from the AI "}<Accent>{"you already use"}</Accent>{" "}</>}
+        lede="Connect once." subtitle="Own" tone={{ name: "dark" }} beneath={ok && <p>Private</p>} />
+      <Steps steps={[{ title: "Connect", body: "It takes a minute." }, { title: 'Publish', body: "Done." }]} />
+      <Tiles entries={[...marks.map((mark) => <b>Mark</b>), { id: "one", title: "Two", footer: <a href="/a">Guide</a> }]} />
+      <h1>Last</h1>{ok ? <p>One</p> : null}
+    </>"#;
+    let own: Vec<_> = extract_source(source).fields.into_iter().map(|f| f.key).collect();
+    assert_eq!(own, ["hero_subtitle_1", "heading_1"]);
+    let read = |source: &str| -> Vec<(String, String)> {
+        extract("app/a/page.tsx", source)
+            .0
+            .fields
+            .into_iter()
+            .map(|f| (f.key, f.label))
+            .collect()
+    };
+    let pair = |key: &str, label: &str| (key.to_owned(), label.to_owned());
+    let fields = [
+        pair("text_1", "Heading"),
+        pair("text_2", "Heading"),
+        pair("hero__lede_1", "Introduction"),
+        pair("text_3", "Paragraph"),
+        pair("steps__steps_1", "Steps"),
+        pair("text_4", "Text"),
+        pair("link_url_1", "Link address"),
+        pair("link_text_1", "Link text"),
+        pair("tiles__entries__title_1", "Heading"),
+        pair("text_5", "Paragraph"),
+    ];
+    assert_eq!(read(source), fields);
+    // An edit of the page's own text moves none of these.
+    assert_eq!(read(&source.replace("Last", "").replace("\"Own\"", "\"\"")), fields);
+
+    let overrides = serde_json::json!({
+        "text_2": "you like",
+        "hero__lede_1": "Connect \"first\".",
+        "steps__steps_1": [{ "title": "Link", "body": "It takes a minute." }, { "title": "Share", "body": "Done." }],
+        "link_url_1": "/b",
+    });
+    let WritebackResult::Updated(next) =
+        apply_overrides("app/a/page.tsx", source, overrides.as_object().unwrap()).unwrap()
+    else {
+        panic!("expected an edit");
+    };
+    for part in [
+        r#"<Accent>{"you like"}</Accent>"#,
+        r#"{ title: "Link", body: "It takes a minute." }, { title: 'Share', body: "Done." }"#,
+        r#"<a href="/b">"#,
+    ] {
+        assert!(next.contains(part), "{next}");
+    }
+}
+
+#[test]
+fn data_in_a_prop_leaves_the_keys_of_a_component_alone() {
+    let source = r#"export function A() { return <><Facts facts={[{ text: "Fact words" }, { text: <i>Fact rich</i>, caption: "Cap" }]} />
+      <figcaption>Real</figcaption></>; }"#;
+    let keys: Vec<_> = fields(source).into_iter().map(|(key, _, value)| (key, value)).collect();
+    let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+    assert_eq!(
+        keys,
+        [
+            pair("text_1", "Fact rich"),
+            pair("facts__facts__text_1", "Fact words"),
+            pair("facts__facts__caption_1", "Cap"),
+            pair("caption_1", "Real"),
+        ]
+    );
 }

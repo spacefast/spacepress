@@ -20,7 +20,7 @@ export const releases: Release[] = [
       {
         topic: "Upgrade",
         href: "/docs/getting-started/installation#upgrade-an-existing-app",
-        text: "App plugins and standalone Identity now require WordPress 7.2 and PHP 8.5 or later. Upgrade a server on an older version of either before replacing the plugins or pushing the new build. Until then, `spacepress push` stops before it changes the site. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source. If you copy plugins by hand, copy `spacepress-runtime` before the app. To go back to an older release, copy the app first.",
+        text: "App plugins and standalone Identity now require WordPress 7.2 and PHP 8.5 or later. Upgrade a server on an older version of either before replacing the plugins or pushing the new build. Until then, `spacepress push` stops before it changes the site. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source. If you pull a project whose `wp-plugins.lock.json` was updated, delete its output folder before you build. If you copy plugins by hand, copy `spacepress-runtime` before the app. To go back to an older release, copy the app first.",
       },
       {
         topic: "Themes",
@@ -66,6 +66,11 @@ export const releases: Release[] = [
         topic: "Dates",
         href: "/docs/reference/language-support#locale-collation",
         text: "Dates now follow Node in two places, so check code that parses or shows them. Text without a date, such as `new Date(\"10:30\")`, is an invalid date instead of today at that time, so add the date yourself. `toLocaleDateString()` now includes the date and `toLocaleTimeString()` the time even if you only pass options for the other, such as `hour` or `year`.",
+      },
+      {
+        topic: "Crypto",
+        href: "/docs/reference/language-support#node-crypto-keys",
+        text: "`node:crypto` and Web Crypto now follow Node in four more places. `createHmac()` uses its `encoding` option. If your app passes a text key with an encoding such as `hex`, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. `crypto.subtle.importKey()` refuses a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. A private key can now be exported encrypted, with a `cipher` such as `aes-256-cbc` and a `passphrase`. Everything else you encrypted or signed before still opens and verifies.",
       },
       {
         topic: "Search",

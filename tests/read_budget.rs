@@ -213,17 +213,19 @@ fn website_reads_stay_within_budget() {
     // sidebar and the pager). It was 4 (5 signed in), and its sidebar asked the object cache for
     // each doc on its own. Adding published pages should not add round trips.
     // A GET route handler that only reads sends no START TRANSACTION and no COMMIT: 3, now 1.
+    // Without a persistent object cache, Secure Custom Fields 6.9.14 reads its settings from the options
+    // table in one query: the cold numbers of the last four are one higher than with 6.9.7.
     hold(
         "www",
         &report,
         &[
             ("doc/anonymous", 2, 29, 32),
             ("doc/signed-in", 2, 30, 36),
-            ("route-handler/anonymous", 1, 15, 18),
-            ("route-handler/signed-in", 1, 17, 21),
+            ("route-handler/anonymous", 1, 16, 18),
+            ("route-handler/signed-in", 1, 18, 21),
             // Listing stored docs must not render each post or highlight its code blocks.
-            ("api-list/anonymous", 5, 31, 27),
-            ("api-list/signed-in", 5, 34, 30),
+            ("api-list/anonymous", 5, 32, 27),
+            ("api-list/signed-in", 5, 35, 30),
         ],
     );
     assert_eq!(report["api-list/anonymous"]["rows"], 24, "{report:#}");

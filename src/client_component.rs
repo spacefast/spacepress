@@ -178,6 +178,8 @@ pub struct Analysis {
     pub shared: Vec<(String, Expr)>,
     /// The store that holds them, `<app>/<module path>`: one for every component in the file.
     shared_namespace: String,
+    /// What the store module calls that state: a name the source doesn't use, so no local hides it.
+    shared_local: String,
     /// The props the component destructures, in order.
     pub props: Vec<String>,
     /// `const todos = useQuery(api.todos.list, reactiveArgs)` / `useLive(api.todos.list({ ... }))`.
@@ -417,6 +419,11 @@ pub fn analyse(
     let app = a.namespace.split('/').next().unwrap_or_default();
     let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path);
     a.shared_namespace = format!("{app}/{}", file.to_string_lossy().replace('\\', "/"));
+    let source = crate::diag::file_source(module.file).unwrap_or_default();
+    a.shared_local = "__spShared".into();
+    while source.contains(&a.shared_local) {
+        a.shared_local.push('_');
+    }
     // Module-level shared state and the optional island loading policy.
     for stmt in &module.body {
         let Stmt::Exported(inner) = stmt else { continue };
@@ -1512,11 +1519,17 @@ impl Analysis {
         }
         let _ = writeln!(
             out,
-            "const {{ state: {SHARED} }} = store({});",
+            "const {{ state: {} }} = store({});",
+            self.shared_local,
             js_str(&self.shared_namespace)
         );
         for (name, init) in &self.shared {
-            let _ = writeln!(out, "{SHARED}.{name} ??= {};", self.js(init, &Scope::default())?);
+            let _ = writeln!(
+                out,
+                "{}.{name} ??= {};",
+                self.shared_local,
+                self.js(init, &Scope::default())?
+            );
         }
         Ok(out)
     }
@@ -2110,7 +2123,7 @@ impl Analysis {
                 // runs: in a callback that may run later, each read goes through the scope the
                 // enclosing handler captured.
                 Some(Binding::Derived) => scope.scoped(format!("state.{n}")),
-                Some(Binding::Shared) => format!("{SHARED}.{n}"),
+                Some(Binding::Shared) => format!("{}.{n}", self.shared_local),
                 Some(Binding::Ref) => format!("({{ current: {} }})", scope.scoped(format!("attached({})", js_str(n)))),
                 Some(Binding::Static(js)) => format!("({js})"),
                 // The store hands out each action bound to the scope it is read in, so
@@ -2842,9 +2855,6 @@ pub struct Scope {
     /// Inside a callback nested in a handler, which may run after the handler has returned.
     pub deferred: bool,
 }
-
-/// The name a store module gives its file's `sharedState`.
-const SHARED: &str = "__spShared";
 
 /// The name of the scope a handler captures for its nested callbacks: see [`prologue`].
 const SCOPED: &str = "__spScope";

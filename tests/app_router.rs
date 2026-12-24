@@ -637,6 +637,10 @@ fn app_router_serves_pages_on_wordpress() {
     );
     // /llms.txt lists the app's public static pages that render, titled from their twins.
     let llms = seen["llms"].as_str().unwrap();
+    assert!(
+        !llms.contains("Hello world!") && !llms.contains("Sample Page"),
+        "the installer's own post and page aren't the site's: {llms}"
+    );
     let pages = llms
         .split("## Site pages\n\n")
         .nth(1)

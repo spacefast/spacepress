@@ -9,6 +9,7 @@ $base_schema = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $site        = wpSite(
 	'ultra-perf',
 	array(
+		'posts'     => true,
 		'schema'    => $base_schema,
 		'functions' => file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ),
 	)

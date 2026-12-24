@@ -116,6 +116,7 @@ if ( '' === $app ) {
 
 delete_option( 'sp_' . $app . '_schema' );
 delete_option( 'sp_' . $app . '_post_types' );
+delete_option( 'sp_' . $app . '_builtins' );
 delete_option( 'sp_' . $app . '_refused' );
 delete_option( 'sp_' . $app . '_seed_refused' );
 delete_option( 'sp_' . $app . '_seed_collections' );

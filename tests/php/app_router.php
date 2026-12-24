@@ -90,6 +90,7 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 $site = wpSite(
 	'app',
 	array(
+		'posts'     => true,
 		'wpContent' => $argv[1],
 		'users'     => array(
 			'reader' => 'subscriber',

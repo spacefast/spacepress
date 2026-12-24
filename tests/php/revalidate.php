@@ -74,6 +74,7 @@ $asked  = static fn (): array => file( "$dir/log", FILE_IGNORE_NEW_LINES );
 $site   = wpSite(
 	'revalidate',
 	array(
+		'posts'     => true,
 		'wpContent' => $argv[1],
 		'muPlugins' => array(
 			'host' => <<<'PHP'
@@ -154,11 +155,12 @@ eq( 'and so does its Markdown copy', array( $twin['cache'], $twin['edge'] ), arr
 wp_set_current_user( 1 );
 $entry = static fn ( string $title, string $type, string $content = '' ): int => (int) wp_insert_post( array( 'post_type' => $type, 'post_status' => 'publish', 'post_title' => $title, 'post_content' => $content ) );
 $entry( 'Entries', 'page', '<!-- wp:latest-posts {"postsToShow":50} /-->' );
+$entry( 'Already out', 'post' );
 $soon = $entry( 'Not yet', 'post' );
 wp_set_current_user( 0 );
 foreach ( array( '/listed/', '/listed.md' ) as $path ) {
 	$copy = $get( $path );
-	eq( "$path shows its kept answer and only the entries the rule allows", array( $copy['status'], str_contains( $copy['body'], 'from the build' ), str_contains( $copy['body'], 'Hello world!' ), str_contains( $copy['body'], 'Not yet' ) ), array( 200, true, true, false ) );
+	eq( "$path shows its kept answer and only the entries the rule allows", array( $copy['status'], str_contains( $copy['body'], 'from the build' ), str_contains( $copy['body'], 'Already out' ), str_contains( $copy['body'], 'Not yet' ) ), array( 200, true, true, false ) );
 	eq( "$path is shared no longer than the answer", array( $copy['cache'], $copy['edge'] ), array( $first['cache'], 'cache' ) );
 }
 \SpacePress\Wp\Purges::flush(); // What the setup above queued.

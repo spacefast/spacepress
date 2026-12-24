@@ -222,6 +222,7 @@ return array(
 	'SpacePress\\Wp\\AppRouter'                    => __DIR__ . '/Wp/AppRouter.php',
 	'SpacePress\\Wp\\Authors'                      => __DIR__ . '/Wp/Authors.php',
 	'SpacePress\\Wp\\BrandUpgrade'                 => __DIR__ . '/Wp/BrandUpgrade.php',
+	'SpacePress\\Wp\\BuiltIns'                     => __DIR__ . '/Wp/BuiltIns.php',
 	'SpacePress\\Wp\\Bytes'                        => __DIR__ . '/Wp/Bytes.php',
 	'SpacePress\\Wp\\Coediting'                    => __DIR__ . '/Wp/Coediting.php',
 	'SpacePress\\Wp\\CoeditingStorage'             => __DIR__ . '/Wp/CoeditingStorage.php',

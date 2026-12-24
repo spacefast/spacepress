@@ -336,13 +336,14 @@ final class Editing {
 		}
 		// First: every page a signed-in visitor opens gets here, and most of them can't edit posts.
 		$types = array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
-		if ( isset( $types['post'] ) && null !== $plugin->schema->app() && ! self::has_authored_posts() ) {
+		// The request that decides registered the type before it did.
+		if ( isset( $types['post'] ) && ( ! BuiltIns::on( $plugin->schema, 'posts' ) || ( null !== $plugin->schema->app() && ! self::has_authored_posts() ) ) ) {
 			unset( $types['post'] );
 		}
 		return $types;
 	}
 
-	/** A single untouched installer post should not turn a React app into a blog in Admin. */
+	/** An app that never declared posts lists them only while the site has one of its own. */
 	private static function has_authored_posts(): bool {
 		global $wpdb;
 		$ignore = self::untouched_starter_post( get_post( 1 ) ) ? 1 : 0;
@@ -358,7 +359,12 @@ final class Editing {
 	/** Whether a post is the installer's own "Hello world!" (#1), which nobody has saved since. */
 	public static function untouched_starter_post( ?\WP_Post $post ): bool {
 		return null !== $post && 1 === $post->ID && 'post' === $post->post_type && 'publish' === $post->post_status
-			&& __( 'Hello world!' ) === $post->post_title && $post->post_modified_gmt === $post->post_date_gmt
+			&& $post->post_modified_gmt === $post->post_date_gmt && self::is_starter_post_text( $post );
+	}
+
+	/** Whether a post has the title and the text of the installer's own, whatever became of it since. */
+	public static function is_starter_post_text( \WP_Post $post ): bool {
+		return __( 'Hello world!' ) === $post->post_title
 			&& __( 'Welcome to WordPress. This is your first post. Edit or delete it, then start writing!' ) === trim( wp_strip_all_tags( $post->post_content ) );
 	}
 

@@ -71,6 +71,7 @@ $schema['collections']['stories']      = $stories;
 $wp                                    = wpSite(
 	'search',
 	array(
+		'posts'     => true,
 		'schema'    => $schema,
 		'functions' => file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ) . <<<'PHP'
 

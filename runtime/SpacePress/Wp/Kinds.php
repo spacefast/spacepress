@@ -31,7 +31,15 @@ final class Kinds {
 	 */
 	public const ROW = '__sp_row';
 
-	/** The built-in kinds a site has without declaring them (spec §2.1), by name. */
+	/** WordPress's users, for an app without a users kind of its own. */
+	private const USERS = array(
+		'name'  => 'users',
+		'type'  => 'wp-users',
+		'route' => '/wp/v2/users',
+		'spec'  => array( 'builtin' => 'users' ),
+	);
+
+	/** The built-in kinds a site can have without declaring them (spec §2.1), by name: {@see BuiltIns} says which it has. */
 	private const BUILTINS = array(
 		'comments'   => array( 'type' => 'comments' ),
 		'posts'      => array(
@@ -100,8 +108,8 @@ final class Kinds {
 			$out['users'] ??= $out[ $auth ]; // the spec's name for the users kind
 		}
 		foreach ( self::BUILTINS as $name => $builtin ) {
-			if ( isset( $out[ $name ] ) ) {
-				continue; // the app's own kind of that name answers
+			if ( isset( $out[ $name ] ) || ! BuiltIns::on( $plugin->schema, $name ) ) {
+				continue; // the app's own kind of that name answers, or this site has none
 			}
 			$route = match ( $builtin['type'] ) {
 				'comments' => '/wp/v2/comments',
@@ -118,14 +126,16 @@ final class Kinds {
 				) + $builtin;
 			}
 		}
-		$out['users'] ??= array(
-			'name'  => 'users',
-			'type'  => 'wp-users',
-			'route' => '/wp/v2/users',
-			'spec'  => array( 'builtin' => 'users' ),
-		);
+		if ( BuiltIns::on( $plugin->schema, 'users' ) ) {
+			$out['users'] ??= self::USERS;
+		}
 
 		return $out;
+	}
+
+	/** The kind `/me` reads the signed-in user as, whether or not the site offers `users`. */
+	public static function me( Plugin $plugin ): array {
+		return self::all( $plugin )['users'] ?? self::USERS;
 	}
 
 	private static function post_route( string $type ): string {

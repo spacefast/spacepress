@@ -43,6 +43,7 @@ function fetch_page( string $url, string $cookie = '' ): array {
 $site = wpSite(
 	$argv[1],
 	array(
+		'posts'       => true,
 		'wpContent'   => $argv[2],
 		'users'       => array( 'reader' => 'subscriber', 'writer' => 'author', 'chief' => 'editor' ),
 		// One visitor's list must not come out of the cache for the next.

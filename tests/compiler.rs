@@ -6450,7 +6450,7 @@ fn the_openapi_document_describes_what_the_api_answers() {
     };
 
     let content = project.join("sp/dist/wp-content");
-    let server = Server::start_with_env(&content, &[], &[("SP_WP_IDENTITY", "1")]);
+    let server = Server::start_with_env(&content, &[], &[("SP_WP_IDENTITY", "1"), ("SP_WP_POSTS", "1")]);
 
     // One request: the answer must be the status expected, in the content type the document gives
     // that status, and match its schema. Returns the decoded JSON body (null for other types).

@@ -20,6 +20,32 @@ use on `db`. For example, `export const tasks = table(...)` gives you
 | `extend("users", ...)` | `wp_users` + `wp_usermeta`  | Typed user profiles without duplicating WordPress accounts                                                     |
 | `taxonomy()`        | WordPress term tables       | Flat or hierarchical vocabularies attached via `on: [...]` or `f.terms()`                                      |
 
+## Turn on WordPress posts
+
+A new site has no blog until the app asks for one. Export `extend("posts")` from
+`sp/schema.ts`, or read `db.posts` in a page or server function.
+
+```ts
+import { extend } from "spacepress";
+
+export const posts = extend("posts");
+```
+
+This turns on the **Posts** screen, post URLs, categories, tags, the feed and the
+sitemap. Until then those addresses answer 404 and any posts stay in the database.
+WordPress's untouched "Hello world!" is never listed. To keep it, open it by ID in the
+editor and save it once.
+
+The same goes for `/users` in the REST API: declare `extend("users")` or read
+`db.users`. Accounts, sign-in, `/me` and the Users screen work either way. `/menus`
+answers where a theme or plugin registers a menu location. Put an app's own
+navigation in `layout.tsx`.
+
+A site that already had posts when you first deploy this version keeps them, and
+an existing app keeps `/users` and `/menus`. SpacePress decides this once. Run
+`spacepress doctor --site <url>` to see why posts are on or off, then add
+`extend("posts")` to keep them explicitly.
+
 ## Link WordPress content to a SQL table
 
 An editor can publish a guide with the WordPress block editor. Each reader

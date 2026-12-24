@@ -12,7 +12,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/wp.php';
 
-$site        = wpSite( 'docs-root', array( 'wpContent' => $argv[1] ) );
+$site        = wpSite( 'docs-root', array( 'wpContent' => $argv[1], 'posts' => true ) );
 $out         = array();
 $out['seed'] = \SpacePress\Sync\Seed::run( \SpacePress\Wp\Runtime::plugin(), $argv[2] );
 $site->startServer();

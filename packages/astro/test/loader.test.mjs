@@ -78,7 +78,7 @@ before(async () => {
 
   ({ site, server } = await serveSite(join(project, "sp/dist/wp-content"), {
     args: ["ed=editor"],
-    env: { ASTRO_HOOK_URL: receiver, ASTRO_HOOK_SECRET: SECRET },
+    env: { ASTRO_HOOK_URL: receiver, ASTRO_HOOK_SECRET: SECRET, SP_WP_POSTS: "1" },
   }));
 
   // Seven published notes, one draft, a memo only editors read, a cover image.

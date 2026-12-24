@@ -34,8 +34,8 @@ pub struct Lowerer {
     pub erase_types: bool,
     /// Names of the type declarations erased so far.
     pub erased_types: std::cell::RefCell<std::collections::HashSet<String>>,
-    /// Imported names this module uses only as types ([`type_names_only`]): `import { Props } from "./x"`
-    /// is a type-only import with or without the `type` keyword, as in TypeScript.
+    /// Imported names this module uses only in types ([`type_names_only`]): `import { Props } from "./x"`
+    /// needs no `type` keyword, as in TypeScript.
     pub only_types: std::collections::HashSet<String>,
 }
 
@@ -551,8 +551,7 @@ impl Lowerer {
         match s {
             a::Statement::ImportDeclaration(d) => {
                 let type_only = d.import_kind == a::ImportOrExportKind::Type;
-                let only_type =
-                    |local: &a::BindingIdentifier<'_>| type_only || self.only_types.contains(local.name.as_str());
+                let in_types = |local: &a::BindingIdentifier<'_>| self.only_types.contains(local.name.as_str());
                 let mut specs = Vec::new();
                 for spec in d.specifiers.iter().flatten() {
                     match spec {
@@ -566,20 +565,23 @@ impl Lowerer {
                             specs.push(ImportSpec {
                                 imported,
                                 local: self.binding_name(s.local.name.as_str(), s.local.span)?,
-                                type_only: only_type(&s.local) || s.import_kind == a::ImportOrExportKind::Type,
+                                type_only: type_only || s.import_kind == a::ImportOrExportKind::Type,
+                                in_types: in_types(&s.local),
                                 span: self.sp(s.span),
                             });
                         }
                         a::ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => specs.push(ImportSpec {
                             imported: ImportName::Default,
                             local: self.binding_name(s.local.name.as_str(), s.local.span)?,
-                            type_only: only_type(&s.local),
+                            type_only,
+                            in_types: in_types(&s.local),
                             span: self.sp(s.span),
                         }),
                         a::ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => specs.push(ImportSpec {
                             imported: ImportName::Namespace,
                             local: self.binding_name(s.local.name.as_str(), s.local.span)?,
-                            type_only: only_type(&s.local),
+                            type_only,
+                            in_types: in_types(&s.local),
                             span: self.sp(s.span),
                         }),
                     }

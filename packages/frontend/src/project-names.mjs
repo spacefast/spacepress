@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
-import { appendFileSync, existsSync, readdirSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { normalizePath } from 'vite';
-import { ResolverFactory, resolveTsconfig } from 'rolldown/experimental';
+import { normalizePath, parseSync } from 'vite';
+import { ResolverFactory, TsconfigCache, resolveTsconfig } from 'rolldown/experimental';
 
 const inside = (dir, file) => !path.relative(dir, file).startsWith('..') && !path.isAbsolute(path.relative(dir, file));
 
@@ -12,36 +12,36 @@ const inside = (dir, file) => !path.relative(dir, file).startsWith('..') && !pat
  */
 export const reactApp = () => /^(next|vite)$/.exec(process.env.SP_FRONTEND_REACT_APP ?? '')?.[1];
 
-// The settings an imported app's React code was written with. `include` can leave the root itself out, so they are
-// asked for from each folder until they answer.
+// The settings an imported app's React code was written with.
 function settings(root) {
   const file = ['tsconfig.json', 'jsconfig.json'].map((name) => path.join(root, name)).find(existsSync);
   if (!file) return undefined;
-  const folders = ['', ...readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'node_modules').map((entry) => entry.name)];
-  for (const name of folders.flatMap((folder) => ['.tsx', '.ts', '.jsx', '.js'].map((end) => path.join(folder, `settings${end}`)))) {
-    let found;
-    try { found = resolveTsconfig(path.join(root, name)); } catch { /* the build says what is wrong with it */ }
-    if (found && path.resolve(found.tsconfigFilePaths[0]) === path.resolve(file)) return { file, options: found.tsconfig.compilerOptions ?? {} };
-  }
-  // Only settings for other settings files, with `references` and no files of their own, say nothing here.
-  return { file };
-}
-
-function onlyRoot(root, configFile) {
-  const finds = (name) => new ResolverFactory({ tsconfig: { configFile }, extensions: [''] }).sync(root, `@/${name}`).path;
-  const src = path.join(root, 'src');
-  const inSrc = existsSync(src) && readdirSync(src, { recursive: true, withFileTypes: true }).find((entry) => entry.isFile());
-  const file = inSrc && path.join(inSrc.parentPath, inSrc.name);
-  return finds('package.json') === path.join(root, 'package.json') && !(file && finds(normalizePath(path.relative(src, file))) === file);
+  let options = {};
+  // Asked for a file that isn't code, so neither `include` nor `references` changes the answer.
+  try { options = resolveTsconfig(path.join(root, 'settings'), new TsconfigCache(file))?.tsconfig.compilerOptions ?? {}; } catch { /* the build says what is wrong with it */ }
+  return { file, options };
 }
 
 /** What `@/` means: the project's root when its own `paths` say exactly that, and `src/`. Stylesheets use it too. */
 export function projectAlias(root) {
-  const own = reactApp() && settings(root);
-  const targets = own?.options?.paths?.['@/*'];
-  const isRoot = targets ? targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*')
-    : own && !own.options && onlyRoot(root, own.file);
-  return `${isRoot ? root : path.join(root, 'src')}/`;
+  const targets = (reactApp() && settings(root)?.options.paths?.['@/*']) || [];
+  return `${targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*') ? root : path.join(root, 'src')}/`;
+}
+
+/** Finds the project file behind a name from its own `paths` and `baseUrl`, and nothing for a package or a type. */
+function projectFiles(root) {
+  const configFile = settings(root)?.file;
+  if (!configFile) return () => undefined;
+  const resolver = new ResolverFactory({
+    tsconfig: { configFile },
+    // The order in which `create-spacepress --import` looks for a file.
+    extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts'],
+    conditionNames: ['import', 'browser', 'module', 'default'],
+  });
+  return (name, dir = root) => {
+    const found = /^(\.|\/|[a-z]+:)/i.test(name) ? undefined : resolver.sync(dir, name).path;
+    return found && !/[\\/]node_modules[\\/]|\.d\.[cm]?ts$/.test(found) ? normalizePath(found) : undefined;
+  };
 }
 
 // With `defineConfig({ reactApp })`, React code outside the app folder came with a tsconfig.json of its own. The names
@@ -52,13 +52,7 @@ export function projectNames(root, appDir) {
   if (!from) return null;
   const imageObjects = from === 'next';
   const app = path.resolve(root, appDir);
-  const configFile = settings(root)?.file;
-  const resolver = configFile && app !== root ? new ResolverFactory({
-    tsconfig: { configFile },
-    // The order in which `create-spacepress --import` looks for a file.
-    extensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.mts'],
-    conditionNames: ['import', 'browser', 'module', 'default'],
-  }) : undefined;
+  const projectFile = projectFiles(root);
   const own = (importer) => {
     const file = importer?.split('?')[0];
     return app !== root && file && path.isAbsolute(file) && inside(root, file) && !inside(app, file) && !/[\\/](node_modules|\.sp|spacepress-islands|spacepress-assets)[\\/]/.test(file);
@@ -69,16 +63,26 @@ export function projectNames(root, appDir) {
     async resolveId(id, importer) {
       if (id.startsWith('\0') || !own(importer)) return null;
       const [name, query] = id.split(/\?(.*)/s);
-      let file;
-      if (resolver && !/^(\.|\/|[a-z]+:)/i.test(name)) {
-        const found = resolver.sync(path.dirname(importer.split('?')[0]), name).path;
-        if (found && !/[\\/]node_modules[\\/]|\.d\.[cm]?ts$/.test(found)) file = normalizePath(found);
-      }
+      let file = projectFile(name, path.dirname(importer.split('?')[0]));
       if (imageObjects && query === undefined && image.test(name)) {
         file ??= (await this.resolve(id, importer, { skipSelf: true }))?.id.split('?')[0];
         if (file) return `${prefix}${file}.mjs`;
       }
       return file ? file + (query === undefined ? '' : `?${query}`) : null;
+    },
+    // To draw the HTML, Vite's server loads an installed package before it asks a plugin. Without this the HTML would
+    // come from the `next/link` in node_modules, and the bundle from the project's own.
+    transform(code, id) {
+      if (this.environment?.config.consumer !== 'server' || !own(id) || !/\.[cm]?[jt]sx?$/.test(id)) return null;
+      const { staticImports, staticExports, dynamicImports } = parseSync(id, code, { lang: /\.[cm]?ts$/.test(id) ? 'ts' : 'tsx' }).module;
+      const names = [...staticImports, ...staticExports.flatMap(({ entries }) => entries), ...dynamicImports].flatMap(({ moduleRequest }) => moduleRequest ?? []);
+      let out = code;
+      for (const { start, end } of [...new Map(names.map((name) => [name.start, name])).values()].sort((x, y) => y.start - x.start)) {
+        const name = /^(["'])(.*)\1$/s.exec(code.slice(start, end))?.[2];
+        const file = name && !name.includes('?') && projectFile(name, path.dirname(id));
+        if (file) out = out.slice(0, start) + JSON.stringify(file) + out.slice(end);
+      }
+      return out === code ? null : { code: out, map: null };
     },
     async load(id) {
       if (!id.startsWith(prefix)) return null;

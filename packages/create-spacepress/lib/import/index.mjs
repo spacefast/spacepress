@@ -16,7 +16,7 @@ import { outside } from './starts.mjs';
 import { loadersIn } from './pages.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { Project, isCode, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
-import { finishDocument } from './route.mjs';
+import { ACTIVE_LINKS, finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
 
@@ -387,7 +387,7 @@ export function strangers(state, stage, loaded) {
   const known = new Set([
     ...[...state.browser.keys()].map((file) => place(state, file)),
     // What the import wrote for the browser itself.
-    ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', 'sp/app/active-links.client.ts', ...[...state.islands.values()].map((item) => item.file),
+    ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', ...(state.files.has(ACTIVE_LINKS) ? [ACTIVE_LINKS] : []), ...[...state.islands.values()].map((item) => item.file),
     ...state.addressed,
   ]);
   const named = new Set();
@@ -447,7 +447,7 @@ async function check(root, bin, scratch, version) {
     // The app's own files are checked by its own settings, so what they report was there before.
     const mine = problems.filter((item) => item.typed && [...state.browser.keys()].some((name) => place(state, name) === item.file));
     for (const item of mine) problems.splice(problems.indexOf(item), 1);
-    if (mine.length) { const own = [...new Set(mine.map((item) => item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${mine.length} type error${mine.length === 1 ? '' : 's'} in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), by your own ${state.project.settings?.file ?? 'tsconfig.json'}. The build isn't affected` }); }
+    if (mine.length) { const own = [...new Set(mine.map((item) => item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${mine.length} type error${mine.length === 1 ? '' : 's'} in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), by your own ${state.project.settings?.file ?? 'tsconfig.json'}. The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
     state.stage = stage;
     if (!problems.length && (state.islands.size || state.tailwind)) {
       const failed = await loaders(state, stage) ?? await bundles(bin, stage, state);

@@ -1226,8 +1226,8 @@ async function publishStaged({ appDir, publicDir, generated, directory, metadata
 }
 
 // Page code always finds `window`, so a branch for when there is none is server code: the build leaves it
-// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and Vite
-// builds workers without these plugins.
+// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and
+// viteBuild leaves this out of its plugins.
 function browserOnly() {
   return {
     name: 'spacepress:browser-only',

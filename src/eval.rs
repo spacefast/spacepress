@@ -122,7 +122,7 @@ enum LoopStep {
 }
 
 /// The names `export <declaration>` binds.
-fn exported_bindings(inner: &Stmt) -> Vec<(&str, Span)> {
+pub(crate) fn exported_bindings(inner: &Stmt) -> Vec<(&str, Span)> {
     let mut names = Vec::new();
     match inner {
         Stmt::Decl { pat, .. } => pat.bindings(&mut names),

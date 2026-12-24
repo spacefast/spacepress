@@ -54,7 +54,7 @@ final class WpTableStore implements Store, Links {
 	}
 
 	public function select( string $collection, array $q ): array {
-		$rows = $this->db->run( $q['sql'], $q['params'] );
+		$rows = $this->db->select( $q );
 		\SpacePress\Extensions::lookup( $collection, array_column( $rows, $this->schema->collection( $collection )['primaryKey'] ) );
 
 		return $rows;
@@ -170,8 +170,9 @@ final class WpTableStore implements Store, Links {
 		if ( array() === $ids ) {
 			return array();
 		}
+		$run  = $forUpdate ? $this->db->run_shared( ... ) : $this->db->run( ... ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$by   = 'target_id' === $by ? 'target_id' : 'owner_id';
-		$rows = $this->db->run(
+		$rows = $run(
 			'SELECT `owner_id`, `target_id`, `position` FROM ' . $this->linkTable( $join ) . " WHERE `$by` IN (" . \SpacePress\Sql::placeholders( $ids ) . ') ORDER BY `owner_id`, `position`'
 			. ( $forUpdate ? $this->dialect->writeLock() : '' ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			array_values( array_map( 'intval', $ids ) ),
@@ -338,7 +339,8 @@ final class WpTableStore implements Store, Links {
 		$table = $this->dialect->quote( $this->table( $collection ) );
 		$pk    = $this->dialect->quote( $this->schema->collection( $collection )['primaryKey'] );
 		$where = " WHERE `status` = 'scheduled' AND `publishedAt` <= ?";
-		$pks   = array_column( $this->db->run( "SELECT $pk AS pk FROM $table$where", array( $nowIso ) ), 'pk' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		// Locked, so of two requests that promote at once the second finds nothing left to do.
+		$pks = array_column( $this->db->run( "SELECT $pk AS pk FROM $table$where" . $this->dialect->writeLock(), array( $nowIso ) ), 'pk' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( array() !== $pks ) {
 			$this->db->run( "UPDATE $table SET `status` = 'published'$where", array( $nowIso ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}

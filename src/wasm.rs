@@ -488,12 +488,19 @@ pub fn operation(operation: &str, request: &str) -> String {
                     |diagnostics| serde_json::json!({"check":diag::envelope(&diagnostics, &project), "output":null}),
                 )),
                 "sources" => {
+                    let history: BTreeMap<String, serde_json::Value> = match &request["history"] {
+                        serde_json::Value::Null => BTreeMap::new(),
+                        history => {
+                            serde_json::from_value(history.clone()).map_err(|e| format!("invalid history: {e}"))?
+                        }
+                    };
                     match crate::bundle::capture_for_host(
                         fs,
                         &project,
                         request["packages"].as_bool().unwrap_or(true),
                         request["discoverBrowser"] == true,
                         request["checkContent"] == true,
+                        history.into_iter().collect(),
                     ) {
                         Ok(output) => Ok(serde_json::to_value(output).unwrap()),
                         Err(diagnostics) => {
@@ -1043,6 +1050,50 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         assert!(capture("start", true)["app"].is_string());
         // A publish still captures it: the site may already hold the record.
         assert!(capture("picture", false)["app"].is_string());
+    }
+
+    /// A host's check compares the schema with the migrations its site has applied.
+    #[test]
+    fn a_host_check_refuses_a_schema_change_the_sites_history_does() {
+        let files = |max: u32| {
+            serde_json::json!({
+                "spacepress.config.ts": "import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'works' });",
+                "sp/schema.ts": format!("import {{ f, table }} from 'spacepress';\nexport const works = table({{\n  sku: f.text().max({max}),\n}});\n"),
+            })
+        };
+        let run = |operation_name: &str, request: serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(&operation(operation_name, &request.to_string())).unwrap()
+        };
+        let built: serde_json::Value = serde_json::from_str(&compile(
+            &serde_json::json!({ "name": "works", "files": files(40) }).to_string(),
+        ))
+        .unwrap();
+        let history: serde_json::Map<String, serde_json::Value> = built["output"]["migrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|file| {
+                let id = file[0].as_str()?.strip_suffix("/ops.json")?.rsplit('/').next()?;
+                Some((id.to_string(), serde_json::from_str(file[1].as_str()?).unwrap()))
+            })
+            .collect();
+        assert_eq!(history.len(), 1, "{built}");
+        let check = |max: u32, history: serde_json::Value| {
+            run(
+                "sources",
+                serde_json::json!({ "project": "/works", "files": files(max), "history": history }),
+            )
+        };
+        let refused = check(10, history.clone().into());
+        let problem = &refused["check"]["diagnostics"][0];
+        assert!(
+            problem["message"].as_str().unwrap().contains("narrowing `works.sku`"),
+            "{refused}"
+        );
+        assert_eq!(problem["location"]["file"], "sp/schema.ts");
+        assert_eq!(problem["location"]["line"], 3);
+        assert!(check(80, history.into())["app"].is_string());
+        assert!(check(10, serde_json::Value::Null)["app"].is_string());
     }
 
     #[test]

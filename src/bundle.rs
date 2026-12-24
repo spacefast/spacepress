@@ -170,18 +170,22 @@ pub struct Capture {
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
 pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Vec<Diag>> {
-    capture_for_host(fs, project, packages, false, false)
+    capture_for_host(fs, project, packages, false, false, Vec::new())
 }
 
 /// With `check_content`, a synced file the seed would refuse is an error at that file. It covers
 /// every synced kind, because a host seeds them all. A publish captures without it: a site keeps a
 /// record it already has whatever the file says.
+///
+/// `history` is the migrations a site has applied, as `(id, ops.json)`: a schema change they refuse is
+/// then an error here, before the site's own build meets it.
 pub(crate) fn capture_for_host(
     fs: Rc<dyn Fs>,
     project: &Path,
     packages: bool,
     discover_browser: bool,
     check_content: bool,
+    history: Vec<(String, serde_json::Value)>,
 ) -> Result<Capture, Vec<Diag>> {
     let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(|e| vec![io(e)])?;
     let project = root.real().to_path_buf();
@@ -202,7 +206,7 @@ pub(crate) fn capture_for_host(
     let built = pipeline::build_with_options(
         &project,
         &program,
-        || Ok(pipeline::Previous::none()),
+        || pipeline::Previous::from_entries(history),
         pipeline::BuildOptions { emit: false },
     )?;
     if check_content {
@@ -3354,7 +3358,8 @@ export default defineConfig({ name: "seed-ref-many" });
             post,
             reads: Default::default(),
         });
-        let capture = super::capture_for_host(fs, &root, false, false, true).expect("valid when it was checked");
+        let capture =
+            super::capture_for_host(fs, &root, false, false, true, Vec::new()).expect("valid when it was checked");
         assert!(capture.app.contains("rating: 5"), "{}", capture.app);
     }
 }

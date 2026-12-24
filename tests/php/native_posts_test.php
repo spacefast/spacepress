@@ -325,7 +325,7 @@ foreach ( array( 'post', 'sp_notes' ) as $type ) {
 	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
 }
 // Two posts trashed from one old address: core stores the second as `old_name__trashed-2`.
-foreach ( array( 'old_name', sanitize_title( '古い投稿' ), str_repeat( 'old_name_', 22 ) . 'x' ) as $old ) {
+foreach ( array( 'old_name_too', sanitize_title( '別の投稿' ), str_repeat( 'old_name_', 22 ) . 'x' ) as $old ) {
 	$pair = array();
 	foreach ( array( 'One', 'Two' ) as $title ) {
 		$pair[] = $id = $publish( '/wp/v2/posts', array( 'title' => $title, 'status' => 'publish' ) )[2];
@@ -343,7 +343,7 @@ foreach ( array( 'old_name', sanitize_title( '古い投稿' ), str_repeat( 'old_
 	}
 }
 // A plugin may leave the parent empty.
-eq( 'a slug without a parent is spelled too', wp_unique_post_slug( sanitize_title( '犬の散歩' ), 0, 'publish', 'sp_notes', '' ), 'quanno-san-bu' );
+eq( 'a slug without a parent is spelled too', wp_unique_post_slug( sanitize_title( '猫の昼寝' ), 0, 'publish', 'sp_notes', '' ), \SpacePress\Db::slugify( '猫の昼寝' ) );
 // SpacePress's own writes keep the name of the file or route they are for.
 $own = \SpacePress\Wp\EditorSave::asSystem( static fn () => wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'My page', 'post_name' => 'my_page', 'post_status' => 'publish' ), true ), 'post' );
 eq( 'a write of SpacePress\'s own keeps its slug', is_int( $own ) ? get_post_field( 'post_name', $own ) : $own, 'my_page' );

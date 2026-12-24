@@ -76,11 +76,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 			foreach ( $plugin->schema->collections() as $name => $spec ) {
 				// As the site-wide search: a kind with a searchable field and an API list.
 				if ( is_string( $spec['url'] ?? null ) && isset( $spec['wp']['postType'] ) && Index::fields( $spec ) !== array() && ( $spec['api']['list'] ?? true ) ) {
-					if ( $spec['native'] ?? false ) {
-						$this->native[ (string) $spec['wp']['postType'] ] = (string) $name;
-					} else {
-						$this->kinds[ (string) $spec['wp']['postType'] ] = (string) $name;
-					}
+					$this->{ ( $spec['native'] ?? false ) ? 'native' : 'kinds' }[ (string) $spec['wp']['postType'] ] = (string) $name;
 				}
 			}
 		}
@@ -196,23 +192,19 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 				$index .= $e->status >= 500 ? throw $e : ''; // The reader may not read the kind, or the text is too long.
 			}
 		}
+		$search = fn (): array => $this->core->search_items( $request );
 		if ( '' === $index ) {
-			return $this->core->search_items( $request );
+			return $search();
 		}
 		// WordPress's caches don't see the index change.
-		$args   = static fn ( mixed $args ): mixed => is_array( $args ) ? array( 'sp_index' => true, 'cache_results' => false ) + $args : $args; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- Two flags.
+		$args   = static fn ( mixed $args ): mixed => array( 'sp_index' => true, 'cache_results' => false ) + (array) $args; // phpcs:ignore WordPress.Arrays.ArrayDeclarationSpacing.AssociativeArrayFound -- Two flags.
 		$locked = is_user_logged_in() ? '' : " AND ($posts.post_password = '') ";
-		$either = static fn ( mixed $search, mixed $query ): mixed => true === $query->get( 'sp_index' ) && str_starts_with( $search, ' AND (' ) && str_ends_with( $search, $locked )
-			? ' AND (' . substr( $search, 5, strlen( $search ) - 5 - strlen( $locked ) ) . $index . ')' . $locked
-			: $search;
-		add_filter( 'rest_post_search_query', $args, PHP_INT_MAX );
-		add_filter( 'posts_search', $either, PHP_INT_MIN, 2 ); // First: on WordPress's own text.
-		try {
-			return $this->core->search_items( $request );
-		} finally {
-			remove_filter( 'rest_post_search_query', $args, PHP_INT_MAX );
-			remove_filter( 'posts_search', $either, PHP_INT_MIN );
-		}
+		$either = static fn ( mixed $words, mixed $query ): mixed => true === $query->get( 'sp_index' ) && str_starts_with( $words, ' AND (' ) && str_ends_with( $words, $locked )
+			? ' AND (' . substr( $words, 5, strlen( $words ) - 5 - strlen( $locked ) ) . "$index)$locked"
+			: $words;
+
+		// `posts_search` first: on WordPress's own text.
+		return Hooks::with( 'rest_post_search_query', $args, PHP_INT_MAX, 1, static fn (): array => Hooks::with( 'posts_search', $either, PHP_INT_MIN, 2, $search ) );
 	}
 
 	/** Published items, narrowed by core's `include` and `exclude`. */

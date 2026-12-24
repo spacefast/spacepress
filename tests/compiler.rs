@@ -556,11 +556,16 @@ fn core_rest_follows_the_read_rule() {
 
 /// Builds an app of one `sp/schema.ts` and runs a test of tests/php on it.
 fn run_php_on_schema(name: &str, schema: &str, test: &str) {
+    run_php_on_app(name, "admin: false", schema, test);
+}
+
+/// The same with the options of its `defineConfig()`.
+fn run_php_on_app(name: &str, options: &str, schema: &str, test: &str) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("sp")).unwrap();
     std::fs::write(
         dir.path().join("spacepress.config.ts"),
-        format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"{name}\", admin: false }});\n"),
+        format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"{name}\", {options} }});\n"),
     )
     .unwrap();
     std::fs::write(dir.path().join("sp/schema.ts"), schema).unwrap();
@@ -622,6 +627,18 @@ fn restores_and_purges_need_wordpress_capabilities() {
             scope.spawn(move || run_php_on_schema(name, &format!("{topics}{kinds}"), "native_trash_test.php"));
         }
     });
+}
+
+/// tests/php/native_search_test.php: WordPress's search route finds posts by the app's fields, each once, and
+/// only by those the reader may read.
+#[test]
+fn core_search_finds_posts_by_the_apps_fields() {
+    run_php_on_app(
+        "coresearch",
+        "admin: false, permalinks: { posts: \"/blog/:slug\" }",
+        "import { extend, f } from \"spacepress\";\nexport const posts = extend(\"posts\", { fields: { keywords: f.text().optional(), internal: f.text().optional().access({ read: \"editor\" }) }, access: { read: ({ user }) => user?.role === \"editor\" ? true : { title: { ne: \"Hidden by app\" } } } });\nexport const pages = extend(\"pages\", { fields: { keywords: f.text().optional() } });\n",
+        "native_search_test.php",
+    );
 }
 
 /// tests/php/native_rule_relations_test.php: a rule that refuses posts linked to a row of a kind whose post

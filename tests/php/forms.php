@@ -177,6 +177,9 @@ $out['success']['again'] = text( $again['body'], 'done' );
 // A forged or foreign cookie is no flash.
 $forged                   = fetch( (string) $ok['location'], headers: array( 'Cookie: ' . explode( '=', $ok['cookie'], 2 )[0] . '=AAAA' . substr( explode( '=', $ok['cookie'], 2 )[1], 4 ) ) );
 $out['success']['forged'] = text( $forged['body'], 'done' );
+// A page that reads its form's result may redirect: an action can't.
+$go        = submit( form( fetch( "$url/go/" )['body'], 'go' ), array( 'choice' => 'go' ) );
+$out['go'] = array( $go['post']['status'], $go['back']['status'], parse_url( $go['back']['headers']['location'][0] ?? '', PHP_URL_PATH ) );
 // Unchecked checkbox: false.
 $off              = submit(
 	$subscribe,

@@ -29,6 +29,12 @@ namespace SpacePress\Wp;
  */
 final class Connection {
 
+	/** Prefix of a {@see run_shared()} statement; only MariaDB 11.4.2+ reads it, every other server sees a comment. */
+	private const SHARED_ROW = '/*M!110402 SET STATEMENT innodb_snapshot_isolation=0 FOR */ ';
+
+	/** The error with which the server rolled the whole open transaction back ({@see DbError::ends_transaction()}). */
+	private ?DbError $ended = null;
+
 	private int $depth = 0;
 	/** The primary database handle the outermost active transaction began on: a primary reconnect replaces it and ends the transaction. */
 	private mixed $handle = null;
@@ -65,6 +71,7 @@ final class Connection {
 	 *   beforeCommit: list<callable>,
 	 *   afterCommit: list<callable>,
 	 *   onRollback: list<callable>,
+	 *   leases: array<string, int>,
 	 *   touchedPosts: array<int, true>,
 	 *   touchedOptions: array<string, true>,
 	 *   touchedTerms: array<int, array<string, true>>,
@@ -353,6 +360,10 @@ final class Connection {
 
 	/** Reject application SQL once the server-side transaction is known dead/aborted (e.g. reconnect or failed savepoint recovery) so writes cannot autocommit. */
 	private function assert_tx_not_aborted(): void {
+		$this->notice_end();
+		if ( null !== $this->ended ) {
+			throw $this->ended; // app code may have caught it: nothing after it can be saved
+		}
 		if ( $this->txAborted ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			throw new DbError( 'Cannot execute SQL: the transaction is marked rollback-only', 0 );
 		}
@@ -362,6 +373,34 @@ final class Connection {
 	private function mark_tx_aborted(): void {
 		$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->txAborted    = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	}
+
+	/**
+	 * A snapshot conflict or a deadlock ends the server's transaction, savepoints included: a later
+	 * statement would commit on its own. `$wpdb->query()` only returns false for one, so its handle is
+	 * asked too.
+	 */
+	private function notice_end( ?DbError $error = null ): void {
+		if ( 0 === $this->depth || $this->deferred || null !== $this->ended ) {
+			return;
+		}
+		if ( null === $error && $this->handle instanceof \mysqli ) {
+			try {
+				$error = DbError::ends_transaction( $this->handle->errno ) ? new DbError( $this->handle->error, $this->handle->errno ) : null;
+			} catch ( \Error ) {
+				return; // Uninitialized mysqli test doubles have no native handle.
+			}
+		}
+		if ( null !== $error && DbError::ends_transaction( $error->getCode() ) ) {
+			$this->ended = $error;
+		}
+	}
+
+	/** The snapshot conflict that ended the open transaction, or null. */
+	public function snapshot_conflict(): ?DbError {
+		$this->notice_end();
+
+		return DbError::SNAPSHOT_CONFLICT === $this->ended?->getCode() ? $this->ended : null;
 	}
 
 	/** Verify the transaction's primary connection was not lost and replaced mid-transaction. */
@@ -386,6 +425,30 @@ final class Connection {
 	}
 
 	/**
+	 * {@see run()} for a row that unrelated requests share (a counter, a lock, a derived index entry)
+	 * and whose new value doesn't depend on anything this transaction read, or for a locking read whose
+	 * caller wants the latest committed row and compares it with the snapshot itself. MariaDB would
+	 * otherwise refuse it as a snapshot conflict whenever another request committed to that row first.
+	 *
+	 * @param list<int|float|string|null> $params
+	 * @return list<array<string, mixed>>
+	 */
+	public function run_shared( string $sql, array $params = array() ): array {
+		return $this->execute_statement( $sql, $params, false, null, true );
+	}
+
+	/**
+	 * Run a query {@see \SpacePress\Sql::select()} compiled. One that locks its rows wants them as last
+	 * committed; a write that follows is still refused when a row changed after the snapshot.
+	 *
+	 * @param array{sql: string, params: list<int|float|string|null>} $q
+	 * @return list<array<string, mixed>>
+	 */
+	public function select( array $q ): array {
+		return $this->execute_statement( $q['sql'], $q['params'], false, null, ! self::plain_read( $q['sql'] ) );
+	}
+
+	/**
 	 * Run a read or DDL-check statement on the primary writer handle for `$table_hint` on HyperDB
 	 * (or the current handle on stock wpdb / SQLite), avoiding stale read-replica observations right
 	 * after DDL or writes.
@@ -401,7 +464,7 @@ final class Connection {
 	 * @param list<int|float|string|null> $params
 	 * @return list<array<string, mixed>>
 	 */
-	private function execute_statement( string $sql, array $params, bool $force_primary, ?string $table_hint ): array {
+	private function execute_statement( string $sql, array $params, bool $force_primary, ?string $table_hint, bool $shared_row = false ): array {
 		$this->assert_tx_not_aborted();
 		$this->assert_transaction_handle();
 		if ( ! $this->checkingLeases && array() !== $this->heldLeases ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
@@ -451,7 +514,9 @@ final class Connection {
 			$this->clearStatementCache( $mysqli );
 		}
 
-		return $this->run_mysqli( $mysqli, $sql, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
+		$sent = $shared_row ? self::SHARED_ROW . $sql : $sql;
+
+		return $this->run_mysqli( $mysqli, $sent, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
 	}
 
 	/** DDL changes table metadata. SET and USE can change how the same SQL is parsed or resolved. */
@@ -576,6 +641,11 @@ final class Connection {
 			}
 			$result = $stmt->get_result();
 			if ( false === $result ) {
+				// A locking read can meet a conflict or a deadlock only while its rows are fetched.
+				$errno = self::statement_errno( $stmt );
+				if ( 0 !== $errno ) {
+					throw new DbError( $stmt->error, $errno );
+				}
 				$rows = array();
 			} else {
 				$rows = $result->fetch_all( MYSQLI_ASSOC );
@@ -584,10 +654,9 @@ final class Connection {
 		} catch ( \Throwable $e ) {
 			unset( $this->stmt_cache[ $hid ][ $sql ] );
 			self::close_quietly( $stmt ); // Best-effort cleanup on failure.
-			if ( $e instanceof DbError ) {
-				throw $e;
-			}
-			throw new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+			$error = $e instanceof DbError ? $e : new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+			$this->notice_end( $error ); // before the slow-query hooks below, which may write
+			throw $error;
 		} finally {
 			$this->record_query( $sql, $start, true );
 		}
@@ -621,6 +690,14 @@ final class Connection {
 		}
 
 		return $rows;
+	}
+
+	private static function statement_errno( \mysqli_stmt $stmt ): int {
+		try {
+			return $stmt->errno;
+		} catch ( \Error ) {
+			return 0; // Uninitialized mysqli_stmt test doubles have no native handle.
+		}
 	}
 
 	/**
@@ -1083,7 +1160,7 @@ final class Connection {
 				break;
 			} catch ( DbError $e ) {
 				if ( $got_mysql ) {
-					$this->release_mysql_lock( $name );
+					self::release_mysql_lock( $name, $mysql_handle );
 					$mysql_handle  = null;
 					$mysql_conn_id = 0;
 				}
@@ -1121,7 +1198,7 @@ final class Connection {
 				} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A lost connection or dropped table lets the lease expire safely.
 				} finally {
 					if ( $mysql_lock ) {
-						$this->release_mysql_lock( $name );
+						self::release_mysql_lock( $name, $mysql_handle );
 					}
 					$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 				}
@@ -1129,14 +1206,12 @@ final class Connection {
 		}
 	}
 
-	private function release_mysql_lock( string $name ): void {
-		$prev_checking        = $this->checkingLeases; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-		$this->checkingLeases = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+	/** Not through run(), which refuses every statement once the server has ended the transaction: the lock outlives that. */
+	private static function release_mysql_lock( string $name, \mysqli $holder ): void {
 		try {
-			$this->run( 'SELECT RELEASE_LOCK(?)', array( $name ) );
-		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- Connection disconnect releases MySQL locks automatically.
-		} finally {
-			$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A lost connection has released the lock.
+			@$holder->execute_query( 'SELECT RELEASE_LOCK(?)', array( $name ) );
+		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A closed connection has released the lock.
 		}
 	}
 
@@ -1158,7 +1233,11 @@ final class Connection {
 		$now = time();
 		if ( $this->inTransaction() ) {
 			foreach ( $this->heldLeases as $name => $lease ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-				if ( $now >= $lease['expires'] ) {
+				$expires = $this->lease_expiry( $lease );
+				if ( $now >= $expires - intdiv( $lease['ttl'], 2 ) && $this->renew_in_transaction( $name, $lease, $now ) ) {
+					continue;
+				}
+				if ( $now >= $expires ) {
 					$this->heldLeases[ $name ]['lost'] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 					throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
 				}
@@ -1206,6 +1285,57 @@ final class Connection {
 		} finally {
 			$this->checkingLeases = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 		}
+	}
+
+	/** When a held lease ends: as the open transaction last renewed it, else as the committed row says. */
+	private function lease_expiry( array $lease ): int {
+		foreach ( array_reverse( $this->frames ) as $frame ) {
+			if ( isset( $frame['leases'][ $lease['owner'] ] ) ) {
+				return $frame['leases'][ $lease['owner'] ];
+			}
+		}
+
+		return $lease['expires'];
+	}
+
+	/**
+	 * Keep a lease through a transaction longer than its ttl, such as the content seed, which writes
+	 * every record in one. SQLite has one writer, so the row is renewed in the transaction. MySQL reads
+	 * the row as last committed and share-locks it, so nobody can take it over before the transaction
+	 * ends; workers that use the named lock wait for that instead. The new expiry ends with the
+	 * transaction or savepoint: only an expiry the committed row has outlives it.
+	 *
+	 * @param array{table: string, owner: string, ttl: int, expires: int, lost: bool, mysql_lock: bool, mysql_handle: ?\mysqli, mysql_conn_id: int} $lease
+	 */
+	private function renew_in_transaction( string $name, array $lease, int $now ): bool {
+		if ( $this->deferred ) {
+			return false;
+		}
+		$expires              = $now + $lease['ttl'];
+		$prev_checking        = $this->checkingLeases; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		$this->checkingLeases = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		try {
+			if ( $this->sqlite() ) {
+				$this->run(
+					"UPDATE `{$lease['table']}` SET `expires_at` = ? WHERE `name` = ? AND `owner` = ? AND `expires_at` > ?",
+					array( $expires, $name, $lease['owner'], $now )
+				);
+				$renewed = 1 === $this->changes();
+			} else {
+				$renewed = $this->holds_mysql_named_lock( $name, $lease )
+					&& array() !== $this->run_shared( "SELECT 1 FROM `{$lease['table']}` WHERE `name` = ? AND `owner` = ? LOCK IN SHARE MODE", array( $name, $lease['owner'] ) );
+			}
+		} catch ( DbError ) {
+			return false; // unproven: the lease lasts until the expiry it has
+		} finally {
+			$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		}
+		if ( ! $renewed ) {
+			return false;
+		}
+		$this->frames[ count( $this->frames ) - 1 ]['leases'][ $lease['owner'] ] = $expires;
+
+		return true;
 	}
 
 	/**
@@ -1331,13 +1461,17 @@ final class Connection {
 			}
 			try {
 				$result = $fn();
+				$this->assert_tx_not_aborted();
 				$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
 			} catch ( \Throwable $e ) {
 				$frame = array_pop( $this->frames ) ?? self::empty_frame();
 				--$this->depth;
+				$this->notice_end();
 				try {
-					$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
-					$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+					if ( null === $this->ended ) { // else the savepoints are gone too
+						$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
+						$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+					}
 				} catch ( \Throwable ) {
 					$this->mark_tx_aborted();
 				}
@@ -1374,6 +1508,7 @@ final class Connection {
 		if ( $this->depth > 0 ) {
 			return $this->deferred ? $this->nested_deferred( $fn ) : $this->transaction( $fn );
 		}
+		$this->assertLeases(); // a transaction that only reads can't renew them
 		$this->frames   = array( self::empty_frame() );
 		$this->depth    = 1;
 		$this->deferred = true;
@@ -1441,6 +1576,7 @@ final class Connection {
 				try {
 					$this->tx_query( 'ROLLBACK' );
 					$this->deferred = true;
+					$this->ended    = null; // nothing of the enclosing frames was in it
 					$this->handle   = null;
 					$this->txHint   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 					// The next write starts a new server transaction: it is checked again.
@@ -1613,17 +1749,16 @@ final class Connection {
 
 	/** Commit the outermost transaction, then run its afterCommit callbacks. A failed COMMIT rolls back. */
 	public function commit(): void {
-		if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->abandon( new \RuntimeException( 'Cannot commit: a joined transaction failed' ) );
-		}
 		try {
+			$this->assert_committable();
 			// The transaction's own last statements (beforeCommit): they commit or roll back with it.
 			while ( isset( $this->frames[0] ) && array() !== $this->frames[0]['beforeCommit'] ) {
 				array_shift( $this->frames[0]['beforeCommit'] )();
 			}
-			if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				throw new \RuntimeException( 'Cannot commit: a joined transaction failed' );
+			if ( ! $this->deferred ) {
+				$this->assertLeases();
 			}
+			$this->assert_committable();
 			$this->stop_watching_statements();
 			// A deferred transaction that only read never reached the server: there is nothing to commit.
 			if ( ! $this->deferred ) {
@@ -1664,7 +1799,14 @@ final class Connection {
 			}
 		}
 		if ( null !== $failed ) {
-			throw $failed;
+			throw DbError::after_commit( $failed );
+		}
+	}
+
+	private function assert_committable(): void {
+		$this->assert_tx_not_aborted();
+		if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			throw new \RuntimeException( 'Cannot commit: a joined transaction failed' );
 		}
 	}
 
@@ -1689,9 +1831,11 @@ final class Connection {
 
 	/**
 	 * Rolls back because of $cause. A ROLLBACK that fails is what the caller sees instead: $cause may be
-	 * an expected refusal (a seed's dry run), and the writes may still be there.
+	 * an expected refusal (a seed's dry run), and the writes may still be there. After a snapshot
+	 * conflict the caller sees that, whatever the code that ran into it threw instead.
 	 */
 	private function abandon( \Throwable $cause ): never {
+		$cause = DbError::answer( $this->snapshot_conflict() ?? $cause );
 		try {
 			$this->rollback();
 		} catch ( \Throwable $e ) {
@@ -1736,7 +1880,7 @@ final class Connection {
 	}
 
 	public function isRollbackOnly(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return $this->depth > 0 && $this->rollbackOnly; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		return $this->depth > 0 && ( $this->rollbackOnly || null !== $this->ended ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	/**
@@ -2073,12 +2217,13 @@ final class Connection {
 		}
 	}
 
-	/** @return array{beforeCommit: list<callable>, afterCommit: list<callable>, onRollback: list<callable>, touchedPosts: array<int, true>, touchedOptions: array<string, true>, touchedTerms: array<int, array<string, true>>, touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>, touchedComments: array<int, true>, wrotePost: bool, wroteTerm: bool, wroteComment: bool} */
+	/** @return array{beforeCommit: list<callable>, afterCommit: list<callable>, onRollback: list<callable>, leases: array<string, int>, touchedPosts: array<int, true>, touchedOptions: array<string, true>, touchedTerms: array<int, array<string, true>>, touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>, touchedComments: array<int, true>, wrotePost: bool, wroteTerm: bool, wroteComment: bool} */
 	private static function empty_frame(): array {
 		return array(
 			'beforeCommit'    => array(),
 			'afterCommit'     => array(),
 			'onRollback'      => array(),
+			'leases'          => array(),
 			'touchedPosts'    => array(),
 			'touchedOptions'  => array(),
 			'touchedTerms'    => array(),
@@ -2099,6 +2244,7 @@ final class Connection {
 		array_push( $parent['beforeCommit'], ...$child['beforeCommit'] );
 		array_push( $parent['afterCommit'], ...$child['afterCommit'] );
 		array_push( $parent['onRollback'], ...$child['onRollback'] );
+		$parent['leases']           = $child['leases'] + $parent['leases'];
 		$parent['touchedPosts']    += $child['touchedPosts'];
 		$parent['touchedOptions']  += $child['touchedOptions'];
 		$parent['touchedComments'] += $child['touchedComments'];
@@ -2125,6 +2271,7 @@ final class Connection {
 	private function reset(): void {
 		$this->rollbackOnly = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->txAborted    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->ended        = null;
 		$this->deferred     = false;
 		$this->handle       = null;
 		$this->txHint       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

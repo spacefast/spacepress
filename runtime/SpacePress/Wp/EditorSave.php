@@ -232,6 +232,10 @@ final class EditorSave {
 			if ( null !== $nested_failure ) {
 				throw $nested_failure;
 			}
+			$conflict = $plugin->connection()->snapshot_conflict(); // core only reports that a write failed
+			if ( null !== $conflict ) {
+				throw $conflict;
+			}
 			if ( ! is_wp_error( $result ) && count( self::$stack ) > 1 ) {
 				throw new \RuntimeException( 'Cannot commit: a joined editor save did not complete validation' );
 			}
@@ -248,6 +252,10 @@ final class EditorSave {
 			return CoreAccess::problemError( $e );
 		} catch ( \Throwable $e ) {
 			self::rollback();
+			$answer = DbError::answer( $e );
+			if ( $answer instanceof HttpError ) {
+				return CoreAccess::problemError( $answer );
+			}
 			throw $e;
 		}
 		is_wp_error( $result ) ? self::rollback() : self::commit();

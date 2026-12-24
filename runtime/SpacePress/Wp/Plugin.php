@@ -1532,7 +1532,7 @@ final class Plugin {
 		try {
 			$connection->locked(
 				$connection->siteLockName( 'sp:publish:', (string) $id ),
-				30,
+				5,
 				function () use ( $id ): void {
 					clean_post_cache( $id );
 					$due                    = 'future' === get_post_status( $id );
@@ -1544,9 +1544,15 @@ final class Plugin {
 				}
 			);
 		} catch ( LockBusy ) {
-			// The request that holds the lock is publishing it.
+			// The request that holds the lock is publishing it, or stopped before it could.
 			unset( $this->promoting[ $id ] );
 			self::withhold_core_publish( $id );
+			clean_post_cache( $id );
+			if ( 'future' === get_post_status( $id ) && ! wp_next_scheduled( 'publish_future_post', array( $id ) ) ) {
+				// This delivery used up the post's event. The next one comes after an abandoned lock expires.
+				$later = 5 * MINUTE_IN_SECONDS + (int) ini_get( 'max_execution_time' );
+				wp_schedule_single_event( time() + $later, 'publish_future_post', array( $id ) );
+			}
 		}
 	}
 

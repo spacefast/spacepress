@@ -211,7 +211,8 @@ add_action( 'publish_future_post', $deliver, 10 );
 $delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );
 eq( 'events delivered inside another publish their posts, and onPublish runs once for each of ours', array( $statuses( $outer, ...$inner ), $delivered['hooks'] ), array( array( 'publish', 'publish', 'publish' ), array( 'onPublish', 'onPublish' ) ) );
 
-// Another request holds the first post's lock: that one is left to it, the others still publish.
+// Another request holds the first post's lock and never releases it: that post is left alone and its
+// event comes back once the lock has expired. The posts delivered inside its event still publish.
 $outer      = $overdue( get_post_type( $post ) );
 $inner      = array( $overdue( get_post_type( $post ) ), $overdue( 'page' ) );
 $deliver_in = static function ( int $id ) use ( $outer, $inner ): void {
@@ -219,20 +220,43 @@ $deliver_in = static function ( int $id ) use ( $outer, $inner ): void {
 		do_action( 'publish_future_post', $other );
 	}
 };
+$connection = $wp->plugin()->connection();
+$held_by    = static function ( int $id ) use ( $connection ): int {
+	$until = time() + 120;
+	$connection->run(
+		'INSERT INTO `' . $connection->prefix() . 'sp__locks` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)',
+		array( $connection->siteLockName( 'sp:publish:', (string) $id ), str_repeat( 'a', 32 ), time(), $until )
+	);
+
+	return $until;
+};
+$waiting    = static fn ( int $id ): array => array_keys( array_filter( _get_cron_array(), static fn ( array $hooks ): bool => array_filter( $hooks['publish_future_post'] ?? array(), static fn ( array $event ): bool => array( $id ) === $event['args'] ) !== array() ) );
 remove_action( 'publish_future_post', $deliver, 10 );
 add_action( 'publish_future_post', $deliver_in, 10 );
-// What promoting() does when the lock is busy, at the same point of the event, without the 30 second wait.
-$busy = static function ( int $id ) use ( $outer ): void {
-	if ( $id === $outer ) {
-		( new \ReflectionMethod( \SpacePress\Wp\Plugin::class, 'withhold_core_publish' ) )->invoke( null, $id );
-	}
-};
-add_action( 'publish_future_post', $busy, 8 );
+wp_clear_scheduled_hook( 'publish_future_post', array( $outer ) ); // wp-cron takes an event off the list before it runs it.
+$until     = $held_by( $outer );
 $delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );
 eq( 'a post another request is publishing is left to it, and the posts delivered inside its event publish', array( $statuses( $outer, ...$inner ), $delivered['hooks'] ), array( array( 'future', 'publish', 'publish' ), array( 'onPublish' ) ) );
 check( 'core has its callback back', false !== has_action( 'publish_future_post', 'check_and_publish_future_post' ) );
 remove_action( 'publish_future_post', $deliver_in, 10 );
-remove_action( 'publish_future_post', $busy, 8 );
+$again = $waiting( $outer );
+check( 'its event comes back after the lock expires', 1 === count( $again ) && $again[0] > $until, $again );
+do_action( 'publish_future_post', $outer );
+eq( 'a second busy delivery adds no second event', $waiting( $outer ), $again );
+$connection->run( 'UPDATE `' . $connection->prefix() . 'sp__locks` SET `expires_at` = ? WHERE `expires_at` = ?', array( time() - 1, $until ) );
+wp_clear_scheduled_hook( 'publish_future_post', array( $outer ) );
+$delivered = $seen( static fn () => do_action( 'publish_future_post', $outer ) );
+eq( 'that event publishes the post and runs onPublish once', array( get_post_status( $outer ), $delivered['hooks'], $waiting( $outer ) ), array( 'publish', array( 'onPublish' ), array() ) );
+
+// The request that holds the lock has published the post already: nothing is left to schedule.
+$done = $overdue( get_post_type( $post ) );
+wp_clear_scheduled_hook( 'publish_future_post', array( $done ) );
+$held_by( $done );
+get_post( $done ); // This request still has the post as it was before.
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_status' => 'publish' ), array( 'ID' => $done ) );
+$delivered = $seen( static fn () => do_action( 'publish_future_post', $done ) );
+eq( 'a post the lock holder published gets no second event and no second onPublish', array( get_post_status( $done ), $delivered['hooks'], $waiting( $done ) ), array( 'publish', array(), array() ) );
+$connection->run( 'DELETE FROM `' . $connection->prefix() . 'sp__locks` WHERE `owner` = ?', array( str_repeat( 'a', 32 ) ) );
 
 // A draft trashed from the start: nothing.
 eq(

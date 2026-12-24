@@ -371,7 +371,7 @@ fn explain(error: &ParserError<'_>) -> (String, &'static str) {
             "move it to the top of this stylesheet: browsers ignore a later one",
         ),
         other => (
-            format!("invalid CSS: {other}"),
+            text::name_legacy_gradients(&format!("invalid CSS: {other}")),
             "fix the CSS syntax error in this stylesheet",
         ),
     }

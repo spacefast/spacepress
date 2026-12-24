@@ -478,3 +478,35 @@ fn a_missing_initial_file_is_reported_at_its_rule() {
         ".a { top: 0 }\n@property --p { syntax: \"<image>\"; inherits: false; initial-value: url(./missing.png) }";
     assert_eq!(refused(text, false).1, ".a { top: 0 }\n".len());
 }
+
+#[test]
+fn a_transition_paired_from_another_rule_is_left_alone() {
+    for text in [
+        ".a{transition:backdrop-filter .2s,opacity .2s}.a.open{transition-delay:0s,.5s}",
+        ".a{transition:backdrop-filter .2s,opacity .2s;transition-delay:0s,.5s!important}",
+    ] {
+        assert_eq!(css(text), text);
+    }
+    // One value applies to every entry, so more of them change nothing.
+    let out = css(".a{transition:backdrop-filter .2s;transition-timing-function:cubic-bezier(.1,.2,.3,.4)}");
+    assert!(out.contains("-webkit-backdrop-filter"), "{out}");
+}
+
+#[test]
+fn a_later_prefixed_longhand_keeps_the_shorthand_s_prefix() {
+    let out = css(".a{mask:url(/m.svg);-webkit-mask-size:contain}");
+    let (shorthand, longhand) = (
+        out.find("-webkit-mask:").unwrap(),
+        out.find("-webkit-mask-size:").unwrap(),
+    );
+    assert!(shorthand < longhand, "{out}");
+}
+
+#[test]
+fn an_error_names_the_function_the_author_wrote() {
+    let (message, _) = refused("@media -webkit-linear-gradient(top) { .a { top: 0 } }", false);
+    assert!(
+        message.contains("-webkit-linear-gradient") && !message.contains("gradien_"),
+        "{message}"
+    );
+}

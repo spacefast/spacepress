@@ -22,10 +22,52 @@ use lightningcss::{
 use std::convert::Infallible;
 
 pub(crate) fn add(sheet: &mut StyleSheet<'static>) {
-    let Ok(()) = sheet.visit(&mut Prefixes);
+    let mut lists = TransitionLists { found: false };
+    let Ok(()) = sheet.visit(&mut lists);
+    let Ok(()) = sheet.visit(&mut Prefixes {
+        transition_lists: lists.found,
+    });
 }
 
-struct Prefixes;
+/// Whether a `transition-duration` or the like has a list. Its items pair up with the properties of
+/// a `transition`, which can be in another rule, and prefixing adds entries to that.
+struct TransitionLists {
+    found: bool,
+}
+
+impl Visitor<'static> for TransitionLists {
+    type Error = Infallible;
+
+    fn visit_types(&self) -> VisitTypes {
+        visit_types!(PROPERTIES)
+    }
+
+    fn visit_property(&mut self, property: &mut Property<'static>) -> Result<(), Infallible> {
+        let id = property.property_id();
+        if id.name().starts_with("transition-") && id.name() != "transition-property" {
+            let value = property.value_to_css_string(PrinterOptions::default());
+            self.found |= value.is_ok_and(|value| is_list(&value));
+        }
+        Ok(())
+    }
+}
+
+/// Whether a value has a comma outside parentheses.
+fn is_list(value: &str) -> bool {
+    let mut depth = 0usize;
+    value.bytes().any(|b| {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        b == b',' && depth == 0
+    })
+}
+
+struct Prefixes {
+    transition_lists: bool,
+}
 
 impl Visitor<'static> for Prefixes {
     type Error = Infallible;
@@ -37,28 +79,25 @@ impl Visitor<'static> for Prefixes {
     fn visit_declaration_block(&mut self, block: &mut DeclarationBlock<'static>) -> Result<(), Infallible> {
         for list in [&mut block.declarations, &mut block.important_declarations] {
             // An author who wrote a `-webkit-` declaration, the only prefix the targets need, chose
-            // its value. A prefixed shorthand would also reset their prefixed longhand.
-            let written: Vec<String> = list
+            // its value. A prefixed shorthand after their prefixed longhand would reset it.
+            let written: Vec<(usize, String)> = list
                 .iter()
-                .filter(|property| property.property_id().prefix().contains(VendorPrefix::WebKit))
-                .map(|property| property.property_id().name().to_string())
+                .enumerate()
+                .filter(|(_, property)| property.property_id().prefix().contains(VendorPrefix::WebKit))
+                .map(|(at, property)| (at, property.property_id().name().to_string()))
                 .collect();
-            // Prefixing adds entries to a `transition` list, and these lists pair up with it.
-            let paired = list.iter().any(|property| {
-                let id = property.property_id();
-                id.name().starts_with("transition-") && id.name() != "transition-property"
-            });
             *list = std::mem::take(list)
                 .into_iter()
-                .flat_map(|property| {
+                .enumerate()
+                .flat_map(|(at, property)| {
                     let id = property.property_id();
                     let name = id.name();
                     let own = !unprefixed(&property)
                         || name == "transition-property"
-                        || (name == "transition" && paired)
-                        || written.iter().any(|w| {
+                        || (name == "transition" && self.transition_lists)
+                        || written.iter().any(|(place, w)| {
                             w.strip_prefix(name)
-                                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+                                .is_some_and(|rest| rest.is_empty() || (rest.starts_with('-') && *place < at))
                         });
                     let list = if own { vec![property] } else { prefixed(property) };
                     list.into_iter().map(explicit_none)

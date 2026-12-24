@@ -85,6 +85,11 @@ pub(crate) fn image_set_urls(css: String) -> String {
 /// written. Both names have the same length, so locations hold.
 const LEGACY: (&str, &str) = ("linear-gradient(", "linear-gradien_(");
 
+/// The author's name for the function in an error message.
+pub(crate) fn name_legacy_gradients(message: &str) -> String {
+    message.replace("linear-gradien_", "linear-gradient")
+}
+
 pub(crate) fn hide_legacy_gradients(css: &str) -> String {
     swap_legacy(css, LEGACY.0, LEGACY.1)
 }

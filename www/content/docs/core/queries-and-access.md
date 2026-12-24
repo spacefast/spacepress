@@ -165,7 +165,9 @@ Creating, updating, and deleting records require an editor. The restore rule
 inherits the delete rule. Only the system can purge records by default.
 For native WordPress posts and pages, the user's WordPress capabilities
 for that post type still apply to creating, changing and deleting them,
-also through SpacePress's API and in actions.
+also through SpacePress's API and in actions. Restoring one from the trash
+and deleting one for good follow your app's `restore` and `purge` rules
+alone, so give those to editors at most.
 
 Choose a rule for each operation you need to change.
 
@@ -189,7 +191,7 @@ Each visitor sees the records the rule lets them read, and counts and page numbe
 If a plugin answers a list itself, such as an external search service, its own total and page count aren't used, because they would count hidden records. SpacePress asks the plugin for its first matches and lists and counts only the ones the visitor may read. It stops at 100 of those, or at the page size if that is larger, and after ten more requests to the plugin on top of its first answer. A long result can therefore end early and show a lower total than the service has.
 
 - A plugin that answers a query only once is taken at its first answer: the readable records on that page are listed, and the total counts no later page.
-- A plugin that reads the page number from the address instead of from the query has no second page for a visitor under a rule.
+- A plugin that reads the page number from the address instead of from the query can give a visitor under a rule fewer pages.
 
 This doesn't make such a search safe for secret words. From how long an answer takes, or from the total of a search with around 100 matches, a visitor can sometimes still tell that a hidden record contains a word. Filter by the rule in the service itself if hidden text has to stay secret, or if visitors need every match.
 

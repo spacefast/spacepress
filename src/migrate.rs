@@ -1486,11 +1486,12 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
 /// Returns `Ok(None)` when no SQL schema changes are needed, `Ok(Some((entry, warnings)))` when a
 /// new migration folder should be emitted, or `Err(Diag)` when the requested schema change violates
 /// forward-only safety (e.g. adding a required column without a literal default, or lossy type
-/// narrowing).
+/// narrowing). `locate` gives where a table, or one of its columns, is declared, for that error.
 pub fn plan_forward_only(
     prev: &FoldedState,
     next: &Json,
     existing_ids: &[String],
+    locate: &dyn Fn(&str, Option<&str>) -> Span,
 ) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
     let prev_t = folded_sql_tables(prev);
     let next_t = tables(next);
@@ -1518,7 +1519,7 @@ pub fn plan_forward_only(
                 "give the new table a distinct `storageName`"
             };
             return Err(Diag::new(
-                Span::NONE,
+                locate(t, None),
                 format!(
                     "table `{t}` was retired in {where_retired} and is still recorded as retired in the migration ledger"
                 ),
@@ -1625,7 +1626,7 @@ pub fn plan_forward_only(
                     if let Some(old_col) = retired_for_table.and_then(|m| m.get(k)) {
                         if fits(old_col, c).is_some() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "column `{t}.{k}` was retired in an earlier migration with an incompatible type ({} -> {})",
                                     column_sql(k, old_col),
@@ -1639,7 +1640,7 @@ pub fn plan_forward_only(
                         }
                         if required && c["default"].is_null() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "cannot restore retired column `{t}.{k}` as required without a literal default"
                                 ),
@@ -1658,7 +1659,7 @@ pub fn plan_forward_only(
                     }
                     if required && c["default"].is_null() {
                         return Err(Diag::new(
-                            Span::NONE,
+                            locate(t, Some(k)),
                             format!(
                                 "cannot add required column `{t}.{k}` without a literal default in a forward-only migration"
                             ),
@@ -1678,7 +1679,7 @@ pub fn plan_forward_only(
                     if psql != sql {
                         if fits(prev_col, c).is_some() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "narrowing `{t}.{k}` from `{psql}` to `{sql}` can lose or corrupt existing data and is refused by forward-only migrations"
                                 ),
@@ -1689,7 +1690,7 @@ pub fn plan_forward_only(
                         let tightens = required && prev_col["notNull"] != true;
                         if tightens && c["default"].is_null() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "making `{t}.{k}` required without a literal default is refused by forward-only migrations"
                                 ),
@@ -1967,7 +1968,7 @@ mod tests {
     ) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
         let folded = fold(history)?;
         let ids: Vec<String> = history.iter().map(|(id, _)| id.clone()).collect();
-        let planned = plan_forward_only(&folded, next, &ids)?;
+        let planned = plan_forward_only(&folded, next, &ids, &|_, _| Span::NONE)?;
         if let Some((entry, _)) = &planned {
             history.push((entry.id.clone(), entry.ops.clone()));
         }
@@ -2113,7 +2114,11 @@ mod tests {
         assert!(legacy[0].1.to_string().contains(LEGACY_REVISIONS));
         let folded = fold(&legacy).unwrap();
         assert!(folded.tables.contains_key(REVISIONS) && !folded.tables.contains_key(LEGACY_REVISIONS));
-        assert!(plan_forward_only(&folded, &v1, &[]).unwrap().is_none());
+        assert!(
+            plan_forward_only(&folded, &v1, &[], &|_, _| Span::NONE)
+                .unwrap()
+                .is_none()
+        );
 
         // A current app's own table under that name (`storageName: "tp__revisions"`) stays the app's.
         let own = snap(json!({ "tp__revisions": table(json!({ "id": id(), "note": col("text") })) }));

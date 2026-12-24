@@ -708,8 +708,22 @@ pub(crate) fn build_with_options(
     }
     let mut migrations = Vec::new();
     let mut warnings = Vec::new();
+    // Where the kind, or its field stored in this column, is declared.
+    let locate = |table: &str, column: Option<&str>| {
+        let kind = ext
+            .collections
+            .iter()
+            .find(|c| c.table() == table || migrate::meta_table_key(c.table()) == table);
+        let field = |kind: &std::rc::Rc<crate::value::CollectionVal>| {
+            kind.columns
+                .iter()
+                .find(|(name, b)| Some(b.storage_name.as_deref().unwrap_or(name)) == column)
+                .map(|(_, b)| b.span)
+        };
+        kind.map_or(Span::NONE, |kind| field(kind).unwrap_or(kind.span))
+    };
     if let Some((entry, notes)) =
-        migrate::plan_forward_only(&previous.folded, &snapshot, &previous.ids).map_err(|d| vec![d])?
+        migrate::plan_forward_only(&previous.folded, &snapshot, &previous.ids, &locate).map_err(|d| vec![d])?
     {
         migrations.push(entry);
         warnings.extend(notes);

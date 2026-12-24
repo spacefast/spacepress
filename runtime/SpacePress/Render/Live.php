@@ -128,6 +128,17 @@ final class Live {
 		}
 	}
 
+	/** Runs $render as part of the request, but not of the active {@see capture()}: its regions render too. */
+	public static function apart( \Closure $render ): void {
+		$capture       = self::$capture;
+		self::$capture = null;
+		try {
+			$render();
+		} finally {
+			self::$capture = $capture;
+		}
+	}
+
 	/** Whether an active {@see capture()} has already located and rendered its target region. */
 	public static function captured_found(): bool {
 		return null !== self::$capture && true === ( self::$capture['found'] ?? false );

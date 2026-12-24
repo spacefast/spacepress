@@ -130,6 +130,22 @@ trait ComponentTexts {
 		return empty( self::$instance?->files ) ? array() : array( self::TEXT_BLOCK => array( 'attributes' => array( self::STORED => array( 'type' => 'object' ) ) ) );
 	}
 
+	/** The live attributes of a stored copy. Whoever saves them again did not write them. */
+	public static function live( string $block ): array {
+		$self = self::$instance;
+		if ( self::TEXT_BLOCK === $block ) {
+			return array( self::STORED => array_map( static fn ( string $file ): array => array( 'texts' => $self->component_overrides( $file ) ), array_combine( array_keys( $self->files ), array_keys( $self->files ) ) ) );
+		}
+		foreach ( $self->pages ?? array() as $route => $page ) {
+			if ( $block === $page['block'] ) {
+				$entry = $self->entry( (string) $route );
+				return ( self::current( $page, $entry ) ? $entry['overrides'] : array() ) + array_map( static fn ( array $field ): mixed => $field['default'], $page['fields'] );
+			}
+		}
+
+		return array();
+	}
+
 	/** The edits of a file that are live: made to this version of it, and not yet part of the code. */
 	private function component_overrides( string $file ): array {
 		$entry = $this->entry( self::FILE . $file );
@@ -926,9 +942,12 @@ trait ComponentTexts {
 	}
 
 	public function note_request( mixed $response, array $handler, \WP_REST_Request $request ): mixed {
-		$this->asked  = self::requested_route( $request );
-		$this->looked = 0;
-		$this->judged = 0;
+		// A page can make requests of its own while it is rendered for this one.
+		if ( null === self::$preview ) {
+			$this->asked  = self::requested_route( $request );
+			$this->looked = 0;
+			$this->judged = 0;
+		}
 
 		return $response;
 	}

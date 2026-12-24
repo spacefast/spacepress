@@ -61,7 +61,7 @@ $editor = get_current_user_id();
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that opts out', $route( '/plain/' ), null );
-eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
+eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -275,6 +275,14 @@ eq( 'A save and its answer say the same as a read', array( $answer->get_status()
 eq( 'The answer can be saved again', $page_save( $tale, $answer->get_data(), array( $name( $story, 'heading_1' ) => 'Story edit' ) )->get_status(), 200 );
 $bare = $rest( 'POST', "sp-tsx-pages/$tale", array( 'title' => 'Other' ) );
 eq( 'A save without content answers with a copy that can be saved', array( $bare->get_status(), $page_save( $tale, $bare->get_data(), array( $name( $story, 'heading_1' ) => 'Story edit' ) )->get_status() ), array( 200, 200 ) );
+foreach ( array( 'without the revision' => array(), 'with the revision' => array( '_rev' => $read( $tale )['_rev'] ) ) as $how => $given ) {
+	$renders = array();
+	add_filter( 'alloptions', $placed );
+	$bare = $rest( 'POST', "sp-tsx-pages/$tale", array( 'title' => 'Other' ) + $given );
+	remove_filter( 'alloptions', $placed );
+	eq( "Nor does one without content, $how", array( $bare->get_status(), array_values( array_unique( $renders ) ) ), array( 200, array( false ) ) );
+}
+eq( 'One with another revision is refused', $rest( 'POST', "sp-tsx-pages/$tale", array( 'title' => 'Other', '_rev' => 'x' ) )->get_status(), 409 );
 eq( 'A stale copy is refused', $page_save( $tale, $copy, array( $name( $story, 'heading_1' ) => 'Late' ) )->get_status(), 409 );
 $lost  = $read( $tale );
 $block = parse_blocks( $lost['content']['raw'] )[0];
@@ -297,6 +305,14 @@ check( 'An editor reads it neither in the page nor in its history', ! str_contai
 eq( 'A search of page documents does not find it', $rest( 'GET', 'sp-tsx-pages', array( 'context' => 'edit', 'status' => 'private', 'search' => 'secret' ) )->get_data(), array() );
 $page_history = array_values( wp_get_post_revisions( $tale ) );
 check( 'Nor does the comparison screen show it', ! str_contains( (string) wp_json_encode( wp_get_revision_ui_diff( $tale, end( $page_history )->ID, $page_history[0]->ID ) ), 'secret' ) );
+require_once ABSPATH . 'wp-admin/includes/export.php';
+$written = static function (): string {
+	ob_start();
+	@export_wp( array( 'content' => 'all' ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- It sends headers.
+	return (string) ob_get_clean();
+};
+$export  = $written();
+check( 'Nor does the export file', str_contains( $export, '<wp:post_type><![CDATA[sp_tsx_page]]>' ) && ! str_contains( $export, 'secret' ) && ! str_contains( $export, $story ), $export );
 eq( 'An editor\'s save keeps what they cannot see', array( $page_save( $tale, $copy, array( $name( $story, 'heading_1' ) => 'Story kept' ) )->get_status(), EditableTsx::text( "file:$story", 'text_1', 'Story staff note' ) ), array( 200, 'Story staff secret' ) );
 try {
 	EditableTsx::changes( 0, false, 50, true );
@@ -491,6 +507,10 @@ eq( 'A page that redirects still does', array( wpGet( "$url/go/a/" )['status'], 
 eq( 'And one that has nothing to show', wpGet( "$url/gone/a/" )['status'], 404 );
 $region = AppRouter::instance()->liveRegion( '/live/a/', 'before', new \SpacePress\Viewer( null ) )['html'];
 check( 'A live region says what its page says', str_contains( $region, 'Planet words' ) && str_contains( $region, 'Comet' ) && str_contains( $visit( '/live/a/' ), 'Planet words' ), $region );
+foreach ( array( '/framed/a/' => 'inside', '/regions/a/' => 'first' ) as $path => $id ) {
+	$region = AppRouter::instance()->liveRegion( $path, $id, new \SpacePress\Viewer( null ) )['html'];
+	check( "Also where another part of the page fails: $path", str_contains( $region, 'Planet words' ) && str_contains( $region, 'Comet' ) && str_contains( $visit( $path ), 'Planet words' ), $region );
+}
 $runs = 0;
 $stop = static function ( Throwable $error ) use ( &$runs ): Closure {
 	return static function () use ( &$runs, $error ): never {
@@ -514,6 +534,44 @@ eq( 'A text that a page looks something up by saves', $save( $record( $read( $on
 check( 'And hides no page', str_contains( $visit( '/lookup/a/' ), '<b>found</b>' ) );
 eq( 'Until the text fits again', $save( $record( $read( $one ), 'Planet' ), array( $sign => 'Comet' ), $one )->get_status(), 200 );
 check( 'Which brings the edits back', str_contains( $visit( '/note/a/' ), 'Planet edit' ) );
+$region = AppRouter::instance()->liveRegion( '/framed/a/', 'inside', new \SpacePress\Viewer( null ) );
+check( 'And to its regions', str_contains( $region['html'], 'Planet edit' ), $region );
+
+// A page can make a request while it is rendered. That is no new request to spend time on.
+$inside = ( new ReflectionClass( EditableTsx::class ) )->getProperty( 'instance' )->getValue();
+$spent  = new ReflectionProperty( EditableTsx::class, 'judged' );
+$draws  = new ReflectionProperty( EditableTsx::class, 'preview' );
+$spent->setValue( $inside, 4.0 );
+$draws->setValue( null, array( 'blog' => 0 ) );
+$rest( 'GET', 'types' );
+$draws->setValue( null, null );
+eq( 'A request made by a page leaves the time limit alone', $spent->getValue( $inside ), 4.0 );
+$rest( 'GET', 'types' );
+eq( 'The next one starts over', $spent->getValue( $inside ), 0.0 );
+
+// Whoever may not write HTML can still write text, and saves what others wrote as it is.
+$faq    = $open( '/faq/' );
+$q      = 'components/q&a.tsx';
+$ask    = $name( $q, 'heading_1' );
+$answer = $name( $q, 'text_1' );
+$title  = array_key_first( $app['editableTsx'][ $route( '/faq/' ) ]['fields'] );
+$site->actAs( 'admin' );
+$tags = 'Use <Live> & "quotes" \\ here';
+eq( 'An administrator writes text that looks like a tag', $page_save( $faq, $read( $faq ), array( $answer => $tags, $title => 'Page <one> & two' ) )->get_status(), 200 );
+wp_set_current_user( $editor );
+$strict = static fn ( array $caps, string $cap ): array => 'unfiltered_html' === $cap ? array( 'do_not_allow' ) : $caps;
+add_filter( 'map_meta_cap', $strict, 10, 2 );
+kses_init();
+foreach ( array( 'Rock < Roll', '5 > 4 && 3 <4', 'AT&T; &copy', '<3 "you" \\ \\u0026', 'a -- b --> c' ) as $plain ) {
+	eq( "Text without a tag stays as typed: $plain", array( $page_save( $faq, $read( $faq ), array( $ask => $plain ) )->get_status(), $live( $q, 'heading_1' ) ), array( 200, $plain ) );
+}
+eq( 'And changes nothing else', array( $live( $q, 'text_1' ), EditableTsx::text( $route( '/faq/' ), $title, '' ) ), array( $tags, 'Page <one> & two' ) );
+$page_save( $faq, $read( $faq ), array( $ask => 'Hi <img src=x onerror=alert(1)>', $title => '<script>go()</script>Title' ) );
+check( 'But no script', ! str_contains( $live( $q, 'heading_1' ), 'onerror' ) && ! str_contains( EditableTsx::text( $route( '/faq/' ), $title, '' ), '<script' ), $live( $q, 'heading_1' ) );
+$page_save( $faq, $read( $faq ), array( $ask => 'Ends with <' ) );
+eq( 'Nor half of a tag', $live( $q, 'heading_1' ), 'Ends with &lt;' );
+remove_filter( 'map_meta_cap', $strict, 10 );
+kses_init();
 check( 'Text of the layout around WordPress pages is said to show elsewhere', ! empty( $read( $open( '/mixed/' ) )['tsxFields'][ $name( 'components/site-footer.tsx', 'text_1' ) ]['sharedMore'] ) );
 
 // What the code said at each publish is a step in the history of both kinds of document.

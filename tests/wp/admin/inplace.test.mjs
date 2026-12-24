@@ -472,6 +472,43 @@ title: Grid example
     }
   });
 
+  await t.test('direct editor boot avoids extra editor REST waterfalls, unused bundles, and supports lossless instant handover', async () => {
+    const fast = await visit('admin');
+    await fast.goto(url + '/about/');
+    const requested = [];
+    const onReq = (req) => requested.push(req.url());
+    fast.on('request', onReq);
+    await fast.getByRole('link', { name: 'Edit', exact: true }).click();
+    // Instant editing on the live page is available immediately before Gutenberg takes over.
+    const instantP = fast.locator('[data-sp-instant-edit]').first();
+    await expect(instantP).toBeVisible({ timeout: 5000 });
+    await instantP.click();
+    await fast.keyboard.press('End');
+    await fast.keyboard.type(' InstantNote');
+    await expect(instantP).toContainText('InstantNote');
+    const fastHost = fast.frameLocator('iframe[title="Edit page"]');
+    const fastCanvas = fastHost.frameLocator('iframe[name="editor-canvas"]');
+    // Handover preserves the typed text inside Gutenberg and supports Undo/Redo + Save.
+    const handedParagraph = fastCanvas.locator('p.wp-block-paragraph').filter({ hasText: 'InstantNote' });
+    await expect(handedParagraph).toBeVisible({ timeout: 30000 });
+    await expect(fastCanvas.locator('.slide').first()).toBeVisible({ timeout: 15000 });
+    fast.off('request', onReq);
+    assert.deepEqual(requested.filter((u) => u.includes('/wp/v2/editor/assets')), [], 'no /wp/v2/editor/assets request on direct editor boot');
+    assert.deepEqual(requested.filter((u) => u.includes('/wp/v2/editor/settings')), [], 'no /wp/v2/editor/settings request on direct editor boot');
+    assert.deepEqual(requested.filter((u) => u.includes('/packages/dataviews/index.js')), [], 'no unused dataviews bundle on editor boot');
+    assert.deepEqual(requested.filter((u) => u.includes('/packages/schema/index.js')), [], 'no unused schema bundle on editor boot');
+    assert.deepEqual(requested.filter((u) => u.includes('/wp/v2/block-renderer/')), [], 'initial component previews pre-rendered without /block-renderer/ requests');
+    await fastHost.getByRole('button', { name: 'Undo', exact: true }).first().click();
+    await expect(fastCanvas.locator('p.wp-block-paragraph').filter({ hasText: 'InstantNote' })).toHaveCount(0);
+    await fastHost.getByRole('button', { name: 'Redo', exact: true }).first().click();
+    await expect(handedParagraph).toBeVisible();
+    await fastHost.getByRole('button', { name: 'Save', exact: true }).first().click();
+    await fastHost.getByText('Page updated.', { exact: false }).first().waitFor();
+    await fast.goto(url + '/about/');
+    await expect(fast.locator('main')).toContainText('InstantNote');
+    await fast.close();
+  });
+
   await t.test('edit the post title and cover in the layout without changing the body', async () => {
     const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };
     const body = '<!-- wp:paragraph -->\n<p>Article body</p>\n<!-- /wp:paragraph -->';

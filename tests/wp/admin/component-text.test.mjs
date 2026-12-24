@@ -255,5 +255,36 @@ test('edit text of a shared component beside the page and sync it into its file'
   assert.match(await file('story.tsx'), /<h1>Story typed<\/h1>/);
   const mixedFile = await readFile(join(app, 'sp/app/mixed/page.tsx'), 'utf8');
   assert.ok(mixedFile.includes('<Accent>{"accent typed"}</Accent>') && mixedFile.includes('{ title: "Tile typed", body: "Body one" }'), mixedFile);
+
+  // Instant editing on an editable TSX page before Gutenberg finishes hands over both own and shared edits cleanly.
+  const instantPage = await context.newPage();
+  await instantPage.goto(url + '/story/');
+  await instantPage.locator('sp-dev-bar [data-edit]').click();
+  const instantTitle = instantPage.locator('h1[data-sp-instant-edit]');
+  const instantShared = instantPage.locator('aside h2[data-sp-instant-edit][data-sp-shared]');
+  await expect(instantTitle).toBeVisible({ timeout: 10000 });
+  await expect(instantShared).toBeVisible();
+  await instantTitle.click();
+  await instantPage.keyboard.press('End');
+  await instantPage.keyboard.type(' Fast');
+  await instantShared.click();
+  await instantPage.keyboard.press('End');
+  await instantPage.keyboard.type(' SharedFast');
+  await instantPage.locator('sp-dev-bar [data-save]').click();
+  const instantHost = instantPage.frameLocator('iframe[title="Edit page"]');
+  // Shared content changed, so Gutenberg's real multi-entity Save panel opens after handover.
+  const instantPanel = instantHost.locator('.entities-saved-states__panel');
+  await expect(instantPanel).toBeVisible({ timeout: 40000 });
+  await expect(instantPanel.getByRole('checkbox', { name: 'Closing banner', exact: true })).toBeChecked();
+  const savedBoth = Promise.all([
+    instantPage.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-pages\/\d+(\?|$)/.test(res.url())),
+    instantPage.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-text\/\d+(\?|$)/.test(res.url())),
+  ]);
+  await instantPanel.locator('.entities-saved-states__save-button').click();
+  for (const res of await savedBoth) assert.equal(res.status(), 200);
+  await shows('/story/', 'Story typed Fast');
+  await shows('/', 'Closing again SharedFast');
+  await instantPage.close();
+
   assert.deepEqual(errors, []);
 });

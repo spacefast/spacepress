@@ -115,6 +115,91 @@ function sp_admin_page_canvas( WP_REST_Request $request ): WP_REST_Response {
 	return $response;
 }
 
+/**
+ * Build a private, single-request marked preview payload for instant editing of an `sp_tsx_page`.
+ * Runs strictly as the authenticated editor through the same REST preparation and `Blocks` marking
+ * path as Gutenberg, so hidden or unrendered fields are never exposed.
+ */
+function sp_admin_instant_tsx_payload( int $id ): ?array {
+	$post = get_post( $id );
+	if ( ! $post instanceof WP_Post || EditableTsx::POST_TYPE !== $post->post_type || ! current_user_can( 'edit_post', $id ) ) {
+		return null;
+	}
+	$req = new WP_REST_Request( 'GET', '/wp/v2/sp-tsx-pages/' . $id );
+	$req->set_param( 'context', 'edit' );
+	$res = rest_do_request( $req );
+	if ( $res->is_error() ) {
+		return null;
+	}
+	$body = $res->get_data();
+	if ( ! is_array( $body ) ) {
+		return null;
+	}
+	$raw    = is_string( $body['content']['raw'] ?? null ) ? $body['content']['raw'] : $post->post_content;
+	$blocks = parse_blocks( $raw );
+	$block  = $blocks[0] ?? null;
+	$name   = is_array( $block ) && is_string( $block['blockName'] ?? null ) ? $block['blockName'] : null;
+	if ( null === $name ) {
+		return null;
+	}
+	$btype = WP_Block_Type_Registry::get_instance()->get_registered( $name );
+	if ( ! $btype instanceof WP_Block_Type ) {
+		return null;
+	}
+	$attrs  = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+	$shared = array();
+	if ( ! empty( $body['tsxShared'] ) && is_array( $body['tsxShared'] ) ) {
+		foreach ( $body['tsxShared'] as $rec ) {
+			if ( is_array( $rec ) ) {
+				foreach ( $rec as $rk => $rv ) {
+					if ( str_starts_with( (string) $rk, 'c_' ) ) {
+						$shared[ $rk ] = $rv;
+					}
+				}
+			}
+		}
+	}
+	$merged       = array_merge( $attrs, $shared );
+	$schema_attrs = is_array( $btype->attributes ) ? $btype->attributes : array();
+	$filtered     = array();
+	foreach ( $schema_attrs as $ak => $adef ) {
+		if ( array_key_exists( $ak, $merged ) ) {
+			$filtered[ $ak ] = $merged[ $ak ];
+		} elseif ( is_array( $adef ) && array_key_exists( 'default', $adef ) ) {
+			$filtered[ $ak ] = $adef['default'];
+		}
+	}
+	$rendered = \SpacePress\Content\Blocks::render_marked_preview( $name, $filtered, $id );
+	if ( null === $rendered ) {
+		return null;
+	}
+	$tsx_fields = is_array( $body['tsxFields'] ?? null ) ? $body['tsxFields'] : array();
+	$spec       = EditableTsx::blocks()[ $name ] ?? array();
+	$all_fields = ( is_array( $spec['fields'] ?? null ) ? $spec['fields'] : array() ) + $tsx_fields;
+	$fields     = array();
+	$values     = array();
+	foreach ( $all_fields as $key => $field ) {
+		if ( ! is_array( $field ) ) {
+			continue;
+		}
+		$rec_id         = isset( $field['record'] ) && is_int( $field['record'] ) ? $field['record'] : null;
+		$is_shared      = null !== $rec_id && ( ! empty( $field['sharedWith'] ) || ! empty( $field['sharedMore'] ) );
+		$fields[ $key ] = array(
+			'record' => $rec_id,
+			'shared' => $is_shared,
+			'label'  => is_string( $field['label'] ?? null ) ? $field['label'] : '',
+		);
+		if ( array_key_exists( $key, $filtered ) ) {
+			$values[ $key ] = $filtered[ $key ];
+		}
+	}
+	return array(
+		'html'   => $rendered,
+		'fields' => $fields,
+		'values' => $values,
+	);
+}
+
 add_action(
 	'rest_api_init',
 	static function () {
@@ -125,9 +210,13 @@ add_action(
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,
 				'args'                => array(
-					'path' => array(
+					'path'    => array(
 						'type'     => 'string',
 						'required' => true,
+					),
+					'instant' => array(
+						'type'    => 'string',
+						'default' => '',
 					),
 				),
 				'permission_callback' => static function ( WP_REST_Request $request ): bool {
@@ -146,7 +235,20 @@ add_action(
 					if ( null === $id || ( $record['id'] ?? null ) !== $id || EditableTsx::POST_TYPE !== $record['postType'] ) {
 						return new WP_Error( 'page_unavailable', __( 'This page could not be opened for editing.' ), array( 'status' => 409 ) );
 					}
-					return new WP_REST_Response( $record + array( 'edit' => sp_admin_url( sp_admin_record_route( $record ) ) ) );
+					$route_path = sp_admin_record_route( $record );
+					$instant    = null;
+					if ( '1' === (string) $request->get_param( 'instant' ) ) {
+						$instant = sp_admin_instant_tsx_payload( (int) $id );
+					}
+					$response = new WP_REST_Response(
+						$record + array(
+							'edit'      => sp_admin_url( $route_path ),
+							'embedEdit' => sp_admin_query_url( $route_path ),
+							'instant'   => $instant,
+						)
+					);
+					$response->header( 'Cache-Control', 'private, no-store' );
+					return $response;
 				},
 			)
 		);
@@ -207,8 +309,10 @@ function sp_admin_dev_bar() {
 		$links['path']   = $path;
 		$links['nonce']  = wp_create_nonce( 'wp_rest' );
 	} elseif ( null !== $record ) {
-		$links['edit']    = sp_admin_url( sp_admin_record_route( $record ) );
-		$links['inplace'] = ! empty( $record['inplace'] );
+		$route_path         = sp_admin_record_route( $record );
+		$links['edit']      = sp_admin_url( $route_path );
+		$links['embedEdit'] = sp_admin_query_url( $route_path );
+		$links['inplace']   = ! empty( $record['inplace'] );
 	} elseif ( current_user_can( 'edit_pages' ) && null !== $viewer && AppRouter::instance()?->edited_in_code( $path, $viewer ) ) {
 		$links['note'] = EditableTsx::could_open( (string) AppRouter::instance()->route_id( $path ) )
 			? __( 'This page is edited in code. To edit its text here, add “export const editable = true” to its page.tsx.' )

@@ -15,6 +15,7 @@ import './content-fields-panel';
 import './field-binding-revision';
 import './block-fields';
 import { LayoutImage } from './layout-images';
+import { useInstantHandover } from './instant-handover';
 import { PageNavigation, usePageCanvas } from './page-canvas';
 import { InteractExit, useCanvasMode } from './canvas-mode';
 import './style.scss';
@@ -133,6 +134,7 @@ function SiteEditor( {
 		[ navigate, editLink, requestedEditLink ]
 	);
 	const { page, site, pageStyles, images, body, setBody, deck, styleRef, focusRef, revisionsRef } = usePageCanvas( postType, postId, isPreview );
+	useInstantHandover( body, postType, postId, page, Boolean( site ) );
 	const canvas = useCanvasMode( body, postType, postId, isPreview );
 	const contentRef = useMergeRefs( [
 		styleRef,
@@ -233,12 +235,19 @@ function SiteEditor( {
 	);
 }
 
+/** Resolve editor navigation through the active SpacePress adapter or native WordPress routes without loading the full schema bundle. */
+function entityEditorPath( postType: string, postId: string ): string {
+	const native = ( window as unknown as { spAdmin?: { native?: Record< string, { postType?: string } > } } ).spAdmin?.native;
+	const collection = native
+		? Object.entries( native ).find( ( [ , value ] ) => value?.postType === postType )?.[ 0 ]
+		: undefined;
+	return collection
+		? `/collections/${ encodeURIComponent( collection ) }/${ encodeURIComponent( postId ) }`
+		: `/types/${ encodeURIComponent( postType ) }/edit/${ encodeURIComponent( postId ) }`;
+}
+
 const LazySiteEditor = lazy( async () => {
-	const [ { withEditor, withStylesId }, { entityEditorPath } ] =
-		await Promise.all( [
-			import( '@spacepress-admin/lazy-editor' ),
-			import( '@spacepress-admin/schema' ),
-		] );
+	const { withEditor, withStylesId } = await import( '@spacepress-admin/lazy-editor' );
 	function BoundSiteEditor( props: SiteEditorProps ) {
 		return <SiteEditor { ...props } entityEditorPath={ entityEditorPath } />;
 	}

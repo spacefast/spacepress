@@ -433,4 +433,10 @@ if ( isset( $argv[2] ) ) {
 
 eq( '`export const revalidate` limits the shared window', $window( $get( '/short/' ) ), 20 );
 
+// Uninstalling the app, with the uninstall.php the build shipped, takes the kept answers with it.
+check( 'answers are kept before the uninstall', array() !== $names() );
+define( 'WP_UNINSTALL_PLUGIN', 'spacepress-app-revalidate' );
+( static fn () => require glob( WP_PLUGIN_DIR . '/spacepress-app-*/uninstall.php' )[0] )();
+eq( 'the uninstall removes them', $names(), array() );
+
 finish( 'Revalidate' );

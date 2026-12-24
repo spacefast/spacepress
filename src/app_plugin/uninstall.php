@@ -2,8 +2,8 @@
 /**
  * Deleting the app plugin in wp-admin (or `wp plugin uninstall`) runs this without loading the plugin.
  *
- * Removed: the app's installation options, the answers its pages kept and every capability WordPress derives from its post types
- * on every role (whatever granted them).
+ * Removed: the app's installation options, the answers its pages kept and every capability WordPress
+ * derives from its post types on every role (whatever granted them).
  * Kept: content (posts and their fields, `editor: false` tables, globals, media, private files), the
  * app's migration ledger rows, the site's runtime schema versions and its active one (spec §2.10:
  * they are schema that exists nowhere else until `spacepress pull`), and its queued jobs with their Action Scheduler deliveries, so

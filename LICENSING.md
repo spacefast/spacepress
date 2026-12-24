@@ -20,7 +20,7 @@ compiled application files — is MIT (or your chosen license).
 | `runtime/identity/` | the `spacepress-identity` plugin and its screens |
 | `runtime/admin/` | the `spacepress-admin` plugin and its screens, emitted unless `admin: false` |
 | `runtime/spacepress-plugin/` | the `spacepress` WordPress deployment plugin |
-| `runtime/wp-plugin/` | the `spacepress-runtime`, loader, commerce bootstrap, and test fixture templates |
+| `runtime/wp-plugin/` | the `spacepress-runtime`, loader and commerce bootstrap templates |
 
 These WordPress runtime plugins are packaged separately from the CLI as a
 versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
@@ -30,7 +30,7 @@ versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
 
 | Path | What |
 |---|---|
-| `src/`, `crates/`, `build.rs`, `Cargo.toml`, `Cargo.lock` | the Rust compiler and CLI (`license = "MIT"`) |
+| `src/`, `crates/`, `build.rs`, `Cargo.toml`, `Cargo.lock` | the Rust compiler and CLI (`license = "MIT"`), including the app plugin's PHP templates in `src/app_plugin/` |
 | `runtime/client/` | the typed TypeScript client |
 | `runtime/SpacePress/Cli/commands.json`, `runtime/SpacePress/Wp/guard.json`, `runtime/SpacePress/Commerce/operations.json` | shared JSON contract/data tables read by the compiler |
 | `runtime/SpacePress/Render/FileList.html`, `runtime/SpacePress/Render/FileListRow.html` | shared HTML templates read by the static host renderer and the PHP runtime |

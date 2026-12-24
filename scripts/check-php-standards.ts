@@ -16,6 +16,7 @@ const diff = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-co
 const files = git(
     ...diff, '--name-only', '-z', '--diff-filter=AMT', base, 'HEAD', '--',
     ':(glob)runtime/**/*.php',
+    ':(glob)src/app_plugin/*.php',
     ':(glob,exclude)runtime/**/vendor-prefixed/**',
     ':(glob,exclude)runtime/**/build/**',
     ':(glob,exclude)runtime/admin/apps/**',

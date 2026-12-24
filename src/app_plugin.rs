@@ -42,119 +42,10 @@ pub(crate) fn seed_files(
     Ok(files)
 }
 
-/// Minimal WordPress plugin bootstrap shim delegating to `SpacePress\Wp\Runtime::app`.
-/// Emits a `License:` header only when `schema.license` is explicitly configured.
-fn render_bootstrap(vars: &[(&'static str, String)], license: Option<&str>) -> String {
-    let license_line = license.map(|lic| format!(" * License: {lic}\n")).unwrap_or_default();
-    let template = format!(
-        r#"<?php
-/**
- * Plugin Name: {{{{label}}}} (SpacePress app)
- * Version: {{{{spVersion}}}}+{{{{schemaHash}}}}
- * Requires at least: {{{{wpVersion}}}}
- * Requires PHP: {{{{phpVersion}}}}
- * Requires Plugins: {{{{requires}}}}
-{license_line} */
-declare(strict_types=1);
-defined( 'ABSPATH' ) || exit;
-register_activation_hook(
-	__FILE__,
-	static function (): void {{
-		$plugin = class_exists( \SpacePress\Wp\Runtime::class ) ? \SpacePress\Wp\Runtime::app( __DIR__, __FILE__ ) : null;
-		if ( null === $plugin ) {{
-			wp_die( esc_html( 'SpacePress: activate a compatible SpacePress Runtime and the required plugins first.' ), 'SpacePress', array( 'back_link' => true ) );
-		}}
-		$plugin->activate();
-	}}
-);
-register_deactivation_hook(
-	__FILE__,
-	static function (): void {{
-		class_exists( \SpacePress\Wp\Hardening::class ) && \SpacePress\Wp\Hardening::deactivate();
-		class_exists( \SpacePress\Wp\InstallMarker::class ) && \SpacePress\Wp\InstallMarker::forget();
-		class_exists( \SpacePress\Wp\PublicFiles::class ) && \SpacePress\Wp\PublicFiles::removeSymlinks();
-		class_exists( \SpacePress\Wp\NginxStatic::class ) && \SpacePress\Wp\NginxStatic::revoke();
-	}}
-);
-add_action(
-	'plugins_loaded',
-	static function (): void {{
-		if ( ! class_exists( \SpacePress\Wp\Runtime::class ) ) {{
-			add_action( 'admin_notices', static fn () => printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( 'SpacePress: the spacepress-runtime plugin is not active; {{{{name}}}} is not running.' ) ) );
-			return;
-		}}
-		\SpacePress\Wp\Runtime::app( __DIR__, __FILE__ );
-	}},
-	1
-);
-"#
-    );
-    substitute(&template, vars)
-}
-
-const APP_UNINSTALL_PHP: &str = r#"<?php
-/**
- * Deleting the app plugin in wp-admin (or `wp plugin uninstall`) runs this without loading the plugin.
- *
- * Removed: the app's installation options and every capability WordPress derives from its post types
- * on every role (whatever granted them).
- * Kept: content (posts and their fields, `editor: false` tables, globals, media, private files), the
- * app's migration ledger rows, the site's runtime schema versions and its active one (spec §2.10:
- * they are schema that exists nowhere else until `spacepress pull`), and its queued jobs with their Action Scheduler deliveries, so
- * installing the app again picks everything straight back up and runs the queued work. To drop queued
- * work for good, `wp spacepress jobs cancel <id>` before deleting the plugin; drop content with a database
- * tool. (The jobs tables are shared and record no owning app, so uninstall can't safely pick rows.)
- */
-declare(strict_types=1);
-defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
-
-$schema = require __DIR__ . '/sp/app/schema.php';
-$app    = (string) ( $schema['name'] ?? '' );
-if ( '' === $app ) {
-	return;
-}
-
-delete_option( 'sp_' . $app . '_schema' );
-delete_option( 'sp_' . $app . '_post_types' );
-delete_option( 'sp_' . $app . '_refused' );
-delete_option( 'sp_' . $app . '_seed_refused' );
-delete_option( 'sp_' . $app . '_seed_collections' );
-delete_option( 'sp_rewrite_rules' );
-
-// Exactly the capability names WordPress derives from this app's `capability_type` ([<type>_item,
-// <type>]): the meta caps on the singular and the primitive caps on the plural. Matched whole, so
-// another plugin's `edit_acme_sp_posts` is never touched, whoever granted what.
-$caps = array();
-foreach ( (array) ( $schema['collections'] ?? array() ) as $collection ) {
-	if ( ( $collection['editor'] ?? true ) && isset( $collection['wp']['postType'] ) ) {
-		$type = (string) $collection['wp']['postType'];
-		foreach ( array( 'edit_%s', 'read_%s', 'delete_%s' ) as $meta ) {
-			$caps[] = sprintf( $meta, $type . '_item' );
-		}
-		foreach ( array(
-			'edit_%s',
-			'edit_others_%s',
-			'edit_private_%s',
-			'edit_published_%s',
-			'publish_%s',
-			'read_private_%s',
-			'delete_%s',
-			'delete_private_%s',
-			'delete_published_%s',
-			'delete_others_%s',
-		) as $primitive ) {
-			$caps[] = sprintf( $primitive, $type );
-		}
-	}
-}
-foreach ( wp_roles()->role_objects as $role ) {
-	foreach ( $caps as $cap ) {
-		if ( isset( $role->capabilities[ $cap ] ) ) {
-			$role->remove_cap( $cap );
-		}
-	}
-}
-"#;
+/// The plugin's main file: a minimal bootstrap delegating to `SpacePress\Wp\Runtime::app`.
+/// `tests/php/wp.php` installs this template and [`UNINSTALL_PHP`] as well.
+const BOOTSTRAP_PHP: &str = include_str!("app_plugin/bootstrap.php");
+const UNINSTALL_PHP: &str = include_str!("app_plugin/uninstall.php");
 
 /// Whether a user-configured `license` string explicitly opts into GPL-2.0.
 #[cfg(feature = "host")]
@@ -236,14 +127,20 @@ fn build_files(
 ) -> Vec<(String, Vec<u8>)> {
     let schema = &built.schema;
     let slug = app_slug(&schema.name);
-    let vars = plugin_vars(schema, schema_php);
+    let mut vars = plugin_vars(schema, schema_php);
+    // A `License:` header only when the config sets one.
+    let license = schema.license.as_ref();
+    vars.push((
+        "license",
+        license.map(|l| format!("\n * License: {l}")).unwrap_or_default(),
+    ));
     let at = |rel: &str| format!("{slug}/{rel}");
     let mut files = vec![
         (
             at(&format!("{slug}.php")),
-            render_bootstrap(&vars, schema.license.as_deref()).into_bytes(),
+            substitute(BOOTSTRAP_PHP, &vars).into_bytes(),
         ),
-        (at("uninstall.php"), APP_UNINSTALL_PHP.as_bytes().to_vec()),
+        (at("uninstall.php"), UNINSTALL_PHP.as_bytes().to_vec()),
         (
             at("readme.txt"),
             app_readme(&slug, schema.license.as_deref()).into_bytes(),

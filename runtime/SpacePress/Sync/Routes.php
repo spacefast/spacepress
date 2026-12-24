@@ -272,6 +272,10 @@ final class Routes {
 		// Every stale answer comes before the first write: a returned 409 still commits the request.
 		if ( null !== $trashed ) {
 			self::authorize_restore( $collection, $spec, $viewer, $data );
+			// It comes back as a draft; the update below asks again for the status it gets.
+			if ( ( $spec['native'] ?? false ) && ! \SpacePress\Wp\NativePosts::removable( $viewer, $trashed ) ) {
+				throw Access::deny( $viewer?->user, "restore $collection rows" );
+			}
 			self::raise_missing( $missing );
 			if ( ! Lock::fresh( $collection, $trashed ) ) {
 				return self::stale( $collection, $spec, $viewer, false, "$collection $uid changed while this request ran; read it again" );

@@ -1872,6 +1872,9 @@ final class Db {
 		$spec     = $this->schema->collection( $collection );
 		$pk_value = $this->pk_value( $spec, $row );
 		$group    = is_string( $row['deletedGroup'] ?? null ) && '' !== $row['deletedGroup'] ? $row['deletedGroup'] : null;
+		if ( ( $spec['native'] ?? false ) && ! Wp\NativePosts::restorable( $viewer, (int) $pk_value ) ) {
+			throw Access::deny( $viewer?->user, "restore $collection rows" );
+		}
 		$this->hook( $collection, $spec, 'beforeRestore', $row );
 		try {
 			$this->store->restore( $collection, $pk_value );
@@ -1947,6 +1950,9 @@ final class Db {
 	private function purge_one( string $collection, array $spec, array $row, int|string $pk_value, ?Viewer $viewer ): void {
 		if ( isset( $this->deleting[ $collection ][ $pk_value ] ) ) {
 			return;
+		}
+		if ( ( $spec['native'] ?? false ) && ! Wp\NativePosts::removable( $viewer, (int) $pk_value ) ) {
+			throw Access::deny( $viewer?->user, "purge $collection rows" );
 		}
 		$this->deleting[ $collection ][ $pk_value ] = $pk_value;
 		try {

@@ -185,7 +185,7 @@ test('edit text of a shared component beside the page and sync it into its file'
     if (res.request().method() === 'POST' && /sp-tsx-(pages|text)\/\d+(\?|$)/.test(res.url())) answers.push(res.status());
   });
   for (const round of ['one', 'two']) {
-    for (const field of [mixedCanvas.locator('main h1[data-sp-edit]'), mixedCanvas.locator('main p[data-sp-edit]')]) {
+    for (const field of [mixedCanvas.locator('main h1[data-sp-edit]'), mixedCanvas.locator('main footer [data-sp-edit]')]) {
       await field.click();
       await field.fill('Both ' + round);
       await field.press('Enter');
@@ -196,7 +196,7 @@ test('edit text of a shared component beside the page and sync it into its file'
     await expect(mixedHost.getByRole('button', { name: 'Save', exact: true }).first()).toBeDisabled();
     await expect(mixedHost.getByText('This page has changed.', { exact: false })).toHaveCount(0);
     await shows('/mixed/', 'Both ' + round);
-    await expect(visitor.locator('main p').first()).toHaveText('Both ' + round);
+    await expect(visitor.locator('main footer')).toContainText('Both ' + round);
   }
   assert.ok(answers.length >= 4 && answers.every((status) => status === 200), `saves were answered ${answers}`);
 

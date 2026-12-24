@@ -232,8 +232,8 @@ export function Part3Ecosystem() {
 
       <HandbookChapter id="deploy-cli">
         <p>
-          After cloning a project, run <code>npx spacepress generate</code> to recreate editor types and the typed client. The checker compiles the project in memory and reports type errors
-          and lint warnings. Add <code>--json</code> for diagnostics a coding agent can read.
+          After cloning a project, run <code>npx spacepress generate</code> to recreate editor types and the typed client. The checker compiles the project in memory and reports type errors.
+          Add <code>--json</code> for diagnostics a coding agent can read.
         </p>
         <Cmd command="npx spacepress check" />
         <p>

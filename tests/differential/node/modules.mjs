@@ -269,6 +269,60 @@ export function utilTypesIsUint16Array() {
   ];
 }
 
+export function utilTypesPredicates() {
+  const buffer = new ArrayBuffer(8);
+  const values = [
+    new Int8Array(1), new Uint8Array(1), new Uint8ClampedArray(1), new Int16Array(1), new Uint16Array(1), new Int32Array(1),
+    new Uint32Array(1), new Float32Array(1), new Float64Array(1), Buffer.from("a"), new DataView(buffer), buffer,
+    new WeakMap(), new WeakSet(), new Map(), new Set(), {}, [], "a", 1, null, undefined,
+  ];
+  return values.map(value => [
+    types.isInt8Array(value), types.isUint8Array(value), types.isUint8ClampedArray(value), types.isInt16Array(value),
+    types.isUint16Array(value), types.isInt32Array(value), types.isUint32Array(value), types.isFloat32Array(value),
+    types.isFloat64Array(value), types.isTypedArray(value), types.isArrayBufferView(value), types.isDataView(value),
+    types.isArrayBuffer(value), types.isAnyArrayBuffer(value), types.isWeakMap(value), types.isWeakSet(value),
+    types.isMap(value), types.isSet(value),
+  ]);
+}
+
+export function utilTypesPredicateValues() {
+  const { isInt8Array, isWeakMap: weak } = types;
+  const alias = types.isAnyArrayBuffer;
+  const values = [new Uint8Array(1), new Int8Array(1), new WeakMap(), new ArrayBuffer(1), "a"];
+  return [
+    values.filter(types.isUint8Array).length, values.map(value => isInt8Array(value)), values.map(value => weak(value)),
+    values.map(value => alias(value)), typeof types.isFloat64Array,
+  ];
+}
+
+export function utilTypesReplacedPredicate() {
+  const { isMap, isProxy } = types;
+  const calls = [];
+  types.isMap = value => { calls.push(typeof value); return isMap(value); };
+  types.isProxy = value => value.blocked === true;
+  const replaced = [types.isMap(new Map()), types.isMap("a"), types.isProxy({ blocked: true }), types.isProxy({})];
+  types.isMap = isMap;
+  types.isProxy = isProxy;
+  return [replaced, calls, types.isMap(new Map()), calls.length];
+}
+
+export function utilInspectBreakLength() {
+  const long = { alpha: "x".repeat(50), beta: ["y".repeat(50)] };
+  const deep = { nested: { a: { b: { c: { d: "z".repeat(80) } } } } };
+  const text = { x: "abcdefghijklmnop", y: 2 };
+  const circular = { x: "abcdefghij" };
+  circular.self = circular;
+  return [
+    [undefined, true].map(compact => [long, deep, text, circular].map(value => (
+      inspect(value, compact ? { breakLength: Infinity, depth: null, compact } : { breakLength: Infinity, depth: null })
+    ))),
+    [20, 30, 80, Infinity].map(breakLength => [inspect({ x: 1 }, { breakLength }), inspect({ x: 1 }, { breakLength, compact: true })]),
+    [30, 80, Infinity].map(breakLength => [inspect(text, { breakLength, compact: true }), inspect(circular, { breakLength: breakLength + 10, compact: true })]),
+    inspect(long, { breakLength: 80 }), inspect(long),
+    inspect(long, { breakLength: Infinity, compact: false }).includes("\n"),
+  ];
+}
+
 export async function nodeUtilAsync() {
   const object = {
     n: 3,

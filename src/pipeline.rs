@@ -39,8 +39,6 @@ pub struct Built {
     pub api_d_ts: String,
     /// Destructive steps in the new migrations.
     pub warnings: Vec<String>,
-    /// Compile-time OXC AST lint warnings (e.g. `capital_P_dangit`), with auto-fix spans.
-    pub lint_warnings: Vec<crate::lint::Warning>,
     /// Declared WordPress plugins outside `wp_plugins/supported.json`; they still install.
     pub unsupported_plugins: Vec<String>,
     pub hints: Vec<String>,
@@ -123,7 +121,7 @@ impl Previous {
 
 #[derive(Clone, Copy)]
 pub(crate) struct BuildOptions {
-    /// Whether to emit formatted PHP, OpenAPI, declarations, theme CSS, OG PNGs, and lint warnings.
+    /// Whether to emit formatted PHP, OpenAPI, declarations, theme CSS, and OG PNGs.
     /// Set to `false` for capture/check paths that only need diagnostics, schema, plugins, and snapshot/migration checks.
     pub emit: bool,
 }
@@ -254,6 +252,7 @@ pub(crate) fn build_with_options(
     let islands;
     let react_islands;
     let wordpress_uses;
+    let compile_hints;
     let queried;
     let route_effects;
     let route_calls;
@@ -335,6 +334,7 @@ pub(crate) fn build_with_options(
         react_islands = std::mem::take(&mut c.react_islands);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
+        compile_hints = std::mem::take(&mut c.hints);
         for ((slot, name), root) in slots.iter().zip(&roots) {
             if let Slot::Hook { table, kind } = slot {
                 hooks
@@ -450,6 +450,10 @@ pub(crate) fn build_with_options(
     ext.hints.extend(blank_components);
     drop(roots);
     drop(ev);
+    for (span, hint) in compile_hints {
+        let (file, line, column) = diag::position(span, root).unwrap_or_default();
+        ext.hints.push(format!("{file}:{line}:{column}: {hint}"));
+    }
     let mut schema = std::mem::take(&mut ext.schema);
     for ((table, kind), list) in hooks {
         let (_, name) = list.into_iter().next().expect("one hook per kind");
@@ -743,7 +747,6 @@ pub(crate) fn build_with_options(
         route_type_files,
         references,
         theme_css,
-        lint_warnings,
     } = if options.emit {
         // Each action's Ability publishes its result type as an output schema (spec §3a).
         for (name, ty) in &action_results {
@@ -771,7 +774,6 @@ pub(crate) fn build_with_options(
             .is_some()
             .then(|| crate::runtime_schema::references_with_layout(&schema, &program.root, &program.layout));
         let theme_css = crate::theme::tokens(schema.style.as_ref());
-        let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
         Emitted {
             api_js,
             api_d_ts,
@@ -781,7 +783,6 @@ pub(crate) fn build_with_options(
             route_type_files,
             references,
             theme_css,
-            lint_warnings,
         }
     } else {
         Emitted::default()
@@ -828,7 +829,6 @@ pub(crate) fn build_with_options(
         route_type_files,
         unbuilt_frontend: program.unbuilt_frontend.clone(),
         warnings,
-        lint_warnings,
         hints: ext.hints,
         style_span: ext.style_span,
         plugin_lock: settled.lock,
@@ -849,7 +849,6 @@ struct Emitted {
     route_type_files: Vec<(String, String)>,
     references: Option<serde_json::Value>,
     theme_css: String,
-    lint_warnings: Vec<crate::lint::Warning>,
 }
 
 /// Resolves registered `export const blocks` component references (imported closures or string

@@ -18,6 +18,10 @@
 		dialog button { position: absolute; inset: auto auto 18px 18px; padding: 8px 14px; border: 0;
 			background: #1e1e1e; color: #fff; font: 500 14px/1.5 system-ui, sans-serif; border-radius: 8px; cursor: pointer }
 		iframe { display: block; width: 100%; height: 100%; border: none }
+		dialog p { position: absolute; inset: 0 0 96px; margin: auto; width: fit-content; height: fit-content;
+			box-sizing: border-box; max-width: calc(100% - 32px); padding: 12px 20px; border-radius: 12px; background: #1e1e1e; color: #fff;
+			display: grid; justify-items: center; gap: 12px; font: 500 16px/1.5 system-ui, sans-serif; text-align: center }
+		dialog p button { position: static; background: #fff; color: #1e1e1e }
 	`;
 	const nav = document.createElement( 'nav' );
 	nav.setAttribute( 'aria-label', 'SpacePress development' );
@@ -45,11 +49,47 @@
 			update();
 		};
 		url.searchParams.set( 'embed', '1' );
-		frame.src = url.href;
+		// The frame is blank until the editor has loaded, and stays blank when one of its files is lost.
+		const status = document.createElement( 'p' );
+		status.setAttribute( 'role', 'status' );
+		let opening;
+		function opened() {
+			const doc = frame.contentDocument;
+			// Another site's page.
+			if ( ! doc ) return true;
+			if ( doc.URL === 'about:blank' || doc.readyState === 'loading' ) return false;
+			// The editor starts as an empty element. Its first button comes with the editor or its error
+			// message. A page without that element, such as the login form, is ready as it is.
+			const app = doc.getElementById( 'spacepress-admin-app' );
+			return ! app || Boolean( app.querySelector( 'button' ) );
+		}
+		function open() {
+			const started = Date.now();
+			status.replaceChildren( 'Opening the editor…' );
+			dialog.append( status );
+			frame.src = url.href;
+			clearInterval( opening );
+			opening = setInterval( () => {
+				if ( ! status.isConnected || opened() ) {
+					clearInterval( opening );
+					status.remove();
+				} else if ( Date.now() - started > 20000 && ! status.querySelector( 'button' ) ) {
+					const again = document.createElement( 'button' );
+					again.textContent = 'Try again';
+					again.onclick = () => {
+						open();
+						// The button that had the focus is gone.
+						frame.focus();
+					};
+					status.replaceChildren( 'The editor is taking longer than usual to open.', again );
+				}
+			}, 200 );
+		}
 		let dirty = false;
 		function close() {
 			if ( dirty && ! window.confirm( 'Leave without saving your changes?' ) ) return;
 			observer?.disconnect();
+			clearInterval( opening );
 			window.removeEventListener( 'message', receive );
 			dialog.close();
 			dialog.remove();
@@ -77,6 +117,7 @@
 		dialog.append( frame, back );
 		root.append( dialog );
 		dialog.showModal();
+		open();
 	}
 
 	function link( label, href ) {

@@ -10142,6 +10142,63 @@ fn static_routes_have_code_owned_pages() {
     );
 }
 
+/// A home page keeps answering whatever its access rule was in the build before. WordPress gives a private
+/// front page to nobody else, so a guarded `/` is no front page, and `access = "anyone"` is no guard.
+#[test]
+fn a_home_page_keeps_answering_when_its_access_changes() {
+    let builds = [
+        ("public", ""),
+        ("signed in", "export const access = \"authenticated\";\n"),
+        ("anyone", "export const access = \"anyone\";\n"),
+        ("signed in again", "export const access = \"authenticated\";\n"),
+        ("public again", ""),
+    ]
+    .map(|(name, access)| {
+        std::thread::spawn(move || {
+        let project = tempfile::tempdir().unwrap();
+        let page = format!("{access}export default function Home() {{ return <p>The home page</p>; }}");
+        write_files(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"homeaccess\", admin: false });",
+                ),
+                ("sp/app/page.tsx", &page),
+            ],
+        );
+        build(project.path());
+        (name, project)
+        })
+    })
+    .map(|built| built.join().unwrap());
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/home_access.php"))
+        .args(
+            builds
+                .iter()
+                .map(|(name, project)| format!("{name}={}", project.path().join("sp/dist/wp-content").display())),
+        )
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    let open = serde_json::json!({
+        "guest": [200, true, false], "reader": [200, true], "front": ["page", "publish"]
+    });
+    let guarded = serde_json::json!({
+        "guest": [302, false, true], "reader": [200, true], "front": ["posts", null]
+    });
+    assert_eq!(
+        json_after_notices(&stdout),
+        serde_json::json!({
+            "public": open, "signed in": guarded, "anyone": open, "signed in again": guarded, "public again": open
+        })
+    );
+}
+
 /// An explicit route id (`export const route = { id }` on a page.tsx, `id:` in a page.md's front
 /// matter) keeps the page's WordPress Page when its file moves to another URL: the second build
 /// moves both files under `company/`, and both Pages keep their IDs with the new URL as their link,

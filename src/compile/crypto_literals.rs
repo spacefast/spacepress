@@ -1,5 +1,5 @@
 //! Literal algorithm names and options of `node:crypto` and Web Crypto calls that would fail on every
-//! request, reported as build warnings. @types/node types them as `string` or `number`, so the type
+//! request, reported as build hints. @types/node types them as `string` or `number`, so the type
 //! checker accepts them. The runtime (`runtime/SpacePress/Node`) still checks every value.
 use super::*;
 

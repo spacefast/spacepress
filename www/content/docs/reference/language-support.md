@@ -258,7 +258,7 @@ A .tsx file under sp/components/ that starts with "use client" (after comments a
 
 ### locale-collation
 
-Intl.DateTimeFormat, Intl.NumberFormat, Intl.Collator, Intl.PluralRules, String.prototype.localeCompare and toLocaleString (on Date, number, bigint and Array) compile and run through PHP's ext-intl extension (SpacePress\JsIntl). Hosts without ext-intl receive an explicit RangeError at runtime.
+Intl.DateTimeFormat, Intl.NumberFormat, Intl.Collator, Intl.PluralRules, String.prototype.localeCompare and toLocaleString (on Date, number, bigint and Array) compile and run through PHP's ext-intl extension (SpacePress\JsIntl). The NumberFormat options roundingMode and roundingIncrement don't apply to a bigint of more than 15 digits, or to a numeric string whose rounding needs more digits than a number holds. Hosts without ext-intl receive an explicit RangeError at runtime.
 
 [Test `js_primitives_width_subtyping_and_sourcemaps_work`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
@@ -1126,7 +1126,7 @@ In typed TypeScript a recursive `const` arrow needs its type before its body com
 
 Diagnostic `F4001`
 
-PHP requests share no memory between threads, so SharedArrayBuffer and Atomics have no meaning. Use ArrayBuffer. BigInt64Array and BigUint64Array are refused the same way; use DataView getUint32/setUint32 pairs.
+PHP requests share no memory between threads, so SharedArrayBuffer and Atomics have no meaning. Use ArrayBuffer. BigInt64Array and BigUint64Array are refused the same way; use Buffer readBigInt64BE/writeBigInt64BE and their BigUint64 and LE forms, or DataView getBigInt64/setBigInt64 and their BigUint64 forms in imported JavaScript.
 
 [Test `tests/fixtures/reject-shared-array-buffer`](https://github.com/spacefast/spacepress/tree/main/tests/fixtures/reject-shared-array-buffer)
 

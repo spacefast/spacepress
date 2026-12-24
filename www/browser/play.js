@@ -5,7 +5,7 @@ import { fileView, diffView, mountEditor } from "./highlight.js";
 import { Editor } from "@pierre/diffs/edit";
 import { editedBlueprint, migrationInputs, playgroundUrl, runRequest } from "../lib/blueprint.ts";
 import { filePicker, loadCompiler, loadPlayExample, loadTrees } from "./compiler-shared.js";
-import { applyFixes, copyWithFeedback, el, inlineAnnotation, inlineMarks, openapiOf, showAnnotations, wireSplitDivider } from "./widgets-shared.js";
+import { copyWithFeedback, el, inlineAnnotation, inlineMarks, openapiOf, showAnnotations, wireSplitDivider } from "./widgets-shared.js";
 
 const fileOptions = { themeType: "dark", overflow: "scroll" };
 
@@ -297,7 +297,7 @@ class Play extends HTMLElement {
     this.outputs = {};
     this.previous = this.original = undefined;
     this.compiled = undefined;
-    this.lastDiagnostics = this.lastLintWarnings = undefined;
+    this.lastDiagnostics = undefined;
     this.clearMessages();
     this.outputTree.replaceChildren();
     this.showOutput();
@@ -385,15 +385,14 @@ class Play extends HTMLElement {
     this.tree(this.sourceTree, this.currentExample.shown, this.source, edited.map((path) => ({ path, status: "modified" })), (path) => { this.source = path; this.showSource(); this.remember(); });
   }
 
-  applyInlineDiagnostics(diagnostics, lintWarnings) {
+  // Marks the diagnostics of the open file and returns the others.
+  applyInlineDiagnostics(diagnostics) {
     const active = this.source;
     const here = (file) => !this.showSourceDiff && file === active;
-    const { markers, annotations, otherDiagnostics, otherWarnings } = inlineMarks({
+    const { markers, annotations, otherDiagnostics } = inlineMarks({
       diagnostics,
-      lintWarnings,
       text: this.files?.[active] ?? "",
       diagnosticHere: (d) => d.location && here(d.location.file),
-      warningHere: (w) => here(w.file),
     });
     if (this.editor && !this.showSourceDiff) {
       try { this.editor.setMarkers(markers); } catch {}
@@ -401,7 +400,7 @@ class Play extends HTMLElement {
     if (this.sourceView && !this.showSourceDiff) {
       this.activeAnnotationCount = showAnnotations(this.sourceView, annotations, this.activeAnnotationCount ?? 0);
     }
-    return { externalDiags: otherDiagnostics, externalWarnings: otherWarnings };
+    return otherDiagnostics;
   }
 
   showSource() {
@@ -420,7 +419,7 @@ class Play extends HTMLElement {
     this.sourceView = fileView({
       ...fileOptions,
       overflow: "wrap",
-      renderAnnotation: (annotation) => inlineAnnotation(annotation, (w) => this.applyLintFixes([w])),
+      renderAnnotation: inlineAnnotation,
     });
     const editor = new Editor("file", { onChange: ({ file }) => {
       if (this.editor !== editor || file.name !== this.source || this.files[file.name] === file.contents) return;
@@ -430,9 +429,7 @@ class Play extends HTMLElement {
     } });
     this.detach = mountEditor(this.sourceView, editor, this.sourceBox, name, this.files[name], () => {
       this.editor = editor;
-      if (this.lastDiagnostics || this.lastLintWarnings) {
-        this.applyInlineDiagnostics(this.lastDiagnostics ?? [], this.lastLintWarnings ?? []);
-      }
+      if (this.lastDiagnostics) this.applyInlineDiagnostics(this.lastDiagnostics);
     });
   }
 
@@ -493,9 +490,7 @@ class Play extends HTMLElement {
     this.clearMessages();
     if (!result.out) {
       this.lastDiagnostics = result.check.diagnostics;
-      this.lastLintWarnings = [];
-      const { externalDiags } = this.applyInlineDiagnostics(result.check.diagnostics, []);
-      for (const d of externalDiags) {
+      for (const d of this.applyInlineDiagnostics(result.check.diagnostics)) {
         const where = d.location ? `${d.location.file}:${d.location.line}:${d.location.column}` : d.code;
         const link = el("button", { type: "button", textContent: where });
         if (d.location && this.currentExample.shown.includes(d.location.file)) link.onclick = () => { this.source = d.location.file; this.showSourceDiff = false; this.showSource(); this.trees(); this.remember(); };
@@ -515,37 +510,16 @@ class Play extends HTMLElement {
     if (!same) { this.previous = this.outputs; this.outputs = result.files; }
     const differ = Object.keys(this.outputs).filter((file) => this.outputs[file] !== this.previous[file]);
     const ms = Math.round(performance.now() - started);
-    const lintWarnings = result.out.lintWarnings ?? [];
     this.lastDiagnostics = [];
-    this.lastLintWarnings = lintWarnings;
-    const { externalWarnings } = this.applyInlineDiagnostics([], lintWarnings);
+    this.applyInlineDiagnostics([]);
     const { warnings, hints } = result.out;
     for (const text of hints) this.hintsEl.append(el("li", { textContent: `Hint: ${text}` }));
-    if (externalWarnings.length || warnings.length) {
+    if (warnings.length) {
       this.warningsEl.hidden = false;
       for (const text of warnings) this.warningsEl.append(el("li", { textContent: `Warning: ${text}` }));
-      for (const w of externalWarnings) {
-        const locBtn = el("button", { type: "button", className: "sp-warn-loc", textContent: `${w.file}:${w.line}:${w.column}` });
-        if (this.currentExample.shown.includes(w.file)) {
-          locBtn.onclick = () => { this.source = w.file; this.showSourceDiff = false; this.showSource(); this.trees(); this.remember(); };
-        }
-        const fixBtn = el("button", { type: "button", className: "sp-sb-autofix", textContent: "Auto-fix" });
-        fixBtn.onclick = () => this.applyLintFixes([w]);
-        this.warningsEl.append(
-          el(
-            "li",
-            {},
-            el("span", { className: "sp-sb-warn-rule", textContent: `warning[${w.rule}]` }),
-            locBtn,
-            el("span", { className: "sp-sb-warn-msg", textContent: w.message }),
-            ...(w.replacement ? [fixBtn] : []),
-          ),
-        );
-      }
     }
-    const warningCount = lintWarnings.length + warnings.length;
-    const warnSuffix = warningCount ? ` · ${warningCount} warning${warningCount === 1 ? "" : "s"}` : "";
-    this.say(warningCount ? "warn" : "ok", `Built in ${ms} ms: ${Object.keys(this.outputs).length} files${differ.length ? `, ${differ.length} changed` : ""}${warnSuffix}.`);
+    const warnSuffix = warnings.length ? ` · ${warnings.length} warning${warnings.length === 1 ? "" : "s"}` : "";
+    this.say(warnings.length ? "warn" : "ok", `Built in ${ms} ms: ${Object.keys(this.outputs).length} files${differ.length ? `, ${differ.length} changed` : ""}${warnSuffix}.`);
     if (!same && differ.length) {
       const added = differ.find((file) => !(file in this.previous));
       const migration = differ.find((file) => file.endsWith("/migration.sql"));
@@ -555,28 +529,6 @@ class Play extends HTMLElement {
     }
     this.trees();
     this.showOutput();
-  }
-
-  applyLintFixes(warnings) {
-    const byFile = new Map();
-    for (const w of warnings) {
-      if (!(w.file in this.files)) continue;
-      if (!byFile.has(w.file)) byFile.set(w.file, []);
-      byFile.get(w.file).push(w);
-    }
-    let changed = false;
-    for (const [file, list] of byFile.entries()) {
-      const next = applyFixes(this.files[file], list);
-      if (next !== this.files[file]) {
-        this.files[file] = next;
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.invalidateShare();
-      this.showSource();
-      this.requestBuild();
-    }
   }
 
   copyOutput() {

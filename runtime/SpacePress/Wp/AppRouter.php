@@ -72,6 +72,7 @@ final class AppRouter {
 			return;
 		}
 		self::$instance = new self( $plugin, $app );
+		self::$instance->refuse_navigation();
 		if ( isset( $app['imageRevision'] ) ) {
 			Images::register();
 		}
@@ -82,6 +83,26 @@ final class AppRouter {
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
 		add_filter( 'pre_handle_404', array( self::$instance, 'paged' ), 10, 2 );
 		add_filter( 'request', array( self::$instance, 'home_search' ), 0 );
+	}
+
+	/**
+	 * client/router.js asks for an address that may not be an app page. When it isn't one, the answer is
+	 * empty and the browser loads the address itself. WordPress mounts the app on `plugins_loaded`, so
+	 * this is before `init` and `wp_loaded`, where plugins act on a request (add to a cart, say): they
+	 * see the address once.
+	 */
+	private function refuse_navigation(): void {
+		if ( ! isset( $_SERVER['HTTP_X_SP_NAVIGATE'] ) || 'GET' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) {
+			return;
+		}
+		$path = $this->path( false );
+		if ( null !== $path && null !== $this->templateFor( $path ) && empty( $_GET['rest_route'] ) // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Asks whose address this is.
+			&& ! ( '/' === $path && self::wordPressHomeQuery( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ) ) ) {
+			return;
+		}
+		nocache_headers();
+		status_header( 204 );
+		exit;
 	}
 
 	/**
@@ -554,7 +575,7 @@ final class AppRouter {
 			return false;
 		}
 		parse_str( $query, $vars );
-		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? array() ), self::$instance?->home_names() ?? array() ) !== array();
+		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? get_class_vars( \WP::class )['public_query_vars'] ), self::$instance?->home_names() ?? array() ) !== array();
 	}
 
 	/** Only a destination the app owns and whose policy always requires a session can skip the guest redirect. */
@@ -690,6 +711,25 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ pages
 
+	/** Whether an app page serves this request, whatever WordPress's query found: not a feed, an embed or a trackback of it. */
+	public function owns_request(): bool {
+		$path = is_feed() || is_embed() || is_trackback() ? null : $this->path();
+
+		return null !== $path && ! $this->reserved( $path ) && $this->owns( $this->match_path( \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) ) );
+	}
+
+	/**
+	 * Whether the page of a matched route serves the query. The one at `/` is the front page's alone,
+	 * and one for a kind at the site root is for that kind's items.
+	 *
+	 * @param ?array{route: array<string, mixed>, params: array<string, string|list<string>>} $matched
+	 */
+	private function owns( ?array $matched ): bool {
+		return null !== ( $matched['route']['page'] ?? null )
+			&& ( '/' !== $matched['route']['pattern'] || is_front_page() || is_home() )
+			&& ( ! $this->root_kind( $matched['route'] ) || $this->root_item_queried( $matched['route'] ) );
+	}
+
 	public function claim(): void {
 		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) ) {
 			return;
@@ -697,7 +737,7 @@ final class AppRouter {
 		if ( is_embed() ) {
 			// WordPress prints a post's title and excerpt here, outside the layouts.
 			$post = get_queried_object();
-			if ( $post instanceof \WP_Post && MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) {
+			if ( $post instanceof \WP_Post && ( null === CoreAccess::viewer() || MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) ) {
 				$this->notFound();
 			}
 			return;
@@ -724,12 +764,8 @@ final class AppRouter {
 		}
 		// WordPress resolved a native Page or singular post without a matching `sp/app/` route:
 		// wrap its content in the app's React layout (`_sp_page_layout` or `pageLayout`).
-		$unrouted_singular = is_singular() && ! is_404() && (
-			null === $page
-			|| ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) )
-			|| ( $this->root_kind( $match['route'] ) && ! $this->root_item_queried( $match['route'] ) )
-		);
-		if ( $unrouted_singular ) {
+		// Listings has taken out a post the visitor may not read.
+		if ( is_singular() && ! is_404() && ! $this->owns( $match ) ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
 				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
@@ -739,7 +775,7 @@ final class AppRouter {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
 				$viewer = CoreAccess::viewer();
-				if ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) ) {
+				if ( null === $viewer ) {
 					$this->notFound();
 				}
 				// Core normally canonicalizes these requests later on template_redirect.
@@ -857,6 +893,7 @@ final class AppRouter {
 		if ( isset( $page['search'] ) ) {
 			$props->p['search'] = $this->search( $page['search'] );
 		}
+		self::with_kept( $page, $props, $path );
 		if ( isset( $route['kind'] ) && $this->root_kind( $route )
 			&& null === Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $params, $path ) ) ) {
 			return null;
@@ -864,6 +901,34 @@ final class AppRouter {
 		$layouts = $this->layouts( $route );
 		[$head]  = Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 		return $head;
+	}
+
+	/** Gives a page that keeps an answer (`Render\Revalidate`) that answer, before any of its code runs. */
+	private static function with_kept( ?array $page, JsObject $props, string $path, bool $visit = false ): void {
+		if ( isset( $page['kept'] ) ) {
+			$input            = new JsObject( array( 'params' => $props->p['params'] ) );
+			$props->p['kept'] = \SpacePress\Render\Revalidate::answer( $page['kept'], $input, $path, $visit );
+		}
+	}
+
+	/**
+	 * The page at a path (below the home URL) that keeps an answer: its functions, what they get, and
+	 * whether a signed-out visitor may open it. Runs none of the app's code itself.
+	 *
+	 * @return ?array{array{until: string, load: string}, JsObject, \Closure(): bool}
+	 */
+	public function kept_page( string $path ): ?array {
+		$match = $this->reserved( $path ) ? null : $this->match_path( $path );
+		$page  = $this->file( $match['route']['page'] ?? null );
+		if ( ! isset( $page['kept'] ) ) {
+			return null;
+		}
+		$viewer = new Viewer( null );
+		return array(
+			$page['kept'],
+			new JsObject( array( 'params' => self::page_props( $match['params'], $viewer )->p['params'] ) ),
+			fn (): bool => $this->page_allowed( $match['route']['guards'], $viewer ),
+		);
 	}
 
 	private static function page_props( array $params, Viewer $viewer ): JsObject {
@@ -1225,6 +1290,7 @@ final class AppRouter {
 			if ( ( $page['search'] ?? null ) !== null ) {
 				$props->p['search'] = $this->search( $page['search'] );
 			}
+			self::with_kept( $page, $props, (string) $this->path(), true );
 			// The item a kind URL names is one of the render's reads: a write to any of its fields
 			// purges this URL (and rebuilds a prebuilt one), not only a write core's post hooks see.
 			[$head, $body] = \SpacePress\Render\Live::page(
@@ -1351,7 +1417,9 @@ final class AppRouter {
 	/** Whether an unrouted 404 at `$path` may use the short shared edge cache. */
 	private function shareable_unrouted_miss( string $path ): bool {
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		// A hidden record's 404 is never shared: it can become visible without a save. Nor is any other then, or the headers would tell them apart.
 		if ( $this->rewritten_miss
+			|| Listings::ruling()
 			|| null !== $this->plugin->schema->locales()
 			|| ! RoutePlan::requestAllowsSharing( $this->plugin )
 			|| \SpacePress\Render\Forms::marked()
@@ -1636,7 +1704,7 @@ final class AppRouter {
 	}
 
 	/** Runs $render as WordPress sees a signed-out visitor, also for code that asks it who is signed in. */
-	private static function signed_out( \Closure $render ): mixed {
+	public static function signed_out( \Closure $render ): mixed {
 		$user     = get_current_user_id();
 		$name     = 'wp-postpass_' . COOKIEHASH;
 		$password = $_COOKIE[ $name ] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Put back as it was, never used.
@@ -1674,14 +1742,15 @@ final class AppRouter {
 	 * HTML (not its layouts' navigation) converted to Markdown. Null when the URL is not an app
 	 * page, so the WordPress twin answers. A missing item or `notFound()` is a 404 twin. `$reads`
 	 * gets what the render read, `$also` the globals among it and `$search` the page's declared
-	 * query parameters, for the caller that serves the twin to record (rendering.md §6.2).
+	 * query parameters, for the caller that serves the twin to record (rendering.md §6.2). `$visit` is
+	 * for a visitor's own request, not a list that asks about many pages.
 	 *
 	 * @param-out array<string, array{ids: list<int|string>, listed: bool}> $reads
 	 * @param-out list<string> $also
 	 * @param-out list<string> $search
 	 * @return ?array{int, string}
 	 */
-	public function twin( string $url, ?array &$reads = null, ?array &$also = null, ?array &$search = null ): ?array {
+	public function twin( string $url, ?array &$reads = null, ?array &$also = null, ?array &$search = null, bool $visit = false ): ?array {
 		$reads  = array();
 		$also   = array();
 		$search = array();
@@ -1697,11 +1766,12 @@ final class AppRouter {
 		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] );
 		try {
 			$rendered = Reads::during(
-				function () use ( $match, $route, $page, $layouts, $viewer ): ?array {
+				function () use ( $match, $route, $page, $layouts, $viewer, $url, $visit ): ?array {
 					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
+					self::with_kept( $page, $props, MarkdownTwins::relative( (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' ) ), $visit );
 					if ( null !== ( $route['kind'] ?? null ) && $this->root_kind( $route ) ) {
 						$item = Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $match['params'] ) );
 						if ( null === $item ) {
@@ -1783,11 +1853,12 @@ final class AppRouter {
 		try {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
-				function () use ( $page, $layouts, $match, $viewer ): string {
+				function () use ( $page, $layouts, $match, $viewer, $path ): string {
 					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
+					self::with_kept( $page, $props, $path );
 					return Seam::asViewer(
 						$viewer,
 						function () use ( $page, $layouts, $props, $match ): string {
@@ -2158,7 +2229,8 @@ final class AppRouter {
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
 			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && self::is_date( $v ),
-			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
+			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType', 'url' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) )
+				&& self::page_url( $v['url'] ?? '/' ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
 			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
 				$v,
@@ -2542,6 +2614,13 @@ final class AppRouter {
 		return static fn () => wp_scripts()->do_items( array( $handle ) );
 	}
 
+	/** A page's address, as `page_url()` in src/pipeline/app.rs explains it: what `esc_url()` prints unchanged, without a user name. */
+	public static function page_url( string $url ): bool {
+		return 0 === preg_match( '#[\x00-\x1f\x7f"<>\\\\^`{}]|%0[ad]|;//#i', $url )
+			&& ( 1 === preg_match( '#^/(?!/)#', $url )
+				|| ( 1 === preg_match( '#^https?://(?!/)(?![^/?\#]*@)#i', $url ) && \SpacePress\JsUrl::canParse( $url ) ) );
+	}
+
 	/** A path on this site (`/og/a.png`) as an absolute URL; anything else as it is. */
 	private static function absolute( string $url ): string {
 		return str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' ) ? home_url( $url ) : $url;
@@ -2584,7 +2663,8 @@ final class AppRouter {
 	/**
 	 * The head's Open Graph and Twitter card tags and its extra `<link>`s, from `metadata.openGraph`,
 	 * `metadata.twitter` and `metadata.links`. Open Graph's title and description default to the
-	 * page's own, and its URL is the canonical one; a path is made absolute, as the protocol wants.
+	 * page's own, and its URL is `openGraph.url`, else the canonical one; a path is made absolute,
+	 * as the protocol wants.
 	 *
 	 * @param array<string, mixed> $head
 	 */
@@ -2606,7 +2686,8 @@ final class AppRouter {
 			$meta( 'property', 'og:locale', $graph['locale'] ?? null );
 			$meta( 'property', 'og:title', $graph['title'] ?? $head['title'] ?? null );
 			$meta( 'property', 'og:description', $graph['description'] ?? $head['description'] ?? null );
-			$meta( 'property', 'og:url', is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ? self::absolute( self::href( $head['canonical'] ) ) : null, true );
+			$url = $graph['url'] ?? $head['canonical'] ?? null;
+			$meta( 'property', 'og:url', is_string( $url ) ? self::absolute( self::href( $url ) ) : null, true );
 			$image = $asset( $graph['image'] ?? null );
 			if ( null !== $image ) {
 				$meta( 'property', 'og:image', $image, true );
@@ -2872,7 +2953,8 @@ final class AppRouter {
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
 		add_action( 'wp_head', array( ThemeStyles::class, 'global_styles' ), 2 );
 		\SpacePress\Render\Live::enqueue();
-		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );
+		$pages = array_filter( $this->app['routes'], static fn ( array $route ): bool => null !== ( $route['page'] ?? null ) );
+		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ), array_values( array_unique( array_merge( array(), ...array_values( array_map( $this->declared( ... ), $pages ) ) ) ) ) );
 		\SpacePress\Islands::registerClient();
 		\SpacePress\Islands::enqueue();
 		\SpacePress\Render\Ui::enqueue();
@@ -3020,7 +3102,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n";
+		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n" . Navigation::ready();
 		wp_footer();
 		echo "</body>\n</html>\n";
 		// Code blocks are kept between requests only from a page everyone may see.

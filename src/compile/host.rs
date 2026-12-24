@@ -292,7 +292,7 @@ impl Compiler<'_, '_> {
                 obj, prop, prop_span, ..
             } => {
                 if self.is_subtle(obj)? {
-                    self.crypto_warning(crypto_literals::subtle(prop, args));
+                    self.crypto_hint(crypto_literals::subtle(prop, args));
                 }
                 if self.is_global(obj, "crypto") {
                     return self.web_crypto_call(prop, args, *prop_span, span).map(Some);
@@ -417,7 +417,7 @@ impl Compiler<'_, '_> {
             return Ok(None);
         }
         self.host_use(HostUse::Crypto("createHash"), obj.span)?;
-        self.crypto_warning(crypto_literals::node("createHash", create_args));
+        self.crypto_hint(crypto_literals::node("createHash", create_args));
         let algorithm = self.javascript_arg(algorithm)?;
         let data = self.javascript_arg(data)?;
         let encoding = self.javascript_arg(encoding)?;
@@ -446,7 +446,7 @@ impl Compiler<'_, '_> {
         }
         self.host_use(HostUse::Crypto(f), span)?;
         if module == BuiltinModule::Crypto {
-            self.crypto_warning(crypto_literals::node(f, args));
+            self.crypto_hint(crypto_literals::node(f, args));
         }
         let mut parts = Vec::new();
         for (i, arg) in args.iter().enumerate() {
@@ -715,7 +715,9 @@ impl Compiler<'_, '_> {
         self.host_use(HostUse::Fetch(host.as_deref()), url_expr.span)?;
         let url = self.expr(url_expr)?;
         let url = self.finish_value(url, url_expr.span)?;
-        if !(text(&url.ty) || url.ty == Ty::Url) {
+        // JavaScript passes `process.env.API_URL` as it is. Without a value, Fetch::call rejects with a TypeError.
+        let unset = self.in_javascript() && url.ty.all(|t| text(t) || absent(t));
+        if !(text(&url.ty) || unset || url.ty == Ty::Url) {
             return err_help(
                 url_expr.span,
                 format!("fetch() needs a URL string or URL, not {}", url.ty.describe()),
@@ -798,14 +800,17 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// Records what a literal check found, once however often the call is compiled. The code may sit
+    /// Hints at what a literal check found, once however often the call is compiled. The code may sit
     /// behind a flag or in a `try`, so the build goes on. Imported JavaScript isn't the app's to fix.
-    fn crypto_warning(&mut self, checked: Result<()>) {
+    fn crypto_hint(&mut self, checked: Result<()>) {
         if let Err(found) = checked
             && !self.in_javascript()
-            && !self.crypto_warnings.iter().any(|w| w.span == found.span)
         {
-            self.crypto_warnings.push(found);
+            let help = found.help.map(|help| format!("; {help}")).unwrap_or_default();
+            let hint = (found.span, format!("{}{help}", found.message));
+            if !self.hints.contains(&hint) {
+                self.hints.push(hint);
+            }
         }
     }
 

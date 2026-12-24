@@ -13,6 +13,24 @@ use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// The functions of a page's `kept`, which SpacePress writes for an imported `getStaticProps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeptPart {
+    /// When the build's own answer is out of date, in Unix seconds. -1 is never, and 0 means it has none.
+    Until,
+    /// The next answer, as JSON text with a `revalidate` field.
+    Load,
+}
+
+impl KeptPart {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Until => "until",
+            Self::Load => "load",
+        }
+    }
+}
+
 /// Where a compiled function's PHP name goes once it's known.
 #[derive(Debug, Clone)]
 pub enum Slot {
@@ -75,6 +93,11 @@ pub enum Slot {
     /// `export async function staticParams()` in a dynamic `sp/app/` page: the params to prebuild.
     AppStaticParams {
         file: String,
+    },
+    /// A function of `export const kept = { until, load }` in a `sp/app/` page.
+    AppKept {
+        file: String,
+        part: KeptPart,
     },
     /// `export async function POST(req, ctx)` in a `sp/app/` page or `route.ts`.
     AppHandler {

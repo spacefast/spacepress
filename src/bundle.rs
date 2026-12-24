@@ -1996,10 +1996,11 @@ fn seed_records_inner(
                 // Below the sync folder: what a folder-tree file is named by, and its stable identity.
                 let below = relative(&sync_dir, &path).map_err(io)?;
                 let place = if nested {
-                    let (slug, parent) =
-                        crate::sync::files::tree_place(&below, sync["format"].as_str().unwrap_or("md"))
-                            .map_err(|message| diagnostic(1, message))?;
+                    let format = sync["format"].as_str().unwrap_or("md");
                     let slug_col = collection.slug.clone().expect("a folder-tree sync has a slug");
+                    let (slug, parent) = crate::sync::files::check_draft_folder(&path, &fields, &slug_col)
+                        .and_then(|()| crate::sync::files::tree_place(&below, format))
+                        .map_err(|message| diagnostic(1, message))?;
                     for (key, what) in [(slug_col.as_str(), "slug"), ("parent", "parent")] {
                         if fields.contains_key(key) {
                             return Err(diagnostic(
@@ -2021,7 +2022,7 @@ fn seed_records_inner(
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    if let Some(other) = by_slug.get(&slug) {
+                    if let Some(other) = by_slug.get(&slug).filter(|_| !slug.is_empty()) {
                         return Err(diagnostic(
                             1,
                             format!(

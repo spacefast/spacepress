@@ -720,6 +720,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             if let Some(loading) = &island.loading {
                 extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
             }
+            if island.router {
+                extra.push_str(", 'router' => true");
+            }
             let _ = writeln!(
                 out,
                 "        {} => ['scripts' => [{scripts}], 'links' => [{links}]{extra}],",
@@ -1082,6 +1085,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         if !app.editable_tsx.is_empty() {
             out.push_str(&crate::editable_tsx::schema_php(&app.editable_tsx));
         }
+        if let Some(revision) = &app.kept_revision {
+            let _ = writeln!(out, "        'keptRevision' => {},", php_str(revision));
+        }
         out.push_str("        'files' => [\n");
         for (path, f) in &app.files {
             let browser = if f.browser.is_empty() {
@@ -1114,7 +1120,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 f.static_params
                     .as_ref()
                     .map(|n| format!(", 'staticParams' => {}", php_str(n)))
-                    .unwrap_or_default(),
+                    .into_iter()
+                    .chain(f.kept.as_ref().map(|kept| {
+                        format!(
+                            ", 'kept' => ['until' => {}, 'load' => {}]",
+                            php_str(&kept.until),
+                            php_str(&kept.load)
+                        )
+                    }))
+                    .collect::<String>(),
             );
         }
         out.push_str("        ],\n");

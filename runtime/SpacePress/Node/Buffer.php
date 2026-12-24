@@ -44,7 +44,7 @@ final class Buffer {
 	/** Node 22 uses TypedArray.set below half its default 8 KiB pool size. */
 	private const POOL_THRESHOLD = 4096;
 
-	/** read/write method suffix => [bytes, signed, big-endian]. */
+	/** read/write method suffix => [bytes, signed, big-endian]; null bytes come from the call's byteLength. */
 	private const INTS = array(
 		'UInt8'    => array( 1, false, false ),
 		'Int8'     => array( 1, true, false ),
@@ -56,6 +56,10 @@ final class Buffer {
 		'UInt32BE' => array( 4, false, true ),
 		'Int32LE'  => array( 4, true, false ),
 		'Int32BE'  => array( 4, true, true ),
+		'UIntLE'   => array( null, false, false ),
+		'UIntBE'   => array( null, false, true ),
+		'IntLE'    => array( null, true, false ),
+		'IntBE'    => array( null, true, true ),
 	);
 
 	/** Uint8Array methods whose result is a new view: on a Buffer they return a Buffer, as in Node. */
@@ -66,7 +70,7 @@ final class Buffer {
 		'filter'   => true,
 	);
 
-	private const OWN = array( 'toString', 'equals', 'compare', 'write', 'copy', 'fill', 'indexOf', 'lastIndexOf', 'includes', 'toJSON', 'toLocaleString', 'swap16', 'swap32', 'swap64', 'readFloatLE', 'readFloatBE', 'writeFloatLE', 'writeFloatBE', 'readDoubleLE', 'readDoubleBE', 'writeDoubleLE', 'writeDoubleBE', 'readBigUInt64BE', 'readBigUInt64LE', 'readBigUint64BE', 'readBigUint64LE', 'readBigInt64BE', 'readBigInt64LE' );
+	private const OWN = array( 'toString', 'equals', 'compare', 'write', 'copy', 'fill', 'indexOf', 'lastIndexOf', 'includes', 'toJSON', 'toLocaleString', 'swap16', 'swap32', 'swap64', 'readFloatLE', 'readFloatBE', 'writeFloatLE', 'writeFloatBE', 'readDoubleLE', 'readDoubleBE', 'writeDoubleLE', 'writeDoubleBE', 'readBigUInt64BE', 'readBigUInt64LE', 'readBigUint64BE', 'readBigUint64LE', 'readBigInt64BE', 'readBigInt64LE', 'writeBigUInt64BE', 'writeBigUInt64LE', 'writeBigUint64BE', 'writeBigUint64LE', 'writeBigInt64BE', 'writeBigInt64LE' );
 
 	private static ?Ctor $class = null;
 
@@ -441,6 +445,13 @@ final class Buffer {
 		$int = self::int( $name );
 		if ( null !== $int ) {
 			[$size, $signed, $big, $write] = $int;
+			if ( null === $size ) {
+				$size = self::offset( $arg( $write ? 2 : 1 ), 'byteLength', 1, 6 );
+				// Only the fixed-width methods default to offset 0.
+				if ( JsUndefined::Value === $arg( $write ? 1 : 0 ) ) {
+					throw self::type( 'offset', 'number', JsUndefined::Value );
+				}
+			}
 			return $write ? self::write_int( $buffer, $size, $signed, $big, $arg( 0 ), $arg( 1 ) ) : self::read_int( $buffer, $size, $signed, $big, $arg( 0 ) );
 		}
 		return match ( $name ) {
@@ -474,6 +485,10 @@ final class Buffer {
 			'readBigUInt64LE', 'readBigUint64LE' => self::read_big( $buffer, $arg( 0 ), false ),
 			'readBigInt64BE' => self::read_big( $buffer, $arg( 0 ), true, true ),
 			'readBigInt64LE' => self::read_big( $buffer, $arg( 0 ), false, true ),
+			'writeBigUInt64BE', 'writeBigUint64BE' => self::write_big( $buffer, $arg( 0 ), $arg( 1 ), 'J' ),
+			'writeBigUInt64LE', 'writeBigUint64LE' => self::write_big( $buffer, $arg( 0 ), $arg( 1 ), 'P' ),
+			'writeBigInt64BE' => self::write_big( $buffer, $arg( 0 ), $arg( 1 ), 'J', true ),
+			'writeBigInt64LE' => self::write_big( $buffer, $arg( 0 ), $arg( 1 ), 'P', true ),
 		};
 	}
 
@@ -507,10 +522,10 @@ final class Buffer {
 		if ( ! str_starts_with( $name, 'read' ) && ! str_starts_with( $name, 'write' ) ) {
 			return null;
 		}
-		if ( ! preg_match( '/^(read|write)(U[Ii]nt|Int)(8|16|32)(LE|BE)?$/D', $name, $m ) ) {
+		if ( ! preg_match( '/^(read|write)(U[Ii]nt|Int)(8|16|32)?(LE|BE)?$/D', $name, $m ) ) {
 			return null;
 		}
-		$key = ( 'Int' === $m[2] ? 'Int' : 'UInt' ) . $m[3] . ( $m[4] ?? '' );
+		$key = ( 'Int' === $m[2] ? 'Int' : 'UInt' ) . ( $m[3] ?? '' ) . ( $m[4] ?? '' );
 		return isset( self::INTS[ $key ] ) ? array( ...self::INTS[ $key ], 'write' === $m[1] ) : null;
 	}
 
@@ -799,15 +814,10 @@ final class Buffer {
 		if ( $value > $max || $value < $min ) {
 			throw self::range( 'value', ">= $min and <= $max", $value );
 		}
-		$at    = self::at( $buffer, $offset, $size );
-		$bytes = JsTypedArray::encode(
-			array(
-				1 => 'Uint8Array',
-				2 => 'Uint16Array',
-				4 => 'Uint32Array',
-			)[ $size ],
-			$value
-		);
+		$at = self::at( $buffer, $offset, $size );
+		// Node truncates a fraction in the low 32 bits and floors it in the bits above them.
+		$bits  = is_nan( (float) $value ) ? 0 : (int) floor( $value / 2 ** 32 ) << 32 | (int) $value & 0xFFFFFFFF;
+		$bytes = substr( pack( 'P', $bits ), 0, $size );
 		self::put( $buffer, $at, $big ? strrev( $bytes ) : $bytes );
 		return $at + $size;
 	}
@@ -817,6 +827,19 @@ final class Buffer {
 		$n     = unpack( $big ? 'J' : 'P', $buffer->buffer->bytes, $buffer->offset + self::at( $buffer, $offset, 8 ) )[1];
 		$value = JsBigInt::fromInt( $n );
 		return $signed || $n >= 0 ? $value : $value->add( JsBigInt::literal( '18446744073709551616' ) );
+	}
+
+	private static function write_big( JsTypedArray $buffer, mixed $value, mixed $offset, string $format, bool $signed = false ): int {
+		$value = Js::primitive( $value, 'number' );
+		if ( ! $value instanceof JsBigInt ) {
+			throw new JsError( 'Cannot mix BigInt and other types, use explicit conversions', 'TypeError' );
+		}
+		if ( ! $value->equals( $value->asN( 64, $signed ) ) ) {
+			throw self::range( 'value', $signed ? '>= -(2n ** 63n) and < 2n ** 63n' : '>= 0n and < 2n ** 64n', $value . 'n' );
+		}
+		$at = self::at( $buffer, $offset, 8 );
+		self::put( $buffer, $at, pack( $format, (int) (string) $value->asN( 64, true ) ) );
+		return $at + 8;
 	}
 
 	private static function slot( JsTypedArray $buffer, mixed $offset, int $size ): string {

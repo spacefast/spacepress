@@ -184,8 +184,8 @@ final class SP_Test_Object_Cache extends WP_Object_Cache {
 
 	public function save(): void {
 		$this->saved = true;
-		if ( ! $this->flushed && array() === $this->dirty && array() === $this->gone ) {
-			return;
+		if ( ( ! $this->flushed && array() === $this->dirty && array() === $this->gone ) || ! is_dir( dirname( $this->file ) ) ) {
+			return; // Nothing to keep, or a suite has removed its site.
 		}
 		$lock = fopen( $this->file . '.lock', 'c' );
 		flock( $lock, LOCK_EX );

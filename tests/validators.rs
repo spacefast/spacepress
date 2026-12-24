@@ -17,6 +17,7 @@ fn prebuilt_pages_and_the_openapi_document_answer_if_none_match() {
     let project = tmp.path();
     common::copy_tree(&root().join("tests/fixtures/app-prebuilt"), project, &[]);
     let built = Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
         .arg("build")
         .arg(project)
         .output()

@@ -144,8 +144,11 @@ fn run(flags: Flags) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("{}: {e}", flags.project.display()))?;
     if flags.site.is_none() {
+        super::dev::require_bun()?;
         crate::runtime_assets::resolve_runtime_dir().map_err(|e| e.to_string())?;
     }
+    let wait = || super::build::wait_for_builds(&project, false);
+    let lock = flags.site.is_none().then(wait).transpose()?;
     let (built, _frontend) = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
         ds.iter()
             .map(|d| crate::diag::render(d, &project).trim_end().to_string())
@@ -181,6 +184,7 @@ fn run(flags: Flags) -> Result<(), String> {
                 .map_err(|e| format!("couldn't write {}: {e}", layout.generated()))?;
             let content = super::build::emit_wp_content(&project, &project.join(layout.wp_content()), &built)
                 .map_err(|e| format!("couldn't write wp-content: {e}"))?;
+            drop(lock);
             let seeds = crate::bundle::seed_records(&crate::loader::Disk, &project, &built.schema, true)
                 .map_err(|d| crate::diag::render(&d, &project).trim_end().to_string())?;
             let local = Local::start(&content, &seeds)?;
@@ -274,7 +278,7 @@ impl Local {
         eprintln!("starting a local WordPress for the export…");
         let mut child = command
             .spawn()
-            .map_err(|e| format!("spacepress export needs Node.js 22+ and npm (npx): {e}"))?;
+            .map_err(|e| format!("spacepress export needs {}: {e}", super::dev::NEEDS))?;
         let stdout = child.stdout.take().expect("piped");
         let mut line = String::new();
         std::io::BufReader::new(stdout)

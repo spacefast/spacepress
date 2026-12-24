@@ -17,7 +17,7 @@ use SpacePress\Viewer;
  * as the handler of `type=post` and answers each part from its owner:
  *
  * - the post types core searches (posts, pages, other plugins' public types), by core's own handler
- *   (or whichever handler had `post` before), unchanged;
+ *   (or whichever handler had `post` before), without the ones their read rule hides ({@see Listings});
  * - each kind with a `url` (its items have public addresses to link to), by SpacePress's read pipeline as
  *   the current reader, with `search` on SpacePress's search index ({@see Index}). The read rule, a filter
  *   it returns, the store's guards and field access decide what is found, exactly as for
@@ -71,8 +71,9 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		// A backend-only site (`frontend: false`) has no public pages to link to.
 		if ( $plugin->schema->frontend() !== false ) {
 			foreach ( $plugin->schema->collections() as $name => $spec ) {
-				// As the site-wide search: a kind with a searchable field and an API list.
-				if ( is_string( $spec['url'] ?? null ) && isset( $spec['wp']['postType'] ) && Index::fields( $spec ) !== array() && ( $spec['api']['list'] ?? true ) ) {
+				// As the site-wide search: a kind with a searchable field and an API list. WordPress's own
+				// posts are in core's results already, under their read rule ({@see Listings}).
+				if ( ! ( $spec['native'] ?? false ) && is_string( $spec['url'] ?? null ) && isset( $spec['wp']['postType'] ) && Index::fields( $spec ) !== array() && ( $spec['api']['list'] ?? true ) ) {
 					$this->kinds[ (string) $spec['wp']['postType'] ] = (string) $name;
 				}
 			}

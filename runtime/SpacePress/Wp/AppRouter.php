@@ -711,6 +711,25 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ pages
 
+	/** Whether an app page serves this request, whatever WordPress's query found: not a feed, an embed or a trackback of it. */
+	public function owns_request(): bool {
+		$path = is_feed() || is_embed() || is_trackback() ? null : $this->path();
+
+		return null !== $path && ! $this->reserved( $path ) && $this->owns( $this->match_path( \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) ) );
+	}
+
+	/**
+	 * Whether the page of a matched route serves the query. The one at `/` is the front page's alone,
+	 * and one for a kind at the site root is for that kind's items.
+	 *
+	 * @param ?array{route: array<string, mixed>, params: array<string, string|list<string>>} $matched
+	 */
+	private function owns( ?array $matched ): bool {
+		return null !== ( $matched['route']['page'] ?? null )
+			&& ( '/' !== $matched['route']['pattern'] || is_front_page() || is_home() )
+			&& ( ! $this->root_kind( $matched['route'] ) || $this->root_item_queried( $matched['route'] ) );
+	}
+
 	public function claim(): void {
 		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) ) {
 			return;
@@ -718,7 +737,7 @@ final class AppRouter {
 		if ( is_embed() ) {
 			// WordPress prints a post's title and excerpt here, outside the layouts.
 			$post = get_queried_object();
-			if ( $post instanceof \WP_Post && MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) {
+			if ( $post instanceof \WP_Post && ( null === CoreAccess::viewer() || MarkdownTwins::guarded( (string) get_permalink( $post ), $post ) ) ) {
 				$this->notFound();
 			}
 			return;
@@ -745,12 +764,8 @@ final class AppRouter {
 		}
 		// WordPress resolved a native Page or singular post without a matching `sp/app/` route:
 		// wrap its content in the app's React layout (`_sp_page_layout` or `pageLayout`).
-		$unrouted_singular = is_singular() && ! is_404() && (
-			null === $page
-			|| ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) )
-			|| ( $this->root_kind( $match['route'] ) && ! $this->root_item_queried( $match['route'] ) )
-		);
-		if ( $unrouted_singular ) {
+		// Listings has taken out a post the visitor may not read.
+		if ( is_singular() && ! is_404() && ! $this->owns( $match ) ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
 				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
@@ -760,7 +775,7 @@ final class AppRouter {
 					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
 				$viewer = CoreAccess::viewer();
-				if ( null === $viewer || ! CoreAccess::admits( $post, $viewer ) ) {
+				if ( null === $viewer ) {
 					$this->notFound();
 				}
 				// Core normally canonicalizes these requests later on template_redirect.
@@ -1402,7 +1417,9 @@ final class AppRouter {
 	/** Whether an unrouted 404 at `$path` may use the short shared edge cache. */
 	private function shareable_unrouted_miss( string $path ): bool {
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		// A hidden record's 404 is never shared: it can become visible without a save. Nor is any other then, or the headers would tell them apart.
 		if ( $this->rewritten_miss
+			|| Listings::ruling()
 			|| null !== $this->plugin->schema->locales()
 			|| ! RoutePlan::requestAllowsSharing( $this->plugin )
 			|| \SpacePress\Render\Forms::marked()

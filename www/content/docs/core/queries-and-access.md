@@ -164,7 +164,10 @@ For a new `table()` or custom `collection()`, anyone can read by default.
 Creating, updating, and deleting records require an editor. The restore rule
 inherits the delete rule. Only the system can purge records by default.
 For native WordPress posts and pages, the user's WordPress capabilities
-still apply.
+for that post type still apply to creating, changing and deleting them,
+also through SpacePress's API and in actions. Restoring one from the trash
+and deleting one for good follow your app's `restore` and `purge` rules
+alone, so give those to editors at most.
 
 Choose a rule for each operation you need to change.
 
@@ -172,6 +175,53 @@ Choose a rule for each operation you need to change.
 - Use `"self"` for a user's own record in `extend("users", ...)`. It applies to read, update, and delete.
 - Return a boolean from a function to allow or deny an operation. A create rule decides on the incoming data and must return a boolean.
 - Return a filter to restrict reads, updates, or deletes to matching rows. An attempt to update a row outside the filter returns `404`.
+
+### WordPress's own lists
+
+The `read` rule of a collection, and of WordPress's own posts and pages, also covers the lists WordPress makes while it renders a page for a visitor:
+
+- blocks such as Latest Posts, Query Loop, Page List, Breadcrumbs and Latest Comments
+- archives, search results, sticky posts and previous and next links
+- `WP_Query`, `get_posts()`, `get_pages()`, `get_comments()` and `wp_get_archives()` in a theme or plugin
+- embeds of a post from the same site, a post's `/embed/` page and its oEmbed answer
+- WordPress's REST API, including search, comments, media and the terms of a post
+
+Each visitor sees the records the rule lets them read, and counts and page numbers match. Feeds, `/llms.txt` and Markdown copies always show what a signed-out visitor may read. A post with a password stays in the list if the rule allows it, as WordPress lists it.
+
+If a plugin answers a list itself, such as an external search service, its own total and page count aren't used, because they would count hidden records. SpacePress asks the plugin for its first matches and lists and counts only the ones the visitor may read. It stops at 100 of those, or at the page size if that is larger, and after ten more requests to the plugin on top of its first answer. A long result can therefore end early and show a lower total than the service has.
+
+- A plugin that answers a query only once is taken at its first answer: the readable records on that page are listed, and the total counts no later page.
+- A plugin that reads the page number from the address instead of from the query can give a visitor under a rule fewer pages.
+
+This doesn't make such a search safe for secret words. From how long an answer takes, or from the total of a search with around 100 matches, a visitor can sometimes still tell that a hidden record contains a word. Filter by the rule in the service itself if hidden text has to stay secret, or if visitors need every match.
+
+Where WordPress answers for a post or page, a hidden record gets the answer of one that doesn't exist: at its own address and ID, for its comments and comment form, for trackbacks, and on the attachment page of a file attached to it. An `sp/app/` route of your own, such as `/notes/[slug]`, answers 404 for both, but their cache headers differ, because only a missing record's 404 may be shared for a short time. The user who uploaded a file can still open its attachment page. On a site where a rule can hide posts, pages or a collection's records, shared caches don't keep the 404 of an address WordPress has nothing at. WordPress's lists of authors leave out an author when the visitor can't read any of their records. Scheduled jobs, WP-CLI and a plugin's own REST routes still count all of them.
+
+A page below a hidden parent page is left out of `get_pages()` lists too, because WordPress builds those from the top page down.
+
+When the rule is a function, archives and other pages your theme renders stay out of shared caches. Pages in `sp/app/` and WordPress pages inside its layout can still be shared, and a write to a record the rule looks at purges them.
+
+This filter doesn't apply in wp-admin, scheduled jobs, WP-CLI, or plugin code that runs before WordPress has parsed the request. wp-admin's post lists, SpacePress's API and WordPress's REST routes check the rule themselves.
+
+Other parts of wp-admin don't check it. Users who can sign in to wp-admin and write posts can see the title and address of a hidden record on the dashboard, in the classic editor's link dialog and in "Find Posts". Authors can also see its files in the media library, and over XML-RPC if the site has it on.
+
+A `read` rule takes no other permission away. Deleting a post or page for good, with `force=true` in REST or from the trash in wp-admin, needs a `purge` rule such as `purge: "editor"`, because only the system can purge by default. Moving one to the trash doesn't.
+
+Once pages or one of their fields has a `read` rule, `/wp/v2/pages` answers as `/wp/v2/posts` does. A page the reader may not read is not found, and so is a page with a password unless the request has it. Fields with their own `read` rule are left out. Without a rule, WordPress's own answers don't change.
+
+These can also show that a hidden record exists, or name it:
+
+- SQL that a plugin writes itself, and code that loads one post by its ID with `get_post()`
+- a classic menu item that links to the record, which shows its title on the page
+- the address of a page below a hidden page, which contains the hidden page's slug
+- the file of an attachment, for whoever has its address
+- the days marked in the Calendar block
+- post counts, such as those of a category or tag
+- the comments feed of a hidden page, which has a link in it where that of a missing page has none
+
+WordPress's search route, `/wp/v2/search`, finds posts and pages by their title, content and excerpt, not by fields your app added. SpacePress's own search and its API do look in those fields.
+
+WooCommerce lists its products itself. A `read` rule on `products` doesn't change the shop's own lists.
 
 ### Queries inside access rules
 

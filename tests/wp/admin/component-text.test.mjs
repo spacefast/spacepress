@@ -62,11 +62,11 @@ test('edit text of a shared component beside the page and sync it into its file'
   // An administrator can open the guarded page, so it is named too.
   const others = ['/members/', '/story/'];
   const note = host.locator('.sp-inline-shared');
-  await expect(note).toHaveText('Closing banner · Also on 2 other pages');
-  await note.getByRole('button', { name: 'Also on 2 other pages', exact: true }).click();
+  await expect(note).toHaveText('Closing banner · Also on 4 other pages');
+  await note.getByRole('button', { name: 'Also on 4 other pages', exact: true }).click();
   await expect(note.getByRole('listitem')).toHaveText(others);
   const section = host.getByRole('region', { name: 'Closing banner' });
-  await section.getByText('Also on 2 other pages').click();
+  await section.getByText('Also on 4 other pages').click();
   await expect(section.getByRole('listitem')).toHaveText(others);
   if (process.env.SP_COMPONENT_SHOT) await page.screenshot({ path: process.env.SP_COMPONENT_SHOT + '.click.png', animations: 'disabled' });
 

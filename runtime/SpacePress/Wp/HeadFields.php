@@ -369,6 +369,8 @@ final class HeadFields {
 		}
 		$out['title']    = '' === $titles['title'][0] ? null : $titles['title'][0];
 		$out['viewport'] = self::viewport( $viewport );
+		// One color as text is a list of one here: `common()` leaves text to SpacePress's own field.
+		$out['themeColor'] = self::items( $out['themeColor'] ?? null );
 		$rules           = self::robots( $out['robots'] ?? null );
 		$out['canonical'] = $out['alternates']['canonical'] ?? null;
 		$graph            = $out['openGraph'] ?? null;

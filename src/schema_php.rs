@@ -883,7 +883,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 opt(&r.handler),
                 php_strs(&r.layouts),
                 opt(&r.error),
-                php_strs(&schema.linked_styles(&r.styles)),
+                php_strs(schema.linked_styles(&r.styles)),
                 php_str(r.editing_owner()),
                 if r.prerender { ", 'prerender' => true" } else { "" }
             )

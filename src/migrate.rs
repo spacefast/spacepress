@@ -1188,24 +1188,30 @@ fn legacy_revisions(doc: &Json, system: &mut bool) -> Json {
 /// Reads a default longer than its date or timestamp column, as compilers up to 1.1.0 wrote it in
 /// `ops.json`, as the one written now. No MySQL table ever had it, because MySQL refuses it, and the
 /// runtime corrects it when it applies the file, so the two are the same column and plan nothing.
-fn legacy_date_defaults(value: &mut Json) {
-    match value {
-        Json::Object(map) => {
-            let fits = match (map.get("type").and_then(Json::as_str), map.get("default")) {
-                (Some("date"), Some(Json::String(s))) if s == TIMESTAMP_NOW => Some(DATE_NOW.to_owned()),
-                (Some("timestamp"), Some(Json::String(s))) if s.len() > TIMESTAMP_NOW.len() => {
-                    Some(stored_timestamp(s))
-                }
-                _ => None,
-            };
-            if let Some(default) = fits {
-                map.insert("default".into(), default.into());
+fn legacy_date_defaults(ops: &mut Json) {
+    // Column definitions only: a `json()` column's default can hold anything, also `type` and `default`.
+    for op in ops.as_array_mut().into_iter().flatten().filter_map(Json::as_object_mut) {
+        if let Some(columns) = op.get_mut("def").and_then(|def| def.get_mut("columns")) {
+            columns
+                .as_object_mut()
+                .into_iter()
+                .flat_map(Map::values_mut)
+                .for_each(fit_date_default);
+        } else {
+            for key in ["def", "from", "to"] {
+                op.get_mut(key).into_iter().for_each(fit_date_default);
             }
-            map.values_mut().for_each(legacy_date_defaults);
         }
-        Json::Array(items) => items.iter_mut().for_each(legacy_date_defaults),
-        _ => {}
     }
+}
+
+fn fit_date_default(column: &mut Json) {
+    let fits = match (column["type"].as_str(), &column["default"]) {
+        (Some("date"), Json::String(s)) if s == TIMESTAMP_NOW => DATE_NOW.to_owned(),
+        (Some("timestamp"), Json::String(s)) if s.len() > TIMESTAMP_NOW.len() => stored_timestamp(s),
+        _ => return,
+    };
+    column["default"] = fits.into();
 }
 
 /// Adds `items` missing from the table metadata list `key`.
@@ -2376,6 +2382,27 @@ mod tests {
         apply_step(&mut history, &with(&earlier)).unwrap().unwrap();
         assert!(history[0].1.to_string().contains("1970-01-01T00:00:00.000Z"));
         assert!(apply_step(&mut history, &with(&day)).unwrap().is_none());
+    }
+
+    /// A `json()` default that looks like a date column's definition is data: it stays, and plans nothing.
+    #[test]
+    fn a_json_default_that_resembles_a_date_column_plans_nothing() {
+        let mut meta = col("json");
+        meta["default"] = json!({
+            "type": "timestamp",
+            "default": "2026-01-31T09:00:00+02:00",
+            "columns": { "day": { "type": "date", "default": TIMESTAMP_NOW } },
+        });
+        let first =
+            snap(json!({ "items": { "editor": false, "drafts": false, "columns": { "id": id(), "meta": meta } } }));
+        let mut history = Vec::new();
+        apply_step(&mut history, &first).unwrap().unwrap();
+        assert!(apply_step(&mut history, &first).unwrap().is_none());
+        // Added to a table that exists, too.
+        let mut more = first.clone();
+        more["tables"]["items"]["columns"]["extra"] = meta;
+        apply_step(&mut history, &more).unwrap().unwrap();
+        assert!(apply_step(&mut history, &more).unwrap().is_none());
     }
 
     /// A longer spelling than the column holds is written in its stored form; one that fits is left

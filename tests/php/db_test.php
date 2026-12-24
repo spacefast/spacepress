@@ -2345,6 +2345,36 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	eq( 'onPublish runs once per item that became published, scheduled ones when they come due', $seen, array( 'live', 'draft, edited', 'later' ) );
 } )();
 
+// ================================================================ a unique index over several fields
+( static function (): void {
+	$raw = array(
+		'version'     => 5,
+		'runtime'     => \SpacePress\Schema::SERIES,
+		'collections' => array(
+			'loans' => array(
+				'primaryKey' => 'id',
+				'editor'     => false,
+				'table'      => 'sp_ix_loans',
+				'columns'    => array(
+					'id'       => PK,
+					'workId'   => array( 'type' => 'integer', 'column' => 'work_id' ),
+					'borrower' => array( 'type' => 'text' ),
+				),
+			),
+		),
+	);
+	$GLOBALS['wp']->exec( 'CREATE TABLE {prefix}sp_ix_loans (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `work_id` BIGINT, `borrower` VARCHAR(191), PRIMARY KEY (`id`), UNIQUE KEY `idx_work_id_borrower` (`work_id`, `borrower`)) ENGINE=InnoDB' );
+	$db   = scratchDb( new \SpacePress\Schema( $raw ) );
+	$loan = array( 'workId' => 3, 'borrower' => 'Ada' );
+	$db->insert( 'loans', $loan );
+	$error = problem( 'the pair is refused at its first field', fn () => $db->insert( 'loans', $loan ), 409, 'unique_violation', '/workId' );
+	eq( 'and the message names both', $error?->getMessage(), 'A row with this workId and borrower already exists' );
+	$columns = $raw['collections']['loans']['columns'];
+	eq( 'MySQL names the index', \SpacePress\Schema::index_fields( $columns, 'idx_work_id_borrower' ), array( 'workId', 'borrower' ) );
+	eq( 'SQLite names the columns, with the soft-delete marker', \SpacePress\Schema::index_fields( $columns, 'work_id_borrower__live' ), array( 'workId', 'borrower' ) );
+	eq( 'an index of other columns names none', \SpacePress\Schema::index_fields( $columns, 'idx_work_id_shelf' ), array() );
+} )();
+
 // ================================================================ relation filters respect the target's read access
 
 // A relation filter is an oracle over the target's columns, so it may only see target rows a direct

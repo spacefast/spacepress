@@ -626,6 +626,41 @@ final class Schema {
 		return in_array( $type, self::JSON_TYPES, true );
 	}
 
+	/**
+	 * The fields of a unique index over several, from the key a duplicate names: `idx_` and the columns
+	 * joined by `_` on MySQL, the columns alone on SQLite. Empty when they aren't columns of the kind.
+	 *
+	 * @return list<string>
+	 */
+	public static function index_fields( array $columns, string $key ): array {
+		$rest  = (string) preg_replace( array( '/^idx_/', '/__live$/' ), '', $key );
+		$names = array();
+		foreach ( $columns as $name => $col ) {
+			$names[ (string) $name ] = (string) ( $col['column'] ?? $name );
+		}
+		$split = static function ( string $rest, array $found ) use ( &$split, $names ): array {
+			foreach ( $names as $name => $column ) {
+				if ( $rest === $column ) {
+					return array( ...$found, $name );
+				}
+				if ( str_starts_with( $rest, $column . '_' ) ) {
+					$fields = $split( substr( $rest, strlen( $column ) + 1 ), array( ...$found, $name ) );
+					if ( array() !== $fields ) {
+						return $fields;
+					}
+				}
+			}
+			return array();
+		};
+
+		return $split( $rest, array() );
+	}
+
+	/** @param non-empty-list<string> $fields */
+	public static function duplicate( array $fields ): HttpError {
+		return new HttpError( 409, 'unique_violation', 'A row with this ' . implode( ' and ', $fields ) . ' already exists', HttpError::seg( $fields[0] ) );
+	}
+
 	/** Resolve a `default` / `onUpdate` spec. */
 	public static function generate( array $spec, array $col ): mixed {
 		$type = $col['type'];

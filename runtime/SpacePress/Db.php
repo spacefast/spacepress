@@ -1624,7 +1624,7 @@ final class Db {
 			$pk = $this->store->insert( $collection, $insert );
 			$this->writeLinks( $columns, $pk, $links );
 		} catch ( \Throwable $e ) {
-			throw $this->store->mapError( $e );
+			throw $this->store_error( $collection, $e );
 		}
 		Access::clearCache();
 		[$row, $raw]  = $this->read_by_pk( $collection, $spec, $pk );
@@ -1639,6 +1639,14 @@ final class Db {
 		Extensions::written( 'create', $collection, $row, null );
 
 		return $row;
+	}
+
+	/** A failed statement as the caller's error. The store can't tell which fields a unique index is over. */
+	private function store_error( string $collection, \Throwable $e ): \Throwable {
+		$key    = $e instanceof Wp\DbError ? $e->duplicateKey() : null;
+		$fields = null === $key ? array() : Schema::index_fields( $this->schema->collection( $collection )['columns'], $key );
+
+		return array() === $fields ? $this->store->mapError( $e ) : Schema::duplicate( $fields );
 	}
 
 	/** @param array $values trusted values applied over $patch after access and field rules (updateWithin) */
@@ -1738,7 +1746,7 @@ final class Db {
 			$this->store->update( $collection, $pk_value, $set );
 			$this->writeLinks( $columns, $pk_value, $links );
 		} catch ( \Throwable $e ) {
-			throw $this->store->mapError( $e );
+			throw $this->store_error( $collection, $e );
 		}
 		Access::clearCache();
 		// An empty or link-only patch can leave the locked row outside the transaction's snapshot.
@@ -1847,7 +1855,7 @@ final class Db {
 				try {
 					$this->store->softDelete( $collection, $pk, $at, is_int( $userId ) ? $userId : null, $group ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				} catch ( \Throwable $e ) {
-					throw $this->store->mapError( $e );
+					throw $this->store_error( $collection, $e );
 				}
 				Access::clearCache();
 				$row['deletedAt'] = $at;
@@ -1863,7 +1871,7 @@ final class Db {
 				try {
 					$this->store->delete( $collection, $pk );
 				} catch ( \Throwable $e ) {
-					throw $this->store->mapError( $e );
+					throw $this->store_error( $collection, $e );
 				}
 				Access::clearCache();
 			}
@@ -1893,7 +1901,7 @@ final class Db {
 		try {
 			$this->store->restore( $collection, $pk_value );
 		} catch ( \Throwable $e ) {
-			throw $this->store->mapError( $e );
+			throw $this->store_error( $collection, $e );
 		}
 		Access::clearCache();
 		if ( $cascade_children && ! $this->restoringGroup && null !== $group ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1995,7 +2003,7 @@ final class Db {
 			try {
 				$this->store->delete( $collection, $pk_value );
 			} catch ( \Throwable $e ) {
-				throw $this->store->mapError( $e );
+				throw $this->store_error( $collection, $e );
 			}
 			$this->deleted[ $collection ][ $pk_value ] = ++$this->deleteSequence; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			Access::clearCache();

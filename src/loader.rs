@@ -850,7 +850,11 @@ fn app_pages(program: &Program, project: &Path) -> Vec<serde_json::Value> {
             "addresses": project.join(&addresses).is_file().then_some(addresses),
         })
     };
-    let routes = program.app.routes.iter().filter(|route| route.file.ends_with("page.tsx"));
+    let routes = program
+        .app
+        .routes
+        .iter()
+        .filter(|route| route.file.ends_with("page.tsx"));
     routes
         .map(|route| page(route, false))
         .chain(program.app.not_found.iter().map(|route| page(route, true)))

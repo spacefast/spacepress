@@ -934,7 +934,12 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]{plan}]",
                     pl.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
                     opt(&pl.error),
-                    schema.linked_styles(&pl.styles).iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
+                    schema
+                        .linked_styles(&pl.styles)
+                        .iter()
+                        .map(|s| php_str(s))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     guards.join(", ")
                 )
             }

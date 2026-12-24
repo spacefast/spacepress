@@ -54,7 +54,9 @@ fn build_site_with(
                 format!("couldn't write the browser modules: {e}"),
             )]
         })?;
-        let shared = frontend.as_ref().map_or(serde_json::Value::Null, |assets| assets.shared.clone());
+        let shared = frontend
+            .as_ref()
+            .map_or(serde_json::Value::Null, |assets| assets.shared.clone());
         bundle(project, built.layout.root(), islands, &shared).map_err(|d| vec![d])?;
         let mut manifest =
             loader::read_react_islands(&program.project.scoped(&loader::Disk), &program.root, &built.layout)

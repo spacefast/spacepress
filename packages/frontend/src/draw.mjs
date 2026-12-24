@@ -23,6 +23,8 @@ export { Link } from ${JSON.stringify(app)};
 const stop = (kind) => { throw Object.assign(new Error(kind + "() ends this page"), { spStop: true }); };
 export const notFound = () => stop("notFound"), redirect = () => stop("redirect");
 export const Image = "img", Html = "div", FileList = "ul";`],
+    // A request without any. A visitor whose headers lead to other props gets no drawing made here.
+    ['spacepress/server', 'export const headers = () => new Headers(), cookies = () => ({ get: () => undefined, getAll: () => [], has: () => false });'],
     ['spacepress', 'const field = new Proxy(() => field, { get: () => field, apply: () => field }); export const f = field;'],
     ['spacepress/jsx-runtime', runtime('jsx-runtime')],
     ['spacepress/jsx-dev-runtime', runtime('jsx-dev-runtime')],

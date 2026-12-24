@@ -1985,17 +1985,33 @@ fn a_routes_stylesheets_keep_import_order_through_islands() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     write_config(root, "order");
-    write(root, "node_modules/react/package.json", r#"{"name":"react","version":"19.0.0"}"#);
+    write(
+        root,
+        "node_modules/react/package.json",
+        r#"{"name":"react","version":"19.0.0"}"#,
+    );
     let island = "\"use client\";\nexport const islandRuntime = \"react\";\nexport function Note() { return <p />; }\n";
     for (file, text) in [
         ("sp/components/Note.tsx", island),
         ("sp/app/site.css", ".site { color: red }"),
         ("sp/app/page.css", ".page { color: red }"),
         ("sp/components/late.module.css", ".late { color: red }"),
-        ("sp/components/Late.tsx", "import s from \"./late.module.css\";\nexport function Late() { return <i className={s.late} />; }\n"),
-        ("sp/app/layout.tsx", "import type { ReactNode } from \"spacepress/app\";\nimport \"./site.css\";\nexport default function Layout({ children }: { children: ReactNode }) { return <main>{children}</main>; }\n"),
-        ("sp/app/page.tsx", "import { Note } from \"../components/Note\";\nimport { Late } from \"../components/Late\";\nimport \"./page.css\";\nexport default function Page() { return <div><Note /><Late /></div>; }\n"),
-        ("sp/app/other/page.tsx", "export default function Other() { return <p />; }\n"),
+        (
+            "sp/components/Late.tsx",
+            "import s from \"./late.module.css\";\nexport function Late() { return <i className={s.late} />; }\n",
+        ),
+        (
+            "sp/app/layout.tsx",
+            "import type { ReactNode } from \"spacepress/app\";\nimport \"./site.css\";\nexport default function Layout({ children }: { children: ReactNode }) { return <main>{children}</main>; }\n",
+        ),
+        (
+            "sp/app/page.tsx",
+            "import { Note } from \"../components/Note\";\nimport { Late } from \"../components/Late\";\nimport \"./page.css\";\nexport default function Page() { return <div><Note /><Late /></div>; }\n",
+        ),
+        (
+            "sp/app/other/page.tsx",
+            "export default function Other() { return <p />; }\n",
+        ),
     ] {
         write(root, file, text);
     }
@@ -2007,7 +2023,18 @@ fn a_routes_stylesheets_keep_import_order_through_islands() {
     let linked = |pattern: &str| -> Vec<String> {
         let route = app.routes.iter().find(|route| route.pattern == pattern).unwrap();
         let names = built.schema.linked_styles(&route.styles);
-        names.iter().map(|name| name.rsplit('/').next().unwrap().split(['-', '.']).next().unwrap().to_string()).collect()
+        names
+            .iter()
+            .map(|name| {
+                name.rsplit('/')
+                    .next()
+                    .unwrap()
+                    .split(['-', '.'])
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
     };
     assert_eq!(linked("/"), ["site", "note", "late", "late", "page"]);
     assert_eq!(linked("/other"), ["site"]);

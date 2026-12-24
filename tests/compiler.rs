@@ -8460,7 +8460,10 @@ fn a_packages_compiled_markup_and_json_ld_render_in_php() {
         let tmp = tempfile::tempdir().unwrap();
         for (file, text) in [
             ("spacepress.config.ts", "export default {};\n"),
-            ("node_modules/facts/package.json", r#"{"name":"facts","version":"1.0.0","exports":{".":{"import":"./index.mjs"}}}"#),
+            (
+                "node_modules/facts/package.json",
+                r#"{"name":"facts","version":"1.0.0","exports":{".":{"import":"./index.mjs"}}}"#,
+            ),
             ("node_modules/facts/index.mjs", package),
             ("sp/components/Page.tsx", page),
         ] {
@@ -8542,7 +8545,9 @@ export function Page({ name, show, raw }: { name: string; show: boolean; raw: st
 
     // Only a block that says it is JSON-LD, and nothing else, keeps its text.
     let own = |tag: &str| {
-        format!("export function Page({{ a, more }}: {{ a: string; more: {{ type?: string }} }}) {{ return <p title={{a + more.type}}>{tag}</p>; }}\n")
+        format!(
+            "export function Page({{ a, more }}: {{ a: string; more: {{ type?: string }} }}) {{ return <p title={{a + more.type}}>{tag}</p>; }}\n"
+        )
     };
     for tag in [
         r#"<script dangerouslySetInnerHTML={{ __html: a }} />"#,
@@ -8555,12 +8560,25 @@ export function Page({ name, show, raw }: { name: string; show: boolean; raw: st
         refused("export const x = 1;", &own(tag), "a component can't render `<script>`");
     }
     // Markup a package makes in any other way isn't read back.
-    let facts = "import { Facts } from \"facts\";\nexport function Page({ a }: { a: string }) { return <Facts a={a} />; }\n";
+    let facts =
+        "import { Facts } from \"facts\";\nexport function Page({ a }: { a: string }) { return <Facts a={a} />; }\n";
     for (package, message) in [
-        (r#"import { jsx } from "react/jsx-runtime"; export const Facts = (props) => jsx("p", props);"#, "whose props aren't written out"),
-        (r#"import { jsx } from "react/jsx-runtime"; const make = jsx; export const Facts = ({ a }) => make("p", { children: a });"#, "react/jsx-runtime"),
-        (r#"import { jsx } from "react/jsx-runtime"; export const Facts = ({ a }) => jsx("p", { dangerouslySetInnerHTML: { __html: a } });"#, "`dangerouslySetInnerHTML` isn't supported"),
-        (r#"import { jsx } from "react/jsx-runtime"; import { useState } from "react"; export const Facts = ({ a }) => jsx("p", { children: useState(a)[0] });"#, "react"),
+        (
+            r#"import { jsx } from "react/jsx-runtime"; export const Facts = (props) => jsx("p", props);"#,
+            "whose props aren't written out",
+        ),
+        (
+            r#"import { jsx } from "react/jsx-runtime"; const make = jsx; export const Facts = ({ a }) => make("p", { children: a });"#,
+            "react/jsx-runtime",
+        ),
+        (
+            r#"import { jsx } from "react/jsx-runtime"; export const Facts = ({ a }) => jsx("p", { dangerouslySetInnerHTML: { __html: a } });"#,
+            "`dangerouslySetInnerHTML` isn't supported",
+        ),
+        (
+            r#"import { jsx } from "react/jsx-runtime"; import { useState } from "react"; export const Facts = ({ a }) => jsx("p", { children: useState(a)[0] });"#,
+            "react",
+        ),
     ] {
         refused(package, facts, message);
     }

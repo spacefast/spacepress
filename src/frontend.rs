@@ -20,10 +20,7 @@ const PACKAGE: &[(&str, &str)] = &[
         include_str!("../packages/frontend/package-lock.json"),
     ),
     ("src/index.mjs", include_str!("../packages/frontend/src/index.mjs")),
-    (
-        "src/draw.mjs",
-        include_str!("../packages/frontend/src/draw.mjs"),
-    ),
+    ("src/draw.mjs", include_str!("../packages/frontend/src/draw.mjs")),
     (
         "src/react-fields.mjs",
         include_str!("../packages/frontend/src/react-fields.mjs"),

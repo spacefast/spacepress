@@ -429,7 +429,7 @@ test('the build runs an imported app\'s pages and draws each island as its page 
   await island('Menu', `${at} export function Menu() { return <i>{at() === "/a/one" ? "one" : at().split("/").length}</i>; }`);
   await island('Clock', 'export function Clock() { return <b>{Date.now()}</b>; }');
   await island('Bad', 'export function Bad() { if (typeof window === "undefined") throw new Error("The shed is locked"); return <p />; }');
-  await file('sp/app/layout.tsx', 'import { Path } from "../components/Path"; export default async function L({ children }) { return <main><Path>{children}</Path></main>; }');
+  await file('sp/app/layout.tsx', 'import { headers, cookies } from "spacepress/server"; import { Path } from "../components/Path"; export default async function L({ children }) { const theme = (await headers()).get("x-theme") ?? cookies().get("t")?.value; return <main className={theme}><Path>{children}</Path></main>; }');
   await file('sp/app/a/[slug]/page.tsx', 'import { notFound } from "spacepress/app"; import { Note } from "../../../components/Note"; import { Menu } from "../../../components/Menu"; const all = { one: "One", two: "Two" }; export default async function P({ params }) { const name = all[params.slug]; if (!name) notFound(); return <><Note text={name} /><Menu /></>; }');
   await file('sp/app/a/[slug]/addresses.ts', 'export default async () => [{ slug: "one" }, { slug: "two" }];');
   await file('sp/app/hi/[name]/page.tsx', 'import { Note } from "../../../components/Note"; export default function P({ params }) { return <Note text={"Hi " + params.name} />; }');

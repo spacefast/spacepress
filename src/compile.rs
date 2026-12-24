@@ -15238,7 +15238,10 @@ fn spread_union(ty: &Ty) -> Option<IndexMap<String, (Ty, bool)>> {
         if !out.contains_key(name) {
             let found: Vec<_> = objects.iter().filter_map(|fields| fields.get(name)).collect();
             let optional = nothing || found.len() < objects.len() || found.iter().any(|(_, optional)| *optional);
-            out.insert(name.clone(), (Ty::union(found.iter().map(|(ty, _)| ty.clone())), optional));
+            out.insert(
+                name.clone(),
+                (Ty::union(found.iter().map(|(ty, _)| ty.clone())), optional),
+            );
         }
     }
     (!objects.is_empty()).then_some(out)

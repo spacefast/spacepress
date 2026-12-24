@@ -411,6 +411,11 @@ test('routes, handlers and query values are never lost', async (t) => {
 });
 
 test('a layout that can hold its pages back is refused', async (t) => {
+  // Reading a header isn't a check. Acting on it is.
+  const reads = (body) => ({ 'app/page.tsx': page, 'app/a/page.tsx': page, 'app/a/layout.tsx': `import { headers } from "next/headers"; import { redirect } from "next/navigation"; export default async function L({ children }: { children: React.ReactNode }) { const user = (await headers()).get("x-user"); ${body} }` });
+  const said = async (body) => reasons(plan(await app(t, reads(body))));
+  assert.doesNotMatch(await said('return <main title={user ?? ""}>{children}</main>;'), /may protect the pages below/);
+  for (const body of ['if (!user) redirect("/login"); return <main>{children}</main>;', 'if (!user) throw new Error("no"); return <main>{children}</main>;', 'return <main>{user && children}</main>;', 'return user ? <main>{children}</main> : <p>No</p>;']) assert.match(await said(body), /may protect the pages below/, body);
   const shell = (body, imports = '') => ({ 'app/page.tsx': page, 'app/admin/page.tsx': page, 'app/admin/layout.tsx': `${imports} export default async function Admin({ children }: any) { ${body} }`, 'lib/auth.ts': 'import { redirect } from "next/navigation"; export async function requireUser() { redirect("/login"); } export const isAdmin = async () => false; export const list = () => [1];', 'lib/index.ts': 'export * from "./auth";', 'app/box.tsx': 'export default function Box({ children, open }: any) { return <div>{open ? children : null}</div>; }', 'app/plain.tsx': 'export default function Plain({ children }: any) { return <div>{children || <p>Empty</p>}</div>; }' });
   for (const files of [
     shell('if (!x) redirect("/login"); return <div>{children}</div>;', 'import { redirect } from "next/navigation"; const x = 0;'),

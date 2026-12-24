@@ -1718,22 +1718,80 @@ const HELP: &str = "metadata takes title, description, lang, canonical, robots: 
 /// Fields that take several forms, as in Next.js. `spacepress check` compares them with the declaration
 /// in types/spacepress/app.d.ts, and `Wp\\HeadFields` prints what is there.
 const SHARED: &[&str] = &[
-    "metadataBase", "applicationName", "authors", "generator", "keywords", "referrer", "colorScheme", "creator",
-    "publisher", "alternates", "icons", "manifest", "facebook", "pinterest", "verification", "appleWebApp",
-    "formatDetection", "itunes", "abstract", "appLinks", "archives", "assets", "bookmarks", "pagination", "category",
-    "classification", "other",
+    "metadataBase",
+    "applicationName",
+    "authors",
+    "generator",
+    "keywords",
+    "referrer",
+    "colorScheme",
+    "creator",
+    "publisher",
+    "alternates",
+    "icons",
+    "manifest",
+    "facebook",
+    "pinterest",
+    "verification",
+    "appleWebApp",
+    "formatDetection",
+    "itunes",
+    "abstract",
+    "appLinks",
+    "archives",
+    "assets",
+    "bookmarks",
+    "pagination",
+    "category",
+    "classification",
+    "other",
 ];
 /// The same in `openGraph` and `twitter`.
 const SHARED_GRAPH: &[&str] = &[
-    "determiner", "countryName", "ttl", "images", "videos", "audio", "emails", "phoneNumbers", "faxNumbers",
-    "alternateLocale", "publishedTime", "modifiedTime", "expirationTime", "authors", "section", "tags", "isbn",
-    "releaseDate", "firstName", "lastName", "username", "gender", "duration", "albums", "musicians", "songs",
-    "creators", "actors", "directors", "writers", "series",
+    "determiner",
+    "countryName",
+    "ttl",
+    "images",
+    "videos",
+    "audio",
+    "emails",
+    "phoneNumbers",
+    "faxNumbers",
+    "alternateLocale",
+    "publishedTime",
+    "modifiedTime",
+    "expirationTime",
+    "authors",
+    "section",
+    "tags",
+    "isbn",
+    "releaseDate",
+    "firstName",
+    "lastName",
+    "username",
+    "gender",
+    "duration",
+    "albums",
+    "musicians",
+    "songs",
+    "creators",
+    "actors",
+    "directors",
+    "writers",
+    "series",
 ];
 const SHARED_TWITTER: &[&str] = &["siteId", "creator", "creatorId", "images", "players", "app"];
 const ROBOTS_RULES: &[&str] = &[
-    "noarchive", "nosnippet", "noimageindex", "nocache", "notranslate", "indexifembedded", "nositelinkssearchbox",
-    "unavailable_after", "max-video-preview", "max-snippet",
+    "noarchive",
+    "nosnippet",
+    "noimageindex",
+    "nocache",
+    "notranslate",
+    "indexifembedded",
+    "nositelinkssearchbox",
+    "unavailable_after",
+    "max-video-preview",
+    "max-snippet",
 ];
 const MODIFIED_SHAPE: &str = "a date such as \"2026-12-04\" or \"2026-12-04T09:30:00Z\"";
 const OPEN_GRAPH: &[&str] = &[
@@ -1757,10 +1815,19 @@ const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, image
 const ROBOTS_SHAPE: &str =
     "{ index?: boolean, follow?: boolean, maxImagePreview?: \"none\" | \"standard\" | \"large\" }";
 const LINK_KEYS: &[&str] = &[
-    "rel", "href", "type", "hreflang", "title", "sizes", "as", "crossorigin", "media", "color", "fetchpriority",
+    "rel",
+    "href",
+    "type",
+    "hreflang",
+    "title",
+    "sizes",
+    "as",
+    "crossorigin",
+    "media",
+    "color",
+    "fetchpriority",
 ];
-const LINK_SHAPE: &str =
-    "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin?, media?, color?, fetchpriority? }, each a string";
+const LINK_SHAPE: &str = "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin?, media?, color?, fetchpriority? }, each a string";
 const META_SHAPE: &str = "a list of { name or property: string, content: string, media? }";
 const SCRIPTS_SHAPE: &str = "a list of script module URLs (imported self-contained `.js?url` / `.mjs?url` assets, paths on this site such as `/playground.js` for a file in public/, or https:// URLs), or classic scripts: `{ inline: string }` (runs in <head> before the page paints; no `</script` or `<!--` in it) or `{ src: string, strategy?: \"blocking\" | \"defer\" | \"async\" }`";
 const JSON_LD_SHAPE: &str = "a JSON-LD object (`{ \"@context\": \"https://schema.org\", \"@graph\": [...] }`), or a list of them, holding only strings, numbers, booleans, null, arrays and objects";
@@ -1997,8 +2064,18 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     .borrow()
                     .iter()
                     .map(|item| match item {
-                        Value::Object(tag) if tag.borrow().contains_key("name") || tag.borrow().contains_key("property") => {
-                            strings(tag, &["name", "property", "content", "media"], &[], &[], &["content"], &[], META_SHAPE)
+                        Value::Object(tag)
+                            if tag.borrow().contains_key("name") || tag.borrow().contains_key("property") =>
+                        {
+                            strings(
+                                tag,
+                                &["name", "property", "content", "media"],
+                                &[],
+                                &[],
+                                &["content"],
+                                &[],
+                                META_SHAPE,
+                            )
                         }
                         _ => Err(bad(META_SHAPE)),
                     })

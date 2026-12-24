@@ -70,7 +70,7 @@ export const releases: Release[] = [
       {
         topic: "Crypto",
         href: "/docs/reference/language-support#node-crypto-keys",
-        text: "`node:crypto` and Web Crypto now follow Node in three more places. `createHmac()` uses its `encoding` option. If your app passes one, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. So is importing a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. Data you encrypted or signed before still opens and verifies.",
+        text: "`node:crypto` and Web Crypto now follow Node in four more places. `createHmac()` uses its `encoding` option. If your app passes a text key with an encoding such as `hex`, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. `crypto.subtle.importKey()` refuses a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. Exporting a private key with a `passphrase` is an error, because SpacePress can’t encrypt it. Before, the key came out unencrypted. Everything else you encrypted or signed before still opens and verifies.",
       },
       {
         topic: "Search",

@@ -249,6 +249,8 @@ fn usages(algorithm: &str, list: Option<&Expr>) -> Result<()> {
     else {
         return Ok(());
     };
+    let known = WEB_ALGORITHMS.iter().find(|name| name.eq_ignore_ascii_case(algorithm));
+    let name = known.copied().unwrap_or(algorithm);
     for item in items {
         if let ArrEl::Item(e) = item
             && let Some(usage) = text(Some(e))
@@ -256,8 +258,9 @@ fn usages(algorithm: &str, list: Option<&Expr>) -> Result<()> {
         {
             return err_help(
                 e.span,
-                format!("`{usage}` is not a key usage of {algorithm}"),
-                format!("use {}", allowed.join(", ")),
+                format!("`{usage}` is not a key usage of {name}"),
+                // wrapKey and unwrapKey import, but SpacePress has no such methods.
+                format!("use {}", allowed[..2].join(", ")),
             );
         }
     }

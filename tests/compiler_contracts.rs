@@ -2688,7 +2688,11 @@ fn crypto_literals_that_always_fail_are_build_hints() {
         ),
         (
             "await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['sign'])",
-            "`sign` is not a key usage of AES-GCM",
+            "`sign` is not a key usage of AES-GCM; use encrypt, decrypt",
+        ),
+        (
+            "await crypto.subtle.importKey('raw', k, 'ed25519', false, ['encrypt'])",
+            "`encrypt` is not a key usage of Ed25519; use sign, verify",
         ),
     ];
     let hints = |project: &Path| -> Vec<String> {

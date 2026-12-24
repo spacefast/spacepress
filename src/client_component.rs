@@ -419,7 +419,8 @@ pub fn analyse(
     let app = a.namespace.split('/').next().unwrap_or_default();
     let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path);
     a.shared_namespace = format!("{app}/{}", file.to_string_lossy().replace('\\', "/"));
-    let source = crate::diag::file_source(module.file).unwrap_or_default();
+    // The parsed module, not its text, which can spell a name with escapes (`__sp\u0053hared`).
+    let source = format!("{:?}", module.body);
     a.shared_local = "__spShared".into();
     while source.contains(&a.shared_local) {
         a.shared_local.push('_');

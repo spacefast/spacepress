@@ -1095,11 +1095,12 @@ final class Db {
 		if ( 'target_id' === $from ) {
 			Render\Reads::listed( $rel['collection'] );
 		}
+		$ordered    = isset( $opts['orderBy'] ); // By the caller: a search adds an order of its own below.
 		$children   = $this->fetch( $rel['collection'], $opts, $ptr, $viewer, array( $child_pk, $values ), decoded: $child_decoded );
 		$child_keys = array_map( static fn ( array $row ) => (int) $row[ $child_pk ], $child_decoded );
 		$by_id      = array_combine( $child_keys, $this->project( $children, $rel['collection'], $opts, $ptr ) );
 		$rank       = array_flip( $child_keys );
-		$sorted     = 'target_id' === $from || isset( $opts['orderBy'] );
+		$sorted     = 'target_id' === $from || $ordered;
 		foreach ( $rows as &$row ) {
 			$list = array_values( array_filter( $linked[ (int) $source_for( $row )[ $pk ] ] ?? array(), static fn ( int $id ) => isset( $by_id[ $id ] ) ) );
 			if ( $sorted ) {

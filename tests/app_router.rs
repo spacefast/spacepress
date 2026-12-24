@@ -6002,6 +6002,7 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
             "typed in a region of its own, two records arrive": "A,B,mine,D,E",
             "a kept form and a click on a fragment": "A,B,mine,D",
             "a kept form after a link and Back": "A,B,C,for D",
+            "a kept form after two quick clicks and Back": "A,B,C,for D",
             "a kept form that is emptied": "A,B,C,for D",
             "a kept form that is cleared": "A,B,C,for D",
             "a component's own hidden field, after an update": "4 stars,B,C,D,E",
@@ -6012,7 +6013,8 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
 
 /// A React component in a `<Live>` form: the field it writes keeps its value while WordPress's router
 /// draws rows that come and go, and the component goes on from there. A form the server wrote inside a
-/// component follows the list.
+/// component follows the list. A component with new props is drawn with them and keeps its state, and a
+/// form around or inside a component is kept while something waits in it.
 #[test]
 fn live_forms_keep_what_a_react_component_holds() {
     require_playwright();
@@ -6051,6 +6053,18 @@ export function Box({ children }: { children: ReactNode }) {
 "#,
     )
     .unwrap();
+    std::fs::write(
+        project.join("sp/components/Editor.tsx"),
+        r#""use client";
+import { useState } from "react";
+export const islandRuntime = "react";
+export function Editor({ label }: { label: string }) {
+  const [text, setText] = useState("");
+  return <label>{label}<textarea name="name" value={text} onChange={(event) => setText(event.target.value)} /></label>;
+}
+"#,
+    )
+    .unwrap();
     std::fs::create_dir_all(project.join("sp/app/react")).unwrap();
     std::fs::write(
         project.join("sp/app/react/page.tsx"),
@@ -6058,6 +6072,7 @@ export function Box({ children }: { children: ReactNode }) {
 import { Live } from "spacepress/app";
 import { remove, rename } from "../../actions";
 import { Box } from "../../components/Box";
+import { Editor } from "../../components/Editor";
 import { Stars } from "../../components/Stars";
 export default async function Page() {
   const all = await db.signatures.list({ orderBy: { id: "asc" } });
@@ -6078,7 +6093,21 @@ export default async function Page() {
             </form>
           ))}
         </Box>
+        <form action={rename} className="labelled">
+          <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+          <Editor label={`Reply to ${all.at(-1)?.name}`} />
+          <button type="submit">Reply</button>
+        </form>
       </Live>
+      <Box>
+        <Live id="inside">
+          <form action={rename} className="inside">
+            <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+            <textarea name="name" />
+            <button type="submit">Reply</button>
+          </form>
+        </Live>
+      </Box>
     </main>
   );
 }
@@ -6108,6 +6137,8 @@ export default async function Page() {
             "errors": [],
             "stars chosen before two updates": ["4 stars", "8 stars,B,C,D,E"],
             "a server's form in a component": [true, "used 1", "C"],
+            "a component whose props change": ["Reply to C2", "Reply to C2", "Reply to D", "A,B,C2,for D"],
+            "a region in a component": ["mine, still", "A,B,mine, still,D"],
         })
     );
 }

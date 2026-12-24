@@ -135,7 +135,9 @@ function formRecord(form) {
   const row = rowKey(form);
   const asks = new Set(own("input, textarea, select, button").map((el) => `${el.type} ${el.name.replace(/\d+/g, "#")}`));
   const path = [];
-  for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = el.parentElement) path.push(el.tagName);
+  // Between a React component and the server's content in it is what React drew.
+  const above = (el) => (el.localName === "sp-slot" ? el.closest(REACT) : el.parentElement);
+  for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = above(el)) path.push(el.tagName);
   const exact = JSON.stringify([action, all, plain && row]);
   return {
     form,
@@ -452,10 +454,12 @@ function baseWpKey(el) {
   return cleaned || null;
 }
 
-// The author's `key` of the rows `el` is in, outermost last. The router's own regions aren't rows.
+// The author's `key` of the rows `el` is in, outermost last. The router's own regions aren't rows, and an
+// answer doesn't have what is around its region.
 function rowKey(el) {
   let key = "";
-  for (let row = el?.closest("[data-wp-key]"); row; row = row.parentElement?.closest("[data-wp-key]")) {
+  const next = (from) => from?.closest("[data-wp-key], [data-sp-live]");
+  for (let row = next(el); row && !row.hasAttribute("data-sp-live"); row = next(row.parentElement)) {
     if (!row.hasAttribute("data-wp-router-region") && baseWpKey(row)) key += `${baseWpKey(row)}/`;
   }
   return key;
@@ -611,12 +615,20 @@ function morphField(current, incoming, sync) {
   return false;
 }
 
-// Whether a React component stays: the same one with the same props. It draws itself, around the server's
-// content in it.
+// Whether a React component stays. It draws itself, with the new props too, around the server's content in
+// it. One that hasn't started is still the server's HTML.
 function patchReact(live, next, write) {
-  if (!live.matches(REACT) || ["data-sp-react-island", "data-sp-props"].some((name) => live.getAttribute(name) !== next.getAttribute(name))) return false;
+  const given = ["data-sp-props", "data-sp-has-children"];
+  const same = given.every((name) => live.getAttribute(name) === next.getAttribute(name));
+  if (live.getAttribute("data-sp-react-island") !== next.getAttribute("data-sp-react-island") || !(same || live.dataset.spHydrated === "1")) return false;
+  if (!write) return true;
   const [mine, theirs] = [slotOf(live), slotOf(next)];
-  if (write && mine && theirs) morphChildren(mine, theirs);
+  if (mine && theirs) morphChildren(mine, theirs);
+  else if (theirs && !live.hasAttribute("data-sp-has-children")) live.append(document.importNode(theirs, true));
+  for (const name of same ? [] : given) {
+    if (next.hasAttribute(name)) live.setAttribute(name, next.getAttribute(name));
+    else live.removeAttribute(name);
+  }
   return true;
 }
 

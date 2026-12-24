@@ -255,12 +255,13 @@ const show = async (actions, href, options) => {
   was = states();
   loading++;
   const left = pagePath(href) === shown ? undefined : forms.leaving?.();
-  leave = left && (() => left(actions));
+  const mine = left && (() => left(actions));
+  leave = mine;
   try {
     await actions.navigate(href, options);
   } finally {
     loading--;
-    leave = undefined;
+    if (leave === mine) leave = undefined; // a later click may be loading its page
     restoreStyles(!core.state.navigating);
   }
 };

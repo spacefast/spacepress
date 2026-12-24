@@ -88,6 +88,7 @@ export default async function Turns() {
       </Live>
       <a href="#there" className="hash">There</a>
       <Link href="/panels" className="away">Away</Link>
+      <Link href="/panels/1" className="further">Further</Link>
     </main>
   );
 }

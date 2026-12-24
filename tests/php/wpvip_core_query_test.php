@@ -151,6 +151,19 @@ $schema = array(
 					),
 				),
 			),
+			'relations'  => array(
+				'tags' => array(
+					'kind'       => 'many',
+					'collection' => 'tags',
+					'from'       => 'id',
+					'to'         => 'id',
+					'through'    => array(
+						'table' => 'posts_tags',
+						'from'  => 'owner_id',
+						'to'    => 'target_id',
+					),
+				),
+			),
 		),
 		'articles' => array(
 			'primaryKey' => 'id',
@@ -647,6 +660,22 @@ for ( $i = 1; $i <= 10; $i++ ) {
 );
 eq( 'refList insert attaches all 10 tags', count( $tagged['tags'] ), 10 );
 eq( 'refList check_references() validates 10 target IDs in 1 batched IN query', count( $tag_sql ), 1 );
+$linked = array( $tag_ids[4], $tag_ids[1], $tag_ids[8] );
+$db->update( 'posts', array( 'tags' => $linked ), array( 'id' => $tagged['id'] ) );
+$found = static fn ( array $with ): array => array_column( $db->findFirst( 'posts', array( 'where' => array( 'id' => $tagged['id'] ), 'with' => array( 'tags' => $with ) ) )['tags'], 'id' );
+eq( 'a search among linked rows keeps the order of the links, unless it asks for one', array( $found( array( 'search' => 'tag' ) ), $found( array( 'search' => 'tag', 'limit' => 2 ) ), $found( array( 'search' => 'tag', 'orderBy' => array( 'id' => 'asc' ) ) ) ), array( $linked, array_slice( $linked, 0, 2 ), array( $tag_ids[1], $tag_ids[4], $tag_ids[8] ) ) );
+$newest = false;
+\SpacePress\Extensions::beforeRead(
+	static function ( string $collection, array &$opts ) use ( &$newest ): void {
+		if ( $newest && 'tags' === $collection ) {
+			$opts['orderBy'] = array( 'id' => 'desc' );
+		}
+	},
+	true
+);
+$newest = true;
+eq( 'or a query extension does', array( $found( array( 'search' => 'tag' ) ), $found( array( 'search' => 'tag', 'limit' => 2 ) ) ), array( array( $tag_ids[8], $tag_ids[4], $tag_ids[1] ), array( $tag_ids[8], $tag_ids[4] ) ) );
+$newest = false;
 
 // Missing ID at index 7 still reports exact pointer /tags/7
 $bad_tags    = $tag_ids;
@@ -668,7 +697,7 @@ try {
 }
 eq( 'batched refList validation preserves exact 409 error and /tags/7 pointer', $ref_err, array( 409, 'reference_violation', '/tags/7' ) );
 
-// ================================================================ 7. Search\Index::predicate() non-correlated IN on MySQL
+// ================================================================ 7. Search\Index::predicate() reads the index once on MySQL
 
 $mysql_store = new class() implements Store {
 	public function dialect(): Dialect {
@@ -724,9 +753,9 @@ $mysql_store = new class() implements Store {
 $mysql_db   = new Db( $mysql_store, $db->schema(), $db->media() );
 $mysql_pred = $mysql_db->current( static fn () => SearchIndex::predicate( 'posts', 'green tea', $anon ) );
 check(
-	'Search\Index::predicate() uses non-correlated CAST(... AS BINARY) IN (SELECT ...) on MySQL',
+	'Search\Index::predicate() compares ids with a derived table of the matches, one for each word, on MySQL',
 	null !== $mysql_pred
-	&& str_contains( $mysql_pred->sql, 'CAST({a}.ID AS BINARY) IN (SELECT s.`item` FROM' )
+	&& 2 === substr_count( $mysql_pred->sql, '{a}.ID IN (SELECT found.`item` FROM (SELECT DISTINCT CAST(s.`item` AS SIGNED) AS `item` FROM' )
 	&& ! str_contains( $mysql_pred->sql, 'EXISTS (' )
 	&& str_contains( $mysql_pred->sql, 'MATCH (s.`body`) AGAINST (? IN BOOLEAN MODE)' ),
 	$mysql_pred?->sql

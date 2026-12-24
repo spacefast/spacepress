@@ -670,7 +670,10 @@ final class Db {
 					} elseif ( null !== $viewer ) {
 						array_push( $guards, ...$this->readGuards( $collection, $viewer, for_select: true, deleted: $deleted ) );
 					}
-					self::apply_search( $collection, $opts, '', $viewer, $guards );
+					// Without an order of SpacePress's, WordPress's query keeps its own.
+					if ( self::apply_search( $collection, $opts, '', $viewer, $guards ) && ! empty( $opts['orderBy'] ) ) {
+						$opts = self::by_key_last( $this->schema->collection( $collection ), $opts, '' );
+					}
 
 					return Sql::clauses(
 						$this->schema,
@@ -726,9 +729,10 @@ final class Db {
 	/**
 	 * `search`: the rows whose searchable fields $viewer may read hold every word, as one more
 	 * condition on this same read (docs/decisions/2026-11-13-search-index.md). Consumes the
-	 * `search` and `searchFields` options.
+	 * `search` and `searchFields` options. True when it added one.
 	 */
-	private static function apply_search( string $collection, array &$opts, string $ptr, ?Viewer $viewer, array &$guards ): void {
+	private static function apply_search( string $collection, array &$opts, string $ptr, ?Viewer $viewer, array &$guards ): bool {
+		$searched = false;
 		if ( array_key_exists( 'search', $opts ) ) {
 			$search = $opts['search'];
 			unset( $opts['search'] );
@@ -737,9 +741,25 @@ final class Db {
 			}
 			if ( is_string( $search ) && trim( $search ) !== '' ) {
 				array_push( $guards, ...Search\Module::guard( $collection, $search, $viewer, $opts['searchFields'] ?? null ) );
+				$searched = true;
 			}
 		}
 		unset( $opts['searchFields'] );
+
+		return $searched;
+	}
+
+	/**
+	 * $opts for a search's SQL, ordered by the primary key last: the database reads the matches in whatever
+	 * order it finds them, so a next page could repeat rows or leave some out. Only for the SQL: whoever
+	 * looks at the options sees the order the caller, or a query extension, asked for.
+	 */
+	private static function by_key_last( array $spec, array $opts, string $ptr ): array {
+		if ( is_array( $opts['orderBy'] ?? array() ) ) {
+			$opts['orderBy'] = Schema::resolveAliases( $spec, $opts['orderBy'] ?? array(), $ptr . '/orderBy' ) + array( $spec['primaryKey'] => 'asc' );
+		}
+
+		return $opts;
 	}
 
 	/** One read compiled: query extensions, option checks, the viewer's read guards. */
@@ -772,7 +792,7 @@ final class Db {
 						}
 					}
 					$fv = $filter_viewer ?? $viewer;
-					self::apply_search( $collection, $opts, $ptr, $fv, $guards );
+					$searched = self::apply_search( $collection, $opts, $ptr, $fv, $guards );
 					// After the query extensions: they may consume options (`with` on a file column) the selection reads.
 					$only = match ( true ) {
 						$count => array( $spec['primaryKey'] => true ),
@@ -784,7 +804,7 @@ final class Db {
 						$this->schema,
 						$this->store,
 						$collection,
-						$opts,
+						$searched && ! $count ? self::by_key_last( $spec, $opts, $ptr ) : $opts,
 						$partition,
 						$ptr,
 						$guards,

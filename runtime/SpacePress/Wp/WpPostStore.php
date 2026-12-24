@@ -897,11 +897,12 @@ final class WpPostStore implements Store {
 	 * the post a revision copies, already has is kept, so nothing a caller sends skips the filter.
 	 *
 	 * @param array<string, mixed> $data        slashed and sanitized
-	 * @param array<string, mixed> $unsanitized slashed, as it was given to core
+	 * @param mixed                $unsanitized slashed, as it was given to core: also an object or a query string
 	 * @return array<string, mixed>
 	 */
-	public static function keep_unedited( array $data, array $postarr, array $unsanitized ): array {
-		$stored = array();
+	public static function keep_unedited( array $data, array $postarr, mixed $unsanitized ): array {
+		$unsanitized = wp_parse_args( $unsanitized );
+		$stored      = array();
 		foreach ( array( (int) ( $postarr['ID'] ?? 0 ), 'revision' === ( $data['post_type'] ?? '' ) ? (int) ( $data['post_parent'] ?? 0 ) : 0 ) as $id ) {
 			$post = $id > 0 ? get_post( $id ) : null;
 			if ( $post instanceof \WP_Post ) {

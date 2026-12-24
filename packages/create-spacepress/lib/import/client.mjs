@@ -4,7 +4,7 @@ import { join, posix } from 'node:path';
 import { Edits, evaluate, line, source, unwrap, walk } from './ast.mjs';
 import { bundleFont } from './fonts.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
-import { isImage, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
+import { isCode, isImage, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
 import { hosts, isType, liveNames, uses } from './scope.mjs';
@@ -119,19 +119,17 @@ export function browserModule(plan, file, { prepare } = {}) {
   const serverOnly = module.imports.find((item) => !item.target && live(item) && SERVER_IMPORT.test(item.source));
   if (serverOnly) plan.block(at(serverOnly.dynamic ?? serverOnly.node), `browser code reaches this file, which uses ${serverOnly.source}`);
   if (module.action) plan.block(at(module.program), 'browser code calls this "use server" module. Move each function into a mutation() in sp/server.ts and call it with useMutation(api.<name>)');
-  // What a pattern names is bundled with it, so it is checked and rewritten like any other import.
-  for (const target of module.matches) if (isScript(target) && !target.endsWith('.d.ts')) browserModule(plan, target);
   for (const item of module.imports) {
     if (dropped.has(item.node)) continue;
     const node = item.dynamic ?? item.node.source;
     if (item.target) {
-      if (isScript(item.target) && !item.typeOnly && !live(item) && /\.[cm]?tsx?$/.test(file) && item.node?.type === 'ImportDeclaration') {
+      if (isCode(item.target) && !item.typeOnly && !live(item) && /\.[cm]?tsx?$/.test(file) && item.node?.type === 'ImportDeclaration') {
         // TypeScript drops an import that nothing runs, and so does the build (`reactTypes` in packages/frontend).
         if (!item.node.specifiers.some((part) => mentions.has(part.local.name))) { edits.remove(item.node); continue; }
-      } else if (isScript(item.target) && !item.typeOnly) browserModule(plan, item.target);
-      const target = isScript(item.target) ? item.typeOnly || !plan.browser.has(item.target) ? item.target : place(plan, item.target) : placeAsset(plan, item.target);
+      } else if (isCode(item.target) && !item.typeOnly) browserModule(plan, item.target);
+      const target = isCode(item.target) ? item.typeOnly || !plan.browser.has(item.target) ? item.target : place(plan, item.target) : placeAsset(plan, item.target);
       // The build reads the project's own names too, so only a file that moved needs a new path.
-      if ((item.source.startsWith('.') && here !== file) || target !== item.target || !project.names(item.source)) edits.replace(node.start, node.end, JSON.stringify(isScript(target) ? relativeImport(here, target) + renamed(item.target, target) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));
+      if ((item.source.startsWith('.') && here !== file) || target !== item.target || !project.names(item.source)) edits.replace(node.start, node.end, JSON.stringify(isCode(target) ? relativeImport(here, target) + (/\.c[jt]s$/.test(target) ? posix.extname(target) : renamed(item.target, target)) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));
       continue;
     }
     if (!FRAMEWORK.test(item.source)) { if (live(item) && item.source !== 'next') needsNext(plan, item.source, (reason) => plan.block(at(node), reason)); continue; }
@@ -212,6 +210,7 @@ export function browserModule(plan, file, { prepare } = {}) {
   walk(module.program, (node, ancestors) => {
     const [parent] = ancestors;
     if (dropped.has(node)) return false;
+    if (here !== file && (node.source ?? (node.callee?.type === 'Import' ? node.arguments[0] : undefined))?.type === 'TemplateLiteral' && /^\.{1,2}\//.test((node.source ?? node.arguments[0]).quasis[0].value.cooked) && (node.source ?? node.arguments[0]).expressions.length) plan.block(at(node), `this works out which file to load, and the import moves this file to ${here}. Move that code to a file outside pages/`);
     if (node.type === 'CallExpression' && node.callee.name === 'require') plan.block(at(node), 'browser code loads this with require(). Use import instead');
     // `new Worker(new URL("../lib/w.js", import.meta.url))`
     if (node.type === 'NewExpression' && node.callee.name === 'URL' && node.arguments[0]?.type === 'StringLiteral' && /^\.\.?\//.test(node.arguments[0].value) && node.arguments[1] && /^import\.meta\.url$/.test(module.text.slice(node.arguments[1].start, node.arguments[1].end))) {

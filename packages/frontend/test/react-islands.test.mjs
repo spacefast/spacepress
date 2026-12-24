@@ -463,6 +463,10 @@ test('`@/` is the project\'s root only when its own settings say exactly that', 
   await writeFile(path.join(root, 'tsconfig.app.json'), '{"compilerOptions":{"composite":true}}');
   assert.equal(await alias({ files: [], references: [{ path: './tsconfig.app.json' }], compilerOptions: { paths: { '@/*': ['./*'] } } }), '');
   assert.equal(await alias({ files: [], references: [{ path: './tsconfig.app.json' }] }), 'src');
+  await mkdir(path.join(root, 'src/lib'), { recursive: true });
+  await writeFile(path.join(root, 'src/lib/w.ts'), '');
+  assert.equal(await alias({ files: [], references: [{ path: './tsconfig.app.json' }], compilerOptions: { paths: { '@/*': ['./src/*', './*'] } } }), 'src');
+  assert.equal(await alias({ files: [], references: [{ path: './tsconfig.app.json' }], compilerOptions: { paths: { '@/*': ['./*'] } } }), '');
   process.env.SP_FRONTEND_REACT_APP = '';
   assert.equal(await alias({ extends: './base.json' }), 'src');
 });

@@ -9,13 +9,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
 import { lasting } from './kept.mjs';
-import { SERVER_IMPORT, SHIM, place, renamed, shimSource, standSource } from './client.mjs';
+import { SERVER_IMPORT, SHIM, browserModule, place, renamed, shimSource, standSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { outside } from './starts.mjs';
 import { loadersIn } from './pages.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
-import { Project, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
+import { Project, isCode, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
@@ -24,19 +24,19 @@ const exec = promisify(execFile);
 const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
 
 /** `still` holds the pages whose getStaticProps only runs before the build, and why PHP can't run it. */
-export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set(), still = new Map()) {
-  const state = planOnce(root, forced, version, unchecked, react, still);
+export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set(), still = new Map(), named = new Set()) {
+  const state = planOnce(root, forced, version, unchecked, react, still, named);
   if (!state.blocks.length || !state.live.size) return state;
   // Running a loader on the site is extra. It must not stop an app that imports without it.
   const known = new Map(still);
   for (const { at, reason } of state.blocks) for (const page of loadersIn(state, at.replace(/:\d+$/, ''))) if (!known.has(page)) known.set(page, reason);
   if (known.size === still.size) for (const page of state.live) known.set(page, 'the importer can\'t follow this app\'s server code with it');
-  const next = plan(root, forced, version, unchecked, react, known);
+  const next = plan(root, forced, version, unchecked, react, known, named);
   if (next.blocks.length >= state.blocks.length) return state;
   for (const [page, reason] of next.still) still.set(page, reason);
   return next;
 }
-function planOnce(root, forced, version, unchecked, react, still) {
+function planOnce(root, forced, version, unchecked, react, still, named) {
   const project = new Project(root);
   const blocks = new Map();
   const notes = new Map();
@@ -49,6 +49,11 @@ function planOnce(root, forced, version, unchecked, react, still) {
   if (isNext(project)) { state.framework = 'Next.js'; planNext(state); }
   else if (isTanStack(project)) { state.framework = 'TanStack Start'; planTanStack(state); }
   else throw new ImportError(`${project.root} isn't a Next.js or TanStack Start app: package.json lists neither next nor @tanstack/react-start.`);
+  // Files the browser build loads by a name worked out while the code runs are browser code like any other.
+  for (const file of named) {
+    browserModule(state, file);
+    if (place(state, file) !== file) state.block(file, 'browser code works out this file\'s name while it runs, and the import has to rename it. Import it by its own name');
+  }
   const major = Number(/\d+/.exec(project.dependency('react') ?? '')?.[0]);
   if (state.islands.size && major && major < 18) state.block('package.json', `browser components need React 18 or later, and this app uses ${major}. Upgrade react and react-dom first`);
   lasting(state);
@@ -371,7 +376,10 @@ async function bundles(bin, stage, state) {
   }
 }
 
-/** Whatever the build read for visitors must be code the import followed and checked, whichever way it found the file. */
+/**
+ * Whatever the build read for visitors must be code the import followed and checked, whichever way it found the file.
+ * `follow` lists files that browser code names by a pattern, such as `./views/${name}.tsx`: they are checked next.
+ */
 export function strangers(state, stage, loaded) {
   if (loaded === undefined) return state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
   const known = new Set([
@@ -379,21 +387,24 @@ export function strangers(state, stage, loaded) {
     // What the import wrote for the browser itself.
     ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', 'sp/app/active-links.client.ts', ...[...state.islands.values()].map((item) => item.file),
   ]);
-  // A data file counts when browser code names it, from its new place too. A script has to be in the list above.
+  const named = new Set();
+  // A data file counts when browser code names it, from its new place too. Code has to be in the list above.
   for (const file of state.browser.keys()) {
     const { imports, matches } = state.project.module(file);
-    for (const target of [...imports.map((item) => item.target), ...matches]) if (target && !isScript(target)) known.add(target);
+    for (const target of matches) named.add(target);
+    for (const target of [...imports.map((item) => item.target), ...matches]) if (target && !isCode(target)) known.add(target);
   }
-  for (const [to, from] of state.copies) if (known.has(from)) known.add(to);
+  for (const [to, from] of state.copies) if (known.has(from) && !isCode(from)) known.add(to);
+  const follow = [];
   for (const id of new Set(loaded.split('\n').filter(Boolean))) {
     const file = relative(stage, id).split(sep).join('/');
-    if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !(isScript(file) || /\.(json|cts|cjs)$/.test(file))) continue;
+    if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !(isCode(file) || file.endsWith('.json')) || known.has(file)) continue;
     // The build's own entry files, one for each island.
     if (/^(public|sp\/_generated|\.sp)\//.test(file) && !state.project.has(file)) continue;
-    if (known.has(file)) continue;
-    return { at: file, reason: 'the browser build reads this file, and the import didn\'t. It could hold server code. Import it by a relative path' };
+    if (!named.has(file)) return { at: file, reason: 'the browser build reads this file, and the import never checked it. It could hold server code. Import it by a relative path with its extension' };
+    follow.push(file);
   }
-  return undefined;
+  return follow.length ? { at: follow[0], reason: 'browser code works out this file\'s name while it runs, and the import can\'t check it. Import it by its own name', follow } : undefined;
 }
 
 /** Compiles the plan in a copy. Components PHP can't run become browser components, then it tries again. */
@@ -403,8 +414,9 @@ async function check(root, bin, scratch, version) {
   const react = new Set();
   const still = new Map();
   const why = new Map();
+  const named = new Set();
   for (let round = 0; ; round++) {
-    const state = plan(root, forced, version, unchecked, react, still);
+    const state = plan(root, forced, version, unchecked, react, still, named);
     if (state.blocks.length) {
       // Only when moving files to the browser would solve every problem. Any other one must be seen.
       const solvable = state.blocks.every(({ at, reason }) => state.browserFixes.has(`${at} ${reason}`));
@@ -435,7 +447,9 @@ async function check(root, bin, scratch, version) {
     state.stage = stage;
     if (!problems.length && (state.islands.size || state.tailwind)) {
       const failed = await loaders(state, stage) ?? await bundles(bin, stage, state);
-      if (failed) { state.blocks = [failed]; return state; }
+      const more = (failed?.follow ?? []).filter((file) => !named.has(file));
+      if (more.length) { for (const file of more) named.add(file); continue; }
+      if (failed) { state.blocks = [{ at: failed.at, reason: failed.reason }]; return state; }
     }
     if (!problems.length) { for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
     let retry = false;

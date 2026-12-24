@@ -27,12 +27,20 @@ function settings(root) {
   return { file };
 }
 
+function onlyRoot(root, configFile) {
+  const finds = (name) => new ResolverFactory({ tsconfig: { configFile }, extensions: [''] }).sync(root, `@/${name}`).path;
+  const src = path.join(root, 'src');
+  const inSrc = existsSync(src) && readdirSync(src, { recursive: true, withFileTypes: true }).find((entry) => entry.isFile());
+  const file = inSrc && path.join(inSrc.parentPath, inSrc.name);
+  return finds('package.json') === path.join(root, 'package.json') && !(file && finds(normalizePath(path.relative(src, file))) === file);
+}
+
 /** What `@/` means: the project's root when its own `paths` say exactly that, and `src/`. Stylesheets use it too. */
 export function projectAlias(root) {
   const own = reactApp() && settings(root);
   const targets = own?.options?.paths?.['@/*'];
   const isRoot = targets ? targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*')
-    : own && !own.options && new ResolverFactory({ tsconfig: { configFile: own.file }, extensions: [''] }).sync(root, '@/package.json').path === path.join(root, 'package.json');
+    : own && !own.options && onlyRoot(root, own.file);
   return `${isRoot ? root : path.join(root, 'src')}/`;
 }
 

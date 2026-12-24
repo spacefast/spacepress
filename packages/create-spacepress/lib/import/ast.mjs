@@ -8,7 +8,7 @@ export function parseModule(text, file, extra = []) {
   try {
     return parse(text, {
       sourceType: 'module', sourceFilename: file, allowReturnOutsideFunction: false,
-      plugins: [...(/\.(ts|mts)$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes', ...extra],
+      plugins: [...(/\.[cm]?ts$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes', ...extra],
     }).program;
   } catch (error) {
     throw new ImportError(`${file}:${error.loc?.line ?? 1}: can't parse this file: ${error.message.replace(/ \(\d+:\d+\)$/, '')}`);

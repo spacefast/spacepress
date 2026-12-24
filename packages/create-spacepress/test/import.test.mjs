@@ -1817,12 +1817,34 @@ test('code the build bundled and the import never checked stops the import', asy
   const moved = plan(await app(t, { 'app/layout.tsx': layout, 'app/page.tsx': 'export default function Page() { return <p>x</p>; }', 'pages/old.tsx': 'import data from "./data.json"; export default function Old() { return <p>{data.length}</p>; }', 'pages/data.json': '[1]' }));
   assert.deepEqual(moved.blocks, []);
   assert.equal(at(moved, 'src/pages/old.tsx', 'src/pages/data.json'), undefined);
-  const many = (extra) => app(t, { 'parts/lang/en.json': '{}', 'parts/lang/de.json': '{}', 'parts/keys.json': '{}', 'parts/views/a.tsx': 'import Link from "next/link"; export default function A() { return <Link href="/">a</Link>; }', 'parts/menu.tsx': '"use client"; export function Menu({ l }: { l?: string }) { void import(`./lang/${l}.json`); void import(`./views/${l}.tsx`); return <p>x</p>; }', 'app/page.tsx': page, ...extra });
-  const varied = plan(await many({}));
+  const many = (extra) => app(t, { 'parts/lang/en.json': '{}', 'parts/keys.json': '{}', 'parts/views/a.tsx': 'import Link from "next/link"; export default function A() { return <Link href="/">a</Link>; }', 'parts/views/server.ts': 'import fs from "node:fs"; export const key = () => fs.readFileSync("k", "utf8");', 'parts/menu.tsx': '"use client"; export function Menu({ l }: { l?: string }) { void import(`./lang/${l}.json`); void import(`./views/${l}.tsx`); return <p>x</p>; }', 'app/page.tsx': page, ...extra });
+  const root = await many({});
+  const varied = plan(root);
   assert.deepEqual(varied.blocks, []);
-  assert.equal(at(varied, 'parts/lang/en.json', 'parts/lang/de.json', 'parts/views/a.tsx', 'src/spacepress/link.tsx'), undefined);
+  assert.equal(at(varied, 'parts/lang/en.json'), undefined);
   assert.equal(at(varied, 'parts/keys.json'), 'parts/keys.json');
-  assert.match(reasons(plan(await many({ 'parts/views/b.tsx': 'import fs from "node:fs"; export default () => <p>{fs.readFileSync("k", "utf8")}</p>;' }))), /parts\/views\/b\.tsx:1 browser code reaches this file, which uses node:fs/);
+  // Which of the files a pattern may name the build loads, only the build says. Those are browser code from then on.
+  assert.deepEqual(strangers(varied, '/stage', '/stage/parts/lang/en.json\n/stage/parts/views/a.tsx').follow, ['parts/views/a.tsx']);
+  const again = (root, ...names) => plan(root, undefined, undefined, undefined, undefined, undefined, new Set(names));
+  const followed = again(root, 'parts/views/a.tsx');
+  assert.deepEqual(followed.blocks, []);
+  assert.equal(at(followed, 'parts/views/a.tsx', 'src/spacepress/link.tsx'), undefined);
+  const wide = await many({ 'parts/menu.tsx': '"use client"; export function Menu({ l }: { l?: string }) { void import(`./views/${l}.ts`); void import.meta.glob(["./lang/*.json", "!./lang/x.json"]); return <p>x</p>; }' });
+  assert.deepEqual(plan(wide).blocks, []);
+  assert.equal(at(plan(wide), 'parts/lang/en.json'), undefined);
+  assert.match(reasons(again(wide, 'parts/views/server.ts')), /parts\/views\/server\.ts:1 browser code reaches this file, which uses node:fs/);
+  // A page that moves would look for the file in another folder. Its loader stays on the server, so that one doesn't count.
+  const paged = (body) => app(t, { 'pages/lang/en.json': '{}', 'pages/old.tsx': body });
+  assert.match(reasons(plan(await paged('export default function Old({ l }: any) { void import(`./lang/${l}.json`); return <p>x</p>; }'))), /pages\/old\.tsx:1 this works out which file to load/);
+  assert.doesNotMatch(reasons(plan(await paged('export default function Old() { return <p>x</p>; } export async function getStaticProps({ locale }: any) { return { props: { a: (await import(`./lang/${locale}.json`)).default } }; }'))), /this works out which file to load|browser code/);
+  // CommonJS files are code too.
+  const common = (text) => app(t, { 'lib/db.cjs': text, 'parts/menu.tsx': '"use client"; import db from "../lib/db.cjs"; export function Menu() { return <p>{String(db)}</p>; }', 'app/page.tsx': page });
+  const plain = plan(await common('module.exports = 1;'));
+  assert.deepEqual(plain.blocks, []);
+  assert.equal(at(plain, 'lib/db.cjs'), undefined);
+  assert.match(reasons(plan(await common('module.exports = require("node:fs");'))), /lib\/db\.cjs:1 browser code loads this with require\(\)/);
+  const secret = plan(await common('module.exports = process.env.SECRET_KEY;'));
+  assert.doesNotMatch(secret.files.get('lib/db.cjs'), /SECRET_KEY/);
   // The import writes this browser code itself.
   const active = plan(await app(t, { 'src/routes/__root.tsx': 'import { createRootRoute, HeadContent, Link, Outlet, Scripts } from "@tanstack/react-router"; export const Route = createRootRoute({ component: Root }); function Root() { return <html><head><HeadContent /></head><body><Link to="/" activeProps={{ className: "font-bold" }}>Home</Link><Outlet /><Scripts /></body></html>; }', 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, start));
   assert.deepEqual(active.blocks, []);

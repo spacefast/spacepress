@@ -180,7 +180,7 @@ export class Project {
     return (name) => local?.has(name) ? undefined : outer(name);
   }
 
-  /** The files a bundler loads for `import(`./lang/${name}.json`)` or `import.meta.glob("./lang/*.json")`. */
+  /** The files `import(`./lang/${name}.json`)` or `import.meta.glob("./lang/*.json")` may name. The build knows which it loads. */
   matching(file, pattern) {
     const from = pattern.startsWith('/') ? pattern.slice(1) : posix.join(posix.dirname(file), pattern);
     const test = new RegExp(`^${from.replace(/[.+^$()|[\]\\?]/g, '\\$&').replace(/\{([^{}]*)\}/g, (_, any) => `(?:${any.replaceAll(',', '|')})`).replace(/\*\*\/|\*+/g, (star) => star === '**/' ? '(?:.*/)?' : '[^/]*')}$`);
@@ -234,7 +234,10 @@ export class Project {
         if (/^[a-z]/.test(node.openingElement.name.name ?? '') && node.openingElement.attributes.some((item) => /^on[A-Z]/.test(item.name?.name ?? ''))) handlers = true;
         if (attribute(node, 'ref')) handlers = true;
       } else if (node.type === 'JSXFragment') jsx = true;
-      else if (node.type === 'CallExpression' && node.callee.type !== 'Import') {
+      else if (node.type === 'CallExpression' && node.callee.property?.name === 'glob' && node.callee.object?.type === 'MetaProperty') {
+        const [first] = node.arguments;
+        for (const item of first?.type === 'ArrayExpression' ? first.elements : [first]) if (item?.type === 'StringLiteral' && !item.value.startsWith('!')) patterns.push(item.value);
+      } else if (node.type === 'CallExpression' && node.callee.type !== 'Import') {
         const name = node.callee.name ?? (node.callee.object?.name === 'React' ? node.callee.property.name : '');
         if (/^use[A-Z]/.test(name ?? '')) hooks = true;
         if (name === 'createContext') context = true;
@@ -242,9 +245,6 @@ export class Project {
         const source = node.source ?? node.arguments?.[0];
         const text = source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.type === 'StringLiteral' ? source.value : undefined;
         if (text !== undefined) imports.push({ dynamic: source, source: text, target: this.resolve(file, text), typeOnly: false, names: ['*'] }); else { unknown.push(node); if (source?.type === 'TemplateLiteral' && /^\.{1,2}\//.test(source.quasis[0].value.cooked)) patterns.push(source.quasis.map((part) => part.value.cooked).join('*')); }
-      } else if (node.type === 'CallExpression' && node.callee.property?.name === 'glob' && node.callee.object?.type === 'MetaProperty') {
-        const [first] = node.arguments;
-        for (const item of first?.type === 'ArrayExpression' ? first.elements : [first]) if (item?.type === 'StringLiteral' && !item.value.startsWith('!')) patterns.push(item.value);
       } else if (node.type === 'ClassDeclaration' && /Component$/.test(node.superClass?.name ?? node.superClass?.property?.name ?? '')) hooks = true;
     });
     const directives = program.directives.map((item) => item.value.value);
@@ -255,6 +255,8 @@ export class Project {
 export const slug = (text) => text.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
 export const fontClasses = (name, variable) => ({ className: `font-${slug(name)}`, variable: variable ? `font-${slug(name)}-variable` : '' });
 export const isScript = (file) => SCRIPT.some((ext) => file.endsWith(ext));
+/** What a bundler runs: a script, or a CommonJS file, which has to be named with its extension. */
+export const isCode = (file) => isScript(file) || /\.c[jt]s$/.test(file);
 /** An image Next.js imports as `{ src, width, height }`. */
 export const isImage = (file) => /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i.test(file);
 export const isStyle = (file) => /\.(css|scss|sass|less)$/.test(file);

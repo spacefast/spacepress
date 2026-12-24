@@ -25,12 +25,42 @@ export const releases: Release[] = [
       {
         topic: "Next.js and TanStack Start",
         href: "/docs/getting-started/installation#import-a-nextjs-or-tanstack-start-app",
-        text: "Run `npx create-spacepress@latest --import` in an app’s folder to convert it in place. The command checks the result in a temporary copy first, and lists each file it can’t convert without changing your project.",
+        text: "Run `npx create-spacepress@latest --import` in an app’s folder to convert it in place. The command checks the result in a temporary copy first, and lists each file it can’t convert without changing your project. A login or address rule in nginx or at your host doesn’t come along, so set it up again before you publish.",
       },
       {
         topic: "Pages behind a layout",
         href: "/docs/core/pages-and-islands#protect-a-private-page",
         text: "Upgrade and rebuild if a layout checks `user` to redirect or leave out `children`. Markdown copies, `<Live>` regions and `/llms.txt` now follow the layout too, and a `page.md` below it is stored as a private WordPress page.",
+      },
+      {
+        topic: "Read rules",
+        href: "/docs/core/queries-and-access#declarative-access-rules",
+        text: "Upgrade if a collection has a `read` rule. The rule now also covers WordPress’s own pages, lists, search, feeds, embeds and REST API, so visitors may find fewer records there. Theme and plugin code that lists posts while a page renders sees the visitor’s records.",
+      },
+      {
+        topic: "Writing posts and pages",
+        href: "/docs/core/queries-and-access#declarative-access-rules",
+        text: "Upgrade if an app extends both `posts` and `pages`. Creating, publishing, changing or deleting either one now also needs WordPress’s own capability for it, whatever the app’s rule allows. The same goes for restoring one from the trash and deleting one for good, also in apps that extend only one of them. An author, for example, can no longer change pages through the app.",
+      },
+      {
+        topic: "Requests to other services",
+        href: "/docs/core/actions-jobs-routes#background-jobs",
+        text: "Upgrade if server code puts a visitor’s text in a `fetch()` address. `fetch()` now refuses a path with `.` or `..` between slashes, including one your own code writes. Write the path out, and pass values through `encodeURIComponent()`.",
+      },
+      {
+        topic: "Data that refreshes",
+        href: "/docs/getting-started/installation#static-data-after-the-build",
+        text: "Imported Next.js pages keep their `revalidate` and `fallback` settings. The first visit after the time is up gets the saved data and starts one refresh of that page. Nothing runs on a timer.",
+      },
+      {
+        topic: "Page caching",
+        href: "/docs/core/pages-and-islands#page-caching-on-wordpress",
+        text: "Shared caches can keep public WordPress pages again, including on a site with a store. SpacePress purges a page when the records it lists change.",
+      },
+      {
+        topic: "Back and Forward",
+        href: "/docs/core/pages-and-islands#navigate-with-link",
+        text: "React islands keep working after Back and Forward. Reload tabs that were open during the upgrade.",
       },
       {
         topic: "Browser entries",

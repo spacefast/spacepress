@@ -703,7 +703,7 @@ final class MarkdownTwins {
 		if ( \SpacePress\Render\Prebuilt::prerendering() ) {
 			// Rendered for the prebuild, which writes a twin file only from such an answer.
 			$headers['X-SpacePress-Prerendered'] = '1';
-			$headers['Cache-Control']            = 'private, no-store, max-age=0';
+			$headers['Cache-Control']            = \SpacePress\Render\Cache::MARKED;
 		}
 		$signal = self::contentSignal();
 		if ( '' !== $signal ) {
@@ -892,6 +892,9 @@ final class MarkdownTwins {
 		status_header( $status );
 		$policy = $headers['Cache-Control'] ?? null;
 		unset( $headers['Cache-Control'] );
+		if ( isset( $headers['X-SpacePress-Prerendered'] ) ) {
+			$headers[ \SpacePress\Render\Prebuilt::DIGEST ] = hash( 'sha256', $body );
+		}
 		\SpacePress\Render\Cache::guard( $policy, null === $policy ? null : str_starts_with( $policy, 'public' ) );
 		if ( 200 === $status && null === $policy && ! headers_sent() ) {
 			header_remove( 'Expires' );

@@ -409,16 +409,23 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
 /// Set for the programs a build runs: a build one of them starts would wait for its own parent.
 pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
 
-/// The file in the user's cache that a project's builds lock. It is never deleted: two builds could
-/// then hold different files.
-fn build_lock(project: &Path) -> Option<std::fs::File> {
+/// The project's real path and the file in the user's cache that its builds lock. The file is never
+/// deleted: two builds could then hold different files. A cache inside the project gets none: the
+/// file would be published with the app.
+fn build_lock(project: &Path) -> Option<(PathBuf, std::fs::File)> {
     use sha2::{Digest, Sha256};
     let project = project.canonicalize().ok().filter(|project| project.is_dir())?;
     let cache = crate::frontend::user_cache().filter(|cache| cache.is_absolute())?;
     let locks = cache.join("sp/build-locks");
+    // Where the folder is or will be. A missing `..` can't be resolved, so it gets no lock either.
+    let existing = locks.ancestors().find(|dir| dir.exists() || dir.ends_with(".."))?;
+    if existing.canonicalize().ok()?.starts_with(&project) {
+        return None;
+    }
     crate::frontend::private_dir(&locks).ok()?;
     let name = crate::hex(Sha256::digest(project.as_os_str().as_encoded_bytes()));
-    crate::frontend::lock_file(&locks.join(name)).ok()
+    let lock = crate::frontend::lock_file(&locks.join(name)).ok()?;
+    Some((project, lock))
 }
 
 /// One build of a project at a time, by an operating-system lock that ends with the process. Take it
@@ -426,19 +433,17 @@ fn build_lock(project: &Path) -> Option<std::fs::File> {
 /// [`emit_wp_content`]'s own locks still refuse a second build. `dev` accepts only the migrations it
 /// knows: none may change while it waits.
 pub(super) fn wait_for_builds(project: &Path, dev: bool) -> Result<Option<std::fs::File>, String> {
-    let Some(lock) = build_lock(project) else {
+    let Some((locked, lock)) = build_lock(project) else {
         return Ok(None);
     };
     let migrations = || {
         let layout = layout::Layout::from_project(project).ok()?;
         read_migrations(project, &migrations_dir(project, &layout)).ok()
     };
-    let seconds = if std::env::var_os(INSIDE_BUILD).is_some() {
-        0
-    } else {
-        30
-    };
+    let inside_build = std::env::var_os(INSIDE_BUILD).is_some_and(|v| v == "1");
+    let seconds = if inside_build { 0 } else { 30 };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut waited = false;
     let mut before = None;
     while let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         if std::time::Instant::now() >= deadline {
@@ -447,13 +452,22 @@ pub(super) fn wait_for_builds(project: &Path, dev: bool) -> Result<Option<std::f
                 project.display()
             ));
         }
-        if before.is_none() {
-            before = Some(dev.then(migrations));
+        if !waited {
+            waited = true;
+            if dev {
+                before = migrations();
+            }
             eprintln!("waiting up to 30 seconds for another spacepress build");
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    if before.flatten().is_some_and(|before| before != migrations()) {
+    if waited && project.canonicalize().ok() != Some(locked) {
+        return Err(format!(
+            "{} was moved or replaced while this build waited. Run it again",
+            project.display()
+        ));
+    }
+    if waited && dev && before != migrations() {
         return Err("the migrations changed while this build waited. Inspect them, then restart once with --allow-destructive to apply deliberately".into());
     }
     Ok(Some(lock))

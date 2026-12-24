@@ -221,6 +221,15 @@ test('lifecycle commands use the site list for missing registrations and leave W
     assert.equal(stderr.split(notice).length, 2, stderr);
     assert.match(stderr.slice(notice.length), /Failed \(1\): build\nfirst\nlast\n/);
   }
+  // A long error arrives whole. Only its start is searched for the wait, not all of it on each chunk.
+  const long = 'error: a diagnostic\n'.repeat(25_000) + notice + 'last\n';
+  await writeFile(join(root, 'long'), long);
+  await writeFile(join(root, 'build'), `
+    process.stderr.write(require('node:fs').readFileSync(${JSON.stringify(join(root, 'long'))}));
+    process.exitCode = 1;
+  `);
+  const failed = run(['start', process.execPath, output, '8787', '--no-watch']).stderr;
+  assert.ok(failed.includes(`Failed (1): build\n${long}`), `${failed.length} characters: ${failed.slice(0, 200)}`);
   await writeFile(join(root, 'build'), '');
   const start = (url, version) => run(['start', process.execPath, output, '8787', '--no-watch'], { SP_TEST_RUNNING: running, SP_TEST_URL: url, SP_TEST_WP: version });
   assert.match(start().stderr, /Invalid URL/);

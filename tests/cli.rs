@@ -4385,6 +4385,61 @@ fn a_build_without_a_writable_cache_goes_on() {
     );
 }
 
+/// A cache inside the project, also through a symlink, gets no lock file: it would be read as a
+/// migration or published with the app.
+#[cfg(unix)]
+#[test]
+fn a_cache_inside_the_project_gets_no_lock_file() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let public = project.join("public");
+    std::fs::create_dir_all(&public).unwrap();
+    symlink(&public, tmp.path().join("link")).unwrap();
+    std::fs::create_dir(tmp.path().join("outside")).unwrap();
+    symlink(&public, tmp.path().join("outside/sp")).unwrap();
+    for cache in [
+        project.join("sp/_generated/migrations"),
+        public.join("cache"),
+        tmp.path().join("link"),
+        tmp.path().join("outside"),
+        tmp.path().join("missing/../my app/public"),
+    ] {
+        let mut command = first();
+        command.arg("build").arg(&project).env("XDG_CACHE_HOME", &cache);
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}: {}", cache.display(), text(&out.stderr));
+        // A ZIP holds the names of its files as they are.
+        let name = b"build-locks";
+        for (path, bytes) in tree(&project) {
+            let found = path.contains("build-locks") || bytes.windows(name.len()).any(|w| w == name);
+            assert!(!found, "{}: {path}", cache.display());
+        }
+    }
+}
+
+/// A build locks one project. When its path leads to another one after the wait, it publishes neither.
+#[cfg(unix)]
+#[test]
+fn a_build_that_waited_does_not_publish_another_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [project, other] = ["one", "two"].map(|name| {
+        std::fs::create_dir(tmp.path().join(name)).unwrap();
+        scaffold(&tmp.path().join(name))
+    });
+    let before = tree(&other);
+    let output = tmp.path().join("output");
+    let args = [OsStr::new("--out"), output.as_os_str()];
+    let out = build_after_waiting(&project, &args, || {
+        std::fs::rename(&project, tmp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&other, &project).unwrap();
+    });
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("Run it again"), "{}", text(&out.stderr));
+    assert!(tree(&other) == before, "the other project was written");
+    assert!(!output.exists());
+}
+
 /// Two first builds at once both succeed, and the project gets one migration.
 #[cfg(unix)]
 #[test]

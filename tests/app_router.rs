@@ -11002,7 +11002,12 @@ fn native_wordpress_pages_render_inside_react_layouts() {
         bare_seen["native_slug"]["cache"],
         "public, max-age=0, s-maxage=300, must-revalidate"
     );
-    for private in ["native_other_query", "native_viewer_cookie", "native_opted_out", "native_opted_out_late"] {
+    for private in [
+        "native_other_query",
+        "native_viewer_cookie",
+        "native_opted_out",
+        "native_opted_out_late",
+    ] {
         assert_eq!(bare_seen[private], "private, no-store, max-age=0", "{private}");
     }
     for private in ["protected", "wrong_password", "unlocked"] {

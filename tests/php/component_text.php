@@ -61,7 +61,7 @@ $editor = get_current_user_id();
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that opts out', $route( '/plain/' ), null );
-eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
+eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', 'app/tags/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, 'components/tags.tsx', $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -629,6 +629,15 @@ EditableTsx::ensure_post( $route( '/mixed/' ) );
 $block                       = parse_blocks( get_post( $mixed )->post_content )[0];
 $block['attrs']['heading_1'] = 'Page from PHP';
 eq( 'A PHP editor saves the page and keeps that text', array( $rest( 'POST', "sp-tsx-pages/$mixed", array( 'content' => serialize_block( $block ) ) )->get_status(), $live( $own, 'text_2' ), str_contains( $visit( '/mixed/' ), '<h1>Page from PHP</h1>' ) ), array( 200, 'edited accent', true ) );
+// A component that uses a prop as a key gets it without a mark.
+$signs = $open( '/signs/' );
+$html  = $preview( $signs, parse_blocks( $read( $signs )['content']['raw'] )[0]['attrs'] );
+check( 'A page without any component text shows, with its other texts marked', str_contains( $html, '<i>7</i>' ) && 1 === preg_match( '~<h1>\x{2063}~u', $html ), $html );
+$many  = $open( '/tags/' );
+$attrs = parse_blocks( $read( $many )['content']['raw'] )[0]['attrs'];
+$html  = $preview( $many, $attrs );
+check( 'So does one with it', str_contains( $html, '<i>7</i>' ) && 1 === preg_match( '~<h1>\x{2063}~u', $html ) && 1 === preg_match( '~<p>\x{2063}[^<]*\x{2062}Tag text 0~u', $html ), $html );
+check( 'Many texts of which some are tested leave no prop out', in_array( 'Tags lede', $attrs, true ) && in_array( 'Tags title', $attrs, true ) && in_array( 'Tag text 0', $attrs, true ) && ! in_array( 'sale', $attrs, true ), $attrs );
 $secret = $name( $own, 'text_3' );
 eq( 'Text that is left out cannot be written', array( $page_save( $mixed, $read( $mixed ), array( $secret => 'Planted' ) )->get_status(), $live( $own, 'text_3' ) ), array( 422, null ) );
 $site->actAs( 'admin' );

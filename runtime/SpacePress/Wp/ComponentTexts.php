@@ -303,12 +303,17 @@ trait ComponentTexts {
 		if ( null !== $next && ( null === $same || Blocks::unmark( $next ) === $same ) ) {
 			$html  = $next;
 			$marks = $texts;
-		} else {
-			self::add_marks( $render, $same, self::halves( $texts ), $marks, $html, $left );
+			$texts = array();
 		}
-		self::add_marks( $render, $plain, array_filter( array( array_filter( $specs, $prop ) ) ), $marks, $html, $left );
-		// Last, the page's own props, only for their place on it.
-		$tested = self::add_marks( $render, $plain, array_filter( array( array_filter( $page['fields'], static fn ( array $field ): bool => ! $text( $field ) ) ) ), $marks, $html, $left );
+		$tested = array();
+		if ( null === $same ) {
+			self::add_marks( $render, null, self::halves( $texts ), $marks, $html, $left );
+		} else {
+			// The props first: untested ones take one render, and a search through many texts takes them all.
+			$tested = self::add_marks( $render, $same, array_filter( array( array_filter( $specs, $prop ), ...self::halves( $texts ) ) ), $marks, $html, $left );
+			// Last, the page's own props, only for their place on it.
+			$tested += self::add_marks( $render, $same, array_filter( array( array_filter( $page['fields'], static fn ( array $field ): bool => ! $text( $field ) ) ) ), $marks, $html, $left );
+		}
 		$shown  = array();
 		$filled = array();
 		foreach ( array_intersect_key( $fields, $evaluated, $marks ) as $name => [ $file, $key, $field ] ) {
@@ -339,7 +344,7 @@ trait ComponentTexts {
 			'values'   => $values,
 			'sections' => self::sections_of( $html, $values + $page['fields'] ),
 			'held'     => array_values( array_unique( array_map( static fn ( string $name ): string => $fields[ $name ][0], array_keys( $held ) ) ) ),
-			'tested'   => $tested,
+			'tested'   => array_intersect_key( $tested, $page['fields'] ),
 		);
 	}
 

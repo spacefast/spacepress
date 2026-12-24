@@ -210,11 +210,6 @@ final class EditableTsx {
 		$seen   = array_intersect_key( $known, $shown['values'] );
 		$texts  = array_intersect_key( $texts, $seen );
 		$fields = array_diff_key( $page['fields'], $shown['tested'] ) + array_map( static fn ( array $at ): array => $at[2], array_filter( $seen, static fn ( array $at ): bool => $self->provisioned( $at[0] ) ) );
-		$plain  = static fn ( array $field ): bool => empty( $field['added'] ) && ( empty( $field['prop'] ) || ! isset( $field['on'] ) );
-		$known  = array_filter( $fields, $plain );
-		if ( $known === $fields ) {
-			return self::render_with( $route, $attrs, $fields, $texts );
-		}
 		$render = static function ( array $marks ) use ( $route, $attrs, $texts ): ?string {
 			try {
 				return self::render_with( $route, $attrs, $marks, $texts );
@@ -222,27 +217,26 @@ final class EditableTsx {
 				return null;
 			}
 		};
-		$html   = $render( $fields );
-		$plain  = $render( $known );
+		$plain  = $render( array() );
 		if ( null === $plain ) {
 			// A failure of the page itself is thrown here.
-			return $html ?? self::render_with( $route, $attrs, array(), $texts );
+			return self::render_with( $route, $attrs, array(), $texts );
 		}
-		$same = Blocks::unmark( $plain );
 		// A component can test a prop (`label === "sale"`) or use it as a key (`ICONS[label]`), which a
-		// marked value never matches. Show only those without marks. On a page that differs with every
-		// render nothing tells which they are.
-		if ( null !== $html && Blocks::unmark( $html ) === $same ) {
+		// marked value never matches. Show only those without marks.
+		$html = $render( $fields );
+		if ( null !== $html && Blocks::unmark( $html ) === $plain ) {
 			return $html;
 		}
-		$again = $render( $known );
-		if ( null === $again || Blocks::unmark( $again ) !== $same ) {
-			return $plain;
+		$known = array_filter( $fields, static fn ( array $field ): bool => empty( $field['added'] ) && ( empty( $field['prop'] ) || ! isset( $field['on'] ) ) );
+		if ( $render( array() ) !== $plain ) {
+			// On a page that differs with every render nothing tells which they are.
+			return $render( $known ) ?? $plain;
 		}
 		$left  = self::MARK_RENDERS;
-		$marks = $known;
+		$marks = array();
 		$html  = $plain;
-		self::add_marks( $render, $same, self::halves( array_diff_key( $fields, $known ) ), $marks, $html, $left );
+		self::add_marks( $render, $plain, array_filter( array( $known, array_diff_key( $fields, $known ) ) ), $marks, $html, $left );
 
 		return $html;
 	}

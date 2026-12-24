@@ -2829,47 +2829,25 @@ impl ReadWalk<'_> {
     }
 }
 
-/// [`shared_file`], with a number when files loaded before this one, or one in the project, have the same name.
+/// The name of a file's shared store: its path in the project. A package can be installed above the project, where a
+/// path holds the build machine's folders. Then it is the package's own name for the file, with a hash of the way
+/// from the project to it: that way differs for any two copies, and is the same wherever the whole tree is built.
 fn shared_name(program: &crate::loader::Program, path: &std::path::Path) -> String {
-    let file = shared_file(program, path);
-    if path.starts_with(&program.root) {
-        return file;
-    }
-    let own = program.modules.iter().position(|m| m.path == path);
-    let taken = program.modules.iter().enumerate().filter(|(at, m)| {
-        m.path != path
-            && (Some(*at) < own || m.path.starts_with(&program.root))
-            && m.is_browser_component()
-            && shared_file(program, &m.path) == file
-    });
-    match taken.count() {
-        0 => file,
-        n => format!("{file}#{}", n + 1),
-    }
-}
-
-/// The name a file has in its shared store: its path in the project. A package can be installed above the project,
-/// where the path from there holds the build machine's folders. Then it is the path from the first `node_modules`
-/// below the folder both are in, which differs for two copies of one package, or else the package's own name.
-fn shared_file(program: &crate::loader::Program, path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
     let slashes = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
     if let Ok(file) = path.strip_prefix(&program.root) {
         return slashes(file);
     }
-    let above = program
+    let (up, down) = program
         .root
         .ancestors()
-        .find_map(|dir| path.strip_prefix(dir).ok())
-        .unwrap_or(path);
-    let installed: std::path::PathBuf = above
-        .components()
-        .skip_while(|part| part.as_os_str() != "node_modules")
-        .collect();
-    if installed.components().next().is_some() {
-        return slashes(&installed);
-    }
-    crate::plugins::package_path(program, path)
-        .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        .enumerate()
+        .find_map(|(up, dir)| Some((up, path.strip_prefix(dir).ok()?)))
+        .unwrap_or((0, path));
+    let name = crate::plugins::package_path(program, path)
+        .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let way = crate::hex(Sha256::digest(format!("{up}/{}", slashes(down))));
+    format!("{name}#{}", &way[..12])
 }
 
 /// Every name a binding pattern declares.

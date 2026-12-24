@@ -603,6 +603,13 @@
       "guidance": "String.fromCharCode(...codes) (each ToUint16, one UTF-16 code unit, so surrogate pairs combine) and String.fromCodePoint(...points) (RangeError outside 0..0x10FFFF or for a fraction) compile in typed TypeScript, imported JavaScript and configuration evaluation. Evidence: tests/differential/language/char-codes.ts."
     },
     {
+      "id": "regexp-utf16-units",
+      "status": "supported",
+      "evidence": "tests/compiler_contracts.rs",
+      "test": "language_constructs_match_node_through_generated_php",
+      "guidance": "Regular expressions without the u flag match UTF-16 units, as in JavaScript: on text with emoji, `.` and `[^a-z]` take half a surrogate pair, and patterns can hold emoji and `\\ud83d` escapes. A string can't hold half a pair, so a match or replacement that leaves one reads as U+FFFD. `test`, `exec`, `match`, `replace` and `split` compile in typed code and imported JavaScript, with `RegExpExecArray` and `RegExpMatchArray` as types. `String.prototype.normalize` takes NFC, NFD, NFKC and NFKD. Evidence: tests/differential/language/regexp-units.ts."
+    },
+    {
       "id": "lone-surrogate-char-code",
       "status": "refused",
       "code": "F2001",

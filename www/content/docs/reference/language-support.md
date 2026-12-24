@@ -388,6 +388,12 @@ A non-generic type alias may refer to itself through an object field, array elem
 
 [Test `recursive_aliases_and_discriminated_unions`](https://github.com/spacefast/spacepress/blob/main/tests/compiler.rs)
 
+### regexp-utf16-units
+
+Regular expressions without the u flag match UTF-16 units, as in JavaScript: on text with emoji, `.` and `[^a-z]` take half a surrogate pair, and patterns can hold emoji and `\ud83d` escapes. A string can't hold half a pair, so a match or replacement that leaves one reads as U+FFFD. `test`, `exec`, `match`, `replace` and `split` compile in typed code and imported JavaScript, with `RegExpExecArray` and `RegExpMatchArray` as types. `String.prototype.normalize` takes NFC, NFD, NFKC and NFKD. Evidence: tests/differential/language/regexp-units.ts.
+
+[Test `language_constructs_match_node_through_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
+
 ### response-streams
 
 Response.body exposes a WHATWG ReadableStream fed incrementally from libcurl's write callback (capped at 1 MiB in HTTP handlers, 16 MiB in jobs). text(), json(), arrayBuffer(), bytes() and blob() consume the body asynchronously.

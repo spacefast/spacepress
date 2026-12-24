@@ -358,6 +358,8 @@ impl Compiler<'_, '_> {
                     ("Intl.Collator", []) => Ty::Intl(crate::types::IntlKind::Collator),
                     ("Intl.PluralRules", []) => Ty::Intl(crate::types::IntlKind::PluralRules),
                     ("RegExp", []) => Ty::Regex,
+                    // What `match` and `exec` answer with here: a list of strings.
+                    ("RegExpExecArray" | "RegExpMatchArray", []) => types::regex_match(),
                     ("AbortController", []) => Ty::AbortController,
                     ("AbortSignal", []) => Ty::AbortSignal,
                     ("URL", []) => Ty::Url,

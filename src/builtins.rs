@@ -377,6 +377,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("string", &["substring"], overload("start?: number, end?: number", None, arity(0, 2), arity(0, 2))),
     ("string", &["padStart", "padEnd"], overload("target: number, fill?: string", None, arity(1, 2), arity(1, 2))),
     ("string", &["charAt"], overload("index?: number", None, arity(0, 1), arity(0, 1))),
+    ("string", &["normalize"], overload("form?: \"NFC\" | \"NFD\" | \"NFKC\" | \"NFKD\"", None, arity(0, 1), arity(0, 1))),
     ("string", &["at"], overload("index: number", None, arity(1, 1), arity(0, 1))),
     ("string", &["charCodeAt"], overload("index?: number", None, None, arity(0, 1))),
     ("string", &["match"], overload("pattern: RegExp", None, arity(1, 1), arity(0, 1))),
@@ -430,7 +431,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("date", &["toLocaleString", "toLocaleDateString", "toLocaleTimeString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("array", &["toLocaleString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("regex", &["test"], overload("text: string", None, arity(1, 1), arity(0, 1))),
-    ("regex", &["exec"], overload("text: string", None, None, arity(0, 1))),
+    ("regex", &["exec"], overload("text: string", None, arity(1, 1), arity(0, 1))),
     ("set", &["has"], overload("value: unknown", arity(1, 1), arity(1, 1), arity(0, VARIADIC))),
     ("set", &["add", "delete"], overload("value: unknown", None, arity(1, 1), arity(0, 1))),
     ("map", &["get", "has"], overload("key: unknown", arity(1, 1), arity(1, 1), arity(0, 1))),
@@ -477,7 +478,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("function", &["valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
 
     ("array", &["copyWithin", "reduceRight", "toSpliced", "with"], overload("unimplemented native methods are refused", None, None, None)),
-    ("string", &["anchor", "big", "blink", "bold", "codePointAt", "fontcolor", "fontsize", "fixed", "isWellFormed", "italics", "link", "matchAll", "normalize", "search", "small", "strike", "sub", "substr", "sup", "toWellFormed", "trimLeft", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase"], overload("unimplemented native methods are refused", None, None, None)),
+    ("string", &["anchor", "big", "blink", "bold", "codePointAt", "fontcolor", "fontsize", "fixed", "isWellFormed", "italics", "link", "matchAll", "search", "small", "strike", "sub", "substr", "sup", "toWellFormed", "trimLeft", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase"], overload("unimplemented native methods are refused", None, None, None)),
     ("number", &["toExponential", "toPrecision"], overload("unimplemented native methods are refused", None, None, None)),
     ("regex", &["compile"], overload("unimplemented native methods are refused", None, None, None)),
     ("date", &["toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
@@ -889,10 +890,6 @@ pub fn check_regex_literals(args: &[crate::ir::ArrEl], span: Span) -> Result<(),
 
 /// Refuse engine-specific capture retention rather than emulate a regex engine.
 pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
-    if !flags.contains('u') && pattern.chars().any(|c| u32::from(c) > 0xffff) {
-        return Err(Diag::new(span, "astral regex literals require Unicode mode")
-            .help("add the u flag so each pattern atom is a Unicode code point"));
-    }
     let bytes = pattern.as_bytes();
     let mut stack = Vec::new();
     let mut captures = 0;
@@ -926,11 +923,7 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                     if let Some(cp) = hex.and_then(|hex| u32::from_str_radix(hex, 16).ok())
                         && (0xd800..=0xdfff).contains(&cp)
                     {
-                        if !flags.contains('u') {
-                            return Err(Diag::new(span, "surrogate regex escapes require Unicode mode")
-                                .help("add the u flag or use a Unicode scalar character"));
-                        }
-                        if in_class {
+                        if in_class && flags.contains('u') {
                             let paired = !braced
                                 && cp <= 0xdbff
                                 && pattern.get(i + 6..i + 8) == Some("\\u")

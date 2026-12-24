@@ -3601,12 +3601,8 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
         "'b'.replace(/(?:a*|b)*/, 'X')",
         "'aba'.replace(/(?:a*|b)*/g, 'X')",
         "'b'.replace(/(?:a*|b)?/, 'X')",
-        r"/[\uD800]/.test('?')",
         r"/[^\uD800]/u.test('?')",
         r"/[\u{D800}]/u.test('?')",
-        r"/\uD83D\uDE42?/.test('a')",
-        "/🙂?/.test('a')",
-        r"/[a-\uD83D\uDE42]/.test('\uE000')",
         "'x'.replace(/(a*)?/, 'X')",
         r"'x'.replace(/(a*\b)?/, 'X')",
         r"'x'.replace(/(\b)?/, 'X')",
@@ -8371,8 +8367,8 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
         ),
         (
             "",
-            "'a'.normalize()",
-            "`string.normalize` isn't supported in compiled TypeScript",
+            "'a'.isWellFormed()",
+            "`string.isWellFormed` isn't supported in compiled TypeScript",
             "unimplemented native methods are refused",
         ),
         (

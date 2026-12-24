@@ -1047,8 +1047,8 @@ final class Js {
 		return self::ascii( $s ) ? strlen( $s ) : intdiv( strlen( self::units( $s ) ), 2 );
 	}
 
-	/** Map a positive UTF-16 position to bytes, reporting positions inside a surrogate pair. */
-	public static function byte_offset( string $s, int|float $index, bool &$between ): ?int {
+	/** Map a positive UTF-16 position to bytes. One inside a surrogate pair is the pair's start. */
+	public static function byte_offset( string $s, int|float $index ): ?int {
 		if ( $index > strlen( $s ) ) {
 			return null;
 		}
@@ -1061,8 +1061,7 @@ final class Js {
 			return null;
 		}
 		if ( isset( $units[ $end + 1 ] ) && 0xDC === ( ord( $units[ $end + 1 ] ) & 0xFC ) ) {
-			$between = true;
-			$end    -= 2;
+			$end -= 2;
 		}
 		return strlen( self::fromUnits( substr( $units, 0, $end ) ) );
 	}
@@ -1184,12 +1183,10 @@ final class Js {
 
 			return new JsArray( array_slice( $parts, 0, $lim ) );
 		}
-		if ( ! str_contains( $sep->flags, 'u' ) && preg_match( '/[\\x{10000}-\\x{10FFFF}]/u', $s ) === 1 ) {
-			throw new JsError( 'RegExp split on astral text requires the u flag', 'RangeError' );
-		}
 		if ( '' === $s ) {
 			return new JsArray( $sep->matchAt( $s, 0 ) !== null ? array() : array( $s ) );
 		}
+		$s    = $sep->subject( $s );
 		$out  = array();
 		$size = strlen( $s );
 		$p    = 0;
@@ -1204,19 +1201,19 @@ final class Js {
 				$q = $start + self::charLenAt( $s, $start );
 				continue;
 			}
-			$out[] = substr( $s, $p, $start - $p );
+			$out[] = $sep->text( substr( $s, $p, $start - $p ) );
 			if ( count( $out ) === $lim ) {
 				return new JsArray( $out );
 			}
 			foreach ( $groups as $g ) {
-				$out[] = $g ?? JsUndefined::Value;
+				$out[] = null === $g ? JsUndefined::Value : $sep->text( $g );
 				if ( count( $out ) === $lim ) {
 					return new JsArray( $out );
 				}
 			}
 			$p = $q = $end; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		}
-		$out[] = substr( $s, $p );
+		$out[] = $sep->text( substr( $s, $p ) );
 
 		return new JsArray( $out );
 	}
@@ -1276,16 +1273,17 @@ final class Js {
 		if ( $pattern instanceof RegExp ) {
 			if ( $pattern->global ) {
 				$pattern->lastIndex = 0; } // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$matches = $pattern->global ? $pattern->matchAll( $s ) : array_filter( array( $pattern->execMatch( $s ) ) );
+			$subject = $pattern->subject( $s );
+			$matches = $pattern->global ? $pattern->matchAll( $subject ) : array_filter( array( $pattern->execMatch( $subject ) ) );
 
-			return self::applyReplacements( $s, $matches, $replacement, $pattern->hasNamedGroups() );
+			return self::applyReplacements( $s, $matches, $replacement, $pattern );
 		}
 		$pos = strpos( $s, $pattern );
 		if ( false === $pos ) {
 			return $s;
 		}
 
-		return self::applyReplacements( $s, array( array( $pos, $pos + strlen( $pattern ), array(), array() ) ), $replacement, false );
+		return self::applyReplacements( $s, array( array( $pos, $pos + strlen( $pattern ), array(), array() ) ), $replacement );
 	}
 
 	public static function replaceAll( string $s, string|RegExp $pattern, string|\Closure $replacement ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -1296,51 +1294,48 @@ final class Js {
 
 			return self::replace( $s, $pattern, $replacement );
 		}
+		// `""` also matches between the two UTF-16 units of a character outside the BMP.
+		if ( '' === $pattern ) {
+			return self::replace( $s, new RegExp( '', 'g' ), $replacement );
+		}
 		$matches = array();
 		$plen    = strlen( $pattern );
-		$size    = strlen( $s );
-		for ( $pos = strpos( $s, $pattern ); false !== $pos; $pos = $next <= $size ? strpos( $s, $pattern, $next ) : false ) {
+		for ( $pos = strpos( $s, $pattern ); false !== $pos; $pos = strpos( $s, $pattern, $pos + $plen ) ) {
 			$matches[] = array( $pos, $pos + $plen, array(), array() );
-			$next      = $pos + ( $plen > 0 ? $plen : self::charLenAt( $s, $pos ) );
-			// `""` also matches between the two UTF-16 units of a character outside the BMP.
-			if ( 0 === $plen && 4 === $next - $pos ) {
-				$matches[] = array( $pos, $pos, array(), array(), true );
-			}
 		}
 
-		return self::applyReplacements( $s, $matches, $replacement, false );
+		return self::applyReplacements( $s, $matches, $replacement );
 	}
 
 	/**
-	 * @param iterable<array{int, int, list<?string>, array<string, ?string>}> $matches byte ranges + captures
+	 * @param iterable<array{int, int, list<?string>, array<string, ?string>}> $matches byte ranges + captures,
+	 *     in $re's subject() when there is a pattern
 	 */
-	private static function applyReplacements( string $s, iterable $matches, string|\Closure $replacement, bool $named ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$out  = '';
-		$last = 0;
-		foreach ( $matches as $match ) {
-			[$start, $end, $groups, $names] = $match;
-			// An empty match between the two halves of a surrogate pair (see RegExp::inside_pair),
-			// one unit past the character's start: anything inserted there splits the pair. A
-			// template's `` $` `` and `$'` would carry a half too.
-			$between = $match[4] ?? false;
-			$matched = substr( $s, $start, $end - $start );
+	private static function applyReplacements( string $s, iterable $matches, string|\Closure $replacement, ?RegExp $re = null ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$subject = $re ? $re->subject( $s ) : $s;
+		$named   = $re && $re->hasNamedGroups();
+		// Halves of an emoji. A callback that gives both back gives the emoji back.
+		$split = $subject !== $s;
+		$part  = static fn ( ?string $value ) => null === $value ? JsUndefined::Value : ( $split ? RegExp::whole( $value, true ) : $value );
+		$out   = '';
+		$last  = 0;
+		foreach ( $matches as [$start, $end, $groups, $names] ) {
 			if ( is_string( $replacement ) ) {
-				$rep = self::expandReplacement( $replacement, $s, $start, $end, $groups, $named ? $names : null, $between );
+				$rep = self::expandReplacement( $split ? RegExp::halves( $replacement, false ) : $replacement, $subject, $start, $end, $groups, $named ? $names : null );
 			} else {
-				$captures = array_map( static fn ( $value ) => $value ?? JsUndefined::Value, $groups );
-				$args     = array( ...$captures, self::length( substr( $s, 0, $start ) ) + ( $between ? 1 : 0 ), $s );
+				$before = substr( $subject, 0, $start );
+				$args   = array( ...array_map( $part, $groups ), $re ? $re->length( $before ) : self::length( $before ), $s );
 				if ( $named ) {
-					$args[] = new JsObject( array_map( static fn ( $value ) => $value ?? JsUndefined::Value, $names ), null, true ); }
-				$rep = self::str( $replacement( $matched, ...$args ) );
+					$args[] = new JsObject( array_map( $part, $names ), null, true ); }
+				$rep = self::str( $replacement( $part( substr( $subject, $start, $end - $start ) ), ...$args ) );
+				$rep = $split ? RegExp::halves( $rep, true ) : $rep;
 			}
-			if ( $between && '' !== $rep ) {
-				self::loneSurrogate();
-			}
-			$out .= substr( $s, $last, $start - $last ) . $rep;
+			$out .= substr( $subject, $last, $start - $last ) . $rep;
 			$last = $end;
 		}
+		$out .= substr( $subject, $last );
 
-		return $out . substr( $s, $last );
+		return $split ? RegExp::whole( $out, false ) : $out;
 	}
 
 	/**
@@ -1349,7 +1344,7 @@ final class Js {
 	 * @param list<?string> $groups
 	 * @param ?array<string, ?string> $names null when the pattern has no named groups
 	 */
-	private static function expandReplacement( string $tpl, string $s, int $start, int $end, array $groups, ?array $names, bool $between = false ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	private static function expandReplacement( string $tpl, string $s, int $start, int $end, array $groups, ?array $names ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! str_contains( $tpl, '$' ) ) {
 			return $tpl;
 		}
@@ -1357,13 +1352,13 @@ final class Js {
 
 		return preg_replace_callback(
 			null === $names ? '/\$(?:[$&`\']|(\d\d?))/' : '/\$(?:[$&`\']|(\d\d?)|<([^>]*)>)/',
-			static function ( array $x ) use ( $s, $start, $end, $groups, $names, $m, $between ): string {
+			static function ( array $x ) use ( $s, $start, $end, $groups, $names, $m ): string {
 				$tok = $x[0];
 				return match ( true ) {
 					'$$' === $tok => '$',
 					'$&' === $tok => substr( $s, $start, $end - $start ),
-					'$`' === $tok => $between ? self::loneSurrogate() : substr( $s, 0, $start ),
-					"\$'" === $tok => $between ? self::loneSurrogate() : substr( $s, $end ),
+					'$`' === $tok => substr( $s, 0, $start ),
+					"\$'" === $tok => substr( $s, $end ),
 					'<' === $tok[1] => $names[ $x[2] ] ?? '',
 					default => self::numberedGroup( $x[1], $groups, $m ),
 				};
@@ -1384,6 +1379,21 @@ final class Js {
 		}
 
 		return '$' . $digits;
+	}
+
+	/** `String.prototype.normalize`. The form is checked as JS does; pure PHP, so it needs no intl extension. */
+	public static function normalize( string $s, mixed $form = JsUndefined::Value ): string {
+		$name  = JsUndefined::Value === $form ? 'NFC' : self::str( $form );
+		$forms = array(
+			'NFC'  => Vendor\Symfony\Polyfill\Intl\Normalizer\Normalizer::NFC,
+			'NFD'  => Vendor\Symfony\Polyfill\Intl\Normalizer\Normalizer::NFD,
+			'NFKC' => Vendor\Symfony\Polyfill\Intl\Normalizer\Normalizer::NFKC,
+			'NFKD' => Vendor\Symfony\Polyfill\Intl\Normalizer\Normalizer::NFKD,
+		);
+		if ( ! isset( $forms[ $name ] ) ) {
+			throw new JsError( 'The normalization form should be one of NFC, NFD, NFKC, NFKD.', 'RangeError' );
+		}
+		return (string) Vendor\Symfony\Polyfill\Intl\Normalizer\Normalizer::normalize( $s, $forms[ $name ] );
 	}
 
 	public static function repeat( string $s, int|float $n ): string {
@@ -1428,8 +1438,9 @@ final class Js {
 		if ( $re->global ) {
 			$re->lastIndex = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$all           = array();
-			foreach ( $re->matchAll( $s ) as [$start, $end] ) {
-				$all[] = substr( $s, $start, $end - $start );
+			$subject       = $re->subject( $s );
+			foreach ( $re->matchAll( $subject ) as [$start, $end] ) {
+				$all[] = $re->text( substr( $subject, $start, $end - $start ) );
 			}
 
 			return array() === $all ? null : new JsArray( $all );
@@ -2968,7 +2979,13 @@ final class Js {
 
 	public static function log( string $level, mixed ...$args ): JsUndefined {
 		$parts = array_map(
-			static fn ( $a ) => is_array( $a ) || ( is_object( $a ) && ! $a instanceof RegExp ) ? ( self::jsonStringify( $a ) ?? 'undefined' ) : self::str( $a ),
+			static fn ( $a ) => match ( true ) {
+				// JSON has no form for an error, and `{}` would hide what went wrong.
+				$a instanceof JsError => $a->jsName . ': ' . $a->getMessage(), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match JsError::$jsName.
+				$a instanceof \Throwable => $a::class . ': ' . $a->getMessage(),
+				is_array( $a ) || ( is_object( $a ) && ! $a instanceof RegExp ) => self::jsonStringify( $a ) ?? 'undefined',
+				default => self::str( $a ),
+			},
 			$args,
 		);
 		error_log( '[spacepress] ' . ( 'log' === $level ? '' : $level . ': ' ) . implode( ' ', $parts ) );

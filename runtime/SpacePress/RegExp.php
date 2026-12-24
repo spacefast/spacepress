@@ -11,11 +11,18 @@ namespace SpacePress;
  * `.`/classes consume whole code points. JS semantics kept explicitly: ASCII-only
  * \d \w \b, JS \s, `.` excluding JS line terminators, `$` only at the very end
  * (without m), `[]`/`[^]`, and backreferences to unset groups matching empty.
+ *
+ * Without the u flag JS matches UTF-16 units, so `.` takes half an emoji. Such a pattern
+ * and its text are matched in a form where each half is a character of its own: the unit
+ * 0xD83D is U+10D83D there. Offsets are offsets into subject(), and text() turns a part
+ * of it back into a string.
  */
 final class RegExp implements \Stringable {
 
 	private const LINE_TERMINATORS = '\n\r\x{2028}\x{2029}';
 	private const WORD             = 'A-Za-z0-9_';
+	/** Added to half of a surrogate pair, which UTF-8 can't hold, to make it a character. */
+	private const HALF = 0x100000;
 
 	public readonly string $source;
 	public readonly string $flags;
@@ -26,18 +33,16 @@ final class RegExp implements \Stringable {
 	public readonly string $pattern;
 	private readonly string $anchoredPattern; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $has_named_capture = false;
-	private bool $non_boundary      = false;
 	private int $groupCount         = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	// translation state
 	private string $src;
+	private readonly string $original;
 	private int $pos;
 	private bool $dotAll; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $multiline;
 	private bool $unicode;
 	private bool $ignore_case;
-	/** These atoms can consume a surrogate half or distinguish it from a UTF-8 stand-in. */
-	private bool $requiresUnicodeOnAstral = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	public function __construct( string $source, string $flags = '' ) {
 		$chars = str_split( $flags );
@@ -55,6 +60,7 @@ final class RegExp implements \Stringable {
 		$order = array_flip( array( 'd', 'g', 'i', 'm', 's', 'u', 'v', 'y' ) );
 		usort( $chars, static fn ( $a, $b ) => $order[ $a ] <=> $order[ $b ] );
 
+		$this->original    = $source;
 		$this->source      = self::escape_source( $source );
 		$this->flags       = implode( '', $chars );
 		$this->global      = in_array( 'g', $chars, true );
@@ -64,11 +70,8 @@ final class RegExp implements \Stringable {
 		$this->unicode     = in_array( 'u', $chars, true );
 		$this->ignore_case = in_array( 'i', $chars, true );
 
-		if ( ! $this->unicode && preg_match( '/[\\x{10000}-\\x{10FFFF}]/u', $source ) === 1 ) {
-			throw new JsError( 'Astral regex literals require Unicode mode; add the u flag', 'SyntaxError' );
-		}
 		$this->check_capture_contract( $source );
-		$this->src             = $source;
+		$this->src             = $this->subject( $source );
 		$this->pos             = 0;
 		$body                  = $this->translate();
 		$this->pattern         = '/' . $body . '/u' . ( in_array( 'i', $chars, true ) ? 'i' : '' );
@@ -88,7 +91,7 @@ final class RegExp implements \Stringable {
 	/** Persist source and observable state; regenerate translation caches when restoring. */
 	public function __serialize(): array {
 		return array(
-			'source'    => $this->src,
+			'source'    => $this->original,
 			'flags'     => $this->flags,
 			'lastIndex' => $this->lastIndex, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		);
@@ -133,45 +136,83 @@ final class RegExp implements \Stringable {
 	}
 
 	public function test( string $s ): bool {
-		return $this->execMatch( $s ) !== null;
+		return $this->execMatch( $this->subject( $s ) ) !== null;
 	}
 
-	/** Stateful RegExpBuiltinExec, shared by test and exec. Empty matches keep lastIndex. */
-	public function execMatch( string $s ): ?array {
+	/** The text this pattern is matched against. */
+	public function subject( string $s ): string {
+		return $this->unicode ? $s : self::halves( $s, false );
+	}
+
+	/** A part of subject() as a string. Half an emoji has no UTF-8 form and prints as U+FFFD, as in a browser. */
+	public function text( string $part ): string {
+		return $this->unicode ? $part : self::whole( $part, false );
+	}
+
+	/** The number of UTF-16 units in a part of subject(). */
+	public function length( string $part ): int {
+		return $this->unicode ? Js::length( $part ) : mb_strlen( $part, 'UTF-8' );
+	}
+
+	/** Splits each character outside the BMP into its two units. `$kept` leaves units a callback was given alone. */
+	public static function halves( string $s, bool $kept ): string {
+		if ( ! preg_match( '/[\xf0-\xf4]/', $s ) ) {
+			return $s;
+		}
+		return preg_replace_callback(
+			'/[\x{10000}-\x{10FFFF}]/u',
+			static function ( array $m ) use ( $kept ): string {
+				$code = mb_ord( $m[0], 'UTF-8' );
+				if ( $kept && $code >= self::HALF + 0xD800 && $code <= self::HALF + 0xDFFF ) {
+					return $m[0];
+				}
+				$code -= 0x10000;
+				return mb_chr( self::HALF + 0xD800 + ( $code >> 10 ), 'UTF-8' ) . mb_chr( self::HALF + 0xDC00 + ( $code & 0x3FF ), 'UTF-8' );
+			},
+			$s
+		) ?? $s;
+	}
+
+	/** Joins the halves again. `$keep` leaves one without its other half as it is, for a callback that may return it. */
+	public static function whole( string $s, bool $keep ): string {
+		if ( ! str_contains( $s, "\xf4" ) ) {
+			return $s;
+		}
+		return preg_replace_callback(
+			'/([\x{10D800}-\x{10DBFF}])([\x{10DC00}-\x{10DFFF}])|[\x{10D800}-\x{10DFFF}]/u',
+			static fn ( array $m ): string => isset( $m[2] )
+				? mb_chr( 0x10000 + ( ( mb_ord( $m[1], 'UTF-8' ) - self::HALF - 0xD800 ) << 10 ) + mb_ord( $m[2], 'UTF-8' ) - self::HALF - 0xDC00, 'UTF-8' )
+				: ( $keep ? $m[0] : "\u{FFFD}" ),
+			$s
+		) ?? $s;
+	}
+
+	/** RegExpBuiltinExec against subject(): reads and writes lastIndex with the g and y flags. */
+	public function execMatch( string $subject ): ?array {
 		$stateful = $this->global || $this->sticky;
 		$index    = $this->lastIndex; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$index    = is_int( $index ) ? $index : Js::toInteger( Js::toNumber( $index ) );
 		$offset   = 0;
-		$between  = false;
 		if ( $stateful && $index > 0 ) {
-			$offset = Js::byte_offset( $s, $index, $between );
+			$offset = $this->offset( $subject, $index );
 			if ( null === $offset ) {
 				$this->lastIndex = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				return null;
 			}
 		}
-		if ( ! $this->unicode && $this->requiresUnicodeOnAstral && preg_match( '/[\x{10000}-\x{10FFFF}]/u', $s ) === 1 ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			throw new JsError( 'This RegExp on astral text requires the u flag', 'RangeError' );
-		}
-		if ( $between && ! $this->unicode ) {
-			$match = $this->inside_pair( $offset );
-			if ( null !== $match || $this->sticky ) {
-				$this->lastIndex = null === $match ? 0 : (int) $index; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- JavaScript state.
-				return $match;
-			}
-			$offset += 4;
-		}
-		$match = $this->matchAt( $s, $offset, $this->sticky );
-		// Only \B can become true inside a pair after failing at its start.
-		if ( $this->non_boundary && ! $this->unicode && ! $this->sticky
-			&& preg_match( '/[\xf0-\xf4]/', $s, $pair, PREG_OFFSET_CAPTURE, $offset )
-			&& $pair[0][1] < ( $match[0] ?? strlen( $s ) ) ) {
-			$match = $this->inside_pair( $pair[0][1] ) ?? $match;
-		}
+		$match = $this->matchAt( $subject, $offset, $this->sticky );
 		if ( $stateful ) {
-			$this->lastIndex = null === $match ? 0 : Js::length( substr( $s, 0, $match[1] ) ) + (int) ( $match[4] ?? false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- JavaScript state.
+			$this->lastIndex = null === $match ? 0 : $this->length( substr( $subject, 0, $match[1] ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		return $match;
+	}
+
+	/** The byte offset of a UTF-16 position, or null past the end. With the u flag, one inside a pair is the pair's start. */
+	private function offset( string $subject, int|float $index ): ?int {
+		if ( $this->unicode ) {
+			return Js::byte_offset( $subject, $index );
+		}
+		return $index > mb_strlen( $subject, 'UTF-8' ) ? null : strlen( mb_substr( $subject, 0, (int) $index, 'UTF-8' ) );
 	}
 
 	public function hasNamedGroups(): bool {
@@ -209,64 +250,25 @@ final class RegExp implements \Stringable {
 	}
 
 	/**
-	 * All matches left to right; empty matches advance one code point, or one UTF-16 unit without
-	 * the u flag, as in JS. Without it, JS also tries the position between a surrogate pair's two
-	 * halves, including where PCRE finds no match at the character's start (see inside_pair()).
+	 * All matches left to right. An empty match advances one character of subject(): one UTF-16
+	 * unit, or one code point with the u flag.
 	 *
-	 * @return list<array{0: int, 1: int, 2: list<?string>, 3: array<string, ?string>, 4?: true}>
+	 * @return list<array{int, int, list<?string>, array<string, ?string>}>
 	 */
-	public function matchAll( string $s ): array {
-		$astral = ! $this->unicode && preg_match( '/[\xf0-\xf4]/', $s );
-		if ( $astral && $this->requiresUnicodeOnAstral ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			throw new JsError( 'Dots, complemented shorthands, character classes, lookarounds and surrogate or astral literals on text outside the Basic Multilingual Plane (an emoji, say) require Unicode mode; add the u flag', 'RangeError' );
-		}
-		$inside = $astral ? $this->inside_pair( 0 ) : null;
+	public function matchAll( string $subject ): array {
 		$out    = array();
 		$offset = 0;
-		$size   = strlen( $s );
+		$size   = strlen( $subject );
 		while ( $offset <= $size ) {
-			$m = $this->matchAt( $s, $offset, $this->sticky );
-			if ( null === $m && $this->sticky ) {
-				break;
-			}
-			if ( null !== $inside && $this->non_boundary ) {
-				$until = $m[0] ?? $size;
-				for ( $scan = $offset; $scan < $until; ++$scan ) {
-					if ( ord( $s[ $scan ] ) >= 0xF0 ) {
-						$out[] = array( $scan, $scan, $inside[2], $inside[3], true );
-					}
-				}
-			}
+			$m = $this->matchAt( $subject, $offset, $this->sticky );
 			if ( null === $m ) {
 				break;
 			}
 			$out[]  = $m;
-			$offset = $m[1];
-			if ( $offset === $m[0] ) {
-				$step = Js::charLenAt( $s, $offset );
-				if ( 4 === $step && ! $this->unicode ) {
-					if ( null !== $inside ) {
-						$out[] = array( $offset, $offset, $inside[2], $inside[3], true );
-					} elseif ( $this->sticky ) {
-						break;
-					}
-				}
-				$offset += $step;
-			}
+			$offset = $m[1] === $m[0] ? $m[1] + Js::charLenAt( $subject, $m[1] ) : $m[1];
 		}
 
 		return $out;
-	}
-
-	/**
-	 * After the astral guard, neither half can be consumed. Only anchors and word
-	 * boundaries can observe them. Two non-word, non-newline scalars outside the
-	 * BMP give the same empty captures at every interior position, without
-	 * colliding with any supported literal. The fifth field adds one UTF-16 unit.
-	 */
-	private function inside_pair( int $pos ): ?array {
-		$m = $this->matchAt( "\u{10000}\u{10000}", 4, true );
-		return null === $m ? null : array( $pos, $pos, $m[2], $m[3], true );
 	}
 
 	private function check_capture_contract( string $source ): void {
@@ -314,8 +316,6 @@ final class RegExp implements \Stringable {
 						throw new JsError( "Group name '{$group[1]}' is not supported", 'SyntaxError' );
 					}
 					$this->has_named_capture = true;
-				} elseif ( $special && ! str_starts_with( $tail, '?:' ) ) {
-					$this->requiresUnicodeOnAstral = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				}
 				$stack[] = array( $captures, $i );
 				if ( ! $special || $named ) {
@@ -377,9 +377,6 @@ final class RegExp implements \Stringable {
 		$len = strlen( $this->src );
 		while ( $this->pos < $len ) {
 			$c = $this->src[ $this->pos++ ];
-			if ( '.' === $c ) {
-				$this->requiresUnicodeOnAstral = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			}
 			$out .= match ( $c ) {
 				'\\' => $this->escape( false ),
 				'[' => $this->char_class(),
@@ -413,9 +410,6 @@ final class RegExp implements \Stringable {
 		if ( $this->pos >= strlen( $this->src ) ) {
 			throw new JsError( 'Trailing regular expression escape', 'SyntaxError' ); }
 		$c = $this->src[ $this->pos++ ];
-		if ( in_array( $c, array( 'D', 'W', 'S' ), true ) ) {
-			$this->requiresUnicodeOnAstral = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		}
 
 		switch ( $c ) {
 			case 'd':
@@ -433,7 +427,6 @@ final class RegExp implements \Stringable {
 			case 'b':
 				return $in_class ? '\x{8}' : '(?:(?<=[' . self::WORD . '])(?![' . self::WORD . '])|(?<![' . self::WORD . '])(?=[' . self::WORD . ']))';
 			case 'B':
-				$this->non_boundary = true;
 				if ( $this->unicode && $in_class ) {
 					throw new JsError( 'Invalid Unicode class escape', 'SyntaxError' ); }
 				return $in_class ? 'B' : '(?:(?<=[' . self::WORD . '])(?=[' . self::WORD . '])|(?<![' . self::WORD . '])(?![' . self::WORD . ']))';
@@ -791,16 +784,14 @@ final class RegExp implements \Stringable {
 		$this->pos += 4;
 		$cp         = hexdec( $m[0] );
 		if ( ! $this->unicode && $cp >= 0xD800 && $cp <= 0xDFFF ) {
-			throw new JsError( 'Surrogate regex escapes require Unicode mode; add the u flag', 'SyntaxError' );
+			return sprintf( '\x{%x}', self::HALF + $cp );
 		}
 		if ( $cp >= 0xD800 && $cp <= 0xDBFF && preg_match( '/\G\\\\u([dD][c-fC-F][0-9A-Fa-f]{2})/A', $this->src, $lo, 0, $this->pos ) ) {
 			$this->pos                    += 6;
 			$cp                            = 0x10000 + ( ( $cp - 0xD800 ) << 10 ) + ( hexdec( $lo[1] ) - 0xDC00 );
-			$this->requiresUnicodeOnAstral = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		} elseif ( $cp >= 0xD800 && $cp <= 0xDFFF ) {
 			if ( $in_class ) {
 				throw new JsError( 'Lone surrogate escapes in regex character classes are not supported', 'SyntaxError' ); }
-			$this->requiresUnicodeOnAstral = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return '(?!)'; // a lone surrogate can never occur in UTF-8 input
 		}
 
@@ -812,90 +803,64 @@ final class RegExp implements \Stringable {
 	 * class, so a class containing them becomes an alternation/lookahead.
 	 */
 	private function char_class(): string {
-		$this->requiresUnicodeOnAstral = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$negated                       = ( $this->src[ $this->pos ] ?? '' ) === '^';
 		if ( $negated ) {
 			++$this->pos;
 		}
-		$body         = '';
-		$has_prev     = false;
-		$prev_is_set  = false;
-		$pending_dash = false;
-		$complements  = array();
-		$len          = strlen( $this->src );
+		$body        = '';
+		$complements = array();
+		/** The member a following hyphen would start a range from, or null after a range. */
+		$from    = null;
+		$is_set  = false;
+		$pending = false;
+		$len     = strlen( $this->src );
 		while ( $this->pos < $len && ']' !== $this->src[ $this->pos ] ) {
-			$c = $this->src[ $this->pos++ ];
+			$c      = $this->src[ $this->pos++ ];
+			$member = $c;
+			$set    = false;
 			if ( '\\' === $c ) {
 				$next   = $this->src[ $this->pos ] ?? '';
-				$is_set = in_array( $next, array( 'd', 'D', 'w', 'W', 's', 'S' ), true )
+				$set    = in_array( $next, array( 'd', 'D', 'w', 'W', 's', 'S' ), true )
 					|| ( $this->unicode && ( 'p' === $next || 'P' === $next ) );
-				$frag   = $this->escape( true );
-				if ( $pending_dash && $is_set ) {
-					throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
-				}
-				if ( $pending_dash ) {
-					$pending_dash = false;
-					$has_prev     = false;
-					$prev_is_set  = false;
-				} else {
-					$has_prev    = true;
-					$prev_is_set = $is_set;
-				}
-				if ( str_starts_with( $frag, "\0" ) ) {
-					$complements[] = array(
-						'D' => '0-9',
-						'W' => self::WORD,
-						'S' => Js::WS,
-					)[ $frag[1] ];
-					continue;
-				}
-				$body .= $frag;
+				$member = $this->escape( true );
 			} elseif ( '-' === $c ) {
 				$is_trailing = $this->pos >= $len || ']' === $this->src[ $this->pos ];
-				if ( ! $has_prev || $is_trailing || $pending_dash ) {
-					$body .= '\\-';
-					if ( $pending_dash ) {
-						$pending_dash = false;
-						$has_prev     = false;
-						$prev_is_set  = false;
-					} else {
-						$has_prev    = true;
-						$prev_is_set = false;
-					}
-				} else {
-					if ( $prev_is_set ) {
+				if ( null !== $from && ! $is_trailing && ! $pending ) {
+					if ( $is_set ) {
 						throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
 					}
-					$pending_dash = true;
-					$body        .= '-';
+					$pending = true;
+					continue;
 				}
+				$member = '\\-';
 			} elseif ( '[' === $c || '/' === $c ) {
-				if ( $pending_dash ) {
-					$pending_dash = false;
-					$has_prev     = false;
-					$prev_is_set  = false;
-				} else {
-					$has_prev    = true;
-					$prev_is_set = false;
-				}
-				$body .= '\\' . $c;
-			} else {
-				if ( ord( $c ) >= 0x80 ) {
-					--$this->pos;
-					$char_len   = Js::charLenAt( $this->src, $this->pos );
-					$c          = substr( $this->src, $this->pos, $char_len );
-					$this->pos += $char_len;
-				}
-				if ( $pending_dash ) {
-					$pending_dash = false;
-					$has_prev     = false;
-					$prev_is_set  = false;
-				} else {
-					$has_prev    = true;
-					$prev_is_set = false;
-				}
-				$body .= $c;
+				$member = '\\' . $c;
+			} elseif ( ord( $c ) >= 0x80 ) {
+				--$this->pos;
+				$char_len   = Js::charLenAt( $this->src, $this->pos );
+				$member     = substr( $this->src, $this->pos, $char_len );
+				$this->pos += $char_len;
 			}
+			if ( $pending ) {
+				if ( $set ) {
+					throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
+				}
+				$body    = substr( $body, 0, -strlen( $from ) ) . $this->class_range( $from, $member );
+				$from    = null;
+				$pending = false;
+				continue;
+			}
+			$from   = $member;
+			$is_set = $set;
+			if ( str_starts_with( $member, "\0" ) ) {
+				$complements[] = array(
+					'D' => '0-9',
+					'W' => self::WORD,
+					'S' => Js::WS,
+				)[ $member[1] ];
+				continue;
+			}
+			$body .= $member;
 		}
 		if ( $this->pos >= $len ) {
 			throw new JsError( "Invalid regular expression: /{$this->src}/: Unterminated character class", 'SyntaxError' );
@@ -923,5 +888,43 @@ final class RegExp implements \Stringable {
 		}
 
 		return '(?:' . $out . '(?s:.))';
+	}
+
+	/** `a-z` in a class. Without the u flag, one that spans the surrogates takes their stand-ins too. */
+	private function class_range( string $from, string $to ): string {
+		$first = $this->unit( $from );
+		$last  = $this->unit( $to );
+		if ( $this->unicode || $last < 0xD800 || $first > 0xDFFF ) {
+			return "$from-$to";
+		}
+		if ( $first > $last ) {
+			throw new JsError( "Invalid regular expression: /{$this->original}/: Range out of order in character class", 'SyntaxError' );
+		}
+		$out = '';
+		foreach ( array( array( 0, 0xD7FF, 0 ), array( 0xD800, 0xDFFF, self::HALF ), array( 0xE000, 0xFFFF, 0 ) ) as [$low, $high, $shift] ) {
+			$low  = max( $low, $first );
+			$high = min( $high, $last );
+			if ( $low <= $high ) {
+				$out .= sprintf( '\x{%x}-\x{%x}', $low + $shift, $high + $shift );
+			}
+		}
+		return $out;
+	}
+
+	/** The code of one translated class member. */
+	private function unit( string $member ): int {
+		if ( preg_match( '/^\\\\x\{([0-9A-Fa-f]+)\}$/D', $member, $m ) ) {
+			$code = (int) hexdec( $m[1] );
+		} elseif ( 2 === strlen( $member ) && '\\' === $member[0] ) {
+			$code = array(
+				'n' => 10,
+				'r' => 13,
+				't' => 9,
+				'f' => 12,
+			)[ $member[1] ] ?? ord( $member[1] );
+		} else {
+			$code = mb_ord( $member, 'UTF-8' );
+		}
+		return ! $this->unicode && $code >= self::HALF ? $code - self::HALF : $code;
 	}
 }

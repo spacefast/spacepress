@@ -29,6 +29,63 @@ mb_internal_encoding( 'ISO-8859-1' );
 $re = Js::re( ... );
 
 $cases = array(
+	// Without the u flag, `.` and classes take one UTF-16 unit. Half an emoji reads as U+FFFD.
+	array(
+		'(() => { const w = (v) => v === undefined ? v : v.toWellFormed(); const all = (s, r) => (s.match(r) ?? []).map(w); return [
+			"bean🌱 é".replace(/[^a-z]/g, ""), "a🙂b".replace(/[^a-z]/g, "-"), "a🙂b".replace(/🙂/g, "x"), "🙂🙃".replace(/[🙂]/g, "").toWellFormed(),
+			all("a🙂b", /./g), all("a🙂b", /.?./g), all("a🙂b", /\S?\S/g), all("🙂", /(?=.)/g), all("a🙂a", /\B[^\uFDD0]?/g), all("a🙂a", /\B\uDE00?/g),
+			all("🙂🙂", /.🙂|/g), all("🙂🙂", /.\uD83D\uDE42|/g), all("a🙂b", /[\ud800-\udbff][\udc00-\udfff]/g), all("a🙂b", /[\u0080-\uffff]+/g),
+			"a🙂b,🙂".split(/,/), "a🙂🙂b".split(/🙂+/), "😀".split(/(?:)/).map(w), "a🙂b".split(/(b)/),
+			/^😀+$/.test("😀😀"), /^.$/.test("😀"), /^..$/.test("😀"), /\uD83D\uDE42?/.test("a"), /🙂?/.test("a"), /[a-\uD83D\uDE42]/.test("z"), /[\uD800]/.test("?"), /[^\uD800]/.test("🙂"),
+			"a🙂b".search === undefined, /b/.exec("a🙂b").index, "🙂".replace(/(?:)/g, "-").toWellFormed(), "🙂".replaceAll("", "-").toWellFormed(),
+			"a🙂b".replace(/🙂/, "[$`|$&|$\']"), "a🙂b".replace(/(.)(.)(b)/, "$2$1$3").toWellFormed(), "a🙂b".replace(/[^a-z]/g, (m) => m), "a🙂b".replace(/.?./g, (m, at) => at),
+		]; })()',
+		static function () use ( $re ) {
+			$all  = static fn ( $s, $r ) => Js::strMatch( $s, $r )?->a ?? array();
+			$list = static fn ( $s, $r ) => Js::split( $s, $r )->a;
+			$exec = Js::dynamicRegExpExec( $re( 'b', '' ), 'a🙂b' );
+			return array(
+				Js::replace( 'bean🌱 é', $re( '[^a-z]', 'g' ), '' ),
+				Js::replace( 'a🙂b', $re( '[^a-z]', 'g' ), '-' ),
+				Js::replace( 'a🙂b', $re( '🙂', 'g' ), 'x' ),
+				Js::replace( '🙂🙃', $re( '[🙂]', 'g' ), '' ),
+				$all( 'a🙂b', $re( '.', 'g' ) ),
+				$all( 'a🙂b', $re( '.?.', 'g' ) ),
+				$all( 'a🙂b', $re( '\S?\S', 'g' ) ),
+				$all( '🙂', $re( '(?=.)', 'g' ) ),
+				$all( 'a🙂a', $re( '\B[^\uFDD0]?', 'g' ) ),
+				$all( 'a🙂a', $re( '\B\uDE00?', 'g' ) ),
+				$all( '🙂🙂', $re( '.🙂|', 'g' ) ),
+				$all( '🙂🙂', $re( '.\uD83D\uDE42|', 'g' ) ),
+				$all( 'a🙂b', $re( '[\ud800-\udbff][\udc00-\udfff]', 'g' ) ),
+				$all( 'a🙂b', $re( '[\u0080-\uffff]+', 'g' ) ),
+				$list( 'a🙂b,🙂', $re( ',', '' ) ),
+				$list( 'a🙂🙂b', $re( '🙂+', '' ) ),
+				$list( '😀', $re( '(?:)', '' ) ),
+				$list( 'a🙂b', $re( '(b)', '' ) ),
+				$re( '^😀+$', '' )->test( '😀😀' ),
+				$re( '^.$', '' )->test( '😀' ),
+				$re( '^..$', '' )->test( '😀' ),
+				$re( '\uD83D\uDE42?', '' )->test( 'a' ),
+				$re( '🙂?', '' )->test( 'a' ),
+				$re( '[a-\uD83D\uDE42]', '' )->test( 'z' ),
+				$re( '[\uD800]', '' )->test( '?' ),
+				$re( '[^\uD800]', '' )->test( '🙂' ),
+				false,
+				$exec->p['index'],
+				Js::replace( '🙂', $re( '(?:)', 'g' ), '-' ),
+				Js::replaceAll( '🙂', '', '-' ),
+				Js::replace( 'a🙂b', $re( '🙂', '' ), "[$`|$&|$']" ),
+				Js::replace( 'a🙂b', $re( '(.)(.)(b)', '' ), '$2$1$3' ),
+				Js::replace( 'a🙂b', $re( '[^a-z]', 'g' ), static fn ( $m ) => $m ),
+				Js::replace( 'a🙂b', $re( '.?.', 'g' ), static fn ( $m, $at ) => (string) $at ),
+			);
+		},
+	),
+	array(
+		'["é", "ﬁ", "가", "🙂e\u0301"].map((v) => [v.normalize(), v.normalize("NFC"), v.normalize("NFD"), v.normalize("NFKC"), v.normalize("NFKD"), v.normalize(undefined)])',
+		static fn () => array_map( static fn ( $v ) => array( Js::normalize( $v ), Js::normalize( $v, 'NFC' ), Js::normalize( $v, 'NFD' ), Js::normalize( $v, 'NFKC' ), Js::normalize( $v, 'NFKD' ), Js::normalize( $v, Js::undefined() ) ), array( 'é', 'ﬁ', '가', "🙂e\u{301}" ) ),
+	),
 	array(
 		'["".repeat(1e19), "".repeat(1e100), "".repeat(1e300), "".repeat(-0.5), "x".repeat(NaN), "x".repeat(2.9)]',
 		fn () => array( Js::repeat( '', 1e19 ), Js::repeat( '', 1e100 ), Js::repeat( '', 1e300 ), Js::repeat( '', -0.5 ), Js::repeat( 'x', NAN ), Js::repeat( 'x', 2.9 ) ),
@@ -2018,17 +2075,21 @@ $deviations = array_merge(
 	$deviations,
 	array(
 		// A lone surrogate can't live in a UTF-8 string; any stand-in would merge distinct JS values.
-		array( 'inserting inside a surrogate pair throws', fn () => array( Js::replaceAll( '🙂', '', '-' ), Js::replace( '🙂', Js::re( '(?:)', 'g' ), '-' ) ), array( '$err' => 'RangeError' ) ),
-		array( '$` inside a surrogate pair throws', fn () => Js::replaceAll( '🙂', '', '$`' ), array( '$err' => 'RangeError' ) ),
-		array( 'global dots cannot combine code-point matches with UTF-16 offsets', fn () => Js::replace( 'a🙂b', Js::re( '.?.', 'g' ), fn ( $m, $at ) => (string) $at ), array( '$err' => 'RangeError' ) ),
-		array( 'complemented shorthands need Unicode mode on astral text', fn () => Js::strMatch( 'a🙂b', Js::re( '\\S?\\S', 'g' ) ), array( '$err' => 'RangeError' ) ),
-		array( 'lookarounds on astral text need Unicode mode', fn () => Js::strMatch( '🙂', Js::re( '(?=.)', 'g' ) ), array( '$err' => 'RangeError' ) ),
-		array( 'classes cannot fabricate an in-pair empty match', fn () => Js::strMatch( 'a🙂a', Js::re( '\B[^\uFDD0]?', 'g' ) ), array( '$err' => 'RangeError' ) ),
-		array( 'surrogate escapes cannot fabricate an in-pair empty match', fn () => Js::strMatch( 'a🙂a', Js::re( '\B\uDE00?', 'g' ) ), array( '$err' => 'SyntaxError' ) ),
-		array( 'astral literals need Unicode mode for shared interior probes', fn () => Js::strMatch( '🙂🙂', Js::re( '.🙂|', 'g' ) ), array( '$err' => 'SyntaxError' ) ),
-		array( 'escaped astral literals need Unicode mode for shared interior probes', fn () => Js::strMatch( '🙂🙂', Js::re( '.\\uD83D\\uDE42|', 'g' ) ), array( '$err' => 'SyntaxError' ) ),
+		array(
+			'a logged error keeps its name and message',
+			static function () {
+				$file = tempnam( sys_get_temp_dir(), 'log' );
+				$old  = ini_set( 'error_log', $file );
+				Js::log( 'error', 'failed', new JsError( 'closed', 'TypeError' ) );
+				ini_set( 'error_log', (string) $old );
+				$line = (string) file_get_contents( $file );
+				unlink( $file );
+				return str_ends_with( trim( $line ), '[spacepress] error: failed TypeError: closed' );
+			},
+			true,
+		),
+		array( 'an unknown normalization form is refused', fn () => Js::normalize( 'a', 'NFX' ), array( '$err' => 'RangeError' ) ),
 		array( 'charAt splitting a pair throws', fn () => Js::charAt( 'a🙂', 1 ), array( '$err' => 'RangeError' ) ),
-		array( 'non-Unicode RegExp split on astral text is refused', fn () => Js::split( '😀', Js::re( '(?:)', '' ) ), array( '$err' => 'RangeError' ) ),
 		array( 'Unicode malformed regex braces are refused', fn () => Js::re( 'a{,2}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Unicode unmatched regex braces are refused', fn () => Js::re( 'a}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'possessive RegExp quantifiers are refused', fn () => Js::re( 'a++a', 'g' ), array( '$err' => 'SyntaxError' ) ),
@@ -2055,11 +2116,7 @@ $deviations = array_merge(
 				return Js::dynamicConstruct( 'Error', new JsArray( array( $message, $options ) ) ); },
 			array( '$err' => 'TypeError' ),
 		),
-		array( 'lone surrogate classes are refused', fn () => Js::re( '[\\uD800]', '' )->test( '?' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'negated lone surrogate classes are refused', fn () => Js::re( '[^\\uD800]', 'u' )->test( '?' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'non-Unicode escaped astral quantifiers are refused on ASCII input', fn () => Js::re( '\\uD83D\\uDE42?', '' )->test( 'a' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'non-Unicode astral quantifiers are refused on ASCII input', fn () => Js::re( '🙂?', '' )->test( 'a' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'non-Unicode surrogate class ranges are refused on BMP input', fn () => Js::re( '[a-\\uD83D\\uDE42]', '' )->test( '' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Unicode trailing escapes are refused', fn () => Js::re( '\\', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'legacy trailing escapes are refused', fn () => Js::re( '\\', '' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'invalid Unicode hex escapes are refused', fn () => Js::re( '\\x', 'u' ), array( '$err' => 'SyntaxError' ) ),
@@ -2270,7 +2327,6 @@ $deviations = array_merge(
 		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'length' ), array( '$err' => 'TypeError' ) ),
 		array( 'function own properties are refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( static fn () => 1, 'length' ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'repeated captures are refused', fn () => Js::re( '(a(b)?)+', '' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'astral regex quantifiers need Unicode mode', fn () => Js::re( '^😀+$', '' )->test( '😀😀' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'slice ending inside a pair throws', fn () => Js::slice( 'a🙂b', 0, 2 ), array( '$err' => 'RangeError' ) ),
 		array( 'slice starting inside a pair throws', fn () => Js::slice( 'a🙂b', 2 ), array( '$err' => 'RangeError' ) ),
 		array( 'split("") on a pair throws', fn () => Js::split( 'a🙂b', '' ), array( '$err' => 'RangeError' ) ),

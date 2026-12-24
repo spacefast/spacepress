@@ -1138,7 +1138,7 @@ trait JsDynamic {
 			return match ( $name ) {
 				'toUpperCase' => mb_strtoupper( $receiver, 'UTF-8' ), 'toLowerCase' => mb_strtolower( $receiver, 'UTF-8' ),
 				'trim' => self::trim( $receiver ), 'trimStart' => self::trimStart( $receiver ), 'trimEnd' => self::trimEnd( $receiver ),
-				'charAt' => self::charAt( $receiver, self::toNumber( $get( 0, 0 ) ) ),
+				'charAt' => self::charAt( $receiver, self::toNumber( $get( 0, 0 ) ) ), 'normalize' => self::normalize( $receiver, $get( 0 ) ),
 				'at' => self::strAt( $receiver, self::toNumber( $get( 0, 0 ) ) ) ?? JsUndefined::Value,
 				'padStart', 'padEnd' => self::dynamicPad( $receiver, $name, $get( 0 ), $get( 1 ) ),
 				'charCodeAt' => self::dynamicCharCodeAt( $receiver, self::toNumber( $get( 0, 0 ) ) ),
@@ -1595,15 +1595,17 @@ trait JsDynamic {
 	}
 
 	public static function dynamicRegExpExec( RegExp $regexp, string $value ): ?JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$match = $regexp->execMatch( $value );
+		$subject = $regexp->subject( $value );
+		$match   = $regexp->execMatch( $subject );
 		if ( null === $match ) {
 			return null; }
 		[$start, $end, $captures, $groups] = $match;
-		$result                            = new JsArray( array( substr( $value, $start, $end - $start ), ...array_map( static fn ( $v ) => $v ?? JsUndefined::Value, $captures ) ) );
+		$part                              = static fn ( ?string $v ) => null === $v ? JsUndefined::Value : $regexp->text( $v );
+		$result                            = new JsArray( array( $part( substr( $subject, $start, $end - $start ) ), ...array_map( $part, $captures ) ) );
 		$result->p                         = array(
-			'index'  => self::length( substr( $value, 0, $start ) ) + (int) ( $match[4] ?? false ),
+			'index'  => $regexp->length( substr( $subject, 0, $start ) ),
 			'input'  => $value,
-			'groups' => $regexp->hasNamedGroups() ? new JsObject( array_map( static fn ( $v ) => $v ?? JsUndefined::Value, $groups ), null, true ) : JsUndefined::Value,
+			'groups' => $regexp->hasNamedGroups() ? new JsObject( array_map( $part, $groups ), null, true ) : JsUndefined::Value,
 		);
 		return $result;
 	}

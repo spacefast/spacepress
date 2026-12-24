@@ -3393,9 +3393,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             Stmt::While(test, body) => {
                 self.invalidate_loop(test.span);
+                // The test runs again before each pass, so what it proves holds where the body starts.
+                let narrow = self.narrowing(test);
                 let t = self.cond(test)?;
                 let _ = writeln!(out, "{p}while ({t}) {{");
-                out.push_str(&self.loop_body(body, indent + 1, labels.clone())?);
+                let body = self.narrowed(&narrow, true, |this| this.loop_body(body, indent + 1, labels.clone()))?;
+                out.push_str(&body);
                 let _ = writeln!(out, "{p}}}");
             }
             jump @ (Stmt::Break(label, span) | Stmt::Continue(label, span)) => {
@@ -4070,8 +4073,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     out.push(Refinement::branches(path, refined, original, negate));
                 }
             }
-            ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Chain(_) => {
-                if let Some((n, t)) = self.path_ty(test) {
+            ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Chain(_) | ExprKind::Assign { .. } => {
+                if let Some((n, t)) = self.tested(test) {
                     // A truthy value is neither nullish nor `false`.
                     let (yes, no) = (t.non_null().without_bool(false), t.clone());
                     out.push(Refinement::branches(n, yes, no, negate));
@@ -4143,7 +4146,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
             ExprKind::IsNullish(inner, negated) => {
-                if let Some((n, t)) = self.path_ty(inner) {
+                if let Some((n, t)) = self.tested(inner) {
                     // `x == null` retains each nullish member, including undefined.
                     let is_null_branch = *negated == negate;
                     let (yes, no) = if is_null_branch {
@@ -4268,7 +4271,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     _ => (l, r),
                 };
                 if matches!(other.kind, ExprKind::Null | ExprKind::Undefined)
-                    && let Some((n, t)) = self.path_ty(subject)
+                    && let Some((n, t)) = self.tested(subject)
                 {
                     let target = if matches!(other.kind, ExprKind::Undefined) {
                         Ty::Undefined
@@ -4363,6 +4366,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
             e = inner;
         }
         Some((path, self.probe_type(e)?))
+    }
+
+    /// The path a test tells about. `(match = re.exec(text)) !== null` tests what `match` holds from
+    /// then on, which is the value it was just given.
+    fn tested(&mut self, e: &Expr) -> Option<(String, Ty)> {
+        let ExprKind::Assign {
+            op: None,
+            target,
+            value,
+        } = &e.kind
+        else {
+            return self.path_ty(e);
+        };
+        let ExprKind::Ident(name) = &target.kind else {
+            return None;
+        };
+        let ty = widen_fresh_literals(&self.probe_type(value)?);
+        (self.scope_local(name)?.constraint != Ty::Dynamic && ty != Ty::Dynamic).then(|| (name.clone(), ty))
     }
 
     /// The type `e` compiles to, without keeping the temporaries it used; `None` if it fails.
@@ -12653,6 +12674,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     Out::atom(format!("{}->test({})", recv.wrapped(), s.php), Ty::Bool)
                 }
+                "exec" => {
+                    let argv = self.plain_args(args)?;
+                    let s = argv.first().ok_or_else(|| Diag::new(span, "exec() needs a string"))?;
+                    if !s.ty.is_str() {
+                        return err(span, format!("exec() needs a string, not {}", s.ty.describe()));
+                    }
+                    Out::atom(
+                        format!("\\SpacePress\\Js::dynamicRegExpExec({}, {})", recv.php, s.php),
+                        types::regex_match().nullable(),
+                    )
+                }
                 _ => return err(m_span, format!("regular expressions have no method `{m}`")),
             },
             Ty::MapOf(..) | Ty::SetOf(_) | Ty::Iter(_) => self.collection_method(&recv, m, args, span, m_span)?,
@@ -12899,6 +12931,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             "toLowerCase" => Out::atom(format!("\\mb_strtolower({}, 'UTF-8')", s.php), Ty::Str),
             "toUpperCase" => Out::atom(format!("\\mb_strtoupper({}, 'UTF-8')", s.php), Ty::Str),
             "trim" | "trimStart" | "trimEnd" => js(m, &[]),
+            "normalize" => js(m, &[a(0)]),
             "includes" | "startsWith" | "endsWith" => {
                 let needle = need_str(0, self)?;
                 // A TS string annotation on an unchecked property is insufficient to skip coercion.
@@ -12982,7 +13015,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     return err(span, "match() needs a regular expression");
                 }
                 Out {
-                    ty: Ty::Array(Box::new(Ty::union([Ty::Str, Ty::Undefined]))).nullable(),
+                    ty: types::regex_match().nullable(),
                     ..js("strMatch", &[a(0)])
                 }
             }

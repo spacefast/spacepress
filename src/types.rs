@@ -1087,6 +1087,11 @@ pub fn route_request() -> Ty {
     ])
 }
 
+/// What `text.match(re)` and `re.exec(text)` find: the match, then its groups, undefined where one took no part.
+pub fn regex_match() -> Ty {
+    Ty::Array(Box::new(Ty::union([Ty::Str, Ty::Undefined])))
+}
+
 /// `req.query`: URLSearchParams' read methods over the raw query string, names byte-exact and every
 /// value kept in order (runtime/SpacePress/QueryString.php).
 pub fn route_query() -> Ty {

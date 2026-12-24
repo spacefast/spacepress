@@ -14,9 +14,9 @@ let home = 'https://example.com';
 let tsxPage = null;
 const editRecord = jest.fn();
 const createWarningNotice = jest.fn();
-/** The shared record as the store has it, and whether it has unsaved edits. */
+/** The shared record as the store has it, and its unsaved edits. */
 let stored = null;
-let drafted = false;
+let drafts = {};
 const apiFetch = Object.assign( jest.fn(), { use: jest.fn() } );
 const card = {
 	tag: 'PriceCard',
@@ -46,7 +46,8 @@ beforeAll( () => {
 			resolveSelect: () => ( {
 				getPostTypes: async () => [ { slug: 'page', labels: { singular_name: 'Page' } } ],
 			} ),
-			select: () => ( { getSettings: () => ( {} ), getEntityRecord: () => stored, hasEditsForEntityRecord: () => drafted, getCurrentPostId: () => tsxPage?.id } ),
+			select: () => ( { getSettings: () => ( {} ), getEntityRecord: () => stored, getEditedEntityRecord: () => ( { ...stored, ...drafts } ),
+				getEntityRecordNonTransientEdits: () => drafts, hasEditsForEntityRecord: () => Object.keys( drafts ).length > 0, getCurrentPostId: () => tsxPage?.id } ),
 			dispatch: () => ( { receiveEntityRecords: () => {}, finishResolution: () => {}, editEntityRecord: editRecord, createWarningNotice } ),
 			useSelect: ( read ) => read( ( name ) => ( {
 				core: { getEntityRecord: ( kind ) => ( kind === 'root' ? { home } : tsxPage ), hasEntityRecord: () => false },
@@ -467,7 +468,7 @@ describe( 'links and fixed text on a React page', () => {
 			tsxShared: [ { id: 11, c_1_heading: 'Closing', c_1_go: 'Go', c_1_href: '/go/' } ],
 		} );
 		beforeEach( () => editRecord.mockClear() );
-		afterEach( () => { tsxPage = null; stored = null; drafted = false; } );
+		afterEach( () => { tsxPage = null; stored = null; drafts = {}; } );
 
 		it( 'marks it, and names it and its other pages when it is clicked', async () => {
 			tsxPage = given( [ '/es/', '/pricing/', '/story/' ] );
@@ -523,30 +524,60 @@ describe( 'links and fixed text on a React page', () => {
 			expect( all( { c_1_heading: { ...heading, sharedWith: [ '/es/', '/a/' ] }, c_1_go: { ...go, sharedWith: [] } } ) ).toBe( 'Some of it is on 2 other pages' );
 		} );
 
-		it( 'saves a draft as an edit of the copy it began with, whatever was read since', async () => {
-			const [ [ middleware ] ] = apiFetch.use.mock.calls.filter( ( [ use ] ) => use.length === 2 );
-			const sent = [];
-			const save = () => middleware( { path: '/wp/v2/sp-tsx-text/11', method: 'PUT', data: {} }, async ( { data } ) => { sent.push( data._rev ); return {}; } );
-			tsxPage = given( [ '/es/' ] );
-			stored = { _rev: 'first' };
-			const { edit } = window.spComponentText;
-			edit( 11, { c_1_go: 'Mine' } );
-			drafted = true;
-			// Another page read the record after a colleague saved it.
-			stored = { _rev: 'second' };
-			edit( 11, { c_1_go: 'Mine too' } );
-			await save();
-			drafted = false;
-			edit( 11, { c_1_go: 'Again' } );
-			drafted = true;
-			await save();
-			expect( sent ).toEqual( [ 'first', 'second' ] );
-			// Undo brings the edit back by itself, and then another page reads a colleague's save.
-			tsxPage = { ...given( [ '/es/' ] ), id: 8 };
-			await open( {}, 'main h2', fireEvent.click, html );
-			stored = { _rev: 'third' };
-			await save();
-			expect( sent.at( -1 ) ).toBe( 'second' );
+		describe( 'saves an edit of the copy it was made to', () => {
+			let sent;
+			const save = async ( id ) => {
+				const [ [ middleware ] ] = apiFetch.use.mock.calls.filter( ( [ use ] ) => use.length === 2 );
+				await middleware( { path: `/wp/v2/sp-tsx-text/${ id }`, method: 'PUT', data: {} }, async ( { data } ) => {
+					sent = data._rev;
+					stored = { ...stored, ...drafts, _rev: `${ data._rev }+` };
+					return stored;
+				} );
+				drafts = {};
+				return sent;
+			};
+			const edit = ( id, text ) => {
+				window.spComponentText.edit( id, { c_1_go: text } );
+				drafts = { c_1_go: text };
+			};
+			beforeEach( () => {
+				tsxPage = given( [ '/es/' ] );
+				drafts = {};
+				stored = { _rev: 'mine', c_1_go: 'First' };
+			} );
+			afterEach( () => { stored = null; drafts = {}; } );
+
+			it( 'whatever was read since', async () => {
+				edit( 21, 'Mine' );
+				stored = { _rev: 'theirs', c_1_go: 'Theirs' };
+				edit( 21, 'Mine too' );
+				expect( await save( 21 ) ).toBe( 'mine' );
+				edit( 21, 'Again' );
+				expect( await save( 21 ) ).toBe( 'mine+' );
+			} );
+
+			it( 'when Undo brings one back after a save', async () => {
+				edit( 22, 'Mine' );
+				await save( 22 );
+				drafts = { c_1_go: 'First' };
+				expect( await save( 22 ) ).toBe( 'mine+' );
+				// Another page reads a colleague's save before the next Undo.
+				stored = { _rev: 'theirs', c_1_go: 'Theirs' };
+				drafts = { c_1_go: 'Mine' };
+				expect( await save( 22 ) ).toBe( 'mine++' );
+			} );
+
+			it( 'when Undo goes back past an edit of newer text', async () => {
+				edit( 23, 'Mine' );
+				await save( 23 );
+				stored = { _rev: 'theirs', c_1_go: 'Theirs' };
+				edit( 23, 'On top of theirs' );
+				expect( await save( 23 ) ).toBe( 'theirs' );
+				drafts = { c_1_go: 'Theirs' };
+				expect( await save( 23 ) ).toBe( 'theirs+' );
+				drafts = { c_1_go: 'First' };
+				expect( await save( 23 ) ).toBe( 'mine+' );
+			} );
 		} );
 	} );
 

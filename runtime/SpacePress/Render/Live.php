@@ -120,6 +120,14 @@ final class Live {
 		return array() !== self::$rendered;
 	}
 
+	/** The page is about to render again: the region it rendered before is not part of that. */
+	public static function forget_captured(): void {
+		if ( null !== self::$capture ) {
+			self::$capture['html']  = null;
+			self::$capture['found'] = false;
+		}
+	}
+
 	/** Whether an active {@see capture()} has already located and rendered its target region. */
 	public static function captured_found(): bool {
 		return null !== self::$capture && true === ( self::$capture['found'] ?? false );

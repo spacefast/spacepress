@@ -2030,6 +2030,7 @@ final class AppRouter {
 	 * @param list<array<string, mixed>> $layouts
 	 */
 	private function render_region( array $page, array $layouts, JsObject $props ): void {
+		\SpacePress\Render\Live::forget_captured();
 		Navigation::reset();
 		\SpacePress\Render\Forms::reset();
 		\SpacePress\App::ensureFunction( (string) $page['component'] );

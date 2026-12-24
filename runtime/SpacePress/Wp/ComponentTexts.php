@@ -33,15 +33,18 @@ trait ComponentTexts {
 	private const TEXT_BLOCK = 'sp-tsx/text';
 	private const FILE_META  = '_sp_tsx_file';
 	/** Owners in compiled code: `file:components/hero.tsx`. A route id never holds a colon. */
-	private const FILE    = 'file:';
-	private const SOURCES = '_spFiles';
+	private const FILE = 'file:';
+	/** The one attribute of a stored copy: the version and the edits of each file it has text of. */
+	private const STORED = '_spFiles';
 	/** Names the page document a shared record is read for. */
 	private const PAGE_PARAM = 'sp_page';
 	/** Every record has this title. A file's own name can tell what it holds, so an answer adds it. */
 	private const TEXT_TITLE = 'Shared content';
 	/** Renders spent on finding text that a component tests instead of showing. */
 	private const MARK_RENDERS = 16;
-	/** Seconds to spend on what the other pages of a site show, and on whether a save breaks one. */
+	/** What a search of these documents may be ordered by: nothing that depends on a hidden text. */
+	private const ORDERS = array( 'date', 'post_date', 'modified', 'post_modified', 'title', 'post_title', 'name', 'post_name', 'author', 'post_author', 'ID', 'menu_order', 'post__in' );
+	/** Seconds to spend on what the other pages show, and on whether they allow a read or a save. */
 	private const LOOK_SECONDS  = 1;
 	private const CHECK_SECONDS = 5;
 
@@ -51,8 +54,9 @@ trait ComponentTexts {
 	private array $seen = array();
 	/** The page the last REST request named: the likely one to show a record, so the first to try. */
 	private ?string $asked = null;
-	/** Seconds {@see read_on()} has taken in this request. */
+	/** Seconds {@see read_on()} and {@see can_edit_text()} have taken in this request. */
 	private float $looked = 0;
+	private float $judged = 0;
 
 	private function register_text_type(): void {
 		register_post_type(
@@ -80,10 +84,11 @@ trait ComponentTexts {
 
 	/**
 	 * A component field as an attribute of the page's block and a property of its shared record. The
-	 * block registry names every one, and a file or prop can be named after what it hides.
+	 * block registry names every one, and a file or prop can be named after what it hides, so without
+	 * the site's secret nobody can check a guess. Stored copies keep the plain names: the secret can change.
 	 */
 	private static function attribute_name( string $file, string $key ): string {
-		return 'c_' . substr( hash( 'sha256', "$file#$key" ), 0, 20 );
+		return 'c_' . substr( hash_hmac( 'sha256', "$file#$key", 'sp-tsx-text' . wp_salt( 'auth' ) ), 0, 20 );
 	}
 
 	/**
@@ -120,16 +125,9 @@ trait ComponentTexts {
 		);
 	}
 
-	/** Every attribute a shared record can store, for the KSES filters. */
+	/** The block that stores component text, for the KSES filters. */
 	public static function text_block(): array {
-		$attributes = array();
-		foreach ( self::$instance?->files ?? array() as $file => $spec ) {
-			foreach ( $spec['fields'] as $key => $field ) {
-				$attributes[ self::attribute_name( $file, $key ) ] = self::component_attribute( $field );
-			}
-		}
-
-		return array() === $attributes ? array() : array( self::TEXT_BLOCK => array( 'attributes' => $attributes ) );
+		return empty( self::$instance?->files ) ? array() : array( self::TEXT_BLOCK => array( 'attributes' => array( self::STORED => array( 'type' => 'object' ) ) ) );
 	}
 
 	/** The edits of a file that are live: made to this version of it, and not yet part of the code. */
@@ -555,7 +553,7 @@ trait ComponentTexts {
 							'post_type'    => self::TEXT_TYPE,
 							'post_status'  => 'private',
 							'post_title'   => self::TEXT_TITLE,
-							'post_content' => $this->text_document( self::TEXT_BLOCK, array( $file => $overrides ) ),
+							'post_content' => $this->text_document( array( $file => $overrides ) ),
 						)
 					)
 				);
@@ -573,7 +571,7 @@ trait ComponentTexts {
 				wp_slash(
 					array(
 						'ID'           => $record,
-						'post_content' => $this->text_document( self::TEXT_BLOCK, array( $file => $overrides ) ),
+						'post_content' => $this->text_document( array( $file => $overrides ) ),
 					)
 				)
 			);
@@ -581,32 +579,29 @@ trait ComponentTexts {
 	}
 
 	/** @param array<string, array<string, mixed>> $files The edits of each file. */
-	private function text_document( string $block, array $files ): string {
-		$attrs = array( self::SOURCES => array() );
+	private function text_document( array $files ): string {
+		$stored = array();
 		foreach ( $files as $file => $overrides ) {
-			$attrs[ self::SOURCES ][ $file ] = $this->files[ $file ]['sourceHash'];
-			foreach ( $overrides as $key => $value ) {
-				$attrs[ self::attribute_name( $file, $key ) ] = $value;
-			}
+			$stored[ $file ] = array(
+				'source' => $this->files[ $file ]['sourceHash'],
+				'texts'  => $overrides,
+			);
 		}
 
-		return get_comment_delimited_block_content( $block, $attrs, '' );
+		return array() === $stored ? '' : get_comment_delimited_block_content( self::TEXT_BLOCK, array( self::STORED => $stored ), '' );
 	}
 
 	/** The texts a stored copy has for a file, or null when it is not a copy of this version. */
 	private function stored_texts( string $file, string $content ): ?array {
-		$attrs = ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'] ?? array();
-		if ( ( $attrs[ self::SOURCES ][ $file ] ?? null ) !== $this->files[ $file ]['sourceHash'] ) {
+		$stored = ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'][ self::STORED ][ $file ] ?? null;
+		$texts  = $stored['texts'] ?? null;
+		if ( ( $stored['source'] ?? null ) !== $this->files[ $file ]['sourceHash'] || ! is_array( $texts ) ) {
 			return null;
 		}
-		$texts = array();
-		foreach ( $this->files[ $file ]['fields'] as $key => $field ) {
-			$name = self::attribute_name( $file, $key );
-			if ( array_key_exists( $name, $attrs ) ) {
-				if ( ! self::fits( $field, $attrs[ $name ] ) ) {
-					return null;
-				}
-				$texts[ $key ] = $attrs[ $name ];
+		foreach ( $texts as $key => $value ) {
+			$field = $this->files[ $file ]['fields'][ $key ] ?? null;
+			if ( null === $field || ! self::fits( $field, $value ) ) {
+				return null;
 			}
 		}
 
@@ -663,20 +658,24 @@ trait ComponentTexts {
 			}
 		}
 
-		return array() === $files ? '' : $this->text_document( $page['block'], $files );
+		return $this->text_document( $files );
 	}
 
-	/** The page's own component text for this reader: as it is now, or as a revision's excerpt has it. */
-	private function given_texts( string $route, ?string $excerpt = null ): array {
+	/**
+	 * The page's own component text for this reader: as it is now, or as a revision's excerpt has it.
+	 *
+	 * @param ?list<string> $names The fields to give, when that is known without a render.
+	 */
+	private function given_texts( string $route, ?string $excerpt = null, ?array $names = null ): array {
 		$fields = $this->component_fields( $this->pages[ $route ], false );
 		$out    = array();
-		foreach ( array_intersect_key( $this->visible( $route )['values'], $fields ) as $name => $value ) {
-			[ $file, $key, $field ] = $fields[ $name ];
-			if ( ! $this->provisioned( $file ) ) {
+		foreach ( $names ?? array_keys( $this->visible( $route )['values'] ) as $name ) {
+			[ $file, $key, $field ] = $fields[ $name ] ?? array( null, null, null );
+			if ( null === $file || ! $this->provisioned( $file ) ) {
 				continue;
 			}
 			$texts        = null === $excerpt ? null : $this->stored_texts( $file, $excerpt );
-			$out[ $name ] = null === $texts ? $value : ( $texts[ $key ] ?? $field['default'] );
+			$out[ $name ] = ( $texts ?? $this->component_overrides( $file ) )[ $key ] ?? $field['default'];
 		}
 
 		return $out;
@@ -693,7 +692,7 @@ trait ComponentTexts {
 			$files[ $file ] = null === $texts ? $this->component_overrides( $file ) : $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() );
 		}
 
-		return array() === $files ? '' : $this->text_document( $page['block'], $files );
+		return $this->text_document( $files );
 	}
 
 	/** The first save keeps this copy as a revision, so it has to hold the text the page has now. */
@@ -723,11 +722,30 @@ trait ComponentTexts {
 		if ( 0 === $id ) {
 			return $data;
 		}
+		$data['post_content'] = wp_slash( $this->restored_text( $id, wp_unslash( $data['post_content'] ) ) );
+		$this->track_write( $id, self::FILE . get_post_meta( $id, self::FILE_META, true ) );
+
+		return $data;
+	}
+
+	/** What a write of a shared record leaves in it. */
+	private function restored_text( int $id, string $incoming ): string {
 		$file  = get_post_meta( $id, self::FILE_META, true );
-		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, wp_unslash( $data['post_content'] ) ) : null;
+		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, $incoming ) : null;
+
 		// Another version's text could land on another literal. Keep the copy that is live.
-		$data['post_content'] = wp_slash( null === $texts ? get_post( $id )->post_content : $this->text_document( self::TEXT_BLOCK, array( $file => $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() ) ) ) );
-		$this->track_write( $id, self::FILE . $file );
+		return null === $texts ? get_post( $id )->post_content : $this->text_document( array( $file => $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() ) ) );
+	}
+
+	/** Someone else can restore an autosave, so it may hold no text that its writer cannot see. */
+	private function protect_autosave( array $data, \WP_Post $document ): array {
+		if ( self::TEXT_TYPE === $document->post_type ) {
+			$data['post_content'] = wp_slash( $this->restored_text( $document->ID, wp_unslash( $data['post_content'] ) ) );
+			$data['post_excerpt'] = '';
+		} elseif ( self::POST_TYPE === $document->post_type ) {
+			$page                 = $this->pages[ get_post_meta( $document->ID, self::ROUTE_META, true ) ] ?? null;
+			$data['post_excerpt'] = null === $page ? '' : wp_slash( $this->restored_texts( $page, $document->ID, wp_unslash( $data['post_excerpt'] ) ) );
+		}
 
 		return $data;
 	}
@@ -760,7 +778,10 @@ trait ComponentTexts {
 			&& ( $this->entry( self::FILE . $file )['post'] ?? null ) === $id;
 	}
 
-	/** An editor may open the record of a file that a page they can edit shows them text of. */
+	/**
+	 * An editor may open the record of a file that a page they can edit shows them text of. When it
+	 * takes too long to find one they may not. The page an editor has open is tried first.
+	 */
 	private function can_edit_text( int $id ): bool {
 		$file = get_post_meta( $id, self::FILE_META, true );
 		if ( ! $this->is_record( $file, $id ) ) {
@@ -769,13 +790,42 @@ trait ComponentTexts {
 		// The save in progress was allowed, and its answer renders nothing.
 		$all = isset( $this->answering[ $id ] ) || current_user_can( 'manage_options' );
 		foreach ( array_intersect_key( $this->pages, array( (string) $this->asked => true ) ) + $this->pages as $route => $page ) {
-			if ( isset( $page['components'][ $file ] ) && AppRouter::instance()?->can_edit_tsx( (string) $route )
-				&& ( $all || array() !== $this->shown_of( $file, (string) $route ) ) ) {
+			if ( ! isset( $page['components'][ $file ] ) || ! AppRouter::instance()?->can_edit_tsx( (string) $route ) ) {
+				continue;
+			}
+			if ( $all ) {
+				return true;
+			}
+			if ( $this->judged > self::CHECK_SECONDS && (string) $route !== $this->asked ) {
+				break;
+			}
+			$start         = microtime( true );
+			$shown         = $this->shown_of( $file, (string) $route );
+			$this->judged += microtime( true ) - $start;
+			if ( array() !== $shown ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/** A list leaves out what its reader may not open, but its total would still count it. */
+	public function list_texts( array $args ): array {
+		$ids = array();
+		foreach ( $this->files as $file => $spec ) {
+			if ( $spec['shared'] && $this->provisioned( $file ) ) {
+				$ids[] = $this->entry( self::FILE . $file )['post'];
+			}
+		}
+		if ( ! empty( $args['post__in'] ) ) {
+			$ids = array_intersect( array_map( intval( ... ), $args['post__in'] ), $ids );
+		}
+		// Core ignores the one when it has the other.
+		$ids              = array_diff( $ids, array_map( intval( ... ), $args['post__not_in'] ?? array() ) );
+		$args['post__in'] = array_values( array_filter( $ids, static fn ( int $id ): bool => current_user_can( 'edit_post', $id ) ) ) ?: array( 0 ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Core lists everything for an empty list.
+
+		return $args;
 	}
 
 	// ================================================================ revisions of what was read
@@ -876,7 +926,9 @@ trait ComponentTexts {
 	}
 
 	public function note_request( mixed $response, array $handler, \WP_REST_Request $request ): mixed {
-		$this->asked = self::requested_route( $request );
+		$this->asked  = self::requested_route( $request );
+		$this->looked = 0;
+		$this->judged = 0;
 
 		return $response;
 	}
@@ -976,7 +1028,7 @@ trait ComponentTexts {
 		if ( null === $texts ) {
 			return new \WP_Error( 'invalid_tsx_page', __( 'Check the text and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
 		}
-		$prepared->post_content = $this->text_document( self::TEXT_BLOCK, array( $file => $this->component_edits( $file, $texts, $names ) ) );
+		$prepared->post_content = $this->text_document( array( $file => $this->component_edits( $file, $texts, $names ) ) );
 		$this->answering[ $id ] = $names;
 
 		return $prepared;
@@ -1031,12 +1083,17 @@ trait ComponentTexts {
 	}
 
 	/**
-	 * Core ranks matches by the excerpt and content, also when it was told not to search them. Lists of
-	 * revisions skip the filter for that order, but not this action.
+	 * Core ranks matches by the excerpt and content, also when it was told not to search them, for an
+	 * order that is empty in any way or names relevance in any encoding. Lists of revisions skip the
+	 * filter for that order, but not this action.
 	 */
 	public function search_order( \WP_Query $query ): void {
-		if ( '' !== (string) $query->get( 's' ) && in_array( $query->get( 'orderby' ), array( '', 'relevance' ), true )
-			&& array_intersect( self::searched_types( $query ), array( self::POST_TYPE, self::TEXT_TYPE ) ) ) {
+		if ( '' === (string) $query->get( 's' ) || ! array_intersect( self::searched_types( $query ), array( self::POST_TYPE, self::TEXT_TYPE ) ) ) {
+			return;
+		}
+		$order = $query->get( 'orderby' );
+		$names = is_array( $order ) ? array_keys( $order ) : explode( ' ', (string) $order );
+		if ( array() === $names || array() !== array_diff( $names, self::ORDERS ) ) {
 			$query->set( 'orderby', 'date ID' );
 		}
 	}

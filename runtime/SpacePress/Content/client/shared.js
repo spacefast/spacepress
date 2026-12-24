@@ -10,8 +10,14 @@
 	const { __, _n, sprintf } = wp.i18n;
 	/** Pages opened since this document loaded. Another page can have saved their shared text since. */
 	const opened = new Set();
-	/** The copy each unsaved edit started from. A later read must not make a save of it look current. */
-	const drafts = new Map();
+	/**
+	 * The copy that the edits of each record were made to (`rev`): the one read before the first, then
+	 * the one each save left. Undo and redo bring edits back without edit(), and another page can have
+	 * read a colleague's text since, which a save of those edits must not replace. After an edit of that
+	 * newer text, `old` is the copy before it, and `known` has every value edited since: another value
+	 * comes from further back.
+	 */
+	const bases = new Map();
 
 	// The server gives a record's text only as a page shows it, and saves only the copy that was read.
 	wp.apiFetch.use((options, next) => {
@@ -23,26 +29,31 @@
 		if (!match[1] || !['POST', 'PUT', 'PATCH'].includes(method)) return next(options);
 		const id = Number(match[1]);
 		return next({ ...options, data: { ...options.data, _rev: started(id), sp_page: page } }).then((saved) => {
-			drafts.delete(id);
+			if (bases.has(id)) bases.get(id).rev = saved._rev;
 			return saved;
 		});
 	});
 
 	function started(id) {
 		const { _rev } = select('core').getEntityRecord('postType', TYPE, id) ?? {};
-		return select('core').hasEditsForEntityRecord('postType', TYPE, id) ? drafts.get(id) ?? _rev : _rev;
+		const base = bases.get(id);
+		if (!base || !select('core').hasEditsForEntityRecord('postType', TYPE, id)) return _rev;
+		const edits = Object.entries(select('core').getEntityRecordNonTransientEdits('postType', TYPE, id));
+		return !base.old || edits.every((edit) => base.known.has(JSON.stringify(edit))) ? base.rev : base.old;
 	}
 
 	function receive(records) {
-		// Undo after a save brings an edit back without edit().
-		for (const { id } of records) if (!drafts.has(id) && select('core').hasEditsForEntityRecord('postType', TYPE, id)) drafts.set(id, started(id));
 		dispatch('core').receiveEntityRecords('postType', TYPE, records);
 		for (const { id } of records) dispatch('core').finishResolution('getEntityRecord', ['postType', TYPE, id]);
 	}
 
 	/** Changes a record without saving it. */
 	function edit(record, values, options) {
-		drafts.set(record, started(record));
+		const rev = started(record);
+		const base = bases.get(record);
+		if (!base || base.rev !== rev) bases.set(record, { rev, old: base && (base.old ?? base.rev), known: new Set() });
+		const now = select('core').getEditedEntityRecord('postType', TYPE, record);
+		for (const [key, value] of Object.entries(values)) for (const known of [now[key], value]) bases.get(record).known.add(JSON.stringify([key, known]));
 		dispatch('core').editEntityRecord('postType', TYPE, record, values, options);
 	}
 

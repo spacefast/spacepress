@@ -64,6 +64,7 @@ final class EditableTsx {
 		add_filter( 'rest_dispatch_request', array( $self, 'dispatch_save' ), PHP_INT_MAX, 4 );
 		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $self, 'validate_save' ), 10, 2 );
 		add_filter( 'rest_pre_insert_' . self::TEXT_TYPE, array( $self, 'validate_text' ), 10, 2 );
+		add_filter( 'rest_' . self::TEXT_TYPE . '_query', array( $self, 'list_texts' ), PHP_INT_MAX );
 		add_filter( 'post_search_columns', array( $self, 'search_columns' ), PHP_INT_MAX, 3 );
 		add_action( 'pre_get_posts', array( $self, 'search_order' ), PHP_INT_MAX );
 		add_filter( '_wp_post_revision_field_post_content', array( $self, 'hide_revision_text' ), 10, 3 );
@@ -291,39 +292,53 @@ final class EditableTsx {
 	/**
 	 * Renders a page, as its code has it if its edits break it. A save checks the pages it can, but a
 	 * text can be a lookup key on a page with any number of addresses, where only a visit tells.
+	 *
+	 * The version shown is the last one rendered, because a render also collects the page's scripts and
+	 * preloads. What a page writes or requests as it renders happens for both.
 	 */
 	public static function with_edits( callable $render ): mixed {
 		$outer        = self::$edited;
 		self::$edited = false;
 		try {
 			return $render();
-		} catch ( Halt | DbError $error ) {
-			throw $error;
 		} catch ( \Throwable $error ) {
-			// A preview has to fail, and a denied or missing record is an answer.
-			if ( ! self::$edited || self::$from_code || null !== self::$preview
-				|| ( $error instanceof HttpError && in_array( $error->status, array( 401, 403, 404 ), true ) ) ) {
+			$status = self::answered( $error );
+			// A preview has to fail, and only code redirects or guards. But an edit can be the key of what
+			// was not found.
+			if ( ! self::$edited || self::$from_code || null !== self::$preview || $error instanceof DbError || ( null !== $status && 404 !== $status ) ) {
 				throw $error;
 			}
 			self::$from_code = true;
 			try {
 				$page = $render();
-			} catch ( \Throwable ) {
-				throw $error;
+			} catch ( \Throwable $answer ) {
+				if ( null === self::answered( $answer ) ) {
+					throw $error; // No fault of the edits.
+				}
+				if ( self::answered( $answer ) !== $status ) {
+					self::shown_from_code( $error );
+				}
+				throw $answer;
 			} finally {
 				self::$from_code = false;
 			}
-			try {
-				// A service that failed once is no fault of the edits.
-				return $render();
-			} catch ( \Throwable ) {
-				error_log( '[spacepress] A page is shown without its edited text, which it fails with: ' . $error::class . ': ' . $error->getMessage() );
+			self::shown_from_code( $error );
 
-				return $page;
-			}
+			return $page;
 		} finally {
 			self::$edited = self::$edited || $outer;
 		}
+	}
+
+	/** The status of a stop that the router answers with a redirect or a missing page, not an error. */
+	private static function answered( \Throwable $stop ): ?int {
+		return $stop instanceof Halt || ( $stop instanceof HttpError && in_array( $stop->status, array( 401, 403, 404 ), true ) ) ? $stop->status : null;
+	}
+
+	private static function shown_from_code( \Throwable $error ): void {
+		// It can also be a service that failed once, so no cache may keep this version.
+		Cache::withdraw();
+		error_log( '[spacepress] A page is shown without its edited text, which it fails with: ' . $error::class . ': ' . $error->getMessage() );
 	}
 
 	/** An edited value for the page being rendered. */
@@ -620,11 +635,13 @@ final class EditableTsx {
 			$page  = $this->pages[ $route ] ?? null;
 			$attrs = null === $page ? null : self::document( $page, $post->post_content );
 			if ( null !== $attrs && ( $entry['post'] ?? null ) === $post->ID ) {
-				$texts                            = $this->given_texts( $route );
+				// A save answers with the fields it was sent. Finding them again would render the page.
+				$saved                            = $this->answering[ $post->ID ] ?? null;
+				$texts                            = $this->given_texts( $route, null, $saved );
 				$revision                         = self::token( $post, $this->save_id( $route ), array_keys( $texts ) );
 				$attrs                           += $texts;
 				$attrs[ Rev::FIELD ]              = $revision;
-				$response->data                  += $this->describe_components( $route );
+				$response->data                  += null === $saved ? $this->describe_components( $route ) : array();
 				$response->data[ Rev::FIELD ]     = $revision;
 				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
 			}
@@ -690,16 +707,20 @@ final class EditableTsx {
 				return $broken;
 			}
 
-			return Migrator::locked(
-				$db,
-				$this->option( $route ),
-				static fn () => $db->isolatingAfterCommit(
-					static function ( \Throwable $error ) use ( $id ): void {
-						error_log( '[spacepress] TSX page ' . $id . ' committed but a callback failed: ' . $error::class );
-					},
-					static fn () => $db->transaction( $save )
-				)
-			);
+			$failed   = static function ( \Throwable $error ) use ( $id ): void {
+				error_log( '[spacepress] TSX page ' . $id . ' committed but a callback failed: ' . $error::class );
+			};
+			$response = Migrator::locked( $db, $this->option( $route ), static fn () => $db->isolatingAfterCommit( $failed, static fn () => $db->transaction( $save ) ) );
+			if ( self::has_route( $route ) && $response instanceof \WP_REST_Response && isset( $response->data[ Rev::FIELD ] ) ) {
+				try {
+					// Renders the page, so not before everything is unlocked.
+					$response->data += $this->describe_components( $route );
+				} catch ( \Throwable $error ) {
+					$failed( $error ); // The editor keeps what it has.
+				}
+			}
+
+			return $response;
 		} catch ( LockBusy ) {
 			return new \WP_Error( 'sp_locked', __( 'Another save is in progress. Try again shortly.' ), array( 'status' => 409 ) );
 		} catch ( \Throwable $e ) {
@@ -720,6 +741,12 @@ final class EditableTsx {
 			return new \WP_Error( 'source_conflict', __( 'Open the current page before saving.' ), array( 'status' => 409 ) );
 		}
 		if ( ! isset( $prepared->post_content ) ) {
+			$expected = $request->get_param( Rev::FIELD );
+			$given    = self::token_names( $expected );
+			// Without the revision of a copy, only a render tells which text the answer may hold.
+			if ( self::token( get_post( $prepared->ID ), $this->save_id( $route ), $given ) === $expected ) {
+				$this->answering[ $prepared->ID ] = $given;
+			}
 			return $prepared;
 		}
 		$page  = $this->pages[ $route ];
@@ -791,6 +818,10 @@ final class EditableTsx {
 	public function protect_post( array $data, array $postarr ): array {
 		if ( self::TEXT_TYPE === $data['post_type'] ) {
 			return $this->protect_text( $data, $postarr );
+		}
+		if ( 'revision' === $data['post_type'] && str_contains( $data['post_name'], '-autosave' ) ) {
+			$parent = get_post( $data['post_parent'] );
+			return null === $parent ? $data : $this->protect_autosave( $data, $parent );
 		}
 		if ( self::POST_TYPE !== $data['post_type'] ) {
 			return $data;

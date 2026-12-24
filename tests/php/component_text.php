@@ -35,7 +35,7 @@ $rest = static function ( string $method, string $endpoint, array $params = arra
 
 	return rest_do_request( $request );
 };
-$name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash( 'sha256', "$file#$key" ), 0, 20 );
+$name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash_hmac( 'sha256', "$file#$key", 'sp-tsx-text' . wp_salt( 'auth' ) ), 0, 20 );
 $route  = static fn ( string $path ): ?string => AppRouter::instance()->editable_tsx_route( $path );
 $open   = static fn ( string $path ): ?int => EditableTsx::ensure_post( $route( $path ) );
 $read   = static fn ( int $id ): array => $rest( 'GET', "sp-tsx-pages/$id", array( 'context' => 'edit' ) )->get_data();
@@ -61,7 +61,7 @@ $editor = get_current_user_id();
 check( 'A page whose only text is in components can be edited', is_string( $route( '/' ) ) && is_string( $route( '/es/' ) ) );
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that opts out', $route( '/plain/' ), null );
-eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/planet.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
+eq( 'A component that opts out, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( $banner, $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/site-footer.tsx', $story, $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -71,6 +71,18 @@ $visit = static function ( string $path ) use ( $url ): string {
 
 	return $page['body'];
 };
+/** Reads a page, and what it tells caches. */
+function wpFetch( string $url ): array {
+	$cache = '';
+	$ch    = curl_init( $url );
+	curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$cache ): int {
+		$cache .= stripos( $line, 'cache-control:' ) === 0 ? trim( $line ) : '';
+		return strlen( $line );
+	} ) );
+	curl_exec( $ch );
+	return array( 'status' => curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), 'cache' => $cache );
+}
+check( 'An unedited page can be cached', str_contains( wpFetch( $url . '/note/a/' )['cache'], 'public' ), wpFetch( $url . '/note/a/' ) );
 $visit( '/' );
 eq( 'Visiting a page creates no record', $texts(), 0 );
 
@@ -100,6 +112,8 @@ $script = $assets();
 foreach ( array_merge( $private, array( 'Title one', 'Closing words', 'closing-banner', '/members', 'staff_label', 'badge_label' ) ) as $text ) {
 	check( "The editor's shared script names no component text: $text", ! str_contains( $script, $text ) );
 }
+
+check( 'Nor can a guess of a file and its text be checked against it', ! str_contains( $script, substr( hash( 'sha256', "$hero#text_1" ), 0, 20 ) ) && str_contains( $script, $name( $hero, 'text_1' ) ) );
 
 // The field spec.
 $field = $first['tsxFields'][ $name( $banner, 'heading_1' ) ] ?? null;
@@ -244,6 +258,23 @@ $stored    = get_post( $tale )->post_content;
 eq( 'The page saves its own component text', $page_save( $tale, $copy, array( $name( $story, 'heading_1' ) => 'Story edit' ) )->get_status(), 200 );
 check( 'Visitors see it', str_contains( $visit( '/story/' ), '<h1>Story edit</h1>' ) );
 eq( 'The stored document is the one an earlier build can read', get_post( $tale )->post_content, $stored );
+// Pages can wait for other services, and nobody else can save meanwhile.
+$renders = array();
+$placed  = static function ( mixed $value ) use ( &$renders, $site ): mixed {
+	if ( in_array( 'render_with', array_column( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ), 'function' ), true ) ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Tells what renders.
+		$renders[] = $site->connection()->inTransaction();
+	}
+	return $value;
+};
+$now = $read( $tale );
+add_filter( 'alloptions', $placed );
+$answer = $page_save( $tale, $now, array( $name( $story, 'heading_1' ) => 'Story next' ) );
+remove_filter( 'alloptions', $placed );
+check( 'A page save renders pages, but none while it holds the lock', array( false ) === array_values( array_unique( $renders ) ), $renders );
+eq( 'A save and its answer say the same as a read', array( $answer->get_status(), $answer->get_data()['tsxFields'] ?? null, $answer->get_data()['content']['raw'] ?? null ), array( 200, $read( $tale )['tsxFields'], $read( $tale )['content']['raw'] ) );
+eq( 'The answer can be saved again', $page_save( $tale, $answer->get_data(), array( $name( $story, 'heading_1' ) => 'Story edit' ) )->get_status(), 200 );
+$bare = $rest( 'POST', "sp-tsx-pages/$tale", array( 'title' => 'Other' ) );
+eq( 'A save without content answers with a copy that can be saved', array( $bare->get_status(), $page_save( $tale, $bare->get_data(), array( $name( $story, 'heading_1' ) => 'Story edit' ) )->get_status() ), array( 200, 200 ) );
 eq( 'A stale copy is refused', $page_save( $tale, $copy, array( $name( $story, 'heading_1' ) => 'Late' ) )->get_status(), 409 );
 $lost  = $read( $tale );
 $block = parse_blocks( $lost['content']['raw'] )[0];
@@ -375,9 +406,37 @@ foreach ( array( 'sp-tsx-pages', 'sp-tsx-text', "sp-tsx-pages/$tale/revisions" )
 		check( "The order of matches in $list says nothing either", '' !== $ordered && ! str_contains( $ordered, 'LIKE' ), $ordered );
 	}
 }
+// wp-admin's list passes on whatever its address says.
+$orders = array( '', '0', 'relevance', '%72elevance', '%2572elevance', 'relevance%20', 'meta_value', 'post_excerpt', 'none', false, array(), array( 'relevance' => 'ASC' ), array( '%72elevance' => 'ASC' ), array( 'date' => 'ASC', 'relevance' => 'DESC' ) );
+foreach ( array( 'sp_tsx_page', 'sp_tsx_text' ) as $type ) {
+	foreach ( $orders as $at => $order ) {
+		$ordered = '';
+		new WP_Query( array( 'post_type' => $type, 'post_status' => 'private', 's' => "zebra note $at", 'orderby' => $order ) );
+		check( "Nor does any other order of $type: " . wp_json_encode( $order ), '' !== $ordered && ! str_contains( $ordered, 'LIKE' ), $ordered );
+	}
+	$ordered = '';
+	new WP_Query( array( 'post_type' => $type, 'post_status' => 'private', 's' => 'zebra by title', 'orderby' => 'title', 'order' => 'ASC' ) );
+	check( "And $type can still be sorted", str_contains( $ordered, 'post_title ASC' ), $ordered );
+}
 remove_filter( 'query', $watch );
 check( 'A record they see no text of is not listed', ! in_array( $ids[1], array_column( $rest( 'GET', 'sp-tsx-text', array( 'context' => 'edit', 'status' => 'private' ) )->get_data(), 'id' ), true ) );
+$total = static function ( array $query ) use ( $rest ): array {
+	$list = $rest( 'GET', 'sp-tsx-text', $query + array( 'context' => 'edit', 'status' => 'private' ) );
+	return array( (int) $list->get_headers()['X-WP-Total'], count( $list->get_data() ) );
+};
+$listed = $total( array() );
+eq( 'Nor counted', $listed[0], $listed[1] );
+eq( 'Nor found by its number', $total( array( 'include' => array( $ids[1] ) ) ), array( 0, 0 ) );
+eq( 'Nor by leaving out others', $total( array( 'include' => $ids, 'exclude' => array( $ids[0] ) ) ), array( 0, 0 ) );
+eq( 'One they see text of is', $total( array( 'include' => $ids ) ), array( 1, 1 ) );
 eq( 'Nor is its history', $rest( 'GET', "sp-tsx-text/$ids[1]/revisions", array( 'context' => 'edit' ) )->get_status(), 403 );
+$self   = ( new ReflectionProperty( EditableTsx::class, 'instance' ) )->getValue();
+$judged = new ReflectionProperty( EditableTsx::class, 'judged' );
+$seen   = new ReflectionProperty( EditableTsx::class, 'seen' );
+$seen->setValue( $self, array() );
+$judged->setValue( $self, 60.0 );
+eq( 'Nor may anyone open a record when finding a page that shows it takes too long', array( current_user_can( 'edit_post', $ids[0] ), $seen->getValue( $self ) ), array( false, array() ) );
+eq( 'The next request looks again', $rest( 'GET', "sp-tsx-text/$ids[0]", array( 'context' => 'edit' ) )->get_status(), 200 );
 $answers = array( $read( $one ), $rest( 'GET', 'sp-tsx-text', array( 'context' => 'edit', 'status' => 'private' ) )->get_data(), $rest( 'GET', "sp-tsx-text/$ids[1]", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data(), $rest( 'PUT', "sp-tsx-text/$ids[1]", array( 'title' => 'x' ) )->get_data(), EditableTsx::changes( 0, true ) );
 $told    = (string) wp_json_encode( $answers );
 check( 'Not even the name of the file', 1 !== preg_match( '/secret.plan|zebra|quokka|margin/i', $told ), $told );
@@ -427,6 +486,32 @@ eq( 'Text it uses as a key saves too', $save( $record( $read( $one ), 'Planet' )
 check( 'Where it is shown, it changes', str_contains( $visit( '/one/' ), '<b>Moon</b>' ) );
 $note_page = $visit( '/note/a/' );
 check( 'Where it is a key, visitors still get the page', str_contains( $note_page, '<i>+</i>' ) && str_contains( $note_page, 'Planet words' ), $note_page );
+check( 'A cache keeps that copy for nobody', ! str_contains( wpFetch( $url . '/note/a/' )['cache'], 'public' ), wpFetch( $url . '/note/a/' ) );
+eq( 'A page that redirects still does', array( wpGet( "$url/go/a/" )['status'], str_ends_with( (string) wpGet( "$url/go/a/" )['location'], '/one/' ) ), array( 302, true ) );
+eq( 'And one that has nothing to show', wpGet( "$url/gone/a/" )['status'], 404 );
+$region = AppRouter::instance()->liveRegion( '/live/a/', 'before', new \SpacePress\Viewer( null ) )['html'];
+check( 'A live region says what its page says', str_contains( $region, 'Planet words' ) && str_contains( $region, 'Comet' ) && str_contains( $visit( '/live/a/' ), 'Planet words' ), $region );
+$runs = 0;
+$stop = static function ( Throwable $error ) use ( &$runs ): Closure {
+	return static function () use ( &$runs, $error ): never {
+		++$runs;
+		EditableTsx::text( 'file:components/planet.tsx', 'text_1', 'Planet words' );
+		throw $error;
+	};
+};
+$ends = static function ( Closure $render ) use ( &$runs ): array {
+	$runs = 0;
+	try {
+		return array( EditableTsx::with_edits( $render ), $runs );
+	} catch ( Throwable $error ) {
+		return array( $error->getMessage(), $runs );
+	}
+};
+eq( 'A page that fails by itself runs twice, and fails as it did', $ends( $stop( new RuntimeException( 'Own fault' ) ) ), array( 'Own fault', 2 ) );
+eq( 'A denied one runs once', $ends( $stop( new \SpacePress\HttpError( 403, 'no', 'Denied' ) ) ), array( 'Denied', 1 ) );
+$look = $name( 'components/moon.tsx', 'sign_label_1' );
+eq( 'A text that a page looks something up by saves', $save( $record( $read( $one ), 'Moon' ), array( $look => 'Io' ), $one )->get_status(), 200 );
+check( 'And hides no page', str_contains( $visit( '/lookup/a/' ), '<b>found</b>' ) );
 eq( 'Until the text fits again', $save( $record( $read( $one ), 'Planet' ), array( $sign => 'Comet' ), $one )->get_status(), 200 );
 check( 'Which brings the edits back', str_contains( $visit( '/note/a/' ), 'Planet edit' ) );
 check( 'Text of the layout around WordPress pages is said to show elsewhere', ! empty( $read( $open( '/mixed/' ) )['tsxFields'][ $name( 'components/site-footer.tsx', 'text_1' ) ]['sharedMore'] ) );
@@ -470,5 +555,15 @@ $auto                    = $rest( 'POST', "sp-tsx-pages/$tale/autosaves", array(
 check( 'An autosave leaves out what they were not shown', ! str_contains( get_post( $auto )->post_excerpt, 'Planted' ) );
 wp_restore_post_revision( $auto );
 eq( 'Restoring it changes nothing hidden', $live( $story, 'text_1' ), 'Zebra note' );
+
+$planted = wp_create_post_autosave( wp_slash( array( 'post_ID' => $tale, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_content' => get_post( $tale )->post_content . ' ', 'post_excerpt' => $plant( get_post( $tale )->post_excerpt, 'Zebra note' ) ) ) );
+check( 'Nor does one made outside REST hold it', is_int( $planted ) && $planted > 0 && ! str_contains( get_post( $planted )->post_excerpt, 'Planted' ), $planted );
+$new = _wp_put_post_revision( array( 'ID' => $tale, 'post_excerpt' => $plant( get_post( $tale )->post_excerpt, 'Zebra note' ) ) + get_post( $tale, ARRAY_A ), true );
+check( 'Or a new one', ! str_contains( get_post( $new )->post_excerpt, 'Planted' ) && str_contains( get_post( $new )->post_excerpt, 'Zebra note' ), get_post( $new )->post_excerpt );
+$new = _wp_put_post_revision( array( 'ID' => $ids[0], 'post_content' => str_replace( '"texts":{', '"texts":{"' . $margin_key . '":"Planted",', get_post( $ids[0] )->post_content ) ) + get_post( $ids[0], ARRAY_A ), true );
+check( 'Nor one of a shared record', ! str_contains( get_post( $new )->post_content, 'Planted' ), get_post( $new )->post_content );
+$site->actAs( 'admin' );
+wp_restore_post_revision( $new );
+eq( 'So an administrator who restores it changes nothing hidden', $live( $rating, $margin_key ) === 'Planted', false );
 
 finish( 'component_text' );

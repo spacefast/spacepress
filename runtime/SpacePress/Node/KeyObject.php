@@ -484,7 +484,8 @@ final class KeyObject implements Dispatch, \Stringable {
 
 		self::requireExtension( 'openssl' );
 		foreach ( $pems as $pem ) {
-			if ( ! $want_private ) {
+			// OpenSSL 3.0 asks for the passphrase of an encrypted key here, and no public key is encrypted.
+			if ( ! $want_private && ! str_starts_with( $pem, '-----BEGIN ENCRYPTED PRIVATE KEY-----' ) ) {
 				$key = @openssl_pkey_get_public( $pem );
 				if ( false !== $key ) {
 					return self::fromNative( 'public', $key );

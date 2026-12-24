@@ -18,6 +18,26 @@ export function editorPost( postType?: string, postId?: string ) {
 	return postType?.startsWith( 'sp_' ) && postId && /^[1-9]\d*$/.test( postId ) ? Number( postId ) : undefined;
 }
 
+type PreloadedEditor = {
+	post: number;
+	adapters?: string[];
+};
+
+const failedPreloadedAdapters = new Map< string, number >();
+
+async function loadPreloadedAdapter( src: string ) {
+	const url = new URL( src, document.baseURI );
+	const key = url.href;
+	const attempt = failedPreloadedAdapters.get( key ) ?? 0;
+	if ( attempt ) url.searchParams.set( 'sp-retry', String( attempt ) );
+	try {
+		await import( /* webpackIgnore: true */ url.href );
+	} catch ( error ) {
+		failedPreloadedAdapters.set( key, attempt + 1 );
+		throw error;
+	}
+}
+
 export function loadEditorAssets( post?: number ): Promise< void > {
 	const context = hostLoader ?? post ?? 0;
 	if ( activeLoad?.context === context ) return activeLoad.promise;
@@ -28,6 +48,20 @@ export function loadEditorAssets( post?: number ): Promise< void > {
 	const load = async () => {
 		if ( typeof context === 'function' ) return context();
 		const data = resolveSelect( coreDataNextStore );
+		const preloaded = ( window as unknown as { spAdminPreloadedEditor?: PreloadedEditor } ).spAdminPreloadedEditor;
+		if ( preloaded && preloaded.post === ( post ?? 0 ) ) {
+			const adapters = Array.isArray( preloaded.adapters ) ? preloaded.adapters : [];
+			const [ settings ] = await Promise.all( [
+				data.getEditorSettings( post ),
+				...adapters.map( loadPreloadedAdapter ),
+			] );
+			if ( Array.isArray( settings?.blockCategories ) ) {
+				setCategories( settings.blockCategories );
+			}
+			// Mark consumed so a later navigation to another post context loads its own assets.
+			delete ( window as unknown as { spAdminPreloadedEditor?: PreloadedEditor } ).spAdminPreloadedEditor;
+			return;
+		}
 		const [ assets, settings ] = await Promise.all( [
 			data.getEditorAssets( post ),
 			data.getEditorSettings( post ),

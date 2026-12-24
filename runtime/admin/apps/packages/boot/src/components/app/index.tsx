@@ -66,18 +66,8 @@ async function init(
 	// after the embed flag, because embed mode always clears it.
 	configureReturnPath( context );
 
-	// Only import route modules that have beforeLoad handlers (must run at boot).
-	// Other route modules are deferred and lazy-loaded on navigation.
-	routes = await Promise.all(
-		routes.map( async ( routeItem: Route ) => {
-			if ( routeItem.route_module && routeItem.before_load ) {
-				const { route } = await loadAdminModule( routeItem.route_module );
-				return { ...routeItem, ...route };
-			}
-			return routeItem;
-		} )
-	);
-
+	// Route modules (including beforeLoad handlers) load lazily on navigation via router.tsx,
+	// avoiding downloading unrelated routes (and their dependencies like DataViews) at boot.
 	routes.forEach( dispatch( spAdminStore ).registerRoute );
 
 	menuItems.forEach( ( menuItem ) => {

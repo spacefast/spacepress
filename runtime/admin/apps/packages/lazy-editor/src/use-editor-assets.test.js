@@ -62,4 +62,16 @@ it( 'shares a host loader across posts and resets when the host changes', async 
 	configureEditorAssets( async () => { document.title = 'Next host'; } );
 	await loadEditorAssets( 21 );
 	expect( document.title ).toBe( 'Next host' );
+	configureEditorAssets( undefined );
+} );
+
+it( 'uses HTML-preloaded editor assets without calling /wp/v2/editor/assets', async () => {
+	unavailable = true;
+	window.spAdminPreloadedEditor = { post: 44, adapters: [] };
+	await loadEditorAssets( 44 );
+	expect( getCategories() ).toEqual( [ { slug: '44', title: '44' } ] );
+	expect( window.spAdminPreloadedEditor ).toBeUndefined();
+	// Navigating to a different post falls back to /wp/v2/editor/assets.
+	await expect( loadEditorAssets( 45 ) ).rejects.toThrow( 'Unavailable' );
+	unavailable = false;
 } );

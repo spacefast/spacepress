@@ -474,6 +474,46 @@ final class Blocks {
 		return self::$previewing;
 	}
 
+	/**
+	 * Render a registered SpacePress component/TSX block with inline editing marks for an
+	 * authenticated editor who can edit `$post_id`. Reuses the exact same path as core's
+	 * `/wp/v2/block-renderer/` endpoint so preloaded previews and instant-edit surfaces stay
+	 * subject to every access and marking rule.
+	 */
+	public static function render_marked_preview( string $name, array $attrs, int $post_id ): ?string {
+		if ( ! isset( self::$registered[ $name ] ) ) {
+			return null;
+		}
+		$target = get_post( $post_id );
+		if ( ! $target instanceof \WP_Post ) {
+			return null;
+		}
+		if ( ! ( ( current_user_can( 'edit_posts' ) && current_user_can( 'edit_post', $post_id ) ) || \SpacePress\Wp\ContributorEditor::allowed( $target ) ) ) {
+			return null;
+		}
+		$block_type = \WP_Block_Type_Registry::get_instance()->get_registered( $name );
+		if ( ! $block_type instanceof \WP_Block_Type ) {
+			return null;
+		}
+		global $post;
+		$prev_post       = $post;
+		$prev_previewing = self::$previewing;
+		$prev_marking    = self::$marking;
+		$post            = $target;
+		self::$previewing = true;
+		self::$marking    = true;
+		try {
+			$rendered = $block_type->render( $attrs, '' );
+			return is_string( $rendered ) && '' !== trim( $rendered ) ? $rendered : null;
+		} catch ( \Throwable ) {
+			return null;
+		} finally {
+			self::$previewing = $prev_previewing;
+			self::$marking    = $prev_marking;
+			$post             = $prev_post;
+		}
+	}
+
 	/** How many elements the HTML has at its top level; null if it has text there too. */
 	private static function roots( string $html ): ?int {
 		$tags = \WP_HTML_Processor::create_fragment( $html );

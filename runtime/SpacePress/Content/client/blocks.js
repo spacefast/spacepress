@@ -165,13 +165,37 @@
 
 	// ------------------------------------------------------------------ the preview
 
+	/** Stable JSON key independent of object property order, for matching server-preloaded previews. */
+	function stablePreviewKey(value) {
+		if (Array.isArray(value)) return '[' + value.map(stablePreviewKey).join(',') + ']';
+		if (value && typeof value === 'object') {
+			const keys = Object.keys(value).sort();
+			return '{' + keys.map((k) => JSON.stringify(k) + ':' + stablePreviewKey(value[k])).join(',') + '}';
+		}
+		return JSON.stringify(value);
+	}
+
+	/** Consume a matching server-preloaded preview if the initial attributes match. */
+	function takePreloadedPreview(name, attributes) {
+		const bag = window.spInitialBlockPreviews;
+		if (!bag || !bag[name]) return null;
+		const k = stablePreviewKey(attributes);
+		const list = bag[name][k];
+		if (!Array.isArray(list) || !list.length) return null;
+		return list.length > 1 ? list.shift() : list[0];
+	}
+
 	/** The rendered, marked preview of a block, refetched (debounced) when its attributes change. */
 	function usePreview(name, attributes, paused) {
-		const [state, setState] = useState({ html: null, error: false, renders: 0 });
-		const [attempt, setAttempt] = useState(0);
 		const key = JSON.stringify(attributes);
+		const [state, setState] = useState(() => {
+			if (paused) return { html: null, error: false, renders: 0 };
+			const html = takePreloadedPreview(name, attributes);
+			return html ? { html, key, error: false, renders: 1 } : { html: null, error: false, renders: 0 };
+		});
+		const [attempt, setAttempt] = useState(0);
 		// The attributes the canvas shows. Leaving a text as it was needs no new preview.
-		const shown = useRef(null);
+		const shown = useRef(state.html !== null ? key : null);
 		useEffect(() => {
 			if (paused || shown.current === key) {
 				return undefined;

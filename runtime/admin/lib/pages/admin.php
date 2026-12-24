@@ -13,20 +13,23 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 set_current_screen();
 
-// Do this action to populate the admin bar menu items. This is needed because the admin bar is not shown in SpacePressAdmin, so its items won't be populated by default.
-// Core only builds `$wp_admin_bar` when the bar is shown; a host that hides it
-// still needs the object to collect the menu items this page reads.
-global $wp_admin_bar;
-if ( ! $wp_admin_bar instanceof WP_Admin_Bar ) {
-	require_once ABSPATH . WPINC . '/class-wp-admin-bar.php';
-	$wp_admin_bar = new WP_Admin_Bar(); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-	// No add_menus(), like content-admin-api.php: it only adds WordPress.org help links.
-	$wp_admin_bar->initialize();
-}
-do_action_ref_array( 'admin_bar_menu', array( &$wp_admin_bar ) );
+$sp_admin_is_embed = sp_admin_embed_request()['embed'];
 
-// Remove unwanted deprecated handler added by `WP_Admin_Bar::initialize`.
-remove_action( 'admin_head', 'wp_admin_bar_header' );
+// Do this action to populate the admin bar menu items when the full shell is rendered.
+// Embedded frames show no sidebar or admin bar chrome, so skip admin bar construction there.
+if ( ! $sp_admin_is_embed ) {
+	global $wp_admin_bar;
+	if ( ! $wp_admin_bar instanceof WP_Admin_Bar ) {
+		require_once ABSPATH . WPINC . '/class-wp-admin-bar.php';
+		$wp_admin_bar = new WP_Admin_Bar(); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		// No add_menus(), like content-admin-api.php: it only adds WordPress.org help links.
+		$wp_admin_bar->initialize();
+	}
+	do_action_ref_array( 'admin_bar_menu', array( &$wp_admin_bar ) );
+
+	// Remove unwanted deprecated handler added by `WP_Admin_Bar::initialize`.
+	remove_action( 'admin_head', 'wp_admin_bar_header' );
+}
 
 // Remove unwanted scripts and styles that were enqueued during `admin_init` and `admin_bar_menu`.
 foreach ( wp_scripts()->queue as $script ) {
@@ -241,9 +244,15 @@ $sp_admin_preload_paths = array(
 		',',
 		array(
 			'description',
+			'generate_animated_image_subsizes',
 			'gmt_offset',
 			'home',
+			'image_max_bit_depth',
+			'image_sizes',
+			'image_size_threshold',
+			'image_strip_meta',
 			'name',
+			'site_icon',
 			'site_icon_url',
 			'site_logo',
 			'timezone_string',
@@ -255,20 +264,198 @@ $sp_admin_preload_paths = array(
 	),
 );
 
+/**
+ * Resolve the initial editor post when the admin opens directly on a post or native-collection
+ * editor route, so scripts, styles, REST data, and initial component previews ship in the first HTML.
+ */
+$sp_admin_editor_post = null;
+if ( preg_match( '#^/types/([^/]+)/edit/([1-9][0-9]*)$#', $sp_admin_initial_route['path'], $m ) ) {
+	$candidate_type = rawurldecode( $m[1] );
+	$candidate_id   = (int) $m[2];
+	if ( 'attachment' !== $candidate_type ) {
+		$candidate = get_post( $candidate_id );
+		if ( $candidate instanceof WP_Post && $candidate->post_type === $candidate_type ) {
+			$sp_admin_editor_post = $candidate;
+		}
+	}
+} elseif ( preg_match( '#^/collections/([^/]+)/([1-9][0-9]*)$#', $sp_admin_initial_route['path'], $m ) ) {
+	$candidate_collection = rawurldecode( $m[1] );
+	$candidate_id         = (int) $m[2];
+	if ( isset( $sp_admin_native[ $candidate_collection ] ) ) {
+		$candidate = get_post( $candidate_id );
+		if ( $candidate instanceof WP_Post && $candidate->post_type === $sp_admin_native[ $candidate_collection ]['postType'] ) {
+			$sp_admin_editor_post = $candidate;
+		}
+	}
+}
+if ( $sp_admin_editor_post instanceof WP_Post ) {
+	$sp_can_edit = ( current_user_can( 'edit_posts' ) && current_user_can( 'edit_post', $sp_admin_editor_post->ID ) )
+		|| \SpacePress\Wp\ContributorEditor::allowed( $sp_admin_editor_post );
+	if ( ! $sp_can_edit || ! post_type_supports( $sp_admin_editor_post->post_type, 'editor' ) ) {
+		$sp_admin_editor_post = null;
+	}
+}
+
+$sp_admin_preloaded_editor = null;
+$sp_admin_block_previews   = array();
+if ( $sp_admin_editor_post instanceof WP_Post ) {
+	$ed_id        = $sp_admin_editor_post->ID;
+	$ed_type      = $sp_admin_editor_post->post_type;
+	$ed_rest_path = rest_get_route_for_post_type_items( $ed_type );
+	$ed_scoped    = str_starts_with( $ed_type, 'sp_' ) ? $ed_id : 0;
+	$ed_settings  = $ed_scoped ? '/wp/v2/editor/settings?post=' . $ed_scoped : '/wp/v2/editor/settings';
+	$ed_is_doc    = 'attachment' !== $ed_type && ! str_starts_with( $ed_type, 'wp_' );
+
+	$sp_admin_preload_paths[] = $ed_settings;
+	$sp_admin_preload_paths[] = '/wp/v2/types/' . rawurlencode( $ed_type ) . '?context=edit';
+	if ( is_string( $ed_rest_path ) && '' !== $ed_rest_path ) {
+		$sp_admin_preload_paths[] = $ed_rest_path . '/' . $ed_id . '?context=edit' . ( $ed_is_doc ? '&_embed=author' : '' );
+		$sp_admin_preload_paths[] = array( $ed_rest_path, 'OPTIONS' );
+		if ( post_type_supports( $ed_type, 'revisions' ) ) {
+			$sp_admin_preload_paths[] = $ed_rest_path . '/' . $ed_id . '/autosaves?context=edit';
+		}
+	}
+	$sp_admin_preload_paths[] = '/wp/v2/themes?context=edit&status=active';
+	$ed_stylesheet            = get_stylesheet();
+	if ( is_string( $ed_stylesheet ) && '' !== $ed_stylesheet ) {
+		$sp_admin_preload_paths[] = '/wp/v2/global-styles/themes/' . rawurlencode( $ed_stylesheet ) . '?context=view';
+	}
+	if ( class_exists( 'WP_Theme_JSON_Resolver' ) ) {
+		$ed_gs_id = WP_Theme_JSON_Resolver::get_user_global_styles_post_id();
+		if ( is_int( $ed_gs_id ) && $ed_gs_id > 0 ) {
+			$sp_admin_preload_paths[] = array( '/wp/v2/global-styles/' . $ed_gs_id, 'OPTIONS' );
+			$sp_admin_preload_paths[] = '/wp/v2/global-styles/' . $ed_gs_id . '?context=edit';
+		}
+	}
+	if ( ! str_starts_with( $ed_type, 'wp_' ) ) {
+		$sp_admin_preload_paths[] = '/spacepress-admin/v1/page-canvas/' . $ed_id;
+	}
+	$sp_admin_preload_paths[] = array( '/wp/v2/media', 'OPTIONS' );
+	$sp_admin_preload_paths[] = array( '/wp/v2/pages', 'OPTIONS' );
+	$sp_admin_preload_paths[] = '/wp/v2/block-patterns/categories';
+	$sp_admin_preload_paths[] = '/wp/v2/taxonomies?context=edit';
+	$sp_admin_preload_paths[] = '/wp/v2/view-config?kind=postType&name=' . rawurlencode( $ed_type ) . '&_fields=form';
+	$sp_admin_preload_paths[] = '/wp/v2/entity-actions?kind=postType&name=' . rawurlencode( $ed_type );
+	$sp_admin_preload_paths[] = '/wp/v2/entity-fields?kind=postType&name=' . rawurlencode( $ed_type );
+	if ( post_type_supports( $ed_type, 'comments' ) || 'page' === $ed_type || 'post' === $ed_type ) {
+		$sp_admin_preload_paths[] = '/wp/v2/comments?context=edit&post=' . $ed_id . '&type=note&status=all&per_page=100';
+	}
+}
+
 $sp_admin_preload_data = array_reduce(
 	$sp_admin_preload_paths,
 	'rest_preload_api_request',
 	array()
 );
 
+// Pre-render initial SpacePress dynamic component block previews in-process so blocks.js
+// paints them synchronously on mount with zero /wp/v2/block-renderer/ HTTP round-trips.
+if ( $sp_admin_editor_post instanceof WP_Post ) {
+	$sp_stable_json = static function ( $value, bool $as_object = false ) use ( &$sp_stable_json ): string {
+		if ( is_array( $value ) ) {
+			if ( ! $as_object && array_is_list( $value ) ) {
+				return '[' . implode( ',', array_map( static fn ( $item ) => $sp_stable_json( $item, false ), $value ) ) . ']';
+			}
+			ksort( $value, SORT_STRING );
+			$pairs = array();
+			foreach ( $value as $k => $v ) {
+				$pairs[] = wp_json_encode( (string) $k, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . ':' . $sp_stable_json( $v, false );
+			}
+			return '{' . implode( ',', $pairs ) . '}';
+		}
+		return (string) wp_json_encode( $value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+	};
+	$ed_specs       = \SpacePress\Content\Blocks::all() + \SpacePress\Wp\EditableTsx::blocks();
+	$ed_shared_vals = array();
+	$ed_post_key    = isset( $ed_rest_path ) && is_string( $ed_rest_path )
+		? $ed_rest_path . '/' . $sp_admin_editor_post->ID . '?context=edit' . ( ! empty( $ed_is_doc ) ? '&_embed=author' : '' )
+		: '';
+	$ed_post_body   = $sp_admin_preload_data[ $ed_post_key ]['body'] ?? null;
+	$ed_raw_content = is_string( $ed_post_body['content']['raw'] ?? null )
+		? $ed_post_body['content']['raw']
+		: $sp_admin_editor_post->post_content;
+	if ( is_array( $ed_post_body ) && ! empty( $ed_post_body['tsxShared'] ) && is_array( $ed_post_body['tsxShared'] ) ) {
+		foreach ( $ed_post_body['tsxShared'] as $rec ) {
+			if ( is_array( $rec ) ) {
+				foreach ( $rec as $rk => $rv ) {
+					if ( str_starts_with( (string) $rk, 'c_' ) ) {
+						$ed_shared_vals[ $rk ] = $rv;
+					}
+				}
+			}
+		}
+	}
+	if ( '' !== $ed_raw_content ) {
+		$ed_walk = static function ( array $blocks ) use ( &$ed_walk, $ed_specs, $ed_shared_vals, $sp_admin_editor_post, &$sp_admin_block_previews, $sp_stable_json ): void {
+			foreach ( $blocks as $block ) {
+				$bname = $block['blockName'] ?? null;
+				if ( is_string( $bname ) && isset( $ed_specs[ $bname ] ) && empty( $ed_specs[ $bname ]['reactIsland'] ) ) {
+					$btype = WP_Block_Type_Registry::get_instance()->get_registered( $bname );
+					if ( $btype instanceof WP_Block_Type ) {
+						$battrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+						if ( ! empty( $ed_specs[ $bname ]['editableTsx'] ) && ! empty( $ed_shared_vals ) ) {
+							$battrs = array_merge( $battrs, $ed_shared_vals );
+						}
+						$schema_attrs = is_array( $btype->attributes ) ? $btype->attributes : array();
+						$filtered     = array();
+						foreach ( $schema_attrs as $ak => $adef ) {
+							if ( array_key_exists( $ak, $battrs ) ) {
+								$filtered[ $ak ] = $battrs[ $ak ];
+							} elseif ( is_array( $adef ) && array_key_exists( 'default', $adef ) ) {
+								$filtered[ $ak ] = $adef['default'];
+							}
+						}
+						$rendered = \SpacePress\Content\Blocks::render_marked_preview( $bname, $filtered, $sp_admin_editor_post->ID );
+						if ( null !== $rendered ) {
+							$key = $sp_stable_json( $filtered, true );
+							$sp_admin_block_previews[ $bname ][ $key ][] = $rendered;
+						}
+					}
+				}
+				if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
+					$ed_walk( $block['innerBlocks'] );
+				}
+			}
+		};
+		$ed_walk( parse_blocks( $ed_raw_content ) );
+	}
+}
+
+// Keep preloaded OPTIONS capability answers reusable across repeated boot checks (e.g., loadSiteEntity + canUser).
+$sp_admin_options_preload = $sp_admin_preload_data['OPTIONS'] ?? array();
 wp_add_inline_script(
 	'wp-api-fetch',
 	sprintf(
-		'wp.apiFetch.use( wp.apiFetch.createPreloadingMiddleware( %s ) );',
+		'(function(){const o=%s;if(Object.keys(o).length){const exp=Date.now()+15000;const norm=(p)=>{const s=p.startsWith("/")?p:"/"+p;return window.wp&&wp.url&&wp.url.normalizePath?wp.url.normalizePath(s):s.replace(/([?&])_locale=user(&|$)/,"$1").replace(/[?&]$/,"");};wp.apiFetch.use((opts,next)=>{if((opts.method||"GET")==="OPTIONS"&&Date.now()<exp&&typeof opts.path==="string"){const hit=o[norm(opts.path)];if(hit){return Promise.resolve(opts.parse===false?new Response(JSON.stringify(hit.body),{status:200,statusText:"OK",headers:hit.headers}):hit.body);}}return next(opts);});}wp.apiFetch.use( wp.apiFetch.createPreloadingMiddleware( %s ) );})();',
+		$sp_admin_json( (object) $sp_admin_options_preload ),
 		$sp_admin_json( $sp_admin_preload_data )
 	),
 	'after'
 );
+
+if ( ! empty( $sp_admin_block_previews ) ) {
+	wp_add_inline_script(
+		'wp-api-fetch',
+		'window.spInitialBlockPreviews = ' . $sp_admin_json( $sp_admin_block_previews ) . ';',
+		'after'
+	);
+}
+
+// Directly enqueue editor scripts and styles into the HTML for editor routes so the browser
+// downloads them in parallel with boot instead of waiting for /wp/v2/editor/assets + loadAssets().
+if ( $sp_admin_editor_post instanceof WP_Post ) {
+	$ed_controller             = new SpacePress_Admin_REST_Editor_Controller();
+	$ed_meta                   = $ed_controller->enqueue_editor_assets( $sp_admin_editor_post, true );
+	$sp_admin_preloaded_editor = array(
+		'post'     => str_starts_with( $sp_admin_editor_post->post_type, 'sp_' ) ? $sp_admin_editor_post->ID : 0,
+		'adapters' => $ed_meta['adapters'],
+	);
+	wp_add_inline_script(
+		'wp-api-fetch',
+		'window.spAdminPreloadedEditor = ' . $sp_admin_json( $sp_admin_preloaded_editor ) . ';',
+		'after'
+	);
+}
 
 // Build dependencies for the boot module.
 $boot_dependencies = array(
@@ -282,16 +469,27 @@ $boot_dependencies = array(
 		'id'     => '@wordpress/latex-to-mathml',
 	),
 );
+if ( null !== $sp_admin_preloaded_editor ) {
+	$boot_dependencies[] = array(
+		'import' => 'static',
+		'id'     => '@spacepress-admin/lazy-editor',
+	);
+	$boot_dependencies[] = array(
+		'import' => 'static',
+		'id'     => '@spacepress-admin/core-data-next',
+	);
+}
 
 $sp_admin_matched_route = sp_admin_match_route( $sp_admin_routes, $sp_admin_initial_route['path'] );
 $sp_admin_matched_path  = is_array( $sp_admin_matched_route ) ? ( $sp_admin_matched_route['path'] ?? null ) : null;
 
-// Add all registered routes as dependencies, preloading the active initial route statically.
+// Add all registered routes as dependencies, preloading only the active initial route statically.
+// Other routes (including beforeLoad handlers) load lazily on navigation via router.tsx.
 foreach ( $sp_admin_routes as $route ) {
 	$is_initial_route = null !== $sp_admin_matched_path && ( $route['path'] ?? null ) === $sp_admin_matched_path;
 	if ( isset( $route['route_module'] ) ) {
 		$boot_dependencies[] = array(
-			'import' => ( ! empty( $route['before_load'] ) || $is_initial_route ) ? 'static' : 'dynamic',
+			'import' => $is_initial_route ? 'static' : 'dynamic',
 			'id'     => $route['route_module'],
 		);
 	}

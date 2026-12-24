@@ -158,32 +158,49 @@ async function performScriptLoad(
 	scriptElements: HTMLScriptElement[],
 	destination: HTMLElement
 ) {
-	let parallel = [];
+	// Preload all external scripts upfront so inline-script execution barriers never
+	// serialize network fetches across sequential round-trips.
+	const preloadLinks: HTMLLinkElement[] = [];
 	for ( const scriptElement of scriptElements ) {
 		if ( scriptElement.src ) {
-			// External scripts can be loaded in parallel. They will be executed in DOM order
-			// because the `script` tags have an `async = false` attribute. Therefore cross-script
-			// dependencies are guaranteed to be satisfied.
-			const loader = Promise.withResolvers< void >();
-			scriptElement.onload = () => loader.resolve();
-			scriptElement.onerror = () => {
-				// eslint-disable-next-line no-console
-				console.error( `Failed to load script: ${ scriptElement.id }` );
-				loader.resolve();
-			};
-			parallel.push( loader.promise );
-		} else {
-			// We've encountered an inline script. Inline scripts are executed immediately after
-			// inserting them to the DOM. Therefore we need to wait for all external scripts to load.
-			await Promise.all( parallel );
-			parallel = [];
+			const preload = document.createElement( 'link' );
+			preload.rel = 'preload';
+			preload.as = 'script';
+			preload.href = scriptElement.src;
+			document.head.appendChild( preload );
+			preloadLinks.push( preload );
 		}
-		// Append the `script` element (external or inline) to the DOM and trigger the load.
-		destination.appendChild( scriptElement );
 	}
-	// Wait for all the remainingexternal scripts to load.
-	await Promise.all( parallel );
-	parallel = [];
+	try {
+		let parallel = [];
+		for ( const scriptElement of scriptElements ) {
+			if ( scriptElement.src ) {
+				// External scripts can be loaded in parallel. They will be executed in DOM order
+				// because the `script` tags have an `async = false` attribute. Therefore cross-script
+				// dependencies are guaranteed to be satisfied.
+				const loader = Promise.withResolvers< void >();
+				scriptElement.onload = () => loader.resolve();
+				scriptElement.onerror = () => {
+					// eslint-disable-next-line no-console
+					console.error( `Failed to load script: ${ scriptElement.id }` );
+					loader.resolve();
+				};
+				parallel.push( loader.promise );
+			} else {
+				// We've encountered an inline script. Inline scripts are executed immediately after
+				// inserting them to the DOM. Therefore we need to wait for all external scripts to load.
+				await Promise.all( parallel );
+				parallel = [];
+			}
+			// Append the `script` element (external or inline) to the DOM and trigger the load.
+			destination.appendChild( scriptElement );
+		}
+		// Wait for all the remaining external scripts to load.
+		await Promise.all( parallel );
+		parallel = [];
+	} finally {
+		for ( const link of preloadLinks ) link.remove();
+	}
 }
 
 // Browsers cache failed module fetches for the life of a document. Give

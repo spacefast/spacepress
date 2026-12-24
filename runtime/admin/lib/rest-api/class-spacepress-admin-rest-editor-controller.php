@@ -127,27 +127,34 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 	}
 
 	/**
-	 * Retrieves editor assets (scripts, styles, and inline content).
+	 * Enqueue the block editor's scripts, styles, inline block definitions, and component block
+	 * adapters into the active WordPress asset registries. Shared between the REST endpoint and
+	 * direct HTML rendering for editor routes.
 	 *
-	 * @since 1.0.0
-	 *
-	 * @param WP_REST_Request $request Full details about the request.
-	 * @return WP_REST_Response|WP_Error Response object on success, or WP_Error object on failure.
+	 * @param WP_Post|null $post Optional post being edited.
+	 * @param bool         $in_admin_page Whether we are already rendering inside wp-admin (admin.php).
+	 * @return array{adapters: string[]} Metadata needed by the direct HTML boot path.
 	 */
-	public function get_assets( $request ) {
-		$this->enter_block_editor_screen();
+	public function enqueue_editor_assets( ?WP_Post $post = null, bool $in_admin_page = false ): array {
+		if ( ! $in_admin_page ) {
+			$this->enter_block_editor_screen();
+		} else {
+			get_current_screen()?->is_block_editor( true );
+		}
 
 		// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		$hook_suffix = 'spacepress-admin-editor';
 
-		// REST initializes the asset registries before there is an admin screen.
-		// Register core's admin dependencies now, before plugins enqueue editor
-		// assets such as SCF's alpha picker (which depends on Iris's Color global).
-		foreach ( array( array( new WP_Scripts(), wp_scripts() ), array( new WP_Styles(), wp_styles() ) ) as list( $defaults, $registry ) ) {
-			foreach ( $defaults->registered as $handle => $dependency ) {
-				if ( ! isset( $registry->registered[ $handle ] ) ) {
-					$registry->add( $handle, $dependency->src, $dependency->deps, $dependency->ver, $dependency->args );
-					$registry->registered[ $handle ] = $dependency;
+		if ( ! $in_admin_page ) {
+			// REST initializes the asset registries before there is an admin screen.
+			// Register core's admin dependencies now, before plugins enqueue editor
+			// assets such as SCF's alpha picker (which depends on Iris's Color global).
+			foreach ( array( array( new WP_Scripts(), wp_scripts() ), array( new WP_Styles(), wp_styles() ) ) as list( $defaults, $registry ) ) {
+				foreach ( $defaults->registered as $handle => $dependency ) {
+					if ( ! isset( $registry->registered[ $handle ] ) ) {
+						$registry->add( $handle, $dependency->src, $dependency->deps, $dependency->ver, $dependency->args );
+						$registry->registered[ $handle ] = $dependency;
+					}
 				}
 			}
 		}
@@ -161,11 +168,32 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		remove_action( 'admin_print_scripts', 'print_emoji_detection_script' );
 		remove_action( 'admin_print_styles', 'print_emoji_styles' );
 
+		// SpacePress Admin renders its own schema-driven ContentFieldsPanel instead of classic
+		// SCF metaboxes. When no ACF Gutenberg blocks are registered, skip SCF's Gutenberg form
+		// enqueue so the editor doesn't drag in ~53 classic jQuery/Plupload/MediaElement/Iris scripts.
+		if ( ! function_exists( 'acf_get_block_types' ) || empty( acf_get_block_types() ) ) {
+			global $wp_filter;
+			if ( isset( $wp_filter['enqueue_block_editor_assets'] ) ) {
+				foreach ( $wp_filter['enqueue_block_editor_assets']->callbacks as $priority => $callbacks ) {
+					foreach ( $callbacks as $cb ) {
+						$fn = $cb['function'] ?? null;
+						if ( is_array( $fn ) && is_object( $fn[0] ) && 'ACF_Form_Gutenberg' === get_class( $fn[0] ) && 'enqueue_block_editor_assets' === ( $fn[1] ?? '' ) ) {
+							remove_action( 'enqueue_block_editor_assets', $fn, $priority );
+						}
+					}
+				}
+			}
+		}
+
 		// Pre-populate block categories so third-party blocks (MailPoet, WooCommerce Bookings, etc.)
 		// find their custom categories already registered when their scripts call registerBlockType().
 		// Without this, loadEditorAssets() executes block scripts before BlockEditorProvider mounts
 		// and dispatches setCategories(), causing "registered with an invalid category" warnings.
-		$block_editor_context = $this->editor_context( $request );
+		$context = array( 'name' => 'spacepress-admin' );
+		if ( $post instanceof WP_Post ) {
+			$context['post'] = $post;
+		}
+		$block_editor_context = new WP_Block_Editor_Context( $context );
 		$block_categories     = get_block_categories( $block_editor_context );
 		wp_add_inline_script(
 			'wp-block-library',
@@ -224,25 +252,34 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 
 		do_action( 'enqueue_block_editor_assets' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
 
-		// Never allow old admin styles as a dependency.
-		wp_deregister_style( 'common' );
-		wp_deregister_style( 'forms' );
+		if ( ! $in_admin_page ) {
+			// Never allow old admin styles as a dependency in REST asset responses.
+			wp_deregister_style( 'common' );
+			wp_deregister_style( 'forms' );
 
-		// Trigger rendering hooks to capture all assets.
-		ob_start();
-		do_action( 'admin_enqueue_scripts', $hook_suffix ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( "admin_print_styles-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( 'admin_print_styles' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( "admin_print_scripts-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( 'admin_print_scripts' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( "admin_head-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( 'admin_head' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( 'admin_footer', '' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( 'wp_print_footer_scripts' ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores,WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( "admin_print_footer_scripts-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( 'admin_print_footer_scripts' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		do_action( "admin_footer-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		ob_get_clean();
+			// Trigger rendering hooks to capture all assets.
+			ob_start();
+			do_action( 'admin_enqueue_scripts', $hook_suffix ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( "admin_print_styles-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( 'admin_print_styles' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( "admin_print_scripts-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( 'admin_print_scripts' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( "admin_head-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( 'admin_head' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( 'admin_footer', '' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( 'wp_print_footer_scripts' ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores,WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( "admin_print_footer_scripts-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( 'admin_print_footer_scripts' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			do_action( "admin_footer-{$hook_suffix}" ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			ob_get_clean();
+		} else {
+			do_action( 'admin_enqueue_scripts', $hook_suffix ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			wp_dequeue_style( 'common' );
+			wp_dequeue_style( 'forms' );
+			if ( ! function_exists( 'acf_get_block_types' ) || empty( acf_get_block_types() ) ) {
+				wp_dequeue_style( 'acf-global' );
+			}
+		}
 
 		// WooPayments block scripts access `window.wcpayAssets.url` at module init,
 		// but don't declare `WCPAY_ASSETS` (which sets that global) as a dependency.
@@ -255,6 +292,33 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 				}
 			}
 		}
+
+		$adapters = array();
+		$modules  = wp_script_modules();
+		foreach ( $modules->get_queue() as $id ) {
+			if ( ! str_starts_with( $id, 'spacepress-block-editor-' ) ) {
+				continue;
+			}
+			$module = $modules->get_registered( $id );
+			if ( ! empty( $module['src'] ) ) {
+				$adapters[] = $this->asset_url( $module['src'], $wp_scripts->base_url );
+			}
+		}
+
+		return array( 'adapters' => $adapters );
+	}
+
+	/**
+	 * Retrieves editor assets (scripts, styles, and inline content).
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request Full details about the request.
+	 * @return WP_REST_Response|WP_Error Response object on success, or WP_Error object on failure.
+	 */
+	public function get_assets( $request ) {
+		$post = isset( $request['post'] ) ? get_post( (int) $request['post'] ) : null;
+		$this->enqueue_editor_assets( $post instanceof WP_Post ? $post : null, false );
 
 		// Process the captured assets.
 		return rest_ensure_response( $this->process_assets( (bool) $request['standalone'] ) );

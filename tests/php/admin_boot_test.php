@@ -203,10 +203,29 @@ eq( 'Kinds::describe_admin omits runtime diagnostics and site payload', array_ke
 eq( 'Kinds::describe_admin strips hidden columns', isset( $admin_schema['kinds']['articles']['columns']['secretToken'] ), false );
 eq( 'Kinds::describe_admin does not mint sp_runtime_site_id option via INSERT IGNORE', get_option( 'sp_runtime_site_id' ), false );
 
-// End-to-end render of admin.php for /collections/articles verifies lightweight inlined schema, no stale collection preload, and route modulepreload.
+// End-to-end render of admin.php for /collections/articles or direct editor route (isolated PHP process via $argv[1] === 'editor').
 wp_set_current_user( 1 );
 $article = $site->plugin()->db()->insert( 'articles', array( 'title' => 'First Article', 'status' => 'published' ), true )[0];
 require_once ABSPATH . 'wp-admin/includes/admin.php';
+if ( 'editor' === ( $argv[1] ?? '' ) ) {
+	$page_post_id           = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Boot Test Page', 'post_content' => '<!-- wp:paragraph --><p>Hello</p><!-- /wp:paragraph -->' ) );
+	$_GET['page']           = 'spacepress-admin';
+	$_GET['p']              = '/types/page/edit/' . $page_post_id;
+	$_GET['embed']          = '1';
+	$_SERVER['REQUEST_URI'] = '/wp-admin/admin.php?page=spacepress-admin&p=%2Ftypes%2Fpage%2Fedit%2F' . $page_post_id . '&embed=1';
+	ob_start();
+	require dirname( __DIR__, 2 ) . '/runtime/admin/lib/pages/admin.php';
+	$editor_html = (string) ob_get_clean();
+
+	check( 'direct editor boot sets window.spAdminPreloadedEditor', str_contains( $editor_html, 'window.spAdminPreloadedEditor =' ) );
+	check( 'direct editor boot preloads editor settings and page record', str_contains( $editor_html, '/wp/v2/editor/settings' ) && str_contains( $editor_html, '/wp/v2/pages/' . $page_post_id ) );
+	check( 'direct editor boot modulepreloads lazy-editor without dataviews or schema', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/lazy-editor/index\.js#', $editor_html ) === 1 && preg_match( '#<link[^>]+rel="modulepreload"[^>]+(packages/dataviews/index\.js|packages/schema/index\.js)#', $editor_html ) === 0 );
+
+	$editor_assets_res = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/editor/assets' ) )->get_data();
+	check( 'editor/assets omits classic acf-input when no ACF blocks are registered', ! isset( $editor_assets_res['scripts']['acf-input'] ) && ! isset( $editor_assets_res['scripts']['moxiejs'] ) );
+	finish( 'admin_boot_editor' );
+}
+
 $_GET['page']           = 'spacepress-admin';
 $_GET['p']              = '/wp-admin/new/collections/articles';
 $_SERVER['REQUEST_URI'] = '/wp-admin/admin.php?page=spacepress-admin&p=%2Fwp-admin%2Fnew%2Fcollections%2Farticles';
@@ -221,6 +240,15 @@ check( 'admin.php emits modulepreload for active collection-list route', preg_ma
 check( 'admin.php emits modulepreload for schema module on collection-list', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/schema/index\.js#', $admin_html ) === 1 );
 check( 'admin.php does not modulepreload dynamic-only ai-agent on collection-list', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/ai-agent/index\.js#', $admin_html ) === 0 );
 check( 'admin.php does not modulepreload dynamic-only lazy-editor on collection-list', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/lazy-editor/index\.js#', $admin_html ) === 0 );
+check( 'admin.php does not eagerly modulepreload unrelated post-list or attachment routes on collection-list', preg_match( '#<link[^>]+rel="modulepreload"[^>]+(routes/post-list/route\.js|routes/attachment/route\.js)#', $admin_html ) === 0 );
+
+$editor_sub_out  = array();
+$editor_sub_code = 0;
+exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __FILE__ ) . ' editor 2>&1', $editor_sub_out, $editor_sub_code );
+check( 'direct editor boot subprocess checks pass', 0 === $editor_sub_code );
+if ( 0 !== $editor_sub_code ) {
+	fwrite( STDERR, implode( "\n", $editor_sub_out ) . "\n" );
+}
 
 check( 'collection route does not flash the admin home', ! str_contains( $admin_html, '<h1>SpacePress</h1>' ) && ! str_contains( $admin_html, 'build/home.css' ) );
 

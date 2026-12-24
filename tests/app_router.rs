@@ -5982,7 +5982,7 @@ fn live_rows_keep_what_a_visitor_is_doing() {
 /// Rows keyed by their place, rows with no key, and a form about the newest record: what a visitor
 /// typed for one record is saved to that record after others come and go, also when the button or a select
 /// names it, or the action refused it first. Ticks stay on their records, and a component's own hidden
-/// field keeps its value.
+/// field keeps its value. A form nothing waits in any more is about the newest record again.
 #[test]
 fn live_forms_save_to_the_record_they_were_typed_for() {
     assert_eq!(
@@ -5999,6 +5999,11 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
             "refused text after another record's change, then cleared": ["much too long", "A2,B,C,for D"],
             "records ticked in a list": true,
             "a field outside its form": "A,B,mine,D",
+            "typed in a region of its own, two records arrive": "A,B,mine,D,E",
+            "a kept form and a click on a fragment": "A,B,mine,D",
+            "a kept form after a link and Back": "A,B,C,for D",
+            "a kept form that is emptied": "A,B,C,for D",
+            "a kept form that is cleared": "A,B,C,for D",
             "a component's own hidden field, after an update": "4 stars,B,C,D,E",
             "a component's own hidden field, sent twice": "4 stars,B,C",
         })
@@ -6006,7 +6011,8 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
 }
 
 /// A React component in a `<Live>` form: the field it writes keeps its value while WordPress's router
-/// draws rows that come and go, and the component goes on from there.
+/// draws rows that come and go, and the component goes on from there. A form the server wrote inside a
+/// component follows the list.
 #[test]
 fn live_forms_keep_what_a_react_component_holds() {
     require_playwright();
@@ -6030,12 +6036,28 @@ export function Stars() {
 "#,
     )
     .unwrap();
+    std::fs::write(
+        project.join("sp/components/Box.tsx"),
+        r#""use client";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+export const islandRuntime = "react";
+export function Box({ children }: { children: ReactNode }) {
+  const [count, setCount] = useState(0);
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  return <section className="box" data-ready={ready || undefined}><button type="button" className="count" onClick={() => setCount(count + 1)}>{`used ${count}`}</button>{children}</section>;
+}
+"#,
+    )
+    .unwrap();
     std::fs::create_dir_all(project.join("sp/app/react")).unwrap();
     std::fs::write(
         project.join("sp/app/react/page.tsx"),
         r#"import { db } from "spacepress/server";
 import { Live } from "spacepress/app";
-import { rename } from "../../actions";
+import { remove, rename } from "../../actions";
+import { Box } from "../../components/Box";
 import { Stars } from "../../components/Stars";
 export default async function Page() {
   const all = await db.signatures.list({ orderBy: { id: "asc" } });
@@ -6048,6 +6070,14 @@ export default async function Page() {
           <Stars />
           <button type="submit">Rate</button>
         </form>
+        <Box>
+          {all.map((s) => (
+            <form action={remove}>
+              <input type="hidden" name="id" value={s.id} />
+              <button type="submit">Remove {s.name}</button>
+            </form>
+          ))}
+        </Box>
       </Live>
     </main>
   );
@@ -6074,7 +6104,11 @@ export default async function Page() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(
         serve_live_regions(project, "live-rows.mjs", &["/react"]),
-        serde_json::json!({ "errors": [], "stars chosen before two updates": ["4 stars", "8 stars,B,C,D,E"] })
+        serde_json::json!({
+            "errors": [],
+            "stars chosen before two updates": ["4 stars", "8 stars,B,C,D,E"],
+            "a server's form in a component": [true, "used 1", "C"],
+        })
     );
 }
 

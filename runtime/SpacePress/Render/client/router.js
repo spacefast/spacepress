@@ -31,7 +31,9 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 // - `navigations`: how many `<Link>` navigations started, so a submit's answer that arrives after
 //   one is dropped (the router changes the URL only once the next page has loaded);
 // - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
-//   for, or null.
+//   for, or null;
+// - `leaving`: set by client/live-region.js, called before another page is drawn. What it answers, if
+//   anything, is called once that page is shown.
 const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
 let idleNow = () => {};
@@ -252,10 +254,13 @@ let loading = 0;
 const show = async (actions, href, options) => {
   was = states();
   loading++;
+  const from = shown;
+  const left = pagePath(href) === from ? undefined : forms.leaving?.();
   try {
     await actions.navigate(href, options);
   } finally {
     loading--;
+    if (shown !== from) left?.();
     restoreStyles(!core.state.navigating);
   }
 };

@@ -87,12 +87,31 @@ function setField(el, from, typed) {
   }
 }
 
+const REACT = "[data-sp-react-island]";
+// Where a React component shows the content the server wrote between its tags.
+const slotOf = (root) => [...root.querySelectorAll("sp-slot")].find((slot) => slot.closest(REACT) === root);
+
 // The component in the form that may set `el`, if any. SpacePress's own components only show what the
 // server wrote in them.
-const componentOf = (form, el) => {
-  const root = el.closest('[data-sp-react-island], [data-wp-interactive]:not([data-wp-interactive="spacepress/ui"], [data-wp-interactive="sp/router"])');
-  return root && form.contains(root) ? root : null;
-};
+function componentOf(form, el) {
+  let root = el;
+  do {
+    root = root.closest(`sp-slot, ${REACT}, [data-wp-interactive]:not([data-wp-interactive="spacepress/ui"], [data-wp-interactive="sp/router"])`);
+    if (root?.localName !== "sp-slot") return root && form.contains(root) ? root : null;
+    root = root.closest(REACT)?.parentElement;
+  } while (root);
+  return null;
+}
+// The form's fields, also those elsewhere that name it. In a template `form.elements` misses those.
+const naming = new WeakMap(); // an answer -> its fields that name their form
+function fieldsOf(form) {
+  if (form.isConnected) return [...form.elements].filter((el) => el.matches(FIELDS));
+  const inside = [...form.querySelectorAll(FIELDS)];
+  const root = form.getRootNode();
+  if (!idOf(form) || root.nodeType !== 11) return inside;
+  if (!naming.has(root)) naming.set(root, [...root.querySelectorAll("[form]")].filter((el) => el.matches(FIELDS)));
+  return [...inside, ...naming.get(root).filter((el) => el.getAttribute("form") === idOf(form) && !form.contains(el))];
+}
 const isOwn = (form, el) => !componentOf(form, el);
 
 const NAMES_RECORD = /^(id|key|slug|uuid)$/;
@@ -191,15 +210,21 @@ function noteUse(event) {
   }
 }
 
+const serverFields = new WeakMap(); // a kept form -> the fields of the form the server has in its place
+
 // Whether the visitor has put something in the form that isn't sent yet: typed or chose it, set it with
-// a component, had it refused (the server then wrote it back into the form), or couldn't send it.
-function isEdited(form) {
-  if (form.querySelector(`:scope > [${FORM_ERROR}]`)) return true;
-  const own = [...form.elements].filter((el) => el.matches(FIELDS) && !el.readOnly && isOwn(form, el));
-  const texts = own.filter((el) => el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(checkbox|radio|range|color|file)$/.test(el.type)));
-  if (form.getAttribute("data-sp-form-state") === "error") return texts.length === 0 || texts.some((el) => el.value !== "");
-  return own.some((el) => (el.type === "file" ? el.value !== "" : fieldState(el).now !== fieldState(el).served))
-    || [...form.querySelectorAll(COMPONENTS)].some((el) => components.get(el)?.used && components.get(el).state !== stateOf(el));
+// a component, or had it refused. The server writes what it refused back into the form, so then
+// `server`, the fields of the form in the next answer, says what they were.
+function isEdited(form, server = serverFields.get(form)) {
+  const own = fieldsOf(form).filter((el) => !el.readOnly && isOwn(form, el)).map(holdField);
+  if ([...form.querySelectorAll(COMPONENTS)].some((el) => components.get(el)?.used && components.get(el).state !== stateOf(el))) return true;
+  if (own.some((x) => x.type === "file" && x.el.value !== "")) return true;
+  if (!server || form.getAttribute("data-sp-form-state") !== "error") return own.some((x) => x.type !== "file" && x.now !== x.served);
+  const same = (x) => (y) => y.name === x.name && y.type === x.type && (!isTick(x) || y.value === x.value);
+  return own.some((x) => {
+    const at = own.filter(same(x)).indexOf(x);
+    return x.type !== "file" && x.now !== server.filter(same(x))[at]?.now;
+  });
 }
 
 const keptForms = new WeakMap(); // a form in an answer -> the form on the page it is a copy of, which stays as it is
@@ -232,6 +257,7 @@ function keepForm(next, form, answer) {
   return copy;
 }
 
+const isTick = (x) => x.type === "checkbox" || x.type === "radio";
 const holdField = (el) => ({ el, name: el.name, type: el.type, value: el.getAttribute("value"), ...fieldState(el) });
 
 // Puts back what was typed into `el`; else, with `reset`, it shows what the server sent.
@@ -242,8 +268,7 @@ function restoreField(el, from, was, reset) {
     return;
   }
   if (!same(from)) return;
-  const tick = el.type === "checkbox" || el.type === "radio";
-  const keep = same(was) && was.now !== was.served && (!tick || was.value === from.value);
+  const keep = same(was) && was.now !== was.served && (!isTick(el) || was.value === from.value);
   if (keep || reset) setField(el, from, keep ? was.now : undefined);
 }
 
@@ -259,8 +284,8 @@ function holdForms(target, answer) {
   const focused = target.contains(document.activeElement) ? document.activeElement : null;
   const held = [...target.querySelectorAll("form")].map((form) => ({
     ...formRecord(form),
-    fields: [...form.querySelectorAll(FIELDS)].map(holdField),
-    edited: isEdited(form),
+    fields: fieldsOf(form).map(holdField),
+    edited: form.getAttribute("data-sp-form-state") === "error" || isEdited(form),
     fixed: [...form.querySelectorAll('[type="file"]')].some((el) => el.value !== "")
       || [...form.querySelectorAll(COMPONENTS)].some((el) => componentOf(form, el)),
     error: form.querySelector(`:scope > [${FORM_ERROR}]`),
@@ -268,13 +293,27 @@ function holdForms(target, answer) {
   }));
   const next = [...answer.querySelectorAll("form")].map(formRecord);
   pairForms(held, next);
-  const served = next.map((f) => (f.was?.edited ? { ...formRecord(keepForm(f.form, f.was.form, answer)), was: f.was } : f));
+  let kept = false;
+  const served = next.map((f) => {
+    if (!f.was?.edited) return f;
+    const { form } = f.was;
+    const server = fieldsOf(f.form).map(holdField);
+    // A refused form without fields shows its message for as long as it is about the same record.
+    if (!isEdited(form, server) && (f.was.fields.length > 0 || f.was.exact !== f.exact)) return f;
+    kept = true;
+    serverFields.set(form, server);
+    return { ...formRecord(keepForm(f.form, form, answer)), was: f.was };
+  });
   // A field in none of the region's forms. The region may be inside a form.
-  const isLoose = (root) => (el) => !root.contains(el.closest("form")) || !el.closest("form");
+  const isLoose = (root) => (el) => {
+    const form = el.closest("form");
+    const named = el.getAttribute("form");
+    return !(form && root.contains(form)) && !(named && root.querySelector(`form[id="${CSS.escape(named)}"]`));
+  };
   const loose = [...target.querySelectorAll(FIELDS)].filter(isLoose(target)).map(holdField);
   // React keeps what it wrote in its fields to itself, and WordPress's router writes the server's over it.
-  const drawn = () => [...target.querySelectorAll("[data-sp-react-island] :is(input, textarea, select)")]
-    .filter((el) => el.type !== "file").map((el) => [el, el.value, el.checked]);
+  const drawn = () => [...target.querySelectorAll(`${REACT} :is(input, textarea, select)`)]
+    .filter((el) => el.type !== "file" && el.closest(`sp-slot, ${REACT}`).localName !== "sp-slot").map((el) => [el, el.value, el.checked]);
   let react = drawn();
   let restored = false;
   const acted = () => setTimeout(() => { if (!restored) react = drawn(); }); // once React has handled it
@@ -306,10 +345,14 @@ function holdForms(target, answer) {
       if (was) about.set(was, form);
       // The element is another record's now, or the record has another element.
       const moved = was ? was.form !== form : held.some((h) => h.form === form);
-      if (!moved && !swapped) continue;
-      const theirs = [...from.form.querySelectorAll(FIELDS)];
-      [...form.querySelectorAll(FIELDS)].forEach((el, n) => {
-        if (moved || isOwn(form, el)) restoreField(el, theirs[n], was?.fields[n], moved);
+      const [mine, theirs] = [fieldsOf(form), fieldsOf(from.form)];
+      // Its fields elsewhere are patched like the rows they are in, also when the form stays.
+      const apart = mine.length === theirs.length && mine.some((el) => !form.contains(el));
+      if (!moved && !swapped && !apart) continue;
+      mine.forEach((el, n) => {
+        const reset = moved || !form.contains(el);
+        const held = isTick(el) ? was?.fields.find((x) => x.name === el.name && x.type === el.type && x.value === theirs[n]?.getAttribute("value")) : was?.fields[n];
+        if (reset || isOwn(form, el)) restoreField(el, theirs[n], held, reset);
       });
     }
     if (swapped) {
@@ -348,7 +391,7 @@ function holdForms(target, answer) {
       focused.blur(); // Its record left: typing or pressing Enter would act on another one.
     }
   };
-  return { restore, release, kept: served.some((f) => f.was?.edited) };
+  return { restore, release, kept };
 }
 
 // Shared with client/router.js's form submit (the same object, whichever module runs first).
@@ -455,7 +498,7 @@ function patchComponent(live, was, next, write) {
     if (write && was?.nodeValue !== next.nodeValue && live.nodeValue !== next.nodeValue) live.nodeValue = next.nodeValue;
     return true;
   }
-  if (next.hasAttribute("data-sp-react-island")) return live.getAttribute("data-sp-props") === next.getAttribute("data-sp-props");
+  if (next.matches(REACT)) return patchReact(live, next, write);
   if (write) {
     morphField(live, next, () => {
       if (isRouterElement(next)) return syncAttributes(live, next);
@@ -568,10 +611,18 @@ function morphField(current, incoming, sync) {
   return false;
 }
 
+// Whether a React component stays: the same one with the same props. It draws itself, around the server's
+// content in it.
+function patchReact(live, next, write) {
+  if (!live.matches(REACT) || ["data-sp-react-island", "data-sp-props"].some((name) => live.getAttribute(name) !== next.getAttribute(name))) return false;
+  const [mine, theirs] = [slotOf(live), slotOf(next)];
+  if (write && mine && theirs) morphChildren(mine, theirs);
+  return true;
+}
+
 function morphElement(current, incoming) {
   if (keptForms.get(incoming) === current) return;
-  const props = incoming.getAttribute("data-sp-props");
-  if (incoming.hasAttribute("data-sp-react-island") && current.hasAttribute("data-sp-react-island") && current.getAttribute("data-sp-props") === props) return;
+  if (incoming.matches(REACT) && patchReact(current, incoming, true)) return;
   // Hydrated Interactivity API island roots keep their live DOM node, signals, and context untouched
   // when the island namespace and initial SSR context are unchanged.
   if (
@@ -693,16 +744,91 @@ function morphRegion(target, fragment) {
   snapshotIslands(target);
 }
 
+// The page as it is now, with `answers` (region id -> HTML) in its `<Live>` regions. Only top-level
+// `[data-wp-router-region]` elements and the `<head>` metadata the router inspects (title, stylesheets,
+// interactivity data, router scripts) are written, never the whole document.
+function pageHtml(answers) {
+  const head = document.head?.querySelectorAll(
+    'title, style, link[rel="stylesheet"], script[id="wp-script-module-data-@wordpress/interactivity"], script[type="module"][src][data-wp-router-options]',
+  ) ?? [];
+  const FIELD_PARTS = "input, textarea, option";
+  const body = [...document.querySelectorAll("[data-wp-router-region]")].filter((r) => !r.parentElement?.closest("[data-wp-router-region]")).map((region) => {
+    const copy = region.cloneNode(true);
+    const regions = [...answers].map(([id, html]) => {
+      const [live, target] = [region, copy].map((root) => root.querySelector(`[data-sp-live="${CSS.escape(id)}"]`));
+      return { live, target, html };
+    }).filter(({ target }) => target);
+    if (regions.length === 0) return copy.outerHTML;
+    // Fields outside the answers keep what they hold.
+    const now = [...region.querySelectorAll(FIELD_PARTS)];
+    [...copy.querySelectorAll(FIELD_PARTS)].forEach((field, i) => {
+      const el = now[i];
+      if (!el || el.tagName !== field.tagName || regions.some(({ live }) => live.contains(el))) return;
+      if (el.tagName === "OPTION") field.toggleAttribute("selected", el.selected);
+      else if (el.tagName === "TEXTAREA") field.textContent = el.value;
+      else if (el.type === "checkbox" || el.type === "radio") field.toggleAttribute("checked", el.checked);
+      else if (el.type !== "file" && el.type !== "password") field.setAttribute("value", el.value);
+    });
+    for (const { live, target, html } of regions) {
+      const existing = existingIslands(live);
+      target.innerHTML = html;
+      // Stamp a fresh `data-wp-key` on any inserted or context-changed island so Preact mounts a
+      // fresh hydrated instance with the new server context rather than keeping stale client state.
+      // One that stays keeps the stamp it has: Preact would start it again without. A link or a form
+      // holds no state, and a stamp on it would start the components in it again.
+      for (const el of target.querySelectorAll("[data-wp-interactive]")) {
+        if (isRouterElement(el)) continue;
+        const kept = keepsIsland(existing, el);
+        const base = baseWpKey(el);
+        const stamp = kept ? /sp-live-\d+$/.exec(kept.getAttribute("data-wp-key") ?? "")?.[0] : `sp-live-${++islandEpoch}`;
+        if (stamp) el.setAttribute("data-wp-key", `${base ? `${base}::` : ""}${stamp}`);
+      }
+    }
+    for (const el of copy.querySelectorAll("[data-sp-pending]")) {
+      el.removeAttribute("data-sp-pending");
+      if (el.tagName === "FORM") el.removeAttribute("aria-busy");
+      else el.removeAttribute("disabled");
+    }
+    copy.querySelectorAll(`[${FORM_ERROR}]`).forEach((box) => box.remove());
+    return copy.outerHTML;
+  });
+  return `<!DOCTYPE html><html><head>${[...head].map((el) => el.outerHTML).join("")}</head><body>${body.join("")}</body></html>`;
+}
+
+// The router writes what the fields outside `target` hold into them as the server's own. The answer
+// puts the server's back, so what a visitor typed there still counts as typed.
+function holdDefaults(target) {
+  const held = [...document.querySelectorAll("[data-wp-router-region] :is(input:not([type=hidden], [type=file]), textarea, select)")]
+    .filter((el) => !target.contains(el))
+    .map((el) => [el, el.tagName === "SELECT" ? [...el.options].map((o) => [o, o.defaultSelected]) : isTick(el) ? el.defaultChecked : el.defaultValue]);
+  return () => {
+    for (const [el, was] of held) {
+      if (!el.isConnected) continue;
+      if (el.tagName === "SELECT") {
+        const now = [...el.options].map((o) => o.selected);
+        for (const [option, selected] of was) option.defaultSelected = selected;
+        [...el.options].forEach((o, i) => { o.selected = now[i]; });
+      } else if (isTick(el)) {
+        const now = el.checked;
+        el.defaultChecked = was;
+        el.checked = now;
+      } else if (el.defaultValue !== was) {
+        const now = el.value;
+        el.defaultValue = was;
+        if (el.value !== now) el.value = now;
+      }
+    }
+  };
+}
+
 /**
  * Re-hydrate a `<Live>` update via `@wordpress/interactivity-router` when the update inserts a new
  * `[data-wp-interactive]` island root or changes `data-wp-context` on an existing island root.
- * Only top-level `[data-wp-router-region]` elements and `<head>` styles/data are serialized — never
- * cloning the whole document. Context-changed islands receive a fresh `data-wp-key`
- * so Preact unmounts the stale instance and hydrates a fresh one with the new server context.
+ * Context-changed islands receive a fresh `data-wp-key` so Preact unmounts the stale instance and
+ * hydrates a fresh one with the new server context.
  */
-async function hydrateViaRouter(id, liveTarget, regionHtml, answerHtml) {
-  const hostRegion = liveTarget.closest("[data-wp-router-region]");
-  if (!hostRegion) return false;
+async function hydrateViaRouter(id, liveTarget, regionHtml) {
+  if (!liveTarget.closest("[data-wp-router-region]")) return false;
   let router;
   try {
     router = await import("@wordpress/interactivity-router");
@@ -710,82 +836,55 @@ async function hydrateViaRouter(id, liveTarget, regionHtml, answerHtml) {
     return false;
   }
   if (!router?.actions?.navigate) return false;
-
-  // Serialize only the `<head>` metadata the router inspects (title, stylesheets, interactivity data, router scripts).
-  const headParts = [];
-  for (const el of document.head?.querySelectorAll(
-    'title, style, link[rel="stylesheet"], script[id="wp-script-module-data-@wordpress/interactivity"], script[type="module"][src][data-wp-router-options]',
-  ) ?? []) {
-    headParts.push(el.outerHTML);
-  }
-
-  // Clone only top-level `[data-wp-router-region]` containers so sibling regions stay intact.
-  const topRegions = [...document.querySelectorAll("[data-wp-router-region]")].filter(
-    (r) => !r.parentElement?.closest("[data-wp-router-region]"),
-  );
-  const pageWith = (html) => {
-    // Map existing hydrated island roots in the live target so context-changed islands get remounted.
-    const existing = existingIslands(liveTarget);
-    const bodyParts = [];
-    for (const region of topRegions) {
-      const copy = region.cloneNode(true);
-      if (region === hostRegion) {
-        const targetCopy = copy.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
-        if (!targetCopy) return null;
-        // Preserve live form values outside the updated `<Live>` region.
-        const nowFields = [...region.querySelectorAll("input, textarea, option")];
-        [...copy.querySelectorAll("input, textarea, option")].forEach((fieldCopy, i) => {
-          const el = nowFields[i];
-          if (!el || el.tagName !== fieldCopy.tagName || targetCopy.contains(fieldCopy) || liveTarget.contains(el)) return;
-          if (el.tagName === "OPTION") fieldCopy.toggleAttribute("selected", el.selected);
-          else if (el.tagName === "TEXTAREA") fieldCopy.textContent = el.value;
-          else if (el.type === "checkbox" || el.type === "radio") fieldCopy.toggleAttribute("checked", el.checked);
-          else if (el.type !== "file" && el.type !== "password") fieldCopy.setAttribute("value", el.value);
-        });
-        targetCopy.innerHTML = html;
-        // Stamp a fresh `data-wp-key` on any inserted or context-changed island so Preact mounts a
-        // fresh hydrated instance with the new server context rather than keeping stale client state.
-        // One that stays keeps the stamp it has: Preact would start it again without. A link or a form
-        // holds no state, and a stamp on it would start the components in it again.
-        for (const el of targetCopy.querySelectorAll("[data-wp-interactive]")) {
-          if (isRouterElement(el)) continue;
-          const kept = keepsIsland(existing, el);
-          const base = baseWpKey(el);
-          const stamp = kept ? /sp-live-\d+$/.exec(kept.getAttribute("data-wp-key") ?? "")?.[0] : `sp-live-${++islandEpoch}`;
-          if (stamp) el.setAttribute("data-wp-key", `${base ? `${base}::` : ""}${stamp}`);
-        }
-        for (const el of copy.querySelectorAll("[data-sp-pending]")) {
-          el.removeAttribute("data-sp-pending");
-          if (el.tagName === "FORM") el.removeAttribute("aria-busy");
-          else el.removeAttribute("disabled");
-        }
-        copy.querySelectorAll("[data-sp-form-error]").forEach((box) => box.remove());
-      }
-      bodyParts.push(copy.outerHTML);
-    }
-
-    return `<!DOCTYPE html><html><head>${headParts.join("")}</head><body>${bodyParts.join("")}</body></html>`;
-  };
-  const docHtml = pageWith(regionHtml);
-  if (docHtml === null) return false;
-  const remembered = answerHtml === undefined ? null : pageWith(answerHtml);
+  const putDefaults = holdDefaults(liveTarget);
   await router.actions.navigate(window.location.href, {
-    html: docHtml,
+    html: pageHtml(new Map([[id, regionHtml]])),
     force: true,
     replace: true,
     loadingAnimation: false,
     screenReaderAnnouncement: false,
   });
-  // Going back to this page shows the server's forms, not one kept for what was typed in it.
-  if (remembered) await router.actions.prefetch(window.location.href, { html: remembered, force: true });
+  putDefaults();
   const refreshed = document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
   if (refreshed) snapshotIslands(refreshed, true);
   return true;
 }
 
-async function apply(id, region, again) {
+const waiting = new Map(); // region id -> the last answer, while a form in the region is kept instead of its own
+
+// Going back to a page shows the server's forms, not ones kept for what was typed in them. The router
+// draws a page from memory at a click on a fragment too, so it gets that page once the visitor has left.
+forms.leaving = () => {
+  if (waiting.size === 0) return undefined;
+  const [{ href }] = waiting.values();
+  const html = pageHtml(new Map([...waiting].map(([id, { region }]) => [id, region])));
+  return () => {
+    waiting.clear();
+    void import("@wordpress/interactivity-router").then(({ actions }) => actions.prefetch(href, { html, force: true })).catch(() => {});
+  };
+};
+
+// Once nothing is waiting in a kept form any more, the form is the server's again.
+function letGo(event) {
+  const form = event.target?.form ?? event.target?.closest?.("form");
+  if (!form || event.isComposing || !serverFields.has(form)) return;
+  setTimeout(() => { // once a reset, or the component, has acted
+    const id = form.closest("[data-sp-live]")?.dataset.spLive;
+    const last = waiting.get(id);
+    if (!last || !form.isConnected || form.hasAttribute("data-sp-pending") || isEdited(form)) return;
+    void apply(id, last.region, last.again, undefined, last);
+  });
+}
+
+function parse(region) {
   const template = document.createElement("template");
   template.innerHTML = region;
+  return template;
+}
+
+// Shows the answer `region`. `template` is that answer parsed, which this changes. `last` is its entry in
+// `waiting` when it is shown once more: a newer answer shown in the meantime wins.
+async function apply(id, region, again, template = parse(region), last = undefined) {
   const find = () => document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
   // A row that came or went goes through the router too: it compares the next page with what it drew last.
   const needsRouter = (target) => rowKeys(target) !== rowKeys(template.content) || needsIslandHydration(target, template.content) || needsRedraw(target, template.content);
@@ -820,16 +919,18 @@ async function apply(id, region, again) {
   }
 
   const target = find();
-  if (!target) return;
+  if (!target || (last && waiting.get(id) !== last)) return;
   if (window.location.pathname !== pathname || window.location.search !== search) return again();
 
   forms.living = true;
   const held = holdForms(target, template.content);
+  if (held.kept) waiting.set(id, { region, again, href: window.location.href });
+  else waiting.delete(id);
   const run = (async () => {
     try {
       const redraw = needsRouter(target);
       const { scrollX, scrollY } = window;
-      const swapped = redraw && (await hydrateViaRouter(id, target, template.innerHTML, held.kept ? region : undefined));
+      const swapped = redraw && (await hydrateViaRouter(id, target, template.innerHTML));
       const shown = swapped ? find() : target;
       if (!shown) return;
       // The router goes to the address's fragment, as if the visitor had followed a link to it.
@@ -871,15 +972,15 @@ function watch(element) {
         queueMicrotask(() => subscribe(kinds, undefined));
       }
       // Compare normalized inert fragment HTML so only a real change patches the DOM.
-      const parsed = document.createElement("template");
-      parsed.innerHTML = answer.html;
-      if (parsed.innerHTML === html.get(id)) return;
-      html.set(id, parsed.innerHTML);
+      const parsed = parse(answer.html);
+      const normalized = parsed.innerHTML;
+      if (normalized === html.get(id)) return;
+      html.set(id, normalized);
       apply(id, answer.html, () => {
         const current = element.isConnected ? element : document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
         html.set(id, current?.innerHTML ?? "");
         subscribe(kinds, undefined);
-      });
+      }, parsed);
     }, undefined, initial);
   };
   subscribe(kinds, seed.token ? { token: seed.token, data: { html: element.innerHTML, kinds } } : undefined);
@@ -887,10 +988,18 @@ function watch(element) {
 
 if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
   for (const type of ["focusin", "pointerdown", "keydown", "beforeinput", "click"]) document.addEventListener(type, noteUse, true);
+  for (const type of ["input", "change", "click", "reset", "compositionend"]) document.addEventListener(type, letGo, true);
   // Sent: what its components hold now is no longer waiting.
   document.addEventListener("sp:navigated", () => {
+    waiting.clear();
     for (const el of document.querySelectorAll('form[data-sp-form-state="success"] :is([data-wp-interactive], [data-sp-react-island])')) components.delete(el);
   });
+  // Before the router draws the other page.
+  window.addEventListener("popstate", () => {
+    const [last] = waiting.values();
+    const page = (url) => url.pathname + url.search;
+    if (last && page(new URL(last.href)) !== page(window.location)) forms.leaving()?.();
+  }, true);
 
   document.querySelectorAll("[data-sp-live][data-sp-live-seed]").forEach(watch);
 }

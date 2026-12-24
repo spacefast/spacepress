@@ -351,6 +351,13 @@ wp_update_post(
 	)
 );
 
+// Core also takes a post as an object or a query string, and hands both to this filter as they came.
+$as_object = wp_insert_post( (object) array( 'post_title' => 'From an object', 'post_type' => get_post_type( $pub['id'] ), 'post_status' => 'draft' ) );
+$as_query  = wp_insert_post( 'post_title=From a query&post_status=draft' );
+eq( 'a post is saved from an object and from a query string', array( get_the_title( $as_object ), get_the_title( $as_query ) ), array( 'From an object', 'From a query' ) );
+wp_delete_post( $as_object, true );
+wp_delete_post( $as_query, true );
+
 // ================================================================ read access (§1.6)
 
 [$s, $rows] = req( 'GET', '/posts', query: array( 'orderBy' => 'id' ) );

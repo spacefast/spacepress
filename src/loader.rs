@@ -1394,6 +1394,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         }
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
+    settle_type_imports(&mut program);
     if diagnostics.is_empty() {
         diagnostics.extend(jsx_reachability(&program));
     }
@@ -1438,6 +1439,88 @@ fn exports_blocks(module: &crate::ir::Module) -> bool {
         crate::ir::Stmt::ExportNames { names, .. } => names.iter().any(|(_, exported)| exported == "blocks"),
         _ => false,
     })
+}
+
+/// Marks an import that is read only in types as type-only, unless its module exports a value of that
+/// name: `InferSelectModel<typeof orders>` and a class used as a type read the value.
+fn settle_type_imports(program: &mut Program) {
+    let mut types = Vec::new();
+    for module in &program.modules {
+        for (at, stmt) in module.body.iter().enumerate() {
+            let Stmt::Import { source, specs, .. } = stmt else {
+                continue;
+            };
+            for (n, spec) in specs
+                .iter()
+                .enumerate()
+                .filter(|(_, spec)| spec.in_types && !spec.type_only)
+            {
+                let name = match &spec.imported {
+                    crate::ir::ImportName::Named(name) => name,
+                    crate::ir::ImportName::Default => "default",
+                    crate::ir::ImportName::Namespace => continue,
+                };
+                if !exports_value(program, module.id, source, name, &mut Default::default()) {
+                    types.push((module.id, at, n));
+                }
+            }
+        }
+    }
+    for (id, at, n) in types {
+        let module = Rc::get_mut(&mut program.modules[id]).expect("nothing else holds a module while it loads");
+        if let Stmt::Import { specs, .. } = &mut module.body[at] {
+            specs[n].type_only = true;
+        }
+    }
+}
+
+/// Whether `source`, as module `from` names it, exports a value called `name`. A module this can't
+/// follow counts as one that does.
+fn exports_value(
+    program: &Program,
+    from: usize,
+    source: &str,
+    name: &str,
+    seen: &mut std::collections::HashSet<usize>,
+) -> bool {
+    let Some(&id) = program.resolved.get(&(from, source.to_string())) else {
+        return true;
+    };
+    let module = &program.modules[id];
+    if program.assets.contains_key(&id) {
+        return true;
+    }
+    if let Some(names) = &module.commonjs {
+        return name == "default" || names.iter().any(|exported| exported == name);
+    }
+    let mut stars = Vec::new();
+    for stmt in &module.body {
+        match stmt {
+            Stmt::Exported(inner) if crate::eval::exported_bindings(inner).iter().any(|(n, _)| *n == name) => {
+                return true;
+            }
+            Stmt::ExportDefault(_) if name == "default" => return true,
+            Stmt::ExportNames { names, from, .. } => {
+                if let Some((local, _)) = names.iter().find(|(_, exported)| exported == name) {
+                    return match from {
+                        Some(from) => exports_value(program, id, from, local, &mut Default::default()),
+                        None => !module.type_names.contains(local),
+                    };
+                }
+            }
+            Stmt::ExportAll { from, exported, .. } => match exported {
+                Some(exported) if exported == name => return true,
+                None if name != "default" => stars.push(from),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    // Two modules can pass on each other's names.
+    seen.insert(id)
+        && stars
+            .into_iter()
+            .any(|from| exports_value(program, id, from, name, seen))
 }
 
 /// JSX belongs to components: a `.tsx` module that `spacepress.config.ts` or an app module
@@ -1745,6 +1828,19 @@ fn load_module(
             .take(&program.root, path, id, &mut body, &program.browser)?;
     }
     normalize_spacefast_modules(&mut body, commonjs.as_mut());
+    // No file stands behind these, so a name read only in types is a type.
+    for stmt in &mut body {
+        if let Stmt::Import { source, specs, .. } = stmt
+            && (builtin_module(source)
+                || client_builtin_module(source)
+                || is_route_types_import(source)
+                || is_generated_api_import(&program.root, &program.layout, path, source)
+                // Browser components and emails can't use a package's values.
+                || ((use_client || use_interactive || is_email) && !source.starts_with('.')))
+        {
+            specs.iter_mut().for_each(|spec| spec.type_only |= spec.in_types);
+        }
+    }
     let mut imports: Vec<_> = body
         .iter()
         .filter_map(|s| import_source_with_kind(s, react_island))

@@ -297,7 +297,11 @@ pub enum ImportName {
 pub struct ImportSpec {
     pub imported: ImportName,
     pub local: String,
+    /// It names a type: nothing loads or binds it.
     pub type_only: bool,
+    /// Written without `type`, and read only in types. It may still be a value there, as in
+    /// `typeof table` or a class, so the loader settles it once it knows the module behind it.
+    pub in_types: bool,
     pub span: Span,
 }
 

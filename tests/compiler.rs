@@ -8668,3 +8668,98 @@ fn the_migration_planner_keeps_its_public_signature() {
     let empty = fold(&[]).unwrap();
     assert!(plan_forward_only(&empty, &empty.to_snapshot(), &[]).unwrap().is_none());
 }
+
+/// An import read only in types needs no `type` keyword. Types also read values: a table behind
+/// `typeof`, a field map, and a class.
+#[test]
+fn a_type_can_name_an_import_written_without_the_type_keyword() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |file: &str, text: &str| {
+        let path = tmp.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"types\" });\n",
+    );
+    write(
+        "sp/schema.ts",
+        "import { table, f } from \"spacepress\";\nexport const items = table({ name: f.text() });\nexport const input = { label: f.text() };\n",
+    );
+    write(
+        "sp/lib/box.ts",
+        "export class Box { size = 1; }\nclass Crate { size = 2; }\nexport default Crate;\nexport interface Seed { name: string }\nexport type Pair = [string, number];\n",
+    );
+    write("sp/lib/again.ts", "export * from \"./box\";\n");
+    for (n, (imports, ty, read)) in [
+        (
+            r#"import type { InferSelectModel } from "spacepress"; import { items } from "../schema";"#,
+            "InferSelectModel<typeof items>",
+            "a.name",
+        ),
+        (
+            r#"import { InferSelectModel } from "spacepress"; import { items } from "../schema";"#,
+            "InferSelectModel<typeof items>[\"name\"]",
+            "a",
+        ),
+        (
+            r#"import { InferInsertModel } from "spacepress"; import { items } from "../schema";"#,
+            "InferInsertModel<typeof items>",
+            "a.name",
+        ),
+        (
+            r#"import { InferSelectModel } from "spacepress"; import * as schema from "../schema";"#,
+            "InferSelectModel<typeof schema.items>",
+            "a.name",
+        ),
+        (
+            r#"import { f } from "spacepress"; import { input } from "../schema";"#,
+            "f.infer<typeof input>",
+            "a.label",
+        ),
+        (
+            r#"import { f } from "spacepress"; import * as schema from "../schema";"#,
+            "f.infer<typeof schema.input>",
+            "a.label",
+        ),
+        (
+            r#"import { Box } from "./box";"#,
+            "Box | null",
+            "a === null ? 0 : a.size",
+        ),
+        (r#"import { Box } from "./again";"#, "Box", "a.size"),
+        (r#"import Crate from "./box";"#, "Crate", "a.size"),
+        (r#"import { Seed } from "./box";"#, "Seed", "a.name"),
+        (r#"import { Pair } from "./box";"#, "Pair", "a[0]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(
+            &format!("sp/lib/form{n}.ts"),
+            &format!("{imports}\nexport function read(a: {ty}) {{ return {read}; }}\n"),
+        );
+        write(
+            &format!("sp/app/form{n}/page.tsx"),
+            &format!(
+                "import {{ read }} from \"../../lib/form{n}\";\nexport default function Page() {{ return <p>{{typeof read}}</p>; }}\n"
+            ),
+        );
+    }
+    // Two files that name each other's types aren't a cycle.
+    write(
+        "sp/lib/one.ts",
+        "import { Two } from \"./two\";\nexport interface One { two: Two | null }\nexport const one = 1;\n",
+    );
+    write(
+        "sp/lib/two.ts",
+        "import { One } from \"./one\";\nexport interface Two { one: One | null }\nexport const two = 2;\n",
+    );
+    write(
+        "sp/app/page.tsx",
+        "import { one } from \"../lib/one\";\nimport { two } from \"../lib/two\";\nexport default function Page() { return <p>{one + two}</p>; }\n",
+    );
+    let out = first().arg("check").arg(tmp.path()).output().expect("run first");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

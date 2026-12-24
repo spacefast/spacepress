@@ -22,6 +22,8 @@
 			box-sizing: border-box; max-width: calc(100% - 32px); padding: 12px 20px; border-radius: 12px; background: #1e1e1e; color: #fff;
 			display: grid; justify-items: center; gap: 12px; font: 500 16px/1.5 system-ui, sans-serif; text-align: center }
 		dialog p button { position: static; background: #fff; color: #1e1e1e }
+		dialog p.beside { inset: auto auto 18px 140px; margin: 0; padding: 0; background: none }
+		dialog p.beside button { background: #1e1e1e; color: #fff }
 	`;
 	const nav = document.createElement( 'nav' );
 	nav.setAttribute( 'aria-label', 'SpacePress development' );
@@ -40,6 +42,7 @@
 		let observer;
 		frame.onload = () => {
 			observer?.disconnect();
+			loaded = true;
 			back.hidden = false;
 			const doc = frame.contentDocument;
 			if ( ! doc ) return;
@@ -53,35 +56,49 @@
 		const status = document.createElement( 'p' );
 		status.setAttribute( 'role', 'status' );
 		let opening;
-		function opened() {
-			const doc = frame.contentDocument;
-			// Another site's page.
-			if ( ! doc ) return true;
-			if ( doc.URL === 'about:blank' || doc.readyState === 'loading' ) return false;
-			// The editor starts as an empty element. Its first button comes with the editor or its error
-			// message. A page without that element, such as the login form, is ready as it is.
-			const app = doc.getElementById( 'spacepress-admin-app' );
-			return ! app || Boolean( app.querySelector( 'button' ) );
+		let loaded = false;
+		// The editor's page is blank until it has started, apart from headings for screen readers.
+		function blank( doc ) {
+			if ( ! doc.body || doc.readyState === 'loading' ) return true;
+			const texts = doc.createTreeWalker( doc.body, NodeFilter.SHOW_TEXT );
+			while ( texts.nextNode() ) {
+				const { offsetWidth, offsetHeight } = texts.currentNode.parentElement;
+				if ( texts.currentNode.data.trim() && offsetWidth > 1 && offsetHeight > 1 ) return false;
+			}
+			return true;
+		}
+		function offer( ...text ) {
+			const again = document.createElement( 'button' );
+			again.textContent = 'Try again';
+			again.onclick = () => {
+				open();
+				// The button that had the focus is gone.
+				frame.focus();
+			};
+			status.replaceChildren( ...text, again );
 		}
 		function open() {
 			const started = Date.now();
+			loaded = false;
+			status.className = '';
 			status.replaceChildren( 'Opening the editor…' );
 			dialog.append( status );
 			frame.src = url.href;
 			clearInterval( opening );
 			opening = setInterval( () => {
-				if ( ! status.isConnected || opened() ) {
+				const doc = frame.contentDocument;
+				if ( ! status.isConnected ) {
+					clearInterval( opening );
+				} else if ( ! doc && loaded ) {
+					// A request that failed or another site's page. They look the same from here, so cover neither.
+					clearInterval( opening );
+					status.className = 'beside';
+					offer();
+				} else if ( doc && ! blank( doc ) ) {
 					clearInterval( opening );
 					status.remove();
 				} else if ( Date.now() - started > 20000 && ! status.querySelector( 'button' ) ) {
-					const again = document.createElement( 'button' );
-					again.textContent = 'Try again';
-					again.onclick = () => {
-						open();
-						// The button that had the focus is gone.
-						frame.focus();
-					};
-					status.replaceChildren( 'The editor is taking longer than usual to open.', again );
+					offer( 'The editor is taking longer than usual to open.' );
 				}
 			}, 200 );
 		}

@@ -2889,11 +2889,22 @@ fn client_components_compile_to_interactivity_stores() {
             .arg(plugin.join("sp/app/client").join(file))
             .arg(root().join("tests/differential/client").join(script))
             .arg(plugin.join("sp/app/client/spacepress-client.js"))
+            .env(
+                "SP_SECOND_STORE",
+                plugin
+                    .join("sp/app/client")
+                    .join(islands["clients/BasketTotal"]["file"].as_str().unwrap()),
+            )
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
     };
+    // `sharedState` is the module's: a change one component makes shows in the other one of its file.
+    assert_eq!(
+        drive("clients/BasketAdd", "basket.mjs"),
+        serde_json::json!(["2 in the basket", "4 in the basket"])
+    );
     let like = drive("clients/LikeButton", "likebutton.mjs");
     assert_eq!(like["label1"], "1 like");
     assert_eq!(like["busyDuring"], serde_json::json!([true]));

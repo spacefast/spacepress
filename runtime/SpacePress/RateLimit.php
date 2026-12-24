@@ -45,7 +45,7 @@ final class RateLimit {
 		$id         = hash( 'sha256', $action . "\0" . $who . "\0" . $window . "\0" . $bucket );
 		// One statement creates or increments the row and takes its lock: concurrent calls queue on it.
 		$count = static function () use ( $connection, $table, $id, $ends ): int {
-			$connection->run( "INSERT INTO $table (`id`, `ends`, `used`) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE `used` = `used` + 1", array( $id, $ends ) );
+			$connection->run_shared( "INSERT INTO $table (`id`, `ends`, `used`) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE `used` = `used` + 1", array( $id, $ends ) );
 
 			return (int) ( $connection->run( "SELECT `used` FROM $table WHERE `id` = ?", array( $id ) )[0]['used'] ?? 0 );
 		};
@@ -65,7 +65,7 @@ final class RateLimit {
 			if ( $connection->sqlite() ) {
 				$connection->run( "DELETE FROM $table WHERE `id` IN (SELECT `id` FROM $table WHERE `ends` < ? LIMIT 500)", array( $cutoff ) );
 			} else {
-				$connection->run( "DELETE FROM $table WHERE `ends` < ? LIMIT 500", array( $cutoff ) );
+				$connection->run_shared( "DELETE FROM $table WHERE `ends` < ? LIMIT 500", array( $cutoff ) );
 			}
 		}
 	}

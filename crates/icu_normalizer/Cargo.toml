@@ -1,0 +1,35 @@
+[package]
+# crates.io `icu_normalizer` 2.4.0, unmodified, labelled 2.3.0. `[patch.crates-io]` in the root
+# Cargo.toml puts it in place. tsrs_core pins `icu_normalizer = "=2.3.0"`, and the 2.3 ICU crates
+# cannot share a build with the 2.4 ones takumi needs. tsrs_core only calls the NFD normalizer,
+# whose API is the same in both. Delete this crate once tsrs_core accepts ICU 2.4.
+name = "icu_normalizer"
+version = "2.3.0"
+edition = "2024"
+license = "Unicode-3.0"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+compiled_data = ["dep:icu_normalizer_data", "icu_properties?/compiled_data", "icu_provider/baked"]
+icu_properties = ["dep:icu_properties"]
+utf16_iter = ["dep:utf16_iter", "dep:write16"]
+utf8_iter = ["dep:utf8_iter"]
+write16 = []
+
+[dependencies]
+icu_collections = { version = "~2.4.0", default-features = false }
+icu_normalizer_data = { version = "~2.4.0", default-features = false, optional = true }
+icu_properties = { version = "~2.4.0", default-features = false, optional = true }
+icu_provider = { version = "2.4.0", default-features = false }
+smallvec = { version = "1.10.0", default-features = false }
+utf16_iter = { version = "1.0.4", default-features = false, optional = true }
+utf8_iter = { version = "1.0.4", default-features = false, optional = true }
+write16 = { version = "1.0.0", default-features = false, features = ["alloc"], optional = true }
+zerovec = { version = "0.11.9", default-features = false }
+
+[lints.rust]
+# Upstream features this copy leaves out.
+unexpected_cfgs = "allow"

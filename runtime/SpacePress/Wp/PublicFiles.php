@@ -529,7 +529,7 @@ final class PublicFiles {
 				}
 				if ( $prev_root === $root && isset( $prev_link_set[ $rel ] ) ) {
 					if ( @unlink( $dest ) || ! is_link( $dest ) ) {
-						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The false result triggers the file-copy fallback on hosts without symlinks.
+						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A link the host refuses is left out of the recorded links.
 						if ( @symlink( $target, $dest ) ) {
 							$created_links[] = $rel;
 						}
@@ -544,7 +544,7 @@ final class PublicFiles {
 				// Never overwrite a real file or directory already in the document root.
 				continue;
 			}
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The false result triggers the file-copy fallback on hosts without symlinks.
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A link the host refuses is left out of the recorded links.
 			if ( @symlink( $target, $dest ) ) {
 				$created_links[] = $rel;
 			}
@@ -711,9 +711,14 @@ final class PublicFiles {
 		return $remaining;
 	}
 
-	/** Writable document root for root symlinks, or null on multisite / read-only hosts. */
+	/** False where PHP has no `symlink()` at all, as in WordPress Playground and WordPress Studio. */
+	private static function can_link(): bool {
+		return function_exists( 'symlink' );
+	}
+
+	/** Writable document root for root symlinks, or null on multisite, read-only hosts and PHP without symlinks. */
 	private static function document_root(): ?string {
-		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+		if ( ! self::can_link() || ( function_exists( 'is_multisite' ) && is_multisite() ) ) {
 			return null;
 		}
 		$default = rtrim( ABSPATH, '/\\' );
@@ -731,8 +736,8 @@ final class PublicFiles {
 
 	/**
 	 * The `public/` file PHP answers this request with (one the document root has no link for:
-	 * `/.well-known/*`, a route-shadowed child, the top-level `index.html`, or a generated
-	 * frontend asset path), or null.
+	 * `/.well-known/*`, a route-shadowed child, the top-level `index.html`, a generated frontend
+	 * asset path, or any file where PHP has no symlinks), or null.
 	 */
 	public static function fallbackFile( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$target = self::fallback_target( $plugin );
@@ -797,8 +802,9 @@ final class PublicFiles {
 	/**
 	 * Resolves a `public/` file the document root has no link for: the top-level `index.html` (or
 	 * `index.htm`), asked for by name, a shipped generated frontend asset path (for cached HTML or
-	 * saved links to older root URLs), a file whose parent directory shadows an app route, or one
-	 * that `init` linked in this request, after the web server missed it.
+	 * saved links to older root URLs), a file whose parent directory shadows an app route, one that
+	 * `init` linked in this request, after the web server missed it, or every file where PHP can't
+	 * make links.
 	 *
 	 * @return ?array{file: string, immutable: bool}
 	 */
@@ -811,7 +817,7 @@ final class PublicFiles {
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
-		if ( ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
+		if ( self::can_link() && ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );

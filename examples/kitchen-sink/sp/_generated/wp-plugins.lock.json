@@ -36,14 +36,14 @@
     },
     {
       "slug": "secure-custom-fields",
-      "version": "6.9.7",
+      "version": "6.9.14",
       "pluginData": {
         "resource": "wordpress.org/plugins",
-        "slug": "secure-custom-fields.6.9.7.zip"
+        "slug": "secure-custom-fields.6.9.14.zip"
       },
-      "sha256": "5b10edab948f64b84d44d81a29fd5794a2573205e0d5e7ea9538024fc93ff52c",
+      "sha256": "00d177b0cfd64dbc40601e4030a1e505b005ba6c7979a13924c883a7264ff111",
       "requires": [],
-      "treeSha256": "a22583cae3850493a21b3141e4eac1f671247f54b70179e8e57285885633e97d"
+      "treeSha256": "851bbd2b7ef819d97c90401dc32a855a8e0b640b03dfb22d48fddb7d481775c1"
     },
     {
       "slug": "two-factor",

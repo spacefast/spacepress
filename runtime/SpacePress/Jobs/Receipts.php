@@ -211,12 +211,13 @@ final class Receipts {
 	private static function claim( mixed $scope_bytes, mixed $key_bytes, int $user_id, string $hash, bool &$replayed ): ?array {
 		// Claim first: the primary key decides a race (the loser waits, then is ignored), and no
 		// locking read ever runs on an absent key, so two first uses can't deadlock on gap locks.
-		Storage::run(
+		// The receipt of a request that finished meanwhile is an answer to replay, not a conflict.
+		Storage::run_shared(
 			'INSERT IGNORE INTO {receipts} ("scope", "key", "userId", "inputHash", "state", "createdAt") VALUES (?, ?, ?, ?, \'started\', ?)',
 			array( $scope_bytes, $key_bytes, $user_id, $hash, Js::iso( Js::now() ) )
 		);
 		$existing = Storage::changes() === 1 ? null
-			: Storage::run( 'SELECT "inputHash", "state", "result" FROM {receipts} ' . self::WHERE . ' LOCK IN SHARE MODE', array( $scope_bytes, $key_bytes, $user_id ) )[0] ?? null;
+			: Storage::run_shared( 'SELECT "inputHash", "state", "result" FROM {receipts} ' . self::WHERE . ' LOCK IN SHARE MODE', array( $scope_bytes, $key_bytes, $user_id ) )[0] ?? null;
 		if ( null === $existing ) {
 			return null;
 		}

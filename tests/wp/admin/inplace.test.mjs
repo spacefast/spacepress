@@ -142,7 +142,35 @@ title: Grid example
 
   await page.goto(url + '/about/?section=slides');
   await page.getByText('Mission', { exact: true }).evaluate((node) => node.closest('.slide').scrollIntoView());
+  const opening = page.locator('sp-dev-bar dialog').getByRole('status');
+  // A page that isn't the editor is shown as it is. An error below the editor's empty element is out of
+  // view, so the message stays. A failed request can't be told from another site's page, so it offers
+  // another try beside the exit.
+  const problem = 'The site has a problem.';
+  for (const [body, message] of [[`<p>${problem}</p>`], [`<div style="height: 100vh"></div>${problem}`, 'Opening the editor…'], [null, 'Try again']]) {
+    await page.route(/[?&]embed=1/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await (body ? route.fulfill({ status: 500, contentType: 'text/html', body }) : route.abort());
+    }, { times: 1 });
+    await page.getByRole('link', { name: 'Edit', exact: true }).click();
+    await expect(opening).toHaveText('Opening the editor…');
+    if (body) await page.frameLocator('iframe[title="Edit page"]').getByText(problem).waitFor();
+    if (message) {
+      await page.waitForTimeout(500); // Two checks of the page.
+      await expect(opening).toHaveText(message);
+    } else await expect(opening).toHaveCount(0);
+    await page.getByRole('button', { name: 'Back to page', exact: true }).click();
+    await page.waitForLoadState();
+  }
+  await page.getByText('Mission', { exact: true }).evaluate((node) => node.closest('.slide').scrollIntoView());
+  // A lost file leaves the editor blank. The dialog says that it is opening, then offers another try.
+  let lost = 0;
+  await page.route(/\/packages\/boot\/index/, (route) => (lost++ ? route.continue() : route.abort()));
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(opening).toHaveText('Opening the editor…');
+  await opening.getByRole('button', { name: 'Try again' }).press('Enter', { timeout: 30000 });
+  await expect(page.locator('iframe[title="Edit page"]')).toBeFocused();
+  await expect(opening).toHaveCount(0, { timeout: 60000 });
   const host = page.frameLocator('iframe[title="Edit page"]');
   const canvas = host.frameLocator('iframe[name="editor-canvas"]');
   const selected = canvas.locator('.is-selected .slide');
@@ -373,7 +401,8 @@ title: Grid example
     frame.src = url.href;
   });
   await expect(host.getByRole('navigation', { name: 'Page editing' })).toBeVisible();
-  await expect(exit).toBeVisible();
+  // The exit is back once the other screen has loaded.
+  await expect(exit).toBeVisible({ timeout: 60000 });
   await exit.click();
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeVisible();
 
@@ -398,6 +427,32 @@ title: Grid example
     await library.getByRole('option', { name: /replacement/i }).click();
     await library.getByRole('button', { name: 'Select', exact: true }).click();
   }
+
+  await t.test('the editor loads the blocks\' styles together', async () => {
+    for (const route of ['/wp-json/wp/v2/editor/assets', '/?rest_route=/wp/v2/editor/assets']) {
+      const response = await fetch(url + route, { headers });
+      assert.equal(response.status, 200);
+      const { styles } = await response.json();
+      const files = Object.values(styles).map((style) => String(style.src));
+      for (const name of ['style', 'editor']) {
+        assert.ok(files.some((file) => file.includes('/css/dist/block-library/' + name)), route + ' ' + name);
+      }
+      assert.deepEqual(files.filter((file) => file.includes('/wp-includes/blocks/')), [], route);
+    }
+  });
+
+  await t.test('the image button in the sidebar is readable in dark mode', async () => {
+    const post = await createPost({ title: 'Dark image', status: 'draft', content: '<!-- wp:image -->\n<figure class="wp-block-image"><img alt=""/></figure>\n<!-- /wp:image -->' });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto(url + '/wp-admin/new/collections/posts/' + post.id);
+    await page.frameLocator('iframe[name="editor-canvas"]').locator('.wp-block-image').click({ timeout: 30000 });
+    const button = page.locator('.block-library-utils__media-control button', { hasText: 'Add image' });
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    if (!(await button.isVisible()) && (await settings.getAttribute('aria-expanded')) !== 'true') await settings.click();
+    await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+    await page.emulateMedia({ colorScheme: 'light' });
+  });
 
   await t.test('edit the post title and cover in the layout without changing the body', async () => {
     const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };

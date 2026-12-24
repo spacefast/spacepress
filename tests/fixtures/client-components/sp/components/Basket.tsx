@@ -11,4 +11,3 @@ export function BasketTotal() {
   const label = `${basket.n} in the basket`;
   return <output>{label}</output>;
 }
-

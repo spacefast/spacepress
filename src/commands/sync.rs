@@ -303,13 +303,13 @@ struct Pass {
     schema: Option<serde_json::Value>,
 }
 
-fn sync_pass(project: &Path, client: &Client, flags: &Flags, options: &Options) -> Pass {
+fn sync_pass(project: &Path, client: &Client, flags: &Flags, options: &Options, types: &mut apply::Types) -> Pass {
     let mut report = Report::new(project);
     let mut schema = None;
     let result = match &flags.mode {
         Mode::Resolve(uid) => apply::resolve(project, client, uid, &flags.only, &mut report),
         _ => apply::schema(client, &mut report)
-            .and_then(|s| apply::run_with_schema(project, client, options, &mut report, schema.insert(s))),
+            .and_then(|s| apply::run_with_schema(project, client, options, &mut report, schema.insert(s), types)),
     };
     let mut commit = None;
     if result.is_ok() && !options.check && !flags.adopt && flags.commit && !report.written.is_empty() {
@@ -340,6 +340,7 @@ fn run_watch(project: &Path, site: &str, client: &Client, flags: &Flags, options
     let mut dirs = vec![project.join("content")];
     let mut snapshot = BTreeMap::new();
     let mut last_sync = Instant::now();
+    let mut types = apply::Types::default();
     let mut first = true;
     loop {
         if !first {
@@ -353,7 +354,7 @@ fn run_watch(project: &Path, site: &str, client: &Client, flags: &Flags, options
                 std::thread::sleep(Duration::from_millis(150));
             }
         }
-        let pass = sync_pass(project, client, flags, options);
+        let pass = sync_pass(project, client, flags, options, &mut types);
         last_sync = Instant::now();
         // The dirs follow the site's schema; without one this pass, the last ones stay watched.
         if let Some(updated) = pass
@@ -490,7 +491,7 @@ pub fn run(args: &[String]) -> ExitCode {
         render_output(&flags, &report, &result, None, pr_outcome.as_ref(), code);
         return ExitCode::from(code);
     }
-    let pass = sync_pass(&project, &client, &flags, &options);
+    let pass = sync_pass(&project, &client, &flags, &options, &mut apply::Types::default());
     render_output(
         &flags,
         &pass.report,

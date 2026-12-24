@@ -1130,7 +1130,7 @@ struct Late;
 /// Tells whether the edits still fit the project's types. All of them are checked at once. Only if that
 /// adds an error, smaller parts are, to find the edits at fault.
 #[derive(Default)]
-struct Types {
+pub(crate) struct Types {
     /// What a read-only pass over the same records would write.
     planned: Edits,
     accepted: Edits,
@@ -1139,6 +1139,8 @@ struct Types {
     /// When the first check began.
     started: Option<Instant>,
     checks: usize,
+    /// The edits all of this is about, and the project's files then.
+    of: Option<(Edits, Sources)>,
     /// The project as it was before the first edit, or why it doesn't compile.
     built: Option<Result<crate::pipeline::Built, String>>,
     /// The errors it had then.
@@ -1146,7 +1148,55 @@ struct Types {
     told: bool,
 }
 
+/// The size and time of each file that a type check can read.
+type Sources = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+
+fn sources(project: &Path) -> Sources {
+    let mut found = Vec::new();
+    let mut folders = vec![project.to_owned()];
+    while let Some(folder) = folders.pop() {
+        // A package manager replaces the folder of a package, so what is in one need not be read.
+        let packages =
+            folder.ends_with("node_modules") || folder.parent().is_some_and(|parent| parent.ends_with("node_modules"));
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            let name = name.to_string_lossy();
+            // What sync writes itself, and what a build does.
+            if matches!(&*name, ".git" | ".sp" | "dist") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() && (!packages || name.starts_with('@')) {
+                folders.push(path);
+            } else {
+                found.push((path, meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 impl Types {
+    /// `sync --watch` reads the same edits every few seconds. What an earlier pass found holds as long as
+    /// they and the project's files are the same.
+    fn begin(&mut self, project: &Path) {
+        if self.planned.is_empty() {
+            *self = Types::default();
+            return;
+        }
+        let mut edits = self.planned.clone();
+        edits.sort();
+        let of = Some((edits, sources(project)));
+        if of != self.of {
+            *self = Types {
+                planned: std::mem::take(&mut self.planned),
+                of,
+                ..Types::default()
+            };
+        }
+    }
+
     fn plan(&mut self, path: &Path, source: &str) {
         // A page can have a second record for the same file, which is patched after the first one.
         if !self.planned.iter().any(|(planned, _)| planned == path) {
@@ -1475,7 +1525,14 @@ fn sync_page(
     Ok(())
 }
 
-fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, report: &mut Report) -> Result<(), String> {
+fn sync_pages(
+    project: &Path,
+    client: &Client,
+    schema: &Value,
+    check: bool,
+    types: &mut Types,
+    report: &mut Report,
+) -> Result<(), String> {
     let site_id = schema["site"]["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -1511,16 +1568,17 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
             }
         }
     }
-    let mut types = Types::default();
     if !check {
         // Learn every edit before the first one is written, to check their types together.
+        types.planned.clear();
         let mut plan = Report::new(project);
         for record in &records {
-            sync_page(project, &root, site_id, record, true, &mut types, &mut plan)?;
+            sync_page(project, &root, site_id, record, true, types, &mut plan)?;
         }
+        types.begin(project);
     }
     for record in &records {
-        sync_page(project, &root, site_id, record, check, &mut types, report)?;
+        sync_page(project, &root, site_id, record, check, types, report)?;
     }
     Ok(())
 }
@@ -1546,9 +1604,10 @@ pub fn before_push(project: &Path, site: &str, client: &Client) -> Result<(), St
             },
             &mut report,
             &schema,
+            &mut Types::default(),
         )?;
     } else if schema["pageSync"] == true {
-        sync_pages(project, client, &schema, true, &mut report)?;
+        sync_pages(project, client, &schema, true, &mut Types::default(), &mut report)?;
     }
     if let Some(reason) = report
         .conflicts
@@ -1566,7 +1625,7 @@ pub fn before_push(project: &Path, site: &str, client: &Client) -> Result<(), St
 
 pub fn run(project: &Path, client: &Client, options: &Options, report: &mut Report) -> Result<(), String> {
     let schema = schema(client, report)?;
-    run_with_schema(project, client, options, report, &schema)
+    run_with_schema(project, client, options, report, &schema, &mut Types::default())
 }
 
 /// The site's schema (`GET /wp-json/spacepress/v1`), which every sync run starts from.
@@ -1576,19 +1635,20 @@ pub fn schema(client: &Client, report: &mut Report) -> Result<Value, String> {
         .map_err(|p| report.problem("could not read the site's schema", &p))
 }
 
-pub fn run_with_schema(
+pub(crate) fn run_with_schema(
     project: &Path,
     client: &Client,
     options: &Options,
     report: &mut Report,
     schema: &Value,
+    types: &mut Types,
 ) -> Result<(), String> {
     let site = schema["site"]["id"]
         .as_str()
         .ok_or("the site's schema has no site id; rebuild and deploy with this SpacePress version")?
         .to_string();
     if schema["pageSync"] == true && options.only.is_none() && !options.adopt {
-        sync_pages(project, client, schema, options.check, report)?;
+        sync_pages(project, client, schema, options.check, types, report)?;
     }
     let mut bases = Bases::load(project)?;
     let known = bases.knows_site(&site);
@@ -2818,6 +2878,56 @@ mod tests {
         let mut types = Types::default();
         assert_eq!(types.error(project, &kind, &edits[3].1), None);
         assert!(types.unchecked().is_some() && types.unchecked().is_none());
+    }
+
+    #[test]
+    fn the_same_edits_are_checked_again_only_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = &dir.path().canonicalize().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = project.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"again\" });",
+        );
+        write(
+            "sp/app/page.tsx",
+            "export default function Page() { return <main>Home</main>; }",
+        );
+        write("sp/lib/kinds.ts", "export type Kind = \"a\" | \"b\";\n");
+        let file = write(
+            "sp/lib/kind.ts",
+            "import type { Kind } from \"./kinds\";\nexport const KIND: Kind = \"a\";\n",
+        );
+        let edited = |to: &str| std::fs::read_to_string(&file).unwrap().replace("\"a\"", to);
+        let mut types = Types::default();
+        let mut pass = |text: &str| {
+            types.planned.clear();
+            types.plan(&file, text);
+            types.begin(project);
+            let refused = types.error(project, &file, text).is_some();
+            (refused, types.checks)
+        };
+        let (refused, checks) = pass(&edited("\"c\""));
+        assert!(refused && checks > 0);
+        // Sync writes to `.sp` on every pass.
+        write(".sp/conflicts/page-1.json", "{}");
+        assert_eq!(pass(&edited("\"c\"")), (true, checks));
+        assert_eq!(pass(&edited("\"b\"")), (false, 1), "another edit");
+        assert!(pass(&edited("\"c\"")).0);
+        write("sp/lib/kinds.ts", "export type Kind = \"a\" | \"b\" | \"c\";\n");
+        assert_eq!(pass(&edited("\"c\"")), (false, 1), "another type");
+
+        let before = sources(project);
+        write("node_modules/@acme/kinds/package.json", "{}");
+        let installed = sources(project);
+        assert_ne!(before, installed);
+        write("node_modules/@acme/other/package.json", "{}");
+        assert_ne!(installed, sources(project));
     }
 
     #[test]

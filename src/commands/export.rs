@@ -144,6 +144,7 @@ fn run(flags: Flags) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("{}: {e}", flags.project.display()))?;
     if flags.site.is_none() {
+        super::dev::require_bun()?;
         crate::runtime_assets::resolve_runtime_dir().map_err(|e| e.to_string())?;
     }
     let (built, _frontend) = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
@@ -274,7 +275,7 @@ impl Local {
         eprintln!("starting a local WordPress for the export…");
         let mut child = command
             .spawn()
-            .map_err(|e| format!("spacepress export needs Node.js 22+ and npm (npx): {e}"))?;
+            .map_err(|e| format!("spacepress export needs {}: {e}", super::dev::NEEDS))?;
         let stdout = child.stdout.take().expect("piped");
         let mut line = String::new();
         std::io::BufReader::new(stdout)

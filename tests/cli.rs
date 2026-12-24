@@ -4258,3 +4258,103 @@ fn dev_status_reports_the_failed_build_of_the_process_that_is_watching() {
         text(&sync.stderr)
     );
 }
+
+/// With Bun and no npm on PATH, every command that runs Studio starts the pinned one through Bun,
+/// without Bun's auto-install. A Bun that can't run it is refused first, before any download.
+#[cfg(unix)]
+#[test]
+fn the_dev_site_runs_through_bun_where_npm_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    std::fs::create_dir_all(project.join(".sp/dev")).unwrap();
+    // A site from before the state file: `dev status --json` has to ask Studio.
+    std::fs::write(project.join(".sp/dev/owner.json"), r#"{"created":true}"#).unwrap();
+    let tools = tmp.path().join("bin");
+    std::fs::create_dir(&tools).unwrap();
+    let log = tmp.path().join("ran");
+    let run = |args: &[&str], dir: &Path, check: u8| {
+        let _ = std::fs::remove_file(&log);
+        executable(
+            &tools.join("bun"),
+            &format!(
+                "#!/bin/sh\ncase \"$BUN_OPTIONS\" in *'--config=/dev/null --no-env-file') ;; *) exit 9;; esac\n[ \"$1\" = -e ] && exit {check}\necho \"$@\" >> '{}'\nexit 1\n",
+                log.display()
+            ),
+        );
+        let out = first()
+            .args(args)
+            .current_dir(dir)
+            .env("PATH", &tools)
+            .env("XDG_CACHE_HOME", tmp.path().join("cache"))
+            .output()
+            .unwrap();
+        (out, std::fs::read_to_string(&log).unwrap_or_default())
+    };
+    let commands: [&[&str]; 5] = [
+        &["dev", "--no-watch"],
+        &["dev", "status"],
+        &["dev", "status", "--json"],
+        &["dev", "stop"],
+        &["wp", "plugin", "list"],
+    ];
+    for args in commands {
+        let (_, ran) = run(args, &project, 0);
+        assert!(
+            ran.starts_with("x --bun --package wp-studio@2.7.0 node --no-install "),
+            "{args:?}: {ran}"
+        );
+        let (old, ran) = run(args, &project, 43);
+        assert!(!old.status.success());
+        assert_eq!(ran, "", "{args:?} started Studio");
+        assert!(
+            text(&old.stderr).contains("bun upgrade"),
+            "{args:?}: {}",
+            text(&old.stderr)
+        );
+    }
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"notes\", output: \"static\" });",
+    )
+    .unwrap();
+    std::fs::remove_dir_all(project.join("sp/app")).unwrap();
+    std::fs::create_dir(project.join("sp/app")).unwrap();
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function P() { return <p/>; }\n",
+    )
+    .unwrap();
+    let (export, ran) = run(&["export"], &project, 43);
+    assert_eq!((export.status.code(), ran.as_str()), (Some(1), ""));
+    assert!(text(&export.stderr).contains("bun upgrade"), "{}", text(&export.stderr));
+    // Refused before the export downloads plugins or writes the build.
+    assert!(!project.join(".sp/cache").exists() && !project.join("sp/dist").exists());
+    // `--site` runs no local Studio.
+    let (remote, ran) = run(&["export", "--site", "http://127.0.0.1:9"], &project, 43);
+    assert_eq!((remote.status.code(), ran.as_str()), (Some(1), ""));
+    assert!(
+        !text(&remote.stderr).contains("bun upgrade"),
+        "{}",
+        text(&remote.stderr)
+    );
+
+    // Nothing to ask Studio: no runtime is needed.
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::write(empty.path().join("spacepress.config.ts"), CONFIG).unwrap();
+    for args in [["dev", "status"], ["dev", "stop"]] {
+        let (out, ran) = run(&args, empty.path(), 43);
+        assert_eq!((out.status.code(), ran.as_str()), (Some(0), ""), "{args:?}");
+    }
+    std::fs::remove_file(tools.join("bun")).unwrap();
+    let neither = first()
+        .args(["dev", "--no-watch"])
+        .current_dir(&project)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    assert!(
+        text(&neither.stderr).contains("Node.js 22+ with npm (npx), or Bun 1.4.4+"),
+        "{}",
+        text(&neither.stderr)
+    );
+}

@@ -95,7 +95,7 @@ export const releases: Release[] = [
       {
         topic: "In-place editing",
         href: "/docs/operations/admin#edit-the-page-you-are-viewing",
-        text: "Choose Edit on the page, then focus on one section in the site layout. Use Content to change fields, Design to move blocks and Interact to try a React component.",
+        text: "Choose Edit on the page, then focus on one section in the site layout. Use Content to change fields, Design to move blocks and Interact to try a React component. In local development, the editor loads while you read the page, so Edit opens it at once.",
       },
       {
         topic: "Page history",

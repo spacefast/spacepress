@@ -134,6 +134,8 @@ Open **Pages** in Admin and edit the draft. The document title or a leading plai
 
 In local development, sign in from the bar on the public page and choose **Edit**. On a Space, use **Edit** in the Space Bar. For supported records, Gutenberg opens at the visible top-level block. Choose **Back to page** after saving. **Revisions** lets you compare saved versions when the content type keeps them.
 
+In local development, the editor of the page loads in the background after the page itself, but only for people who can edit it. It saves nothing until you choose **Edit**. If the page has changed since, **Edit** loads the editor again. The first time anyone opens a React page, the editor loads after the click. Browsers set to save data, and slow connections, start loading when you point at **Edit**.
+
 The canvas shows the compiled site layout and page styles where available. Navigation, footers and other layout elements provide context and stay outside the saved blocks. Layout scripts and navigation stay inactive. Turn off **Use page styles** in **Options → Appearance** to work without the surrounding design.
 
 ### Edit a React page

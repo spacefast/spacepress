@@ -253,6 +253,14 @@ function sp_admin_print_prepared_guard(): void {
 				window.spPrepared.then( () => beacon( ...args ) );
 				return true;
 			};
+			// Gutenberg also keeps view options in this browser, where its other editors read them.
+			const store = Storage.prototype.setItem;
+			const stored = new Map();
+			Storage.prototype.setItem = function ( key, value ) {
+				if ( released || this !== window.localStorage ) return store.call( this, key, value );
+				stored.set( key, value );
+			};
+			window.spPrepared.then( () => stored.forEach( ( value, key ) => store.call( window.localStorage, key, value ) ) );
 			// Nobody has seen this document, so it never keeps the page from closing.
 			window.addEventListener( 'beforeunload', ( event ) => {
 				if ( ! released ) event.stopImmediatePropagation();

@@ -163,6 +163,20 @@ export async function canvasLoader(
 	}
 	const { postType, postId } = routeCanvas;
 
+	// These need no blocks, so they don't wait for the editor's files.
+	const site = Promise.allSettled( [
+		resolveSelect( coreStore ).canUser( 'update', {
+			kind: 'root',
+			name: 'site',
+		} ),
+		resolveSelect( coreStore )
+			.__experimentalGetCurrentGlobalStylesId()
+			.then( preloadStylesPost ),
+		resolveSelect(
+			coreStore
+		).__experimentalGetCurrentThemeBaseGlobalStyles(),
+	] );
+
 	// Core-data parses and caches a post's blocks when resolving its record.
 	// Register editor blocks before that first parse, including on direct loads.
 	try {
@@ -183,15 +197,6 @@ export async function canvasLoader(
 				}
 				return preloadBlocks( blocks );
 			} ),
-		resolveSelect( coreStore ).canUser( 'update', {
-			kind: 'root',
-			name: 'site',
-		} ),
-		resolveSelect( coreStore )
-			.__experimentalGetCurrentGlobalStylesId()
-			.then( preloadStylesPost ),
-		resolveSelect(
-			coreStore
-		).__experimentalGetCurrentThemeBaseGlobalStyles(),
+		site,
 	] );
 }

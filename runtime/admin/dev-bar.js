@@ -99,13 +99,18 @@
 
 	/** Loads the editor while the page is read. Returns what hands it over, or null, on the click. */
 	function prepare( links, control, signal ) {
-		const module = links.prepare && import( links.prepare ).then(
-			( { prepareEditor } ) => signal.aborted ? null : prepareEditor( { links, root, control, signal } ),
-			() => null
-		);
 		let ready;
-		void module?.then( ( take ) => { ready = take; } );
-		return async () => ready ? ready() : null;
+		let clicked = false;
+		if ( links.prepare ) {
+			import( links.prepare ).then( ( { prepareEditor } ) => {
+				// A click that came first is opening the editor itself.
+				if ( ! clicked && ! signal.aborted ) ready = prepareEditor( { links, root, control, signal } );
+			}, () => {} );
+		}
+		return async () => {
+			clicked = true;
+			return ready ? ready() : null;
+		};
 	}
 
 	function link( label, href ) {

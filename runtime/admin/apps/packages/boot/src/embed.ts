@@ -163,8 +163,11 @@ export function announceTitle( title: string ): void {
 	}
 }
 
+let unsaved = false;
+
 /** Tells the framing host whether the screen has unsaved changes. */
 export function announceDirty( dirty: boolean ): void {
+	unsaved = dirty;
 	if ( embedded ) {
 		tellParent( { type: 'spacepress:dirty', dirty } );
 	}
@@ -184,6 +187,8 @@ export function configureEmbed( context: {
 	}
 	document.documentElement.classList.add( 'is-embedded' );
 	applyHostTheme( parseTheme( context.theme ) );
+	// Nobody listened before a prepared editor was shown.
+	void window.spPrepared?.then( () => announceDirty( unsaved ) );
 	window.addEventListener( 'message', ( event: MessageEvent ) => {
 		if ( event.source !== window.parent || window.parent === window ) {
 			return;

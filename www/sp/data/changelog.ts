@@ -25,7 +25,7 @@ export const releases: Release[] = [
       {
         topic: "Themes",
         href: "/docs/core/pages-and-islands#share-a-layout-with-gutenberg",
-        text: "Before you upgrade an app with `sp/app/`, move your theme’s header, footer and styles into `layout.tsx` and CSS. The WordPress theme, its templates, the Site Editor and `sp/theme.json` no longer apply. Single pages and posts made in WordPress use your React layout. Archives, search results and the posts page don’t, so add a route of your own for each one you use. WordPress’s unedited Sample Page answers 404.",
+        text: "Before you upgrade an app with `sp/app/`, move your theme’s header, footer and styles into `layout.tsx` and CSS. The WordPress theme, its templates, the Site Editor and `sp/theme.json` no longer apply. Single pages and posts made in WordPress use your React layout. Archives, search results and the posts page don’t. Add your own route for each archive and the posts page, and a search page with `<Search>` instead of `/?s=`. WordPress’s unedited Sample Page answers 404.",
       },
       {
         topic: "Next.js and TanStack Start",

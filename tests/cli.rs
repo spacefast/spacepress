@@ -546,7 +546,7 @@ fn a_push_warns_before_an_older_site_loses_its_theme() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("spacepress.config.ts"), CONFIG).unwrap();
-    let warned = |plugin: &str, live: bool| {
+    let warned = |plugin: &str, live: serde_json::Value| {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let site = format!("http://{}", listener.local_addr().unwrap());
         std::fs::write(
@@ -560,7 +560,7 @@ fn a_push_warns_before_an_older_site_loses_its_theme() {
         // A plugin that can't take a dry run without changing the site ends the command early.
         let answer = serde_json::json!({
             "protocol": 1, "plugin": plugin, "pluginHash": "older", "php": "8.5.2", "wordpress": "7.2.1",
-            "server": [], "live": { "build": if live { Some("b".repeat(64)) } else { None } }
+            "server": [], "live": live
         })
         .to_string();
         let server = std::thread::spawn(move || {
@@ -583,13 +583,33 @@ fn a_push_warns_before_an_older_site_loses_its_theme() {
             .unwrap();
         server.join().unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        text(&out.stderr).contains("no longer uses the WordPress theme")
+        text(&out.stderr).contains("no longer uses its WordPress theme")
     };
-    assert!(!warned("1.0.1", true), "an app without pages keeps the theme");
+    let made_with = |version: &str| serde_json::json!({ "build": "b".repeat(64), "compiler": version });
+    assert!(
+        !warned("1.0.1", made_with("1.0.1")),
+        "an app without pages keeps the theme"
+    );
     std::fs::create_dir_all(project.join("sp/app")).unwrap();
-    assert!(warned("1.0.1", true));
-    assert!(!warned("1.0.1", false), "nothing is live");
-    assert!(!warned("1.1.0", true), "the theme is gone already");
+    assert!(warned("1.0.1", made_with("1.0.1")));
+    assert!(
+        warned("1.1.0", made_with("1.0.1")),
+        "an earlier push updated the plugin and then failed"
+    );
+    assert!(
+        warned("1.0.1", serde_json::json!({ "build": "b".repeat(64) })),
+        "no version sent"
+    );
+    assert!(
+        !warned("1.0.1", serde_json::json!({ "build": null })),
+        "nothing is live"
+    );
+    for version in ["1.1.0", "1.1.0-rc.1"] {
+        assert!(
+            !warned(version, made_with(version)),
+            "the theme is gone already: {version}"
+        );
+    }
 }
 
 #[test]

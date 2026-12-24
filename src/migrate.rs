@@ -295,12 +295,49 @@ fn derive_slug(ops: &[Json], first: bool) -> String {
 
 /// The persisted shape of the schema: only what affects SQL.
 pub fn snapshot(schema: &Schema) -> Json {
-    snapshot_with(schema, &std::collections::BTreeSet::new())
+    declared_snapshot(schema, &std::collections::BTreeSet::new())
 }
 
-/// The snapshot with `queried`, the `(table, column)` pairs compiled `where`/`orderBy` name, as each
-/// SQL table's `queried` list: the columns that get an inferred index.
+/// The snapshot with the columns that get an inferred index, as lists on each SQL table: `queried`,
+/// from the `(table, column)` pairs compiled `where`/`orderBy` name, and `refIndexed`, the columns
+/// that reference an item with no SQL table of its own (a WordPress post, user or term). MySQL indexes
+/// only the ones with a foreign key. Recorded, so a history without the list plans the index.
 pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
+    let mut snapshot = declared_snapshot(schema, queried);
+    let sql_tables = tables(&snapshot);
+    for (t, def) in &sql_tables {
+        if is_shadow(def) || adopted(def) {
+            continue;
+        }
+        // Without `queried`: a column on both lists gets one index, named for the reference.
+        let mut declared = def.clone();
+        declared.as_object_mut().unwrap().shift_remove("queried");
+        let leading: Vec<String> = indexes(t, &declared)
+            .into_iter()
+            .filter_map(|(_, _, cols)| cols.into_iter().next())
+            .collect();
+        let cols: Vec<&String> = def["columns"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, c)| {
+                c["references"]["table"]
+                    .as_str()
+                    .is_some_and(|target| !sql_tables.contains_key(target))
+                    && c["primaryKey"] != true
+                    && indexable(c)
+                    && !leading.contains(name)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if !cols.is_empty() {
+            snapshot["tables"][t]["refIndexed"] = json!(cols);
+        }
+    }
+    snapshot
+}
+
+fn declared_snapshot(schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
     let mut tables = serde_json::Map::new();
     // A taxonomy lives in core's term tables: nothing about it enters the snapshot.
     for c in schema
@@ -867,6 +904,14 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
             }
         }
     }
+    for col in def["refIndexed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+    {
+        out.push((format!("{col}_ref_idx"), false, vec![col.to_string()]));
+    }
     let pk = cols
         .iter()
         .find(|(_, c)| c["primaryKey"].as_bool() == Some(true))
@@ -1432,6 +1477,8 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                                 "removeIndexes" => list_remove(obj, "indexes", v),
                                 "addQueried" => list_add(obj, "queried", v),
                                 "removeQueried" => list_remove(obj, "queried", v),
+                                "addRefIndexed" => list_add(obj, "refIndexed", v),
+                                "removeRefIndexed" => list_remove(obj, "refIndexed", v),
                                 _ => {
                                     if v.is_null() {
                                         obj.shift_remove(k);
@@ -1751,7 +1798,7 @@ pub fn plan_forward_only(
         }
 
         // Sync table-level non-column metadata (`drafts`, `localized`, `softDelete`, and set deltas
-        // for `indexes` / `queried` so parallel branch additions fold without overwriting each other).
+        // for `indexes` / `queried` / `refIndexed` so parallel branch additions fold without overwriting each other).
         let mut meta_diff = Map::new();
         for key in ["drafts", "localized", "softDelete"] {
             let prev_v = prev_def.get(key).cloned().unwrap_or(Json::Null);
@@ -1763,6 +1810,7 @@ pub fn plan_forward_only(
         for (key, add_key, remove_key) in [
             ("indexes", "addIndexes", "removeIndexes"),
             ("queried", "addQueried", "removeQueried"),
+            ("refIndexed", "addRefIndexed", "removeRefIndexed"),
         ] {
             let prev_list = prev_def.get(key).and_then(Json::as_array);
             let next_list = next_def.get(key).and_then(Json::as_array);
@@ -2507,6 +2555,114 @@ mod tests {
             "{}",
             m3.sql
         );
+    }
+
+    /// `comments` (a SQL table) references `posts` (WordPress posts) and `threads` (a SQL table).
+    fn comments_schema() -> crate::schema::Schema {
+        use crate::schema::{ColType, Column, Reference, Schema};
+        let reference = |name: &str, target: &str| {
+            let mut col = Column::new(name, ColType::Integer);
+            col.references = Some(Reference {
+                collection: target.into(),
+                column: "id".into(),
+                on_delete: None,
+                on_update: None,
+                join: None,
+            });
+            col
+        };
+        let table = |name: &str, cols: Vec<Column>| {
+            let mut c = post_collection(name, cols);
+            c.editor = false;
+            c.drafts = false;
+            c
+        };
+        let mut schema = Schema {
+            name: "testapp".into(),
+            ..Default::default()
+        };
+        schema
+            .collections
+            .insert("posts".into(), post_collection("posts", vec![]));
+        schema.collections.insert("threads".into(), table("threads", vec![]));
+        schema.collections.insert(
+            "comments".into(),
+            table(
+                "comments",
+                vec![
+                    reference("postId", "posts"),
+                    reference("threadId", "threads"),
+                    reference("pinnedOn", "posts"),
+                ],
+            ),
+        );
+        // Already the first column of an index: a second one would only slow writes.
+        schema
+            .collections
+            .get_mut("comments")
+            .unwrap()
+            .indexes
+            .push((vec!["pinnedOn".into(), "threadId".into()], false));
+        schema
+    }
+
+    #[test]
+    fn a_table_column_that_references_posts_is_indexed() {
+        use std::collections::BTreeSet;
+
+        // A `where` on the column asks for the same index, not a second one.
+        let queried = BTreeSet::from([("comments".to_string(), "postId".to_string())]);
+        let snap = snapshot_with(&comments_schema(), &queried);
+        let mut history = Vec::new();
+        let (m1, _) = apply_step(&mut history, &snap).unwrap().unwrap();
+        assert!(m1.sql.contains("KEY `postId_ref_idx` (`postId`)"), "{}", m1.sql);
+        assert!(!m1.sql.contains("postId_queried"), "{}", m1.sql);
+        // MySQL indexes a foreign key, and `pinnedOn` leads a declared index.
+        assert!(!m1.sql.contains("threadId_ref_idx"), "{}", m1.sql);
+        assert!(!m1.sql.contains("pinnedOn_ref_idx"), "{}", m1.sql);
+        assert!(apply_step(&mut history, &snap).unwrap().is_none());
+
+        let report = index_report(&snap);
+        assert!(
+            report.as_array().unwrap().iter().any(|ix| ix["table"] == "comments"
+                && ix["name"] == "postId_ref_idx"
+                && ix["reason"] == "`postId` references posts"),
+            "{report}"
+        );
+        // The index follows the compiler, not what the app stores: a rollback across it loses nothing.
+        assert!(
+            !crate::storage::describe(&comments_schema())
+                .to_string()
+                .contains("_ref_idx")
+        );
+    }
+
+    #[test]
+    fn a_migration_history_from_before_reference_indexes_gets_them_once() {
+        let mut schema = comments_schema();
+        let snap = snapshot_with(&schema, &Default::default());
+        let mut older = snap.clone();
+        for def in older["tables"].as_object_mut().unwrap().values_mut() {
+            def.as_object_mut().unwrap().shift_remove("refIndexed");
+        }
+        let mut history = Vec::new();
+        apply_step(&mut history, &older).unwrap().unwrap();
+        let (m2, _) = apply_step(&mut history, &snap).unwrap().unwrap();
+        assert_eq!(
+            m2.sql,
+            "ALTER TABLE `{prefix}sp_comments` ADD INDEX `postId_ref_idx` (`postId`), ALGORITHM=INPLACE, LOCK=NONE;\n"
+        );
+        assert!(apply_step(&mut history, &snap).unwrap().is_none());
+
+        // The target becoming a SQL table brings a foreign key, which MySQL indexes.
+        let posts = schema.collections.get_mut("posts").unwrap();
+        posts.editor = false;
+        posts.drafts = false;
+        let (m3, _) = apply_step(&mut history, &snapshot_with(&schema, &Default::default()))
+            .unwrap()
+            .unwrap();
+        assert!(m3.sql.contains("DROP INDEX `postId_ref_idx`"), "{}", m3.sql);
+        assert!(m3.sql.contains("ADD CONSTRAINT `sp_comments_postId_fk`"), "{}", m3.sql);
     }
 
     #[test]

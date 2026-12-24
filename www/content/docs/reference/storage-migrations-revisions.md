@@ -32,6 +32,11 @@ afterward. If two migrations assign incompatible types to the same column, the
 compiler reports the conflicting IDs. Review the two source changes together.
 Never rewrite a migration that a site has already applied.
 
+In the tables it creates, SpacePress also indexes the fields that reference
+another record. A newer compiler can therefore add an index migration to an app
+whose schema you didn't change. Commit it like any other migration. It keeps the
+existing data.
+
 ## Schema changes
 
 | Change | Result |

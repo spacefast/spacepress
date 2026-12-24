@@ -368,6 +368,7 @@ $reject( 'in on a list column', array( 'where' => array( 'tags' => array( 'in' =
 $reject( 'like on a list column', array( 'where' => array( 'photos' => array( 'like' => '%1%' ) ) ), '`like` isn\'t supported on list columns; use `has`', '/where/photos/like' );
 $reject( 'gt on a JSON column', array( 'where' => array( 'extra' => array( 'gt' => 1 ) ) ), '`gt` isn\'t supported on JSON columns', '/where/extra/gt' );
 $reject( 'eq on a group of an editor collection', array( 'where' => array( 'seo' => array( 'eq' => array( 'metaTitle' => 'x' ) ) ) ), '`eq` on `seo` isn\'t supported on editor collections; filter on a scalar column', '/where/seo/eq' );
+$reject( 'orderBy a direction other than asc or desc', array( 'orderBy' => array( 'title' => 'asc, (SELECT 1)' ) ), "orderBy direction must be 'asc' or 'desc'", '/orderBy/title' );
 $reject( 'orderBy a JSON column', array( 'orderBy' => array( 'steps' => 'asc' ) ), '`orderBy` isn\'t supported on JSON columns', '/orderBy/steps' );
 $reject( 'orderBy the content column of an editor collection', array( 'orderBy' => array( 'body' => 'asc' ) ), '`orderBy` on `body` isn\'t supported on editor collections', '/orderBy/body' );
 $reject( 'has on a scalar', array( 'where' => array( 'note' => array( 'has' => 'x' ) ) ), '`has` is only supported on list columns', '/where/note/has' );

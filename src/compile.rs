@@ -3602,7 +3602,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             ExprKind::Object(_) => match table {
                 Some(t) if op != "create" => {
-                    let php = self.filter(&t, e, true)?;
+                    let php = self.filter(&t, e)?;
                     Ok(Out::atom(php, Ty::Map(Box::new(Ty::Unknown))))
                 }
                 Some(_) => err_help(
@@ -13433,7 +13433,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         }
                         format!("['path' => {}]", v.php)
                     } else {
-                        format!("['where' => {}]", self.filter(table, target, true)?)
+                        format!("['where' => {}]", self.filter(table, target)?)
                     }
                 } else {
                     if let Some(pk) = self.schema.collections[table].primary_key() {
@@ -13712,10 +13712,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         return err(v.span, "`keyset` orders by id; remove `orderBy`");
                     }
                     let direction = self.expr(v)?;
-                    if !assignable(
-                        &direction.ty,
-                        &Ty::union([Ty::StrLit("asc".into()), Ty::StrLit("desc".into())]),
-                    ) {
+                    if !assignable(&direction.ty, &sort_direction()) {
                         return err(v.span, "`keyset` must be \"asc\" or \"desc\"");
                     }
                     self.queried.insert((table.to_string(), "id".to_string()));
@@ -13733,7 +13730,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     x.wrapped()
                 }
-                "where" => self.filter(table, v, true)?,
+                "where" => self.filter(table, v)?,
                 "orderBy" => self.order_by(table, v)?,
                 "limit" | "offset" => {
                     if k == "limit" && !many {
@@ -13912,12 +13909,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     format!("`orderBy` on `{col}` isn't supported on editor collections"),
                 );
             }
-            match &dir.kind {
-                ExprKind::Str(d) if d == "asc" || d == "desc" => {
-                    parts.push(format!("{} => {}", php_str(col), php_str(d)))
-                }
-                _ => return err(dir.span, "sort direction must be \"asc\" or \"desc\""),
+            let direction = self.expr(dir)?;
+            if !assignable(&direction.ty, &sort_direction()) {
+                return err_help(
+                    dir.span,
+                    format!(
+                        "sort direction must be \"asc\" or \"desc\", not {}",
+                        direction.ty.describe()
+                    ),
+                    "type a variable direction as `\"asc\" | \"desc\"`",
+                );
             }
+            parts.push(format!("{} => {}", php_str(col), direction.wrapped()));
         }
         Ok(format!("[{}]", parts.join(", ")))
     }
@@ -13947,11 +13950,54 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// A `where` filter. Literal objects are checked against the schema; other expressions must be typed objects.
-    fn filter(&mut self, table: &str, e: &Expr, allow_relations: bool) -> Result<String> {
+    fn filter(&mut self, table: &str, e: &Expr) -> Result<String> {
+        let mut strict = false;
+        let php = self.filter_part(table, e, &mut strict)?;
+        // A part takes several shapes, so the parts read before it are held to the same rules.
+        if strict {
+            self.filter_part(table, e, &mut strict)
+        } else {
+            Ok(php)
+        }
+    }
+
+    /// `strict` is set once a part takes several shapes (`open ? { status: "open" } : {}`): then every
+    /// part must be a filter whichever branch runs, and one the compiler can read.
+    fn filter_part(&mut self, table: &str, e: &Expr, strict: &mut bool) -> Result<String> {
         let ExprKind::Object(props) = &e.kind else {
+            if *strict && let ExprKind::Cond(test, yes, no) = &e.kind {
+                let narrow = self.narrowing(test);
+                let test = self.cond(test)?;
+                let yes = self.narrowed(&narrow, true, |this| this.filter_part(table, yes, strict))?;
+                let no = self.narrowed(&narrow, false, |this| this.filter_part(table, no, strict))?;
+                return Ok(format!("({} ? ({yes}) : ({no}))", paren(&test)));
+            }
             let v = self.expr(e)?;
-            if !matches!(v.ty.non_null(), Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)) {
+            let given = v.ty.non_null();
+            let objects = given.all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)));
+            *strict |= objects && matches!(given, Ty::Union(_));
+            if *strict && v.ty.is_nullable() {
+                return err_help(
+                    e.span,
+                    format!("a filter must be an object, not {}", v.ty.describe()),
+                    "choose between whole filters, with `{}` for no filter: `where: on ? { ... } : {}`",
+                );
+            }
+            if !objects {
                 return err(e.span, format!("a filter must be an object, not {}", v.ty.describe()));
+            }
+            if !*strict {
+                return Ok(v.php);
+            }
+            if matches!(e.kind, ExprKind::Cond(..)) {
+                return self.filter_part(table, e, strict);
+            }
+            if !given.all(|shape| self.plain_filter(table, shape)) {
+                return err_help(
+                    e.span,
+                    "a filter that takes several shapes can only compare columns with values of their type when it isn't written inline",
+                    "write it inline: `where: on ? { ... } : {}`",
+                );
             }
             return Ok(v.php);
         };
@@ -13970,11 +14016,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         let ArrEl::Item(x) = it else {
                             return err(v.span, "spread isn't supported here");
                         };
-                        subs.push(self.filter(table, x, allow_relations)?);
+                        subs.push(self.filter_part(table, x, strict)?);
                     }
                     format!("[{}]", subs.join(", "))
                 }
-                "NOT" => self.filter(table, v, allow_relations)?,
+                "NOT" => self.filter_part(table, v, strict)?,
                 name => {
                     let c = &self.schema.collections[table];
                     // A `ref()` field is both the id column and the relation: an object of other
@@ -13986,11 +14032,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         let col = col.clone();
                         let editor = c.editor;
                         self.queried.insert((table.to_string(), name.to_string()));
-                        self.field_filter(&col, v, editor)?
+                        self.field_filter(&col, v, editor, *strict)?
                     } else if c.relations.contains_key(name) {
-                        if !allow_relations {
-                            return err(v.span, "relation filters only work in findMany/findFirst");
-                        }
                         let target = c.relations[name].collection.clone();
                         let key = self.schema.collections[&target].key.clone();
                         self.uses("read", key, v.span);
@@ -14001,7 +14044,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         });
                         match &v.kind {
                             ExprKind::Bool(true) => "true".to_string(),
-                            _ => self.filter(&target, v, true)?,
+                            _ => self.filter_part(&target, v, strict)?,
                         }
                     } else {
                         let mut d = Diag::new(v.span, format!("\"{table}\" has no column or relation `{name}`"));
@@ -14018,8 +14061,40 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(format!("[{}]", parts.join(", ")))
     }
 
+    /// Whether a filter of type `shape` only compares scalar columns with values of their type: no
+    /// relation, `AND`, `OR` or `NOT`, whose reads and operands the compiler checks where they are written.
+    fn plain_filter(&self, table: &str, shape: &Ty) -> bool {
+        let (Ty::Obj(fields) | Ty::ObjLiteral(fields)) = shape else {
+            return false;
+        };
+        let columns = &self.schema.collections[table].columns;
+        fields.iter().all(|(name, (ty, optional))| {
+            let Some(col) = columns.get(name) else { return false };
+            // A variable's `"open"` is a string; the runtime compares an enum column with any.
+            let value = Some(col_value_ty(col)).filter(|ty| !ty.is_str()).unwrap_or(Ty::Str);
+            let compares = |op: &str, ty: &Ty| match op {
+                "eq" | "ne" => assignable(ty, &value.clone().nullable()),
+                "gt" | "gte" | "lt" | "lte" => assignable(ty, &value),
+                "in" | "notIn" => assignable(ty, &Ty::Array(Box::new(value.clone()))),
+                "isNull" | "isNotNull" => ty.is_bool(),
+                _ => false,
+            };
+            !*optional
+                && !col.derived
+                && !col.ty.is_json_kind()
+                && !col.ty.is_list_kind()
+                && ty.all(|t| match t {
+                    Ty::Obj(ops) | Ty::ObjLiteral(ops) => {
+                        !ops.is_empty() && ops.iter().all(|(op, (ty, optional))| !optional && compares(op, ty))
+                    }
+                    t => compares("eq", t),
+                })
+        })
+    }
+
     /// `editor`: the collection is post-backed on WordPress (§3.5.1 limits what can be filtered).
-    fn field_filter(&mut self, col: &crate::schema::Column, e: &Expr, editor: bool) -> Result<String> {
+    /// `strict`: see [`Self::filter_part`].
+    fn field_filter(&mut self, col: &crate::schema::Column, e: &Expr, editor: bool, strict: bool) -> Result<String> {
         let spread_meta = |op: &str, span: Span| -> Result<()> {
             if editor && col.ty.is_structured() {
                 return err_help(
@@ -14077,6 +14152,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let ExprKind::Object(props) = &e.kind else {
             unreachable!("non-objects are whole values")
         };
+        if strict && props.is_empty() {
+            return err(e.span, format!("the filter on `{}` has no operator", col.name));
+        }
         let mut parts = Vec::new();
         for p in props {
             let Prop::KV(PropKey::Static(op), v) = p else {
@@ -14145,11 +14223,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 "in" | "notIn" => {
                     let x = self.expr(v)?;
-                    if !matches!(
-                        x.ty.non_null(),
-                        Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_)
-                    ) {
-                        return err(v.span, format!("`{op}` takes an array"));
+                    let missing = match x.ty.non_null() {
+                        Ty::Array(item) | Ty::NonEmptyArray(item) => item.is_nullable(),
+                        Ty::Tuple(items) | Ty::ArrayLiteral(items) => items.iter().any(Ty::is_nullable),
+                        _ => return err(v.span, format!("`{op}` takes an array")),
+                    };
+                    if strict && (missing || x.ty.is_nullable()) {
+                        return err(
+                            v.span,
+                            format!("`{op}` takes an array of values, not {}", x.ty.describe()),
+                        );
                     }
                     x.php
                 }
@@ -14164,7 +14247,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     ExprKind::Bool(true) => "true".into(),
                     _ => return err(v.span, format!("`{op}` takes `true`")),
                 },
-                "NOT" => self.field_filter(col, v, editor)?,
+                "NOT" => self.field_filter(col, v, editor, strict)?,
                 "OR" | "AND" => {
                     let ExprKind::Array(items) = &v.kind else {
                         return err(v.span, format!("`{op}` takes an array"));
@@ -14174,7 +14257,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         let ArrEl::Item(x) = it else {
                             return err(v.span, "spread isn't supported here");
                         };
-                        subs.push(self.field_filter(col, x, editor)?);
+                        subs.push(self.field_filter(col, x, editor, strict)?);
                     }
                     format!("[{}]", subs.join(", "))
                 }
@@ -15528,6 +15611,10 @@ thread_local! {
     /// Pairs of recursive alias references being compared: assumed assignable while their bodies
     /// are (the comparison of two recursive types is co-inductive).
     static REC_ASSUMED: std::cell::RefCell<Vec<(Ty, Ty)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn sort_direction() -> Ty {
+    Ty::union([Ty::StrLit("asc".into()), Ty::StrLit("desc".into())])
 }
 
 /// Is a value of type `a` usable where `b` is expected?

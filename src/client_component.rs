@@ -417,8 +417,21 @@ pub fn analyse(
         }
     }
     let app = a.namespace.split('/').next().unwrap_or_default();
-    let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path);
-    a.shared_namespace = format!("{app}/{}", file.to_string_lossy().replace('\\', "/"));
+    // A package can be installed above the project. Its own name keeps the build machine's folders out of the page.
+    let file = module.path.strip_prefix(&program.root).map_or_else(
+        |_| {
+            crate::plugins::package_path(program, &module.path).unwrap_or_else(|| {
+                module
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        },
+        |file| file.to_string_lossy().replace('\\', "/"),
+    );
+    a.shared_namespace = format!("{app}/{file}");
     // The parsed module, not its text, which can spell a name with escapes (`__sp\u0053hared`).
     let source = format!("{:?}", module.body);
     a.shared_local = "__spShared".into();

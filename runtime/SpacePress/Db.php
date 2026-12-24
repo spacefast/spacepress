@@ -642,7 +642,7 @@ final class Db {
 
 		return $this->memo(
 			$this->read_memo_key( 'count', $collection, array( $q['sql'], $q['params'] ), $viewer ),
-			static fn (): int => (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 )
+			static fn (): int => (int) ( $store->db->select( $q )[0]['n'] ?? 0 )
 		);
 	}
 
@@ -2322,7 +2322,7 @@ final class Db {
 			function () use ( $collection, $where, $viewer, $extra, $store ): int {
 			$q = $this->countQuery( $collection, $where, $viewer, $extra, forUpdate: true );
 
-			return (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 );
+			return (int) ( $store->db->select( $q )[0]['n'] ?? 0 );
 			}
 		);
 

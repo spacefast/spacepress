@@ -3582,6 +3582,7 @@ export const typo = state.values.emial;
         }),
         "{seen}"
     );
+    assert_eq!(seen["go"], serde_json::json!([303, 302, "/other/"]), "{seen}");
     assert_eq!(
         seen["unchecked"],
         serde_json::json!("Subscribed bo@example.test for 1 (weekly: false)")
@@ -5397,6 +5398,60 @@ fn refuses_comments_without_the_kind_option() {
         "sp/app/page.tsx:3:",
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `redirect()` and `notFound()` stop a page's render. An action or an HTTP handler that calls one,
+/// itself or through a helper, answers 500 and loses its writes, so the check says so. It is a hint: the
+/// call can sit in a branch only a page takes, and such an app keeps building.
+#[test]
+fn hints_at_page_only_calls_in_actions_and_handlers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let page = "import { leave } from \"../lib/leave\";\nexport default function P() { leave(); return <p/>; }\n";
+    let leave = "import { redirect } from \"spacepress/app\";\nexport function leave() { redirect(\"/thanks\"); }\n";
+    let action = |body: &str| {
+        format!(
+            "import {{ mutation }} from \"spacepress\";\nimport {{ notFound, redirect }} from \"spacepress/app\";\nimport {{ leave }} from \"./lib/leave\";\nexport const send = mutation({{ access: \"anyone\" }}, () => {{ {body} }});\n"
+        )
+    };
+    let shared = [("sp/app/page.tsx", page), ("sp/lib/leave.ts", leave)];
+    let with = |file: &'static str, source: &str, message: &str, at: &str| {
+        let mut files = shared.to_vec();
+        files.push((file, source));
+        let out = check_project(dir, &files);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{message}: still builds:\n{stderr}");
+        assert!(
+            stderr.contains(message) && stderr.contains(&format!("--> {at}")),
+            "expected {message:?} at {at} in:\n{stderr}"
+        );
+    };
+    let inside = "`redirect()` only works while a page renders, and `send` is an action";
+    with(
+        "sp/server.ts",
+        &action("redirect(\"/thanks\");"),
+        inside,
+        "sp/server.ts",
+    );
+    with("sp/server.ts", &action("leave();"), inside, "sp/lib/leave.ts");
+    with(
+        "sp/server.ts",
+        "import { mutation } from \"spacepress\";\nimport { redirect } from \"spacepress/app\";\nfunction done(onPage: boolean) { if (onPage) redirect(\"/thanks\"); }\nexport const send = mutation({ access: \"anyone\" }, () => { done(false); });\n",
+        &format!("hint: {inside}"),
+        "sp/server.ts",
+    );
+    with(
+        "sp/server.ts",
+        &action("notFound();"),
+        "throw `new HttpError(404, \"not_found\"",
+        "sp/server.ts",
+    );
+    with(
+        "sp/app/api/go/route.ts",
+        "import { redirect } from \"spacepress/app\";\nexport const access = \"anyone\";\nexport async function POST() { redirect(\"/thanks\"); return { status: 200, body: \"\" }; }\n",
+        "return { status: 303, headers: { location: \"/thanks\" } }",
+        "sp/app/api/go/route.ts",
+    );
 }
 
 /// What a form with an action can't be is a build error at the line, with the fix.
@@ -8422,6 +8477,23 @@ fn public_files_serve_at_the_site_root() {
     );
     // A POST isn't served a file; the `[slug]` page answers it as pages do (405).
     assert_eq!(seen["post"], 405);
+    // PHP without `symlink()`: nothing is linked, pages render and PHP serves the same files.
+    assert_eq!(
+        seen["without symlink"],
+        serde_json::json!({
+            "linked": false,
+            "about": 200,
+            "/logo.svg": [200, "image/svg+xml", 41],
+            "/files/blog.json": [200, "application/json", 11],
+            "/.env": [404, "text/html; charset=UTF-8", null],
+            "/%2eenv": [404, "text/html; charset=UTF-8", null],
+            "/files/../.env": [404, "text/html; charset=UTF-8", null],
+            "/files/%2e%2e/.env": [404, "text/html; charset=UTF-8", null],
+            "/nested/run.php": [404, "text/html; charset=UTF-8", null],
+            "/linked.txt": [404, "text/html; charset=UTF-8", null],
+            "/missing.png": [404, "text/html; charset=UTF-8", null]
+        })
+    );
     assert_eq!(
         seen["cleaned"],
         serde_json::json!({
@@ -10171,6 +10243,63 @@ fn static_routes_have_code_owned_pages() {
     assert_eq!(
         (&seen["sitemap pages"], &seen["sitemap app"], &seen["sitemap home"]),
         (&serde_json::json!(3), &serde_json::json!(5), &serde_json::json!(1))
+    );
+}
+
+/// A home page keeps answering whatever its access rule was in the build before. WordPress gives a private
+/// front page to nobody else, so a guarded `/` is no front page, and `access = "anyone"` is no guard.
+#[test]
+fn a_home_page_keeps_answering_when_its_access_changes() {
+    let builds = [
+        ("public", ""),
+        ("signed in", "export const access = \"authenticated\";\n"),
+        ("anyone", "export const access = \"anyone\";\n"),
+        ("signed in again", "export const access = \"authenticated\";\n"),
+        ("public again", ""),
+    ]
+    .map(|(name, access)| {
+        std::thread::spawn(move || {
+        let project = tempfile::tempdir().unwrap();
+        let page = format!("{access}export default function Home() {{ return <p>The home page</p>; }}");
+        write_files(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"homeaccess\", admin: false });",
+                ),
+                ("sp/app/page.tsx", &page),
+            ],
+        );
+        build(project.path());
+        (name, project)
+        })
+    })
+    .map(|built| built.join().unwrap());
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/home_access.php"))
+        .args(
+            builds
+                .iter()
+                .map(|(name, project)| format!("{name}={}", project.path().join("sp/dist/wp-content").display())),
+        )
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    let open = serde_json::json!({
+        "guest": [200, true, false], "reader": [200, true], "front": ["page", "publish"]
+    });
+    let guarded = serde_json::json!({
+        "guest": [302, false, true], "reader": [200, true], "front": ["posts", null]
+    });
+    assert_eq!(
+        json_after_notices(&stdout),
+        serde_json::json!({
+            "public": open, "signed in": guarded, "anyone": open, "signed in again": guarded, "public again": open
+        })
     );
 }
 

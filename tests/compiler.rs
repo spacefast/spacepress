@@ -4147,6 +4147,51 @@ fn php_case(runtime: &Path, app: &Path, case: &str, args: serde_json::Value) -> 
         .unwrap()
 }
 
+/// MySQL refuses a table whose text default is longer than its VARCHAR. A LONGTEXT column, or a field
+/// kept in post meta, holds any default, so those get no hint.
+#[test]
+fn a_table_default_longer_than_its_column_gets_a_hint() {
+    let check = |schema: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            format!("import {{ collection, defineConfig, f, table }} from \"spacepress\";\n{schema}\nexport default defineConfig({{ name: \"defaults\" }});\n"),
+        )
+        .unwrap();
+        let out = first().arg("check").arg(tmp.path()).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{schema}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let output = check(
+        "const code = f.text().max(3).default(\"abcd\");\nexport const a = table({ code });\nexport const b = table({ code });",
+    );
+    assert!(
+        output.contains("spacepress.config.ts:2:")
+            && output
+                .matches("the default of `code` is longer than its `.max(3)`")
+                .count()
+                == 1,
+        "{output}"
+    );
+    for schema in [
+        "export const a = table({ code: f.text().max(3).default(\"abc\") });",
+        "export const a = table({ code: f.text().max(3).default(\"abcd\") }, { existingTable: \"legacy_codes\" });",
+        "export const a = table({ code: f.text().max(200).default(\"x\".repeat(201)) });",
+        "export const a = collection({ title: f.text(), code: f.text().max(3).default(\"abcd\") }, { title: \"title\" });",
+    ] {
+        let output = check(schema);
+        assert!(!output.contains("is longer than its"), "{schema}\n{output}");
+    }
+}
+
 /// Locales are turned off for apps: only the test suite's SPACEPRESS_LOCALES=1 (.cargo/config.toml) keeps them.
 #[test]
 fn locales_are_turned_off() {
@@ -4213,6 +4258,110 @@ fn a_mistake_in_an_exported_kind_is_one_error_where_it_is_written() {
         found[0].2.contains("`items`") && !found[0].2.contains("<name>"),
         "{found:?}"
     );
+
+    // A file that stops at an error hides none in another.
+    let lost = "import { f, table } from \"spacepress\";\nconst lost = table({ name: f.text() });\n";
+    let found = diagnostics_of(&[("sp/a.ts", lost), ("sp/b.ts", "export const x = nothere();\n")]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .any(|d| d.0.contains("`lost` is a table but isn't exported") && d.1 == "sp/a.ts:2"),
+        "{found:?}"
+    );
+}
+
+/// A package can be installed above the project, as npm workspaces do. The browser code names its shared state
+/// after its place in `node_modules`, so the page and the build's version don't depend on the folder it was built
+/// in, and a second copy of the package keeps a state of its own.
+#[test]
+fn shared_state_of_a_package_above_the_project_is_named_after_the_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = tmp.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "node_modules/acme-cart/package.json",
+        r#"{"name":"acme-cart","version":"1.0.0","exports":{".":"./src/Cart.tsx"}}"#,
+    );
+    write(
+        "node_modules/acme-cart/src/Cart.tsx",
+        "\"use client\";\nimport { sharedState } from \"spacepress/react\";\nexport const cart = sharedState({ items: 0 });\nexport function Add() { return <button type=\"button\" onClick={() => { cart.items = cart.items + 1; }}>Add</button>; }\nexport function Total() { return <output>{cart.items}</output>; }\n",
+    );
+    let cart = std::fs::read_to_string(tmp.path().join("node_modules/acme-cart/src/Cart.tsx")).unwrap();
+    write(
+        "node_modules/acme-shop/node_modules/acme-cart/package.json",
+        r#"{"name":"acme-cart","version":"2.0.0","exports":{".":"./src/Cart.tsx"}}"#,
+    );
+    write("node_modules/acme-shop/node_modules/acme-cart/src/Cart.tsx", &cart);
+    write(
+        "node_modules/acme-shop/package.json",
+        r#"{"name":"acme-shop","version":"1.0.0","exports":{".":"./index.ts"}}"#,
+    );
+    write(
+        "node_modules/acme-shop/index.ts",
+        "export { Add as ShopAdd, Total as ShopTotal } from \"acme-cart\";\n",
+    );
+    write(
+        "work/app/sp/components/shop.tsx",
+        "export { ShopAdd, ShopTotal } from \"acme-shop\";\n",
+    );
+    // The project's own copy, in a `node_modules` nearer to it.
+    write(
+        "work/node_modules/acme-cart/package.json",
+        r#"{"name":"acme-cart","version":"3.0.0","exports":{".":"./src/Cart.tsx"}}"#,
+    );
+    write("work/node_modules/acme-cart/src/Cart.tsx", &cart);
+    write(
+        "node_modules/acme-deck/package.json",
+        r#"{"name":"acme-deck","version":"1.0.0","exports":{".":"./index.ts"}}"#,
+    );
+    write(
+        "node_modules/acme-deck/index.ts",
+        "export { Add as DeckAdd, Total as DeckTotal } from \"acme-cart\";\n",
+    );
+    write(
+        "work/app/sp/components/deck.tsx",
+        "export { DeckAdd, DeckTotal } from \"acme-deck\";\n",
+    );
+    write(
+        "work/app/spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"demo\" });\n",
+    );
+    write(
+        "work/app/sp/components/cart.tsx",
+        "export { Add, Total } from \"acme-cart\";\n",
+    );
+    write(
+        "work/app/sp/app/page.tsx",
+        "import { Add, Total } from \"../components/cart\";\nimport { ShopAdd, ShopTotal } from \"../components/shop\";\nimport { DeckAdd, DeckTotal } from \"../components/deck\";\nexport default function Page() { return <main><Add /><Total /><ShopAdd /><ShopTotal /><DeckAdd /><DeckTotal /></main>; }\n",
+    );
+    let out = first().arg("build").arg(tmp.path().join("work/app")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut scripts = String::new();
+    let mut folders = vec![tmp.path().join("work/app/sp/dist")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "js") {
+                scripts += &std::fs::read_to_string(path).unwrap();
+            }
+        }
+    }
+    let stores: std::collections::BTreeSet<&str> = scripts
+        .split("demo/")
+        .skip(1)
+        .filter(|rest| rest.contains("acme-cart/src/Cart.tsx"))
+        .map(|rest| rest.split(['`', '"', '\'']).next().unwrap())
+        .filter(|name| name.contains("Cart.tsx"))
+        .collect();
+    assert_eq!(stores.len(), 3, "each copy has a shared store: {stores:?}");
+    let folder = tmp.path().file_name().unwrap().to_str().unwrap();
+    assert!(!scripts.contains(folder), "the build folder is in the browser code");
 }
 
 /// A plugin's own package may live in the project. Its actions and jobs are named by the keys of

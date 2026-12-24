@@ -50,6 +50,15 @@ test("table relations use the generated client, SQL joins and the target's acces
   await editor.fieldTeams.delete(team.id);
 });
 
+test("a date field with defaultNow() installs on MySQL and stores the day", async () => {
+  const before = new Date().toISOString().slice(0, 10);
+  const team = await ok("POST", "/field_teams", { as: "editor", body: { name: `Dated ${run}` } });
+  assert.ok([before, new Date().toISOString().slice(0, 10)].includes(team.foundedOn), JSON.stringify(team));
+  assert.deepEqual(sql(`SELECT foundedOn FROM wp_sp_field_teams WHERE id = ${team.id}`), [{ foundedOn: team.foundedOn }]);
+  const [column] = sql("SELECT COLUMN_DEFAULT AS d FROM information_schema.COLUMNS WHERE TABLE_NAME = 'wp_sp_field_teams' AND COLUMN_NAME = 'foundedOn'");
+  assert.equal(column.d.replaceAll("'", ""), "1970-01-01");
+});
+
 test("unique() maps to 409 with a pointer: the meta check on posts, SQL UNIQUE on tables", async () => {
   // authors.email is unique meta on a post-backed collection: no SQL constraint exists, the store checks.
   first("insert", "authors", JSON.stringify({ name: "U1", email: `u-${run}@example.test` }));

@@ -57,13 +57,18 @@
 		status.setAttribute( 'role', 'status' );
 		let opening;
 		let loaded = false;
-		// The editor's page is blank until it has started, apart from headings for screen readers.
+		// The editor's page is blank until it has started, apart from headings for screen readers. An error
+		// can also print below the empty editor, out of view.
 		function blank( doc ) {
 			if ( ! doc.body || doc.readyState === 'loading' ) return true;
 			const texts = doc.createTreeWalker( doc.body, NodeFilter.SHOW_TEXT );
+			const range = doc.createRange();
 			while ( texts.nextNode() ) {
 				const { offsetWidth, offsetHeight } = texts.currentNode.parentElement;
-				if ( texts.currentNode.data.trim() && offsetWidth > 1 && offsetHeight > 1 ) return false;
+				if ( ! texts.currentNode.data.trim() || offsetWidth <= 1 || offsetHeight <= 1 ) continue;
+				range.selectNodeContents( texts.currentNode );
+				const { top, bottom } = range.getBoundingClientRect();
+				if ( bottom > 0 && top < frame.clientHeight ) return false;
 			}
 			return true;
 		}
@@ -91,9 +96,11 @@
 					clearInterval( opening );
 				} else if ( ! doc && loaded ) {
 					// A request that failed or another site's page. They look the same from here, so cover neither.
-					clearInterval( opening );
-					status.className = 'beside';
-					offer();
+					// A sign-in on another site can still return to the editor.
+					if ( ! status.className ) {
+						status.className = 'beside';
+						offer();
+					}
 				} else if ( doc && ! blank( doc ) ) {
 					clearInterval( opening );
 					status.remove();

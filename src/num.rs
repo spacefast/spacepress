@@ -1050,6 +1050,21 @@ pub(crate) fn civil_from_epoch(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     (year, m as u32, d as u32, hour, minute, second)
 }
 
+/// Epoch milliseconds as JavaScript's `toISOString()` writes them, for a four-digit year.
+pub(crate) fn iso_from_epoch_ms(ms: i64) -> String {
+    // `civil_from_epoch` counts from 1970; the calendar repeats every 400 years, so earlier times
+    // are read five cycles later.
+    const CYCLES: i64 = 5;
+    const CYCLE_SECS: i64 = 146_097 * 86_400;
+    let secs = ms.div_euclid(1000) + CYCLES * CYCLE_SECS;
+    let (y, mo, d, h, mi, s) = civil_from_epoch(secs as u64);
+    let y = y - CYCLES * 400;
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{:03}Z",
+        ms.rem_euclid(1000)
+    )
+}
+
 /// Days since the Unix epoch of a proleptic Gregorian date (Howard Hinnant's days-from-civil).
 pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
@@ -1076,6 +1091,19 @@ mod tests {
         for secs in [0, 951_782_400, 1_709_251_200, 4_102_444_800] {
             let (y, m, d, ..) = civil_from_epoch(secs);
             assert_eq!(days_from_civil(y, m, d) * 86_400, secs as i64);
+        }
+    }
+
+    #[test]
+    fn epoch_milliseconds_become_iso_strings() {
+        for (ms, iso) in [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (-1, "1969-12-31T23:59:59.999Z"),
+            (1_709_251_199_123, "2024-02-29T23:59:59.123Z"),
+            (-62_167_219_200_000, "0000-01-01T00:00:00.000Z"),
+            (253_402_300_799_999, "9999-12-31T23:59:59.999Z"),
+        ] {
+            assert_eq!(iso_from_epoch_ms(ms), iso);
         }
     }
 

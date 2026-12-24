@@ -187,7 +187,7 @@ Each visitor sees the records the rule lets them read, and counts and page numbe
 
 If a plugin answers a list itself, such as an external search service, its own total and page count aren't used, because they would count hidden records. SpacePress asks the plugin for its first matches and lists and counts only the ones the visitor may read. It stops at 100 of those, or at the page size if that is larger, and after ten requests to the plugin. A long result can therefore end early and show a lower total than the service has. Filter by the rule in the service itself if visitors need every match.
 
-A hidden record answers like one that doesn't exist: its own address and ID, its comments and comment form, trackbacks, and the attachment page of a file attached to it. The user who uploaded a file can still open its attachment page. WordPress's lists of authors leave out an author when the visitor can't read any of their records.
+A hidden record answers like one that doesn't exist: its own address and ID, its comments and comment form, trackbacks, and the attachment page of a file attached to it. The user who uploaded a file can still open its attachment page. On a site where a rule can hide posts, pages or a collection's records, shared caches don't keep the 404 of an address WordPress has nothing at. WordPress's lists of authors leave out an author when the visitor can't read any of their records.
 
 A page below a hidden parent page is left out of `get_pages()` lists too, because WordPress builds those from the top page down.
 

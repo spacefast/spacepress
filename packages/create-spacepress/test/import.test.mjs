@@ -143,7 +143,7 @@ test('access checks that would stop running are refused', async (t) => {
 test('only code the browser may see can move there', async (t) => {
   const { importApp } = await import('../lib/import/index.mjs');
   const pass = join(await mkdtemp(join(tmpdir(), 'spacepress-import-pass-')), 'pass.sh');
-  await writeFile(pass, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+  await writeFile(pass, '#!/bin/sh\n[ -z "$SP_FRONTEND_LOADED" ] || : > "$SP_FRONTEND_LOADED"\necho "{}"\n', { mode: 0o755 });
   t.after(() => rm(dirname(pass), { recursive: true, force: true }));
   const before = process.env.SP_BIN;
   process.env.SP_BIN = pass;
@@ -251,7 +251,7 @@ test('CSS a document writes for itself moves to the site, or is named in the rep
 test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
   const { importApp } = await import('../lib/import/index.mjs');
   const pass = join(await mkdtemp(join(tmpdir(), 'spacepress-import-pass-')), 'pass.sh');
-  await writeFile(pass, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+  await writeFile(pass, '#!/bin/sh\n[ -z "$SP_FRONTEND_LOADED" ] || : > "$SP_FRONTEND_LOADED"\necho "{}"\n', { mode: 0o755 });
   t.after(() => rm(dirname(pass), { recursive: true, force: true }));
   const before = process.env.SP_BIN;
   process.env.SP_BIN = pass;
@@ -817,7 +817,7 @@ test('a loader PHP can\'t run stays as at the build, and the report says why', a
   await rm(join(directory, 'app'), { recursive: true, force: true });
   // Stands in for the compiler: it refuses Node's file system and the package's own code, as the real one does.
   const bin = join(directory, 'compiler.mjs');
-  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync } from "node:fs"; const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst kit = "sp/components/data/pages/kit.js"; const bad = [];\nif (existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"))) bad.push({ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } });\nif (existsSync(process.argv[3] + "/" + kit)) bad.push({ severity: "error", message: "can't read this package", location: { file: "/else/where/node_modules/cms-kit/index.js", line: 1 } });\nconsole.log(JSON.stringify({ diagnostics: bad })); process.exit(bad.length ? 1 : 0);\n`, { mode: 0o755 });
+  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync, writeFileSync } from "node:fs"; if (process.env.SP_FRONTEND_LOADED) writeFileSync(process.env.SP_FRONTEND_LOADED, ""); const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst kit = "sp/components/data/pages/kit.js"; const bad = [];\nif (existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"))) bad.push({ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } });\nif (existsSync(process.argv[3] + "/" + kit)) bad.push({ severity: "error", message: "can't read this package", location: { file: "/else/where/node_modules/cms-kit/index.js", line: 1 } });\nconsole.log(JSON.stringify({ diagnostics: bad })); process.exit(bad.length ? 1 : 0);\n`, { mode: 0o755 });
   const before = process.env.SP_BIN;
   process.env.SP_BIN = bin;
   t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
@@ -1731,7 +1731,7 @@ test('the report and the notice are printed before the install, so a failed one 
     const directory = await app(t, { 'app/page.tsx': page, 'nginx/site.conf': 'auth_basic "Members";' });
     const tools = join(directory, 'node_modules/tools');
     await mkdir(tools);
-    await writeFile(join(tools, 'compiler'), '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+    await writeFile(join(tools, 'compiler'), '#!/bin/sh\n[ -z "$SP_FRONTEND_LOADED" ] || : > "$SP_FRONTEND_LOADED"\necho "{}"\n', { mode: 0o755 });
     if (npm) await writeFile(join(tools, 'npm'), `#!/bin/sh\necho the install ran >&2\n${npm}\n`, { mode: 0o755 });
     // No npm at all in the last one.
     const answer = await exec(process.execPath, [command, '--import', directory, '--allow-dirty', ...(json ? ['--json'] : [])], { env: { ...process.env, SP_BIN: join(tools, 'compiler'), PATH: npm ? `${tools}:${process.env.PATH}` : tools } }).catch((error) => error);

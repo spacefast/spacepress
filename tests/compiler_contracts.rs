@@ -4804,6 +4804,14 @@ fn wordpress_own_abilities_match_the_registered_ones() {
             && registered["own/members-create"][0].to_string().contains("password")
     );
     assert_eq!(compiled, registered);
+    // openapi_schemas_are_the_registered_ability_schemas holds the ability's schema equal to the document's.
+    let written = &built.openapi["components"]["schemas"]["GuideInsert"]["properties"]["content"];
+    assert!(
+        written["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("WordPress block markup")
+    );
 }
 
 /// Language constructs live Zero 0.8 apps use (first#138). Each `tests/differential/language/*.ts`

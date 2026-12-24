@@ -2736,6 +2736,38 @@ export const m = mutation({{}}, async (_ctx, {{ start }}: {{ start: string | nul
             "{test}\n{stderr}"
         );
     }
+    // A right operand that is itself `&&` and changes the path in its first part: the left
+    // narrowing doesn't hold for its later parts, nested or flat (#630).
+    for (test, message) in [
+        (
+            r#"let s: "a" | "b" | "c" = s0;
+  const reset = () => { s = "a"; return true; };
+  if (s !== "a" && (reset() && s !== "b")) return onlyC(s);"#,
+            "this argument is \"a\" | \"b\" | \"c\", but the function expects \"c\"",
+        ),
+        (
+            r#"let s: "a" | "b" | "c" = s0;
+  const reset = () => { s = "a"; return true; };
+  if (s !== "a" && reset() && s !== "b") return onlyC(s);"#,
+            "this argument is \"a\" | \"b\" | \"c\", but the function expects \"c\"",
+        ),
+        (
+            r#"let s: string | null | undefined = start;
+  const reset = () => { s = null; return true; };
+  if (s !== null && (reset() && s !== undefined)) return s.length;"#,
+            "can't read `length`: this might be null (string | null | undefined)",
+        ),
+    ] {
+        let out = check(&format!(
+            r#"const onlyC = (v: "c") => v;
+export const m = mutation({{}}, async (_ctx, {{ s0, start }}: {{ s0: "a" | "b" | "c"; start: string | null }}) => {{
+  {test}
+  return 0;
+}});"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(message), "{test}\n{stderr}");
+    }
 }
 
 #[test]

@@ -65,8 +65,8 @@ const { actions } = store("spacepress/ui", {
     },
     get themeName() {
       const { theme, darkLabel, lightLabel, label } = getContext();
-      const shown = theme === "dark" ? darkLabel : lightLabel;
-      return label.includes(shown) ? label : `${shown}: ${label}`;
+      const [shown, other] = theme === "dark" ? [darkLabel, lightLabel] : [lightLabel, darkLabel];
+      return label.includes(shown) && !label.includes(other) ? label : `${shown}: ${label}`;
     },
   },
   actions: {

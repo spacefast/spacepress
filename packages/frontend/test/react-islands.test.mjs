@@ -82,6 +82,8 @@ export function AllUi() {
       </Modal>
       <CopyButton id="cp" text="hello" label="Copy code" copiedLabel="Done" />
       <ThemeToggle id="th" defaultTheme="dark" lightLabel="Sun" darkLabel="Moon" />
+      <ThemeToggle id="both-light" defaultTheme="light" label="Light / Dark" />
+      <ThemeToggle id="both-dark" defaultTheme="dark" label="Light / Dark" />
     </div>
   );
 }
@@ -125,6 +127,9 @@ export function AllUi() {
   assert.match(html, /data-theme="dark"/);
   assert.match(html, />Moon<\/span>/);
   assert.match(html, /aria-label="Moon: Toggle theme"/);
+  // A label with both words still says which theme is on.
+  assert.match(html, /aria-label="Light: Light \/ Dark"/);
+  assert.match(html, /aria-label="Dark: Light \/ Dark"/);
 });
 
 test('buildReactIslands bundles React 19 islands (useContext + useReducer + npm + @spacepress/ui) with build-time renderToString SSR and Gutenberg block bundle', async (t) => {

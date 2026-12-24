@@ -269,6 +269,11 @@ export function CopyButton({ text, label = "Copy", copiedLabel = "Copied", timeo
   );
 }
 
+// Voice control finds a button by the word on it, so that word is part of its name. A label that has it
+// stays as it is, unless it has the other theme's word too and so wouldn't say which one is on.
+const themeName = (label, shown, other) =>
+  label.includes(shown) && !label.includes(other) ? label : `${shown}: ${label}`;
+
 export function ThemeToggle({
   defaultTheme = "system",
   storageKey = "sp-theme",
@@ -316,15 +321,14 @@ export function ThemeToggle({
   };
 
   const isDark = theme === "dark";
-  const shown = isDark ? darkLabel : lightLabel;
+  const [shown, other] = isDark ? [darkLabel, lightLabel] : [lightLabel, darkLabel];
   return h(
     "button",
     {
       id: baseId,
       type: "button",
       className: join("sp-theme-toggle", className),
-      // Voice control finds a button by the word on it, so that word is part of its name.
-      "aria-label": label.includes(shown) ? label : `${shown}: ${label}`,
+      "aria-label": themeName(label, shown, other),
       // The name says which theme is on, so `aria-pressed` would announce it a second time.
       "data-theme": theme,
       onClick: toggle,

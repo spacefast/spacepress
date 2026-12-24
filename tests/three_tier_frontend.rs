@@ -345,6 +345,28 @@ export default function Home() {
     }
 }
 
+/// A theme button's name says which theme is on, before and after a click.
+#[test]
+fn the_theme_toggle_names_the_theme_that_is_on() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = std::process::Command::new("node")
+        .arg(root.join("tests/differential/client/drive.mjs"))
+        .arg(root.join("runtime/SpacePress/Render/client/ui.js"))
+        .arg(root.join("tests/differential/client/theme-toggle.mjs"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let names: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        names,
+        serde_json::json!({
+            "both": ["Light: Light / Dark", "Dark: Light / Dark"],
+            "plain": ["Light: Toggle theme", "Dark: Toggle theme"],
+            "one": ["Light theme", "Dark: Light theme"],
+        })
+    );
+}
+
 #[test]
 fn tier3_react_island_routes_hooks_npm_children_slots_and_gutenberg_blocks() {
     let tmp = tempfile::tempdir().unwrap();

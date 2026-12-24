@@ -89,7 +89,7 @@ export function planNext(plan) {
     const out = posix.join('sp/app', group, route);
     if (/^(jpe?g|png|svg|ico|gif)$/.test(ext)) {
       // Next.js links the others only from pages in app/.
-      if (name === 'favicon' || (name === 'icon' && !route && appDir)) plan.copies.set(`sp/app/${name}.${ext}`, file);
+      if (name === 'favicon' || (name === 'icon' && !route && appDir)) { if (name === 'icon' && ext === 'ico' && routes.some((item) => item.name === 'favicon')) plan.note(file, 'left out: SpacePress has one .ico file, and the project also has favicon.ico'); else plan.copies.set(`sp/app/${ext === 'ico' ? 'favicon' : name}.${ext}`, file); }
       else if (name === 'opengraph-image' && !route && appDir) plan.copies.set(`opengraph-image.${ext}`, file);
       else plan.note(file, 'this image isn\'t picked up by its name in SpacePress. Put it in public/ and name it in metadata');
       plan.moved.add(file);
@@ -377,7 +377,7 @@ function clientPage(plan, file, type, out) {
   const dynamic = type !== '{}';
   if (dynamic) plan.unrendered.add(made.id);
   plan.origins.set(out, file);
-  plan.files.set(out, `import { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Page(${dynamic ? `{ params }: { params: ${type} }` : ''}) {\n  return <${made.id} json=${dynamic ? '{JSON.stringify({ params })}' : `{${JSON.stringify('{"params":{}}')}}`} />;\n}\n`);
+  plan.files.set(out, `import { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Page(${dynamic ? `{ params }: { params: ${type} }` : ''}) {\n  return <${made.id}${dynamic ? ' key={JSON.stringify(params)}' : ''} json=${dynamic ? '{JSON.stringify({ params })}' : `{${JSON.stringify('{"params":{}}')}}`} />;\n}\n`);
 }
 
 function layout(plan, file, route, out) {
@@ -497,6 +497,9 @@ function markdown(plan, file, out) {
       front[key] = value.replace(/^(["'])(.*)\1$/, '$2');
     }
     body = body.slice(own[0].length);
+    // Next.js shows no title of its own, and SpacePress prints this one above the page's.
+    const heading = /^\s*# +(.+?)[ #]*$/m.exec(/^\s*# \S/.test(body) ? body : '')?.[1];
+    if (front.title && heading && front.title !== heading) { plan.note(file, `the page's title is now its heading, "${heading}". SpacePress would show the front matter's title, "${front.title}", as a second heading`); delete front.title; }
   }
   const found = /^export const metadata\s*(?::\s*\w+)?\s*=\s*(\{[\s\S]*?\n\}|\{[^\n]*\});?\s*$/m.exec(body);
   if (found) {

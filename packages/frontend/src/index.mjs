@@ -607,6 +607,24 @@ const selector = "[data-sp-react-island]";
 const none = [];
 let guestCount = 0;
 
+// WordPress's router reads the page once, and on a navigation changes only what differs from that. What
+// React had drawn by then would look like the server's, and be changed or taken away. So the islands of a
+// page with that router start after the read (client/router.js announces it).
+// A page from a runtime that doesn't announce it has no such element, and nothing waits.
+let read = typeof document === "undefined" || !document.querySelector('[data-wp-init="callbacks.ready"]');
+const readable = (el) => read || !el.closest("[data-wp-router-region]");
+function whenRead() {
+  if (read) return;
+  if (document.documentElement.dataset.spRouter === "ready") { read = true; return; }
+  const go = () => { if (!read) { read = true; retry(); } };
+  document.addEventListener("sp:router-ready", go, { once: true });
+  // The router's script can fail to load. Importing it again gives the same module, or the same error.
+  const { src } = document.getElementById("spacepress-router-js-module") ?? {};
+  if (src) import(/* @vite-ignore */ src).catch(go); else go();
+  setTimeout(go, 3000);
+}
+const hasComment = (el) => document.createTreeWalker(el, NodeFilter.SHOW_COMMENT).nextNode() !== null;
+
 // An island among another island's server children renders through that island's slot. It is then
 // inside whatever the outer component puts around its children, so React contexts reach it.
 function Guest({ guest, tree }) {
@@ -740,6 +758,7 @@ function findHost(el) {
   if (!at) return null;
   const host = roots.get(at);
   if (host?.root) return host;
+  if (host && !readable(at)) return undefined;
   if (at.dataset.spLoading) return null;
   if (!host) return settled && !expected(at) ? null : undefined;
   if (host.policy && host.policy !== "eager") return null;
@@ -759,6 +778,7 @@ function expected(at) {
 
 function render(el, state) {
   if (!state.root) {
+    if (!readable(el)) { waiting.add(el); return; }
     const host = findHost(el);
     if (host === undefined) { waiting.add(el); return; }
     waiting.delete(el);
@@ -768,6 +788,8 @@ function render(el, state) {
   // The router can add new server children beside a retained React root,
   // even when the props are unchanged. Only React decides where they appear.
   const incoming = spHasChildren === "1" && spSsr !== "1" && el.querySelector(":scope > sp-slot");
+  // The router removed the comments, and React can't adopt a Suspense boundary's HTML without them.
+  const adopt = !state.root && spSsr === "1" && !state.host && (el.dataset.spComments !== "1" || hasComment(el));
   if (!incoming && state.root && state.props === spProps && state.children === spHasChildren) return;
   const props = spProps ? JSON.parse(spProps) : {};
   if (spHasChildren === "1") {
@@ -776,7 +798,7 @@ function render(el, state) {
       state.slot = createElement(ServerSlot, { slot: incoming, host: state });
     } else if (spSsr === "1") {
       const slot = findOwnSlot(el);
-      if (slot || !state.slot) state.slot = createElement(ServerSlot, state.host && slot ? { slot, host: state } : { html: slot?.innerHTML ?? "", host: state });
+      if (slot || !state.slot) state.slot = createElement(ServerSlot, !adopt && slot ? { slot, host: state } : { html: slot?.innerHTML ?? "", host: state });
     } else if (!state.slot) {
       // A closed drawer or a portal might not have a slot under this host.
       state.slot = createElement(ServerSlot, { slot: document.createElement("sp-slot"), host: state });
@@ -786,7 +808,7 @@ function render(el, state) {
     state.slot = undefined;
   }
   const tree = createElement(state.island.component, props);
-  if (!state.root && spSsr === "1" && !state.host) {
+  if (adopt) {
     state.root = hydrateRoot(el, tree);
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
@@ -902,7 +924,7 @@ export function register(namespace, component, loading) {
     document.addEventListener("DOMContentLoaded", () => register(namespace, component, loading), { once: true });
     return;
   }
-  if (components.size === 0) observe();
+  if (components.size === 0) { observe(); whenRead(); }
   components.set(namespace, { component, loading });
   for (const el of document.querySelectorAll(selector)) {
     if (el.dataset.spReactIsland === namespace) update(el);
@@ -964,7 +986,43 @@ if (typeof window !== "undefined") {
 `;
 }
 
-async function renderStaticSsr(root, islands) {
+// An asset as an island imports it. `items.js` is code and `items.js?url` an address, so the query counts.
+const assetKey = (root, id) => {
+  const [file, query] = id.split(/\?(.*)/s);
+  return normalizePath(path.relative(root, file)) + (query ? `?${query}` : '');
+};
+
+// Which modules of the bundle Vite made for an asset, and the data: URL of each one the bundle holds inside.
+// The others are files, which the manifest names. Only Vite's own answer is read, and nothing of it is run.
+function bundledAssets(root, assets) {
+  return {
+    name: 'spacepress:bundled-assets',
+    enforce: 'post',
+    transform(code, id) {
+      if (this.getModuleInfo(id)?.meta?.['vite:asset'] !== true) return null;
+      const data = /^export default ("data:(?:[^"\\]|\\.)*");?\s*$/.exec(code)?.[1];
+      assets.set(assetKey(root, id), data ? JSON.parse(data) : undefined);
+      return null;
+    },
+  };
+}
+
+// The address the bundle gives an image or another file, for the build-time HTML.
+function builtAssets(root, manifest, assets) {
+  return {
+    name: 'spacepress:built-assets',
+    enforce: 'pre',
+    load(id) {
+      const key = assetKey(root, id);
+      if (!assets.has(key)) return null;
+      const file = manifest[key.split('?')[0]]?.file;
+      const address = assets.get(key) ?? (file && !/\.(css|m?js)$/.test(file) ? `/${islandDirectory}/${file}` : undefined);
+      return address === undefined ? null : `export default ${JSON.stringify(address)};`;
+    },
+  };
+}
+
+async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
   const ssrByNamespace = new Map();
@@ -1000,6 +1058,7 @@ async function renderStaticSsr(root, islands) {
     },
     plugins: [
       tailwind(),
+      builtAssets(root, manifest, assets),
       {
         name: 'spacepress:ssr-external-react',
         enforce: 'pre',
@@ -1019,6 +1078,12 @@ async function renderStaticSsr(root, islands) {
   });
   // Vite has read the .env files by now, with the shell's own values filled in.
   const restore = hidePrivateVariables();
+  const told = new Set();
+  const unseen = (island, error) => {
+    if (logLevel === 'silent' || told.has(island.namespace)) return;
+    told.add(island.namespace);
+    console.warn(`${island.source}: ${island.exportName} isn't in the page's first HTML, because it can't be drawn during the build (${String(error?.message ?? error).split('\n')[0]}). The browser draws it.`);
+  };
   try {
     // Islands load concurrently on the one server; the map keeps the islands' order.
     const renders = await Promise.all(withSsr.map(async (island) => {
@@ -1039,14 +1104,15 @@ async function renderStaticSsr(root, islands) {
                 }
               : (entry.props ?? {});
             rendered[entry.key] = ReactDOMServer.renderToString(React.createElement(Component, props));
-          } catch {
-            // Component accessed browser-only globals during render; fall back to createRoot cleanly.
+          } catch (error) {
+            // It reads browser globals while it renders, say. The browser draws it.
+            unseen(island, error);
           }
         }
       } catch (error) {
         // Node reads a whole package, where the browser build skips the files a page doesn't use.
         if (unreadable(error)) console.warn(`${island.source} isn't in the HTML until its JavaScript runs, because Node.js can't load a file it imports: ${error.message.split('\n')[0]}`);
-        // Module isn't SSR-safe in Node; fall back to client mount cleanly.
+        else unseen(island, error);
       }
       return [island.namespace, rendered];
     }));
@@ -1260,10 +1326,11 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       if (!inputs.length) return { result, immutableFiles: [] };
       // Drawing takes private variables out of process.env, which a bundle build may need. So the two
       // take turns, and so do builds that run at once.
-      const turn = islandBuilds.then(async () => [
-        await viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel }),
-        await renderStaticSsr(root, islands),
-      ]);
+      const assets = new Map();
+      const turn = islandBuilds.then(async () => {
+        const built = await viteBuild({ root, output, inputs, plugins: [reactFields(), bundledAssets(root, assets)], logLevel });
+        return [built, await renderStaticSsr(root, islands, { manifest: built, assets, logLevel })];
+      });
       islandBuilds = turn.catch(() => {});
       const [manifest, ssrByNamespace] = await turn;
       await mkdir(path.join(output, 'entrypoints'));

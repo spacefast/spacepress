@@ -489,6 +489,33 @@ export default function Home() {
     );
 }
 
+/// `<Panel key="a" />`: an island's `key` goes to the runtime, which prints it on the element.
+#[test]
+fn an_islands_key_reaches_the_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_config(root, "keyed-demo");
+    write(
+        root,
+        "sp/components/Panel.tsx",
+        r#""use client";
+import { useReducer } from "react";
+export const islandRuntime = "react";
+export function Panel({ n }: { n: number }) { const [on] = useReducer((x: number) => x + 1, 0); return <b>{on}{n}</b>; }
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Panel } from "../components/Panel";
+function Plain({ n }: { n: number }) { return <i>{n}</i>; }
+export default function Home() { return <main><Panel key="a" n={1} /><Plain key="b" n={2} /></main>; }
+"#,
+    );
+    let built = compile_ok(root).functions_php;
+    assert_eq!(built.matches("Islands::withKey(").count(), 1, "{built}");
+}
+
 #[test]
 fn capture_requires_the_react_islands_browser_assets() {
     let tmp = tempfile::tempdir().unwrap();

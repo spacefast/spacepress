@@ -314,6 +314,43 @@ eq( 'moving back to draft invalidates the complete membership set', \SpacePress\
 eq( 'published → draft keeps publishedAt', $again['publishedAt'], $published['publishedAt'] );
 $db->update( 'posts', array( 'publishedAt' => null ), array( 'id' => $draft['id'] ) );
 
+// ================================================================ text nobody edited
+
+// Without `unfiltered_html` (an author here; every signed-in member on a host that turns it off), core
+// filters the whole post on any save. Only text the caller changed may go through that.
+global $wpdb;
+$stored = static function ( int $id ): array {
+	global $wpdb;
+	return $wpdb->get_row( $wpdb->prepare( "SELECT post_title, post_content, post_excerpt FROM {$wpdb->posts} WHERE ID = %d", $id ), ARRAY_N );
+};
+$raw    = array( 'Research & Development', '<p>Q & A</p><iframe src="https://example.com/"></iframe>', 'Salt & pepper' );
+$wpdb->update( $wpdb->posts, array_combine( array( 'post_title', 'post_content', 'post_excerpt' ), $raw ), array( 'ID' => $pub['id'] ) );
+clean_post_cache( $pub['id'] );
+$unfiltered = null;
+$watch      = static function ( array $data ) use ( &$unfiltered ): array {
+	$unfiltered = current_user_can( 'unfiltered_html' );
+	return $data;
+};
+add_filter( 'wp_insert_post_data', $watch );
+[$status] = req( 'PATCH', '/posts/' . $pub['id'], array( 'slug' => 'kept-text' ), 'alice' );
+remove_filter( 'wp_insert_post_data', $watch );
+eq( 'the author saves without unfiltered_html', array( $status, $unfiltered ), array( 200, false ) );
+eq( 'an unrelated update keeps title, content and excerpt as stored', $stored( $pub['id'] ), $raw );
+$revision = max( array_keys( wp_get_post_revisions( $pub['id'] ) ) );
+eq( 'its revision holds the same text', array_slice( $stored( $revision ), 0, 2 ), array_slice( $raw, 0, 2 ) );
+[$status] = req( 'PATCH', '/posts/' . $pub['id'], array( 'title' => 'Food & <script>x</script>drink' ), 'alice' );
+eq( 'a title the author does change is still filtered', array( $status, $stored( $pub['id'] )[0] ), array( 200, 'Food &amp; drink' ) );
+eq( 'and the text beside it is kept', array_slice( $stored( $pub['id'] ), 1 ), array_slice( $raw, 1 ) );
+wp_update_post(
+	array(
+		'ID'           => $pub['id'],
+		'post_title'   => 'Published one',
+		'post_content' => '',
+		'post_excerpt' => '',
+		'post_name'    => 'published-one',
+	)
+);
+
 // ================================================================ read access (§1.6)
 
 [$s, $rows] = req( 'GET', '/posts', query: array( 'orderBy' => 'id' ) );

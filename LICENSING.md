@@ -38,7 +38,9 @@ versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
 | `packages/` | all npm packages (`spacepress`, `@spacepress/cli-*`, `create-spacepress`, `@spacepress/astro`, `@spacepress/blocks`, `@spacepress/admin-ui`) |
 | `examples/`, `www/`, `skills/`, `scripts/`, `tests/` | examples, the website and documentation (except Wapuu), agent skills, tooling and tests |
 
-and everything else not listed under GPL-2.0-or-later above.
+and everything else not listed under GPL-2.0-or-later above, except
+`crates/icu_normalizer/`: an unmodified copy of ICU4X source under
+[Unicode-3.0](crates/icu_normalizer/LICENSE).
 
 ## How the two stay separate
 

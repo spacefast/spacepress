@@ -15,3 +15,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are t
   no code in the template.
 - `spWebhook()`: an Astro endpoint that verifies SpacePress's signed webhooks and invalidates the
   event's tags, or starts a rebuild through `onEvent`.
+
+### Security
+
+- Update `sanitize-html` to 2.19.0. Inline HTML blocks no longer keep an iframe whose address uses a
+  backslash to load another host while naming an allowed one (GHSA-2pw5-vc84-pwrf).

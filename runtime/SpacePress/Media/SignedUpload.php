@@ -64,8 +64,12 @@ final class SignedUpload {
 
 		$exp    = intdiv( Js::now(), 1000 ) + Files::TTL;
 		$claims = array( $id, $filename, $size, $sha256, $exp, bin2hex( random_bytes( 16 ) ) );
-		if ( null !== $key ) {
+		$lent   = array() === get_userdata( $id )->roles ? $creator->user['role'] : null;
+		if ( null !== $key || null !== $lent ) {
 			$claims[] = $key;
+		}
+		if ( null !== $lent ) {
+			$claims[] = $lent;
 		}
 		$grant = Base64Url::encode( json_encode( $claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE ) );
 		$sig   = Files::signer()->sign( self::message( $name, $grant ) );
@@ -81,12 +85,18 @@ final class SignedUpload {
 		);
 	}
 
-	private static function creator( int $id ): Viewer {
+	/**
+	 * The account that asked for the link, as it is now. A host can give members a role for each request
+	 * and store none: $lent is the role such a member had when the link was issued, which the request to
+	 * the signed URL can't look up.
+	 */
+	private static function creator( int $id, ?string $lent = null ): Viewer {
 		$user = get_userdata( $id );
-		if ( ! $user instanceof \WP_User || ! $user->roles || $user->spam || $user->deleted || ( is_multisite() && ! is_user_member_of_blog( $id ) ) ) {
+		if ( ! $user instanceof \WP_User || ( ! $user->roles && null === $lent && ! $user->has_cap( 'read' ) ) || $user->spam || $user->deleted || ( is_multisite() && ! is_user_member_of_blog( $id ) ) ) {
 			throw new HttpError( 403, 'forbidden', 'A site account with a role is required to upload files' );
 		}
-		return new Viewer( WpAuth::active( $user ) );
+		$active = WpAuth::active( $user );
+		return new Viewer( ! $user->roles && null !== $lent ? array( 'role' => $lent ) + $active : $active );
 	}
 
 	private static function message( string $name, string $grant ): string {
@@ -118,7 +128,7 @@ final class SignedUpload {
 		}
 
 		return array(
-			'creator'  => self::creator( $id ),
+			'creator'  => self::creator( $id, isset( $claims[7] ) && is_string( $claims[7] ) ? $claims[7] : null ),
 			'filename' => (string) $filename,
 			'size'     => (int) $size,
 			'sha256'   => (string) $sha256,

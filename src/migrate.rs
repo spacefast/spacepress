@@ -1261,6 +1261,15 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
     let mut sorted: Vec<&(String, Json)> = entries.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // A host can pass a history, so an entry can be anything, such as the file's text.
+    if let Some((id, _)) = sorted.iter().find(|(_, doc)| !doc.is_object()) {
+        return Err(
+            Diag::new(Span::NONE, format!("migration `{id}/ops.json` isn't a JSON object"))
+                .help("pass each migration as its parsed `ops.json`, not as text")
+                .code(Code::Schema),
+        );
+    }
+
     // A site deployed by a pre-release compiler keys its revisions table as that compiler named it.
     let mut system = false;
     let current: Vec<(String, Json)> = sorted
@@ -1293,6 +1302,23 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
         };
         for op in ops {
             let kind = op["op"].as_str().unwrap_or("");
+            // The steps below and the plan change tables and columns in place, so each must be an object.
+            let columns = |v: &Json| v.as_object().is_some_and(|c| c.values().all(Json::is_object));
+            let malformed = match kind {
+                "createTable" if !columns(&op["def"]["columns"]) => Some("def.columns"),
+                "addColumn" if !op["def"].is_object() => Some("def"),
+                "modifyColumn" | "unretireColumn" if !op["to"].is_object() => Some("to"),
+                "updateTableMeta" if !op["meta"].get("columns").is_none_or(columns) => Some("meta.columns"),
+                _ => None,
+            };
+            if let Some(part) = malformed {
+                return Err(Diag::new(
+                    Span::NONE,
+                    format!("migration `{id}/ops.json` has a `{kind}` step whose `{part}` isn't a definition"),
+                )
+                .help("pass each migration as the `ops.json` the compiler wrote, unchanged")
+                .code(Code::Schema));
+            }
             match kind {
                 "createTable" => {
                     let t = op["table"].as_str().unwrap_or("").to_string();
@@ -1354,7 +1380,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     };
-                    let cols = table_def["columns"].as_object_mut().expect("table columns object");
+                    let cols = table_def["columns"].as_object_mut().expect("checked when stored");
                     if cols.contains_key(&col) {
                         let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
@@ -1389,7 +1415,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     };
-                    let cols = table_def["columns"].as_object_mut().expect("table columns object");
+                    let cols = table_def["columns"].as_object_mut().expect("checked when stored");
                     let Some(current) = cols.get(&col) else {
                         let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
@@ -1539,6 +1565,17 @@ pub fn plan_forward_only(
     next: &Json,
     existing_ids: &[String],
 ) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
+    plan_forward_only_at(prev, next, existing_ids, &|_, _| Span::NONE)
+}
+
+/// [`plan_forward_only`] with `locate`, which gives where a table, or one of its columns, is declared,
+/// for the error.
+pub(crate) fn plan_forward_only_at(
+    prev: &FoldedState,
+    next: &Json,
+    existing_ids: &[String],
+    locate: &dyn Fn(&str, Option<&str>) -> Span,
+) -> Result<Option<(MigrationEntry, Vec<String>)>, Diag> {
     let prev_t = folded_sql_tables(prev);
     let next_t = tables(next);
     let empty = Map::new();
@@ -1565,7 +1602,7 @@ pub fn plan_forward_only(
                 "give the new table a distinct `storageName`"
             };
             return Err(Diag::new(
-                Span::NONE,
+                locate(t, None),
                 format!(
                     "table `{t}` was retired in {where_retired} and is still recorded as retired in the migration ledger"
                 ),
@@ -1672,7 +1709,7 @@ pub fn plan_forward_only(
                     if let Some(old_col) = retired_for_table.and_then(|m| m.get(k)) {
                         if fits(old_col, c).is_some() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "column `{t}.{k}` was retired in an earlier migration with an incompatible type ({} -> {})",
                                     column_sql(k, old_col),
@@ -1686,7 +1723,7 @@ pub fn plan_forward_only(
                         }
                         if required && c["default"].is_null() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "cannot restore retired column `{t}.{k}` as required without a literal default"
                                 ),
@@ -1705,7 +1742,7 @@ pub fn plan_forward_only(
                     }
                     if required && c["default"].is_null() {
                         return Err(Diag::new(
-                            Span::NONE,
+                            locate(t, Some(k)),
                             format!(
                                 "cannot add required column `{t}.{k}` without a literal default in a forward-only migration"
                             ),
@@ -1725,7 +1762,7 @@ pub fn plan_forward_only(
                     if psql != sql {
                         if fits(prev_col, c).is_some() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "narrowing `{t}.{k}` from `{psql}` to `{sql}` can lose or corrupt existing data and is refused by forward-only migrations"
                                 ),
@@ -1736,7 +1773,7 @@ pub fn plan_forward_only(
                         let tightens = required && prev_col["notNull"] != true;
                         if tightens && c["default"].is_null() {
                             return Err(Diag::new(
-                                Span::NONE,
+                                locate(t, Some(k)),
                                 format!(
                                     "making `{t}.{k}` required without a literal default is refused by forward-only migrations"
                                 ),

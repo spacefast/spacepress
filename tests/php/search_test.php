@@ -361,7 +361,7 @@ eq( 'the API list finds what a visitor may read', array( $status, $ids( $rows ??
 );
 $found           = $ids( $rows ?? array() );
 sort( $found );
-// The order is the kind's own (posts: newest first), whatever was searched.
+// Without an `orderBy`, matches come in the order of their ids.
 eq( 'and what an editor may read', array( $status, $found ), array( 200, array( $public['id'], $draft['id'], $secret['id'] ) ) );
 
 // Core's own list route takes the same search, and `search_columns` narrows it to the title.
@@ -409,6 +409,21 @@ eq(
 	),
 	array( $public['id'] )
 );
+// Without an order of SpacePress's, an empty one included, WordPress's routes keep WordPress's own: newest first.
+wp_set_current_user( 1 );
+$dated = array_column( $db->insert( 'posts', array_map( static fn ( int $day ): array => array( 'title' => 'Oolong', 'status' => 'published', 'publishedAt' => "2026-03-0{$day}T00:00:00.000Z" ), array( 1, 3, 2 ) ), true ), 'id' );
+wp_set_current_user( 0 );
+$route_ids = static function ( array $params ): array {
+	$request = new \WP_REST_Request( 'GET', '/wp/v2/sp_posts' );
+	$request->set_query_params( $params + array( 'search' => 'oolong' ) );
+	return array_column( rest_do_request( $request )->get_data(), 'id' );
+};
+$newest    = array( $dated[1], $dated[2], $dated[0] );
+eq( 'WordPress\'s route keeps its order for a search', array_map( $route_ids, array( array(), array( 'orderBy' => '' ), array( 'orderBy' => ',' ) ) ), array_fill( 0, 3, $newest ) );
+eq( 'and takes one of SpacePress\'s, ties by id', array_map( $route_ids, array( array( 'orderBy' => 'id' ), array( 'orderBy' => 'publishedAt' ), array( 'orderBy' => '-title' ) ) ), array( $dated, array_reverse( $newest ), $dated ) );
+wp_set_current_user( 1 );
+$db->delete( 'posts', array( 'id' => array( 'in' => $dated ) ) );
+wp_set_current_user( 0 );
 // A REST filter between the permission check and handler can switch the current viewer.
 $wp->actAs( 'sub' );
 $restricted_list = new \WP_REST_Request( 'GET', '/wp/v2/sp_authors' );

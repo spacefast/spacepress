@@ -664,6 +664,18 @@ $linked = array( $tag_ids[4], $tag_ids[1], $tag_ids[8] );
 $db->update( 'posts', array( 'tags' => $linked ), array( 'id' => $tagged['id'] ) );
 $found = static fn ( array $with ): array => array_column( $db->findFirst( 'posts', array( 'where' => array( 'id' => $tagged['id'] ), 'with' => array( 'tags' => $with ) ) )['tags'], 'id' );
 eq( 'a search among linked rows keeps the order of the links, unless it asks for one', array( $found( array( 'search' => 'tag' ) ), $found( array( 'search' => 'tag', 'limit' => 2 ) ), $found( array( 'search' => 'tag', 'orderBy' => array( 'id' => 'asc' ) ) ) ), array( $linked, array_slice( $linked, 0, 2 ), array( $tag_ids[1], $tag_ids[4], $tag_ids[8] ) ) );
+$newest = false;
+\SpacePress\Extensions::beforeRead(
+	static function ( string $collection, array &$opts ) use ( &$newest ): void {
+		if ( $newest && 'tags' === $collection ) {
+			$opts['orderBy'] = array( 'id' => 'desc' );
+		}
+	},
+	true
+);
+$newest = true;
+eq( 'or a query extension does', array( $found( array( 'search' => 'tag' ) ), $found( array( 'search' => 'tag', 'limit' => 2 ) ) ), array( array( $tag_ids[8], $tag_ids[4], $tag_ids[1] ), array( $tag_ids[8], $tag_ids[4] ) ) );
+$newest = false;
 
 // Missing ID at index 7 still reports exact pointer /tags/7
 $bad_tags    = $tag_ids;

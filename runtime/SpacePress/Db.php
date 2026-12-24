@@ -670,7 +670,10 @@ final class Db {
 					} elseif ( null !== $viewer ) {
 						array_push( $guards, ...$this->readGuards( $collection, $viewer, for_select: true, deleted: $deleted ) );
 					}
-					self::apply_search( $collection, $opts, '', $viewer, $guards );
+					// Without an order of SpacePress's, WordPress's query keeps its own.
+					if ( self::apply_search( $collection, $opts, '', $viewer, $guards ) && ! empty( $opts['orderBy'] ) ) {
+						$opts = self::by_key_last( $this->schema->collection( $collection ), $opts, '' );
+					}
 
 					return Sql::clauses(
 						$this->schema,
@@ -726,10 +729,10 @@ final class Db {
 	/**
 	 * `search`: the rows whose searchable fields $viewer may read hold every word, as one more
 	 * condition on this same read (docs/decisions/2026-11-13-search-index.md). Consumes the
-	 * `search` and `searchFields` options. A search orders by the primary key last: the database reads the
-	 * matches in whatever order it finds them, so a next page could repeat rows or leave some out.
+	 * `search` and `searchFields` options. True when it added one.
 	 */
-	private static function apply_search( string $collection, array &$opts, string $ptr, ?Viewer $viewer, array &$guards, bool $ordered = true ): void {
+	private static function apply_search( string $collection, array &$opts, string $ptr, ?Viewer $viewer, array &$guards ): bool {
+		$searched = false;
 		if ( array_key_exists( 'search', $opts ) ) {
 			$search = $opts['search'];
 			unset( $opts['search'] );
@@ -738,13 +741,25 @@ final class Db {
 			}
 			if ( is_string( $search ) && trim( $search ) !== '' ) {
 				array_push( $guards, ...Search\Module::guard( $collection, $search, $viewer, $opts['searchFields'] ?? null ) );
-				if ( $ordered && is_array( $opts['orderBy'] ?? array() ) ) {
-					$spec            = db()->schema()->collection( $collection );
-					$opts['orderBy'] = Schema::resolveAliases( $spec, $opts['orderBy'] ?? array(), $ptr . '/orderBy' ) + array( $spec['primaryKey'] => 'asc' );
-				}
+				$searched = true;
 			}
 		}
 		unset( $opts['searchFields'] );
+
+		return $searched;
+	}
+
+	/**
+	 * $opts for a search's SQL, ordered by the primary key last: the database reads the matches in whatever
+	 * order it finds them, so a next page could repeat rows or leave some out. Only for the SQL: whoever
+	 * looks at the options sees the order the caller, or a query extension, asked for.
+	 */
+	private static function by_key_last( array $spec, array $opts, string $ptr ): array {
+		if ( is_array( $opts['orderBy'] ?? array() ) ) {
+			$opts['orderBy'] = Schema::resolveAliases( $spec, $opts['orderBy'] ?? array(), $ptr . '/orderBy' ) + array( $spec['primaryKey'] => 'asc' );
+		}
+
+		return $opts;
 	}
 
 	/** One read compiled: query extensions, option checks, the viewer's read guards. */
@@ -777,7 +792,7 @@ final class Db {
 						}
 					}
 					$fv = $filter_viewer ?? $viewer;
-					self::apply_search( $collection, $opts, $ptr, $fv, $guards, ! $count );
+					$searched = self::apply_search( $collection, $opts, $ptr, $fv, $guards );
 					// After the query extensions: they may consume options (`with` on a file column) the selection reads.
 					$only = match ( true ) {
 						$count => array( $spec['primaryKey'] => true ),
@@ -789,7 +804,7 @@ final class Db {
 						$this->schema,
 						$this->store,
 						$collection,
-						$opts,
+						$searched && ! $count ? self::by_key_last( $spec, $opts, $ptr ) : $opts,
 						$partition,
 						$ptr,
 						$guards,
@@ -1095,12 +1110,11 @@ final class Db {
 		if ( 'target_id' === $from ) {
 			Render\Reads::listed( $rel['collection'] );
 		}
-		$ordered    = isset( $opts['orderBy'] ); // By the caller: a search adds an order of its own below.
 		$children   = $this->fetch( $rel['collection'], $opts, $ptr, $viewer, array( $child_pk, $values ), decoded: $child_decoded );
 		$child_keys = array_map( static fn ( array $row ) => (int) $row[ $child_pk ], $child_decoded );
 		$by_id      = array_combine( $child_keys, $this->project( $children, $rel['collection'], $opts, $ptr ) );
 		$rank       = array_flip( $child_keys );
-		$sorted     = 'target_id' === $from || $ordered;
+		$sorted     = 'target_id' === $from || isset( $opts['orderBy'] );
 		foreach ( $rows as &$row ) {
 			$list = array_values( array_filter( $linked[ (int) $source_for( $row )[ $pk ] ] ?? array(), static fn ( int $id ) => isset( $by_id[ $id ] ) ) );
 			if ( $sorted ) {

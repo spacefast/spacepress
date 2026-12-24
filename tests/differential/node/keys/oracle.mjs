@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
-import { createPublicKey, sign, verify, publicEncrypt, privateDecrypt, constants } from "node:crypto";
-import { rsaPrivate, rsaPublic, ecPrivate, ec384Private } from "./fixtures.mjs";
+import { createPrivateKey, createPublicKey, sign, verify, publicEncrypt, privateDecrypt, constants } from "node:crypto";
+import { rsaPrivate, rsaPublic, ecPrivate, ec384Private, edPrivate } from "./fixtures.mjs";
 
 const note = "SpacePress crypto parity \u{1F510}";
 const data = Buffer.from(note);
 const from64 = (data) => Buffer.from(data, "base64");
 const pss = { key: rsaPrivate, padding: constants.RSA_PKCS1_PSS_PADDING };
 const unsupported = { name: "Error", code: "ERR_OSSL_UNSUPPORTED" };
+
+function encrypted(pem) {
+  const write = (format, passphrase) => createPrivateKey(pem).export({ type: "pkcs8", cipher: "aes-256-cbc", format, passphrase });
+  return { pem: write("pem", "secret"), der: write("der", "secret").toString("base64"), long: write("pem", "p".repeat(1024)), empty: write("pem", "") };
+}
 
 export function inputFor(name) {
   switch (name) {
@@ -26,6 +31,10 @@ export function inputFor(name) {
         sha1: publicEncrypt(rsaPublic, data).toString("base64"),
         sha256: publicEncrypt({ key: rsaPublic, oaepHash: "sha256" }, data).toString("base64"),
       };
+    case "encryptedKeys":
+      return { rsa: encrypted(rsaPrivate), ec: encrypted(ecPrivate), ed: encrypted(edPrivate) };
+    case "legacyEncryptedKey":
+      return { pem: createPrivateKey(rsaPrivate).export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "secret" }) };
     default:
       return {};
   }
@@ -68,6 +77,26 @@ export function check(name, input, expected, actual) {
       assert.equal(actual[2][0], note);
       assert.equal(privateDecrypt({ key: rsaPrivate, oaepHash: "sha256" }, from64(actual[2][1])).toString(), note);
       break;
+    case "legacyEncryptedKey":
+      // SpacePress doesn't read the PEM format with Proc-Type and DEK-Info headers.
+      assert.deepEqual([expected, actual], ["private", "refused"]);
+      break;
+    case "encryptedExports": {
+      // The text differs each time, so Node opens what PHP wrote, and only with the passphrase.
+      assert.equal(actual.written.flat().length, expected.written.flat().length);
+      for (const [index, plain] of [rsaPrivate, ecPrivate, edPrivate].entries()) {
+        for (const [text, passphrase] of actual.written[index]) {
+          assert.match(text, /^-----BEGIN ENCRYPTED PRIVATE KEY-----\n/);
+          assert.equal(createPrivateKey({ key: text, passphrase }).equals(createPrivateKey(plain)), true);
+          assert.throws(() => createPrivateKey({ key: text, passphrase: "wrong" }));
+        }
+      }
+      const [publicKey, der] = actual.pair;
+      const key = createPrivateKey({ key: from64(der), format: "der", type: "pkcs8", passphrase: "secret" });
+      assert.equal(createPublicKey(key).equals(createPublicKey(publicKey)), true);
+      assert.equal(actual.opens, true);
+      break;
+    }
     default:
       assert.deepEqual(actual, expected);
   }

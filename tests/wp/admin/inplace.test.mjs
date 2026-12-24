@@ -468,6 +468,7 @@ title: Grid example
       const { styles } = await response.json();
       const files = Object.values(styles).map((style) => String(style.src));
       assert.ok(files.some((file) => file.includes('/css/dist/block-library/style')), route);
+      assert.ok(files.some((file) => file.includes('/css/dist/block-library/editor')), route);
       assert.deepEqual(files.filter((file) => file.includes('/wp-includes/blocks/')), [], route);
     }
   });

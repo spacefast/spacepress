@@ -38,6 +38,8 @@ static URL_ATTRIBUTE: LazyLock<regex::Regex> =
     LazyLock::new(|| pattern(r#"(?i)\b(href|src|action|content)=("([^"]*)"|'([^']*)')"#));
 static SRCSET: LazyLock<regex::Regex> =
     LazyLock::new(|| pattern(r#"(?i)\b(srcset|imagesrcset)=("([^"]*)"|'([^']*)')"#));
+/// The page's React island scripts, separated by spaces (`Navigation::region`).
+static ISLANDS: LazyLock<regex::Regex> = LazyLock::new(|| pattern(r#"\bdata-sp-islands="([^"]*)""#));
 static CANONICAL: LazyLock<regex::Regex> =
     LazyLock::new(|| pattern(r#"(?i)<link[^>]*\brel=["']canonical["'][^>]*>\s*"#));
 static META_URL: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -141,6 +143,9 @@ fn run(flags: Flags) -> Result<(), String> {
         .project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", flags.project.display()))?;
+    if flags.site.is_none() {
+        crate::runtime_assets::resolve_runtime_dir().map_err(|e| e.to_string())?;
+    }
     let (built, _frontend) = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
         ds.iter()
             .map(|d| crate::diag::render(d, &project).trim_end().to_string())
@@ -713,6 +718,7 @@ impl<'a> Export<'a> {
         refusals: &mut Vec<String>,
     ) -> String {
         let html = &self.srcsets(html, assets);
+        let html = &self.islands(html, assets);
         let html = &self.meta_urls(html, page, assets);
         let attribute = &*URL_ATTRIBUTE;
         let mut out = String::with_capacity(html.len());
@@ -808,6 +814,25 @@ impl<'a> Export<'a> {
                     })
                     .collect();
                 format!("{}={quote}{}{quote}", &c[1], candidates.join(", "))
+            })
+            .into_owned()
+    }
+
+    /// `data-sp-islands`: each script is a file of the export.
+    fn islands(&self, html: &str, assets: &mut Assets) -> String {
+        ISLANDS
+            .replace_all(html, |c: &regex::Captures| {
+                let urls: Vec<String> = c[1]
+                    .split(' ')
+                    .map(|url| match self.local_path(&unescape_amp(url)) {
+                        Some(local) => {
+                            let (path, suffix) = split_suffix(&local);
+                            self.asset_url(assets, path, suffix).replace('&', "&amp;")
+                        }
+                        None => url.to_string(),
+                    })
+                    .collect();
+                format!("data-sp-islands=\"{}\"", urls.join(" "))
             })
             .into_owned()
     }
@@ -1446,6 +1471,34 @@ mod tests {
             ])
         );
         assert_eq!(exported_asset("/__sp/og/image"), "/__sp/og/image.png");
+    }
+
+    #[test]
+    fn island_scripts_a_page_names_are_files_of_the_export() {
+        let listing = serde_json::json!({"home":"https://render.test/site"});
+        let flags = parse(&["--base".into(), "/docs".into()]).unwrap();
+        let export = Export::new(
+            "https://render.test",
+            &flags,
+            &crate::schema::Schema::default(),
+            &listing,
+        )
+        .unwrap();
+        let mut assets = Assets::default();
+        let output = export.rewrite(
+            r#"<div data-sp-islands="https://render.test/site/a.js?spv=1 https://render.test/site/b.js https://cdn.test/c.js">"#,
+            "/",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &mut assets,
+            &mut Vec::new(),
+        );
+        assert!(!output.contains("render.test"), "{output}");
+        assert!(
+            output.contains("/docs/a.js") && output.contains(" /docs/b.js https://cdn.test/c.js\""),
+            "{output}"
+        );
+        assert_eq!(assets.files.keys().collect::<Vec<_>>(), ["/a.js", "/b.js"]);
     }
 
     #[test]

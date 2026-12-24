@@ -489,6 +489,33 @@ export default function Home() {
     );
 }
 
+/// `<Panel key="a" />`: an island's `key` goes to the runtime, which prints it on the element.
+#[test]
+fn an_islands_key_reaches_the_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_config(root, "keyed-demo");
+    write(
+        root,
+        "sp/components/Panel.tsx",
+        r#""use client";
+import { useReducer } from "react";
+export const islandRuntime = "react";
+export function Panel({ n }: { n: number }) { const [on] = useReducer((x: number) => x + 1, 0); return <b>{on}{n}</b>; }
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Panel } from "../components/Panel";
+function Plain({ n }: { n: number }) { return <i>{n}</i>; }
+export default function Home() { return <main><Panel key="a" n={1} /><Plain key="b" n={2} /></main>; }
+"#,
+    );
+    let built = compile_ok(root).functions_php;
+    assert_eq!(built.matches("Islands::withKey(").count(), 1, "{built}");
+}
+
 #[test]
 fn capture_requires_the_react_islands_browser_assets() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1726,4 +1753,183 @@ const withSyncEvent = (fn) => fn;
         String::from_utf8_lossy(&js_out.stderr)
     );
     serde_json::from_slice(&js_out.stdout).unwrap()
+}
+
+/// The loader keeps only a React component's signature, so one outside sp/components/, or exported
+/// only as the default, compiles to a function that returns null. That may be on purpose, or never
+/// shown, so the build says so and goes on.
+#[test]
+fn a_react_component_the_server_renders_as_nothing_gets_a_hint() {
+    let zebra = |export: &str| {
+        format!(
+            "\"use client\";\nimport React, {{ useState }} from \"react\";\n{export} function Zebra() {{ const [n, setN] = useState(8); return <button onClick={{() => setN(n + 1)}}>{{n}}</button>; }}\n"
+        )
+    };
+    let page = |import: &str, body: &str| {
+        format!("{import}\nexport default function Page() {{ return <main>{body}</main>; }}\n")
+    };
+    let build = |files: &[(&str, &str)]| {
+        let tmp = tempfile::tempdir().unwrap();
+        write_config(tmp.path(), "blank");
+        for (path, text) in files {
+            write(tmp.path(), path, text);
+        }
+        let program = loader::load(&tmp.path().join("spacepress.config.ts")).unwrap();
+        pipeline::build(tmp.path(), &program, || Ok(pipeline::Previous::none()))
+            .map(|built| built.hints)
+            .map_err(|diags| render_diags(&diags, tmp.path()))
+    };
+    let (named, default) = (zebra("export"), zebra("export default"));
+    let default_page = page("import Zebra from \"../components/Zebra\";", "<Zebra />");
+
+    for (at, files) in [
+        (
+            "sp/app/api/Zebra.tsx",
+            vec![
+                ("sp/app/api/Zebra.tsx", named.as_str()),
+                (
+                    "sp/app/page.tsx",
+                    &page("import { Zebra } from \"./api/Zebra\";", "<Zebra />"),
+                ),
+            ],
+        ),
+        (
+            "sp/components/Zebra.tsx",
+            vec![
+                ("sp/components/Zebra.tsx", &default),
+                ("sp/app/page.tsx", &default_page),
+            ],
+        ),
+        ("sp/app/page.tsx", vec![("sp/app/page.tsx", default.as_str())]),
+    ] {
+        let hints = build(&files).unwrap_or_else(|err| panic!("{at}: {err}"));
+        assert_eq!(hints.len(), 1, "{at}: {hints:?}");
+        assert!(
+            hints[0].starts_with(&format!("{at}: `Zebra` renders nothing on the server"))
+                && hints[0].contains("under sp/components/, export it by name"),
+            "{at}: {hints:?}"
+        );
+    }
+
+    // No hint for one the server renders, or one only a React component's bundle needs, though the
+    // file between them compiles for the server too.
+    let apple = "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
+    let stage = |import: &str, child: &str| {
+        format!(
+            "\"use client\";\nimport React from \"react\";\n{import}\nexport function Stage() {{ return <section>{child}</section>; }}\n"
+        )
+    };
+    let stage_page = page("import { Stage } from \"../components/Stage\";", "<Stage />");
+    for files in [
+        vec![
+            ("sp/components/Zebra.tsx", named.as_str()),
+            (
+                "sp/app/page.tsx",
+                &page("import { Zebra } from \"../components/Zebra\";", "<Zebra />"),
+            ),
+        ],
+        vec![
+            ("sp/components/Zebra.tsx", &default),
+            ("sp/components/Apple.tsx", apple),
+            (
+                "sp/components/Stage.tsx",
+                &stage("import { Apple } from \"./Apple\";", "<Apple />"),
+            ),
+            ("sp/app/page.tsx", &stage_page),
+        ],
+        vec![
+            ("sp/components/Zebra.tsx", &default),
+            ("sp/components/Apple.tsx", apple),
+            (
+                "sp/components/Stage.tsx",
+                &stage("import Zebra from \"./Zebra\";", "<Zebra />"),
+            ),
+            ("sp/app/page.tsx", &stage_page),
+        ],
+    ] {
+        assert_eq!(build(&files), Ok(Vec::new()), "{files:?}");
+    }
+
+    // Nor where a client component renders it. That gives nothing from a file that sorts after the
+    // caller's, however it is exported, so the hint's advice wouldn't help.
+    let tab = |import: &str| {
+        format!(
+            "\"use client\";\nimport {{ useState }} from \"react\";\nimport {import} from \"./Zebra\";\nexport function Tab() {{ const [on, setOn] = useState(false); return <div><i onClick={{() => setOn(!on)}}>x</i><Zebra /></div>; }}\n"
+        )
+    };
+    let tab_page = page("import { Tab } from \"../components/Tab\";", "<Tab />");
+    for (import, component) in [("{ Zebra }", &named), ("Zebra", &default)] {
+        let files = [
+            ("sp/components/Zebra.tsx", component.as_str()),
+            ("sp/components/Tab.tsx", &tab(import)),
+            ("sp/app/page.tsx", &tab_page),
+        ];
+        assert_eq!(build(&files), Ok(Vec::new()), "{import}");
+    }
+
+    // The same mistake without React was always refused: the help names the folder.
+    let refused = build(&[
+        ("sp/app/api/Zebra.tsx", &named.replace("React, ", "")),
+        (
+            "sp/app/page.tsx",
+            &page("import { Zebra } from \"./api/Zebra\";", "<Zebra />"),
+        ),
+    ])
+    .unwrap_err();
+    assert!(
+        refused.contains("`useState` only works in a client component") && refused.contains("under sp/components/"),
+        "{refused}"
+    );
+}
+
+/// A React component is a function too: an ordinary call before its file compiles keeps the
+/// function's own signature, with its optional argument, and isn't an island.
+#[test]
+fn a_client_component_calls_a_react_component_as_a_function() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_config(root, "calls");
+    write(
+        root,
+        "sp/components/Zebra.tsx",
+        "\"use client\";\nimport React from \"react\";\nexport function Zebra(props?: { n1: number }) { if (!props) return null; return <b>{props.n1}</b>; }\n",
+    );
+    write(
+        root,
+        "sp/components/Apple.tsx",
+        "\"use client\";\nimport { useState } from \"react\";\nimport { Zebra } from \"./Zebra\";\nexport function Apple() { const [n, setN] = useState(7); return <div><button onClick={() => setN(n + 1)}>{n}</button>{Zebra() === null ? \"Idle\" : \"Active\"}</div>; }\n",
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        "import { Apple } from \"../components/Apple\";\nexport default function Page() { return <main><Apple /></main>; }\n",
+    );
+    let built = compile_ok(root);
+    assert_eq!(built.hints, Vec::<String>::new());
+    assert!(
+        built.functions_php.contains("\\SpacePressApp\\zebra()"),
+        "{}",
+        built.functions_php
+    );
+}
+
+/// A refused client component hides no other error in the page that renders it.
+#[test]
+fn a_page_reports_its_own_error_beside_a_refused_component() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_config(root, "two-errors");
+    write(
+        root,
+        "sp/components/Zebra.tsx",
+        "\"use client\";\nimport React from \"react\";\nexport function Zebra({ cb }: { cb?: () => void }) { return <button onClick={cb}>x</button>; }\n",
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        "import { Zebra } from \"../components/Zebra\";\nexport default function Page() { return <main><Zebra />{missingTitle}</main>; }\n",
+    );
+    let err = compile_err(root);
+    assert!(err.contains("sp/components/Zebra.tsx:3:"), "{err}");
+    assert!(err.contains("`missingTitle` isn't defined"), "{err}");
 }

@@ -1543,19 +1543,6 @@ fn legacy_type(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The default expressions inside a binding pattern (`{ a = x }`, `[b = y]`).
-fn pattern_defaults<'a>(pattern: &'a Pat, out: &mut Vec<&'a Expr>) {
-    match pattern {
-        Pat::Id(..) => {}
-        Pat::Default(inner, value) => {
-            out.push(value);
-            pattern_defaults(inner, out);
-        }
-        Pat::Obj { props, .. } => props.iter().for_each(|(_, p)| pattern_defaults(p, out)),
-        Pat::Arr { elems, .. } => elems.iter().flatten().for_each(|p| pattern_defaults(p, out)),
-    }
-}
-
 /// A destructured parameter's source text split into its pattern and its type annotation,
 /// without a `= default`. Uses the parser, so object types and nested patterns are read exactly.
 fn destructured_parameter(text: &str) -> Option<(String, String)> {
@@ -1650,7 +1637,7 @@ fn handler(
         // A default runs in the handler's bindings, where the 0.8 context parameter no longer
         // exists (it became `__z08ctx`); a default that reads it needs a manual port.
         let mut defaults: Vec<&Expr> = p.default.iter().collect();
-        pattern_defaults(&p.pat, &mut defaults);
+        p.pat.defaults(&mut defaults);
         if ctx != "__z08unused" && defaults.iter().any(|d| spacepress::lower::reads_identifier(d, ctx)) {
             return Err(fail(
                 at,

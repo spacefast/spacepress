@@ -381,11 +381,6 @@ final class EditableTsx {
 		}
 	}
 
-	/** Whether the page being rendered has used an edited value so far. */
-	public static function shows_edits(): bool {
-		return self::$edited && ! self::$from_code;
-	}
-
 	/** The status of a stop that the router answers with a redirect or a missing page, not an error. */
 	private static function answered( \Throwable $stop ): ?int {
 		return $stop instanceof Halt || ( $stop instanceof HttpError && in_array( $stop->status, array( 401, 403, 404 ), true ) ) ? $stop->status : null;

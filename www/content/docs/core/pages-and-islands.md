@@ -56,9 +56,50 @@ you don't declare, such as `?feed=`, WordPress answers it. `?rest_route=` is
 always WordPress's. A missing optional search value becomes `null`. Search
 fields accept scalar columns and literal defaults. Validate values in the page.
 The router rejects fields with `.validate()` or a default callback.
-Use `export const access = "authenticated"` to require sign-in.
+See [Protect a private page](#protect-a-private-page) to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
+
+### Protect a private page
+
+Protect the page and its data separately. A page rule doesn't cover other ways to
+read the same records, such as the REST API.
+
+1. **The page.** Export `access` from the page, or from a layout to cover every page
+   below it. SpacePress checks it before any of the page's code runs. It also covers
+   the page's Markdown copy, `<Live>` regions and `/llms.txt`.
+2. **The data.** Give the collection a `read`
+   [access rule](/docs/core/queries-and-access#declarative-access-rules). It applies
+   to SpacePress's API, to your pages, to a post's own address and to
+   [WordPress's own lists](/docs/core/queries-and-access#wordpresss-own-lists), such as
+   Latest Posts, archives and search.
+
+```tsx
+// sp/app/members/layout.tsx
+import type { LayoutProps } from "spacepress/app";
+
+export const access = "authenticated";
+
+export default function Members({ children }: LayoutProps) {
+  return <main>{children}</main>;
+}
+```
+
+Don't rely on a check inside a layout, such as `if (!user) redirect("/")`, to keep
+content private. Use it to choose what a visitor sees. SpacePress applies the result
+to the Markdown copy, `<Live>` regions and `/llms.txt`, and stores a `page.md` below
+the layout as a private WordPress page. That status can be out of date. While the page
+is still published, anyone can read it through WordPress's REST API and search. With
+`access` on the layout, SpacePress stores the page as private without running the
+layout, and it stays private unless an editor publishes it.
+
+- SpacePress updates it when it installs a build, when someone publishes the page and,
+  on self-hosted sites, once a day. If the layout fails at that moment, the status stays
+  as it was.
+- A page with a password stays published, because WordPress removes the password of a
+  private page.
+- WordPress's REST API, search, feeds and sitemap don't run layouts for posts and
+  collection items. Set those posts to private, or use a collection's access rule.
 
 ### Share a layout with Gutenberg
 
@@ -170,7 +211,8 @@ export const metadata = {
 `<Link>` navigation within one template swaps only the page and keeps the
 document, head included: the new page's title changes, and its other head tags
 (links, JSON-LD, meta tags) stay as the first page printed them until a full
-load. Crawlers load each page fully, so they always read its own head. A script
+load. A stylesheet that a script added, as CSS-in-JS libraries do, also stays on
+for later pages. One that a script turned off stays off. Crawlers load each page fully, so they always read its own head. A script
 module the next page names loads on that navigation, once per document, as a
 `"use client"` component's code does. A classic script doesn't: it runs when a
 document loads. Put behaviour a page needs after a navigation in a script
@@ -257,6 +299,36 @@ Enforce access on the destination page too.
 In a React island, write `<Link href="/notes">Notes</Link>`. It renders an
 ordinary anchor. React accepts `reloadDocument` and excludes the WordPress
 options `prefetch` and `requireAuth`.
+
+To show another page from React without loading a new document, export
+`islandRouter` from the island's file and dispatch a cancelable `sp:navigate`
+event. SpacePress cancels the event when it takes over, so load the address
+yourself when it doesn't:
+
+```tsx
+/** @jsxImportSource react */
+"use client";
+export const islandRuntime = "react";
+export const islandRouter = true;
+
+function open(href: string) {
+  const event = new CustomEvent("sp:navigate", { cancelable: true, detail: { href } });
+  if (document.dispatchEvent(event)) window.location.assign(href);
+}
+
+export function OpenNotes() {
+  return <button onClick={() => open("/notes")}>Notes</button>;
+}
+```
+
+`detail` also takes `replace: true`, to replace the history entry, and
+`scroll: false`, to keep the scroll position. An address that isn't a page of
+the app loads in full. So does one with a query name that no page of the app
+declares in `search`, because a plugin may act on it, as WooCommerce does on
+`?add-to-cart=1`. An island with `islandRouter` starts again when its props change. Any other island in the root layout keeps its state when the
+next page has the same island. If the build wrote its HTML, that HTML must have
+the same elements on both pages. Text and attributes can differ. Give an island a
+`key` to start it again when the key changes.
 
 ### Render a nested document
 
@@ -652,7 +724,9 @@ A third argument takes `filename`, `onProgress`, `signal` and `uploadId`. The up
 
 ### Browser code in handlers and effects
 
-Handlers and effects take ordinary browser code: loops (`for`, `for…of`, `for…in`, `while`, `do…while`) with `break`, `continue` and labels, `switch`, `try`, `throw`, and nested callbacks, including `async` ones such as a click listener that awaits `navigator.clipboard.writeText(…)`. They can call browser globals such as `fetch`, `localStorage`, `setTimeout`, `requestAnimationFrame`, `IntersectionObserver` and `URL`, and set page properties such as `document.title` or `window.location.href`. State still changes only through its setter, and props are read-only.
+Handlers and effects take ordinary browser code: loops (`for`, `for…of`, `for…in`, `while`, `do…while`) with `break`, `continue` and labels, `switch`, `try`, `throw`, and nested callbacks, including `async` ones such as a click listener that awaits `navigator.clipboard.writeText(…)`. They can call browser globals such as `fetch`, `localStorage`, `setTimeout`, `requestAnimationFrame`, `IntersectionObserver`, `performance` and `URL`, and set page properties such as `document.title` or `window.location.href`. State still changes only through its setter, and props are read-only. Write a browser API the build doesn't recognize as `window.<name>`.
+
+Only the component is compiled for the browser, not the rest of its file or the code it imports. Declare a constant or helper inside the component, or pass a value as a prop. To share a helper between components, bundle them as [React islands](#react-islands-with-npm-packages) with `export const islandRuntime = "react"`; their imports are bundled too.
 
 A callback that runs later, such as a timer, an event listener or a promise callback, can read derived values and refs and call the component's other handlers: the compiler runs those reads in the scope of the handler that set the callback up (the Interactivity API's `withScope`). A handler can call another handler; `await` the call when the other handler is `async`. `this`, `arguments` and `var` aren't supported in client code: read the element from the event or a `useRef()`, use a rest parameter, and declare with `let` or `const`.
 
@@ -1117,6 +1191,12 @@ Run `spacepress check --json` and inspect `routePlan` for each route's cache cla
 
 WordPress can make a response private at runtime. Examples include signed-in requests, WooCommerce cart requests, and pages that set a cookie.
 
+A public page or post made in WordPress is cached the same way at its permalink,
+unless its layout is `request-private`. Saving it purges its URL. A block inside
+it that lists other content can stay up to one cache window behind. If that content
+has a `read` rule that returns a filter, a write to any of its records purges the page. Pages with a
+password stay private, and so does a page whose plugin defines `DONOTCACHEPAGE`.
+
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 
 SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. It automatically prebuilds eligible code-only pages on apps without a WooCommerce store, locale routing, or compiled WordPress hooks. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.
@@ -1124,6 +1204,16 @@ SpacePress renders editable TSX pages on request so saved changes can reach visi
 On WordPress, Action Scheduler runs `sp_prebuild` in the background. When
 a write invalidates a prebuilt page, WordPress renders it on request until
 the replacement is ready.
+
+### Limit how long a page is shared
+
+SpacePress purges a cached page when the WordPress data it read changes. It can't see a change in an outside service. Export `revalidate` from a page that reads one, to say how many seconds shared caches may keep it:
+
+```tsx
+export const revalidate = 60;
+```
+
+The default is 300 seconds, which is also the longest. Use `0` to render the page for every visitor. A prebuilt page can't export it.
 
 ### Check a public response
 

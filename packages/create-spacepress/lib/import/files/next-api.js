@@ -12,10 +12,11 @@ class ApiResponse {
     this.sent[String(name).toLowerCase()] = list.join(", ");
     return this;
   }
-  appendHeader(name, value) { const had = this.getHeader(name); return this.setHeader(name, had === undefined ? value : [had].concat(value)); }
-  getHeader(name) { return this.sent[String(name).toLowerCase()]; }
+  appendHeader(name, value) { const had = this.getHeader(name); return this.setHeader(name, had === undefined ? value : [had].flat().concat(value)); }
+  // Next.js answers a list of cookies, also for one.
+  getHeader(name) { const key = String(name).toLowerCase(); const value = this.sent[key]; return key === "set-cookie" && value !== undefined ? [value] : value; }
   hasHeader(name) { return this.getHeader(name) !== undefined; }
-  getHeaders() { return { ...this.sent }; }
+  getHeaders() { const all = { ...this.sent }; if (all["set-cookie"] !== undefined) all["set-cookie"] = [all["set-cookie"]]; return all; }
   getHeaderNames() { return Object.keys(this.sent); }
   removeHeader(name) { this.open(); delete this.sent[String(name).toLowerCase()]; }
   writeHead(code, reason, headers) { this.open(); this.statusCode = code; const all = typeof reason === "string" ? headers : reason; for (const name of Object.keys(all ?? {})) this.setHeader(name, all[name]); return this; }

@@ -153,7 +153,7 @@ jobs:
           REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
         run: node scripts/release/version.mjs "$REQUESTED_VERSION"
       - run: npm ci --prefix packages/create-spacepress --ignore-scripts --no-audit --no-fund
-      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/runtime-archive.test.mjs scripts/release/pack-check.test.mjs scripts/release/publish-npm.test.mjs scripts/release/source-zip.test.mjs
+      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/runtime-archive.test.mjs scripts/release/pack-check.test.mjs scripts/release/publish-npm.test.mjs scripts/release/source-zip.test.mjs scripts/release/version.test.mjs
       - run: node packages/client/scripts/sync.mjs --check
       - name: Install adapter build dependencies
         run: |

@@ -85,10 +85,12 @@ final class Sql {
 	 * pagination directly into SQL without materializing primary keys.
 	 *
 	 * @param list<array|SqlPredicate> $guards
+	 * @param ?string $prefix what every alias starts with, for SQL that is the same in each request; by
+	 *                        default a number of its own, so two of these can share one query's scope
 	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias: string, subJoins: string, subWhere: string, whereJoins: string, orderJoins: string}
 	 */
-	public static function clauses( Schema $schema, Store $store, string $collection, string $rootAlias, array $opts = array(), string $ptr = '', array $guards = array(), ?\Closure $guardsFor = null, bool $includeBaseWhere = true ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$prefix = 'sp_q' . ( ++self::$clauseSeq ) . '_'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	public static function clauses( Schema $schema, Store $store, string $collection, string $rootAlias, array $opts = array(), string $ptr = '', array $guards = array(), ?\Closure $guardsFor = null, bool $includeBaseWhere = true, ?string $prefix = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$prefix ??= 'sp_q' . ( ++self::$clauseSeq ) . '_'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$self   = new self( $schema, $store, $guardsFor, false, $prefix . 't' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 
 		return $self->compile_clauses( $collection, $rootAlias, $prefix, $opts, $ptr, $guards, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1001,6 +1003,8 @@ final class Sql {
 		$target = $rel['collection'];
 		$src    = $this->source( $target );
 		$inner  = $this->alias();
+		// The filter returns none of these rows, but a write to any of them can change what it matches.
+		Render\Reads::listed( $target );
 		$conds  = $this->base_conds( $target, $inner, 'exclude' );
 
 		$to_ref      = $src->columns[ $rel['to'] ] ?? null;

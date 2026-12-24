@@ -720,6 +720,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             if let Some(loading) = &island.loading {
                 extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
             }
+            if island.router {
+                extra.push_str(", 'router' => true");
+            }
             let _ = writeln!(
                 out,
                 "        {} => ['scripts' => [{scripts}], 'links' => [{links}]{extra}],",
@@ -916,8 +919,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                         .collect();
                     format!(", 'preloads' => [{}]", items.join(", "))
                 };
+                let plan = pl
+                    .plan
+                    .as_ref()
+                    .map(|plan| format!(", 'plan' => {}", php_json(&serde_json::json!(plan))))
+                    .unwrap_or_default();
                 format!(
-                    "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]]",
+                    "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]{plan}]",
                     pl.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
                     opt(&pl.error),
                     pl.styles.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
@@ -1022,6 +1030,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 }
             }
         }
+        if let Some(plan) = app.page_layout.as_ref().and_then(|layout| layout.plan.as_ref())
+            && !matches!(plan.class, crate::schema::CacheClass::RequestPrivate)
+        {
+            for dep in &plan.dependencies {
+                if let crate::schema::RouteDependency::Option { name } = dep {
+                    option_names.insert(name);
+                }
+            }
+        }
         for route in &app.routes {
             let Some(plan) = &route.plan else { continue };
             if matches!(plan.class, crate::schema::CacheClass::RequestPrivate) {
@@ -1071,6 +1088,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 &app.editable_components,
             ));
         }
+        if let Some(revision) = &app.kept_revision {
+            let _ = writeln!(out, "        'keptRevision' => {},", php_str(revision));
+        }
         out.push_str("        'files' => [\n");
         for (path, f) in &app.files {
             let browser = if f.browser.is_empty() {
@@ -1103,7 +1123,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 f.static_params
                     .as_ref()
                     .map(|n| format!(", 'staticParams' => {}", php_str(n)))
-                    .unwrap_or_default(),
+                    .into_iter()
+                    .chain(f.kept.as_ref().map(|kept| {
+                        format!(
+                            ", 'kept' => ['until' => {}, 'load' => {}]",
+                            php_str(&kept.until),
+                            php_str(&kept.load)
+                        )
+                    }))
+                    .collect::<String>(),
             );
         }
         out.push_str("        ],\n");

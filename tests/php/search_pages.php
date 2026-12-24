@@ -133,6 +133,7 @@ $expires              = time() + 3600;
 $token                = WP_Session_Tokens::get_instance( $id )->create( $expires );
 $editor               = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $id, $expires, 'logged_in', $token ) ) );
 $out['editor']        = seen( fetch( "$url/notes-search/?q=tea", $editor ) );
+$out['editor page two'] = seen( fetch( "$url/notes-search/?q=tea&page=2", $editor ) )['results'];
 $out['editor hidden'] = seen( fetch( "$url/notes-search/?q=zebrafish", $editor ) )['results'];
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";

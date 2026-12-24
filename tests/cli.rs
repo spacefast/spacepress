@@ -538,6 +538,81 @@ fn push_names_the_php_a_server_lacks_before_it_changes_anything() {
 }
 
 #[test]
+fn a_push_warns_before_an_older_site_loses_its_theme() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let work = tempfile::tempdir().unwrap();
+    let (config, project) = (work.path().join("config"), work.path().join("project"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("spacepress.config.ts"), CONFIG).unwrap();
+    let warned = |plugin: &str, live: serde_json::Value| {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        std::fs::write(
+            config.join("sites.json"),
+            serde_json::json!({ "sites": { &site: {
+                "rest": format!("{site}/wp-json"), "user": "alice", "password": "abcd efgh ijkl mnop"
+            } } })
+            .to_string(),
+        )
+        .unwrap();
+        // A plugin that can't take a dry run without changing the site ends the command early.
+        let answer = serde_json::json!({
+            "protocol": 1, "plugin": plugin, "pluginHash": "older", "php": "8.5.2", "wordpress": "7.2.1",
+            "server": [], "live": live
+        })
+        .to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        });
+        let out = first()
+            .args(["push", "--site", &site, "--dry-run"])
+            .current_dir(&project)
+            .env("SP_CONFIG_DIR", &config)
+            .env_remove("SP_APP_PASSWORD")
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stderr).contains("no longer uses its WordPress theme")
+    };
+    let made_with = |version: &str| serde_json::json!({ "build": "b".repeat(64), "compiler": version });
+    assert!(
+        !warned("1.0.1", made_with("1.0.1")),
+        "an app without pages keeps the theme"
+    );
+    std::fs::create_dir_all(project.join("sp/app")).unwrap();
+    assert!(warned("1.0.1", made_with("1.0.1")));
+    assert!(
+        warned("1.1.0", made_with("1.0.1")),
+        "an earlier push updated the plugin and then failed"
+    );
+    assert!(
+        warned("1.0.1", serde_json::json!({ "build": "b".repeat(64) })),
+        "no version sent"
+    );
+    assert!(
+        !warned("1.0.1", serde_json::json!({ "build": null })),
+        "nothing is live"
+    );
+    for version in ["1.1.0", "1.1.0-rc.1"] {
+        assert!(
+            !warned(version, made_with(version)),
+            "the theme is gone already: {version}"
+        );
+    }
+}
+
+#[test]
 fn logout_revokes_remote_application_password_before_forgetting_local_credential() {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
@@ -2033,12 +2108,28 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     let expected = serde_json::json!({ "state": "none", "start": "spacepress dev", "failed": true });
     assert_eq!(mcp.ok("dev_status", serde_json::json!({})), expected);
     assert_eq!(dev_status_json(project.path()), expected);
+    // A `spacepress dev stop` that holds the session starts nothing.
+    let pid = std::process::id();
+    let stop_owner = format!(r#"{{"pid":{pid},"stop":true}}"#);
+    std::fs::write(dev.join("session.json"), &stop_owner).unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({})), expected);
+    // The first start in progress: Studio has not registered the site yet, so it has no address.
+    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
+    let first_start = mcp.ok("dev_status", serde_json::json!({}));
+    assert_eq!(first_start["state"], "starting", "{first_start}");
+    assert_eq!(first_start["pid"], pid);
+    assert_eq!(first_start["url"], serde_json::Value::Null);
+    assert_eq!(dev_status_json(project.path()), first_start);
+    let sync = first().args(["sync", "--check"]).arg(project.path()).output().unwrap();
+    assert!(
+        text(&sync.stderr).contains("the dev site is still starting"),
+        "{}",
+        text(&sync.stderr)
+    );
     // A start in progress: the site is registered and a `spacepress dev` process (this test, for a
     // live pid) holds the session, but has not recorded the site as ready. Studio may already
     // answer on the port; the report still says `starting`, and `sync` waits for it.
     std::fs::write(dev.join("owner.json"), r#"{"version":1,"created":true}"#).unwrap();
-    let pid = std::process::id();
-    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
     let starting = mcp.ok("dev_status", serde_json::json!({}));
     assert_eq!(starting["state"], "starting", "{starting}");
     assert_eq!(starting["pid"], pid);
@@ -2048,6 +2139,9 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     )
     .unwrap();
     assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "starting");
+    std::fs::write(dev.join("session.json"), &stop_owner).unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "stopped");
+    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
     let sync = first().args(["sync", "--check"]).arg(project.path()).output().unwrap();
     assert!(
         text(&sync.stderr).contains("the dev site is still starting"),

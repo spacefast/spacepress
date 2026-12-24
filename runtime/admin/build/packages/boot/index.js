@@ -2119,7 +2119,7 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
     margin-left: 8px;
   }
 }
-`)),document.head.appendChild(e)}if(!document.head.querySelector("style[data-wp-hash='86b88ed1e2']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","86b88ed1e2"),e.appendChild(document.createTextNode(`:where(.sp-ui-root, html:has( > body.spacepress-admin)), :where(body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has( > [role="listbox"][aria-multiselectable="true"])) {
+`)),document.head.appendChild(e)}if(!document.head.querySelector("style[data-wp-hash='f10de7db1f']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","f10de7db1f"),e.appendChild(document.createTextNode(`:where(.sp-ui-root, html:has( > body.spacepress-admin)), :where(body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has( > [role="listbox"][aria-multiselectable="true"])) {
   --sp-bg: var(--sp-admin-background, var(--background, light-dark(#fff, #141414)));
   --sp-fg: var(--sp-admin-foreground, var(--foreground, light-dark(#141414, #fff)));
   --sp-muted: var(--sp-admin-muted, var(--muted, light-dark(#1414140f, #ffffff1a)));
@@ -2146,6 +2146,7 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
   --sp-warning-soft: var(--warning-soft, color-mix(in oklch, #fbb605 16%, var(--sp-bg)));
   --sp-info-text: var(--info, light-dark(#0065db, #5acdff));
   --sp-info-soft: var(--info-soft, color-mix(in oklch, var(--sp-info-text) 12%, var(--sp-bg)));
+  --sp-page-gutter: var(--sp-admin-page-gutter, 24px);
   --sp-control-height: var(--sp-admin-control-height, 40px);
   --sp-button-height: var(--sp-admin-button-height, 36px);
   --sp-button-compact-height: var(--sp-admin-button-compact-height, 32px);
@@ -2290,12 +2291,12 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-header {
+  padding: 20px var(--sp-page-gutter) 16px;
   border-bottom: 1px solid var(--sp-border);
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
-  padding: 20px 24px 16px;
   display: flex;
 }
 
@@ -2329,7 +2330,7 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-body {
-  padding: 20px 24px 32px;
+  padding: 20px var(--sp-page-gutter) 32px;
 }
 
 .sp-ui-body.is-flush {
@@ -2418,19 +2419,19 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-loading {
+  padding: 28px var(--sp-page-gutter);
   color: var(--sp-muted-fg);
   align-items: center;
   gap: 10px;
-  padding: 28px 24px;
   font-size: 13px;
   display: flex;
 }
 
 .sp-ui-tabs {
+  width: 100%;
+  padding-inline: var(--sp-page-gutter);
   border-bottom: 1px solid var(--sp-border);
   gap: 2px;
-  width: 100%;
-  padding-inline: 24px;
 }
 
 .sp-ui-tab {
@@ -2446,12 +2447,12 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-toolbar {
+  padding: 12px var(--sp-page-gutter);
   border-bottom: 1px solid var(--sp-border);
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 12px 24px;
   display: flex;
 }
 
@@ -2507,11 +2508,11 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 .sp-ui-table {
   --sp-title-width: 180px;
   --sp-column-width: clamp(124px, 16cqi, 180px);
-  --sp-selection-width: 52px;
-  --sp-action-width: 72px;
+  --sp-selection-width: calc(var(--sp-page-gutter) + 28px);
+  --sp-action-width: calc(var(--sp-page-gutter) + 48px);
   table-layout: fixed;
   border-collapse: collapse;
-  text-align: left;
+  text-align: start;
   width: 100%;
   font-size: 13px;
 }
@@ -2529,12 +2530,12 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-table th:first-child, .sp-ui-table td:first-child {
-  padding-left: 24px;
+  padding-inline-start: var(--sp-page-gutter);
 }
 
 .sp-ui-table .sp-ui-selection {
   width: var(--sp-selection-width);
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .sp-ui-table .sp-ui-secondary {
@@ -2550,7 +2551,7 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-table th:last-child, .sp-ui-table td:last-child {
-  padding-right: 24px;
+  padding-inline-end: var(--sp-page-gutter);
 }
 
 .sp-ui-sort-btn {
@@ -2666,18 +2667,18 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-empty {
+  padding: 40px var(--sp-page-gutter);
   text-align: center;
   color: var(--sp-muted-fg);
-  padding: 40px 24px;
   font-size: 13px;
 }
 
 .sp-ui-pagination {
+  padding: 12px var(--sp-page-gutter);
   color: var(--sp-muted-fg);
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 12px 24px;
   font-size: 12px;
   display: flex;
 }
@@ -2752,12 +2753,12 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 
 .sp-ui-document-header {
   z-index: 1;
+  padding: 16px var(--sp-page-gutter);
   background: var(--sp-bg);
   border-bottom: 1px solid var(--sp-border);
   flex: none;
   gap: 12px;
   min-height: 69px;
-  padding: 16px 24px;
   position: sticky;
   top: 0;
 }
@@ -2795,9 +2796,9 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
 }
 
 .sp-ui-document-content {
+  padding: 28px var(--sp-page-gutter);
   width: 100%;
   max-width: 1160px;
-  padding: 28px 24px;
 }
 
 .sp-ui-document-content > .sp-ui-fields, .sp-ui-field-single {
@@ -3165,10 +3166,10 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
   }
 
   .sp-ui-document-header .sp-ui-saved {
+    top: 100%;
     padding-top: 4px;
     position: absolute;
-    top: 100%;
-    right: 16px;
+    inset-inline-end: var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-document-title h1 {
@@ -3176,22 +3177,22 @@ fieldset.media-edit .media-edit__expanded:not(.is-empty) .media-edit__placeholde
   }
 
   .sp-ui-document-header, .sp-ui-document-content, .sp-ui-header, .sp-ui-toolbar, .sp-ui-body, .sp-ui-tabs, .sp-ui-pagination {
-    padding-inline: 16px;
+    padding-inline: var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-table {
     --sp-title-width: 110px;
     --sp-column-width: 108px;
-    --sp-selection-width: 40px;
-    --sp-action-width: 56px;
+    --sp-selection-width: calc(var(--sp-admin-page-gutter, 16px) + 24px);
+    --sp-action-width: calc(var(--sp-admin-page-gutter, 16px) + 40px);
   }
 
   .sp-ui-table :is(th, td):last-child {
-    padding-inline: 8px 16px;
+    padding-inline: 8px var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-table :is(th, td):first-child {
-    padding-left: 16px;
+    padding-inline-start: var(--sp-admin-page-gutter, 16px);
   }
 
   .sp-ui-table :is(th, td):not(:first-child, :last-child) {

@@ -2,7 +2,9 @@
 //! Resolves local sources and installed source packages; never installs or executes package code.
 
 use crate::diag::{self, Diag, Result, Span};
-use crate::ir::{ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt};
+use crate::ir::{
+    ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt, StmtChild,
+};
 use crate::lower::Lowerer;
 use oxc_allocator::Allocator;
 use oxc_parser::{ParseOptions, Parser};
@@ -715,55 +717,20 @@ fn collect_static_island_calls(
                     visit_expr(child, local_to_ns, out);
                 }
             }
-            ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-                visit_expr(callee, local_to_ns, out);
-                for a in args {
-                    match a {
-                        ArrEl::Item(x) | ArrEl::Spread(x) => visit_expr(x, local_to_ns, out),
-                    }
-                }
-            }
-            ExprKind::Member { obj, .. }
-            | ExprKind::Unary(_, obj)
-            | ExprKind::Await(obj)
-            | ExprKind::Chain(obj)
-            | ExprKind::As(obj, _)
-            | ExprKind::NonNull(obj) => visit_expr(obj, local_to_ns, out),
-            ExprKind::Index { obj, index, .. } | ExprKind::Binary(_, obj, index) | ExprKind::Logical(_, obj, index) => {
-                visit_expr(obj, local_to_ns, out);
-                visit_expr(index, local_to_ns, out);
-            }
-            ExprKind::Cond(a, b, c) => {
-                visit_expr(a, local_to_ns, out);
-                visit_expr(b, local_to_ns, out);
-                visit_expr(c, local_to_ns, out);
-            }
-            ExprKind::Array(els) => {
-                for el in els {
-                    match el {
-                        ArrEl::Item(x) | ArrEl::Spread(x) => visit_expr(x, local_to_ns, out),
-                    }
-                }
-            }
-            ExprKind::Object(props) => {
-                for p in props {
-                    match p {
-                        Prop::KV(PropKey::Static(_), v) | Prop::Spread(v) => visit_expr(v, local_to_ns, out),
-                        Prop::KV(PropKey::Computed(k), v) => {
-                            visit_expr(k, local_to_ns, out);
-                            visit_expr(v, local_to_ns, out);
-                        }
-                        Prop::NullPrototype => {}
-                    }
-                }
-            }
-            ExprKind::Template(_, exprs) | ExprKind::Sequence(exprs) => {
-                for x in exprs {
-                    visit_expr(x, local_to_ns, out);
-                }
-            }
+            ExprKind::IsNullish(..)
+            | ExprKind::Instanceof(..)
+            | ExprKind::In(..)
+            | ExprKind::Delete(_)
+            | ExprKind::Update { .. }
+            | ExprKind::Yield { .. }
+            | ExprKind::Assign { .. }
+            | ExprKind::AssignPattern(..) => {}
             ExprKind::Func(f) => visit_body(&f.body, local_to_ns, out),
-            _ => {}
+            _ => {
+                for child in expr.children() {
+                    visit_expr(child, local_to_ns, out);
+                }
+            }
         }
     }
 
@@ -785,46 +752,25 @@ fn collect_static_island_calls(
     ) {
         for s in stmts {
             match s {
-                Stmt::Exported(inner) => visit_stmts(std::slice::from_ref(inner), local_to_ns, out),
-                Stmt::ExportDefault(e) | Stmt::Expr(e) | Stmt::Throw(e) => visit_expr(e, local_to_ns, out),
-                Stmt::Return(Some(e), _) => visit_expr(e, local_to_ns, out),
-                Stmt::Decl { init: Some(e), .. } => visit_expr(e, local_to_ns, out),
                 Stmt::Func(f) => visit_body(&f.body, local_to_ns, out),
-                Stmt::If(c, t, e) => {
-                    visit_expr(c, local_to_ns, out);
-                    visit_stmts(t, local_to_ns, out);
-                    if let Some(e) = e {
-                        visit_stmts(e, local_to_ns, out);
-                    }
-                }
-                Stmt::Block(b) => visit_stmts(b, local_to_ns, out),
-                Stmt::While(c, b) | Stmt::DoWhile(b, c) => {
-                    visit_expr(c, local_to_ns, out);
-                    visit_stmts(b, local_to_ns, out);
-                }
+                Stmt::Decl { init: Some(e), .. } => visit_expr(e, local_to_ns, out),
+                Stmt::Decl { .. } | Stmt::Labeled(..) => {}
                 Stmt::For { body, .. } | Stmt::ForOf { body, .. } | Stmt::ForIn { body, .. } => {
                     visit_stmts(body, local_to_ns, out);
-                }
-                Stmt::Try {
-                    block,
-                    handler,
-                    finalizer,
-                    ..
-                } => {
-                    visit_stmts(block, local_to_ns, out);
-                    if let Some(h) = handler {
-                        visit_stmts(h, local_to_ns, out);
-                    }
-                    if let Some(f) = finalizer {
-                        visit_stmts(f, local_to_ns, out);
-                    }
                 }
                 Stmt::Switch { cases, .. } => {
                     for (_, b) in cases {
                         visit_stmts(b, local_to_ns, out);
                     }
                 }
-                _ => {}
+                _ => {
+                    for child in s.children() {
+                        match child {
+                            StmtChild::Expr(e) => visit_expr(e, local_to_ns, out),
+                            StmtChild::Body(body) => visit_stmts(body, local_to_ns, out),
+                        }
+                    }
+                }
             }
         }
     }
@@ -1556,7 +1502,7 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
             };
             out.push(
                 Diag::new(at, format!("a {directive} file is a .tsx component"))
-                    .help("rename it to .tsx under sp/components/, or remove the directive")
+                    .help("a component goes in a .tsx file under sp/components/; a helper file takes no directive, and code that runs in the browser can call it only from a React island (`export const islandRuntime = \"react\"`)")
                     .code(diag::Code::Import),
             );
         }
@@ -1671,9 +1617,6 @@ fn app_files_filtered(fs: &dyn Fs, root: &Path, is_project_root: bool, skip_file
     out.sort();
     Ok(out)
 }
-
-/// The WordPress hooks directory: one file or directory per hook name (docs/spec/spec.md §1).
-pub const WP_HOOKS_DIR: &str = "sp/wp-hooks";
 
 /// `sp/wp-hooks/<hook>.ts` and `sp/wp-hooks/<hook>/*.ts` (tests aside), as `(hook, order, path)`
 /// sorted by hook, then by
@@ -2615,14 +2558,22 @@ fn fence(
         Ok(rel) => (rel.display().to_string(), format!("{dir}/{}", rel.display())),
         Err(_) => (target.display().to_string(), format!("{dir}/")),
     };
+    // The config stays where it is: only what it exports can move.
+    let help = if target == root.join(crate::layout::CONFIG) {
+        format!(
+            "{shown} can import from {dir}/, not the other way around: move the export you need to a file in {dir}/, such as {dir}/schema.ts, and import it from there"
+        )
+    } else {
+        format!(
+            "SpacePress loads app code only from {dir}/: move {shown} to {destination} and import it from there, or install it as an npm package"
+        )
+    };
     Err(Diag::new(
         span,
         format!("{importer} imports \"{spec}\" ({shown}), which is outside {dir}/"),
     )
     .code(diag::Code::ImportFence)
-    .help(format!(
-        "SpacePress loads app code only from {dir}/: move {shown} to {destination} and import it from there, or install it as an npm package"
-    )))
+    .help(help))
 }
 
 /// Crisp migration diagnostics for removed/moved SpacePress import specifiers.
@@ -2709,6 +2660,21 @@ fn import_source_with_kind(s: &Stmt, react_island: bool) -> Option<(String, Span
     }
 }
 
+/// `import { type A, type B } from "..."`: nothing is imported at run time.
+pub(crate) fn imports_only_types(import: &oxc_ast::ast::ImportDeclaration<'_>) -> bool {
+    use oxc_ast::ast::{ImportDeclarationSpecifier, ImportOrExportKind};
+    import.specifiers.as_ref().is_some_and(|specs| {
+        !specs.is_empty()
+            && specs.iter().all(|s| {
+                matches!(
+                    s,
+                    ImportDeclarationSpecifier::ImportSpecifier(named)
+                        if named.import_kind == ImportOrExportKind::Type
+                )
+            })
+    })
+}
+
 /// Detects whether a `"use client"` module requires the Tier 3 bundled React 19 island runtime
 /// rather than the zero-React WordPress Interactivity API compiler (Generator B).
 fn is_react_island_program(
@@ -2776,17 +2742,7 @@ fn is_react_island_program(
                 if !spec.starts_with('.') {
                     // Third-party npm package import (Radix, shadcn, Motion, TanStack, Lucide, etc.)
                     // unless every named specifier is explicitly `type`.
-                    let all_type = imp.specifiers.as_ref().is_some_and(|specs| {
-                        !specs.is_empty()
-                            && specs.iter().all(|s| {
-                                matches!(
-                                    s,
-                                    ImportDeclarationSpecifier::ImportSpecifier(named)
-                                        if named.import_kind == ImportOrExportKind::Type
-                                )
-                            })
-                    });
-                    if !all_type {
+                    if !imports_only_types(imp) {
                         return true;
                     }
                 }
@@ -3511,88 +3467,11 @@ impl CommonJsScope<'_> {
                     self.function(&method.func)?;
                 }
             }
-            ExprKind::Array(items) => {
-                for ArrEl::Item(value) | ArrEl::Spread(value) in items {
+            _ => {
+                for value in expression.children() {
                     self.expression(value)?;
                 }
             }
-            ExprKind::Object(properties) => {
-                for property in properties {
-                    match property {
-                        Prop::KV(key, value) => {
-                            if let PropKey::Computed(key) = key {
-                                self.expression(key)?;
-                            }
-                            self.expression(value)?;
-                        }
-                        Prop::Spread(value) => self.expression(value)?,
-                        Prop::NullPrototype => {}
-                    }
-                }
-            }
-            ExprKind::Template(_, expressions) | ExprKind::Sequence(expressions) => {
-                for expression in expressions {
-                    self.expression(expression)?;
-                }
-            }
-            ExprKind::Unary(_, value)
-            | ExprKind::Delete(value)
-            | ExprKind::IsNullish(value, _)
-            | ExprKind::Update { target: value, .. }
-            | ExprKind::Member { obj: value, .. }
-            | ExprKind::Chain(value)
-            | ExprKind::Await(value)
-            | ExprKind::Yield { arg: Some(value), .. }
-            | ExprKind::As(value, _)
-            | ExprKind::NonNull(value) => self.expression(value)?,
-            ExprKind::Yield { arg: None, .. } => {}
-            ExprKind::Jsx(jsx) => {
-                for value in jsx.exprs() {
-                    self.expression(value)?;
-                }
-            }
-            ExprKind::Instanceof(left, right)
-            | ExprKind::In(left, right)
-            | ExprKind::Binary(_, left, right)
-            | ExprKind::Logical(_, left, right)
-            | ExprKind::Assign {
-                target: left,
-                value: right,
-                ..
-            }
-            | ExprKind::Index {
-                obj: left,
-                index: right,
-                ..
-            } => {
-                self.expression(left)?;
-                self.expression(right)?;
-            }
-            ExprKind::Cond(test, yes, no) => {
-                for expression in [test, yes, no] {
-                    self.expression(expression)?;
-                }
-            }
-            ExprKind::AssignPattern(pattern, value) => {
-                for expression in pattern.exprs() {
-                    self.expression(expression)?;
-                }
-                self.expression(value)?;
-            }
-            ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-                self.expression(callee)?;
-                for ArrEl::Item(value) | ArrEl::Spread(value) in args {
-                    self.expression(value)?;
-                }
-            }
-            ExprKind::Num(_)
-            | ExprKind::Str(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Null
-            | ExprKind::Undefined
-            | ExprKind::Regex { .. }
-            | ExprKind::BigInt(_)
-            | ExprKind::TemplateStrings { .. } => {}
         }
         Ok(())
     }
@@ -4171,6 +4050,25 @@ mod tests {
                 ("/p/spacepress-lib/b.ts", "export const b = 1;"),
             ]),
             ["sp/a.ts imports \"../spacepress-lib/b\" (spacepress-lib/b.ts), which is outside sp/"]
+        );
+        // The config can't move below sp/, so the help names what can.
+        let importing_config = load(&[
+            (
+                "/p/spacepress.config.ts",
+                "import { a } from './sp/a'; export default a;",
+            ),
+            (
+                "/p/sp/a.ts",
+                "import { b } from '../spacepress.config'; export const a = b;",
+            ),
+        ])
+        .err()
+        .expect("refused");
+        assert_eq!(
+            importing_config[0].help.as_deref(),
+            Some(
+                "spacepress.config.ts can import from sp/, not the other way around: move the export you need to a file in sp/, such as sp/schema.ts, and import it from there"
+            )
         );
     }
 

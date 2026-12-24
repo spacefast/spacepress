@@ -25,7 +25,7 @@ mod ui;
 use crate::builtins::ERROR_CONSTRUCTORS;
 use crate::diag::{Diag, Result, Span, suggest};
 use crate::eval::{BINARY_GLOBALS, Evaluator};
-use crate::extract::{Extracted, Root, Slot};
+use crate::extract::{Extracted, KeptPart, Root, Slot};
 use crate::ir::*;
 use crate::num::php_number;
 use crate::schema::{ColType, Column, HookKind, Owner, RelKind, RouteDependency, Schema};
@@ -693,6 +693,8 @@ pub struct Compiler<'a, 'p> {
     folded_parts: HashMap<String, Vec<FoldPart>>,
     used_names: HashSet<String>,
     pending: Vec<(Rc<Closure>, String, Option<Vec<Ty>>)>,
+    /// Compiling what a page's `kept` runs ([`Slot::AppKept`]), whose answer every visitor gets.
+    keeping: bool,
     pub output: String,
     source_files: sourcemaps::SourceFileTable,
     /// The `"use client"` component being compiled (generator B), if any.
@@ -703,7 +705,7 @@ pub struct Compiler<'a, 'p> {
     /// Compiled `"use client"` / `"use interactive"` components (generator B): namespace → analysis.
     pub islands: Vec<crate::client_component::Analysis>,
     /// Compiled Tier 3 React 19 `"use client"` islands: (component key, namespace, optional loading policy).
-    pub react_islands: Vec<(String, String, Option<String>)>,
+    pub react_islands: Vec<(String, String, Option<String>, bool)>,
     fx: Option<FnCtx>,
     /// Inferred result type of each action handler (for the typed client).
     pub action_results: HashMap<String, Ty>,
@@ -952,6 +954,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             folded_parts: HashMap::new(),
             used_names: HashSet::new(),
             pending: Vec::new(),
+            keeping: false,
             output: String::new(),
             fx: None,
             action_results: HashMap::new(),
@@ -1167,6 +1170,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
         errors
     }
 
+    /// What `kept` loads is shown to everyone, so its code gets the address and nothing of the visit. WordPress,
+    /// the database and other plugins can answer one visitor differently from the next.
+    fn kept_refuses(&self, span: Span, what: &str) -> Result<()> {
+        if self.keeping {
+            return err_help(
+                span,
+                format!("a page's `kept` can't use {what}: every visitor gets the same answer"),
+                "use it in the page itself, and load only from outside services here",
+            );
+        }
+        Ok(())
+    }
+
     fn route_dep(&mut self, dep: RouteDependency) {
         if self.schema.app.is_some() {
             self.route_effects
@@ -1220,8 +1236,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// Plugins never share compiled state: their helpers, captured data and classes are emitted
-    /// once per plugin under its own prefix.
+    /// once per plugin under its own prefix. Nor does a page's `kept` share any with the rest of the
+    /// app, where a hook or a page could have put a visitor's data.
     fn owner(&self) -> usize {
+        if self.keeping {
+            return usize::MAX;
+        }
         self.plugin.as_ref().map_or(0, |(i, _)| i + 1)
     }
 
@@ -1460,6 +1480,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
         }
         self.plugin = None;
+        self.keeping = false;
         while let Some((closure, name, params)) = self.pending.pop() {
             if let Err(d) = self.compile_function(&closure, &name, params, None, DbMode::Full) {
                 errors.push(d.phase(crate::diag::Code::Compile));
@@ -1500,11 +1521,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn island_namespace_taken(&self, namespace: &str) -> bool {
         self.islands.iter().any(|a| a.namespace == namespace)
-            || self.react_islands.iter().any(|(_, ns, _)| ns == namespace)
+            || self.react_islands.iter().any(|(_, ns, _, _)| ns == namespace)
     }
 
     fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
         self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
+        self.keeping = matches!(root.slot, Slot::AppKept { .. });
         let params = self.root_params(&root.slot);
         let name = self.unique_name(&root.name);
         // Tier 3 `"use client"` React 19 island: emit a PHP wrapper calling `\SpacePress\Islands::react(...)`
@@ -1522,6 +1544,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let mut loading: Option<String> = None;
+            let mut router = false;
             let mut local_inits: HashMap<&str, &Expr> = HashMap::new();
             for stmt in &module.body {
                 if let Stmt::Decl {
@@ -1554,6 +1577,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     loading = crate::client_component::parse_island_loading(resolved)?;
                 }
+                if let Stmt::Exported(inner) = stmt
+                    && let Stmt::Decl {
+                        pat: Pat::Id(var_name, _),
+                        init: Some(init),
+                        ..
+                    } = inner.as_ref()
+                    && var_name == "islandRouter"
+                {
+                    let ExprKind::Bool(on) = init.kind else {
+                        return err(init.span, "islandRouter is the literal `true` or `false`");
+                    };
+                    router = on;
+                }
             }
             let key = closure_key(&root.closure);
             let f = &root.closure.func;
@@ -1584,7 +1620,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .entry((self.owner(), key, mode))
                     .or_insert_with(|| name.clone());
             }
-            self.react_islands.push((component.clone(), namespace, loading));
+            self.react_islands.push((component.clone(), namespace, loading, router));
             return Ok((root.slot.clone(), name));
         }
         // A `"use client"` / `"use interactive"` component (Generator B): analyse before its server body compiles.
@@ -1805,6 +1841,23 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
         }
+        if let Slot::AppKept { file, part } = &root.slot {
+            let ret = self.compiled_return(key).unwrap_or(Ty::Unknown);
+            let (fits, want) = match part {
+                KeptPart::Until => (assignable(&ret, &Ty::Num), "a number"),
+                KeptPart::Load => (ret.is_str() && !ret.is_nullable(), "text"),
+            };
+            if !fits {
+                return err(
+                    root.closure.func.span,
+                    format!(
+                        "`kept.{}` in {file} returns {}, not {want}",
+                        part.name(),
+                        ret.describe()
+                    ),
+                );
+            }
+        }
         if let Slot::AppHandler { file, method } = &root.slot {
             let ret = self.compiled_return(key).unwrap_or(Ty::Unknown);
             if !assignable(&ret, &types::route_response()) {
@@ -1880,6 +1933,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Slot::AppGuard { .. } | Slot::AppAccess { .. } => vec![types::access_ctx(Ty::Map(Box::new(Ty::Unknown)))],
             Slot::AppHandler { .. } => vec![types::route_request(), types::route_ctx()],
             Slot::AppStaticParams { .. } => vec![types::static_params_ctx()],
+            Slot::AppKept { file, .. } => {
+                let Ty::Obj(mut props) = self.app_props(file) else {
+                    unreachable!()
+                };
+                props.retain(|name, _| name == "params");
+                vec![Ty::Obj(props)]
+            }
             Slot::ActionHandler { action } => {
                 let act = &self.schema.actions[action];
                 let ctx = if act.query {
@@ -1922,6 +1982,35 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             Slot::Default { .. } | Slot::OnUpdate { .. } => vec![],
         }
+    }
+
+    /// Where a client component has to be for the build to compile it for the browser.
+    fn client_component_place(&self) -> String {
+        format!(
+            "put the component in its own \"use client\" file under {}/, export it by name, not as the default export, with props JSON can hold, and import it from there",
+            self.ev_program().layout.components()
+        )
+    }
+
+    /// The compiled functions that stand for a React component and return null, each with a hint: the
+    /// loader keeps only its signature. `islands` are the closures the build compiles as islands.
+    pub(crate) fn blank_react_components(&self, islands: &HashSet<usize>) -> Vec<(&str, String)> {
+        let program = self.ev_program();
+        let blank = self.helpers.iter().filter_map(|((_, key, _), name)| {
+            let func = &self.helper_closures.get(key)?.func;
+            let module = &program.modules[func.module];
+            if !module.react_island || islands.contains(key) {
+                return None;
+            }
+            let file = module.path.strip_prefix(&program.root).unwrap_or(&module.path).display();
+            let hint = format!(
+                "{file}: `{}` renders nothing on the server from this file or export, except inside another React component; to show it, {}",
+                func.name.as_deref().unwrap_or("Component"),
+                self.client_component_place()
+            );
+            Some((name.as_str(), hint))
+        });
+        blank.collect()
     }
 
     fn compile_function(
@@ -3584,7 +3673,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             ExprKind::Object(_) => match table {
                 Some(t) if op != "create" => {
-                    let php = self.filter(&t, e, true)?;
+                    let php = self.filter(&t, e)?;
                     Ok(Out::atom(php, Ty::Map(Box::new(Ty::Unknown))))
                 }
                 Some(_) => err_help(
@@ -5808,6 +5897,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ok(Out::atom(php_str(&t), Ty::Collection(t)))
             }
             Value::Builtin(Builtin::Db) => {
+                self.kept_refuses(span, "`db`")?;
                 if !self.fx().db_mode.allows_read() {
                     return Err(Diag::new(span, "field access rules can't query the database")
                         .code(crate::diag::Code::AccessQuery)
@@ -5890,6 +5980,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 Ok(Out::atom(php_str(name), Ty::FileBucket(name.clone())))
             }
+            Value::Builtin(Builtin::Client(_)) => err_help(
+                span,
+                format!("`{n}` only works in a client component the build compiles for the browser"),
+                self.client_component_place(),
+            ),
             Value::Builtin(_)
             | Value::Column(_)
             | Value::ColRef(_)
@@ -8447,6 +8542,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// A JSX node as rendered HTML. Literal parts fold to escaped strings at build time; every
     /// value goes through `\SpacePress\Html`, which follows react-dom/server's child and attribute rules.
     fn jsx(&mut self, jsx: &Jsx, span: Span) -> Result<Out> {
+        self.kept_refuses(span, "markup")?;
         match &jsx.kind {
             JsxKind::Component(call) => {
                 let ExprKind::Call { callee, args, .. } = &call.kind else {
@@ -8478,7 +8574,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
-                // `key` evaluates for its effects and is then dropped, as React drops it from props.
+                // `key` evaluates for its effects and is then dropped, as React drops it from props. An island keeps it.
                 let key = match jsx.attrs.as_slice() {
                     [JsxAttr::Named { value, .. }] => {
                         let v = self.expr(value)?;
@@ -8502,13 +8598,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 match callable_argument(&params, 0) {
                     Some(want) if !assignable(&props.ty, &want) => {
-                        return err(
+                        return mismatch_err(
                             props_expr.span,
                             format!(
                                 "these props are {}, but the component expects {}",
                                 props.ty.describe(),
                                 want.describe()
                             ),
+                            &props.ty,
+                            &want,
                         );
                     }
                     None if !matches!(&props_expr.kind, ExprKind::Object(p) if p.is_empty()) => {
@@ -8529,7 +8627,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     )
                     .help("return JSX, a string, a number or null")
                 })?;
+                let island = matches!(self.static_receiver(callee)?, Some((_, Value::Closure(c), _))
+                    if self.ev_program().modules[c.func.module].react_island);
                 let props = match key {
+                    // An island's key goes on its element, where WordPress's router reads it.
+                    Some(key) if island => format!("\\SpacePress\\Islands::withKey({}, {key})", props.php),
                     // `[props, key][0]` evaluates both in source order and keeps the props.
                     Some(key) => format!("[{}, {key}][0]", props.php),
                     None => props.php,
@@ -8823,7 +8925,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         continue;
                     }
                     let v = self.value(value)?;
-                    let php = if name.eq_ignore_ascii_case("style") {
+                    let php = if name == "children" && !self.jsx_children_prop(&folded_tag, &v.ty, value.span) {
+                        // Evaluated, and left out.
+                        format!("[{}, null][1]", v.php)
+                    } else if name.eq_ignore_ascii_case("style") {
                         self.jsx_style_type(&v.ty, value.span)?;
                         style_of(&v.php, &v.ty)
                     } else {
@@ -8868,7 +8973,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     spread = true;
                     // A spread is narrowed to the keys its type declares, and its `style` to the
                     // properties the style's type declares: extra keys in the data are dropped.
-                    let keys: Vec<String> = fields.keys().map(|k| php_str(k)).collect();
+                    let keys: Vec<String> = fields
+                        .iter()
+                        .filter(|(k, (ty, _))| {
+                            k.as_str() != "children" || self.jsx_children_prop(&folded_tag, ty, value.span)
+                        })
+                        .map(|(k, _)| php_str(k))
+                        .collect();
                     let narrowed = format!(
                         "\\array_intersect_key(({})->p ?? [], \\array_flip([{}]))",
                         v.wrapped(),
@@ -9261,6 +9372,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         self.folded_parts.insert(php.clone(), parts);
         php
+    }
+
+    /// Whether `children` given as a prop (`<code {...props} />`) is the element's content. An element
+    /// that takes only literal text prints none of it, and neither does a value React can't render.
+    fn jsx_children_prop(&self, tag: &str, ty: &Ty, span: Span) -> bool {
+        !RAW_TEXT_TAGS.contains(&tag) && self.jsx_child_type(ty, span).is_ok()
     }
 
     /// One attribute of an intrinsic element, named in the source or set by a closed spread,
@@ -10927,13 +11044,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && (props.ty.is_nullable() && !declared.is_nullable()
                 || !self.argument_constraint(e).is_some_and(|t| assignable(&t, &declared)))
         {
-            return err(
+            return mismatch_err(
                 e.span,
                 format!(
                     "these props are {}, but the template expects {}",
                     props.ty.describe(),
                     declared.describe()
                 ),
+                &props.ty,
+                &declared,
             );
         }
         self.uses("mail", "render", span);
@@ -10979,6 +11098,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "use `abilities.call(\"vendor/name\", input)`",
             );
         }
+        self.kept_refuses(span, "abilities")?;
         if self.fx().db_mode.is_restricted() {
             return err_help(
                 span,
@@ -11058,6 +11178,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// `SpacePress\Wp\Functions::call` with the catalog's fixed arguments appended.
     fn wp_function_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
         let f = crate::wordpress::function(name).expect("only catalog functions are imported");
+        self.kept_refuses(span, &format!("`{name}`"))?;
         if matches!(name, "update_option" | "delete_option" | "wp_insert_post") {
             self.writes(span, "calls a WordPress function that writes");
         }
@@ -11174,6 +11295,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// `x.enqueue(input, { delay, key })` for the job registered as `job`.
     fn enqueue_call(&mut self, job: &str, job_span: Span, args: &[ArrEl], span: Span) -> Result<Out> {
+        self.kept_refuses(span, "a job")?;
         self.uses("jobs", job, job_span);
         self.writes(job_span, "queues a job");
         let Some(spec) = self.schema.jobs.get(job) else {
@@ -11284,13 +11406,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 && (v.ty.is_nullable() && !w.is_nullable()
                     || !self.argument_constraint(x).is_some_and(|t| assignable(&t, w)))
             {
-                return err(
+                return mismatch_err(
                     x.span,
                     format!(
                         "this argument is {}, but the function expects {}",
                         v.ty.describe(),
                         w.describe()
                     ),
+                    &v.ty,
+                    w,
                 );
             }
             if want.is_none() {
@@ -13376,6 +13500,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Err(d);
         }
+        self.kept_refuses(span, "`db`")?;
         let db_mode = self.fx().db_mode;
         if !db_mode.allows_read() {
             return Err(Diag::new(span, "field access rules can't query the database")
@@ -13505,7 +13630,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         }
                         format!("['path' => {}]", v.php)
                     } else {
-                        format!("['where' => {}]", self.filter(table, target, true)?)
+                        format!("['where' => {}]", self.filter(table, target)?)
                     }
                 } else {
                     if let Some(pk) = self.schema.collections[table].primary_key() {
@@ -13784,10 +13909,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         return err(v.span, "`keyset` orders by id; remove `orderBy`");
                     }
                     let direction = self.expr(v)?;
-                    if !assignable(
-                        &direction.ty,
-                        &Ty::union([Ty::StrLit("asc".into()), Ty::StrLit("desc".into())]),
-                    ) {
+                    if !assignable(&direction.ty, &sort_direction()) {
                         return err(v.span, "`keyset` must be \"asc\" or \"desc\"");
                     }
                     self.queried.insert((table.to_string(), "id".to_string()));
@@ -13805,7 +13927,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                     x.wrapped()
                 }
-                "where" => self.filter(table, v, true)?,
+                "where" => self.filter(table, v)?,
                 "orderBy" => self.order_by(table, v)?,
                 "limit" | "offset" => {
                     if k == "limit" && !many {
@@ -13984,12 +14106,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     format!("`orderBy` on `{col}` isn't supported on editor collections"),
                 );
             }
-            match &dir.kind {
-                ExprKind::Str(d) if d == "asc" || d == "desc" => {
-                    parts.push(format!("{} => {}", php_str(col), php_str(d)))
-                }
-                _ => return err(dir.span, "sort direction must be \"asc\" or \"desc\""),
+            let direction = self.expr(dir)?;
+            if !assignable(&direction.ty, &sort_direction()) {
+                return err_help(
+                    dir.span,
+                    format!(
+                        "sort direction must be \"asc\" or \"desc\", not {}",
+                        direction.ty.describe()
+                    ),
+                    "type a variable direction as `\"asc\" | \"desc\"`",
+                );
             }
+            parts.push(format!("{} => {}", php_str(col), direction.wrapped()));
         }
         Ok(format!("[{}]", parts.join(", ")))
     }
@@ -14019,11 +14147,54 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// A `where` filter. Literal objects are checked against the schema; other expressions must be typed objects.
-    fn filter(&mut self, table: &str, e: &Expr, allow_relations: bool) -> Result<String> {
+    fn filter(&mut self, table: &str, e: &Expr) -> Result<String> {
+        let mut strict = false;
+        let php = self.filter_part(table, e, &mut strict)?;
+        // A part takes several shapes, so the parts read before it are held to the same rules.
+        if strict {
+            self.filter_part(table, e, &mut strict)
+        } else {
+            Ok(php)
+        }
+    }
+
+    /// `strict` is set once a part takes several shapes (`open ? { status: "open" } : {}`): then every
+    /// part must be a filter whichever branch runs, and one the compiler can read.
+    fn filter_part(&mut self, table: &str, e: &Expr, strict: &mut bool) -> Result<String> {
         let ExprKind::Object(props) = &e.kind else {
+            if *strict && let ExprKind::Cond(test, yes, no) = &e.kind {
+                let narrow = self.narrowing(test);
+                let test = self.cond(test)?;
+                let yes = self.narrowed(&narrow, true, |this| this.filter_part(table, yes, strict))?;
+                let no = self.narrowed(&narrow, false, |this| this.filter_part(table, no, strict))?;
+                return Ok(format!("({} ? ({yes}) : ({no}))", paren(&test)));
+            }
             let v = self.expr(e)?;
-            if !matches!(v.ty.non_null(), Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)) {
+            let given = v.ty.non_null();
+            let objects = given.all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)));
+            *strict |= objects && matches!(given, Ty::Union(_));
+            if *strict && v.ty.is_nullable() {
+                return err_help(
+                    e.span,
+                    format!("a filter must be an object, not {}", v.ty.describe()),
+                    "choose between whole filters, with `{}` for no filter: `where: on ? { ... } : {}`",
+                );
+            }
+            if !objects {
                 return err(e.span, format!("a filter must be an object, not {}", v.ty.describe()));
+            }
+            if !*strict {
+                return Ok(v.php);
+            }
+            if matches!(e.kind, ExprKind::Cond(..)) {
+                return self.filter_part(table, e, strict);
+            }
+            if !given.all(|shape| self.plain_filter(table, shape)) {
+                return err_help(
+                    e.span,
+                    "a filter that takes several shapes can only compare columns with values of their type when it isn't written inline",
+                    "write it inline: `where: on ? { ... } : {}`",
+                );
             }
             return Ok(v.php);
         };
@@ -14042,11 +14213,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         let ArrEl::Item(x) = it else {
                             return err(v.span, "spread isn't supported here");
                         };
-                        subs.push(self.filter(table, x, allow_relations)?);
+                        subs.push(self.filter_part(table, x, strict)?);
                     }
                     format!("[{}]", subs.join(", "))
                 }
-                "NOT" => self.filter(table, v, allow_relations)?,
+                "NOT" => self.filter_part(table, v, strict)?,
                 name => {
                     let c = &self.schema.collections[table];
                     // A `ref()` field is both the id column and the relation: an object of other
@@ -14058,11 +14229,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         let col = col.clone();
                         let editor = c.editor;
                         self.queried.insert((table.to_string(), name.to_string()));
-                        self.field_filter(&col, v, editor)?
+                        self.field_filter(&col, v, editor, *strict)?
                     } else if c.relations.contains_key(name) {
-                        if !allow_relations {
-                            return err(v.span, "relation filters only work in findMany/findFirst");
-                        }
                         let target = c.relations[name].collection.clone();
                         let key = self.schema.collections[&target].key.clone();
                         self.uses("read", key, v.span);
@@ -14073,7 +14241,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         });
                         match &v.kind {
                             ExprKind::Bool(true) => "true".to_string(),
-                            _ => self.filter(&target, v, true)?,
+                            _ => self.filter_part(&target, v, strict)?,
                         }
                     } else {
                         let mut d = Diag::new(v.span, format!("\"{table}\" has no column or relation `{name}`"));
@@ -14090,8 +14258,40 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(format!("[{}]", parts.join(", ")))
     }
 
+    /// Whether a filter of type `shape` only compares scalar columns with values of their type: no
+    /// relation, `AND`, `OR` or `NOT`, whose reads and operands the compiler checks where they are written.
+    fn plain_filter(&self, table: &str, shape: &Ty) -> bool {
+        let (Ty::Obj(fields) | Ty::ObjLiteral(fields)) = shape else {
+            return false;
+        };
+        let columns = &self.schema.collections[table].columns;
+        fields.iter().all(|(name, (ty, optional))| {
+            let Some(col) = columns.get(name) else { return false };
+            // A variable's `"open"` is a string; the runtime compares an enum column with any.
+            let value = Some(col_value_ty(col)).filter(|ty| !ty.is_str()).unwrap_or(Ty::Str);
+            let compares = |op: &str, ty: &Ty| match op {
+                "eq" | "ne" => assignable(ty, &value.clone().nullable()),
+                "gt" | "gte" | "lt" | "lte" => assignable(ty, &value),
+                "in" | "notIn" => assignable(ty, &Ty::Array(Box::new(value.clone()))),
+                "isNull" | "isNotNull" => ty.is_bool(),
+                _ => false,
+            };
+            !*optional
+                && !col.derived
+                && !col.ty.is_json_kind()
+                && !col.ty.is_list_kind()
+                && ty.all(|t| match t {
+                    Ty::Obj(ops) | Ty::ObjLiteral(ops) => {
+                        !ops.is_empty() && ops.iter().all(|(op, (ty, optional))| !optional && compares(op, ty))
+                    }
+                    t => compares("eq", t),
+                })
+        })
+    }
+
     /// `editor`: the collection is post-backed on WordPress (§3.5.1 limits what can be filtered).
-    fn field_filter(&mut self, col: &crate::schema::Column, e: &Expr, editor: bool) -> Result<String> {
+    /// `strict`: see [`Self::filter_part`].
+    fn field_filter(&mut self, col: &crate::schema::Column, e: &Expr, editor: bool, strict: bool) -> Result<String> {
         let spread_meta = |op: &str, span: Span| -> Result<()> {
             if editor && col.ty.is_structured() {
                 return err_help(
@@ -14149,6 +14349,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let ExprKind::Object(props) = &e.kind else {
             unreachable!("non-objects are whole values")
         };
+        if strict && props.is_empty() {
+            return err(e.span, format!("the filter on `{}` has no operator", col.name));
+        }
         let mut parts = Vec::new();
         for p in props {
             let Prop::KV(PropKey::Static(op), v) = p else {
@@ -14217,11 +14420,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 "in" | "notIn" => {
                     let x = self.expr(v)?;
-                    if !matches!(
-                        x.ty.non_null(),
-                        Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_)
-                    ) {
-                        return err(v.span, format!("`{op}` takes an array"));
+                    let missing = match x.ty.non_null() {
+                        Ty::Array(item) | Ty::NonEmptyArray(item) => item.is_nullable(),
+                        Ty::Tuple(items) | Ty::ArrayLiteral(items) => items.iter().any(Ty::is_nullable),
+                        _ => return err(v.span, format!("`{op}` takes an array")),
+                    };
+                    if strict && (missing || x.ty.is_nullable()) {
+                        return err(
+                            v.span,
+                            format!("`{op}` takes an array of values, not {}", x.ty.describe()),
+                        );
                     }
                     x.php
                 }
@@ -14236,7 +14444,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     ExprKind::Bool(true) => "true".into(),
                     _ => return err(v.span, format!("`{op}` takes `true`")),
                 },
-                "NOT" => self.field_filter(col, v, editor)?,
+                "NOT" => self.field_filter(col, v, editor, strict)?,
                 "OR" | "AND" => {
                     let ExprKind::Array(items) = &v.kind else {
                         return err(v.span, format!("`{op}` takes an array"));
@@ -14246,7 +14454,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         let ArrEl::Item(x) = it else {
                             return err(v.span, "spread isn't supported here");
                         };
-                        subs.push(self.field_filter(col, x, editor)?);
+                        subs.push(self.field_filter(col, x, editor, strict)?);
                     }
                     format!("[{}]", subs.join(", "))
                 }
@@ -14290,6 +14498,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Err(d);
         }
+        self.kept_refuses(span, "private files")?;
         if self.fx().db_mode.is_restricted() {
             return Err(Diag::new(
                 span,
@@ -14571,6 +14780,25 @@ pub(super) fn static_host(e: &Expr, is_builtin_url: impl FnOnce(&Expr) -> bool) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mismatch_names_no_field_when_a_record_could_take_the_value() {
+        use super::{Ty, mismatch};
+        let object = |fields: &[(&str, Ty)]| {
+            Ty::Obj(
+                fields
+                    .iter()
+                    .map(|(k, t)| ((*k).to_string(), (t.clone(), false)))
+                    .collect(),
+            )
+        };
+        let id = object(&[("id", Ty::Num)]);
+        let have = object(&[("data", object(&[("id", Ty::Str), ("label", Ty::Num)]))]);
+        let help = |data: Ty| mismatch(&have, &object(&[("data", data)]), "", 0).unwrap();
+        assert!(help(id.clone()).starts_with("`data.id` is"), "{}", help(id.clone()));
+        let either = help(Ty::union([id, Ty::Map(Box::new(Ty::Str))]));
+        assert!(either.starts_with("`data` is"), "{either}");
+    }
+
     use super::{Compiler, static_host};
     use crate::diag::{Diag, Span};
     use crate::ir::{ArrEl, Expr, ExprKind};
@@ -15582,6 +15810,10 @@ thread_local! {
     static REC_ASSUMED: std::cell::RefCell<Vec<(Ty, Ty)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn sort_direction() -> Ty {
+    Ty::union([Ty::StrLit("asc".into()), Ty::StrLit("desc".into())])
+}
+
 /// Is a value of type `a` usable where `b` is expected?
 pub fn assignable(a: &Ty, b: &Ty) -> bool {
     if a == b || *b == Ty::Unknown || *b == Ty::Dynamic || *a == Ty::Never {
@@ -15680,6 +15912,81 @@ pub fn assignable(a: &Ty, b: &Ty) -> bool {
         }
         _ => false,
     }
+}
+
+/// A refused value: `message` shows both types shortened, so the help names the field that differs.
+fn mismatch_err<T>(span: Span, message: String, have: &Ty, want: &Ty) -> Result<T> {
+    let diag = Diag::new(span, message);
+    Err(match mismatch(have, want, "", 0) {
+        Some(field) => diag.help(field),
+        None => diag,
+    })
+}
+
+/// The first field below `path` that keeps `have` from being assignable to `want`, with both of its
+/// types. `None` when the two differ as a whole, which the message already says.
+fn mismatch(have: &Ty, want: &Ty, path: &str, depth: usize) -> Option<String> {
+    // A recursive type unfolds without end.
+    const MAX_DEPTH: usize = 16;
+    let (a, b) = (have.unfold(), want.unfold());
+    let is_shape = |t: &Ty| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Array(_) | Ty::ArrayLiteral(_));
+    // The member of a union at fault: the only object or list, once null and undefined agree. A
+    // `Record` beside it could take the value after another change.
+    let member = |t: &Ty, other: &Ty| match t {
+        Ty::Union(items) if items.iter().any(|i| matches!(i, Ty::Map(_))) => None,
+        Ty::Union(items) => {
+            let mut shapes = items.iter().filter(|i| is_shape(i));
+            let shape = shapes.next().filter(|_| shapes.next().is_none())?;
+            let rest_fits = items.iter().filter(|i| !is_shape(i)).all(|i| assignable(i, other));
+            rest_fits.then(|| shape.clone())
+        }
+        t => is_shape(t).then(|| t.clone()),
+    };
+    if depth < MAX_DEPTH
+        && let (Some(a), Some(b)) = (member(&a, &b), member(&b, &Ty::Unknown))
+    {
+        let field = |key: &str| {
+            if path.is_empty() {
+                key.to_string()
+            } else {
+                format!("{path}.{key}")
+            }
+        };
+        match (&a, &b) {
+            (Ty::Array(x), Ty::Array(y)) => return mismatch(x, y, &format!("{path}[]"), depth + 1),
+            (Ty::ArrayLiteral(xs), Ty::Array(y)) => {
+                if let Some(i) = xs.iter().position(|x| !assignable(x, y)) {
+                    return mismatch(&xs[i], y, &format!("{path}[{i}]"), depth + 1);
+                }
+            }
+            (Ty::Obj(fields) | Ty::ObjLiteral(fields), Ty::Obj(need) | Ty::ObjLiteral(need)) => {
+                for (key, (ty, optional)) in need {
+                    let Some((given, may_miss)) = fields.get(key) else {
+                        if *optional {
+                            continue;
+                        }
+                        return Some(format!("`{}` is missing: it expects {}", field(key), ty.describe()));
+                    };
+                    if *may_miss && !*optional {
+                        return Some(format!("`{}` may be missing: it expects {}", field(key), ty.describe()));
+                    }
+                    let accepts = if *optional {
+                        Ty::union([ty.clone(), Ty::Undefined])
+                    } else {
+                        ty.clone()
+                    };
+                    if !assignable(given, &accepts) {
+                        return mismatch(given, &accepts, &field(key), depth + 1);
+                    }
+                }
+                if let (Ty::ObjLiteral(_), Some(extra)) = (&a, fields.keys().find(|k| !need.contains_key(*k))) {
+                    return Some(format!("`{}` isn't a field it takes", field(extra)));
+                }
+            }
+            _ => {}
+        }
+    }
+    (!path.is_empty()).then(|| format!("`{path}` is {}, but it expects {}", have.describe(), want.describe()))
 }
 
 /// URL's writable accessors (`origin` and `searchParams` are read-only).

@@ -20,7 +20,7 @@ npm run dev
 
 `npm run dev` compiles your TypeScript to WordPress PHP plugins, boots a local WordPress + SQLite site via WordPress Studio, and rebuilds on save. Open the printed URL for the site and `/wp-admin/new/` for SpacePress Admin.
 
-- **Existing React apps:** From the next release, `npx create-spacepress@latest --import` converts a Next.js or TanStack Start app in place.
+- **Existing React apps:** From 1.1.0, `npx create-spacepress@latest --import` converts a Next.js or TanStack Start app in place.
 - **Zero-config Markdown:** A folder of `.md` files builds with `spacepress build` without `spacepress.config.ts` or `package.json`.
 - **Coding agents:** `create-spacepress` generates `AGENTS.md`, `.mcp.json`, and agent skills automatically. Run `spacepress mcp` for version-matched docs and live checks, or point any agent at [`spacepress.dev/llms.txt`](https://spacepress.dev/llms.txt).
 

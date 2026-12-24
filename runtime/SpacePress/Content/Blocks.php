@@ -402,7 +402,7 @@ final class Blocks {
 		if ( is_string( $spec['reactIsland'] ?? null ) ) {
 			\SpacePress\Islands::useReactIsland( $spec['reactIsland'] );
 			if ( ! self::previewing() && self::is_saved_react_island( $content, $spec['reactIsland'] ) ) {
-				return $content;
+				return \SpacePress\Islands::keyed( $content, $spec['reactIsland'] );
 			}
 		}
 		$plugin   = Runtime::plugin();

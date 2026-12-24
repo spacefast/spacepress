@@ -22,7 +22,7 @@ final class Live {
 		return self::$depth > 0;
 	}
 
-	/** @var ?array{id: string, html: ?string, reads: array, unseen: bool, found: bool} the region the endpoint asked for */
+	/** @var ?array{id: string, html: ?string, reads: array, unseen: bool, found: bool, extra: array<string, true>, mark: string} the region the endpoint asked for */
 	private static ?array $capture = null;
 
 	/** @var ?array{regions: array<string, array{string, string}>, notices: array<string, true>} */
@@ -55,6 +55,7 @@ final class Live {
 			if ( self::$capture['id'] === $id ) {
 				self::$capture['html']  = $html;
 				self::$capture['found'] = true;
+				$html                  .= self::$capture['mark'];
 			}
 		} elseif ( null !== self::$page ) {
 			// Later parts of the route can record dependencies (e.g. the comments notice).
@@ -115,6 +116,18 @@ final class Live {
 		}
 	}
 
+	/** {@see \SpacePress\Islands::apart()} */
+	public static function apart( \Closure $render ): mixed {
+		$was           = array( self::$rendered, self::$page, self::$capture );
+		self::$page    = null;
+		self::$capture = null;
+		try {
+			return $render();
+		} finally {
+			[self::$rendered, self::$page, self::$capture] = $was;
+		}
+	}
+
 	/** Whether this render placed any `<Live>` region: the page loads the browser module. */
 	public static function used(): bool {
 		return array() !== self::$rendered;
@@ -125,17 +138,6 @@ final class Live {
 		if ( null !== self::$capture ) {
 			self::$capture['html']  = null;
 			self::$capture['found'] = false;
-		}
-	}
-
-	/** Runs $render as part of the request, but not of the active {@see capture()}: its regions render too. */
-	public static function apart( \Closure $render ): void {
-		$capture       = self::$capture;
-		self::$capture = null;
-		try {
-			$render();
-		} finally {
-			self::$capture = $capture;
 		}
 	}
 
@@ -190,8 +192,9 @@ final class Live {
 	}
 
 	/**
-	 * Runs $render (one render of a whole page) and returns what region $id rendered within it:
-	 * its HTML, its own reads, whether it read anything unseen, and whether the page has it at all.
+	 * Runs $render (one render of a whole page, returning its HTML) and returns what region $id
+	 * rendered within it: its HTML, its own reads, whether it read anything unseen, and whether the
+	 * page shows it at all. A layout can render a region and leave it out.
 	 *
 	 * @return array{html: ?string, reads: array, unseen: bool, found: bool}
 	 */
@@ -204,16 +207,24 @@ final class Live {
 			'unseen' => false,
 			'found'  => false,
 			'extra'  => array(),
+			'mark'   => '<!--' . bin2hex( random_bytes( 16 ) ) . '-->',
 		);
 		try {
 			// The whole route's reads, not the region's alone: a page reads data above its `<Live>`
 			// and passes it in (`const all = await notes.list(); <Live>{all.map(…)}</Live>`), and
 			// those reads happen before the region renders. Counting more kinds than the region
 			// shows only makes it re-render more often, never less safely.
-			Reads::during( $render, $reads );
+			$body                   = Reads::during( $render, $reads );
 			self::$capture['reads'] = $reads;
+			self::$capture['found'] = str_contains( $body, self::$capture['mark'] );
 
-			return array_diff_key( self::$capture, array( 'id' => true ) );
+			return array_diff_key(
+				self::$capture,
+				array(
+					'id'   => true,
+					'mark' => true,
+				)
+			);
 		} finally {
 			self::$capture = $previous;
 		}

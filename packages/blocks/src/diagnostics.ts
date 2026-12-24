@@ -46,7 +46,7 @@ export function formatDiagnostic(diagnostic: Diagnostic, relativeTo?: string): s
   return `${where}${diagnostic.code}: ${diagnostic.message}${hint}${usedAt}`;
 }
 
-export function formatLocation(loc: SourceLocation, relativeTo?: string): string {
+function formatLocation(loc: SourceLocation, relativeTo?: string): string {
   return `${displayPath(loc.file, relativeTo)}:${loc.line}:${loc.column}`;
 }
 

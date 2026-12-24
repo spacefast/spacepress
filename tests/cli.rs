@@ -538,6 +538,81 @@ fn push_names_the_php_a_server_lacks_before_it_changes_anything() {
 }
 
 #[test]
+fn a_push_warns_before_an_older_site_loses_its_theme() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let work = tempfile::tempdir().unwrap();
+    let (config, project) = (work.path().join("config"), work.path().join("project"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("spacepress.config.ts"), CONFIG).unwrap();
+    let warned = |plugin: &str, live: serde_json::Value| {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        std::fs::write(
+            config.join("sites.json"),
+            serde_json::json!({ "sites": { &site: {
+                "rest": format!("{site}/wp-json"), "user": "alice", "password": "abcd efgh ijkl mnop"
+            } } })
+            .to_string(),
+        )
+        .unwrap();
+        // A plugin that can't take a dry run without changing the site ends the command early.
+        let answer = serde_json::json!({
+            "protocol": 1, "plugin": plugin, "pluginHash": "older", "php": "8.5.2", "wordpress": "7.2.1",
+            "server": [], "live": live
+        })
+        .to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        });
+        let out = first()
+            .args(["push", "--site", &site, "--dry-run"])
+            .current_dir(&project)
+            .env("SP_CONFIG_DIR", &config)
+            .env_remove("SP_APP_PASSWORD")
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stderr).contains("no longer uses its WordPress theme")
+    };
+    let made_with = |version: &str| serde_json::json!({ "build": "b".repeat(64), "compiler": version });
+    assert!(
+        !warned("1.0.1", made_with("1.0.1")),
+        "an app without pages keeps the theme"
+    );
+    std::fs::create_dir_all(project.join("sp/app")).unwrap();
+    assert!(warned("1.0.1", made_with("1.0.1")));
+    assert!(
+        warned("1.1.0", made_with("1.0.1")),
+        "an earlier push updated the plugin and then failed"
+    );
+    assert!(
+        warned("1.0.1", serde_json::json!({ "build": "b".repeat(64) })),
+        "no version sent"
+    );
+    assert!(
+        !warned("1.0.1", serde_json::json!({ "build": null })),
+        "nothing is live"
+    );
+    for version in ["1.1.0", "1.1.0-rc.1"] {
+        assert!(
+            !warned(version, made_with(version)),
+            "the theme is gone already: {version}"
+        );
+    }
+}
+
+#[test]
 fn logout_revokes_remote_application_password_before_forgetting_local_credential() {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;

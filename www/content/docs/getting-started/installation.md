@@ -184,6 +184,7 @@ npx spacepress build
 
 Compare the installed version with the [release notes](/changelog). If your CLI has no `generate` command, check which version npm installed. Review the package lock, agent instructions, [migration files and plugin locks](/docs/getting-started/project-structure#what-to-commit) before committing. A build writes files locally. It leaves the running site unchanged.
 
+- If the app has pages in `sp/app/`, move your theme's header, footer and styles into [`layout.tsx`](/docs/core/pages-and-islands#share-a-layout-with-gutenberg) and CSS before you deploy. From 1.1.0, the WordPress theme, its templates, the Site Editor and `sp/theme.json` no longer apply to such a site. The build stops if a page or layout exports a `template` other than `"blank"`, or imports `<TemplatePart>`. It doesn't stop for a page that used the theme's header and footer by default. `spacepress push` prints a warning first, but doesn't wait for an answer.
 - Move public site identity from a legacy global into [`meta`](/docs/core/schema-and-storage#site-settings).
 - Check for [missing related records](/docs/integrations/astro-and-clients#filtered-relations) before using their fields in a browser client.
 - If editors changed a page in WordPress, [review those edits](/docs/integrations/markdown-sync#pull-page-edits) before publishing.

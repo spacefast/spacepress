@@ -308,10 +308,9 @@ final class Listings {
 		$key    = serialize( array( $kind, $alias, $filter ) );
 		if ( ! isset( self::$compiled[ $key ] ) ) {
 			$db  = $plugin->db();
-			$sql = Reads::during( static fn (): array => $db->current( static fn (): array => Sql::clauses( $plugin->schema, $db->store(), $kind, $alias, array(), '', array( $filter ), null, false ) ), $reads, $also );
-			// Its aliases are numbered through the request. WordPress caches a list by its SQL, which
-			// has to be the same on every page; each alias stays inside its own subquery.
-			$sql                    = array_map( static fn ( mixed $part ): mixed => is_string( $part ) ? preg_replace( '/\bsp_q\d+_/', 'sp_l_', $part ) : $part, $sql );
+			// WordPress caches a list by its SQL, which has to be the same on every page: so are its aliases.
+			// Each stays inside its own subquery.
+			$sql                    = Reads::during( static fn (): array => $db->current( static fn (): array => Sql::clauses( $plugin->schema, $db->store(), $kind, $alias, array(), '', array( $filter ), null, false, 'sp_l_' ) ), $reads, $also );
 			self::$compiled[ $key ] = array( KindUrls::scoped( $type, $sql, $plugin->connection(), $alias ), $reads, $also );
 		}
 

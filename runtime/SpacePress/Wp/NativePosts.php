@@ -83,23 +83,29 @@ final class NativePosts {
 				$object->show_in_abilities     = false;
 			}
 		}
-		$kind = self::kind( $schema );
-		if ( null === $kind ) {
+		$native = array();
+		foreach ( $schema->collections() as $name => $spec ) {
+			if ( ( $spec['native'] ?? false ) && is_string( $spec['wp']['postType'] ?? null ) ) {
+				$native[ (string) $name ] = $spec['wp']['postType'];
+			}
+		}
+		if ( array() === $native ) {
 			return;
 		}
 		// A write through SpacePress's pipeline (its API, an action's `posts.update`) needs what core's
-		// own screens need: the app's rule runs after this and can only narrow it.
+		// own screens need for that post type: the app's rule runs after this and can only narrow it.
 		\SpacePress\Extensions::onWrite(
-			static function ( string $op, string $collection, array &$data, ?array $existing, ?\SpacePress\Viewer $viewer ) use ( $kind ): void {
-				if ( $collection !== $kind || null === $viewer ) {
+			static function ( string $op, string $collection, array &$data, ?array $existing, ?\SpacePress\Viewer $viewer ) use ( $native ): void {
+				if ( ! isset( $native[ $collection ] ) || null === $viewer ) {
 					return;
 				}
+				$can        = get_post_type_object( $native[ $collection ] )->cap;
 				$user       = (int) ( $viewer->user['id'] ?? 0 );
 				$id         = (int) ( $existing['id'] ?? 0 );
 				$publishing = ( $data['status'] ?? null ) === 'published' || ( $data['status'] ?? null ) === 'scheduled'
 				|| ( 'create' === $op && ! array_key_exists( 'status', $data ) );
 				$allowed    = match ( $op ) {
-					'create' => user_can( $user, 'edit_posts' ) && ( ! $publishing || user_can( $user, 'publish_posts' ) ),
+					'create' => user_can( $user, $can->edit_posts ) && ( ! $publishing || user_can( $user, $can->publish_posts ) ),
 					'update' => user_can( $user, 'edit_post', $id ) && ( ! $publishing || ( $existing['status'] ?? null ) === 'published' || user_can( $user, 'publish_post', $id ) ),
 					'delete' => user_can( $user, 'delete_post', $id ),
 					default => true,
@@ -109,6 +115,9 @@ final class NativePosts {
 				}
 			}
 		);
+		if ( null === self::kind( $schema ) ) {
+			return;
+		}
 		add_filter(
 			'wp_sitemaps_post_types',
 			static function ( array $types ): array {

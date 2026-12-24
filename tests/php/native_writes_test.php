@@ -1,0 +1,77 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Writes to WordPress's own posts and pages through SpacePress's API and its actions, where the app's
+ * rules let every signed-in user write: each still needs WordPress's capabilities for that post type,
+ * whichever of the two the app extends, in whatever order (tests/compiler.rs
+ * `native_writes_need_wordpress_capabilities` builds the apps).
+ *
+ *   php tests/php/native_writes_test.php <wp-content dir> [report]
+ */
+
+require __DIR__ . '/wp.php';
+require __DIR__ . '/harness.php';
+
+$site  = wpSite( 'native-writes', array( 'wpContent' => $argv[1], 'users' => array( 'sub' => 'subscriber', 'au' => 'author', 'ed' => 'editor' ) ) );
+$types = array_intersect_key( array( 'pages' => 'page', 'posts' => 'post' ), $site->plugin()->schema->collections() );
+$count = static fn ( string $type ): int => (int) $site->scalar( "SELECT COUNT(*) FROM {prefix}posts WHERE post_type = ? AND post_status IN ('draft','publish')", array( $type ) );
+$seen  = array();
+foreach ( $types as $kind => $type ) {
+	foreach ( array( 'sub', 'au', 'ed' ) as $who ) {
+		$make = static function ( string $status, bool $own ) use ( $site, $type, $who ): int {
+			wp_set_current_user( 1 );
+			$id = wp_insert_post( array( 'post_type' => $type, 'post_title' => 'Before', 'post_status' => $status, 'post_author' => $own ? $site->userId( $who ) : 1 ) );
+			wp_set_current_user( 0 );
+			return $id;
+		};
+		// Each write, and whether it left a trace.
+		$create = static function ( string $path, array $body ) use ( $site, $count, $type, $who ): bool {
+			$before = $count( $type );
+			$site->call( 'POST', $path, $body, $who );
+			return $count( $type ) > $before;
+		};
+		$change = static function ( string $method, int $id, ?array $body ) use ( $site, $kind, $who ): bool {
+			$before = array( get_post( $id )->post_title, get_post_status( $id ) );
+			$site->call( $method, "/$kind/$id", $body, $who );
+			clean_post_cache( $id );
+			return array( get_post( $id )?->post_title, get_post_status( $id ) ) !== $before;
+		};
+		$seen[ $kind ][ $who ] = array_keys(
+			array_filter(
+				array(
+					'draft'          => $create( "/$kind", array( 'title' => 'New', 'status' => 'draft' ) ),
+					'create'         => $create( "/$kind", array( 'title' => 'New' ) ),
+					'create public'  => $create( "/$kind", array( 'title' => 'New', 'status' => 'published' ) ),
+					'action'         => $create( '/actions/add' . ucfirst( $type ), array( 'title' => 'New' ) ),
+					'update own'     => $change( 'PATCH', $make( 'draft', true ), array( 'title' => 'After' ) ),
+					'publish own'    => $change( 'PATCH', $make( 'draft', true ), array( 'status' => 'published' ) ),
+					'delete own'     => $change( 'DELETE', $make( 'publish', true ), null ),
+					'update other'   => $change( 'PATCH', $make( 'publish', false ), array( 'title' => 'After' ) ),
+					'publish other'  => $change( 'PATCH', $make( 'draft', false ), array( 'status' => 'published' ) ),
+					'delete other'   => $change( 'DELETE', $make( 'publish', false ), null ),
+				)
+			)
+		);
+	}
+}
+if ( isset( $argv[2] ) ) {
+	foreach ( $seen as $kind => $by ) {
+		foreach ( $by as $who => $could ) {
+			echo "$kind $who: ", implode( ', ', $could ) ?: '-', "\n";
+		}
+	}
+	exit;
+}
+$every = array( 'draft', 'create', 'create public', 'action', 'update own', 'publish own', 'delete own', 'update other', 'publish other', 'delete other' );
+foreach ( $types as $kind => $type ) {
+	eq( "a subscriber writes no $kind", $seen[ $kind ]['sub'], array() );
+	eq( "an author writes what WordPress lets them of $kind", $seen[ $kind ]['au'], 'post' === $type ? array_slice( $every, 0, 7 ) : array() );
+	eq( "an editor writes $kind", $seen[ $kind ]['ed'], $every );
+}
+// The app's own code, with no user, is trusted.
+$id = \SpacePress\db()->insert( array_key_first( $types ), array( 'title' => 'By the app', 'status' => 'published' ), true )[0]['id'];
+eq( 'code without a user writes', get_post_status( $id ), 'publish' );
+
+finish( 'native writes' );

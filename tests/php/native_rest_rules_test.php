@@ -321,7 +321,7 @@ foreach ( $refused as $who ) {
 	if ( '' !== $who ) {
 		wp_set_current_user( $site->userId( $who ) );
 		$found = wp_get_ability( 'core/users-query' )->execute( array( 'where' => array( 'ids' => array( $ghost ) ) ) );
-		eq( "$who doesn't find them through the users ability", is_array( $found ) ? $found['users'] : $found, array() );
+		eq( "$who doesn't find them through the users ability", is_array( $found ) ? $found['items'] : $found, array() );
 		wp_set_current_user( 0 );
 	}
 }

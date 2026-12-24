@@ -70,7 +70,7 @@ export const releases: Release[] = [
       {
         topic: "Crypto",
         href: "/docs/reference/language-support#node-crypto-keys",
-        text: "`node:crypto` and Web Crypto now follow Node in four more places. `createHmac()` uses its `encoding` option. If your app passes a text key with an encoding such as `hex`, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. `crypto.subtle.importKey()` refuses a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. A private key can now be exported encrypted, with a `cipher` such as `aes-256-cbc` and a `passphrase`. Everything else you encrypted or signed before still opens and verifies.",
+        text: "`node:crypto` and Web Crypto now follow Node in four more places. `createHmac()` uses its `encoding` option. If your app passes a text key with an encoding such as `hex`, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. `crypto.subtle.importKey()` refuses a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. A private key can now be exported encrypted, with a `cipher` such as `aes-256-cbc` and a `passphrase`. A `passphrase` without a `cipher` is an error. Before, the key came out unencrypted. Everything else you encrypted or signed before still opens and verifies.",
       },
       {
         topic: "Search",

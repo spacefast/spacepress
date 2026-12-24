@@ -2245,7 +2245,11 @@ fn prerender_and_static_params_reach_the_route_table() {
     );
     write(
         "sp/app/page.tsx",
-        "export default function P() { return <p>Editable home</p>; }\n",
+        "export const editable = true;\nexport default function P() { return <p>Editable home</p>; }\n",
+    );
+    write(
+        "sp/app/terms/page.tsx",
+        "export default function P() { return <p>Terms</p>; }\n",
     );
     write(
         "sp/app/about/page.tsx",
@@ -2271,6 +2275,8 @@ fn prerender_and_static_params_reach_the_route_table() {
             .to_string()
     };
     assert!(!route("/").contains("'prerender'"), "{}", route("/"));
+    // Without the opt-in nobody can edit the page, so it is prebuilt without being asked.
+    assert!(route("terms").contains("'prerender' => true"), "{}", route("terms"));
     assert!(route("about").contains("'prerender' => true"));
     assert!(route("notes/[slug]").contains("'prerender' => true"));
     assert!(route("tags/[tag]").contains("'prerender' => true"));

@@ -704,6 +704,21 @@ $auto  = get_post( $rest( 'POST', "sp-tsx-pages/$faq/autosaves", array( 'content
 eq( 'An autosave keeps text that looks like a tag', array( parse_blocks( $auto->post_content )[0]['attrs'][ $hero_tag ], parse_blocks( $auto->post_excerpt )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'] ), array( 'Use <Hero> now', $tags ) );
 wp_restore_post_revision( $auto->ID );
 eq( 'And so does the page once it is restored', array( ...$kept(), $live( $q, 'text_1' ), EditableTsx::text( $route( '/faq/' ), $title, '' ) ), array( 'Use <Hero> now', 'Press <Enter> key', $tags, 'Autosaved title' ) );
+// A table without room for emoji: core encodes them before the text is put back.
+$site->actAs( 'admin' );
+remove_filter( 'map_meta_cap', $strict, 10 );
+kses_init();
+$emoji = "Page <one> \u{1f600}";
+$page_save( $faq, $read( $faq ), array( $title => $emoji ) );
+wp_set_current_user( $editor );
+add_filter( 'map_meta_cap', $strict, 10, 2 );
+kses_init();
+$old = static fn (): string => 'utf8mb3';
+$raw = get_post( $faq )->post_content;
+add_filter( 'pre_get_col_charset', $old );
+$put = ( new ReflectionMethod( EditableTsx::class, 'unfiltered' ) )->invoke( $self, get_post( $faq ), 'post_content', array( 'post_content' => wp_slash( wp_encode_emoji( str_replace( '\u003cone\u003e', '', $raw ) ) ) ), array( 'post_content' => wp_slash( $raw ) ) );
+remove_filter( 'pre_get_col_charset', $old );
+check( 'Text that is put back holds no emoji that its table cannot', str_contains( $raw, "\u{1f600}" ) && str_contains( $put, '\u003cone\u003e' ) && ! str_contains( $put, "\u{1f600}" ), $put );
 $guess = static function ( string $text ) use ( $q, $faq ): string {
 	$id = wp_create_post_autosave( wp_slash( array( 'post_ID' => $faq, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_excerpt' => '', 'post_content' => get_comment_delimited_block_content( 'sp-tsx/text', array( '_spFiles' => array( $q => array( 'texts' => array( 'text_1' => $text ) ) ) ), '' ) ) ) );
 	return parse_blocks( get_post( $id )->post_content )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'];

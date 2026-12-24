@@ -7944,6 +7944,66 @@ fn language_construct_type_rules() {
     }
 }
 
+/// `perRequest()`: made when first read, once per request, from what that request's process sees.
+#[test]
+fn per_request_values_are_made_once_in_each_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_app(
+        &tmp.path().join("sp/values.ts"),
+        r#"
+import { perRequest } from 'spacepress/app';
+export const origin = perRequest(() => process.env.PROBE_ORIGIN || 'https://site.example');
+export const missing: string | null = perRequest(() => null);
+export const items = perRequest(() => ['b', 'a'].map((key) => ({ key, order: Math.random() })).sort((x, y) => x.key.localeCompare(y.key)));
+export const keys = perRequest(() => items.map((item) => item.key));
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"
+import { defineConfig, mutation } from 'spacepress';
+import { items, keys, missing, origin } from './sp/values';
+export const read = mutation({}, () => ({ origin, missing, keys, orders: items.map((item) => item.order) }));
+export default defineConfig({ name: 'per-request' });
+"#,
+    )
+    .unwrap();
+    let content = build_wp(tmp.path());
+    let runtime = content.join("plugins/spacepress-runtime/sp/bootstrap.php");
+    let app = content.join("plugins/spacepress-app-per-request/sp/app");
+    let request = |origin: &str| {
+        let mut command = php_command(
+            r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$fn = '\\SpacePressApp\\' . $schema['actions']['read']['handler'];
+echo \SpacePress\Js::jsonStringify([$fn(new \SpacePress\JsObject()), $fn(new \SpacePress\JsObject())]);
+"#,
+            &[&runtime, &app],
+        );
+        command.env("PROBE_ORIGIN", origin);
+        php_json(&mut command)
+    };
+    let first = request("https://one.example");
+    let second = request("");
+    assert_eq!(first[0], first[1], "one request reads one value");
+    assert_ne!(first[0]["orders"], second[0]["orders"], "another request makes its own");
+    assert_eq!(first[0]["origin"], "https://one.example");
+    assert_eq!(second[0]["origin"], "https://site.example");
+    assert_eq!(first[0]["keys"], json!(["a", "b"]));
+    assert_eq!(first[0]["missing"], Value::Null);
+
+    let report = refused(
+        "import { defineConfig } from 'spacepress'; import { perRequest } from 'spacepress/app'; const later = perRequest(async () => 1); export default defineConfig({ name: String(later) });",
+    );
+    assert_eq!(
+        report["diagnostics"][0]["message"],
+        "perRequest() takes one function without parameters"
+    );
+}
+
 #[test]
 fn imported_javascript_module_bindings_are_request_local() {
     let tmp = tempfile::tempdir().unwrap();

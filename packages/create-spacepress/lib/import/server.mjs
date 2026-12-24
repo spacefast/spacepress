@@ -7,7 +7,8 @@ import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, pa
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
-import { declared, liveNames, uses } from './scope.mjs';
+import { declared, liveNames, units, uses } from './scope.mjs';
+import { Loads } from './load.mjs';
 import { atLoad, environment, mayMatter } from './serverjs.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { mdxComponent } from './mdx.mjs';
@@ -249,7 +250,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   const { text, program } = module;
   const edits = new Edits(text);
   const where = (node) => `${file}:${line(text, node.start)}`;
-  const block = (node, reason) => plan.block(where(node), reason);
+  const values = project.loads ??= new Loads(project);
+  const block = (node, reason) => { if (reason !== LOADS || !values.of(file, node)) plan.block(where(node), reason); };
   // Rendering the whole component in the browser would also solve this one.
   const blockHere = (node, reason) => { plan.browserFixes.set(`${where(node)} ${reason}`, file); block(node, reason); };
   const app = new Set();
@@ -267,7 +269,9 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   function importLocal(target) { return relativeImport(out, serverModule(plan, target)); }
 
   prepare?.(edits, module, api);
-  const loads = (name, own) => [...new Set([...effects(own, name === file ? api.except : undefined), ...atLoad(own).filter((unit) => unit !== api.except && !(api.except && unit.start >= api.except.start && unit.end <= api.except.end) && mayMatter(project, name, unit))])];
+  // Reading on from a variable that isn't set throws, without a call.
+  const reads = (name, unit) => unit.type === 'VariableDeclarator' && unit.init && !isFunction(unwrap(unit.init)) && !(name === file && dropped.has(unit)) && values.environment(name, unit.init);
+  const loads = (name, own) => [...new Set([...effects(own, name === file ? api.except : undefined), ...atLoad(own).filter((unit) => unit !== api.except && !(api.except && unit.start >= api.except.start && unit.end <= api.except.end) && mayMatter(project, name, unit)), ...own.body.flatMap(units).filter((unit) => reads(name, unit))])].filter((unit) => !values.of(name, unit));
   for (const node of loads(file, program)) if (!dropped.has(node)) block(node, LOADS);
   plan.serverCode.set(file, new Set(['all']));
   // An import that goes away takes its file's own checks with it.
@@ -314,6 +318,13 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       const local = specifiers[0]?.local.name;
       for (const use of uses(program).found) if (use.name === local && !use.type && !(/^JSX(Opening|Closing)Element$/.test(use.parent.type) && !use.parent.attributes?.length)) block(use.node, `render <${local} /> without props, straight in the markup. Its MDX file becomes fixed elements`);
       edits.replace(src.start, src.end, JSON.stringify(relativeImport(out, mdxComponent(plan, target))));
+      continue;
+    }
+    if (target && /\.json$/.test(target) && !/\?/.test(spec)) {
+      if (specifiers.some((part) => part.type !== 'ImportDefaultSpecifier') || node.type !== 'ImportDeclaration') { block(node, 'import this JSON file as one value: import data from "./data.json"'); continue; }
+      const spot = claim(plan, `sp/components/${target.replace(/^src\//, '')}.ts`, target);
+      plan.files.set(spot, `// The contents of ${target}.\nconst data = ${JSON.stringify(project.json(target), null, 2)};\nexport default data;\n`);
+      edits.replace(node.start, node.end, `import ${specifiers.map((part) => part.local.name).join(', ')} from ${JSON.stringify(relativeImport(out, spot))};`);
       continue;
     }
     if (target && !isScript(target)) {
@@ -580,15 +591,12 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     }
   }
 
-  // `const KEY = process.env.KEY` at the top of a file: PHP reads the environment per request.
-  const settings = new Map();
-  for (const statement of program.body) {
-    if (dropped.has(statement) || statement.type !== 'VariableDeclaration' || statement.kind !== 'const' || statement.declarations.length !== 1) continue;
-    const [{ id, init }] = statement.declarations;
-    if (id.type !== 'Identifier' || !init || !/^process\.env\.\w+(\s*(\|\||\?\?)\s*("[^"]*"|'[^']*'))?$/.test(text.slice(unwrap(init).start, unwrap(init).end))) continue;
-    settings.set(id.name, unwrap(init));
-    edits.remove(statement);
-    dropped.add(statement);
+  // What depends on the site or the moment is made in PHP, once per request.
+  for (const statement of program.body) for (const unit of dropped.has(statement) ? [] : units(statement)) {
+    const init = unit.init ?? (unit.type === 'ExportDefaultDeclaration' ? unit.declaration : undefined);
+    if (dropped.has(unit) || (api.except && unit.start >= api.except.start && unit.end <= api.except.end) || values.of(file, unit)?.at !== 'site' || edits.list.some((edit) => edit.start <= init.start && edit.end >= init.end)) continue;
+    app.add('perRequest');
+    edits.replace(init.start, init.end, () => `perRequest(() => (${edits.render(init.start, init.end)}))`);
   }
   // A component whose every use compiles to PHP needs no React import.
   for (const [local, item] of islands) {
@@ -600,12 +608,6 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     const [parent] = ancestors;
     if (dropped.has(node)) return false;
     environment(node, text, edits, block, PRODUCTION);
-    if (node.type === 'Identifier' && settings.has(node.name) && !(parent?.type === 'MemberExpression' && parent.property === node) && !(parent?.type === 'ObjectProperty' && parent.key === node)) {
-      const init = settings.get(node.name);
-      const code = text.slice(init.start, init.end).replace(/process\.env\.NEXT_PUBLIC_(\w+)/, (_, name) => { plan.env.add(`NEXT_PUBLIC_${name} → PUBLIC_${name}`); return `process.env.PUBLIC_${name}`; }).replace(/process\.env\.NODE_ENV\b/, PRODUCTION);
-      edits.replace(node.start, node.end, `(${code})`);
-      return;
-    }
     // `new Array(8).fill(item)`: the compiler builds lists with Array.from.
     if (node.type === 'CallExpression' && node.callee.property?.name === 'fill' && node.arguments.length === 1 && /^(New|Call)Expression$/.test(node.callee.object?.type ?? '') && node.callee.object.callee.name === 'Array' && node.callee.object.arguments.length === 1) {
       const [length] = node.callee.object.arguments;

@@ -3893,6 +3893,18 @@ impl<'p> Evaluator<'p> {
                 format!("`{name}` from \"spacepress/content\" can't run while the config is built"),
                 "call it in a page, layout or component",
             ),
+            Builtin::App("perRequest") => match args.as_slice() {
+                [Value::Closure(make)]
+                    if make.func.params.is_empty() && !make.func.is_async && !make.func.is_generator =>
+                {
+                    Ok(Value::PerRequest(make.clone()))
+                }
+                _ => err_help(
+                    span,
+                    "perRequest() takes one function without parameters",
+                    "write `const origin = perRequest(() => process.env.ORIGIN || \"https://example.com\")`",
+                ),
+            },
             Builtin::App(name) => err_help(
                 span,
                 format!("`{name}` from \"spacepress/app\" can't run while the config is built"),

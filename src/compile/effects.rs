@@ -1662,6 +1662,7 @@ impl Graph {
             Value::Class(c) => Some(self.class_place(c)),
             Value::Prototype(c) => Some(self.class_place(c).at(Step::Field("prototype".into()))),
             Value::Closure(c) => Some(self.function(&c.func, &mut Vec::new(), &c.env)),
+            Value::PerRequest(c) => Some(self.function(&c.func, &mut Vec::new(), &c.env).at(Step::Result)),
             Value::Array(_) | Value::Object(_) => self.data_place(value),
             _ => None,
         }

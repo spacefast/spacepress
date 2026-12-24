@@ -120,7 +120,7 @@ test('access checks that would stop running are refused', async (t) => {
   await refuses(t, { ...gate, 'app/page.tsx': 'import { Wrap } from "wrap"; export default function Page() { return <Wrap><p>x</p></Wrap>; }' }, /may decide on the server whether its children are shown/);
   await refuses(t, { 'app/api/a/route.ts': 'const BLOCKED = new Set<string>(); for (const id of ["a"]) BLOCKED.add(id); export async function GET(request: Request) { return Response.json(BLOCKED.has("a")); }' }, /route\.ts:1 this code runs when the file loads/);
   await refuses(t, { 'app/page.tsx': `if (process.env.NODE_ENV === "production") throw new Error("off");\n${page}` }, /page\.tsx:1 this code runs when the file loads/);
-  await refuses(t, { 'app/page.tsx': `import { only } from "./only"; const _ = only();\n${page}`, 'app/only.ts': 'export function only() { return 1; }' }, /page\.tsx:1 this code runs when the file loads/);
+  await refuses(t, { 'app/page.tsx': `import { only } from "./only"; const _ = only();\n${page}`, 'app/only.ts': 'import { gate } from "gatekit"; export function only() { return gate(); }' }, /page\.tsx:1 this code runs when the file loads/);
   await refuses(t, { 'app/page.tsx': 'export default function Page() { async function save() { "use server"; } return <form action={save} />; }' }, /server action/);
   for (const files of [
     { 'middleware.tsx': 'export function middleware() {}' }, { 'src/middleware.page.ts': 'export function middleware() {}' },

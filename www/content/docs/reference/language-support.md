@@ -376,6 +376,12 @@ Defaults may reference earlier parameters. Closure defaults require a function b
 
 [Test `parameter_default_scope_limits_are_located_refusals`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
+### per-request-values
+
+`const origin = perRequest(() => process.env.ORIGIN || "https://example.com")` from "spacepress/app" is a module-level value that PHP makes when a request first reads it and keeps for that request. Use it for what depends on where or when the site runs: environment variables, the time, random values and locale-aware sorting. Other module-level values are worked out once, in the build. The function takes no parameters and is synchronous.
+
+[Test `per_request_values_are_made_once_in_each_request`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
+
 ### php-ts-source-maps
 
 Builds emit a compact PHP-to-TypeScript line map (sp/app/functions.map.php) alongside sp/app/functions.php. JsError and Error subclass .stack properties rewrite compiled PHP frames into original sp/.../*.ts:line frames while omitting internal runtime frames.

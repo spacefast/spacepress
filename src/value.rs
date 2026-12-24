@@ -165,6 +165,8 @@ pub enum Value {
     /// An empty `WeakMap` (`set == false`) or `WeakSet` created at module level.
     /// Each request gets its own; entries can only be added in compiled code.
     Weak(Rc<WeakVal>),
+    /// `perRequest(() => value)` from `"spacepress/app"`: made in PHP when a request first reads it.
+    PerRequest(Rc<Closure>),
     /// A byte object built at module scope (`new TextEncoder()`, `Uint32Array.of(...)`). It only
     /// exists in PHP: compiled code rebuilds it once per request from plain-data arguments.
     Native(Rc<NativeVal>),
@@ -849,6 +851,7 @@ impl Value {
             Value::Symbol(s) => format!("Symbol({})", s.description().unwrap_or_default()),
             Value::Weak(w) => if w.set { "a WeakSet" } else { "a WeakMap" }.into(),
             Value::Accessor(_) => "an accessor property".into(),
+            Value::PerRequest(_) => "a perRequest() value".into(),
             Value::Native(n) => format!("a {}", n.constructor),
         }
     }
@@ -920,6 +923,7 @@ impl Value {
                 (a, b) => a == b,
             },
             (Value::Weak(a), Value::Weak(b)) => Rc::ptr_eq(a, b),
+            (Value::PerRequest(a), Value::PerRequest(b)) => Rc::ptr_eq(a, b),
             (Value::Native(a), Value::Native(b)) => Rc::ptr_eq(a, b),
             (Value::Collection(a), Value::Collection(b)) => Rc::ptr_eq(a, b),
             (Value::Coll(a), Value::Coll(b)) => Rc::ptr_eq(a, b),

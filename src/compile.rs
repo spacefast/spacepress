@@ -395,6 +395,8 @@ enum DataHelperKind {
     Receiver,
     /// A captured native object (`Value::Native`).
     Native,
+    /// A `perRequest()` value, by the database authority its function runs with.
+    PerRequest(DbMode),
 }
 
 /// One entry of a query's `with`, and the type it adds to the row.
@@ -5886,6 +5888,32 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 });
                 out.helper_name = Some((name, is_direct_async));
                 Ok(out)
+            }
+            Value::PerRequest(make) => {
+                let declared = self.declared_type(b, self.in_javascript())?;
+                let call = self.captured_use(n, Value::Closure(make.clone()), b, span, true, member)?;
+                let made = self.call_value(call, &[], span, span)?;
+                let ty = declared.unwrap_or_else(|| widen_fresh_literals(&made.ty));
+                if !assignable(&made.ty, &ty) {
+                    return err(span, format!("`{n}` is {}, not {}", made.ty.describe(), ty.describe()));
+                }
+                let kind = DataHelperKind::PerRequest(self.fx().db_mode);
+                let key = (self.owner(), kind, Rc::as_ptr(make) as usize);
+                let name = match self.data_helpers.get(&key) {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = self.unique_name("per_request");
+                        self.data_helpers.insert(key, name.clone());
+                        // In an array, because the value itself may be null.
+                        let _ = writeln!(
+                            self.output,
+                            "function {name}(): mixed {{\n\tstatic $made;\n\treturn ($made ??= [{}])[0];\n}}\n",
+                            made.php
+                        );
+                        name
+                    }
+                };
+                Ok(Out::atom(format!("\\SpacePressApp\\{name}()"), ty))
             }
             Value::Collection(c) => {
                 let t = self.table_of(c, span)?;

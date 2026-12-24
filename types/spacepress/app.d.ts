@@ -191,6 +191,12 @@ export type SearchParams<S> = string extends keyof S ? S : S extends FieldsConfi
       : never }
   : S;
 
+/**
+ * A module-level value made when a request first reads it, and kept for that request:
+ * `const origin = perRequest(() => process.env.ORIGIN || "https://example.com")`. For values that depend on
+ * where or when the site runs. Other module-level values are worked out once, in the build.
+ */
+export declare function perRequest<T>(make: () => T): T;
 /** Stops the render and answers with `app/not-found.tsx` and a 404. */
 export declare function notFound(): never;
 /** Stops the render and redirects (302 unless given 301, 303, 307 or 308). */

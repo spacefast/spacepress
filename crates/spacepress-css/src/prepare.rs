@@ -499,7 +499,7 @@ mod why {
     pub const AT_RULE: &str = "isn't a rule browsers read, so it is left out";
     pub const AS_WRITTEN: &str =
         "isn't CSS SpacePress knows. It is kept as written, and a browser that can't read it skips it";
-    pub const REMOTE: &str = "comes after other rules. Browsers skip such a remote `@import`, so it is left out: move it to the top of the file";
+    pub const REMOTE: &str = "comes after other rules, so it is left out: move it to the top of the file, where every browser reads a remote `@import`";
 }
 
 struct Writer<'a, 'i> {

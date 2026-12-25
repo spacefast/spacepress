@@ -50,9 +50,10 @@ page's own address. Lists leave out what a visitor without cookies may not open,
 the page still finds it. SpacePress's own data API and core's comments follow their access rules and not the proxy, and
 the number of results that REST counts can include a page it leaves out.
 
-2,500 generated requests at every way into a closed page found none open, on PHP's own server and behind nginx 1.24 and
-1.29. The same sweep found 99 in 900 before. Against Next.js 16.4.5, only visitors who had passed the check got more
-here, such as a page at `/m%65mbers`, where Next.js answers 404.
+5,000 generated requests at every way into a closed page found none open, on PHP's own server and behind nginx 1.24 and
+1.29. The code before had 99 answers with closed content among 900. An earlier run of the sweep found one more way, a
+`PUT` to `/open/?pagename=plan`, which is closed too. Against Next.js 16.4.5, only requests that met the proxy's own
+check got more here, such as `/m%65mbers` with the cookie, where Next.js answers 404.
 
 ## Public files behind a proxy
 

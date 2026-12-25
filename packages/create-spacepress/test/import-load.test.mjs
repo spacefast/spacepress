@@ -30,6 +30,16 @@ async function converted(t, code, files) {
   return state.files.get('sp/components/lib/v.ts');
 }
 
+test('markup that a file makes when it loads is made once per request', async (t) => {
+  const page = { 'app/page.tsx': 'import { v } from "../lib/v"; export default function Page() { return <p>{v[0].body}</p>; }' };
+  const state = await planned(t, 'export {};', { ...page, 'lib/v.ts': 'export { v } from "./rows";', 'lib/rows.tsx': 'const mail = (to: string) => `mailto:${to}`; export const v = [{ id: "a", body: <><a href={mail("a@a.example")}>Write</a> to us</> }];' });
+  assert.equal(reasons(state), '');
+  assert.match(state.files.get('sp/components/lib/rows.tsx'), /const v = perRequest\(\(\) => \(\[\{ id: "a", body: <>/);
+  // A variable in it could still decide whether the site answers.
+  const check = await planned(t, 'export {};', { ...page, 'lib/v.ts': 'export { v } from "./rows";', 'lib/rows.tsx': 'export const v = [{ body: <b>{process.env.KEY!.split(",")[0]}</b> }];' });
+  assert.match(reasons(check), /when the file loads/);
+});
+
 test('a value that is the same on every load is left for the build', async (t) => {
   for (const code of [
     'import list from "./list.json"; export const v = Object.values(list).reduce((all, item) => { item.tags.forEach((tag) => { const key = tag.toLowerCase(); if (all[key]) all[key].push(item.key); }); return all; }, { x: [], y: [] } as Record<string, string[]>);',

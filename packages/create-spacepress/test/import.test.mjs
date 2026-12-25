@@ -96,6 +96,12 @@ test('metadata keeps every field, in the form the app wrote it', async (t) => {
   assert.match(state.files.get('sp/app/layout.tsx'), /metadata = \{ metadataBase: "https:\/\/a\.example", title: \{ default: "A", template: "%s - A" \}, robots: \{ index: false \}, twitter: \{ card: "summary", images: \["\/t\.png"\] \}, keywords: \["x"\], icons: \{ other: \[\{ rel: "me", url: "\/me" \}\] \}, viewport: \{ themeColor: "#000" \}, lang: "en", merge: "next" \} satisfies Metadata;/);
   assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{ title: "Hello Zed" \} satisfies Metadata;/);
   assert.ok(!state.notes.some(({ reason }) => /metadata/.test(reason)));
+  // A page that reads its own metadata reads what it wrote. SpacePress's has more, and is a function when it needs one.
+  const read = plan(await app(t, { 'app/page.tsx': 'export const metadata = { title: "A" }; type M = typeof metadata; const show = (it: M) => it.title; export default function Page() { return <p>{show(metadata)}{JSON.stringify({ metadata })}</p>; }', 'lib/share.ts': 'export const share = (path: string) => ({ url: `https://a.example${path}` });', 'app/c/page.tsx': 'import { share } from "../../lib/share"; export const metadata = { description: "C", openGraph: share("/c") }; const about = { text: metadata.description }; export default function Page() { return <p>{about.text}</p>; }', 'app/b/page.tsx': 'import type { Metadata } from "next"; export const metadata: Metadata = { description: String(new Date().getFullYear()) }; export default function Page() { return <p>{metadata.description}</p>; }' }));
+  assert.deepEqual(read.blocks, []);
+  assert.match(read.files.get('sp/app/page.tsx'), /const ownMetadata = \{ title: "A" \}; type M = typeof ownMetadata;[^]*show\(ownMetadata\)\}\{JSON\.stringify\(\{ metadata: ownMetadata \}\)[^]*export const metadata = \{ title: "A" \} satisfies Metadata;/);
+  assert.match(read.files.get('sp/app/b/page.tsx'), /const ownMetadata: Metadata = perRequest\(\(\) => \(\{ description: String\(new Date\(\)\.getFullYear\(\)\) \}\)\);[^]*\{ownMetadata\.description\}[^]*metadata\(\) \{\n {2}return \{ \.\.\.\(ownMetadata\) \};/);
+  assert.match(read.files.get('sp/app/c/page.tsx'), /const ownMetadata = \{ description: "C", openGraph: share\("\/c"\) \}; const about = \{ text: ownMetadata\.description \};/);
   // Code that builds it stays code, with the query it reads and a viewport of its own.
   const code = 'import type { Metadata, Viewport } from "next"; import { share } from "./share"; type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ q?: string }> }; export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> { const { id } = await params; const { q } = await searchParams; const meta: Metadata = { title: q ? q : id }; if (id === "x") return {}; if (q) meta.robots = { index: false }; return { ...meta, openGraph: share(id), ...(q ? {} : { keywords: "k" }) }; } export const generateViewport = (): Viewport => ({ width: 1 }); export default function Page() { return <p>x</p>; }';
   const built = plan(await app(t, { 'app/a/[id]/page.tsx': code, 'app/a/[id]/share.ts': 'import { Metadata } from "next"; export const share = (id: string, more: Metadata["openGraph"] = {}): Metadata["openGraph"] => ({ url: id, ...more });' }));
@@ -1506,6 +1512,9 @@ test('pages, layouts and metadata get params as Next.js gives them, and handlers
   const plot = state.files.get('sp/app/plots/[plot]/page.tsx');
   assert.match(plot, /async function Page\(\{ params \}: \{ params: \{ plot: string \} \}\)/);
   assert.match(plot, /export default function RoutePage\(\{ params \}: \{ params: \{ plot: string \} \}\) \{\n {2}return <Page params=\{\{ plot: encodeURIComponent\(params\.plot\) \}\} \/>;/);
+  // A page that never returns still works as a tag.
+  const gone = plan(await app(t, { 'app/[id]/page.tsx': 'import { redirect } from "next/navigation"; export default async function Page({ params }: { params: Promise<{ id: string }> }) { const { id } = await params; const to = () => { return `/to/${id}`; }; redirect(to()); }' }));
+  assert.match(gone.files.get('sp/app/[id]/page.tsx'), /redirect\(to\(\), 307\); return null;\n\}/);
   assert.match(plot, /generateMetadata\(\{ params \}\)/);
   assert.match(state.files.get('sp/app/docs/[[...rest]]/page.tsx'), /rest: params\.rest\.length \? params\.rest\.map\(\(part\) => encodeURIComponent\(part\)\) : undefined/);
   assert.match(state.files.get('sp/app/plots/[plot]/layout.tsx'), /export default function RouteLayout_\([\s\S]*<Plot params=\{\{ plot: encodeURIComponent\(params\.plot\) \}\}>\{children\}<\/Plot>/);
@@ -1997,6 +2006,60 @@ test('a rejected MDX conversion keeps the compiler\'s own reason', async (t) => 
   const report = JSON.parse(answer.stdout);
   assert.deepEqual(report.problems.map(({ at }) => at), ['app/note.mdx']);
   assert.match(report.problems[0].reason, /don't draw iframes/);
+});
+
+test('a page the compiler refuses keeps that reason when its package component can\'t become an island', async (t) => {
+  const files = { 'node_modules/card/package.json': '{"name":"card","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/card/i.js': 'exports.Card = (p) => p.user.name;', 'app/page.tsx': 'import { Card } from "card"; const user = { name: "Ada", hash: "h" }; export default function P() { return <Card user={user} />; }' };
+  const dry = async (file) => {
+    const directory = await app(t, files);
+    const bin = join(directory, 'compiler');
+    await writeFile(bin, `#!/bin/sh\necho '{"diagnostics":[{"severity":"error","message":"no such value","location":{"file":"${file}","line":1}}]}'\nexit 1\n`, { mode: 0o755 });
+    const answer = await exec(process.execPath, [command, '--import', directory, '--dry-run', '--json'], { env: { ...process.env, SP_BIN: bin } }).catch((error) => error);
+    return JSON.parse(answer.stdout).problems.map(({ at, reason }) => `${at} ${reason}`);
+  };
+  assert.deepEqual(await dry('sp/app/page.tsx'), ['app/page.tsx no such value [sp/app/page.tsx:1]']);
+  // When it is the package that can't be compiled, the way out is named too.
+  const [first, second] = await dry('node_modules/card/i.js');
+  assert.match(first, /^node_modules\/card\/i\.js no such value/);
+  assert.match(second, /ran on the server, and an island would send all of its user/);
+});
+
+test('only server files the compiler refuses, and those that use them, run as JavaScript', async (t) => {
+  const files = {
+    'lib/seeds.ts': 'export const seeds = (text: string): any => JSON.parse(text);',
+    'lib/tidy.ts': 'export const tidy = (text: string): string => text.trim();',
+    'lib/names.ts': 'import { seeds } from "./seeds"; export const names = (text: string) => seeds(text).map((one: any) => one.name);',
+    'app/note.tsx': '"use client"; export function Note({ text }: { text: string }) { return <b onClick={() => alert(JSON.parse(text))}>{text}</b>; }',
+    'app/page.tsx': 'import { names } from "../lib/names"; import { tidy } from "../lib/tidy"; import { Note } from "./note"; export default function Page() { return <p>{names("[]").join(tidy(" , "))}<Note text="1" /></p>; }',
+    'app/about/page.tsx': 'import { tidy } from "../../lib/tidy"; export default function Page() { return <p>{tidy(" x ")}</p>; }',
+  };
+  const run = async (always) => {
+    const directory = await app(t, files);
+    const bin = join(directory, 'compiler.mjs');
+    // Stands in for the compiler: it refuses JSON.parse in typed code, and whatever `always` matches in any code.
+    await writeFile(bin, `#!${process.execPath}
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+if (process.env.SP_FRONTEND_LOADED) writeFileSync(process.env.SP_FRONTEND_LOADED, "");
+const root = process.argv[3]; const at = (name) => root + "/" + name;
+const refused = process.argv[2] !== "check" ? [] : readdirSync(at("sp"), { recursive: true }).map((name) => "sp/" + name).filter((name) => /\\.tsx?$/.test(name)).filter((name) => { const text = readFileSync(at(name), "utf8"); return ${always}.test(text) || (!text.includes('"use client"') && text.includes("JSON.parse") && !text.startsWith('"use javascript";')); });
+console.log(JSON.stringify({ diagnostics: refused.map((file) => ({ severity: "error", message: "not typed enough", location: { file, line: 1 } })) }));
+process.exit(refused.length ? 1 : 0);
+`, { mode: 0o755 });
+    const answer = await exec(process.execPath, [command, '--import', directory, '--allow-dirty', '--no-install', '--json'], { env: { ...process.env, SP_BIN: bin } }).catch((error) => error);
+    return { directory, report: JSON.parse(answer.stdout) };
+  };
+  const { directory, report } = await run('/nothing refused/');
+  assert.equal(report.status, 'imported', JSON.stringify(report.problems));
+  const made = await readdir(join(directory, 'sp'), { recursive: true });
+  const loose = [];
+  for (const name of made.filter((one) => /\.tsx?$/.test(one))) if (/^"use javascript";/.test(await readFile(join(directory, 'sp', name), 'utf8'))) loose.push(name);
+  assert.deepEqual(loose.map((name) => name.replace(/^(components|lib)\//, '')).sort(), ['app/page.tsx', 'lib/names.ts', 'lib/seeds.ts']);
+  assert.match(report.notes.map(({ reason }) => reason).join('\n'), /3 server files .* start with "use javascript"/);
+  // What JavaScript can't express for PHP either is still refused, and nothing is written.
+  const refused = await run('/seeds\\(text\\)\\.map/');
+  assert.equal(refused.report.status, 'refused');
+  assert.deepEqual(refused.report.problems.map(({ at, reason }) => [at, /^not typed enough/.test(reason)]), [['lib/names.ts', true]]);
+  assert.equal(await readFile(join(refused.directory, 'lib/names.ts'), 'utf8'), files['lib/names.ts']);
 });
 
 test('browser files that stay in their place keep every byte, and tsconfig.json names the stand-ins', async (t) => {

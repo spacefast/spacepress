@@ -68,4 +68,8 @@ An imported app's metadata stays the code it was. An earlier version worked the 
 
 A component from a package that no file marks for the browser is compiled to PHP, as Next.js ran it on the server. Build tools write JSX as calls to `react/jsx-runtime`, which the compiler reads back. A table for one package, such as `next-seo`, would have been smaller, but each package would need its own. One that is given elements is still refused, because it may decide who sees them.
 
+A server file that SpacePress's typed compiler refuses, such as one that reads `any` or an untyped answer, gets `"use javascript"` as its first line. The compiler then erases its types and checks each value when PHP runs, as it does for a package's JavaScript. The import tries every file without the line first, and adds it only to refused files and to files that can't use their values otherwise. Rewriting each loose type into a typed read was the other way. It needs a guess at what the value holds, and a wrong guess changes what the page shows. Loosening the typed rules for everyone was rejected too: handwritten apps rely on them. The cost is that a wrong type in such a file shows up when the page runs, as it did in Next.js. Values that reach a typed function or component are still checked there.
+
+The compiler used to stop trusting every parameter's type once any package wrote to a computed key. PHP checks a `string`, `number` or `boolean` parameter on each call, so those keep their type.
+
 Stylesheets are linked in the order the pages, layouts and components import them, with an island's own where its file is imported, as in Next.js. They used to come last to first for islands, so a layout's rule could win over a component's.

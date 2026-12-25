@@ -17,7 +17,8 @@ const FORMS = new Set(['StringLiteral', 'NumericLiteral', 'BooleanLiteral', 'Nul
   'ObjectExpression', 'ObjectProperty', 'SpreadElement', 'ArrayExpression', 'UnaryExpression', 'BinaryExpression', 'LogicalExpression', 'ConditionalExpression', 'MemberExpression', 'OptionalMemberExpression',
   'CallExpression', 'OptionalCallExpression', 'NewExpression', 'ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration', 'ParenthesizedExpression', 'SequenceExpression', 'AssignmentExpression', 'UpdateExpression',
   'BlockStatement', 'ReturnStatement', 'IfStatement', 'ForStatement', 'ForOfStatement', 'ForInStatement', 'WhileStatement', 'DoWhileStatement', 'SwitchStatement', 'SwitchCase', 'BreakStatement', 'ContinueStatement', 'ExpressionStatement', 'EmptyStatement', 'ThrowStatement',
-  'VariableDeclaration', 'VariableDeclarator', 'ObjectPattern', 'ArrayPattern', 'AssignmentPattern', 'RestElement', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion']);
+  'VariableDeclaration', 'VariableDeclarator', 'ObjectPattern', 'ArrayPattern', 'AssignmentPattern', 'RestElement', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSTypeAssertion',
+  'JSXElement', 'JSXFragment', 'JSXOpeningElement', 'JSXClosingElement', 'JSXOpeningFragment', 'JSXClosingFragment', 'JSXAttribute', 'JSXSpreadAttribute', 'JSXExpressionContainer', 'JSXEmptyExpression', 'JSXText', 'JSXIdentifier', 'JSXMemberExpression']);
 /** What the compiler runs in the build (`src/builtins.rs`, the evaluator's column). PHP runs the rest. */
 const BUILD = new Set(['undefined', 'NaN', 'Infinity', 'Object', 'Array', 'Math', 'JSON', 'String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'Set', 'Map', 'RegExp', 'Error', 'TypeError', 'RangeError']);
 const BUILD_METHODS = /^(keys|values|entries|fromEntries|hasOwn|isArray|from|stringify|parse|isInteger|min|max|floor|ceil|abs|sqrt|trunc|round|sign|pow|toLowerCase|toUpperCase|trim|trimStart|trimEnd|toString|includes|startsWith|endsWith|slice|split|repeat|replace|replaceAll|map|filter|find|findIndex|some|every|flatMap|forEach|reduce|indexOf|join|concat|push|sort|toSorted|has|get)$/;
@@ -172,6 +173,8 @@ export class Loads {
       if (!fine || isType(node) || /^TypeAnnotation$/.test(node.type)) return false;
       if (/^TS/.test(node.type) && !FORMS.has(node.type)) return false;
       if (node.type === 'ThrowStatement') state.throws = true;
+      // Markup is made in PHP. A component in it runs when a page shows it, as in React, and not here.
+      if (/^JSX(Element|Fragment)$/.test(node.type)) state.site = true;
       const [parent] = ancestors;
       const stop = () => { fine = false; return false; };
       if (!FORMS.has(node.type) || node.async || node.generator || (node.type === 'UnaryExpression' && node.operator === 'delete') || node.await) return stop();

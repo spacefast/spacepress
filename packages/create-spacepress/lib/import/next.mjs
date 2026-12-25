@@ -361,11 +361,23 @@ function metadata(plan, api, type, { root = false } = {}) {
     const Type = kind === 'metadata' ? 'Metadata' : 'Viewport';
     if (!made) {
       const value = evaluate(item.init, plan.project.scopeAt(module.file, item.init));
-      if (value && typeof value === 'object') { parts[kind] = { value }; edits.remove(statement); continue; }
+      const reads = uses(module.program).found.filter((use) => use.name === kind && use.node !== item.id);
       // Worked out while the page is made, as when it reads another file's function.
-      api.types.add(Type);
-      parts[kind] = { call: `${kind}Of()` };
-      edits.replace(statement.start, statement.end, () => `const ${kind}Of = (): ${Type} => (${edits.render(item.init.start, item.init.end)});`);
+      const fixed = value && typeof value === 'object';
+      if (fixed) parts[kind] = { value }; else api.types.add(Type);
+      if (reads.length) {
+        // What this file reads under the name is the app's own object. SpacePress's `metadata` has more, and can be a function.
+        // Like any other value of the file, it is made in the build or once per request (`load.mjs`).
+        const own = unused(module.text, kind === 'metadata' ? 'ownMetadata' : 'ownViewport');
+        edits.replace(statement.start, node.start, '');
+        edits.replace(item.id.start, item.id.start + kind.length, own);
+if (!fixed) parts[kind] = { call: own };
+        for (const { node: name, parent } of reads) edits.replace(name.start, name.start + kind.length, parent?.type === 'ObjectProperty' && parent.shorthand ? `${kind}: ${own}` : own);
+      } else if (fixed) edits.remove(statement);
+      else {
+        parts[kind] = { call: `${kind}Of()` };
+        edits.replace(statement.start, statement.end, () => `const ${kind}Of = (): ${Type} => (${edits.render(item.init.start, item.init.end)});`);
+      }
       continue;
     }
     const fn = isFunction(node) ? node : unwrap(item.init);
@@ -499,6 +511,10 @@ function page(plan, file, route, out) {
     if (reads || head.keys.length) api.head.push('import { f } from "spacepress";', searchExport([...new Set([...keys, ...head.keys])]));
     if (reads || (node && readsParams(api, node))) {
       const name = inner(api, found, 'PageContent');
+      // One that always leaves with notFound() or redirect() shows nothing. As a tag it has to say so.
+      let answers = node.body.type !== 'BlockStatement';
+      walk(node.body, (part) => { if (isFunction(part)) return false; if (part.type === 'ReturnStatement' && part.argument) answers = true; });
+      if (!answers) edits.insert(node.body.end - 1, 'return null;\n');
       const query = reads ? ` searchParams={{ ${keys.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`).join(', ')} }}` : '';
       tail = `\nexport default function ${unused(module.text, 'RoutePage')}({ params${reads ? ', search' : ''} }: { params: ${type}${reads ? `; search: ${searchType(keys)}` : ''} }) {\n  return <${name} params={${nextParams(route)}}${query} />;\n}\n`;
     }

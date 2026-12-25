@@ -189,7 +189,8 @@ pub(crate) struct Prepared {
     pub height: usize,
 }
 
-/// Reads `source`, which has `depth` blocks and imports around it. `mentioned` gets every name in a custom property.
+/// Reads `source`, which has `depth` blocks and imports around it. `mentioned` gets every name in a custom property
+/// and in an at-rule kept as tokens.
 pub(crate) fn prepare(
     source: &Source,
     depth: usize,
@@ -1182,6 +1183,15 @@ impl<'i> Writer<'_, 'i> {
         }
     }
 
+    /// Records the names in tokens that nothing renames, as one can be an animation's.
+    fn mention(&mut self, range: Range<usize>) {
+        for i in range {
+            if let Token::Ident(name) | Token::QuotedString(name) = self.token(i) {
+                self.mentioned.insert(name.to_string());
+            }
+        }
+    }
+
     fn at_rule(&mut self, start: usize, end: usize, place: Place) -> Result<usize, Refusal> {
         let Token::AtKeyword(name) = self.token(start) else {
             unreachable!("called for an at-rule");
@@ -1231,6 +1241,10 @@ impl<'i> Writer<'_, 'i> {
             }
             ("keyframes", Some(block)) => self.checked(whole, block, place, Place::Keyframes)?,
             ("font-face" | "page" | "counter-style" | "position-try" | "viewport" | "property", Some(block)) => {
+                // The initial value can hold an animation.
+                if name == "property" {
+                    self.mention(whole.clone());
+                }
                 self.checked(whole, block, place, Place::Declarations)?
             }
             // It never became CSS, and Lightning CSS would make it work.
@@ -1255,6 +1269,8 @@ impl<'i> Writer<'_, 'i> {
                     return Err(Refusal { at, message, help });
                 }
                 if self.reads(css, place) {
+                    // Such as `@function`, whose result can hold an animation.
+                    self.mention(whole.clone());
                     self.copy(whole);
                 } else {
                     self.unknown_rule(whole, place);
@@ -1312,6 +1328,7 @@ impl<'i> Writer<'_, 'i> {
     /// false when it can't read those either.
     fn renamed(&mut self, whole: Range<usize>, place: Place) -> bool {
         let start = self.text.len();
+        self.mention(whole.clone());
         let name = self.slice(whole.start..whole.start + 1)[1..].to_string();
         self.write(whole.start, "@");
         self.hold(whole.start, ("", ""), name);

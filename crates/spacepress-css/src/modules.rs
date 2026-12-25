@@ -129,8 +129,8 @@ impl<F: FnMut(Name, &str) -> Option<String>> Walk<F> {
     }
 
     /// The names in a value kept as tokens, including those in functions and `var()` fallbacks.
-    fn tokens(&mut self, list: &mut TokenList<'_>, shorthand: bool) {
-        for token in &mut list.0 {
+    fn tokens(&mut self, list: &mut [TokenOrValue<'_>], shorthand: bool) {
+        for token in list {
             match token {
                 TokenOrValue::AnimationName(name) => self.animation(name),
                 TokenOrValue::Token(Token::Ident(name))
@@ -145,20 +145,28 @@ impl<F: FnMut(Name, &str) -> Option<String>> Walk<F> {
                         *token = TokenOrValue::Token(Token::Ident(renamed.into()));
                     }
                 }
-                // `end` in `steps()` is no name, and `style()` asks for a custom property.
-                TokenOrValue::Function(function)
-                    if ["steps", "style"]
-                        .iter()
-                        .any(|name| function.name.0.eq_ignore_ascii_case(name)) => {}
-                TokenOrValue::Function(function) => self.tokens(&mut function.arguments, shorthand),
+                TokenOrValue::Function(function) => {
+                    let arguments = &mut function.arguments.0;
+                    match &*function.name.0.to_ascii_lowercase() {
+                        // `end` in `steps()` is no name, and the others are conditions of `if()`.
+                        "steps" | "style" | "media" | "supports" => {}
+                        // An attribute, and what stands in for it.
+                        "attr" => {
+                            let comma = |token: &TokenOrValue<'_>| matches!(token, TokenOrValue::Token(Token::Comma));
+                            let fallback = arguments.iter().position(comma).unwrap_or(arguments.len());
+                            self.tokens(&mut arguments[fallback..], shorthand);
+                        }
+                        _ => self.tokens(arguments, shorthand),
+                    }
+                }
                 TokenOrValue::Var(var) => {
                     if let Some(fallback) = &mut var.fallback {
-                        self.tokens(fallback, shorthand);
+                        self.tokens(&mut fallback.0, shorthand);
                     }
                 }
                 TokenOrValue::Env(env) => {
                     if let Some(fallback) = &mut env.fallback {
-                        self.tokens(fallback, shorthand);
+                        self.tokens(&mut fallback.0, shorthand);
                     }
                 }
                 _ => {}

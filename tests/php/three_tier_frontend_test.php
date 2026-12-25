@@ -259,6 +259,57 @@ check( 'An island with another key starts again', $router_key( 'demo/Kept', 1, '
 check( 'An islandRouter island with the same key and other props starts again', $router_key( 'demo/Fresh', 1, 'a' ) !== $router_key( 'demo/Fresh', 2, 'a' ) );
 check( 'An islandRouter island with another key starts again', $router_key( 'demo/Fresh', 1, 'a' ) !== $router_key( 'demo/Fresh', 1, 'b' ) );
 check( 'An islandRouter island without a key starts again with other props', $router_key( 'demo/Fresh', 1 ) !== $router_key( 'demo/Fresh', 2 ) );
+
+// What the build drew for an imported app: HTML for these props anywhere, on one address, or on every address of a route.
+$long     = '<p>' . str_repeat( 'long ', 300 ) . '</p>';
+$dir      = sys_get_temp_dir() . '/sp-drawn-' . bin2hex( random_bytes( 6 ) );
+$name     = substr( hash( 'sha256', $long ), 0, 16 );
+$props    = new JsObject( array( 'n' => 1 ) );
+$key      = Islands::reactSsrKey( array( 'n' => 1 ), false );
+$drawings = array(
+	'demo/Any'   => array( 'ssr' => array( $key => '<b>any</b>' ) ),
+	'demo/Long'  => array( 'ssr' => array( $key => 'file:' . $name ) ),
+	'demo/Lost'  => array( 'ssr' => array( $key => 'file:0123456789abcdef' ) ),
+	'demo/Clock' => array( 'ssr' => array( $key => '<b>12:00</b>' ), 'redraw' => array( $key ) ),
+	'demo/Menu'  => array(
+		'ssr'    => array(
+			$key . '@/a/one'   => '<b>one</b>',
+			$key . '@/a/:slug' => '<a href="/a/%%sp-param:slug%%">%%sp-param:slug%%</a>',
+			$key . '@*'        => '<i title="%%sp-path%%"></i>',
+		),
+		'redraw' => array( $key . '@/a/:slug' ),
+	),
+);
+mkdir( $dir . '/sp/app/drawn', 0777, true );
+file_put_contents( $dir . '/sp/app/drawn/' . $name . '.php', '<?php return ' . var_export( $long, true ) . ';' );
+$drawn_plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
+( new ReflectionProperty( $drawn_plugin, 'schema' ) )->setValue( $drawn_plugin, new \SpacePress\Schema( array( 'version' => 5, 'reactIslands' => $drawings ) ) );
+( new ReflectionProperty( $drawn_plugin, 'dir' ) )->setValue( $drawn_plugin, $dir );
+$plugin_property->setValue( null, $drawn_plugin );
+$here  = new ReflectionProperty( \SpacePress\Wp\AppRouter::class, 'here' );
+$shown = static function ( string $island, ?array $at = null ) use ( $props, $here ): string {
+	$here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $at ?? array( null, '*', array() ) ) );
+	return Html::child( Islands::react( $island, $props ) );
+};
+check( 'a drawing for its props is used on any page', str_contains( $shown( 'demo/Any' ), 'data-sp-ssr="1"' ) && str_contains( $shown( 'demo/Any' ), '<b>any</b>' ) );
+check( 'a long drawing comes from its file', str_contains( $shown( 'demo/Long' ), $long ) );
+check( 'a drawing whose file is gone is left to the browser', ! str_contains( $shown( 'demo/Lost' ), 'data-sp-ssr' ) && ! str_contains( $shown( 'demo/Lost' ), 'file:' ) );
+check( 'a drawing that changes with time is drawn again', str_contains( $shown( 'demo/Clock' ), 'data-sp-redraw="1"' ) && ! str_contains( $shown( 'demo/Any' ), 'redraw' ) );
+check( 'the address picks its own drawing', str_contains( $shown( 'demo/Menu', array( '/a/one', '/a/:slug', array( 'slug' => 'one' ) ) ), '<b>one</b>' ) );
+$other = $shown( 'demo/Menu', array( '/a/two-2', '/a/:slug', array( 'slug' => 'two-2' ) ) );
+check( 'another address of the route fills its own part in', str_contains( $other, '<a href="/a/two-2">two-2</a>' ) && str_contains( $other, 'data-sp-redraw="1"' ), $other );
+check( 'an address no page has gets the one for those', str_contains( $shown( 'demo/Menu', array( '/gone', '*', array() ) ), '<i title="/gone">' ) );
+foreach ( array( '/a/javascript:alert(1)', '/a/"onload="x', '/a/<b>', "/a/x\n", '/a/é' ) as $odd ) {
+	check( 'a part that could mean something in HTML or a link is never filled in: ' . json_encode( $odd ), ! str_contains( $shown( 'demo/Menu', array( $odd, '/a/:slug', array( 'slug' => substr( $odd, 3 ) ) ) ), 'data-sp-ssr' ) );
+}
+check( 'without an address, a drawing that needs one isn\'t used', ! str_contains( $shown( 'demo/Menu' ), 'data-sp-ssr' ) );
+$here->setValue( null, array( '/a/one', array( '/a/one', '/a/:slug', array( 'slug' => 'one' ) ) ) );
+$asked                  = $_SERVER['REQUEST_URI'] ?? null;
+$_SERVER['REQUEST_URI'] = '/b';
+check( 'another address in the same request never gets the last one\'s drawing', ! str_contains( Html::child( Islands::react( 'demo/Menu', $props ) ), '<b>one</b>' ) );
+$_SERVER['REQUEST_URI'] = $asked;
+$here->setValue( null, null );
+unlink( $dir . '/sp/app/drawn/' . $name . '.php' );
 $plugin_property->setValue( null, null );
 
 // Gutenberg block render preserves Gutenberg save() SSR HTML directly with zero Node,

@@ -90,12 +90,82 @@ test('islands get fixed props as one literal, which the build can render, and re
   assert.match(page, /<Like n=\{n\} \/>/);
 });
 
-test('metadata keeps its meaning, and what has no field is reported', async (t) => {
-  const state = plan(await app(t, { 'app/layout.tsx': `export const metadata = { title: { default: "A", template: "%s - A" }, robots: { index: false }, twitter: { card: "summary", images: ["/t.png"] }, keywords: ["x"] };\n${layout}`, 'app/page.tsx': 'const NAME = "Zed"; export const metadata = { title: `Hello ${NAME}` }; export default function Page() { return <p>x</p>; }' }));
+test('metadata keeps every field, in the form the app wrote it', async (t) => {
+  const state = plan(await app(t, { 'app/layout.tsx': `import type { Metadata, Viewport } from "next"; export const metadata: Metadata = { metadataBase: new URL("https://a.example"), title: { default: "A", template: "%s - A" }, robots: { index: false }, twitter: { card: "summary", images: ["/t.png"] }, keywords: ["x"], icons: { other: [{ rel: "me", url: "/me" }] } };\nexport const viewport: Viewport = { themeColor: "#000" };\n${layout}`, 'app/page.tsx': 'const NAME = "Zed"; export const metadata = { title: `Hello ${NAME}` }; export default function Page() { return <p>x</p>; }' }));
   assert.deepEqual(state.blocks, []);
-  assert.match(state.files.get('sp/app/layout.tsx'), /title: \{ default: "A", template: "%s - A" \}, robots: \{ index: false \}, twitter: \{ card: "summary", image: "\/t\.png" \}/);
-  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{ title: "Hello Zed" \}/);
-  assert.ok(state.notes.some(({ reason }) => /keywords/.test(reason)));
+  assert.match(state.files.get('sp/app/layout.tsx'), /metadata = \{ metadataBase: "https:\/\/a\.example", title: \{ default: "A", template: "%s - A" \}, robots: \{ index: false \}, twitter: \{ card: "summary", images: \["\/t\.png"\] \}, keywords: \["x"\], icons: \{ other: \[\{ rel: "me", url: "\/me" \}\] \}, viewport: \{ themeColor: "#000" \}, lang: "en", merge: "next" \} satisfies Metadata;/);
+  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{ title: "Hello Zed" \} satisfies Metadata;/);
+  assert.ok(!state.notes.some(({ reason }) => /metadata/.test(reason)));
+  // Code that builds it stays code, with the query it reads and a viewport of its own.
+  const code = 'import type { Metadata, Viewport } from "next"; import { share } from "./share"; type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ q?: string }> }; export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> { const { id } = await params; const { q } = await searchParams; const meta: Metadata = { title: q ? q : id }; if (id === "x") return {}; if (q) meta.robots = { index: false }; return { ...meta, openGraph: share(id), ...(q ? {} : { keywords: "k" }) }; } export const generateViewport = (): Viewport => ({ width: 1 }); export default function Page() { return <p>x</p>; }';
+  const built = plan(await app(t, { 'app/a/[id]/page.tsx': code, 'app/a/[id]/share.ts': 'import { Metadata } from "next"; export const share = (id: string, more: Metadata["openGraph"] = {}): Metadata["openGraph"] => ({ url: id, ...more });' }));
+  assert.deepEqual(built.blocks, []);
+  const text = built.files.get('sp/app/a/[id]/page.tsx');
+  assert.match(text, /async function generateMetadata\(\{ params, searchParams \}: \{ params: \{ id: string \}; searchParams: \{ "q"\?: string \} \}\): Promise<Metadata>/);
+  assert.match(text, /search = \{ "q": f\.text\(\)\.optional\(\) \}/);
+  assert.match(text, /export async function metadata\(\{ params, search \}: \{ params: \{ id: string \}; search: \{ "q": string \| null \} \}\) \{\n {2}return \{ \.\.\.\(await generateMetadata\(\{ params, searchParams: \{ "q": search\["q"\] \?\? undefined \} \}\)\), viewport: generateViewport\(\) \};/);
+  assert.match([...built.files].find(([file]) => /share\.ts$/.test(file))[1], /import type \{ Metadata \} from "spacepress\/app"/);
+  await refuses(t, { 'app/page.tsx': `export async function generateMetadata(_: {}, parent: any) { return { title: (await parent).title }; } ${page}` }, /can't read what the layouts above it set/);
+});
+
+test('server code takes only the types of a file with hooks', async (t) => {
+  const files = (type, use) => ({ 'app/page.tsx': `import { rows } from "./rows"; ${page}`.replace('Hi', '{rows().length}'), 'app/rows.ts': `import { Row${use ? ', useRow' : ''} } from "./use-row"; export const rows = (): Row[] => ${use ? 'useRow()' : '[]'};`, 'app/use-row.ts': `import { useState } from "react"; const LIMIT = 3; ${type} export function useRow() { return useState<Row[]>([])[0]; }` });
+  const state = plan(await app(t, files('export interface Row { id: number }')));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.files.get('sp/components/app/use-row.types.ts'), 'export interface Row { id: number }\n');
+  assert.match(state.files.get('sp/components/app/rows.ts'), /import type \{ Row \} from "\.\/use-row\.types"/);
+  await refuses(t, files('export interface Row { id: number }', true), /useState from React has no server equivalent/);
+  await refuses(t, files('export type Row = { id: typeof LIMIT };'), /this type uses LIMIT/);
+});
+
+test('server code reads a dynamic() component as a plain import', async (t) => {
+  const parts = { 'app/card.tsx': 'export default function Card() { return <b>card</b>; }', 'app/tab.tsx': '"use client"; import { useId } from "react"; export function Tab() { return <i id={useId()} />; }' };
+  const page = (line, use) => ({ ...parts, 'app/page.tsx': `import dynamic from "next/dynamic"; import { getImageProps } from "next/image"; ${line} export default function Page() { const { props } = getImageProps({ src: "/a.png", alt: "", width: 1, height: 2 }); return <main>${use}<img {...props} /></main>; }` });
+  const state = plan(await app(t, page('const Card = dynamic(() => import("./card")); const Tab = dynamic(() => import("./tab").then((mod) => mod.Tab), { loading: () => <p>Wait</p> });', '<Card /><Tab />')));
+  assert.deepEqual(state.blocks, []);
+  const text = state.files.get('sp/app/page.tsx');
+  assert.match(text, /import Card from "\.\.\/components\/app\/card";/);
+  assert.match(text, /<main><Card \/><TabIsland json=\{"\{\}"\} \/>/);
+  assert.match(text, /import \{ getImageProps \} from "\.\.\/components\/image-props"/);
+  assert.ok(!/dynamic|Wait/.test(text));
+  await refuses(t, page('const Tab = dynamic(() => import("./tab").then((mod) => mod.Tab), { ssr: false });', '<Tab />'), /only runs in the browser has to be loaded from a "use client" file/);
+  await refuses(t, page('const name = "./card"; const Card = dynamic(() => import(name));', '<Card />'), /so the import knows which file it is/);
+});
+
+test('the root layout keeps the classes and head tags it writes itself', async (t) => {
+  const root = (html, before = '', inside = '') => ({ 'app/layout.tsx': `export default async function Layout({ children, params }: { children: React.ReactNode; params: Promise<{}> }) { ${before} return <html ${html}><body className="b">${inside}{children}</body></html>; }`, 'app/page.tsx': page });
+  const fixed = plan(await app(t, root('lang="de" className="a"', '', '<link rel="alternate" type="application/rss+xml" href="/rss.xml" />')));
+  assert.deepEqual(fixed.blocks, []);
+  assert.match(fixed.files.get('sp/app/layout.tsx'), /metadata = \{ lang: "de", htmlClass: "a", bodyClass: "b", links: \[\{ rel: "alternate", type: "application\/rss\+xml", href: "\/rss\.xml" \}\], merge: "next" \}/);
+  assert.ok(!fixed.files.get('sp/app/layout.tsx').includes('<link'));
+  const worked = plan(await app(t, { ...root('lang="en" className={dark ? "dark" : undefined}', 'const mode = pick(); const other = 1; const dark = mode === "dark";'), 'app/layout.tsx': `import { pick } from "./pick"; ${root('lang="en" className={dark ? "dark" : undefined}', 'const mode = pick(); const other = 1; const dark = mode === "dark";')['app/layout.tsx']}`, 'app/pick.ts': 'export const pick = () => "dark" as string;' }));
+  assert.deepEqual(worked.blocks, []);
+  assert.match(worked.files.get('sp/app/layout.tsx'), /function documentClasses\(\) \{\n {2}const mode = pick\(\);\n {2}const dark = mode === "dark";\n {2}return \{ lang: "en", htmlClass: dark \? "dark" : undefined, bodyClass: "b" \};\n\}/);
+  await refuses(t, root('className={dark}', 'let dark = "a"; dark += "b";'), /Work the class out in one const/);
+  await refuses(t, root('data-x={1 + 1}'), /can only keep a fixed className and lang/);
+  // A tag that isn't always there, or that hides the page.
+  await refuses(t, root('lang="en"', 'const on = true;', '{on && <link rel="alternate" href="/a" />}'), /has to be there on every request/);
+  await refuses(t, root('lang="en"', '', '<meta name="robots" content="noindex" />'), /write this <meta> in the page's metadata/);
+});
+
+test('a layout or page can be a component from another file, in the browser too', async (t) => {
+  const shell = '"use client"; import { usePathname } from "next/navigation"; export default function Shell({ children }: { children?: React.ReactNode }) { return <main title={usePathname()}>{children}</main>; }';
+  const pages = { 'app/page.tsx': page, 'app/a/page.tsx': page };
+  for (const text of ['import Shell from "../../parts/Shell"; export default Shell;', 'export { default } from "../../parts/Shell";']) {
+    const state = plan(await app(t, { ...pages, 'parts/Shell.tsx': shell, 'app/a/layout.tsx': text }));
+    assert.deepEqual(state.blocks, []);
+    assert.match(state.files.get('sp/app/a/layout.tsx'), /return <ShellIsland json="\{\}">\{children\}<\/ShellIsland>;/);
+  }
+  const own = plan(await app(t, { ...pages, 'app/a/layout.tsx': shell }));
+  assert.deepEqual(own.blocks, []);
+  assert.match(own.files.get('sp/app/a/layout.tsx'), /<LayoutIsland json="\{\}">\{children\}<\/LayoutIsland>/);
+  const server = plan(await app(t, { ...pages, 'parts/Shell.tsx': 'export default function Shell({ children }: { children: React.ReactNode }) { return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell"; export const metadata = { title: "A" };' }));
+  assert.deepEqual(server.blocks, []);
+  assert.match(server.files.get('sp/app/a/layout.tsx'), /import Component from "\.\.\/\.\.\/components\/parts\/Shell";[^]*return <Component>\{children\}<\/Component>;/);
+  // One that can hold the page back, or that needs more than the page.
+  await refuses(t, { ...pages, 'parts/Shell.tsx': 'export default function Shell({ children }: { children: React.ReactNode }) { if (Math.random() > 2) return null; return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /always shows its children/);
+  await refuses(t, { ...pages, 'parts/Shell.tsx': 'import { redirect } from "next/navigation"; export default function Shell({ children }: { children: React.ReactNode }) { redirect("/login"); return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /it may protect the pages below it/);
+  await refuses(t, { ...pages, 'parts/Shell.tsx': '"use client"; export default function Shell({ children, user }: any) { return <main>{children}{user}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /this component reads user/);
 });
 
 test('the command changes nothing when it refuses, and says what to do', async (t) => {
@@ -296,10 +366,11 @@ test('a prop is fixed only when nothing can change it', async (t) => {
 test('search engine rules are carried over exactly or refused', async (t) => {
   const meta = async (code, files = {}) => { const state = plan(await app(t, { 'app/page.tsx': `${code}\n${page}`, ...files })); return state.files.get('sp/app/page.tsx') + reasons(state); };
   assert.match(await meta('export async function generateMetadata() { const post = { draft: true }; return { robots: { index: !post.draft } }; }'), /robots: \{ index: !post\.draft \}/);
-  assert.match(await meta('export const metadata = { robots: "noindex, nofollow" };'), /robots: \{ index: false, follow: false \}/);
-  assert.match(await meta('export const metadata = { robots: { googleBot: { index: false } } };'), /can't be carried over exactly/);
-  assert.match(await meta('export const metadata = { robots: { nosnippet: true } };'), /can't be carried over exactly/);
-  assert.match(await meta('export async function generateMetadata() { const meta: any = { title: "a" }; if (true) meta.robots = { index: false }; return meta; }'), /changes it after it is made/);
+  assert.match(await meta('export const metadata = { robots: "noindex, nofollow" };'), /robots: "noindex, nofollow"/);
+  assert.match(await meta('export const metadata = { robots: { googleBot: { index: false } } };'), /robots: \{ googleBot: \{ index: false \} \}/);
+  assert.match(await meta('export const metadata = { robots: { nosnippet: true } };'), /robots: \{ nosnippet: true \}/);
+  assert.match(await meta('export const metadata = { other: { robots: "noindex" } };'), /other: \{ robots: "noindex" \}/);
+  assert.match(await meta('export async function generateMetadata() { const meta: any = { title: "a" }; if (true) meta.robots = { index: false }; return meta; }'), /if \(true\) meta\.robots = \{ index: false \}; return meta;/);
   assert.match(await meta('export { metadata } from "./seo";', { 'app/seo.ts': 'export const metadata = { robots: { index: false } };' }), /write this export in the file itself/);
   await refuses(t, { 'next.config.mjs': 'export default { pageExtensions: ["tsx", "ts", "js", "md", "mdx"] };', 'app/page.mdx': 'export const metadata = { title: "A", robots: { index: false } };\n\n# Hi\n' }, /robots can't be written in Markdown/);
 });
@@ -314,8 +385,12 @@ test('files the import did not convert survive it', async (t) => {
   await refuses(t, { 'app/page.tsx': page, 'app/layout.tsx': `import "./g.css"; ${layout}`, 'app/g.css': '@import "tailwindcss";', 'browser/index.ts': 'mine()' }, /browser\/index\.ts the import needs to write this file/);
   const shared = plan(await app(t, { 'app/page.tsx': 'import styles from "./x.module.css"; import { users } from "../lib/schema"; import { B } from "./b"; export default function Page() { return <p className={styles.a}>{users}<B /></p>; }', 'app/b.tsx': '"use client"; import styles from "./x.module.css"; export function B() { return <b className={styles.a} />; }', 'app/x.module.css': '.a{}', 'lib/schema.ts': 'export const users = "u";', 'drizzle.config.ts': 'export default { schema: "./lib/schema.ts" };' }));
   assert.deepEqual(shared.blocks, []);
-  assert.ok(!shared.remove.includes('app/x.module.css') && !shared.remove.includes('lib/schema.ts'), shared.remove.join());
+  assert.ok(!shared.remove.includes('lib/schema.ts'), shared.remove.join());
   assert.ok(shared.remove.includes('app/page.tsx'));
+  // A stylesheet both sides use becomes one file, so its classes have the same names on both.
+  assert.match(shared.files.get('sp/app/page.tsx'), /from "\.\.\/components\/app\/x\.module\.css"/);
+  assert.match(shared.browser.get('app/b.tsx'), /from "\.\.\/sp\/components\/app\/x\.module\.css"/);
+  assert.ok(shared.remove.includes('app/x.module.css'));
   const directory = await app(t, { 'app/page.tsx': page });
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'demo', scripts: { dev: 'next dev -p 4000', build: 'prisma generate && next build', start: 'next start', check: 'biome check', ship: 'npm publish --tag next' }, dependencies: { next: '16.0.0', react: '19.0.0' } }));
   const state = plan(directory);
@@ -337,6 +412,11 @@ test('routes, handlers and query values are never lost', async (t) => {
 });
 
 test('a layout that can hold its pages back is refused', async (t) => {
+  // Reading a header isn't a check. Acting on it is.
+  const reads = (body) => ({ 'app/page.tsx': page, 'app/a/page.tsx': page, 'app/a/layout.tsx': `import { headers } from "next/headers"; import { redirect } from "next/navigation"; export default async function L({ children }: { children: React.ReactNode }) { const user = (await headers()).get("x-user"); ${body} }` });
+  const said = async (body) => reasons(plan(await app(t, reads(body))));
+  assert.doesNotMatch(await said('return <main title={user ?? ""}>{children}</main>;'), /may protect the pages below/);
+  for (const body of ['if (!user) redirect("/login"); return <main>{children}</main>;', 'if (!user) throw new Error("no"); return <main>{children}</main>;', 'return <main>{user && children}</main>;', 'return user ? <main>{children}</main> : <p>No</p>;']) assert.match(await said(body), /may protect the pages below/, body);
   const shell = (body, imports = '') => ({ 'app/page.tsx': page, 'app/admin/page.tsx': page, 'app/admin/layout.tsx': `${imports} export default async function Admin({ children }: any) { ${body} }`, 'lib/auth.ts': 'import { redirect } from "next/navigation"; export async function requireUser() { redirect("/login"); } export const isAdmin = async () => false; export const list = () => [1];', 'lib/index.ts': 'export * from "./auth";', 'app/box.tsx': 'export default function Box({ children, open }: any) { return <div>{open ? children : null}</div>; }', 'app/plain.tsx': 'export default function Plain({ children }: any) { return <div>{children || <p>Empty</p>}</div>; }' });
   for (const files of [
     shell('if (!x) redirect("/login"); return <div>{children}</div>;', 'import { redirect } from "next/navigation"; const x = 0;'),
@@ -383,7 +463,6 @@ test('variants of the same mistakes are refused too', async (t) => {
   const head = (meta) => ({ ...start1, 'src/routes/index.tsx': `import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ loader: async () => ({ draft: true }), head: ({ loaderData }) => ({ meta: ${meta} }), component: () => <p>x</p> });` });
   await refuses(t, head('[{ title: "A" }, loaderData?.draft ? { name: "robots", content: "noindex" } : {}]'), /head tags depend on the request|can't read/, start);
   await refuses(t, head('[{ title: "A" }, ...(loaderData.draft ? [{ name: "robots", content: "noindex" }] : [])]'), /head tags depend on the request|can't read/, start);
-  await refuses(t, { 'app/page.tsx': `export const metadata = { other: { robots: "noindex" } }; ${page}` }, /put robots rules in metadata\.robots/);
   for (const server of ['server: options', 'server: { handlers: { GET: { middleware: [], handler: () => new Response("") } } }'])
     await refuses(t, { ...start1, 'src/routes/index.tsx': `import { createFileRoute } from "@tanstack/react-router"; const options = { handlers: {} }; export const Route = createFileRoute("/")({ ${server} });` }, /middleware|plain object/, start);
 
@@ -1450,9 +1529,24 @@ test('only the addresses a page listed are answered, or it is refused', async (t
 test('a package\'s server component doesn\'t send visitors what it was given', async (t) => {
   const card = (own = '') => ({ 'node_modules/card/package.json': '{"name":"card","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/card/i.js': `${own}exports.Card = (p) => p.user.name;` });
   const show = (props) => ({ 'app/page.tsx': `import { Card } from "card"; const user = { name: "Ada", hash: "h" }; export default function P() { return <Card ${props} />; }` });
-  await refuses(t, { ...card(), ...show('user={user}') }, /ran on the server, and an island would send all of its user/);
-  await refuses(t, { ...card(), ...show('{...user}') }, /ran on the server/);
-  assert.deepEqual(plan(await app(t, { ...card(), ...show('user={{ name: "Ada" }} on') })).blocks, []);
+  // PHP draws it. Only when PHP can't, it would have to become an island.
+  const page = async (files, react = new Set()) => plan(await app(t, files), undefined, undefined, undefined, react);
+  const drawn = await page({ ...card(), ...show('user={user}') });
+  assert.deepEqual(drawn.blocks, []);
+  assert.equal(drawn.islands.size, 0);
+  assert.match(drawn.files.get('sp/app/page.tsx'), /import \{ Card \} from "card";[^]*<Card user=\{user\} \/>/);
+  assert.match(reasons(await page({ ...card(), ...show('user={user}') }, new Set(['card']))), /ran on the server, and an island would send all of its user/);
+  assert.match(reasons(await page({ ...card(), ...show('{...user}') }, new Set(['card']))), /ran on the server/);
+  assert.deepEqual((await page({ ...card(), ...show('user={{ name: "Ada" }} on') }, new Set(['card']))).blocks, []);
+  // One that gets elements may decide who sees them, however it gets them.
+  for (const use of ['<Card><p>salary</p></Card>', '<Card children={<p>salary</p>} />', '<Card show={<p>salary</p>} />', '<Card {...{ show: <p>salary</p> }} />', '<Tag><p>salary</p></Tag>']) {
+    const state = await page({ ...card(), 'app/page.tsx': `import { Card } from "card"; const Tag = Card; export default function P() { return ${use}; }` });
+    assert.notDeepEqual(state.blocks, [], use);
+  }
+  // One marked for the browser beside one that isn't.
+  const both = await page({ 'node_modules/kit/package.json': '{"name":"kit","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/kit/i.js': 'exports.Tab = require("./tab").Tab; exports.Card = (p) => p.name;', 'node_modules/kit/tab.js': '"use client"; exports.Tab = (p) => p.name;', 'app/page.tsx': 'import { Card, Tab } from "kit"; export default function P() { return <><Card name="a" /><Tab name="b" /></>; }' });
+  assert.deepEqual(both.blocks, []);
+  assert.match(both.files.get('sp/app/page.tsx'), /import \{ Card \} from "kit";\nimport \{ TabIsland \}/);
   assert.deepEqual(plan(await app(t, { ...card('"use client";'), ...show('user={user}') })).blocks, []);
 });
 
@@ -1558,13 +1652,10 @@ test('islands with links load the router, and a page keeps the margin browsers g
   const moves = (state) => [...state.files].filter(([file, text]) => file.startsWith('sp/components/islands/') && /export const islandRouter = true;/.test(text)).length;
   assert.equal(moves(plan(await app(t, link))), 1);
   assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
-  // Browser code imports this stylesheet, so it comes before the site's own.
-  const margin = async (css, name = 'page.css', want = 'margin: revert-layer') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes(want);
-  for (const reset of ['* { box-sizing: border-box; margin: 0; }', ':where(*) { margin: 0 }', '@import "x.css"; *, p { margin-block: 0; margin-inline: 0; }']) assert.equal(await margin(reset), false, reset);
-  for (const other of ['body { color: red; }', '/* * { margin: 0 } */ p { margin: 0; }', '@media print { * { margin: 0 } }', '.card { * { margin: 0 } }', '* { scroll-margin: 0; }', '* { margin-bottom: 0; }']) assert.equal(await margin(other), true, other);
-  assert.equal(await margin('* { margin: 0; }', 'unused.css'), true);
-  // Browsers' margin comes back on the axis the styles leave alone.
-  assert.equal(await margin('* { margin-block: 0; }', 'page.css', ':where(body) { margin-inline: revert-layer; }'), true);
+  // It is the first stylesheet, so any margin the project sets wins, in browser code's styles too.
+  const state = plan(await app(t, { 'app/layout.tsx': `import "./site.css"; ${layout}`, 'app/site.css': '* { margin: 0 }', 'app/page.tsx': page }));
+  assert.match(state.files.get('sp/app/document.css'), /:where\(body\) \{ margin: revert-layer; \}/);
+  assert.match(state.files.get('sp/app/layout.tsx'), /^[^]*?import "\.\/document\.css";[^]*site\.css/);
 });
 
 test('Tailwind lines that did nothing in Next.js are left out', async (t) => {

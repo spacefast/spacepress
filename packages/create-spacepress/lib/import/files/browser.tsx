@@ -11,7 +11,12 @@ const listen = (change: () => void) => {
   for (const name of events) { window.addEventListener(name, change); document.addEventListener(name, change); }
   return () => { for (const name of events) { window.removeEventListener(name, change); document.removeEventListener(name, change); } };
 };
-const useAddress = () => useSyncExternalStore(listen, () => window.location.pathname + window.location.search, () => "/");
+/** The build draws a component for the page it is on, and says here which one that is. */
+type Drawn = { path: string; read: boolean };
+const drawn = () => { const at = (globalThis as unknown as Record<symbol, Drawn | undefined>)[Symbol.for("spacepress.address")]; if (at) at.read = true; return at?.path ?? "/"; };
+/** Without its query, which the build can't know. React asks again right after the first render. */
+const first = () => (typeof window === "undefined" ? drawn() : window.location.pathname);
+const useAddress = () => useSyncExternalStore(listen, () => window.location.pathname + window.location.search, first);
 const trimmed = (path: string) => (path.length > 1 ? path.replace(/\/$/, "") : path);
 
 export const usePathname = () => trimmed(useAddress().split("?")[0]);
@@ -63,9 +68,27 @@ export const useRouter = () => router;
 export const useServerInsertedHTML = (_render: () => unknown) => {};
 export const redirect = (href: string): never => { window.location.replace(href); throw new Error("Leaving this page"); };
 export const notFound = (): never => { throw new Error("This page could not be found"); };
-const Params = createContext<Record<string, string | string[]>>({});
-export const PageParams = Params.Provider;
-export const useParams = <T = Record<string, string | string[]>>() => useContext(Params) as T;
+/** This site's addresses with parts that change, as in the folders of the old app. */
+const ROUTES: string[] = [];
+function paramsOf(path: string): Record<string, string | string[]> {
+  const given = path.split("/").filter(Boolean);
+  route: for (const route of ROUTES) {
+    const found: Record<string, string | string[]> = {};
+    const parts = route.split("/").filter(Boolean);
+    for (const [i, part] of parts.entries()) {
+      const [, optional, rest, name] = /^\[(\[?)(\.\.\.)?([^\]]+)\]+$/.exec(part) ?? [];
+      if (rest) { if (given.length > i) found[name] = given.slice(i); else if (!optional) continue route; return found; }
+      if (given[i] === undefined || (!name && given[i] !== part)) continue route;
+      if (name) found[name] = given[i];
+    }
+    if (given.length === parts.length) return found;
+  }
+  return {};
+}
+export function useParams<T = Record<string, string | string[]>>(): T {
+  const path = usePathname();
+  return useMemo(() => paramsOf(path), [path]) as T;
+}
 
 export type Address = string | { pathname?: string; query?: Record<string, unknown>; hash?: string };
 /** `{ pathname: "/users/[id]", query: { id: 7 } }` is /users/7. What the path doesn't use is the search. */

@@ -1530,7 +1530,8 @@ Inline <Example text="As prose" />.
     assert!(panel.children);
     assert_eq!(panel.required, ["title"]);
     assert_eq!(panel.fields["title"]["kind"], "text");
-    assert_eq!(built.schema.app.as_ref().unwrap().routes[0].styles.len(), 1);
+    let styles = &built.schema.app.as_ref().unwrap().routes[0].styles;
+    assert_eq!(built.schema.linked_styles(styles).len(), 1);
     let pricing = blocks.iter().find(|b| b.tag == "PricingCard").unwrap();
     assert_eq!(pricing.react_island.as_deref(), Some("canvas/PricingCard"));
     assert_eq!(pricing.name, card.block_name.as_deref().unwrap());
@@ -1975,4 +1976,68 @@ fn a_page_reports_its_own_error_beside_a_refused_component() {
     let err = compile_err(root);
     assert!(err.contains("sp/components/Zebra.tsx:3:"), "{err}");
     assert!(err.contains("`missingTitle` isn't defined"), "{err}");
+}
+
+/// Next.js links a layout's stylesheets before the page's, and each component's where it is imported. An island's
+/// stylesheets come from the browser build, so they are put in once that has run.
+#[test]
+fn a_routes_stylesheets_keep_import_order_through_islands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_config(root, "order");
+    write(
+        root,
+        "node_modules/react/package.json",
+        r#"{"name":"react","version":"19.0.0"}"#,
+    );
+    let island = "\"use client\";\nexport const islandRuntime = \"react\";\nexport function Note() { return <p />; }\n";
+    for (file, text) in [
+        ("sp/components/Note.tsx", island),
+        ("sp/app/site.css", ".site { color: red }"),
+        ("sp/app/page.css", ".page { color: red }"),
+        ("sp/components/late.module.css", ".late { color: red }"),
+        (
+            "sp/components/Late.tsx",
+            "import s from \"./late.module.css\";\nexport function Late() { return <i className={s.late} />; }\n",
+        ),
+        (
+            "sp/app/layout.tsx",
+            "import type { ReactNode } from \"spacepress/app\";\nimport \"./site.css\";\nexport default function Layout({ children }: { children: ReactNode }) { return <main>{children}</main>; }\n",
+        ),
+        (
+            "sp/app/page.tsx",
+            "import { Note } from \"../components/Note\";\nimport { Late } from \"../components/Late\";\nimport \"./page.css\";\nexport default function Page() { return <div><Note /><Late /></div>; }\n",
+        ),
+        (
+            "sp/app/other/page.tsx",
+            "export default function Other() { return <p />; }\n",
+        ),
+    ] {
+        write(root, file, text);
+    }
+    let mut built = compile_ok(root);
+    let island = built.schema.react_islands.get_mut("order/Note").expect("the island");
+    island.source = "sp/components/Note.tsx".into();
+    island.styles = vec!["/spacepress-islands/assets/note-1.css".into(), "late-shared.css".into()];
+    let app = built.schema.app.as_ref().unwrap();
+    let linked = |pattern: &str| -> Vec<String> {
+        let route = app.routes.iter().find(|route| route.pattern == pattern).unwrap();
+        let names = built.schema.linked_styles(&route.styles);
+        names
+            .iter()
+            .map(|name| {
+                name.rsplit('/')
+                    .next()
+                    .unwrap()
+                    .split(['-', '.'])
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    assert_eq!(linked("/"), ["site", "note", "late", "late", "page"]);
+    assert_eq!(linked("/other"), ["site"]);
+    let php = spacepress::schema_php::render(&built.schema);
+    assert!(!php.contains("island:"), "{php}");
 }

@@ -808,7 +808,7 @@ pub(crate) fn require_react_islands(schema: &crate::schema::Schema, present: imp
         }
         let scripts = island.scripts.iter().chain(&island.block_scripts);
         let links = island.links.iter().chain(&island.block_links).map(|link| &link.href);
-        for url in scripts.chain(links) {
+        for url in scripts.chain(links).chain(&island.styles) {
             if !url.starts_with("/spacepress-islands/") {
                 continue;
             }
@@ -831,7 +831,14 @@ pub fn styles_and_preloads(program: &crate::loader::Program, roots: &[usize]) ->
     let mut preloads = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut seen_files = std::collections::HashSet::new();
-    visit_stylesheets(program, roots, &mut seen, &mut |asset| {
+    visit_stylesheets(program, roots, &mut seen, &mut |sheet| {
+        let asset = match sheet {
+            Sheet::Asset(asset) => asset,
+            Sheet::Island(source) => {
+                styles.push(format!("{}{source}", crate::schema::ISLAND_STYLES));
+                return;
+            }
+        };
         styles.push(asset.file.clone());
         for preload in &asset.preloads {
             if seen_files.insert(preload.file.clone()) {
@@ -850,25 +857,56 @@ pub fn preloads(program: &crate::loader::Program, roots: &[usize]) -> Vec<FontPr
     styles_and_preloads(program, roots).1
 }
 
+enum Sheet<'a> {
+    Asset(&'a Asset),
+    /// A React island's file: the browser build knows its stylesheets.
+    Island(String),
+}
+
+/// What the browser build needs to know of the stylesheets server code imports, by source path: the file a page
+/// links, and the name of each class. One Tailwind builds has no file yet, and isn't here.
+pub(crate) fn shared_styles(program: &crate::loader::Program) -> serde_json::Value {
+    program
+        .assets
+        .values()
+        .filter(|asset| matches!(asset.kind, Kind::Css | Kind::CssModule) && !asset.file.starts_with('/'))
+        .map(|asset| {
+            let classes: std::collections::BTreeMap<_, _> = asset.classes.iter().collect();
+            (
+                asset.source.clone(),
+                serde_json::json!({ "file": asset.file, "classes": classes }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 fn visit_stylesheets(
     program: &crate::loader::Program,
     roots: &[usize],
     seen: &mut std::collections::HashSet<usize>,
-    on_sheet: &mut impl FnMut(&Asset),
+    on_sheet: &mut impl FnMut(Sheet<'_>),
 ) {
     fn visit(
         program: &crate::loader::Program,
         id: usize,
         seen: &mut std::collections::HashSet<usize>,
-        on_sheet: &mut impl FnMut(&Asset),
+        on_sheet: &mut impl FnMut(Sheet<'_>),
     ) {
         if !seen.insert(id) {
             return;
         }
         if let Some(asset) = program.assets.get(&id) {
             if matches!(asset.kind, Kind::Css | Kind::CssModule) {
-                on_sheet(asset);
+                on_sheet(Sheet::Asset(asset));
             }
+            return;
+        }
+        if program.modules[id].react_island {
+            on_sheet(Sheet::Island(crate::loader::slash_relative(
+                &program.root,
+                &program.modules[id].path,
+            )));
             return;
         }
         for stmt in &program.modules[id].body {

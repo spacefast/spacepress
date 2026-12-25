@@ -479,10 +479,11 @@ final class NginxStatic {
 	/**
 	 * Remove a specific `<mirrorRoot>/v/<build>` directory under `LOCK_EX` (used by `Prebuilt::forget()`
 	 * so subsequent single-path `stale()` runs can never re-activate stale pre-`forget()` HTML files).
+	 * Without a name, every build's.
 	 */
-	public static function purgeBuild( string $build ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+	public static function purgeBuild( ?string $build = null ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		$root = self::mirrorRoot();
-		if ( ! self::isValidBuildId( $build ) || null === $root ) {
+		if ( ( null !== $build && ! self::isValidBuildId( $build ) ) || null === $root ) {
 			return;
 		}
 		$v_real = self::ownedVRoot( $root );
@@ -492,9 +493,10 @@ final class NginxStatic {
 		self::withLock(
 			$v_real,
 			static function () use ( $v_real, $build ): void {
-				$target = $v_real . '/' . $build;
-				if ( is_dir( $target ) && ! is_link( $target ) ) {
-					self::removeTree( $target );
+				foreach ( self::buildDirectories( $v_real ) as $entry => $dir ) {
+					if ( null === $build || (string) $entry === $build ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Name the entry first.
+						self::removeTree( $dir );
+					}
 				}
 			}
 		);

@@ -24,6 +24,7 @@ test('includeSourcePath keeps compiler/runtime inputs and drops site, docs, and 
     'src/host.rs',
     'scripts/dev/studio-download.mjs',
     'packages/frontend/src/index.mjs',
+    'packages/frontend/src/draw.mjs',
     'packages/frontend/src/react-fields.mjs',
     'packages/frontend/src/project-names.mjs',
     'packages/frontend/package-lock.json',

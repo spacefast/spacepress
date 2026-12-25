@@ -31,7 +31,7 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	title.className = 'native is-selected';
 	await waitFor( () => expect( title ).toHaveClass( 'native', 'is-selected', 'headline' ) );
 	expect( shell.querySelectorAll( 'svg path' ) ).toHaveLength( 1 );
-	expect( shell.querySelector( '[href], [onload], use, path[fill]' ) ).toBeNull();
+	expect( shell.querySelector( '[href], [onload], use, [fill*="url"]' ) ).toBeNull();
 	expect( targets ).toHaveLength( 1 );
 	expect( targets[ 0 ].target.closest( '[inert]' ) ).toBeNull();
 	expect( shell.querySelector( '[data-sp-image-field="private"]' ) ).toHaveAttribute( 'inert' );
@@ -197,5 +197,61 @@ it.each( [ true, false ] )( 'restores focus only when the canvas has it: %s', ( 
 	const undo = mountCanvasStyles( doc.body, '<main><div data-sp-page-slot></div></main>', [] );
 	expect( focus ).toHaveBeenCalledTimes( focused ? 1 : 0 );
 	undo();
+	frame.remove();
+} );
+
+it( 'keeps an outline icon visible and leaves its paint servers behind', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body } = frame.contentDocument;
+	const dispose = mountCanvasStyles( body, `<nav><svg viewBox="0 0 24 24" fill="none" stroke="url(/paint)" stroke-width="2" stroke-linecap="round">
+		<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 12h14" /></svg></nav><div data-sp-page-slot></div>`, [] );
+	const icon = body.querySelector( 'svg' );
+	expect( icon ).toHaveAttribute( 'fill', 'none' );
+	expect( icon ).toHaveAttribute( 'stroke', 'currentColor' );
+	expect( icon ).toHaveAttribute( 'stroke-width', '2' );
+	expect( icon ).toHaveAttribute( 'stroke-linecap', 'round' );
+	expect( icon.querySelectorAll( 'path[stroke="none"][fill="none"]' ) ).toHaveLength( 1 );
+	dispose();
+	frame.remove();
+} );
+
+it( 'keeps paint that a logo sets on its paths', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body } = frame.contentDocument;
+	const dispose = mountCanvasStyles( body, `<nav>
+		<svg><path fill="none" stroke="url(/paint)" stroke-width="3" d="M0 0h10v10z" /></svg>
+		<svg fill="none"><path fill="#123456" d="M0 0h10v10z" /></svg></nav><div data-sp-page-slot></div>`, [] );
+	const [ outline, filled ] = body.querySelectorAll( 'path' );
+	expect( outline ).toHaveAttribute( 'fill', 'none' );
+	expect( outline ).toHaveAttribute( 'stroke', 'currentColor' );
+	expect( outline ).toHaveAttribute( 'stroke-width', '3' );
+	expect( filled ).toHaveAttribute( 'fill', 'currentColor' );
+	dispose();
+	frame.remove();
+} );
+
+it( 'turns wp-admin sheets off only once a site stylesheet has loaded', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body, head } = frame.contentDocument;
+	head.innerHTML = '<style id="common-css">.hidden { display: none }</style>';
+	const admin = head.querySelector( '#common-css' ).sheet;
+	const attach = () => {
+		const { dispose } = attachCanvasStyles( body, [ '/main.css', '/more.css' ] );
+		return [ dispose, ...head.querySelectorAll( 'link' ) ];
+	};
+	let [ dispose, main, more ] = attach();
+	main.dispatchEvent( new Event( 'error' ) );
+	more.dispatchEvent( new Event( 'error' ) );
+	expect( admin.disabled ).toBeFalsy();
+	dispose();
+	[ dispose, main, more ] = attach();
+	main.dispatchEvent( new Event( 'error' ) );
+	more.dispatchEvent( new Event( 'load' ) );
+	expect( admin.disabled ).toBe( true );
+	dispose();
+	expect( admin.disabled ).toBe( false );
 	frame.remove();
 } );

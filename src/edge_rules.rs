@@ -353,6 +353,7 @@ mod tests {
     fn managed_card_bypass_reaches_hosts_that_read_only_coverage() {
         let schema = Schema {
             app: Some(App {
+                editable_components: Default::default(),
                 image_revision: Some("revision".into()),
                 ..Default::default()
             }),

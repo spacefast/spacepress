@@ -6,7 +6,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
-import { loadedFiles, projectAlias, projectNames, reactTypes } from './project-names.mjs';
+import { drawIslands, pageModules } from './draw.mjs';
+import { loadedFiles, projectAlias, projectNames, reactApp, reactTypes } from './project-names.mjs';
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
 
@@ -97,7 +98,8 @@ function frontendResolve(root, { react = true } = {}) {
 // HTML drawn ahead of it. The class names come from what is written instead: the module and the files it
 // names, its place, and the app's config. They are the same on every machine, and two apps on one site
 // share a name only when they share the styles too.
-function cssModules(root) {
+// `shared` has the stylesheets PHP pages use too, with the names and the file the compiler gave them.
+function cssModules(root, shared = {}) {
   const read = (file) => { try { return readFileSync(file, 'utf8').replace(/\r\n/g, '\n'); } catch { return ''; } };
   // `@reference "../theme.css"` changes what `@apply` means, as an import or a Tailwind config does.
   const written = (file, seen = new Set()) => {
@@ -116,6 +118,8 @@ function cssModules(root) {
       generateScopedName(name, id) {
         const [file, query = ''] = id.split('?');
         const own = normalizePath(path.relative(root, file));
+        // The compiler renames classes only.
+        if (shared[own]) return shared[own].classes[name] ?? name;
         // A package can be installed anywhere, and the build's own files sit in a cache folder.
         const place = /.*(?:^|\/)node_modules\/(.*)/.exec(normalizePath(file))?.[1] ?? (own.startsWith('../') || path.isAbsolute(own) ? path.basename(file) : own);
         // A .vue file can hold several modules.
@@ -791,7 +795,8 @@ function render(el, state) {
   // even when the props are unchanged. Only React decides where they appear.
   const incoming = spHasChildren === "1" && spSsr !== "1" && el.querySelector(":scope > sp-slot");
   // The router removed the comments, and React can't adopt a Suspense boundary's HTML without them.
-  const adopt = !state.root && spSsr === "1" && !state.host && (el.dataset.spComments !== "1" || hasComment(el));
+  // What it draws changes with the clock or by chance, so it can't match: React starts over in its place.
+  const adopt = !state.root && spSsr === "1" && !state.host && el.dataset.spRedraw !== "1" && (el.dataset.spComments !== "1" || hasComment(el));
   if (!incoming && state.root && state.props === spProps && state.children === spHasChildren) return;
   const props = spProps ? JSON.parse(spProps) : {};
   if (spHasChildren === "1") {
@@ -994,6 +999,62 @@ const assetKey = (root, id) => {
   return normalizePath(path.relative(root, file)) + (query ? `?${query}` : '');
 };
 
+const stylesheet = /\.(css|scss|sass|less|styl)(?:$|\?(?!.*(?:raw|url|inline)))/;
+
+// The stylesheets each entry needs, in the order it imports them, as Next.js links them. Vite puts a stylesheet
+// in the file of whichever chunk its importer lands in, so one that two islands share could come too early or too
+// late. Here sheets share a file only when they follow each other everywhere, and one that PHP pages use too is
+// alone, since the page links the compiler's copy.
+function styleOrder(root, shared) {
+  const lists = new Map();
+  const group = new Map();
+  const files = new Map();
+  const own = (id) => normalizePath(path.relative(root, id.split('?')[0]));
+  return {
+    /** Entry's file → its stylesheets, as `/spacepress-islands/…` or the compiler's own file name. */
+    of: (entry) => [...new Set((lists.get(entry) ?? []).map((id) => shared[own(id)]?.file ?? files.get(group.get(id))).filter(Boolean))],
+    name: (id) => group.get(id) ?? null,
+    plugin: {
+      name: 'spacepress:style-order',
+      buildEnd() {
+        for (const entry of this.getModuleIds()) {
+          if (!this.getModuleInfo(entry)?.isEntry) continue;
+          const seen = new Set();
+          const list = [];
+          const pending = [entry];
+          while (pending.length) {
+            const id = pending.pop();
+            if (seen.has(id)) continue;
+            seen.add(id);
+            if (stylesheet.test(id)) list.push(id); else pending.push(...[...(this.getModuleInfo(id)?.importedIds ?? [])].reverse());
+          }
+          lists.set(entry, list);
+        }
+        // What comes right after a sheet, when that is the same sheet everywhere.
+        const next = new Map();
+        const before = new Map();
+        for (const list of lists.values()) list.forEach((id, i) => {
+          for (const [links, other] of [[next, list[i + 1]], [before, list[i - 1]]]) links.set(id, links.has(id) && links.get(id) !== other ? null : other);
+        });
+        let count = 0;
+        for (const id of next.keys()) {
+          const from = before.get(id);
+          if (from && next.get(from) === id && !shared[own(id)] && !shared[own(from)]) continue;
+          const name = `styles-${count++}`;
+          for (let at = id; at;) {
+            group.set(at, name);
+            const to = next.get(at);
+            at = to && before.get(to) === at && !shared[own(to)] && !shared[own(at)] ? to : undefined;
+          }
+        }
+      },
+      generateBundle(_options, bundle) {
+        for (const item of Object.values(bundle)) if (item.type === 'asset' && item.fileName.endsWith('.css')) for (const name of item.names) files.set(name.replace(/\.css$/, ''), `/${islandDirectory}/${item.fileName}`);
+      },
+    },
+  };
+}
+
 // Which modules of the bundle Vite made for an asset, and the data: URL of each one the bundle holds inside.
 // The others are files, which the manifest names. Only Vite's own answer is read, and nothing of it is run.
 function bundledAssets(root, assets) {
@@ -1024,22 +1085,27 @@ function builtAssets(root, manifest, assets) {
   };
 }
 
-async function renderStaticSsr(root, islands, { appDir, manifest, assets, logLevel }) {
-  const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
-  if (!withSsr.length) return new Map();
-  const ssrByNamespace = new Map();
+// `spacepress`'s key for an island's props: `loader::react_ssr_key`, and `Islands::reactSsrKey` in PHP.
+const propsKey = (props, hasChildren) => createHash('sha256').update(`${hasChildren ? '1' : '0'}:${JSON.stringify(props)}`).digest('hex').slice(0, 16);
+
+async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared, pages, logLevel }) {
+  const none = { html: new Map(), redraw: new Map() };
+  // Only an imported app's pages are run: its framework ran them during its own build too.
+  const run = reactApp() ? pages ?? [] : [];
+  if (!run.length && !islands.some((island) => island.ssrCases?.length)) return none;
   const req = projectRequire(root);
   let React;
-  let ReactDOMServer;
+  let renderer;
   try {
     React = req('react');
-    ReactDOMServer = req('react-dom/server');
+    renderer = req('react-dom/server');
   } catch {
-    return ssrByNamespace;
+    return none;
   }
-  if (typeof React?.createElement !== 'function' || typeof ReactDOMServer?.renderToString !== 'function') {
-    return ssrByNamespace;
-  }
+  if (typeof React?.createElement !== 'function' || typeof renderer?.renderToPipeableStream !== 'function') return none;
+  const resolve = frontendResolve(root, { react: false });
+  const ownApp = resolve.alias.find(({ find }) => find.test('spacepress/app'));
+  const linkModule = run.length ? ownApp?.replacement ?? req.resolve('spacepress/app') : undefined;
   const server = await createServer({
     root,
     configFile: false,
@@ -1050,9 +1116,9 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, logLev
     envPrefix: 'PUBLIC_',
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
-    css: cssModules(root),
+    css: cssModules(root, shared),
     // The SSR plugin below resolves React to Node's instance in the project.
-    resolve: frontendResolve(root, { react: false }),
+    resolve: run.length ? { ...resolve, alias: resolve.alias.filter((item) => item !== ownApp) } : resolve,
     ssr: {
       external: ['react', 'react-dom'],
       // A linked spacepress package can live outside the project's React dependency tree.
@@ -1062,6 +1128,7 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, logLev
       tailwind(),
       projectNames(root, appDir),
       builtAssets(root, manifest, assets),
+      ...(run.length ? [pageModules(linkModule)] : []),
       {
         name: 'spacepress:ssr-external-react',
         enforce: 'pre',
@@ -1080,53 +1147,16 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, logLev
     server: { middlewareMode: true, hmr: false, watch: null },
   });
   // Vite has read the .env files by now, with the shell's own values filled in.
+  const wanted = process.env.SP_REQUIRE_HTML === '1';
   const restore = hidePrivateVariables();
-  const told = new Set();
-  const unseen = (island, error) => {
-    if (logLevel === 'silent' || told.has(island.namespace)) return;
-    told.add(island.namespace);
-    console.warn(`${island.source}: ${island.exportName} isn't in the page's first HTML, because it can't be drawn during the build (${String(error?.message ?? error).split('\n')[0]}). The browser draws it.`);
-  };
   try {
-    // Islands load concurrently on the one server; the map keeps the islands' order.
-    const renders = await Promise.all(withSsr.map(async (island) => {
-      const rendered = {};
-      try {
-        const mod = await server.ssrLoadModule(path.resolve(root, island.source));
-        const Component = island.isDefault ? mod.default : mod[island.exportName];
-        if (typeof Component !== 'function') return [island.namespace, rendered];
-        for (const entry of island.ssrCases) {
-          try {
-            const props = entry.hasChildren
-              ? {
-                  ...(entry.props ?? {}),
-                  children: React.createElement('sp-slot', {
-                    style: { display: 'contents' },
-                    'data-sp-slot': '',
-                  }),
-                }
-              : (entry.props ?? {});
-            rendered[entry.key] = ReactDOMServer.renderToString(React.createElement(Component, props));
-          } catch (error) {
-            // It reads browser globals while it renders, say. The browser draws it.
-            unseen(island, error);
-          }
-        }
-      } catch (error) {
-        // Node reads a whole package, where the browser build skips the files a page doesn't use.
-        if (unreadable(error)) console.warn(`${island.source} isn't in the HTML until its JavaScript runs, because Node.js can't load a file it imports: ${error.message.split('\n')[0]}`);
-        else unseen(island, error);
-      }
-      return [island.namespace, rendered];
-    }));
-    for (const [namespace, rendered] of renders) {
-      if (Object.keys(rendered).length > 0) ssrByNamespace.set(namespace, rendered);
-    }
+    const drawn = await drawIslands({ server, root, islands, pages: run, keyOf: propsKey, React, renderer, unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
+    if (drawn.failed && wanted) throw new Error('Some components are missing from the first HTML, and SP_REQUIRE_HTML=1 asks for all of them. The messages above name each one.');
+    return drawn;
   } finally {
     restore();
     await server.close();
   }
-  return ssrByNamespace;
 }
 
 let islandBuilds = Promise.resolve();
@@ -1240,7 +1270,7 @@ function browserOnly() {
 }
 
 // One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
-async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
+async function viteBuild({ root, output, inputs, plugins, appDir, shared, groups, logLevel }) {
   const loaded = process.env.SP_FRONTEND_LOADED && loadedFiles(process.env.SP_FRONTEND_LOADED);
   await build({
     root,
@@ -1253,18 +1283,20 @@ async function viteBuild({ root, output, inputs, plugins, appDir, logLevel }) {
     // Vite builds a worker on its own, without the plugins above.
     worker: { plugins: () => [projectNames(root, appDir), loaded?.plugin] },
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
-    css: cssModules(root),
+    css: cssModules(root, shared),
     resolve: frontendResolve(root),
     build: {
       outDir: output,
       manifest: true,
       reportCompressedSize: false,
-      ...(loaded ? { assetsInlineLimit: loaded.inlined } : {}),
+      // Next.js gives every imported file an address of its own, and Vite would write a small one into the code.
+      ...(loaded || reactApp() === 'next' ? { assetsInlineLimit: (name) => { loaded?.inlined(name); return reactApp() === 'next' ? false : undefined; } } : {}),
       rolldownOptions: {
         input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])),
         // Reads only the files behind the names a page imports from a package without side effects, as
         // webpack and Turbopack do. A broken file the page never uses then doesn't fail the build.
         experimental: { lazyBarrel: true },
+        ...(groups ? { output: { codeSplitting: { groups: [{ debugName: 'stylesheets', test: stylesheet, name: groups, minSize: 0 }] } } } : {}),
       },
     },
   });
@@ -1292,7 +1324,8 @@ const frontendLeftovers = ['.frontend-'];
  * optionally runs build-time `renderToString` SSR for static-prop call sites, and writes
  * `<dir>/_generated/react-islands.json`.
  */
-export async function buildReactIslands({ root = process.cwd(), dir, islands = [], logLevel = 'warn' } = {}) {
+export async function buildReactIslands({ root = process.cwd(), dir, islands = [], styles, pages, logLevel = 'warn' } = {}) {
+  const shared = styles ?? {};
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const header = '{"generatedBy":"spacepress-frontend","islands":';
@@ -1334,12 +1367,13 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       // Drawing takes private variables out of process.env, which a bundle build may need. So the two
       // take turns, and so do builds that run at once.
       const assets = new Map();
+      const order = styleOrder(root, shared);
       const turn = islandBuilds.then(async () => {
-        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets)], appDir, logLevel });
-        return [built, await renderStaticSsr(root, islands, { appDir, manifest: built, assets, logLevel })];
+        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets), order.plugin], appDir, shared, groups: order.name, logLevel });
+        return [built, await renderStaticSsr(root, islands, { appDir, manifest: built, assets, shared, pages, logLevel })];
       });
       islandBuilds = turn.catch(() => {});
-      const [manifest, ssrByNamespace] = await turn;
+      const [manifest, drawn] = await turn;
       await mkdir(path.join(output, 'entrypoints'));
       const metadata = await Promise.all(islands.map((island) => {
         const info = islandEntries.get(island.namespace);
@@ -1352,17 +1386,23 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       for (const [index, island] of islands.entries()) {
         const [clientMeta, blockMeta] = metadata[index];
         launchers.push(clientMeta.launcher);
+        const linked = order.of(normalizePath(path.resolve(root, islandEntries.get(island.namespace).clientRel)));
         const entry = {
+          source: normalizePath(island.source),
           scripts: clientMeta.scripts,
-          links: clientMeta.links,
+          // The page links the stylesheets, in its own order.
+          links: clientMeta.links.filter(({ rel }) => rel !== 'stylesheet'),
+          styles: linked,
         };
         if (blockMeta) {
           launchers.push(blockMeta.launcher);
           entry.blockScripts = blockMeta.scripts;
           entry.blockLinks = blockMeta.links;
         }
-        const ssr = ssrByNamespace.get(island.namespace);
+        const ssr = drawn.html.get(island.namespace);
         if (ssr) entry.ssr = ssr;
+        const redraw = drawn.redraw.get(island.namespace);
+        if (redraw) entry.redraw = redraw;
         if (island.loading) entry.loading = island.loading;
         result[island.namespace] = entry;
       }

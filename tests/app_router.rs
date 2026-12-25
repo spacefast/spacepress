@@ -2060,10 +2060,10 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
     for (metadata, message) in [
         (
             "{ links: [{ rel: \"alternate\" }] }",
-            "`metadata.links` must be a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }",
+            "`metadata.links` must be a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin?, media?, color?, fetchpriority? }",
         ),
         (
-            "{ links: [{ rel: \"alternate\", href: \"/es/\", media: \"print\" }] }",
+            "{ links: [{ rel: \"alternate\", href: \"/es/\", integrity: \"x\" }] }",
             "`metadata.links` must be a list of",
         ),
         ("{ jsonLd: \"{}\" }", "`metadata.jsonLd` must be a JSON-LD object"),
@@ -2114,7 +2114,7 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "{ openGraph: { imageWidth: \"1200\" } }",
             "`metadata.openGraph` must be",
         ),
-        ("{ openGraph: { determiner: \"the\" } }", "`metadata.openGraph` must be"),
+        ("{ openGraph: { determined: \"the\" } }", "`metadata.openGraph` must be"),
         ("{ openGraph: { url: 1 } }", "`metadata.openGraph` must be"),
         (
             "{ openGraph: { url: \"about\" } }",
@@ -2133,15 +2133,20 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
             "`metadata.openGraph.url` must be a path on this site",
         ),
         ("{ twitter: { card: 1 } }", "`metadata.twitter` must be { card?, site?"),
-        ("{ twitter: { creator: \"@a\" } }", "`metadata.twitter` must be"),
+        ("{ twitter: { author: \"@a\" } }", "`metadata.twitter` must be"),
         (
             "{ robots: { maxImagePreview: \"huge\" } }",
             "`metadata.robots` must be { index?: boolean",
         ),
-        ("{ robots: { noarchive: true } }", "`metadata.robots` must be"),
+        ("{ robots: { noindex: true } }", "`metadata.robots` must be"),
+        ("{ robots: { googleBot: { hide: true } } }", "`metadata.robots` must be"),
+        ("{ keywords: () => \"a\" }", "`metadata.keywords` must be plain data"),
+        ("{ merge: \"deep\" }", "`metadata.merge` must be \"next\""),
+        ("{ meta: [{ content: \"a\" }] }", "`metadata.meta` must be a list of"),
+        ("{ bodyClass: [\"a\"] }", "`metadata.bodyClass` must be a string"),
         ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
         ("{ lang: [\"en\", \"es\"] }", "`metadata.lang` must be a string"),
-        ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
+        ("{ themeColor: 1 }", "`metadata.themeColor` must be a string"),
         ("{ modified: \"last week\" }", "`metadata.modified` must be a date"),
         ("{ modified: \"2026-02-30\" }", "`metadata.modified` must be a date"),
         (
@@ -2354,7 +2359,11 @@ fn prerender_and_static_params_reach_the_route_table() {
     );
     write(
         "sp/app/page.tsx",
-        "export default function P() { return <p>Editable home</p>; }\n",
+        "export const editable = true;\nexport default function P() { return <p>Editable home</p>; }\n",
+    );
+    write(
+        "sp/app/terms/page.tsx",
+        "export default function P() { return <p>Terms</p>; }\n",
     );
     write(
         "sp/app/about/page.tsx",
@@ -2380,6 +2389,8 @@ fn prerender_and_static_params_reach_the_route_table() {
             .to_string()
     };
     assert!(!route("/").contains("'prerender'"), "{}", route("/"));
+    // Without the opt-in nobody can edit the page, so it is prebuilt without being asked.
+    assert!(route("terms").contains("'prerender' => true"), "{}", route("terms"));
     assert!(route("about").contains("'prerender' => true"));
     assert!(route("notes/[slug]").contains("'prerender' => true"));
     assert!(route("tags/[tag]").contains("'prerender' => true"));
@@ -5799,6 +5810,8 @@ export default function Ask({ children }: LayoutProps) {
             },
             // A seed older than the counters' trust window (a cached page): rendered and compared, unchanged.
             "aged seed": { "0": "unchanged", "rendered": 1 },
+            // Saved text shows on the next poll, and is answered without a render after that.
+            "text edit": [0, "changed", true, "unchanged", 0],
             // Same data, new build: the region renders again.
             "new build": ["changed", true],
             // Targeted fragment endpoint: 200 with only the region's HTML, then 304 without re-rendering.
@@ -6276,7 +6289,7 @@ fn react_islands_survive_navigation() {
             // Stylesheets that scripts added keep the state the scripts gave them.
             "sameByIsland": ["rgb(1, 2, 3)", true], "sameByLink": ["rgb(1, 2, 3)", true], "form": ["rgb(1, 2, 3)", true],
             "theme": ["dark", "dark", "dark"], "themeAfterSlow": ["light", "/styled Styled"], "themeBeforeSlow": ["dark", "/styled Styled"],
-            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "released": true,
+            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "themeBackAtOnce": ["dark", "/styled Styled"], "released": true,
             // Back wins until the page is shown, and a new fragment or address isn't Back.
             "fragment": "/words Words", "fragmentBack": "/styled#a Styled", "address": "/words Words", "addressByLink": "/words Words",
             "backByLink": "/styled?t=1 Styled", "backByIsland": ["/styled?t=1 Styled", 1],
@@ -9812,13 +9825,13 @@ fn component_blocks_edit_in_the_block_editor() {
     // The preview is the component's HTML, its text props marked where they show.
     assert_eq!(
         seen["badgePreview"],
-        "<span class=\"badge\"><span data-sp-edit=\"label\">New</span><b> 3</b></span>"
+        "<span class=\"badge\"><sp-text data-sp-edit=\"label\">New</sp-text><b> 3</b></span>"
     );
     assert_eq!(seen["badgeFields"], serde_json::json!([1, 1]), "{seen}");
     assert_eq!(seen["badgeTyped"], "Fresh", "{seen}");
     assert_eq!(
         seen["badgeEdited"],
-        "<span class=\"badge\"><span data-sp-edit=\"label\">Fresh</span><b> 4</b></span>"
+        "<span class=\"badge\"><sp-text data-sp-edit=\"label\">Fresh</sp-text><b> 4</b></span>"
     );
     assert_eq!(seen["calloutInner"], "Mind the gap.");
     assert_eq!(seen["calloutFields"], serde_json::json!([1, 1]), "{seen}");
@@ -9839,7 +9852,7 @@ fn component_blocks_edit_in_the_block_editor() {
             ["b", "tiers.0.name"],
             ["li", "tiers.1"],
             ["b", "tiers.1.name"],
-            ["a", "ctaLabel", "ctaLabel|ctaHref"]
+            ["a", "ctaLabel"]
         ]),
         "{seen}"
     );
@@ -9847,7 +9860,7 @@ fn component_blocks_edit_in_the_block_editor() {
         seen["plansAttributes"],
         serde_json::json!({
             "heading": "Pick",
-            "ctaLabel": "Start",
+            "ctaLabel": "Join",
             "ctaHref": "/signup",
             "tiers": [{ "name": "Team", "price": 9 }, { "name": "Free", "price": 0 }]
         }),
@@ -9866,7 +9879,7 @@ fn component_blocks_edit_in_the_block_editor() {
         serde_json::json!([
             "<span class=\"badge\">Fresh<b> 4</b></span>",
             "<aside class=\"callout callout-warning\" role=\"note\"><div class=\"callout-body\"> <p class=\"wp-block-paragraph\">Mind the gap.</p> </div></aside>",
-            "<section class=\"plans\"><h2>Pick</h2><ul><li class=\"tier\"><b>Team</b> $9</li><li class=\"tier\"><b>Free</b> $0</li></ul><a class=\"cta\" href=\"/signup\">Start</a></section>"
+            "<section class=\"plans\"><h2>Pick</h2><ul><li class=\"tier\"><b>Team</b> $9</li><li class=\"tier\"><b>Free</b> $0</li></ul><a class=\"cta\" href=\"/signup\">Join</a></section>"
         ]),
         "{seen}"
     );
@@ -12868,20 +12881,26 @@ export default function Layout({children}: LayoutProps) {
         ),
         (
             "sp/app/page.tsx",
-            r#"const workshops = [{ title: "Screen printing" }, { title: "Letterpress" }];
+            r#"export const editable = true;
+const workshops = [{ title: "Screen printing" }, { title: "Letterpress" }];
 export default function Home() {
   return <main>
     <h1>Open studio</h1>
     <p>Drop in on Saturdays to print a poster or bind a book.</p>
     <ul>{workshops.map((item) => <li>{item.title}</li>)}</ul>
     <a href="/studio">See studio hours</a>
+    <small>{["Open", "every", "week"].join(" ")}</small>
   </main>;
 }
 "#,
         ),
         (
+            "sp/app/code/page.tsx",
+            r#"export default function Code() { return <main><h1>{["Set", "in", "code"].join(" ")}</h1></main>; }"#,
+        ),
+        (
             "sp/app/studio/hours/page.tsx",
-            r#"export default function Hours() { return <main><h1>Studio hours</h1></main>; }"#,
+            r#"export const editable = true; export default function Hours() { return <main><h1>Studio hours</h1></main>; }"#,
         ),
         (
             "sp/app/site.css",
@@ -12947,7 +12966,8 @@ export default async function Index() { const note = await db.notes.get({ slug: 
         ),
         (
             "sp/app/studio/page.tsx",
-            r#"const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
+            r#"export const editable = true;
+const ICONS: Record<string, { mark: string }> = { Open: { mark: "*" }, Closed: { mark: "-" } };
 function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
 function Offer({ kindLabel }: { kindLabel: string }) { return <i>{kindLabel === "sale" ? "On sale" : "Regular"}</i>; }
 function Visit({ visitHref, statusLabel }: { visitHref: string; statusLabel: string }) {
@@ -12965,12 +12985,13 @@ export default function Studio() {
         (
             "sp/app/short/page.tsx",
             r#"import { get_option } from "spacepress/server/wp";
+export const editable = true;
 function Short({ title, noteLabel }: { title: string; noteLabel: string }) { return <p><i>{title.slice(0, 5)}</i><b>{noteLabel}</b></p>; }
 export default function Page() { return <main>{String(get_option("journal_short") || "")}<Short title="A long title" noteLabel="Note" /></main>; }"#,
         ),
         (
             "sp/app/internal/page.tsx",
-            r#"export const editable = false; export default function Internal() { return <p>Code only</p>; }"#,
+            r#"export default function Internal() { return <p>Code only</p>; }"#,
         ),
         ("sp/app/about/page.md", "---\nid: company.about\n---\n# About\n"),
         (
@@ -13027,6 +13048,27 @@ export default async function Note({ params }: PageProps<"notes/[slug]">) {
         String::from_utf8_lossy(&out.stderr)
     );
     println!("{}", String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
+fn component_text_is_edited_only_where_it_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    common::copy_tree(&root().join("tests/fixtures/component-text"), project, &[]);
+    build(project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/component_text.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

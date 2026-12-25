@@ -611,6 +611,10 @@ pub(crate) fn build_with_options(
             Ok(mut block) => {
                 block.react_island = react_island_by_component.get(&component).cloned();
                 (block.styles, block.preloads) = crate::assets::styles_and_preloads(program, &[module]);
+                // An island brings its own when it renders.
+                block
+                    .styles
+                    .retain(|style| !style.starts_with(crate::schema::ISLAND_STYLES));
                 if let Some(fspan) = func_span {
                     block_closures.insert(fspan, block.name.clone());
                 }
@@ -633,6 +637,9 @@ pub(crate) fn build_with_options(
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    if let Some(app) = &mut schema.app {
+        crate::editable_tsx::components::settle(app, &route_effects.texts, &route_calls);
     }
     let clashes = route_plan::build(&mut schema, &route_effects, &route_calls);
     if !clashes.is_empty() {

@@ -150,6 +150,46 @@ final class Islands {
 	}
 
 	/**
+	 * The build's HTML for these props: for any address, for this one, or for every address of this route, with the
+	 * parts of the address filled in.
+	 *
+	 * @param array<string, string> $drawings
+	 * @return array{0: string, 1: ?string} its key, and the HTML
+	 */
+	private static function drawn( array $drawings, string $key ): array {
+		if ( isset( $drawings[ $key ] ) ) {
+			return array( $key, self::drawing( $drawings[ $key ] ) );
+		}
+		[$path, $pattern, $parts] = Wp\AppRouter::current();
+		$here                     = $key . '@' . $path;
+		if ( null === $path || isset( $drawings[ $here ] ) ) {
+			return array( $here, isset( $drawings[ $here ] ) ? self::drawing( $drawings[ $here ] ) : null );
+		}
+		$there = $key . '@' . $pattern;
+		// React checks a value where it is used, such as an address in a link. A part that could mean anything there,
+		// like `javascript:`, is left to the browser.
+		if ( ! isset( $drawings[ $there ] ) || 1 !== preg_match( '#^[\w.~%/-]*$#D', $path ) ) {
+			return array( $there, null );
+		}
+		$fill = array( '%%sp-path%%' => $path );
+		foreach ( $parts as $name => $value ) {
+			$fill[ "%%sp-param:$name%%" ] = $value;
+		}
+		$html = self::drawing( $drawings[ $there ] );
+		return array( $there, null === $html ? null : strtr( $html, $fill ) );
+	}
+
+	/** A long drawing is a file of its own, since schema.php is read for every request. */
+	private static function drawing( string $html ): ?string {
+		if ( 1 !== preg_match( '#^file:([0-9a-f]{16})$#D', $html, $file ) ) {
+			return $html;
+		}
+		$path = Wp\Runtime::plugin()?->dir . '/sp/app/drawn/' . $file[1] . '.php';
+		$html = is_file( $path ) ? require $path : null;
+		return is_string( $html ) ? $html : null;
+	}
+
+	/**
 	 * Renders a Tier 3 React 19 `"use client"` island wrapper on the server:
 	 * - Serializes JSON props (excluding `children`) into `data-sp-props`.
 	 * - Preserves RSC-style server-rendered PHP `children` inside `<sp-slot style="display:contents">`.
@@ -188,7 +228,8 @@ final class Islands {
 		$spec       = $plugin?->schema->reactIslands()[ $namespace ] ?? null;
 		if ( null === $ssr_html && is_array( $spec ) && is_array( $spec['ssr'] ?? null ) ) {
 			$key      = self::reactSsrKey( $data_props, $has_children );
-			$ssr_html = is_string( $spec['ssr'][ $key ] ?? null ) ? $spec['ssr'][ $key ] : null;
+			[$found, $ssr_html] = self::drawn( $spec['ssr'], $key );
+			$redraw             = in_array( $found, $spec['redraw'] ?? array(), true );
 		}
 		$effective_loading = $loading ?? ( is_string( $spec['loading'] ?? null ) ? $spec['loading'] : null );
 
@@ -232,6 +273,9 @@ final class Islands {
 
 			if ( $use_ssr ) {
 				$attrs['data-sp-ssr'] = '1';
+				if ( $redraw ?? false ) {
+					$attrs['data-sp-redraw'] = '1';
+				}
 				$attrs['data-wp-key'] = self::routerKey( $namespace, $ssr_html, $key );
 				// The WordPress router removes comments from the page. React finds its way without the ones
 				// between two texts, but not without the ones around a Suspense boundary.
@@ -699,6 +743,7 @@ final class Islands {
 		}
 
 		// Tier 3 React 19 islands bundled under `public/spacepress-islands/`.
+		$styles        = array();
 		$react_islands = $plugin->schema->reactIslands();
 		foreach ( array_keys( self::$used_react ) as $namespace ) {
 			$island = $react_islands[ $namespace ] ?? null;
@@ -710,8 +755,14 @@ final class Islands {
 				wp_register_script_module( $handle, $url, array(), null );
 				wp_enqueue_script_module( $handle );
 			}
+			array_push( $styles, ...array_filter( $island['styles'] ?? array(), is_string( ... ) ) );
 			foreach ( is_array( $island['links'] ?? null ) ? $island['links'] : array() as $link ) {
 				if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) ) {
+					continue;
+				}
+				// An app built before islands had `styles`.
+				if ( 'stylesheet' === $link['rel'] && str_starts_with( $link['href'], '/' ) ) {
+					$styles[] = $link['href'];
 					continue;
 				}
 				$href = str_starts_with( $link['href'], '/' )
@@ -726,6 +777,10 @@ final class Islands {
 					);
 				}
 			}
+		}
+		// The page links them in its own order. This adds the ones of an island it got some other way, after its own.
+		if ( array() !== $styles ) {
+			Assets::enqueue( array_values( array_unique( $styles ) ) );
 		}
 		if ( array() !== self::$react_links ) {
 			static $links_hooked = false;

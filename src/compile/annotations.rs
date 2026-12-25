@@ -145,6 +145,11 @@ impl Compiler<'_, '_> {
                     return Ok(self.classes[&id].instance.clone());
                 }
                 let sp_import = self.sp_type_import(module, name);
+                // Its fields take many forms (`images` is one or a list, an address or an object), which
+                // `spacepress check` compares with the declaration. The runtime reads what is there.
+                if args.is_empty() && matches!(sp_import.as_deref(), Some("Metadata" | "Viewport")) {
+                    return Ok(Ty::Dynamic);
+                }
                 // The context and request types `"first"` exports, so a helper can take what a
                 // handler received: `HookCtx<T>`, `AccessCtx<T>` and `ValidateCtx` take the data.
                 if let Some(imported) = sp_import.as_deref().filter(|imported| {
@@ -531,6 +536,10 @@ impl Compiler<'_, '_> {
             TyAnn::Indexed(t, key, span) => {
                 let t = self.resolve_ann(t, module, generics)?;
                 let key = self.resolve_ann(key, module, generics)?;
+                // `Metadata["openGraph"]`
+                if t == Ty::Dynamic {
+                    return Ok(Ty::Dynamic);
+                }
                 indexed(&t, &key, *span)?
             }
             TyAnn::Mapped {

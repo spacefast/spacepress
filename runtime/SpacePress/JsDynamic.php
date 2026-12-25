@@ -1573,11 +1573,14 @@ trait JsDynamic {
 			};
 		}
 		if ( 'JSON' === $owner ) {
-			if ( $get( 1 ) !== JsUndefined::Value && $get( 1 ) !== null ) {
+			$source = $get( 0 );
+			if ( 'stringify' === $method && $get( 1 ) instanceof \Closure ) {
+				$source = self::jsonReplaced( new JsObject( array( '' => $source ) ), '', $source, $get( 1 ), new \SplObjectStorage() );
+			} elseif ( $get( 1 ) !== JsUndefined::Value && $get( 1 ) !== null ) {
 				throw new JsError( 'JSON replacer and reviver are not supported', 'TypeError' ); }
 			return match ( $method ) {
 				'parse' => self::jsonParse( self::str( $get( 0 ) ) ),
-				'stringify' => self::jsonStringify( $get( 0 ), is_string( $get( 2 ) ) || is_int( $get( 2 ) ) || is_float( $get( 2 ) ) ? $get( 2 ) : null ) ?? JsUndefined::Value,
+				'stringify' => self::jsonStringify( $source, is_string( $get( 2 ) ) || is_int( $get( 2 ) ) || is_float( $get( 2 ) ) ? $get( 2 ) : null ) ?? JsUndefined::Value,
 				default => throw new JsError( 'Unsupported JSON method ' . $method, 'TypeError' ),
 			};
 		}

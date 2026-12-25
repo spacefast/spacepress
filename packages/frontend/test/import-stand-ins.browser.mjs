@@ -15,7 +15,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
     'package.json': '{"name":"stand-ins","private":true,"type":"module"}',
     'sp/components/View.tsx': `"use client";
       import { useState } from "react";
-      import NextImage from "../../src/spacepress/image";
+      import NextImage, { getImageProps } from "../../src/spacepress/image";
       import NextLink from "../../src/spacepress/link";
       import { useRouter } from "../../src/spacepress/browser";
       import { PageRoot, usePagesRouter } from "../../src/spacepress/pages";
@@ -37,6 +37,10 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
         const [loads, add] = useState(0);
         const [later, show] = useState(-1);
         return <><NextImage ref={() => {}} id="photo" src="/photo.svg" width={9} height={9} alt="" data-loads={loads} onLoad={() => add((n) => n + 1)} />
+          <NextImage id="sized" src="/photo.svg" width={100} height={50} alt="" quality={60} loader={({ src, width, quality }) => src + "?w=" + width + "&q=" + quality} />
+          <div style={{ position: "relative", width: 40, height: 40 }}><NextImage id="wide" src="/photo.svg" fill sizes="50vw" alt="" loader={({ src, width }) => src + "?w=" + width} /></div>
+          <NextImage id="blur" src="/photo.svg" width={10} height={10} alt="" placeholder="blur" blurDataURL="data:image/png;base64,AAAA" loading="eager" />
+          <img id="own-props" {...getImageProps({ src: "/photo.svg", width: 9, height: 9, alt: "mine", priority: true }).props} />
           <button id="more" onClick={() => show(0)}>more</button>
           {later < 0 ? null : <NextImage ref={() => {}} id="later" src="/photo.svg" width={9} height={9} alt="" data-loads={later} onLoad={() => show((n) => n + 1)} />}</>;
       }
@@ -146,8 +150,15 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   // An image that loaded before React started still tells the app, once. So does one from the browser's cache.
   await page.goto('http://site.test/photo');
   await page.waitForFunction(() => document.querySelector('#photo').complete);
+  // A loader gives an address for each size a screen may want. The blurred picture goes once the real one is there.
+  const set = (id) => page.$eval(id, (image) => [image.getAttribute('srcset'), image.getAttribute('sizes'), image.getAttribute('src')]);
+  assert.deepEqual(await set('#sized'), ['/photo.svg?w=128&q=60 1x, /photo.svg?w=256&q=60 2x', null, '/photo.svg?w=256&q=60']);
+  assert.deepEqual(await set('#wide'), [[384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840].map((width) => `/photo.svg?w=${width} ${width}w`).join(', '), '50vw', '/photo.svg?w=3840']);
+  assert.match(await page.$eval('#blur', (image) => image.style.backgroundImage), /data:image\/svg\+xml.*AAAA/);
+  assert.deepEqual(await page.$eval('#own-props', (image) => [image.alt, image.width, image.loading, image.style.color]), ['mine', 9, 'auto', 'transparent']);
   await page.addScriptTag({ type: 'module', url: manifest['demo/Photo'].scripts[0] });
   await page.waitForFunction(() => document.querySelector('#photo').dataset.loads !== '0');
+  await page.waitForFunction(() => document.querySelector('#blur').style.backgroundImage === '');
   await page.click('#more');
   await page.waitForFunction(() => document.querySelector('#later')?.dataset.loads > 0);
   await page.evaluate(async () => { for (let frame = 0; frame < 30; frame++) await new Promise((resolve) => requestAnimationFrame(resolve)); });

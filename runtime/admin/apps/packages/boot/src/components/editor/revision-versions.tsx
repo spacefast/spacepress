@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import apiFetch from '@wordpress/api-fetch';
-import { DropdownMenu, MenuGroup, MenuItem, Spinner } from '@wordpress/components';
+import { DropdownMenu, MenuGroup, MenuItem, Notice, Spinner } from '@wordpress/components';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { store as editorStore } from '@wordpress/editor';
 import { __, sprintf } from '@wordpress/i18n';
@@ -10,7 +10,7 @@ import { store as noticesStore } from '@wordpress/notices';
 
 type Revision = { id: number; date: string; versionId?: string | null };
 /** A revision of shared content, with the texts this page shows. One from other code has none. */
-type SharedRevision = Revision & { [ text: `c_${ string }` ]: unknown };
+type SharedRevision = Revision & { textGone?: boolean } & { [ text: `c_${ string }` ]: unknown };
 
 declare global {
 	interface Window {
@@ -48,6 +48,20 @@ export function RevisionVersions( { postId, current }: { postId: string; current
 	);
 }
 
+/** Restoring a revision whose component text is gone brings back the rest of the page only. Say so before someone does. The editor shows none of its own notices beside a revision. */
+export function RevisionTextNotice() {
+	const gone = useSelect( ( select ) => {
+		const { getCurrentRevision } = unlock( select( editorStore ) ) as { getCurrentRevision: () => { content?: { raw?: string } } | null | undefined };
+		// A quote in a text is escaped, so this only finds the attribute.
+		return getCurrentRevision()?.content?.raw?.includes( '"_spGone":true' ) ?? false;
+	}, [] );
+	return gone && (
+		<Notice className="spacepress-admin-revision-text" status="warning" isDismissible={ false }>
+			{ __( 'Some text of this revision is no longer stored. The page keeps its current text there, also if you restore the revision.', 'spacepress-admin' ) }
+		</Notice>
+	);
+}
+
 /** Shared content has its own revisions. Choosing one shows its text on the page as an edit that can be undone or saved. */
 export function SharedVersions( { id, name }: { id: number; name: string } ) {
 	const { createInfoNotice } = useDispatch( noticesStore );
@@ -65,7 +79,7 @@ export function SharedVersions( { id, name }: { id: number; name: string } ) {
 			{ ( { onClose } ) => (
 				<MenuGroup label={ __( 'Bring back text from', 'spacepress-admin' ) }>
 					<RecentRevisions< SharedRevision > path={ pathOfShared( id ) } isDisabled={ isEarlierCode }
-						infoOf={ ( revision ) => isEarlierCode( revision ) ? __( 'Made for earlier code', 'spacepress-admin' ) : revision.versionId ? buildOf( revision ) : undefined }
+						infoOf={ ( revision ) => revision.textGone ? __( 'Its text is no longer stored', 'spacepress-admin' ) : isEarlierCode( revision ) ? __( 'Made for earlier code', 'spacepress-admin' ) : revision.versionId ? buildOf( revision ) : undefined }
 						onChoose={ ( revision ) => { onClose(); choose( revision ); } } />
 				</MenuGroup>
 			) }

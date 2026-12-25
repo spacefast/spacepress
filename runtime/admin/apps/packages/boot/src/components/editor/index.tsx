@@ -13,6 +13,7 @@ import { useMediaQuery, useMergeRefs, useRefEffect, usePrevious } from '@wordpre
 import '../media-modal';
 import './content-fields-panel';
 import './field-binding-revision';
+import { RevisionTextNotice } from './revision-versions';
 import './block-fields';
 import { LayoutImage } from './layout-images';
 import { PageNavigation, usePageCanvas } from './page-canvas';
@@ -221,6 +222,7 @@ function SiteEditor( {
 				) ) }
 				<PreferencesModal />
 			</Editor>
+			{ canvas.fixed && <RevisionTextNotice /> }
 			{ canvas.mode === 'interact' && <InteractExit body={ body } exit={ canvas.exit } /> }
 			<FullscreenMode isActive={ ! isPreview } />
 			{ isPreview && requestedEditLink !== null && (

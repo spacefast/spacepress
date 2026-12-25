@@ -140,6 +140,15 @@ $header-height: variables.$header-height;
 	box-shadow: 0 0 0 2px var( --sp-bg );
 }
 
+.spacepress-admin-revision-text {
+	position: absolute;
+	inset-block-end: 16px;
+	inset-inline-start: 16px;
+	z-index: 1;
+	max-width: min( 420px, 100% - 32px );
+	margin: 0;
+}
+
 .spacepress-components {
 	display: grid;
 	grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr);

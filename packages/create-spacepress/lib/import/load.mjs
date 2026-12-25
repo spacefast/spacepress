@@ -136,7 +136,7 @@ export class Loads {
     const date = node.type === 'NewExpression' && !node.arguments.length ? node.callee : node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && node.callee.property.name === 'now' ? node.callee.object : undefined;
     return date?.name === 'Date' && !this.names(file).has(date);
   }
-  /** Whether code reads a variable or the clock as it runs now, itself or through another value, and not in a function for later. */
+  /** Whether code reads a variable, the clock or the request as it runs now, itself or through another value, and not in a function for later. */
   environment(file, root, seen = new Set()) {
     if (seen.has(root)) return false;
     seen.add(root);
@@ -148,6 +148,9 @@ export class Loads {
       // `process` for anything but one named variable can't be followed.
       if (name || this.clock(file, node) || (node.type === 'Identifier' && node.name === 'process' && !this.names(file).has(node) && !(/MemberExpression$/.test(parent?.type ?? '') && parent.property === node && !parent.computed) && !(parent?.type === 'ObjectProperty' && parent.key === node && !parent.computed))) { found = true; return false; }
       if (node.type !== 'Identifier' || (/MemberExpression$/.test(parent?.type ?? '') && parent.property === node && !parent.computed) || (parent?.type === 'ObjectProperty' && parent.key === node && !parent.computed && !parent.shorthand)) return undefined;
+      // The request.
+      const from = this.names(file).get(node)?.path.parent;
+      if (from?.type === 'ImportDeclaration' && from.source.value === 'next/headers') { found = true; return false; }
       const at = this.names(file).get(node)?.scope.block.type === 'Program' ? this.origin(file, node) : undefined;
       const other = at?.unit && !at.fn ? this.of(at.file, at.unit) : undefined;
       if (other?.env.size || other?.now) found = true;

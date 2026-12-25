@@ -871,10 +871,23 @@ check( 'once migrated, the check runs and records the shape', $plugin->migrated(
 $recorded = get_option( 'sp_search_shape' );
 update_option( 'sp_search_shape', array_map( static fn ( array $kind ): array => $kind['fields'], $recorded ), false );
 $wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
+// That runtime's own rebuild of posts may still be running: its key is the generation alone.
+$older = substr( hash( 'sha256', 'posts:' . implode( ',', $recorded['posts']['fields'] ) ), 0, 32 );
+\SpacePress\Jobs\Jobs::enqueue(
+	\SpacePress\Search\Index::JOB,
+	array(
+		'kind'       => 'posts',
+		'after'      => null,
+		'generation' => $older,
+	),
+	array( 'key' => $older )
+);
+$wp->exec( "UPDATE `{prefix}sp__jobs` SET `state` = 'running' WHERE `job` = ?", array( \SpacePress\Search\Index::JOB ) );
 \SpacePress\Search\Index::reindexChanged();
 $queued = array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'kind' );
 sort( $queued );
-check( 'an upgrade from a runtime that lost restored rows rebuilds the kinds that have rows', array( 'authors', 'comments', 'posts' ) === array_values( array_intersect( $queued, array( 'authors', 'comments', 'posts' ) ) ), $queued );
+check( 'an upgrade from a runtime that lost restored rows rebuilds the kinds that have rows, even while that runtime rebuilds one', array( 'authors', 'comments', 'posts' ) === array_values( array_intersect( $queued, array( 'authors', 'comments', 'posts' ) ) ), $queued );
+eq( 'and that runtime accepts the new job when it runs it', array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'generation', 'kind' )['posts'] ?? null, $older );
 $wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
 \SpacePress\Search\Index::reindexChanged();
 eq( 'and only once', $jobs(), array() );

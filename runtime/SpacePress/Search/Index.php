@@ -334,7 +334,7 @@ final class Index {
 							'after'      => $last,
 							'generation' => $generation,
 						),
-						array( 'key' => substr( hash( 'sha256', "$generation:$last" ), 0, 40 ) )
+						array( 'key' => substr( hash( 'sha256', "$generation:" . self::REVISION . ":$last" ), 0, 40 ) )
 					);
 
 					return;
@@ -418,7 +418,9 @@ final class Index {
 								'after'      => null,
 								'generation' => $generation,
 							),
-							array( 'key' => $generation )
+							// The revision is only in the key: a rebuild an older runtime has queued doesn't
+							// stand in for this one, and an older runtime that runs this job still accepts it.
+							array( 'key' => $generation . ':' . self::REVISION )
 						);
 					}
 				}

@@ -745,9 +745,7 @@ function writeFields(el, { shape, changed, active, range }) {
   }
 }
 
-// The build drew this for a page that has just been opened. After a move, the components around it have gone on since.
-const stale = (el) => Boolean(hostOf(el)) && !original.has(el);
-const newGuest = (el) => ({ el, key: "sp-" + ++guestCount, drawn: el.dataset.spSsr === "1" && !stale(el), taken: false, active: null, typed: null, focus: null });
+const newGuest = (el) => ({ el, key: "sp-" + ++guestCount, drawn: el.dataset.spSsr === "1", taken: false, active: null, typed: null, focus: null });
 
 function guestRoot(host, el) {
   const guest = newGuest(el);
@@ -966,6 +964,18 @@ function update(el) {
 // The WordPress router can keep the element but replace its attributes. History
 // traversal also changes the region without dispatching sp:navigated. Observe
 // the final DOM of each batch so moving an island doesn't throw away its state.
+// The build drew an island for a page that has just been opened. When one comes into a component that is already on the
+// page, that one has gone on since, so nobody sees the build's HTML. This runs before the browser paints.
+function outdated(el) {
+  if (roots.has(el) || el.dataset.spSsr !== "1") return;
+  let host = hostOf(el);
+  while (host && !roots.get(host)?.root) host = hostOf(host);
+  if (!host) return;
+  const slot = findOwnSlot(el);
+  el.replaceChildren(...(slot ? [slot] : []));
+  delete el.dataset.spSsr;
+}
+
 function observe() {
   const observer = new MutationObserver((changes) => {
     const affected = new Set();
@@ -980,7 +990,7 @@ function observe() {
       if (change.type === "attributes") affected.add(change.target);
       for (const node of change.removedNodes) collect(node);
       for (const node of change.addedNodes) {
-        if (settled && node.nodeType === 1) for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) arrived.add(el);
+        if (settled && node.nodeType === 1) for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) { arrived.add(el); outdated(el); }
         collect(node);
         if (node.localName === "sp-slot" && roots.has(change.target)) affected.add(change.target);
       }

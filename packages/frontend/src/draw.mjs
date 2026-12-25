@@ -225,6 +225,9 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
     return /file:\/\/|spacepress\.invalid/i.test(plain) || own.some((dir) => plain.includes(dir) || plain.includes(dir.replaceAll('\\', '/'))) ? undefined : out;
   };
 
+  /** Islands that a page has. One drawn alone, from the props in its source, may need what is around it there. */
+  const met = new Set();
+  const alone = [];
   const drawings = {};
   /** The first drawing of each page's islands. When none of them asked for the address, it is the same everywhere. */
   const firsts = new Map();
@@ -253,7 +256,8 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
       if (partial || later || again || skipped || stuck) continue;
       const island = islands[all[n]?.island];
       const more = all.length > 1 ? ', and neither are the ones around it and after it' : '';
-      if (error && unloaded && unreadable(error)) say(island.source, undefined, error, 'file');
+      if (error && !page.page) alone.push({ at: all[n].island, error, unloaded });
+      else if (error && unloaded && unreadable(error)) say(island.source, undefined, error, 'file');
       else if (error) say(`${island.source}: ${island.exportName}`, page.path, error, unloaded ? 'all' : more);
       if (mixed) tell(page.page, 'one of them waits for something, and the build can\'t tell whether that changes what another one shows');
       if (!parts?.some(({ html }) => html !== undefined)) continue;
@@ -302,6 +306,7 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
         }
         for (const { name, reason, last } of got.why) if (last || !why.has(name)) why.set(name, reason);
         left += got.left;
+        for (const { roots } of got.found) for (const { island } of flat(roots)) met.add(island);
         links = await drawAll(fresh(got.found));
         first.push(...links);
         if (!got.found.length && !got.more) break;
@@ -314,6 +319,7 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
     rmSync(folder, { recursive: true, force: true });
   }
 
+  for (const { at, error, unloaded } of alone) if (!met.has(at)) { const file = unloaded && unreadable(error); say(file ? islands[at].source : `${islands[at].source}: ${islands[at].exportName}`, undefined, error, file ? 'file' : ''); }
   for (const { name, error, note, at } of problems.values()) {
     const reason = error.message.split('\n')[0];
     const where = [...new Set(at)];

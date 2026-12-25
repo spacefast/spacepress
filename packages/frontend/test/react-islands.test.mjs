@@ -643,10 +643,17 @@ test('an island whose props are written in the source is drawn for a page that i
   const { drawings, said } = await imported(t, {
     'sp/components/Post.tsx': '"use client"; export function Post({ json }) { return <h1>{JSON.parse(json).title}</h1>; }',
     'sp/components/Spot.tsx': `"use client"; ${readAddress} export function Spot() { return <b>{at()}</b>; }`,
+    // Both fail alone. A page has the first one in its place, and nobody has the second.
+    'sp/components/Needs.tsx': '"use client"; import { useContext } from "react"; import { Box } from "../lib/box"; export function Needs() { return <i>{useContext(Box).n}</i>; }',
+    'sp/components/Lost.tsx': '"use client"; import { useContext } from "react"; import { Box } from "../lib/box"; export function Lost() { return <i>{useContext(Box).n}</i>; }',
+    'sp/components/Box.tsx': '"use client"; import { Box as Context } from "../lib/box"; export function Box({ children }) { return <Context.Provider value={{ n: 1 }}>{children}</Context.Provider>; }',
+    'sp/lib/box.ts': 'import { createContext } from "react"; export const Box = createContext(null);',
+    'sp/app/b/page.tsx': 'import { Box } from "../../components/Box"; import { Needs } from "../../components/Needs"; export default () => <Box><Needs /></Box>;',
     'sp/app/a/page.tsx': 'import { Post } from "../../components/Post"; export default ({ kept }) => kept ? <Post json=\'{"title":"First"}\' /> : null;',
-  }, [{ name: 'Post', ssrCases: [{ key: 'k', props: { json: '{"title":"First"}' }, hasChildren: false }, { key: 'c', props: {}, hasChildren: true }] }, { name: 'Spot', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }], pageList({ a: 1 }));
-  assert.deepEqual(drawings, { [digest(one('Post', { json: '{"title":"First"}' }))]: { html: ['<h1>First</h1>'] } });
-  assert.deepEqual(said, []);
+  }, [{ name: 'Post', ssrCases: [{ key: 'k', props: { json: '{"title":"First"}' }, hasChildren: false }, { key: 'c', props: {}, hasChildren: true }] }, ...['Spot', 'Needs', 'Lost'].map((name) => ({ name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] })), 'Box'], pageList({ a: 1, b: 1 }));
+  assert.deepEqual(drawings, { [digest(one('Post', { json: '{"title":"First"}' }))]: { html: ['<h1>First</h1>'] }, [digest(one('Box', {}, one('Needs')))]: { html: ['<sp-slot style="display:contents" data-sp-slot=""></sp-slot>', '<i>1</i>'] } });
+  assert.equal(said.length, 1, said.join('\n'));
+  assert.match(said[0], /^sp\/components\/Lost\.tsx: Lost isn't in the page's first HTML, because it can't be drawn during the build/);
 });
 
 test('an error beside a drawing never ends the build, and one that stops it names the file', async (t) => {

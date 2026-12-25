@@ -10368,6 +10368,11 @@ export default function Page({ search }: { search: { token: string | null; a: st
     ] {
         expect(get(target, ours, ""), 0, "", false, "");
     }
+    for method in ["PUT", "PATCH", "DELETE", "PURGE"] {
+        for target in ["/open/?pagename=plan", "/open/?page_id={id}", "/?p={id}", "/plan/"] {
+            expect(get(target, ours, "").replacen("GET", method, 1), 0, "", false, "");
+        }
+    }
     expect(get("/plan/", ours, "X-Vip: 1\r\n"), 200, "", true, "hushed words");
     expect(get("/?pagename=plan", ours, "X-Vip: 1\r\n"), 0, "", true, "");
     expect(

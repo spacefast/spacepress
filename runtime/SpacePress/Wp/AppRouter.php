@@ -771,7 +771,8 @@ final class AppRouter {
 	 * `/?pagename=plan` and `/?p=7` find the post at `/plan/`, and the rules decided about what was asked.
 	 */
 	private function strays(): bool {
-		if ( array() === $this->plugin->schema->requests() || $this->owns_request() ) {
+		// An app page answers GET and HEAD alone ({@see claim()}). WordPress shows what it found for any other method.
+		if ( array() === $this->plugin->schema->requests() || ( in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) && $this->owns_request() ) ) {
 			return false;
 		}
 		$found = get_queried_object();

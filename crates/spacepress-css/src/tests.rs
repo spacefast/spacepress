@@ -659,6 +659,12 @@ fn a_composes_value_it_cannot_read_is_refused() {
 fn animation_names_are_found_wherever_a_value_can_hold_one() {
     let (_, out) = scoped("@keyframes fade { to { opacity: 0 } } .a { animation: var(--name, fade) 1s }");
     assert!(out.contains("fade)") && out.contains("x_fade)"), "{out}");
+    // In the shorthand, a keyword is never the name. `animation-name` has no other keywords.
+    let (_, out) = scoped(
+        "@keyframes reverse { to { top: 0 } } .a { animation: fade var(--time) reverse } .b { animation-name: var(--name, reverse) }",
+    );
+    assert!(out.contains("var(--time) reverse}"), "{out}");
+    assert!(out.contains("x_reverse)"), "{out}");
     let (_, sheet) = read(
         &[(
             "a.css",

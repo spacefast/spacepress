@@ -17,7 +17,11 @@ use lightningcss::{
     visitor::{Visit, VisitTypes, Visitor},
 };
 use parcel_selectors::parser::NthOfSelectorData;
-use std::{collections::HashMap, convert::Infallible, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    path::PathBuf,
+};
 
 /// The output name of each class and `@keyframes` rule. A name that isn't here stays as written.
 #[derive(Debug, Clone, Default)]
@@ -55,6 +59,29 @@ enum Name {
     /// A name an animation uses.
     Animation,
 }
+
+/// What an `animation` shorthand reads as something else than a name. Only a string can name such an animation.
+const ANIMATION_KEYWORDS: [&str; 19] = [
+    "normal",
+    "reverse",
+    "alternate",
+    "alternate-reverse",
+    "none",
+    "forwards",
+    "backwards",
+    "both",
+    "running",
+    "paused",
+    "infinite",
+    "linear",
+    "ease",
+    "ease-in",
+    "ease-out",
+    "ease-in-out",
+    "step-start",
+    "step-end",
+    "auto",
+];
 
 /// Calls `rename` with each name a module may change, in source order.
 struct Walk<F> {
@@ -100,24 +127,26 @@ impl<F: FnMut(Name, &str) -> Option<String>> Walk<F> {
     }
 
     /// The names in a value kept as tokens, including those in functions and `var()` fallbacks.
-    fn tokens(&mut self, list: &mut TokenList<'_>) {
+    fn tokens(&mut self, list: &mut TokenList<'_>, shorthand: bool) {
         for token in &mut list.0 {
             match token {
                 TokenOrValue::AnimationName(name) => self.animation(name),
+                TokenOrValue::Token(Token::Ident(name))
+                    if shorthand && ANIMATION_KEYWORDS.iter().any(|word| name.eq_ignore_ascii_case(word)) => {}
                 TokenOrValue::Token(Token::Ident(name) | Token::String(name)) => {
                     if let Some(renamed) = (self.rename)(Name::Animation, name) {
                         *name = renamed.into();
                     }
                 }
-                TokenOrValue::Function(function) => self.tokens(&mut function.arguments),
+                TokenOrValue::Function(function) => self.tokens(&mut function.arguments, shorthand),
                 TokenOrValue::Var(var) => {
                     if let Some(fallback) = &mut var.fallback {
-                        self.tokens(fallback);
+                        self.tokens(fallback, shorthand);
                     }
                 }
                 TokenOrValue::Env(env) => {
                     if let Some(fallback) = &mut env.fallback {
-                        self.tokens(fallback);
+                        self.tokens(fallback, shorthand);
                     }
                 }
                 _ => {}
@@ -178,7 +207,8 @@ impl<'i, F: FnMut(Name, &str) -> Option<String>> Visitor<'i> for Walk<F> {
                     PropertyId::Animation(_) | PropertyId::AnimationName(_)
                 ) =>
             {
-                self.tokens(&mut unparsed.value);
+                let shorthand = matches!(unparsed.property_id, PropertyId::Animation(_));
+                self.tokens(&mut unparsed.value, shorthand);
             }
             _ => {}
         }
@@ -196,18 +226,24 @@ pub(crate) struct Locals {
     /// Of a module only.
     pub classes: IndexSet<String>,
     pub keyframes: Vec<Keyframes>,
+    /// The names its `animation` and `animation-name` declarations have.
+    pub animations: HashSet<String>,
 }
 
 pub(crate) fn locals(sheet: &mut StyleSheet<'static>, module: bool) -> Locals {
     let mut classes: IndexSet<String> = IndexSet::new();
     let mut keyframes: IndexMap<String, usize> = IndexMap::new();
+    let mut animations = HashSet::new();
     walk(sheet, |kind, name| {
         match kind {
             Name::Class if module && !classes.contains(name) => {
                 classes.insert(name.to_string());
             }
             Name::Keyframes => *keyframes.entry(name.to_string()).or_default() += 1,
-            _ => {}
+            Name::Animation => {
+                animations.insert(name.to_string());
+            }
+            Name::Class => {}
         }
         None
     });
@@ -232,6 +268,7 @@ pub(crate) fn locals(sheet: &mut StyleSheet<'static>, module: bool) -> Locals {
     Locals {
         keyframes: keyframes.collect(),
         classes,
+        animations,
     }
 }
 

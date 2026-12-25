@@ -20,6 +20,7 @@ pub use bundle::{Host, Source, bundle};
 pub use modules::{Composition, From, Names};
 
 use indexmap::IndexSet;
+use std::collections::HashSet;
 
 use lightningcss::{
     stylesheet::{PrinterOptions, StyleSheet},
@@ -96,6 +97,8 @@ pub struct Stylesheet {
     /// Names a custom property uses, like `fade` in `--enter: fade 1s`. Whoever reads the property
     /// may mean an animation, so a `@keyframes` rule with such a name should keep it.
     pub pinned: Vec<String>,
+    /// Names it may use for an animation, in a declaration or a custom property, and doesn't define.
+    pub borrowed: HashSet<String>,
     /// A CSS module's `composes` declarations.
     pub composes: Vec<Composition>,
     /// For each `@font-face` rule, the URLs the host gave its files.

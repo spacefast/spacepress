@@ -395,6 +395,29 @@ final class Prebuilt {
 		}
 	}
 
+	/**
+	 * Renders a page that was not asked to be prebuilt, only chosen by the compiler. What it does before its
+	 * first read of the time, a random value, the environment or an outside service is the same in every
+	 * render, so a render that would make such a read makes it now too, and the page is not stored.
+	 *
+	 * @template T
+	 * @param callable(): T $render
+	 * @return T
+	 */
+	public static function choose( bool $chosen, callable $render ): mixed {
+		if ( ! $chosen || ! self::prerendering() ) {
+			return $render();
+		}
+		// A render inside this one (a page's Markdown copy, asked for by a plugin) leaves the check on.
+		$outer                    = \SpacePress\Js::$varying;
+		\SpacePress\Js::$varying = self::refuse( ... );
+		try {
+			return $render();
+		} finally {
+			\SpacePress\Js::$varying = $outer;
+		}
+	}
+
 	private static function refuse( string $why ): void {
 		if ( null === self::$refused ) {
 			self::$refused = $why;

@@ -173,6 +173,7 @@ final class Fetch {
 	 * @param list<string>|null $hosts a plugin's locked hosts: every hop must reach one of them
 	 */
 	public static function call( mixed $url, mixed $init = null, ?array $hosts = null ): JsPromise {
+		Js::vary( 'an outside service' );
 		try {
 			if ( $url instanceof JsUrl ) {
 				$url = (string) $url;

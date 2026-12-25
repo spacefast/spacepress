@@ -121,6 +121,7 @@ final class Env {
 	}
 
 	public static function get( string $name ): ?string {
+		Js::vary( 'an environment variable' );
 		if ( self::hostSecret( $name ) ) {
 			return null;
 		}

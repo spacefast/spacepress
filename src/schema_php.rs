@@ -900,7 +900,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 opt(&r.error),
                 php_strs(schema.linked_styles(&r.styles)),
                 php_str(r.editing_owner()),
-                if r.prerender { ", 'prerender' => true" } else { "" }
+                match (r.prerender, r.chosen) {
+                    (true, true) => ", 'prerender' => true, 'chosen' => true",
+                    (true, false) => ", 'prerender' => true",
+                    _ => "",
+                }
             )
         };
         if schema.output == crate::schema::Output::Static {

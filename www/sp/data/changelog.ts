@@ -183,6 +183,11 @@ export const releases: Release[] = [
         text: "Unchanged builds keep the same asset URLs. Test a public page with `If-None-Match` to check whether the browser can reuse its copy.",
       },
       {
+        topic: "Automatic prebuilding",
+        href: "/docs/core/pages-and-islands#page-caching-on-wordpress",
+        text: "Fixed pages that use components, props or `metadata()` are now prebuilt by themselves when every visitor gets the same output. Visitors can get a saved copy for up to an hour. If a plugin prints something that changes on such a page, add `export const prerender = false`.",
+      },
+      {
         topic: "Prebuilt pages",
         href: "/docs/operations/deploy-wp-cloud#serve-prebuilt-pages-with-nginx",
         text: "Hosts can opt into a separate public mirror for nginx. Keep the private prebuild directory behind WordPress and check how the page cache handles updates.",

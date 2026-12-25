@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 // Stands in for `next/navigation` and TanStack's router in the browser. tsconfig.json gives it that name.
 // WordPress serves every page. Links and the router show the next one without loading a new document, so
 // what the layout's components hold stays. An address with a query loads in full, unless a page declares

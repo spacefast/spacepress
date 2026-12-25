@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 // Stands in for `next/dynamic` in browser code. Yours to edit or replace.
 import { createContext, createElement, lazy, Suspense, useContext, useState, useSyncExternalStore } from "react";
 import type { ComponentType, Context } from "react";

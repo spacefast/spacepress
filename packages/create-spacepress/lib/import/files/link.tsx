@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 // Stands in for `next/link` in browser code. Yours to edit or replace.
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { address, follow, type Address } from "./browser";

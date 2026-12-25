@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 // Stands in for `next/image` in browser code: an <img> with the same props and styles. Without a `loader` it shows the
 // file as it is, as Next.js does with `unoptimized`. Yours to edit or replace.
 import { useCallback, useRef, useState } from "react";

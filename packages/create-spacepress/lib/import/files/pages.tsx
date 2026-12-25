@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 // Browser stand-ins for the Pages Router APIs this app used before SpacePress. Yours to edit or replace.
 import { Children, Component, createContext, isValidElement, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ComponentType, FormHTMLAttributes, ReactNode } from "react";

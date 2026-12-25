@@ -62,20 +62,21 @@ test("a mark spells its path in invisible characters, as the server writes it", 
   assert.equal(inline.strip(mark("a", "x") + mark("b", "/y", true)), "x/y");
 });
 
-test("text marks the element that shows it, or a span when it shares its text", () => {
+test("text marks the element that shows it, or one of its own when it shares its text", () => {
   const root = render(`<header class="hero"><h1>${mark("heading", "Ship faster")}</h1><p>By ${mark("ctaLabel", "us")}, today.</p></header>`);
   const h1 = root.querySelector("h1");
   assert.equal(h1.getAttribute("data-sp-edit"), "heading");
   assert.equal(h1.textContent, "Ship faster");
-  const span = root.querySelector("p [data-sp-edit]");
-  assert.equal(span.tagName, "SPAN");
-  assert.equal(span.getAttribute("data-sp-edit"), "ctaLabel");
+  // Not a span, which a site's own `p span` would style.
+  const piece = root.querySelector("p [data-sp-edit]");
+  assert.equal(piece.localName, "sp-text");
+  assert.equal(piece.getAttribute("data-sp-edit"), "ctaLabel");
   assert.equal(root.querySelector("p").textContent, "By us, today.");
   // Nothing invisible is left: the preview looks as the page will.
   assert.doesNotMatch(root.innerHTML, /[⁠-⁤​-‍]/);
 });
 
-test("a picture is marked where its src is, and a link with its label", () => {
+test("a picture is marked where its src is, and a link where its href is", () => {
   const root = render(
     `<header><img src="${mark("image", "https://example.com/a.jpg", true)}" alt="${mark("imageAlt", "A")}"><a class="cta" href="${mark("ctaHref", "/start", true)}">${mark("ctaLabel", "Start")}</a></header>`
   );
@@ -88,12 +89,11 @@ test("a picture is marked where its src is, and a link with its label", () => {
   assert.equal(a.getAttribute("href"), "/start");
   assert.equal(a.getAttribute("data-sp-edit-url"), "ctaHref");
   assert.equal(a.getAttribute("data-sp-edit"), "ctaLabel");
-  assert.equal(a.getAttribute("data-sp-edit-link"), "ctaLabel|ctaHref");
 });
 
 test("a link around one labelled element links that label", () => {
   const root = render(`<a href="${mark("ctaHref", "/x", true)}"><span class="icon"></span><b>${mark("ctaLabel", "Go")}</b></a>`);
-  assert.equal(root.querySelector("a").getAttribute("data-sp-edit-link"), "ctaLabel|ctaHref");
+  assert.equal(root.querySelector("a").getAttribute("data-sp-edit-url"), "ctaHref");
   assert.equal(root.querySelector("b").getAttribute("data-sp-edit"), "ctaLabel");
 });
 

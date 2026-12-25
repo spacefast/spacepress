@@ -7,6 +7,18 @@ const tags = new Set( (
 	'strong em small b i time figure figcaption picture img hr br address blockquote'
 ).split( ' ' ) );
 
+// Paint in the text colour, or none: a source's own paint can point at another server.
+function paint( source: Element, target: Element ) {
+	for ( const key of [ 'fill', 'stroke' ] ) {
+		const value = source.getAttribute( key );
+		if ( value ) target.setAttribute( key, value === 'none' ? 'none' : 'currentColor' );
+	}
+	for ( const key of [ 'stroke-width', 'stroke-linecap', 'stroke-linejoin' ] ) {
+		const value = source.getAttribute( key );
+		if ( value ) target.setAttribute( key, value );
+	}
+}
+
 // The site's wordmark can be a vector. Copy geometry only, never references,
 // embedded HTML, animations, event attributes or external paint servers.
 function logo( doc: Document, source: Element ) {
@@ -17,12 +29,14 @@ function logo( doc: Document, source: Element ) {
 		const value = source.getAttribute( key );
 		if ( value ) svg.setAttribute( key, value );
 	}
-	svg.setAttribute( 'fill', source.getAttribute( 'fill' ) === 'none' ? 'none' : 'currentColor' );
+	svg.setAttribute( 'fill', 'currentColor' );
+	paint( source, svg );
 	for ( const child of source.children ) {
 		if ( child.localName !== 'path' ) continue;
 		const path = doc.createElementNS( ns, 'path' );
 		path.setAttribute( 'd', child.getAttribute( 'd' ) ?? '' );
 		if ( child.getAttribute( 'fill-rule' ) === 'evenodd' ) path.setAttribute( 'fill-rule', 'evenodd' );
+		paint( child, path );
 		svg.append( path );
 	}
 	return svg;
@@ -326,6 +340,25 @@ function paintBackdrop( doc: Document ) {
 	return () => { html.style.backgroundColor = ''; };
 }
 
+// For a theme without theme.json, WordPress adds wp-admin's own `common` and `forms` sheets to the
+// canvas, and a reset that needs them. No visitor gets them, and their unlayered rules (`.hidden`,
+// `p`, `ul`) beat every rule a site keeps in a cascade layer, as Tailwind does.
+const ADMIN_SHEETS = [ 'common', 'forms', 'wp-reset-editor-styles', 'wp-editor-classic-layout-styles' ]
+	.flatMap( ( handle ) => [ `#${ handle }-css`, `#${ handle }-rtl-css` ] ).join();
+
+/** Turns wp-admin's sheets off while the canvas has the site's own. */
+function withoutAdminStyles( doc: Document ) {
+	const off: CSSStyleSheet[] = [];
+	for ( const { sheet } of doc.querySelectorAll< HTMLLinkElement >( ADMIN_SHEETS ) ) {
+		if ( ! sheet || sheet.disabled ) continue;
+		sheet.disabled = true;
+		off.push( sheet );
+	}
+	return () => {
+		for ( const sheet of off ) sheet.disabled = false;
+	};
+}
+
 export function mountCanvasStyles( body: HTMLElement, layout: string | null | undefined, styles: string[], component = false, images?: LayoutImages ) {
 	const canvas = attachCanvasStyles( body, styles );
 	canvas?.render( layout, component, images );
@@ -382,28 +415,26 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 			outline: 2px solid var(--wp-admin-theme-color, currentColor); outline-offset: -3px;
 		}
 		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
-		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit] { cursor: text }
-		.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas) [data-sp-edit]:is(:focus-visible, :hover) {
-			outline: 2px solid AccentColor;
-			outline-offset: 3px;
-			border-radius: 3px;
-		}
-		.is-root-container [data-sp-revealed] {
-			outline: 2px solid AccentColor;
-			outline-offset: 4px;
-			border-radius: 3px;
-		}
+		/* Gutenberg breaks long words in every block. The site decides that for its components. */
+		.is-root-container :is(.sp-inline-block, .sp-react-island-block) { overflow-wrap: inherit }
 	`;
+	// Gutenberg's iframe paints its body white outside any layer. Uncover what a site's layers say.
+	if ( styles.length > 0 ) canvas.textContent += ':where(body) { margin: revert-layer; background-color: revert-layer }';
 	doc.head.append( canvas );
+	let restoreAdminStyles: ( () => void ) | undefined;
 	const sheets = styles.map( ( href ) => {
 		const link = doc.createElement( 'link' );
 		link.rel = 'stylesheet';
 		link.href = href;
-		link.onload = link.onerror = settled;
+		link.onload = () => {
+			// Only once a site sheet is in: if none loads, the canvas keeps the theme's.
+			restoreAdminStyles ??= withoutAdminStyles( doc );
+			settled();
+		};
+		link.onerror = settled;
 		doc.head.append( link );
 		return link;
 	} );
-	// Only with the site's own rules: otherwise the canvas keeps the theme's.
 	const marked = styles.length > 0 && ! body.classList.contains( 'spacepress-app' );
 	if ( marked ) body.classList.add( 'spacepress-app' );
 	function dispose() {
@@ -412,6 +443,7 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		project = undefined;
 		unmount?.();
 		canvas.remove();
+		restoreAdminStyles?.();
 		if ( marked ) body.classList.remove( 'spacepress-app' );
 		for ( const link of sheets ) {
 			link.onload = link.onerror = null;

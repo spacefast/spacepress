@@ -195,8 +195,8 @@ final class Markup {
 		$local = is_string( $href ) ? self::local_href( $href ) : null;
 		if ( null !== $local ) {
 			$absolute_href = home_url( \SpacePress\Wp\AppRouter::href( $local ) );
-			// A root-relative document link stays on the visitor's host, including in a preview.
-			$props['href'] = true === $reload_document && str_starts_with( $href, '/' )
+			// A link written as a path stays one, so it stays on the visitor's host, including in a preview.
+			$props['href'] = str_starts_with( $href, '/' )
 				? set_url_scheme( $absolute_href, 'relative' )
 				: $absolute_href;
 			$path          = (string) ( wp_parse_url( $local, PHP_URL_PATH ) ?? '/' );

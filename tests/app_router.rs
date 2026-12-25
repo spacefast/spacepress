@@ -270,10 +270,7 @@ fn app_router_serves_pages_on_wordpress() {
             serde_json::json!([access["login"][link], false, false])
         );
         for viewer in ["reader", "admin"] {
-            assert_eq!(
-                access["links"][viewer][link],
-                serde_json::json!([format!("{}{path}", seen["base"].as_str().unwrap()), true, true])
-            );
+            assert_eq!(access["links"][viewer][link], serde_json::json!([path, true, true]));
         }
     }
     for viewer in ["guest", "reader", "admin"] {
@@ -282,10 +279,7 @@ fn app_router_serves_pages_on_wordpress() {
             ("Notes list", "/notes/"),
             ("Onboarding", "/onboarding/"),
         ] {
-            assert_eq!(
-                access["links"][viewer][link],
-                serde_json::json!([format!("{}{path}", seen["base"].as_str().unwrap()), true, true])
-            );
+            assert_eq!(access["links"][viewer][link], serde_json::json!([path, true, true]));
         }
     }
     for (page, statuses) in [
@@ -739,32 +733,31 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
         seen["dotted bare"],
         serde_json::json!([301, format!("{url}/release.v1/")])
     );
-    assert_eq!(
-        seen["paged"],
-        serde_json::json!([format!("{url}/paged/?page=2"), 200]),
-        "{seen}"
-    );
+    assert_eq!(seen["paged"], serde_json::json!(["/blog/paged/?page=2", 200]), "{seen}");
     // Still a 404: a draft for a signed-out visitor, and a slug no note has.
     assert_eq!(seen["draft"], serde_json::json!([404, "Not found"]));
     assert_eq!(seen["missing"], serde_json::json!([404, "Not found"]));
     assert_eq!(seen["about"], serde_json::json!([200, "About"]));
-    for name in ["path", "absolute"] {
+    // A link keeps the form it was written in: a path, or a whole URL.
+    for (name, base) in [("path", "/blog"), ("absolute", url)] {
         assert_eq!(
             seen["links"][name],
             serde_json::json!({
-                "href": format!("{url}/notes/dawn-on-the-ridge/?q=tea%20time#body"),
+                "href": format!("{base}/notes/dawn-on-the-ridge/?q=tea%20time#body"),
                 "template": "document", "prefetch": "actions.prefetch"
             }),
             "{name}: {seen}"
         );
     }
     let protected = &seen["auth links"];
-    let direct = serde_json::json!([
-        format!("{url}/notes/dawn-on-the-ridge/?q=tea%20time&sort=new#body"),
-        "actions.navigate",
-        "actions.prefetch",
-        false
-    ]);
+    let direct = |base: &str| {
+        serde_json::json!([
+            format!("{base}/notes/dawn-on-the-ridge/?q=tea%20time&sort=new#body"),
+            "actions.navigate",
+            "actions.prefetch",
+            false
+        ])
+    };
     let login = serde_json::json!([seen["login for target"], "", "", false]);
     assert_eq!(protected["guest"]["document path"], seen["login for target"]);
     assert_eq!(protected["guest"]["document absolute"], seen["login for target"]);
@@ -772,13 +765,13 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
         protected["member"]["document path"],
         "/blog/notes/dawn-on-the-ridge/?q=tea%20time&sort=new#body"
     );
-    assert_eq!(protected["member"]["document absolute"], direct[0]);
-    for name in ["protected path", "protected absolute"] {
+    assert_eq!(protected["member"]["document absolute"], direct(url)[0]);
+    for (name, base) in [("protected path", "/blog"), ("protected absolute", url)] {
         assert_eq!(protected["guest"][name], login, "{name}: {seen}");
-        assert_eq!(protected["member"][name], direct, "{name}: {seen}");
+        assert_eq!(protected["member"][name], direct(base), "{name}: {seen}");
     }
     for role in ["guest", "member"] {
-        assert_eq!(protected[role]["public path"], direct, "{role}: {seen}");
+        assert_eq!(protected[role]["public path"], direct("/blog"), "{role}: {seen}");
         assert_eq!(
             protected[role]["external"],
             serde_json::json!(["https://example.test/notes?q=tea#body", "", "", false]),
@@ -788,11 +781,11 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
     assert_eq!(seen["links"]["home"]["href"], format!("{url}/"));
     assert_eq!(
         seen["links"]["without slash"],
-        format!("{url}/notes/dawn-on-the-ridge?q=tea#body")
+        "/blog/notes/dawn-on-the-ridge?q=tea#body"
     );
     for (name, expected) in [
-        ("file", format!("{url}/logo.svg?size=2#image")),
-        ("reserved", format!("{url}/wp-login.php?redirect_to=%2Fnotes#login")),
+        ("file", "/blog/logo.svg?size=2#image".to_string()),
+        ("reserved", "/blog/wp-login.php?redirect_to=%2Fnotes#login".to_string()),
         ("external", "https://example.test/notes?q=tea#body".to_string()),
         ("protocol relative", "".to_string()),
         (

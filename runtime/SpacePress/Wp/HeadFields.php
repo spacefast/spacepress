@@ -568,7 +568,7 @@ final class HeadFields {
 	/** A file of this site keeps the address it was given. */
 	private static function local( mixed $value ): string {
 		$url = self::text( $value );
-		return str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' ) ? home_url( $url ) : $url;
+		return str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' ) ? set_url_scheme( home_url( $url ), 'relative' ) : $url;
 	}
 
 	public static function meta( string $attribute, string $name, mixed $content, mixed $media = null ): string {

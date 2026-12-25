@@ -488,6 +488,17 @@ test('the build finds pages by the links it draws and by the sitemap', async (t)
   assert.deepEqual(said, []);
 });
 
+test('pages without browser components lead to more pages too', async (t) => {
+  const page = (name, pattern) => ({ file: `sp/app/${name}page.tsx`, layouts: [], pattern });
+  const { made } = await imported(t, {
+    'sp/components/Post.tsx': '/** @jsxImportSource react */\n"use client"; export function Post({ text }) { return <b>{text}</b>; }',
+    'sp/app/page.tsx': 'export default () => <a href="/list/all">x</a>;',
+    'sp/app/list/[name]/page.tsx': 'export default ({ params }) => params.name === "all" ? <a href="/post/one">x</a> : null;',
+    'sp/app/post/[slug]/page.tsx': 'import { Post } from "../../../components/Post"; export default ({ params }) => <Post text={"I am " + params.slug} />;',
+  }, ['Post'], [page('', '/'), page('list/[name]/', '/list/:name'), page('post/[slug]/', '/post/:slug')]);
+  assert.deepEqual(Object.values(made['live/Post'].ssr), ['<b>I am one</b>']);
+});
+
 test('a page whose data has another value when a request fails says that it waits', async (t) => {
   const { made, said } = await imported(t, {
     'sp/components/Card.tsx': '/** @jsxImportSource react */\n"use client"; export function Card({ json }) { return <b>{JSON.parse(json).text}</b>; }',

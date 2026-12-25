@@ -229,7 +229,8 @@ function islandsOfPages({ server, root, pages, sitemaps, components, chance, say
     next: () => offline(async () => {
       found = [];
       if (!started) { started = true; await start(); }
-      for (const { page, params, at } of fresh.splice(0)) {
+      // A page without islands can still link to others.
+      while (fresh.length && !found.length) for (const { page, params, at } of fresh.splice(0)) {
         // As the site gives them: text, and a list for the rest of an address, even without a part in it.
         const given = Object.fromEntries(names(page).map(({ name, rest }) => { const values = [params[name] ?? []].flat().map(String); return [name, rest ? values : values[0]]; }));
         await run(page, { params: given, search: search(page), user: null }, { path: at, page });

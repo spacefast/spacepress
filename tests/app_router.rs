@@ -6090,6 +6090,130 @@ fn pages_answer_with_a_react_component_php_renders_as_nothing() {
     assert_eq!(seen[2], json!([200, "", "<main>Maintenance</main>"]), "{seen}");
 }
 
+/// What the build drew without a visitor or the network (packages/frontend/src/unknown.mjs) reaches only a visitor whose
+/// own page shows it: not one who is redirected, refused or told that there is nothing, nor one whose request says more.
+#[test]
+fn a_drawing_never_says_more_than_the_visitors_own_page() {
+    let project = fixture("react-islands", "drawn");
+    for dir in ["browser", "sp"] {
+        std::fs::remove_dir_all(project.join(dir)).unwrap();
+    }
+    let page = |first: &str, who: &str| {
+        format!(
+            "\"use javascript\";\nimport {{ notFound, redirect }} from \"spacepress/app\";\nimport {{ cookies, headers }} from \"spacepress/server\";\nimport {{ Card }} from \"../../components/Card\";\nasync function load() {{ try {{ return await (await fetch(\"https://api.invalid/data\")).json(); }} catch {{ return undefined; }} }}\nexport default async function Page() {{ {first} const got = headers().get(\"x-data\"); const data = got ? {{ text: got }} : await load(); return <Card json={{JSON.stringify({{ data, who: {who} }})}} />; }}\n"
+        )
+    };
+    let pages = [
+        ("open", page("", "\"all\"")),
+        ("header", page("", "headers().get(\"x-who\") ?? \"nobody\"")),
+        (
+            "moved",
+            page(
+                "if (cookies().get(\"in\")?.value !== \"yes\") redirect(\"/open\", 307);",
+                "\"all\"",
+            ),
+        ),
+        (
+            "gone",
+            page("if (cookies().get(\"in\")?.value !== \"yes\") notFound();", "\"all\""),
+        ),
+    ];
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"drawn\", reactApp: \"next\", trailingSlash: false });\n",
+            ),
+            (
+                "sp/components/Card.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nexport const islandRuntime = \"react\";\nfunction View({ data, who }: { data?: { text: string }; who: string }) { return <section><h2>Plan for {who}</h2>{data ? <p>{data.text}</p> : <p>Sign in first</p>}</section>; }\nexport function Card({ json }: { json: string }) { return <View {...JSON.parse(json)} />; }\n",
+            ),
+            (
+                "sp/app/members/page.tsx",
+                "import { Card } from \"../../components/Card\";\nexport const access = \"subscriber\";\nexport default function Page() { return <Card json={JSON.stringify({ who: \"members\" })} />; }\n",
+            ),
+        ],
+    );
+    for (name, text) in &pages {
+        write_files(&project, &[(&format!("sp/app/{name}/page.tsx"), text)]);
+    }
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let asked = [
+        ("/open", ""),
+        ("/open", "X-Data: secret"),
+        ("/header", ""),
+        ("/header", "X-Who: Ada"),
+        ("/moved", ""),
+        ("/moved", "Cookie: in=yes"),
+        ("/gone", ""),
+        ("/gone", "Cookie: in=yes"),
+        ("/members", ""),
+    ];
+    let seen = ask(
+        &project,
+        &asked
+            .iter()
+            .map(|(path, header)| serde_json::json!([path, header, "GET"]))
+            .collect(),
+    );
+    let _ = std::fs::remove_dir_all(&project);
+    let got = asked.map(|(path, header)| {
+        let one = &seen[format!("{path} {header}").trim()];
+        let body = one["body"].as_str().unwrap();
+        // Drawn for a visitor whose own request failed as the build's did, and for no other.
+        let failed = body.contains("<p>Sign in first");
+        assert!(!failed || !header.starts_with("X-"), "{path} {header}: {body}");
+        assert_eq!(
+            path == "/open" && header.is_empty(),
+            failed && path == "/open",
+            "{path} {header}: {body}"
+        );
+        // React puts a comment between two texts.
+        let drawn = body.replace("<!-- -->", "");
+        (
+            one["status"].as_u64().unwrap(),
+            drawn
+                .split("<h2>")
+                .nth(1)
+                .and_then(|rest| rest.split("</h2>").next())
+                .unwrap_or("")
+                .to_string(),
+        )
+    });
+    let shown = |status: u64, text: &str| (status, text.to_string());
+    assert_eq!(
+        got,
+        [
+            shown(200, "Plan for all"),
+            shown(200, "Plan for all"),
+            shown(200, "Plan for nobody"),
+            shown(200, ""),
+            shown(307, ""),
+            shown(200, "Plan for all"),
+            shown(404, ""),
+            shown(200, "Plan for all"),
+            shown(302, ""),
+        ]
+    );
+}
+
 /// A React island over a page PHP renders (G4 of the spacefast.com rebuild): `browser` in the
 /// config builds the entry with the Vite the compiler ships, with no `@spacepress/frontend` in the
 /// project, and bundles the project's own npm dependency (Motion). The page prints a pure view

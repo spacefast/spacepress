@@ -44,13 +44,12 @@ const rows = (page) => page.$$eval("li.row", (all) => all.map((li) => {
   return [link.textContent, link.pathname.split("/")[2], edit.elements.id.value, edit.elements.name.value, edit.querySelector("button").textContent, gone.elements.id.value, gone.querySelector("button").textContent, li.querySelector(".more")?.textContent ?? ""].join("|");
 }));
 // Whether the page shows what a fresh load of it does.
-const fresh = async (page, components = true) => {
+const fresh = async (page) => {
   const other = await browser.newPage();
   await other.goto(`${url}${path}`, { waitUntil: "domcontentloaded" });
   const want = await rows(other);
   await other.close();
-  const said = (all) => JSON.stringify(components ? all : all.map((row) => row.split("|").slice(0, -1)));
-  return said(await rows(page)) === said(want);
+  return JSON.stringify(await rows(page)) === JSON.stringify(want);
 };
 const focus = (page) => page.evaluate(() => {
   const el = document.activeElement;
@@ -508,6 +507,58 @@ const submits = async () => {
       [...document.querySelectorAll("main li button")].map((el) => `${el.getAttribute("aria-expanded")} ${el.closest("li").contains(document.getElementById(el.getAttribute("aria-controls")))}`).join(),
     ]);
   });
+  // Each row: its name, then the record and the texts in its closed Disclosure and Modal.
+  const edits = (page, ids) => page.$$eval(".edit", (all, ids) => all.map((li) => [li.querySelector("b").textContent, "ABC"[ids.indexOf(Number(li.querySelector("[name=id]").value))] ?? "new", li.querySelector("[type=submit]").textContent, li.querySelector(".ask").textContent].join("|")), ids);
+  const reply = (page) => page.$eval(".reply form", (form) => form.querySelector("[type=submit]").textContent);
+  const asked = async (page) => page.goto(`${url}/asked`, { waitUntil: "networkidle" });
+  await scenario("forms in a Disclosure and a Modal", async (page, ids) => {
+    await asked(page);
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    const seen = [await edits(page, ids), await reply(page)];
+    await remove(ids[1]);
+    await settled(page, "A,C,D");
+    return [...seen, await edits(page, ids), await reply(page)];
+  });
+  await scenario("a Disclosure someone has opened", async (page, ids) => {
+    await asked(page);
+    await page.click(".reply > button");
+    await page.locator(".edit").nth(1).locator("button").first().click();
+    await page.locator(".edit [name=name]").nth(1).fill("for B");
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    const row = page.locator(".edit").first();
+    return [await reply(page), await row.locator("b").textContent(), await row.locator("[name=name]").inputValue(), await row.locator("[name=name]").isVisible(), (await edits(page, ids)).at(-1)];
+  });
+  await scenario("a text whose record goes to another list", async (page, [, b]) => {
+    await asked(page);
+    await page.locator(".card [name=name]").nth(1).fill("for B");
+    await rename(b, "xB");
+    await settled(page, "A,xB,C");
+    await page.waitForFunction(() => document.querySelectorAll("section")[1].querySelector(".card"));
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    return page.$$eval(".card", (all) => all.map((form) => form.querySelector("[name=name]").value));
+  });
+  await scenario("another page's content after Back, Forward and a failed poll", async (page) => {
+    await page.goto(`${url}/room/1`, { waitUntil: "networkidle" });
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await page.click(".second");
+    await page.waitForFunction(() => document.querySelector("h1").textContent === "Room 2");
+    for (const go of ["goBack", "goForward"]) {
+      const answered = page.waitForResponse((r) => r.url().endsWith("/_live"));
+      await page[go]();
+      await answered;
+      await page.waitForTimeout(300);
+    }
+    await page.route("**/_live", (r) => r.abort());
+    await ask(page);
+    await page.waitForTimeout(300);
+    await page.unroute("**/_live");
+    await ask(page);
+    await page.waitForTimeout(500);
+    return [await page.textContent("h1"), await page.inputValue(".say [name=id]")];
+  });
   await scenario("fields named like something of their form", async (page, [a]) => {
     const last = () => page.$$eval(".last", (all) => all.map((el) => el.textContent).join());
     await write({ op: "add", name: "D" });
@@ -687,12 +738,10 @@ try {
     const named = new Set(keys).size === 3 && keys.every((key) => /^[0-9a-f]{16}$/.test(key));
     await rename(b, "B2");
     await shows(page, "A,B2,C");
-    const renamed = await fresh(page, false); // text inside a component follows when the router draws next
+    const renamed = await fresh(page);
     await remove(a);
     await shows(page, "B2,C");
-    // The text inside a component is its own row's, as it was before the rename.
-    const inside = (await rows(page)).map((row) => row.split("|").at(-1)).join();
-    const removed = (await fresh(page, false)) && inside === (path === "/plain" ? "," : "About BB details,About CC details");
+    const removed = await fresh(page);
     await write({ op: "add", name: "D" });
     await shows(page, "B2,C,D");
     const added = await fresh(page);

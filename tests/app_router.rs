@@ -6070,6 +6070,13 @@ fn live_forms_draw_over_an_update() {
             "a text typed over another, when a form beside it is sent": ["A2,B,C,D,E", "mine"],
             "what is beside a region whose rows come and go": [3, "tiles"],
             "what is beside rows with a component the server numbers": [4, "tiles", "false true,true true"],
+            "forms in a Disclosure and a Modal": [
+                ["B|B|Save B|Delete B?", "C|C|Save C|Delete C?", "D|new|Save D|Delete D?"], "Reply to D",
+                ["A|A|Save A|Delete A?", "C|C|Save C|Delete C?", "D|new|Save D|Delete D?"], "Reply to D",
+            ],
+            "a Disclosure someone has opened": ["Reply to D", "B", "for B", true, "D|new|Save D|Delete D?"],
+            "a text whose record goes to another list": ["", "", "for B"],
+            "another page's content after Back, Forward and a failed poll": ["Room 2", "2"],
             "fields named like something of their form": ["D,D,D", "E,E,E"],
         })
     );

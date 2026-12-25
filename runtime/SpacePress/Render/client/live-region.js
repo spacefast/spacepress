@@ -30,6 +30,10 @@ let islandEpoch = 0;
 const isRouterElement = (el) => el.getAttribute("data-wp-interactive") === "sp/router";
 const REACT = "[data-sp-react-island]";
 const COMPONENTS = `[data-wp-interactive]:not([data-wp-interactive="sp/router"]), ${REACT}`;
+// Disclosure, Modal, Tabs, CopyButton and ThemeToggle (Render/Ui.php) hold only whether they are open and the
+// like. What is in them is the server's, unlike in `OWN`, the components that draw their own.
+const UI = '[data-wp-interactive="spacepress/ui"]';
+const OWN = `[data-wp-interactive]:not([data-wp-interactive="sp/router"], ${UI})`;
 const FORM_ERROR = "data-sp-form-error"; // router.js's message on a form it couldn't send
 const RUNTIME_FIELD = /^_(sp_|wp)/;
 
@@ -107,20 +111,21 @@ function namesOther(form, next) {
 
 // Each form in `target` with the one in its place in `answer`, if any. A place is the row by the author's
 // `key`, the elements around with their ids, and the count there. A form's own id decides first, but it can
-// name the newest record, so what is left is paired without it.
+// name the newest record, so what is left is paired without it, and then by its row alone: that can have gone
+// to another list.
 function pairForms(target, answer) {
   // Between a React component and the server's content in it is what React drew.
   const above = (el) => (el.localName === "sp-slot" ? closest(el, REACT) : el.parentElement);
   const [mine, theirs] = [target, answer].map((root) => formsIn(root).map((form) => {
     const path = [rowKey(form), form.getAttribute("action")];
     for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = above(el)) path.push(`${el.tagName}#${el.getAttribute("id") ?? ""}`);
-    return { form, place: path.join(" "), id: form.getAttribute("id") ?? "" };
+    return { form, place: path.join(" "), id: form.getAttribute("id") ?? "", row: path[0] && `${path[0].split("/")[0]} ${path[1]}` };
   }));
   const pairs = new Map(mine.map(({ form }) => [form, undefined]));
   const taken = new Set();
-  for (const name of [({ place, id }) => `${place} ${id}`, ({ place }) => place]) {
+  for (const name of [({ place, id }) => `${place} ${id}`, ({ place }) => place, ({ row }) => row]) {
     const queues = new Map();
-    for (const one of theirs) if (!taken.has(one)) queues.set(name(one), [...(queues.get(name(one)) ?? []), one]);
+    for (const one of theirs) if (!taken.has(one) && name(one)) queues.set(name(one), [...(queues.get(name(one)) ?? []), one]);
     for (const one of mine) {
       const next = pairs.get(one.form) ? undefined : queues.get(name(one))?.shift();
       if (!next) continue;
@@ -143,8 +148,8 @@ function keepEdited(target, answer) {
     if (hasComponent(form)) continue;
     if (!next || hasComponent(next)) {
       // Its place is gone: its text, or what is typed next, must not end up in another form. One inside a
-      // component on WordPress's runtime isn't patched.
-      if (closest(form, '[data-wp-interactive]:not([data-wp-interactive="sp/router"])')) continue;
+      // component that draws its own isn't patched.
+      if (closest(form, OWN)) continue;
       if (form.contains(document.activeElement)) document.activeElement.blur();
       HTMLFormElement.prototype.reset.call(form);
       continue;
@@ -191,7 +196,7 @@ function holdTyped(target) {
   const typed = new Map();
   for (const el of document.querySelectorAll('[data-wp-router-region] :is(input:not([type="hidden"], [type="file"]), textarea, select)')) {
     // What a component drew is its own. What the server wrote between a React component's tags isn't.
-    if ((closest(el, `sp-slot, ${COMPONENTS}`)?.localName ?? "sp-slot") !== "sp-slot") continue;
+    if ((closest(el, `sp-slot, ${OWN}, ${REACT}`)?.localName ?? "sp-slot") !== "sp-slot") continue;
     const { now, served } = fieldState(el);
     const form = el.form;
     // A form in the region that isn't kept is about whatever the answer says.
@@ -299,7 +304,7 @@ function rowKey(el) {
 function islandIdentityKey(el, contextValue, rows = true) {
   const id = el.getAttribute("id");
   // A generated id is only a count, which starts again in each answer (`keepIds`).
-  if (!rows && numbered(el)) return `ui:${id.replace(/\d+$/, "")}:${contextValue ?? ""}`;
+  if (!rows && numbered(el)) return `ui:${id.replace(/\d+$/, "")}:${contextValue ?? ""}:${tabsOf(el).map((tab) => tab.dataset.spTabId).join()}`;
   if (id) return `id:${id}`;
   const row = rows ? rowKey(parentOf(el)) : "";
   const wpKey = rows || el.hasAttribute("data-sp-react-island") ? baseWpKey(el) : null;
@@ -318,8 +323,25 @@ function needsIslandHydration(target, incomingRoot, rows) {
   const incomingIslands = [...incomingRoot.querySelectorAll("[data-wp-interactive]")];
   if (incomingIslands.length === 0) return false;
   const existing = existingIslands(target, rows);
+  if (!rows) {
+    // An open dialog of a row that left can't become another row's: it would be about that one all at once.
+    const stay = new Set(incomingIslands.map(rowKey));
+    for (const [key, list] of existing) existing.set(key, list.filter(({ el }) => !isOpened(el) || !rowKey(el) || stay.has(rowKey(el))));
+  }
   return incomingIslands.some((el) => !keepsIsland(existing, el, rows));
 }
+
+const tabsOf = (ui) => [...ui.querySelectorAll("[data-sp-tab-id]")].filter((tab) => closest(tab, UI) === ui);
+
+// Whether the visitor has opened or closed `el`, a component of Render/Ui.php, or picked another tab in it.
+function isOpened(el) {
+  if (!Element.prototype.matches.call(el, UI)) return false;
+  const { open, active } = JSON.parse(islandContext(el) || "{}");
+  if (active !== undefined) return tabsOf(el).some((tab) => tab.getAttribute("aria-selected") === "true" && tab.dataset.spTabId !== active);
+  const trigger = [...el.querySelectorAll("[data-wp-bind--aria-expanded]")].find((button) => closest(button, UI) === el);
+  return trigger !== undefined && trigger.getAttribute("aria-expanded") !== String(open);
+}
+let opened = new WeakSet(); // those that would show another record now: they stay as they are until closed
 
 // A row is an element with the author's `key`. A component's own key names the component.
 const isRow = (el) => el.hasAttribute("data-wp-key") && !Element.prototype.matches.call(el, `${COMPONENTS}, [data-wp-router-region]`);
@@ -338,7 +360,13 @@ function matchRows(mine, theirs, { reuse = false, place = false } = {}) {
   const same = [];
   const walk = (here, there) => {
     const rows = new Map(); // what a row is -> its elements
-    const others = new Map(); // a tag -> the elements without a key
+    const others = new Map(); // a tag -> the elements without a key, and the components
+    const take = (el) => {
+      const list = others.get(el.tagName) ?? [];
+      const key = baseWpKey(el);
+      const at = key ? list.findIndex((one) => baseWpKey(one) === key) : 0;
+      return at < 0 ? undefined : list.splice(at, 1)[0];
+    };
     for (const el of childrenOf(here)) {
       const [list, name] = isRow(el) ? [rows, nameOf(el)] : [others, el.tagName];
       if (list.has(name)) list.get(name).push(el);
@@ -346,11 +374,16 @@ function matchRows(mine, theirs, { reuse = false, place = false } = {}) {
     }
     const pairs = [];
     const came = [];
+    const rest = [];
     for (const el of childrenOf(there)) {
       const row = isRow(el);
-      const match = (row ? rows.get(nameOf(el)) : others.get(el.tagName))?.shift();
+      const match = row ? rows.get(nameOf(el))?.shift() : take(el);
       if (match) pairs.push([match, el, row]);
-      else if (row) came.push(el);
+      else (row ? came : rest).push(el);
+    }
+    for (const el of rest) {
+      const match = others.get(el.tagName)?.shift();
+      if (match) pairs.push([match, el, false]);
     }
     const left = reuse ? [...rows.values()].flat() : [];
     for (const el of came) {
@@ -390,6 +423,7 @@ function matchRows(mine, theirs, { reuse = false, place = false } = {}) {
   };
   walk(mine, theirs);
   keepIds(mine, theirs, same);
+  opened = new WeakSet(same.filter(([from, to]) => isOpened(from) && rowKey(from) !== rowKey(to)).map(([from]) => from));
   return reused;
 }
 
@@ -489,19 +523,24 @@ function nodeKey(node) {
 // The next update starts a component again whose props have changed.
 let routerDrew = false;
 
+// Whether `el` is a part of a component of Render/Ui.php.
+const isPart = (el) => { const at = closest(el, `${UI}, ${OWN}`); return at !== null && at !== el && Element.prototype.matches.call(at, UI); };
+
 function syncAttributes(current, incoming) {
+  // Such a component writes these itself.
+  const bound = (attr) => current.hasAttribute(`data-wp-bind--${attr.name}`) && isPart(current);
   const attributesOf = (el) => [...Object.getOwnPropertyDescriptor(Element.prototype, "attributes").get.call(el)];
   // router.js marks a link it prefetches itself, so WordPress's speculation rules leave it alone.
   const prefetched = isRouterElement(incoming) && current.classList.contains("no-prefetch");
   for (const attr of attributesOf(current)) {
-    if (!incoming.hasAttribute(attr.name)) {
+    if (!incoming.hasAttribute(attr.name) && !bound(attr)) {
       // Preserve runtime-only markers like `data-sp-pending` when absent on server.
       if (attr.name === "data-sp-pending" || (attr.name === "open" && (routerDrew || current.tagName === "DETAILS"))) continue;
       current.removeAttribute(attr.name);
     }
   }
   for (const attr of attributesOf(incoming)) {
-    if (current.getAttribute(attr.name) !== attr.value) {
+    if (current.getAttribute(attr.name) !== attr.value && !bound(attr)) {
       current.setAttribute(attr.name, attr.value);
     }
   }
@@ -538,12 +577,14 @@ function morphElement(current, incoming) {
     !isRouterElement(current) &&
     current.getAttribute("data-wp-interactive") === incoming.getAttribute("data-wp-interactive")
   ) {
-    if (routerDrew) return;
     const initialContext = islandContext(current);
     const nextContext = incoming.getAttribute("data-wp-context");
-    if (initialContext === nextContext) {
-      return;
+    if (initialContext === nextContext && Element.prototype.matches.call(current, UI) && !opened.has(current)) {
+      const key = incoming.getAttribute("data-wp-key");
+      if (key) current.setAttribute("data-wp-key", key);
+      morphChildren(current, incoming);
     }
+    if (routerDrew || initialContext === nextContext) return;
     islandSnapshots.set(current, nextContext);
   }
 
@@ -582,7 +623,7 @@ function morphElement(current, incoming) {
   }
 
   syncAttributes(current, incoming);
-  morphChildren(current, incoming);
+  if (!current.hasAttribute("data-wp-text") || !isPart(current)) morphChildren(current, incoming);
 }
 
 function morphChildren(currentParent, incomingParent) {
@@ -839,13 +880,14 @@ async function apply(id, region, again, last = undefined) {
       ours = ours.filter((node) => node.isConnected);
       const served = htmlOf(template);
       const kept = keepEdited(target, template.content);
-      if (kept.length > 0) waiting.set(id, { region, again });
+      if (kept.length > 0) waiting.set(id, { region, again, at: pathname + search });
       else waiting.delete(id);
       patched.set(id, (patched.get(id) ?? 0) + 1);
       typed = holdTyped(target);
       const { scrollX, scrollY } = window;
       // The router remembers the page it is given, so that has the server's forms, not the kept ones.
       const swapped = draws && (await hydrateViaRouter(id, target, served));
+      if (swapped) opened = new WeakSet(); // the router has drawn in those too
       const shown = swapped ? find() : target;
       if (!shown) return;
       // The router goes to the address's fragment, as if the visitor had followed a link to it.
@@ -853,7 +895,7 @@ async function apply(id, region, again, last = undefined) {
       // A reused row makes way first: moving the ones that stay would drop their focus.
       for (const row of reused) {
         if (row.contains(document.activeElement)) document.activeElement.blur();
-        for (const el of row.querySelectorAll("input, textarea, select")) if (!el.form && !closest(el, COMPONENTS)) clear(el);
+        for (const el of row.querySelectorAll("input, textarea, select")) if (!el.form && !closest(el, `${OWN}, ${REACT}`)) clear(el);
         parentOf(row).append(row);
       }
       // The router compares with what it drew last, which misses a change patched in since then.
@@ -872,6 +914,7 @@ async function apply(id, region, again, last = undefined) {
 
 const patched = new Map(); // the regions patched here -> how often
 const asks = new Map(); // region id -> asks for its answer once more
+const addresses = new Map(); // region id -> the address its subscription asks for
 
 // Whether `answer` has a component that isn't in `target`, whatever the two hold.
 function missesComponent(target, answer) {
@@ -936,6 +979,7 @@ forms.drawing = (page) => {
     const [target, answer] = [document, drawing].map((root) => regionIn(root, id));
     if (target && answer) matchRows(target, answer);
   }
+  opened = new WeakSet();
   return `<!DOCTYPE html>${htmlOf(drawing.documentElement)}`;
 };
 forms.drawn = () => {
@@ -954,7 +998,8 @@ forms.refresh = (stays) => {
       await forms.live;
       if (typeof answer?.html !== "string" || !stays() || !regionIn(document, id)) return;
       if (patched.get(id) !== seen) continue; // this one may be older than the update
-      html.set(id, parse(answer.html).innerHTML);
+      // The subscription still asks for the address the page was loaded at.
+      if (addresses.get(id) === url) html.set(id, parse(answer.html).innerHTML);
       await apply(id, answer.html, asks.get(id) ?? (() => {}));
       return;
     }
@@ -969,7 +1014,7 @@ function letGo(event) {
   setTimeout(() => { // once a reset has acted
     const id = closest(form, "[data-sp-live]")?.dataset.spLive;
     const last = waiting.get(id);
-    if (last && form.isConnected && !form.hasAttribute("data-sp-pending") && !isEdited(form, serverForms.get(form))) void apply(id, last.region, last.again, last);
+    if (last?.at === window.location.pathname + window.location.search && form.isConnected && !form.hasAttribute("data-sp-pending") && !isEdited(form, serverForms.get(form))) void apply(id, last.region, last.again, last);
   });
 }
 
@@ -1003,6 +1048,7 @@ function watch(element) {
       apply(id, answer.html, asks.get(id));
     }, undefined, initial);
   };
+  addresses.set(id, seed.url);
   asks.set(id, () => {
     const current = element.isConnected ? element : regionIn(document, id);
     html.set(id, current?.innerHTML ?? "");

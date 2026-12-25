@@ -5,7 +5,7 @@ declare(strict_types=1);
 /*
  * Asks a built project over HTTP and prints what it answered (tests/app_router.rs `ask`). Reads
  * [[path, header, method], ...] as JSON from standard input. `{id}` in a path asks for every stored post,
- * and /draft-preview for an editor's preview of a draft. A path with JSON after it posts that as one live query.
+ * /prebuild for the files of prebuilt pages, and /draft-preview for an editor's preview of a draft. A path with JSON after it posts that as one live query.
  * Prints "path header" => { status, headers, text: the page's first paragraph, canonical, body }.
  *
  *   SP_WP_THEMES=1 php tests/php/ask.php <wp-content dir> < requests.json
@@ -48,6 +48,13 @@ $draft = $written( 'Draft', 'Only a draft', 'draft' );
 $last = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->posts}" );
 $seen = array();
 foreach ( $requests as [$path, $header, $method] ) {
+	if ( '/prebuild' === $path ) {
+		// As WP-Cron would run it.
+		for ( $i = 0; $i < 10 && as_has_scheduled_action( \SpacePress\Render\Prebuilt::ACTION, null, 'spacepress' ); $i++ ) {
+			ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
+		}
+		continue;
+	}
 	if ( '/draft-preview' === $path ) {
 		$seen[ $path ] = $ask( "/?page_id=$draft&preview=true", 'Cookie: ' . $site->loginCookie( 'admin' ), 'GET' );
 		continue;

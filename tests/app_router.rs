@@ -6186,8 +6186,8 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
             ),
             // A provider around every page, with a value from the request, and one of a page's own.
             (
-                "sp/app/layout.tsx",
-                "\"use javascript\";\nimport type { ReactNode } from \"spacepress/app\";\nimport { cookies } from \"spacepress/server\";\nimport { Give } from \"../components/Plan\";\nexport default function Layout({ children }: { children: ReactNode }) { return <main><Give plan={cookies().get(\"plan\")?.value ?? \"none\"}>{children}</Give></main>; }\n",
+                "sp/app/(plan)/layout.tsx",
+                "\"use javascript\";\nimport type { ReactNode } from \"spacepress/app\";\nimport { cookies } from \"spacepress/server\";\nimport { Give } from \"../../components/Plan\";\nexport default function Layout({ children }: { children: ReactNode }) { return <main><Give plan={cookies().get(\"plan\")?.value ?? \"none\"}>{children}</Give></main>; }\n",
             ),
             (
                 "src/plan.ts",
@@ -6202,24 +6202,37 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
                 "/** @jsxImportSource react */\n\"use client\";\nimport { useContext } from \"react\";\nimport { Plan } from \"../../src/plan\";\nexport const islandRuntime = \"react\";\nexport function Door({ children }: { children?: string }) { const plan = useContext(Plan); return <h2>{plan === \"pro\" ? \"ARTICLE\" : \"Subscribe\"} {plan} {children}</h2>; }\n",
             ),
             (
-                "sp/app/root/page.tsx",
-                "import { Door } from \"../../components/Door\";\nexport default function Page() { return <Door>text</Door>; }\n",
+                "sp/app/(plan)/root/page.tsx",
+                "import { Door } from \"../../../components/Door\";\nexport default function Page() { return <Door>text</Door>; }\n",
             ),
             (
-                "sp/app/fixed/page.tsx",
-                "import { Give } from \"../../components/Plan\";\nimport { Door } from \"../../components/Door\";\nexport default function Page() { return <Give plan=\"pro\"><p><Door>text</Door></p></Give>; }\n",
+                "sp/app/(plan)/fixed/page.tsx",
+                "import { Give } from \"../../../components/Plan\";\nimport { Door } from \"../../../components/Door\";\nexport default function Page() { return <Give plan=\"pro\"><p><Door>text</Door></p></Give>; }\n",
             ),
             (
-                "sp/app/member/page.tsx",
-                "\"use javascript\";\nimport { cookies } from \"spacepress/server\";\nimport { Give } from \"../../components/Plan\";\nimport { Door } from \"../../components/Door\";\nexport default function Page() { return <Give plan={cookies().get(\"in\") ? \"free\" : \"pro\"}><Door>text</Door></Give>; }\n",
+                "sp/app/(plan)/member/page.tsx",
+                "\"use javascript\";\nimport { cookies } from \"spacepress/server\";\nimport { Give } from \"../../../components/Plan\";\nimport { Door } from \"../../../components/Door\";\nexport default function Page() { return <Give plan={cookies().get(\"in\") ? \"free\" : \"pro\"}><Door>text</Door></Give>; }\n",
+            ),
+            // The same without a request: one file made ahead, and one page that shared caches may keep.
+            (
+                "sp/app/kept/layout.tsx",
+                "import type { ReactNode } from \"spacepress/app\";\nimport { Give } from \"../../components/Plan\";\nexport default function Layout({ children }: { children: ReactNode }) { return <Give plan=\"pro\">{children}</Give>; }\n",
+            ),
+            (
+                "sp/app/kept/file/page.tsx",
+                "import { Door } from \"../../../components/Door\";\nexport const prerender = true;\nexport default function Page() { return <Door>file</Door>; }\n",
+            ),
+            (
+                "sp/app/kept/shared/page.tsx",
+                "import { Give } from \"../../../components/Plan\";\nimport { Door } from \"../../../components/Door\";\nexport default function Page() { return <Give plan=\"free\"><Door>shared</Door></Give>; }\n",
             ),
             (
                 "sp/app/before/page.tsx",
                 "import { Crumb } from \"../../components/Crumb\";\nexport default function Page() { return <Crumb at=\"before\" />; }\n",
             ),
             (
-                "sp/app/public/page.tsx",
-                "import { Crumb } from \"../../components/Crumb\";\nexport default function Page() { return <Crumb at=\"public\" />; }\n",
+                "sp/app/(plan)/public/page.tsx",
+                "import { Crumb } from \"../../../components/Crumb\";\nexport default function Page() { return <Crumb at=\"public\" />; }\n",
             ),
             (
                 "sp/app/members/page.tsx",
@@ -6268,15 +6281,39 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
         ("/fixed", "Cookie: plan=pro"),
         ("/member", ""),
         ("/member", "Cookie: in=yes"),
+        ("/kept/file", ""),
+        ("/kept/shared", ""),
+        ("/kept/shared", "Cookie: plan=free"),
+        // From here on the prebuilt file answers.
+        ("/kept/file", "X-Again: 1"),
     ];
     let seen = ask(
         &project,
         &asked
             .iter()
-            .map(|(path, header)| serde_json::json!([path, header, "GET"]))
+            .flat_map(|(path, header)| {
+                let build = (*header == "X-Again: 1").then(|| serde_json::json!(["/prebuild", "", "GET"]));
+                build.into_iter().chain([serde_json::json!([path, header, "GET"])])
+            })
             .collect(),
     );
     let _ = std::fs::remove_dir_all(&project);
+    // A copy that others get holds what this render chose. One that depends on a cookie is never such a copy.
+    let head = |what: &str, name: &str| seen[what]["headers"][name].as_str().unwrap_or("").to_string();
+    assert_eq!(head("/kept/file", "x-spacepress-prebuilt"), "");
+    assert_ne!(head("/kept/file X-Again: 1", "x-spacepress-prebuilt"), "");
+    assert!(
+        head("/kept/shared", "cache-control").contains("s-maxage"),
+        "{}",
+        seen["/kept/shared"]["headers"]
+    );
+    for path in ["/root", "/member"] {
+        assert!(
+            !head(path, "cache-control").contains("s-maxage"),
+            "{path}: {}",
+            seen[path]["headers"]
+        );
+    }
     let got = asked.map(|(path, header)| {
         let one = &seen[format!("{path} {header}").trim()];
         let body = one["body"].as_str().unwrap();
@@ -6325,6 +6362,10 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
             shown(200, ""),
             shown(200, "ARTICLE pro text"),
             shown(200, ""),
+            shown(200, "ARTICLE pro file"),
+            shown(200, "Subscribe free shared"),
+            shown(200, "Subscribe free shared"),
+            shown(200, "ARTICLE pro file"),
         ]
     );
 }

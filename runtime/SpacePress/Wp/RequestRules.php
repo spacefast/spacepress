@@ -99,6 +99,10 @@ final class RequestRules {
 				$found[0] = $page === $found[0] ? $path : ( '/' === $found[0] ? '/index' : $found[0] ) . '.md';
 			}
 		}
+		if ( array( $path, $query ) !== $found ) {
+			// The page at this address isn't what a visitor without cookies gets, so no file may hold it for the others.
+			Prebuilt::unrecorded( Prebuilt::RULED );
+		}
 		if ( null === $found && null === self::$answer ) {
 			self::redirect( self::$moved[0], ( str_starts_with( self::$moved[1], '/' ) ? $base : '' ) . self::$moved[1] );
 		}
@@ -303,8 +307,8 @@ final class RequestRules {
 		}
 		foreach ( array( 'has', 'missing' ) as $kind ) {
 			foreach ( $rule[ $kind ] ?? array() as [$type, $key, $value] ) {
-				if ( ! self::$plain && ( 'header' === $type || 'cookie' === $type ) ) {
-					// Whatever the answer, another visitor's could differ.
+				if ( ! self::$plain && ( 'header' === $type || 'cookie' === $type || ( 'query' === $type && Cache::tracks( $key ) ) ) ) {
+					// Whatever the answer, another visitor's could differ, and a cache may take both for one address.
 					Cache::ask();
 				}
 				$found = self::condition( $type, $key, $value, $query );
@@ -569,7 +573,9 @@ final class RequestRules {
 	}
 
 	private static function hostname( string $host ): string {
-		return strtolower( rtrim( (string) preg_replace( '/:\d+\z/', '', $host ), '.' ) );
+		$name = strtolower( rtrim( (string) preg_replace( '/:\d+\z/', '', $host ), '.' ) );
+		// Next.js calls this machine by one name.
+		return 1 === preg_match( '/\A(?:127(?:\.\d{1,3}){3}|\[::1\])\z/', $name ) ? 'localhost' : $name;
 	}
 
 	/** What a visitor with no cookies sends. */
@@ -614,6 +620,7 @@ final class RequestRules {
 			self::redirect( $status, ( str_starts_with( $to, '/' ) && ! str_starts_with( $to, '//' ) && '' !== $base && ! str_starts_with( $to, $base . '/' ) ? $base : '' ) . $to );
 		}
 		status_header( $status );
+		header( 'Cache-Control: ' . Cache::PRIVATE );
 		if ( ! isset( self::$headers['content-type'] ) ) {
 			self::untyped();
 		}
@@ -784,6 +791,9 @@ final class RequestRules {
 			batcache_cancel(); // It keeps a redirect without its headers.
 		}
 		status_header( $status );
+		if ( Cache::asked() ) {
+			header( 'Cache-Control: ' . Cache::PRIVATE ); // A cache may keep a 301 or 308 that says nothing.
+		}
 		header( 'Location: ' . $location );
 		if ( 308 === $status ) {
 			header( 'Refresh: 0;url=' . $location );

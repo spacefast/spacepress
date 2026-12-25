@@ -9503,6 +9503,9 @@ fn request_rules_answer_as_nextjs_does() {
         ("/Old/Bean", "", 308, "/blog/Bean", "", "/blog/Bean"),
         ("/OLD/bean?q=a%20b", "", 308, "/blog/bean?q=a%20b", "", ""),
         ("/%4Fld/bean", "", 308, "/blog/bean", "", ""),
+        ("/ad?gclid=1", "", 308, "/fixed?gclid=1", "", ""),
+        ("/?utm_source=old", "", 308, "/fixed?utm_source=old", "", ""),
+        ("/?utm_source=new", "", 200, "", "", "home <a href=\"/fixed\""),
         ("/ext", "", 307, "https://garden.example/", "", ""),
         ("/ext?a=1", "", 307, "https://garden.example/?a=1", "", ""),
         ("/deep/a/b", "", 307, "/docs/a/b?from=deep", "", ""),
@@ -9576,7 +9579,7 @@ fn request_rules_answer_as_nextjs_does() {
         home.contains("](http://127.0.0.1:") && home.contains("/fixed)"),
         "{home}"
     );
-    // A page whose rules read a header or a cookie is one visitor's. Others stay shared.
+    // A page whose rules read a header, a cookie or a tracking tag is one visitor's. Others stay shared.
     let cache = |path: &str| {
         seen[path]["headers"]["cache-control"]
             .as_str()
@@ -9586,8 +9589,15 @@ fn request_rules_answer_as_nextjs_does() {
             .unwrap()
     };
     assert_eq!(
-        [cache("/fixed"), cache("/blog/x"), cache("/")],
-        ["private", "private", "public"]
+        [
+            cache("/fixed"),
+            cache("/blog/x"),
+            cache("/"),
+            cache("/tea.txt?z=1"),
+            cache("/ad?gclid=1"),
+            cache("/?utm_source=old")
+        ],
+        ["private", "private", "private", "private", "private", "private"]
     );
     assert_eq!(seen["/fixed"]["canonical"], "/fixed");
     let listed: String = lists.iter().map(|path| seen[path]["body"].as_str().unwrap()).collect();
@@ -9921,7 +9931,7 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
             value,
             "{path} {name}: {got}"
         );
-        // What the proxy answers depends on the visitor.
+        // What the proxy answers depends on the visitor, whatever it says itself.
         let shared = got["headers"]["cache-control"]
             .as_str()
             .is_some_and(|cache| cache.starts_with("public"));
@@ -10038,6 +10048,51 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
     assert!(!config(
         r#"rewrites: { afterFiles: [{ source: "/m", destination: "/members" }] }, trailingSlash: false"#
     ));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// A page that the proxy leads somewhere else gets no file: its address would answer everyone with that. Nor does
+/// a visitor with the cookie get what others see.
+#[test]
+fn a_rewrite_never_ends_up_in_a_prebuilt_file() {
+    let project = fixture("proxy", "prebuilt");
+    let proxy = project.join("sp/app/proxy.ts");
+    let code = std::fs::read_to_string(&proxy).unwrap().replace(
+        r#"  if (request.path === "/alias")"#,
+        r#"  if (request.path === "/saved" && !cookies.includes("pass=yes")) return { rewrite: "/open" };
+  if (request.path === "/saved" || request.path === "/kept") return null;
+  if (request.path === "/alias")"#,
+    );
+    std::fs::write(&proxy, code).unwrap();
+    std::fs::create_dir(project.join("sp/app/kept")).unwrap();
+    std::fs::write(
+        project.join("sp/app/kept/page.tsx"),
+        "export const prerender = true; export default function Page() { return <p>kept</p>; }",
+    )
+    .unwrap();
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/ruled_pages.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let seen: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}{}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(seen["files"], serde_json::json!(["kept.html", "kept.md"]));
+    let answer = |text: &str, file: bool| serde_json::json!([text, "private, no-store, max-age=0", file]);
+    for query in ["", "?gclid=1"] {
+        assert_eq!(seen[format!("/saved{query}")], answer("open", false), "{query}");
+        assert_eq!(
+            seen[format!("/saved{query} pass=yes")],
+            answer("saved", false),
+            "{query}"
+        );
+    }
+    assert_eq!(seen["/kept"], answer("kept", true));
+    assert_eq!(seen["/kept pass=yes"], answer("kept", true));
     let _ = std::fs::remove_dir_all(&project);
 }
 

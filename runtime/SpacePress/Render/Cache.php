@@ -507,6 +507,11 @@ final class Cache {
 	 */
 	private const TRACKING = array( 'fbclid', 'gclid', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'igshid', 'igsh', 'yclid', 'mc_cid', 'mc_eid', '_ga', '_gl', 'gad_source', 'gad_campaignid', 'gclsrc', 'srsltid', 'rdt_cid', 'epik', 'ScCid', '_hsenc', '_hsmi' );
 
+	/** Whether a query parameter is one that shared caches may leave out of their key. */
+	public static function tracks( string $name ): bool {
+		return str_starts_with( $name, 'utm_' ) || in_array( $name, self::TRACKING, true );
+	}
+
 	/**
 	 * `$uri` without the tracking tags ({@see TRACKING}, `utm_*`) the page doesn't declare: the
 	 * request the page renders for, and the URL its reads are recorded under, so a tagged link is
@@ -530,8 +535,7 @@ final class Cache {
 					return true;
 				}
 				$name = \SpacePress\QueryString::parse( $sequence )[0][0] ?? '';
-				return in_array( $name, $declared, true )
-					|| ! ( str_starts_with( $name, 'utm_' ) || in_array( $name, self::TRACKING, true ) );
+				return in_array( $name, $declared, true ) || ! self::tracks( $name );
 			}
 		);
 		if ( count( $kept ) === substr_count( $uri, '&', $at ) + 1 ) {

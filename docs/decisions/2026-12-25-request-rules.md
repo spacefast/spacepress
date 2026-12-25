@@ -95,6 +95,20 @@ copy with its own headers and a body that can be read once per copy. As in Next.
 `cookies` and `nextUrl`. 600 generated proxies were asked with random headers here and in Next.js 16.4.5, and no visitor
 got a closed file or page here that Next.js kept from them.
 
+## What a cache may keep
+
+An answer of the proxy, and a page it ran for, is `private, no-store`, also when the proxy itself says `public`. The
+same holds for a page or redirect whose rules asked for a header or a cookie. Caches leave tracking parameters such as
+`gclid` and `utm_source` out of their key, so a rule that asks for one makes the answer private too, whether the
+parameter was there or not.
+
+A prebuilt file is only looked up after the rules have run, and it answers for its own page. When a rule or the proxy
+leads a visitor without cookies to another page, the build stores no file for that address. It used to store what that
+visitor saw, and show it to those the proxy let through as well.
+
+`nextUrl` writes an address as Next.js does: `127.0.0.1` and `[::1]` are `localhost`, a user name and an empty `?` or
+`#` are left out, and another path keeps the slash at the end that the request had or lacked.
+
 ## A proxy's cookies
 
 `response.cookies` and the `set-cookie` headers of a response are one thing in Next.js, and a proxy may decide by either.

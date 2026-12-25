@@ -134,6 +134,32 @@ try {
     return location.pathname + location.search;
   });
 
+  // Two pages with the same components at the same places, by link, Back and Forward. A layout's
+  // components keep their state. A page's start again, and a click counts on from what shows.
+  const errorsBefore = errors.length;
+  const texts = () => page.$$eval("#shared, #bar, #kept, #own, #item, #same, #mine, #words, #inner", (all) => all.map((one) => one.textContent));
+  const ids = ["shared", "bar", "kept", "own", "item", "same", "mine", "inner"];
+  const clicked = async (heading) => {
+    await shows("h1", heading);
+    for (const id of ids) await starts(`#${id}`);
+    // The router can draw once more in the frame after a page is in.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const before = await texts();
+    for (const id of ids) await page.click(`#${id}`);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return [before.join(", "), (await texts()).join(", ")];
+  };
+  await page.goto(`${url}/start/3/`);
+  await mark();
+  out.start = [await clicked("Start 3")];
+  await page.click("#to-10");
+  out.start.push(await clicked("Start 10"));
+  await page.goBack();
+  out.start.push(await clicked("Start 3"));
+  await page.goForward();
+  out.start.push(await clicked("Start 10"));
+  out.startKept = [await page.evaluate(() => window.mark), await page.$$eval("[data-sp-react-island]", (all) => all.length), errors.length - errorsBefore];
+
   // An address with a handler is asked for once, by the browser.
   await page.goto(`${url}/`);
   const gets = [];

@@ -328,10 +328,10 @@ export function OpenNotes() {
 `scroll: false`, to keep the scroll position. An address that isn't a page of
 the app loads in full. So does one with a query name that no page of the app
 declares in `search`, because a plugin may act on it, as WooCommerce does on
-`?add-to-cart=1`. An island with `islandRouter` starts again when its props change. Any other island in the root layout keeps its state when the
-next page has the same island. If the build wrote its HTML, that HTML must have
-the same elements on both pages. Text and attributes can differ. Give an island a
-`key` to start it again when the key changes.
+`?add-to-cart=1`. An island that a page renders starts again on the next page, as it would after a page load. One that only
+layouts render keeps its state, and gets the next page's props. One that both render keeps its state
+only with the same props. An island with `islandRouter`, or with HTML from the build, starts again with other props in
+a layout too. Give an island a `key` to start it again when the key changes.
 
 ### Render a nested document
 

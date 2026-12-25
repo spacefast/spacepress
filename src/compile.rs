@@ -675,6 +675,14 @@ pub struct Compiler<'a, 'p> {
     resolving_aliases: Vec<(AliasKey, Option<usize>)>,
     recursive_aliases: HashMap<AliasKey, Ty>,
     resolving_json_types: HashSet<usize>,
+    /// Each set of types a generic function is called with, as a closure of its own over the same code.
+    instances: HashMap<(usize, Vec<String>), Rc<Closure>>,
+    /// What the type parameters of each instance stand for.
+    instance_types: HashMap<usize, HashMap<String, annotations::BoundType>>,
+    /// How many instances are being compiled inside one another.
+    instance_depth: usize,
+    /// The module and type parameters of the instance being compiled.
+    generics: Option<(usize, HashMap<String, annotations::BoundType>)>,
     /// Compiled module-level helpers, separated by their database authority mode.
     helpers: HashMap<(usize, usize, DbMode), String>,
     /// Failed helper compilations for the current receiver-typing scope. These survive speculative
@@ -909,6 +917,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             uses_jobs: false,
             job_functions: HashSet::new(),
             async_lowering: async_lowering::AsyncLowering::default(),
+            instances: HashMap::new(),
+            instance_types: HashMap::new(),
+            instance_depth: 0,
+            generics: None,
             helpers: HashMap::new(),
             failed_helpers: HashMap::new(),
             helper_values: HashMap::new(),
@@ -2059,11 +2071,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             },
             ..FnCtx::new(f.span, closure.env.clone(), f.module, db_mode)
         };
-        if !f.type_params.is_empty() {
+        if !f.type_params.is_empty() && !self.instance_types.contains_key(&closure_key(closure)) {
             return err_help(
                 f.span,
-                "generic runtime functions aren't supported",
-                "use generic type aliases with concrete function signatures",
+                "a generic function can only be called, so that its types are known",
+                "call it by its name, or use a concrete signature",
             );
         }
         if params.is_some() && f.receives_this {
@@ -6744,7 +6756,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // caller's `"use client"` analysis: a server component a client component renders stays
         // a server component.
         let saved_client = self.client.take();
+        let generics = self.instance_types.get(&closure_key(c)).cloned();
+        let saved_generics = std::mem::replace(&mut self.generics, generics.map(|types| (c.func.module, types)));
+        self.instance_depth += usize::from(self.generics.is_some());
         let r = self.compile_function(c, name, None, None, db_mode);
+        self.instance_depth -= usize::from(self.generics.is_some());
+        self.generics = saved_generics;
         self.client = saved_client;
         self.implicit_this = saved_this;
         self.fx = saved_fx;
@@ -7019,8 +7036,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if !f.type_params.is_empty() {
             return err_help(
                 f.span,
-                "generic runtime functions aren't supported",
-                "use a concrete signature, for example function identity(value: string): string",
+                "a generic function inside another function isn't supported",
+                "declare it at the top of the file, or use a concrete signature",
             );
         }
         let module = f.module;
@@ -10451,6 +10468,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             ret,
                         ));
                     }
+                    let value = self.instantiate(value, type_args, args, span)?;
                     let f = self.captured_use(&path, value, &binding, callee.span, true, true)?;
                     return self.call_value(f, args, span, callee.span);
                 }
@@ -10508,6 +10526,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let f = match self.resolve(n, callee.span)? {
                     Resolved::Global(g) => return self.global_call(g, args, span),
                     Resolved::Value(v @ Value::Closure(_), b) => {
+                        let v = self.instantiate(v, type_args, args, span)?;
                         self.captured_use(n, v, &b, callee.span, true, false)?
                     }
                     _ => self.ident(n, callee.span)?,
@@ -10519,6 +10538,87 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.call_value(f, args, span, callee.span)
             }
         }
+    }
+
+    /// A generic function as this call uses it. Its type parameters come from the call's own type
+    /// arguments, or else from what it is given. Each set of types compiles to a PHP function of its own.
+    fn instantiate(&mut self, value: Value, type_args: &[TyAnn], args: &[ArrEl], span: Span) -> Result<Value> {
+        let Value::Closure(c) = &value else { return Ok(value) };
+        let f = c.func.clone();
+        if f.type_params.is_empty() || self.javascript_module(f.module) {
+            return Ok(value);
+        }
+        let mut bound = HashMap::new();
+        let module = self.fx().module;
+        for (param, ann) in f.type_params.iter().zip(type_args) {
+            let ty = self.resolve_runtime_ann(ann, module)?;
+            bound.insert(param.name.clone(), annotations::BoundType::of(ty));
+        }
+        if type_args.is_empty() {
+            let params: Vec<_> = f.params.iter().skip(usize::from(f.receives_this)).collect();
+            // A callback's own parameters may need what the other arguments say, so callbacks come last.
+            for callbacks in [false, true] {
+                for (param, arg) in params.iter().zip(args) {
+                    let (Some(ann), ArrEl::Item(e)) = (&param.ann, arg) else {
+                        continue;
+                    };
+                    let ty = match (&e.kind, ann) {
+                        (ExprKind::Func(_), TyAnn::Fn(given, _)) if callbacks => {
+                            let unknown = annotations::BoundType::of(Ty::Unknown);
+                            let mut types = bound.clone();
+                            for param in &f.type_params {
+                                types.entry(param.name.clone()).or_insert_with(|| unknown.clone());
+                            }
+                            let given = given
+                                .iter()
+                                .map(|(ann, _)| self.resolve_ann(ann, f.module, &types).map(types::runtime_type))
+                                .collect::<Result<Vec<_>>>()?;
+                            let saved = self.fx().tmp;
+                            let ty = self.callback(e, &given)?.ty;
+                            self.fx().tmp = saved;
+                            Some(ty)
+                        }
+                        (ExprKind::Func(_), _) => None,
+                        _ if !callbacks => self.probe_type(e),
+                        _ => None,
+                    };
+                    if let Some(ty) = ty {
+                        annotations::infer(ann, &ty, &f.type_params, &mut bound);
+                    }
+                }
+            }
+        }
+        for param in &f.type_params {
+            let bound_type = match (bound.get(&param.name), &param.default, &param.constraint) {
+                (Some(ty), ..) => ty.clone(),
+                (None, Some(ann), _) | (None, None, Some(ann)) => {
+                    annotations::BoundType::of(types::runtime_type(self.resolve_ann(ann, f.module, &bound)?))
+                }
+                (None, None, None) => annotations::BoundType::of(Ty::Unknown),
+            };
+            bound.insert(param.name.clone(), bound_type);
+        }
+        let names: Vec<String> = f
+            .type_params
+            .iter()
+            .map(|p| format!("{:?}", bound[&p.name].ty()))
+            .collect();
+        if self.instance_depth > 8 || self.instances.len() > 2000 {
+            return err_help(
+                span,
+                "this generic function calls itself with ever new types",
+                "each set of types compiles to a function of its own; use one concrete type here",
+            );
+        }
+        let instance = self
+            .instances
+            .entry((closure_key(c), names))
+            .or_insert_with(|| Rc::new(Closure::new(f, c.env.clone())))
+            .clone();
+        // Keeps the address of the generic function its own while instances are looked up by it.
+        self.helper_closures.entry(closure_key(c)).or_insert_with(|| c.clone());
+        self.instance_types.insert(closure_key(&instance), bound);
+        Ok(Value::Closure(instance))
     }
 
     // ---- jobs (§6.1, lane D) ------------------------------------------------------

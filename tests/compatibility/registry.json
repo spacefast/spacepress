@@ -438,8 +438,15 @@
       "status": "refused",
       "code": "F4001",
       "fixture": "tests/fixtures/reject-type-runtime-generic",
-      "message": "generic runtime functions aren't supported",
-      "guidance": "Use generic aliases with concrete PHP-reachable function signatures. There is no generic runtime specialization."
+      "message": "a generic function inside another function isn't supported",
+      "guidance": "Declare the generic function at the top of the file, where each call compiles it for the types it is given, or use a concrete signature. A generic function can't be used as a value, because its types are known only at a call."
+    },
+    {
+      "id": "generic-functions",
+      "status": "supported",
+      "evidence": "tests/compiler_contracts.rs",
+      "test": "language_constructs_match_node_through_generated_php",
+      "guidance": "Generic functions at the top of a file compile once for each set of types they are called with. The types come from the call's own type arguments, or else from its arguments and what its callbacks return; a parameter that nothing tells about takes its default, its constraint or unknown. A function that calls itself with ever new types is refused. Evidence: tests/differential/language/generic-functions.ts."
     },
     {
       "id": "finite-record-presence",

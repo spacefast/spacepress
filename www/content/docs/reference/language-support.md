@@ -148,6 +148,12 @@ Imported JavaScript can read Set.prototype.has as a function value and bind it t
 
 [Test `language_constructs_match_node_through_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
+### generic-functions
+
+Generic functions at the top of a file compile once for each set of types they are called with. The types come from the call's own type arguments, or else from its arguments and what its callbacks return; a parameter that nothing tells about takes its default, its constraint or unknown. A function that calls itself with ever new types is refused. Evidence: tests/differential/language/generic-functions.ts.
+
+[Test `language_constructs_match_node_through_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
+
 ### host-globals
 
 Handlers use the standard host forms, type-checked by @types/node: the global fetch(url, { method, headers, body, redirect }) with a Response (status, statusText, ok, url, redirected, bodyUsed, headers.get/has/forEach, text(), json()), Headers and URLSearchParams; `const { status, headers } = response` reads those properties by name, without a `...rest`; process.env.NAME and process.env["NAME"] (string | undefined); the Web Crypto global; and the Node built-in modules (see node-modules). They lower in src/compile/host.rs onto SpacePress\Fetch (HTTPS-only egress policy), SpacePress\Env, SpacePress\Crypto and SpacePress\Node\Module.
@@ -1098,7 +1104,7 @@ Import or statically require a supported Node built-in. Filesystem, process crea
 
 Diagnostic `F4001`
 
-Use generic aliases with concrete PHP-reachable function signatures. There is no generic runtime specialization.
+Declare the generic function at the top of the file, where each call compiles it for the types it is given, or use a concrete signature. A generic function can't be used as a value, because its types are known only at a call.
 
 [Test `tests/fixtures/reject-type-runtime-generic`](https://github.com/spacefast/spacepress/tree/main/tests/fixtures/reject-type-runtime-generic)
 

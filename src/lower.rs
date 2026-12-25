@@ -815,12 +815,11 @@ impl Lowerer {
         .unwrap_or_else(|| Ok(Vec::new()))
     }
 
-    fn type_params(&self, t: Option<&a::TSTypeParameterDeclaration<'_>>) -> Vec<String> {
+    fn type_params(&self, t: Option<&a::TSTypeParameterDeclaration<'_>>) -> Result<Vec<TypeParam>> {
         if self.erase_types {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        t.map(|t| t.params.iter().map(|p| p.name.name.to_string()).collect())
-            .unwrap_or_default()
+        self.alias_params(t)
     }
 
     fn block(&self, stmts: &[a::Statement<'_>]) -> Result<Vec<Stmt>> {
@@ -1485,7 +1484,7 @@ impl Lowerer {
             this_reads: vec![],
             uses_arguments: false,
             ret: self.annotation(f.return_type.as_ref())?,
-            type_params: self.type_params(f.type_parameters.as_deref()),
+            type_params: self.type_params(f.type_parameters.as_deref())?,
             span: self.sp(f.span),
             module: self.module,
         }))
@@ -1509,7 +1508,7 @@ impl Lowerer {
             this_reads: vec![],
             uses_arguments: false,
             ret: self.annotation(f.return_type.as_ref())?,
-            type_params: self.type_params(f.type_parameters.as_deref()),
+            type_params: self.type_params(f.type_parameters.as_deref())?,
             span: self.sp(f.span),
             module: self.module,
         }))

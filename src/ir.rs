@@ -77,7 +77,7 @@ pub struct Func {
     /// function get the `arguments` object (an arrow's `arguments` is its defining function's).
     pub uses_arguments: bool,
     pub ret: Option<TyAnn>,
-    pub type_params: Vec<String>,
+    pub type_params: Vec<TypeParam>,
     pub span: Span,
     /// Module the function was declared in, for resolving types.
     pub module: usize,

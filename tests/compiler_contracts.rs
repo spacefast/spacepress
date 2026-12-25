@@ -3709,7 +3709,7 @@ fn unsupported_features_have_positions_and_actionable_help() {
         ),
         (
             "function identity<T>(value: T): T { return value; } return identity('x');",
-            "generic runtime functions aren't supported",
+            "a generic function inside another function isn't supported",
         ),
     ] {
         let report = refused(format!(

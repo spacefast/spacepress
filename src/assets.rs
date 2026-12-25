@@ -701,8 +701,9 @@ pub(crate) struct RenamedKeyframes {
 /// both define `.title`). The later one, in source-path order, takes a numbered name
 /// (`note_title2`). `@keyframes` keep the name they are written with, so an inline `style` can use
 /// it, unless another stylesheet has a different animation of that name. A module's keeps its name
-/// then too when a custom property here mentions it, when a stylesheet uses the name without defining
-/// it, or when one defines it only inside a condition. Returns the names that changed.
+/// then too when a custom property or a rule like `@property` here mentions it, when a stylesheet
+/// uses the name without defining it, or when one defines it only inside a condition. Returns the
+/// names that changed.
 pub(crate) fn finish(
     assets: &mut HashMap<usize, Asset>,
     budget: &mut spacepress_css::Budget,
@@ -734,6 +735,7 @@ pub(crate) fn finish(
     let written: HashSet<&String> = sheets()
         .flat_map(|sheet| &sheet.keyframes)
         .map(|keyframes| &keyframes.name)
+        .chain(sheets().flat_map(|sheet| &sheet.emitted))
         .collect();
     let mut renamed = Vec::new();
     let mut names: HashMap<usize, spacepress_css::Names> = HashMap::new();
@@ -1113,6 +1115,7 @@ fn visit_stylesheets(
 mod tests {
     use super::*;
 
+    /// Has one file, `./motion.css`.
     #[derive(Default)]
     struct NoFiles(spacepress_css::Budget);
 
@@ -1126,10 +1129,15 @@ mod tests {
         fn import(
             &mut self,
             _: &Path,
-            _: &str,
+            href: &str,
             _: spacepress_css::At,
         ) -> std::result::Result<spacepress_css::Source, Self::Error> {
-            unreachable!()
+            assert_eq!(href, "./motion.css");
+            Ok(spacepress_css::Source {
+                file: 1,
+                path: "sp/app/motion.css".into(),
+                text: "@keyframes pulse { to { left: 0 } } @keyframes pulse2 { to { right: 0 } }".to_string(),
+            })
         }
 
         fn url(&mut self, _: &Path, _: &str, _: spacepress_css::At) -> std::result::Result<String, Self::Error> {
@@ -1137,7 +1145,7 @@ mod tests {
         }
 
         fn emit(&mut self, _: &spacepress_css::Source, _: String) -> std::result::Result<String, Self::Error> {
-            unreachable!()
+            Ok("./motion-1.css".to_string())
         }
 
         fn budget(&mut self) -> &mut spacepress_css::Budget {
@@ -1290,6 +1298,10 @@ mod tests {
             let [_, b, _] = finished([a, ("sp/app/b.module.css", own), ("sp/app/c.module.css", uses)]);
             assert_eq!(b.classes["pulse"], "pulse3", "{uses}");
         }
+        // The same for a file that a remote `@import` keeps apart. Two modules still get two names.
+        let apart = "@import \"./motion.css\"; @import url(\"https://example.com/c.css\");";
+        let [a, b, _] = finished([a, ("sp/app/b.module.css", own), ("sp/app/c.css", apart)]);
+        assert_eq!((&*a.classes["pulse"], &*b.classes["pulse"]), ("pulse", "pulse3"));
     }
 
     fn composed(text: &str) -> Result<IndexMap<String, String>> {

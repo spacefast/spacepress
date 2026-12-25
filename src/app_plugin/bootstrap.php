@@ -4,7 +4,7 @@
  * Version: {{spVersion}}+{{schemaHash}}
  * Requires at least: {{wpVersion}}
  * Requires PHP: {{phpVersion}}
- * Requires Plugins: {{requires}}
+ * Requires Plugins: {{requires}}{{license}}
  */
 declare(strict_types=1);
 defined( 'ABSPATH' ) || exit;
@@ -24,6 +24,7 @@ register_deactivation_hook(
 		class_exists( \SpacePress\Wp\Hardening::class ) && \SpacePress\Wp\Hardening::deactivate();
 		class_exists( \SpacePress\Wp\InstallMarker::class ) && \SpacePress\Wp\InstallMarker::forget();
 		class_exists( \SpacePress\Wp\PublicFiles::class ) && \SpacePress\Wp\PublicFiles::removeSymlinks();
+		class_exists( \SpacePress\Wp\NginxStatic::class ) && \SpacePress\Wp\NginxStatic::revoke();
 	}
 );
 add_action(

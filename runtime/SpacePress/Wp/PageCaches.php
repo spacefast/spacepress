@@ -73,7 +73,7 @@ final class PageCaches {
 		// runtime is mounted later than that.
 		$listen = static function (): void {
 			if ( self::present() !== array() && ! has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
-				add_action( 'sp_purge_urls', array( self::class, 'purge' ) );
+				add_action( 'sp_purge_urls', array( self::class, 'purge' ), 10, 2 );
 			}
 		};
 		foreach ( array( 'plugins_loaded', 'init' ) as $hook ) {
@@ -115,8 +115,11 @@ final class PageCaches {
 		null === $urls ? do_action( 'edge_cache_purge_domain' ) : do_action( 'edge_cache_purge_uris', $urls );
 	}
 
-	/** @param list<string> $paths root-relative paths with their query, as `sp_purge_urls` gives them */
-	public static function purge( array $paths ): void {
+	/**
+	 * @param list<string>  $paths   root-relative paths with their query, as `sp_purge_urls` gives them
+	 * @param ?list<string> $changed the paths that changed, where a `/*` in $paths only stands for too many of them
+	 */
+	public static function purge( array $paths, ?array $changed = null ): void {
 		$origin  = self::origin();
 		$home    = (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?: '/' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$vipSite = function_exists( 'wpvip_purge_edge_cache_for_site' ) && ( in_array( '/*', $paths, true ) || count( $paths ) > self::VIP_URLS ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -151,7 +154,7 @@ final class PageCaches {
 			self::purge_edge( $edge );
 		}
 		// Keep Atomic/Nginx static HTML mirror synchronized with cache invalidation.
-		NginxStatic::purgePaths( $paths );
+		NginxStatic::purgePaths( $changed ?? $paths );
 	}
 
 	/**

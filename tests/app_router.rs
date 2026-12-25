@@ -2492,7 +2492,7 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
         assert_eq!(seen[key], false, "{key}");
     }
     // Tracking tags alone are no query of the page's: the page's file and its twin's answer.
-    assert_eq!(seen["tagged"], json!([true, true]));
+    assert_eq!(seen["tagged"], json!([true, true, true]));
     // An edit: the note renders per request with the new title at once, other prebuilt pages keep
     // their files, and the action writes the new file.
     assert_eq!(seen["queued edits"], 1);
@@ -7268,7 +7268,8 @@ fn app_pages_cache_and_purge_by_what_they_read() {
 /// purged from two sources, the post hooks and the page cache's read index, and a write names the
 /// union once on `sp_purge_urls` and once to the prebuilt pages, under the one address WordPress
 /// serves the page at (the other spelling redirects there). A row recorded under the old spelling
-/// still purges; a rolled-back write announces nothing; over the limit across both is one `/*`.
+/// still purges; a rolled-back write announces nothing; over the limit across both is one `/*`, and
+/// then too a prebuilt page the write didn't change keeps its file and its Nginx copy.
 #[test]
 fn one_write_announces_its_purges_once() {
     let project = fixture("app-purges", "once");
@@ -7344,11 +7345,32 @@ fn one_write_announces_its_purges_once() {
         json!({ "calls": [], "in transaction": [], "rebuilds": 0 }),
         "{seen}"
     );
+    // Each page as [prebuilt file, Nginx copy].
+    let (kept, gone) = (json!([true, true]), json!([false, false]));
+    assert_eq!(seen["built"], json!({ "about": kept, "note": kept }), "{seen}");
     assert_eq!(
         seen["limit"],
-        json!({ "index alone": true, "union over": true, "calls": [["/*"]], "in transaction": [false], "rebuilds": 0 }),
+        json!({
+            "index alone": true, "union over": true, "calls": [["/*"]], "in transaction": [false], "rebuilds": 1,
+            "about": kept, "note": gone
+        }),
         "{seen}"
     );
+    // The index alone over it: every prebuilt page it names is found, however many URLs there are.
+    assert_eq!(
+        seen["index over"],
+        json!({ "calls": [["/*"]], "in transaction": [false], "rebuilds": 1, "about": kept, "note": gone }),
+        "{seen}"
+    );
+    assert_eq!(seen["last found"], true, "{seen}");
+    // More than one lookup reads: which pages changed is unknown, so all of them go.
+    assert_eq!(
+        seen["too many"],
+        json!({ "calls": [["/*"]], "in transaction": [false], "rebuilds": 0, "about": gone, "note": gone }),
+        "{seen}"
+    );
+    // So many changed prebuilt pages are one full build.
+    assert_eq!(seen["many prebuilt"], seen["too many"], "{seen}");
     // The index is read once the write is committed, so it holds what was recorded until then.
     assert!(once("recorded meanwhile").contains(&"/meanwhile/"), "{seen}");
     assert_eq!(
@@ -11533,17 +11555,57 @@ fn native_wordpress_pages_render_inside_react_layouts() {
         ],
     );
     build(&filter_app);
-    let (native, root_seen, group_seen, filter_seen) = std::thread::scope(|scope| {
-        let first = scope.spawn(|| (run_app("layout-only", &layout_only), run_app("native-root", &root_app)));
+    // An app with pages and no layout: each WordPress page is a document by itself.
+    let bare_app = dir.path().join("bare-app");
+    write_files(
+        &bare_app,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativebare\", admin: false });\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "export default function Home() { return <h1>Bare Home</h1>; }\n",
+            ),
+        ],
+    );
+    build(&bare_app);
+    let (native, root_seen, group_seen, filter_seen, bare_seen) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            (
+                run_app("layout-only", &layout_only),
+                run_app("native-root", &root_app),
+                run_app("native-bare", &bare_app),
+            )
+        });
         let second = scope.spawn(|| {
             (
                 run_app("native-group", &group_app),
                 run_app("native-filter", &filter_app),
             )
         });
-        let ((native, root), (group, filter)) = (first.join().unwrap(), second.join().unwrap());
-        (native, root, group, filter)
+        let ((native, root, bare), (group, filter)) = (first.join().unwrap(), second.join().unwrap());
+        (native, root, group, filter, bare)
     });
+    // No layout leaves only the page itself to decide who may keep it.
+    assert_eq!(bare_seen["native_slug"]["status"], 200);
+    assert_eq!(
+        bare_seen["native_slug"]["cache"],
+        "public, max-age=0, s-maxage=300, must-revalidate"
+    );
+    for private in [
+        "native_other_query",
+        "native_viewer_cookie",
+        "native_opted_out",
+        "native_opted_out_late",
+    ] {
+        assert_eq!(bare_seen[private], "private, no-store, max-age=0", "{private}");
+    }
+    for private in ["protected", "wrong_password", "unlocked"] {
+        assert_eq!(bare_seen[private]["cache"], "private, no-store, max-age=0", "{private}");
+    }
+    assert_eq!(bare_seen["purged"]["parent renamed"], serde_json::json!([true, true]));
     assert_eq!(native["native_slug"]["cache"], "private, no-store, max-age=0");
     // An app without a page at `/`: a new front page purges the whole site.
     assert_eq!(native["purged"]["front page"], true);

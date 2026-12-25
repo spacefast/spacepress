@@ -35,9 +35,9 @@ pub fn bytes(schema: &Schema) -> Vec<u8> {
 }
 
 pub fn describe(schema: &Schema) -> Json {
-    // `migrate::snapshot`, not the build's `snapshot_with`: without the columns compiled queries name,
-    // so indexes the compiler infers from queries (`<field>_queried`) are not storage. They follow the
-    // code, like the page read index, and code that changes only its queries stores the same.
+    // `migrate::snapshot`, not the build's `snapshot_with`: the indexes the compiler infers, from queries
+    // (`<field>_queried`) and from references to WordPress items (`<field>_ref_idx`), are not storage.
+    // They follow the code, like the page read index, and code that changes only its queries stores the same.
     let snapshot = crate::migrate::snapshot(schema);
     let report = crate::migrate::index_report(&snapshot);
     let mut kinds = Map::new();

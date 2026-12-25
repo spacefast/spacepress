@@ -5,15 +5,35 @@ const missing = (what) => { throw new Error(`${what} isn't available in sp/app/p
 const text = (value) => String(value ?? "");
 const decode = (value) => { try { return decodeURIComponent(value); } catch { return undefined; } };
 
-/** An address, with `clone()` as Next.js's own has. */
+/** next/dist/server/web/next-url.js: one name for this machine, and an address written without `user:password@` or an empty `?` and `#`. */
+const LOCAL = /^(?:127(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|\[::1\]|localhost)$/;
+function parsed(input, base) {
+  const url = base === undefined ? new URL(text(input)) : new URL(text(input), text(base));
+  if (LOCAL.test(url.hostname)) url.hostname = "localhost";
+  return url;
+}
+const unslashed = (path) => path.replace(/\/$/, "") || "/";
 export class NextURL {
   constructor(input, base) {
-    this.own = base === undefined ? new URL(text(input)) : new URL(text(input), text(base));
-    this.toString = () => this.own.href;
-    this.toJSON = () => this.own.href;
+    this.own = parsed(input, base);
+    this.slash = this.own.pathname !== "/" && this.own.pathname.endsWith("/");
+    this.toString = () => this.href;
+    this.toJSON = () => this.href;
   }
-  get href() { return this.own.href; }
-  set href(value) { this.own.href = value; }
+  get href() {
+    // Another path keeps the slash the address came with, or came without.
+    const { protocol, host, pathname, search, hash } = this.own;
+    const path = !this.slash ? unslashed(unslashed(pathname)) : pathname.endsWith("/") || !pathname.startsWith("/") ? pathname : `${pathname}/`;
+    return `${protocol}//${host}${path}${search}${hash}`;
+  }
+  set href(value) {
+    this.own = parsed(value);
+    this.slash = this.own.pathname !== "/" && this.own.pathname.endsWith("/");
+  }
+  get username() { return this.own.username; }
+  set username(value) { this.own.username = value; }
+  get password() { return this.own.password; }
+  set password(value) { this.own.password = value; }
   get origin() { return this.own.origin; }
   get protocol() { return this.own.protocol; }
   set protocol(value) { this.own.protocol = value; }
@@ -35,7 +55,7 @@ export class NextURL {
   get defaultLocale() { return undefined; }
   get domainLocale() { return undefined; }
   get buildId() { return missing("nextUrl.buildId"); }
-  clone() { return new NextURL(this.own.href); }
+  clone() { return new NextURL(this.href); }
 }
 
 // Cookies work as in next/dist/compiled/@edge-runtime/cookies, step by step: a check may read any of it back.
@@ -206,7 +226,7 @@ class PlainRequest {
     if (from?.used || other?.used) throw new TypeError("Cannot construct a Request with a Request object that has already been used.");
     const headers = new Headers((other ?? init)?.headers ?? from?.headers);
     if (own && !headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8");
-    this.own = { url: from ? from.url : absolute(input), method: named, headers, content: body, used: false };
+    this.own = { url: from ? input.url : absolute(input), method: named, headers, content: body, used: false };
     // A body moves to the new one.
     if (other && own) other.used = true;
     else if (from && body !== null && !own) from.used = true;
@@ -251,7 +271,9 @@ export class NextRequest extends PlainRequest {
     super(input, init);
     this.own.cookies = new RequestCookies(this.own.headers);
     this.own.nextUrl = new NextURL(this.own.url);
+    this.own.address = this.own.nextUrl.toString();
   }
+  get url() { return this.own.address; }
   get cookies() { return this.own.cookies; }
   get nextUrl() { return this.own.nextUrl; }
 }

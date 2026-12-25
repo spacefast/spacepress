@@ -151,6 +151,19 @@ test('copies of a request and new ones from it are requests of their own, as in 
   for (const [name, [run, expected]] of Object.entries(cases)) assert.deepEqual(await run(new NextRequest('https://site.test/a?q=1', { method: 'POST', body: '{"a":1}', headers: { cookie: 'k=v', 'x-one': '1', host: 'site.test' } })), expected, name);
 });
 
+test('nextUrl writes an address as Next.js does', async () => {
+  const { NextRequest, NextURL } = await import('../lib/import/files/next-proxy.js');
+  const from = (start, change = () => {}) => { const url = new NextURL(start); change(url); return url.toString(); };
+  // From next/server 16.4.5.
+  const cases = [
+    [from('http://127.0.0.1:3000/a?#'), 'http://localhost:3000/a'], [from('http://[::1]/a'), 'http://localhost/a'], [from('http://127.0.0.1.example/'), 'http://127.0.0.1.example/'],
+    [from('https://u:p@site.test/a'), 'https://site.test/a'], [new NextURL('https://u:p@site.test/a').username, 'u'],
+    [from('https://site.test/a', (url) => { url.pathname = '/b/'; }), 'https://site.test/b'], [from('https://site.test/a/', (url) => { url.pathname = '/b'; }), 'https://site.test/b/'], [from('https://site.test/', (url) => { url.pathname = '/b/'; }), 'https://site.test/b'],
+    [new NextRequest('http://127.0.0.1:3000/a').url, 'http://localhost:3000/a'], [new NextRequest(new NextRequest('https://u:p@site.test/a?')).url, 'https://site.test/a'],
+  ];
+  for (const [i, [got, expected]] of cases.entries()) assert.equal(got, expected, String(i));
+});
+
 test('a visitor can\'t give a proxy the names by which its answer tells Next.js what to do', async () => {
   const { answer, NextResponse } = await import('../lib/import/files/next-proxy.js');
   const names = { 'x-middleware-next': '1', 'x-middleware-rewrite': '/members', 'x-middleware-override-headers': 'cookie', 'x-middleware-set-cookie': 'pass=1', 'x-middleware-redirect': '/', 'x-middleware-skip': '1', 'x-matched-path': '/open', 'x-now-route-matches': '1', 'x-nextjs-data': '1', 'x-next-resume-state-length': '1', 'next-resume': '1' };

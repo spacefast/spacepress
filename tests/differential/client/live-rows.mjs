@@ -489,19 +489,82 @@ const submits = async () => {
     const seen = [];
     const rows = async (all) => {
       await settled(page, all);
-      seen.push(await page.$$eval(".once", (all) => all.map((el) => el.querySelector("b").textContent + (el.querySelector("button") ? "+" : "")).join()));
+      seen.push(await page.$$eval(".once", (all) => all.map((el) => el.querySelector("b").textContent + (el.querySelector(".sp-disclosure-trigger") ? "+" : "")).join()));
     };
     await write({ op: "add", name: "D" });
     await rows("A,B,C,D");
     await rename(b, "xB");
     await rows("A,xB,C,D");
-    await page.click(".once button");
+    await page.click(".once .sp-disclosure-trigger");
     const open = await page.locator(".once .sp-disclosure-panel").isVisible();
     await rename(b, "B");
     await rows("A,B,C,D");
     await remove(a);
     await rows("B,C,D");
     return [seen, open];
+  });
+  // The form of the row that shows `name`.
+  const formOf = (page, list, name) => page.locator(list).filter({ has: page.locator("b", { hasText: new RegExp(`^${name}$`) }) }).locator("form");
+  const sendRow = async (page, list, name, text) => {
+    await formOf(page, list, name).locator("[name=name]").fill(text);
+    const answered = page.waitForResponse((r) => r.url().includes("/actions/rename"));
+    await formOf(page, list, name).locator("[type=submit]").click();
+    await answered;
+    await page.waitForFunction(() => !document.querySelector("[data-sp-pending]"));
+    await page.waitForTimeout(200);
+  };
+  for (const [what, from, to] of [["brings the first component", "A", "xA"], ["takes the last component", "xA", "A"]]) {
+    await scenario(`a text in another row, when a submit ${what}`, async (page, [a]) => {
+      await rename(a, from);
+      await page.goto(`${url}/asked`, { waitUntil: "networkidle" });
+      await formOf(page, ".once", "C").locator("[name=name]").fill("mine");
+      await sendRow(page, ".once", from, to);
+      const kept = await formOf(page, ".once", "C").locator("[name=name]").inputValue();
+      await sendRow(page, ".once", "C", kept || "lost");
+      return [kept, (await write({ op: "list" })).join()];
+    });
+  }
+  await scenario("the rows after a component went and two submits", async (page, [a, b]) => {
+    await rename(b, "xB");
+    await page.goto(`${url}/asked`, { waitUntil: "networkidle" });
+    await rename(b, "B");
+    await settled(page, "A,B,C");
+    await sendRow(page, ".once", "C", "C2");
+    await remove(a);
+    await sendRow(page, ".once", "C2", "C3");
+    return [await page.$$eval(".once", (all) => all.map((el) => `${el.querySelector("b").textContent}|${el.querySelector("[type=submit]").textContent}`).join()), (await write({ op: "list" })).join()];
+  });
+  await scenario("a text in a row with a key of the page's own, and a record above", async (page) => {
+    await page.goto(`${url}/own`, { waitUntil: "networkidle" });
+    await formOf(page, ".own", "B").locator("[name=name]").fill("mine");
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await page.waitForFunction(() => document.querySelectorAll(".own").length === 4);
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    const at = await page.locator(".own form").evaluateAll((all) => all.findIndex((f) => f.elements.name.value === "mine"));
+    const answered = page.waitForResponse((r) => r.url().includes("/actions/rename"));
+    await page.locator(".own form").nth(at).locator("[type=submit]").click();
+    await answered;
+    return (await write({ op: "list" })).join();
+  });
+  await scenario("a text in a region inside one with a component", async (page, [a]) => {
+    await page.goto(`${url}/inner`, { waitUntil: "networkidle" });
+    await formOf(page, ".inner", "B").locator("[name=name]").fill("mine");
+    await rename(a, "A2");
+    await settled(page, "A2,B,C");
+    await page.waitForFunction(() => document.querySelector(".inner b").textContent === "A2");
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    return page.$$eval(".inner", (all) => all.map((el) => `${el.querySelector("b").textContent}:${el.querySelector("[name=name]").value}`).join());
+  });
+  await scenario("the forms after a kept one, a first component and a submit", async (page, [a, b]) => {
+    await page.goto(`${url}/asked`, { waitUntil: "networkidle" });
+    await formOf(page, ".once", "C").locator("[name=name]").fill("mine");
+    await remove(a);
+    await settled(page, "B,C");
+    await rename(b, "xB");
+    await settled(page, "xB,C");
+    await sendRow(page, ".once", "xB", "xB2");
+    return page.$$eval(".once", (all) => all.map((el) => `${el.querySelector("b").textContent}|${el.querySelector("[type=submit]")?.textContent}`).join());
   });
   await scenario("a text whose record goes to another list", async (page, [, b]) => {
     await page.goto(`${url}/busy`, { waitUntil: "networkidle" });
@@ -750,6 +813,12 @@ try {
     await shows(page, "A,B,C,D");
     return page.evaluate(() => window.scrollY);
   }, "#end");
+  await scenario("a record whose text looks like a component", async (page) => {
+    await note(page, 1).fill("for B");
+    await write({ op: "add", name: "D data-wp-interactive" });
+    await shows(page, "A,B,C,D data-wp-interactive");
+    return note(page, 1).inputValue();
+  });
   await scenario("a record named by the button", async (page, [, b]) => {
     await form(page, 1, "remove").locator("[name=note]").fill("for B");
     await form(page, 2, "remove").locator("[name=note]").fill("for C");

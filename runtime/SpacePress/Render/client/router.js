@@ -32,8 +32,9 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 //   one is dropped (the router changes the URL only once the next page has loaded);
 // - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
 //   for, or null;
-// - `patched`, `drawing`, `drawn`: set by client/live-region.js: how often an update has patched the page, what the
-//   router should draw for a page's HTML, and what to call once it has;
+// - `patched`, `typing`, `drawing`, `drawn`: set by client/live-region.js: how often an update has patched the page,
+//   whether someone is typing in a `<Live>` region, what the router should draw for a page's HTML, and what to call
+//   once it has;
 // - `refresh`: from there too, brings the patched regions of a page Back or Forward goes to up to date.
 const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
@@ -400,10 +401,11 @@ store("sp/router", {
         // Once an update has patched the page, client/live-region.js needs the next one too.
         const left = pops;
         const patched = forms.patched?.();
-        const html = patched ? yield pageAt(href) : null;
-        if (patched) yield forms.live;
+        const asks = patched || forms.typing?.();
+        const html = asks ? yield pageAt(href) : null;
+        if (asks) yield forms.live;
         if (forms.navigations !== navigation || pops !== left) return;
-        if (patched && !html) return window.location.assign(href);
+        if (asks && !html) return window.location.assign(href);
         try {
           yield show(actions, href, html ? { html: forms.drawing(html), force: true } : undefined);
         } catch {

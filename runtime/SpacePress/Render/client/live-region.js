@@ -126,7 +126,6 @@ function pairForms(target, answer) {
  */
 function keepEdited(target, answer) {
   const kept = [];
-  keptKeys = new WeakMap();
   for (const [form, next] of pairForms(target, answer)) {
     if (!next) {
       // Its place is gone: its text, or what is typed next, must not end up in another form.
@@ -176,7 +175,7 @@ function holdTyped(target, plain) {
   const typed = new Map();
   for (const el of document.querySelectorAll('[data-wp-router-region] :is(input:not([type="hidden"], [type="file"]), textarea, select)')) {
     // What a component drew is its own. What the server wrote between a React component's tags isn't.
-    if ((closest(el, `sp-slot, ${COMPONENTS}`)?.localName ?? "sp-slot") !== "sp-slot" || (!plain && target.contains(el))) continue;
+    if ((!plain && target.contains(el)) || (closest(el, `sp-slot, ${COMPONENTS}`)?.localName ?? "sp-slot") !== "sp-slot") continue;
     const { now, served } = fieldState(el);
     const form = el.form;
     // A form in the region that isn't kept is about whatever the answer says.
@@ -354,21 +353,38 @@ function matchRows(mine, theirs, reuse = false) {
   return reused;
 }
 
+// Html::keyed() writes sixteen hex digits. Another key is the author's own `data-wp-key`, which says for every region
+// what belongs together.
+const isOwnKey = (el) => !!authorKey(el) && !/^[0-9a-f]{16}$/.test(authorKey(el));
+// Whether rows in `root` have a key that a region with a component goes without.
+const hasRows = (root) => [...root.querySelectorAll(`[data-wp-key], [${ROW}]`)].some((el) => el.hasAttribute(ROW) || (baseWpKey(el) && !isOwnKey(el)));
+
 // For a region that has had a component: each element in `theirs` gets the key, or none, of the one in its place in
 // `mine`, so its rows stay where they are, as they do without keys. A component's own key stays.
 function matchPlaces(mine, theirs) {
-  const left = new Map();
-  for (const el of childrenOf(mine)) left.set(el.tagName, [...(left.get(el.tagName) ?? []), el]);
+  const isComponent = (el) => Element.prototype.matches.call(el, COMPONENTS);
+  const left = new Map(); // a tag, or the author's own key -> its elements
+  const nameOf = (el) => (isOwnKey(el) ? `${el.tagName} ${authorKey(el)}` : el.tagName);
+  const known = childrenOf(mine).filter((el) => !isComponent(el));
+  for (const el of known) left.set(nameOf(el), [...(left.get(nameOf(el)) ?? []), el]);
   for (const el of childrenOf(theirs)) {
-    const from = left.get(el.tagName)?.shift();
-    if (Element.prototype.matches.call(el, COMPONENTS)) continue;
-    // Not the stamp of `hydrateViaRouter`: without it the router starts a form again, for the record it is about now.
-    const known = from && !Element.prototype.matches.call(from, COMPONENTS) ? from : null;
-    for (const [name, value] of [["data-wp-key", known && baseWpKey(known)], [ROW, known?.getAttribute(ROW)]]) {
-      if (value) el.setAttribute(name, value);
-      else el.removeAttribute(name);
+    if (isComponent(el)) continue;
+    const from = left.get(nameOf(el))?.shift();
+    if (from || !isOwnKey(el)) {
+      // Not the stamp of `hydrateViaRouter`: without it the router starts a form again, for the record it is about now.
+      for (const [name, value] of [["data-wp-key", from && baseWpKey(from)], [ROW, from?.getAttribute(ROW)]]) {
+        if (value) el.setAttribute(name, value);
+        else el.removeAttribute(name);
+      }
+    } else if (known.some((one) => baseWpKey(one) === baseWpKey(el))) {
+      // The router knows that key by an element that shows another row now.
+      el.setAttribute(ROW, authorKey(el));
+      el.setAttribute("data-wp-key", `${authorKey(el)}~${++newKeys}`);
     }
-    if (from ? plainPair(from, el) : true) matchPlaces(from ?? document.createDocumentFragment(), el);
+    if (from && !plainPair(from, el)) continue;
+    // A region in this one goes by what is in itself.
+    const inner = el.getAttribute("data-sp-live");
+    (from && inner && !isMixed(inner, from, el) ? matchRows : matchPlaces)(from ?? document.createDocumentFragment(), el);
   }
 }
 
@@ -718,15 +734,19 @@ async function apply(id, region, again, last = undefined) {
     let typed;
     try {
       const plain = !isMixed(id, target, template.content);
-      if (!plain) matchPlaces(target, template.content);
+      // The rows had an identity before the first component came, or get one now that the last is gone.
+      const turned = !plain && (hasRows(target) || hasRows(template.content));
+      if (turned) matchPlaces(target, template.content);
       const draws = needsIslandHydration(target, template.content);
       const reused = plain ? matchRows(target, template.content, !draws) : [];
       ours = ours.filter((node) => node.isConnected);
       const served = htmlOf(template);
+      keptKeys = new WeakMap(); // the forms of the update before
       const kept = plain ? keepEdited(target, template.content) : [];
       if (kept.length > 0) waiting.set(id, { region, again, at: pathname + search });
       else waiting.delete(id);
-      if (plain) patched.set(id, (patched.get(id) ?? 0) + 1);
+      updates++;
+      if (plain || turned) patched.set(id, (patched.get(id) ?? 0) + 1);
       typed = holdTyped(target, plain);
       const { scrollX, scrollY } = window;
       const focused = target.contains(document.activeElement) && !reused.some((row) => row.contains(document.activeElement)) ? document.activeElement : null;
@@ -748,6 +768,9 @@ async function apply(id, region, again, last = undefined) {
       if (plain || !swapped) {
         plainRegion = plain;
         morphRegion(shown, template.content);
+        if (plain) moved.add(id);
+      } else if (moved.delete(id)) {
+        redraw(shown, template.content);
       }
       typed.putBack();
       // Moving a row drops its focus.
@@ -766,7 +789,9 @@ async function apply(id, region, again, last = undefined) {
   await forms.live;
 }
 
-const patched = new Map(); // the regions patched here -> how often
+let updates = 0; // how often a region was patched here
+const patched = new Map(); // the ones whose rows have, or had, an identity -> how often
+const moved = new Set(); // the ones where links and forms were patched too, which the router doesn't know
 const asks = new Map(); // region id -> asks for its answer once more
 const addresses = new Map(); // region id -> the address its subscription asks for
 
@@ -786,17 +811,23 @@ function settle(doc, except = null) {
     const [target, answer] = [document, doc].map((root) => regionIn(root, id));
     if (!target || !answer) continue;
     dropAdded(target, added);
-    if (id === except || mixed.has(id)) continue;
-    routerDrew = true;
-    try {
-      morphRegion(target, answer);
-    } catch (error) { // the page is drawn: what drew it still has to finish
-      console.error(error);
-    } finally {
-      routerDrew = false;
-    }
+    // With a component in it the region is the router's again, once what was patched before is right.
+    if (id === except || (mixed.has(id) && !moved.delete(id))) continue;
+    redraw(target, answer);
   }
   keptKeys = keys;
+}
+
+// Patches what the router drew, or left alone, in `target` to be as `answer`. Components stay as they are.
+function redraw(target, answer) {
+  routerDrew = true;
+  try {
+    morphRegion(target, answer);
+  } catch (error) { // the page is drawn: what drew it still has to finish
+    console.error(error);
+  } finally {
+    routerDrew = false;
+  }
 }
 
 // Takes away what the patch added in `target`: the router has drawn it now. Not a text someone is typing.
@@ -810,18 +841,28 @@ function dropAdded(target, added) {
 
 // router.js asks this when a link goes to a page: how often an update has patched this one. The router can't
 // draw the next page by itself then.
-forms.patched = () => [...patched.values()].reduce((sum, n) => sum + n, 0);
+forms.patched = () => updates;
+// Nor can it when someone is typing in a region: its rows lose or get their identity if the next page brings the first
+// component, or takes the last.
+forms.typing = () => [...document.querySelectorAll("[data-sp-live] :is(input:not([type=hidden]), textarea, select)")].some((el) => el === document.activeElement || fieldState(el).now !== fieldState(el).served);
 
 // router.js has the router draw a page it has the HTML of as this, and calls `forms.drawn` after.
 forms.drawing = (page) => {
   drawing = null;
-  if (patched.size === 0) return page;
-  drawing = new DOMParser().parseFromString(page, "text/html");
-  for (const id of patched.keys()) {
-    const [target, answer] = [document, drawing].map((root) => regionIn(root, id));
-    if (target && answer) (isMixed(id, target, answer) ? matchPlaces : matchRows)(target, answer);
+  const regions = [...document.querySelectorAll("[data-sp-live]")];
+  if (regions.length === 0) return page;
+  const next = new DOMParser().parseFromString(page, "text/html");
+  for (const target of regions) {
+    const id = target.dataset.spLive;
+    const answer = regionIn(next, id);
+    if (!answer) continue;
+    const plain = !isMixed(id, target, answer);
+    if (!plain && (patched.has(id) || hasRows(target) !== hasRows(answer))) patched.set(id, (patched.get(id) ?? 0) + 1);
+    if (!patched.has(id)) continue;
+    (plain ? matchRows : matchPlaces)(target, answer);
+    drawing = next;
   }
-  return `<!DOCTYPE html>${htmlOf(drawing.documentElement)}`;
+  return drawing ? `<!DOCTYPE html>${htmlOf(drawing.documentElement)}` : page;
 };
 forms.drawn = () => {
   if (drawing) settle(drawing);
@@ -833,7 +874,7 @@ forms.drawn = () => {
 // patched region gets its answer of now, as an update.
 forms.refresh = (stays) => {
   const url = window.location.pathname + window.location.search;
-  return Promise.all([...patched.keys()].map(async (id) => {
+  return Promise.all([...patched.keys()].filter((id) => !mixed.has(id)).map(async (id) => {
     for (let left = 3; left > 0; left--) {
       const seen = patched.get(id);
       const answer = await pageRead(client, url, id, []).catch(() => null);

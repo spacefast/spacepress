@@ -6004,6 +6004,7 @@ fn live_rows_follow_their_records() {
             "a form that failed to send": ["B", "B"],
             "a link clicked during an update": true,
             "the scroll position at a fragment": 0,
+            "a record whose text looks like a component": "for B",
             "a record named by the button": "for C",
         })
     );
@@ -6084,6 +6085,12 @@ fn live_forms_draw_over_an_update() {
             "what is beside a region whose rows come and go": [3, "tiles"],
             "what is beside rows with a component the server numbers": [4, "tiles", "false true,true true"],
             "rows that get a component and lose it": [["A,B,C,D", "A,xB+,C,D", "A,B,C,D", "B,C,D"], true],
+            "a text in another row, when a submit brings the first component": ["mine", "xA,B,mine"],
+            "a text in another row, when a submit takes the last component": ["mine", "A,B,mine"],
+            "the rows after a component went and two submits": ["B|Save B,C3|Save C3", "B,C3"],
+            "a text in a row with a key of the page's own, and a record above": "A,mine,C,D",
+            "a text in a region inside one with a component": "A2:,B:mine,C:",
+            "the forms after a kept one, a first component and a submit": "xB2|Save xB2,C|Save C",
             "a text whose record goes to another list": ["", "", "for B"],
             "another page's content after Back, Forward and a failed poll": ["Room 2", "2"],
             "typing in a row whose place changes": [["hello you", true]],

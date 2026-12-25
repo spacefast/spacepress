@@ -24,7 +24,7 @@ A prop with a value of its own after a failed request, such as `"offline"`, can'
 
 `next/dynamic` draws its component on the server, as in Next.js, and with `ssr: false` only its loading state. Its stylesheets are linked with the page's, and the server's HTML stays until the component's file has loaded.
 
-React can't adopt HTML inside another island's children, so it draws such an island anew. The HTML stays until the new elements go in, in one step. An element with `autofocus` keeps the focus, and its component isn't told, because adopting HTML wouldn't tell it either.
+React can't adopt HTML inside another island's children, so it draws such an island anew. The HTML stays until the new elements go in, in one step. An element with `autofocus` keeps the focus, and its component isn't told, because adopting HTML wouldn't tell it either. When an outer island is itself drawn anew, the ones inside it are drawn in the same step, so their effects run before its own, as in one React tree.
 
 Next.js already sent every Pages Router component to the browser, so those pages stay React, one island per page. Their loaders must not follow. `getStaticProps` runs in Node before each build and its answer is written into the page, which lets the build render the page to HTML and lets the loader use any npm package. A loader with `revalidate` or `fallback` also runs on the site when PHP can run it ([2026-12-23-revalidate](2026-12-23-revalidate.md)). For any other, `revalidate` does nothing and paths outside `getStaticPaths` answer 404. `getServerSideProps` and API handlers run per request, so they become plain JavaScript that compiles to PHP, with their types cut out.
 

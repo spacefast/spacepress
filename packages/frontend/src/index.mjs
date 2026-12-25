@@ -642,9 +642,11 @@ const Replacing = (globalThis[Symbol.for("spacepress.replacing")] ??= createCont
 // An island among another island's server children renders through that island's slot. It is then
 // inside whatever the outer component puts around its children, so React contexts reach it. React can't
 // adopt HTML there, so it draws the island anew. HTML the build drew stays until all of that is ready.
-function Guest({ guest, tree }) {
+function Guest({ guest, tree, now = false }) {
   const { el, drawn } = guest;
-  const [ready, setReady] = useState(guest.taken);
+  const [ready, setReady] = useState(guest.taken || now);
+  // An outer island drawn in the same step takes its elements out of the page first, and the focus with them.
+  useState(() => { guest.active ??= el.contains(document.activeElement) ? document.activeElement : null; });
   useLayoutEffect(() => { if (!ready) { if (drawn) startTransition(() => setReady(true)); else setReady(true); } }, [ready, drawn]);
   // A Suspense boundary can show its children once more. The server's HTML is only there the first time.
   const [first, setFirst] = useState(!guest.taken);
@@ -664,7 +666,8 @@ function Emptied({ guest }) {
   useInsertionEffect(() => {
     if (guest.taken) return;
     guest.taken = true;
-    guest.typed = readFields(guest.el);
+    guest.typed = readFields(guest.el, document.activeElement === document.body ? guest.active : document.activeElement);
+    guest.active = null;
     guest.focus = quietFocus(guest.el);
     guest.el.replaceChildren();
   }, [guest]);
@@ -698,9 +701,9 @@ class GuestBoundary extends Component {
 
 // What a visitor typed into the server's HTML before the script ran.
 const fieldsOf = (el) => [...el.querySelectorAll("input, textarea, select")];
-function readFields(el) {
+function readFields(el, focused) {
   const fields = fieldsOf(el);
-  const active = fields.indexOf(document.activeElement);
+  const active = fields.indexOf(focused);
   const changed = fields.map((field) => field.type === "checkbox" || field.type === "radio" ? field.checked !== field.defaultChecked && { checked: field.checked }
     : field.localName === "select" ? [...field.options].some((option) => option.selected !== option.defaultSelected) && { options: [...field.options].map((option) => [option.value, option.selected]) }
     : field.type !== "file" && field.value !== field.defaultValue && { value: field.value });
@@ -733,7 +736,7 @@ function writeFields(el, { shape, changed, active, range }) {
   }
 }
 
-const newGuest = (el) => ({ el, key: "sp-" + ++guestCount, drawn: el.dataset.spSsr === "1", taken: false, typed: null, focus: null });
+const newGuest = (el) => ({ el, key: "sp-" + ++guestCount, drawn: el.dataset.spSsr === "1", taken: false, active: null, typed: null, focus: null });
 
 function guestRoot(host, el) {
   const guest = newGuest(el);
@@ -760,12 +763,18 @@ function ServerSlot({ html, slot, host }) {
   // islands in it. An effect keeps its claim while a Suspense boundary hides this.
   const [me] = useState(() => ({}));
   const owner = useSyncExternalStore(host.subscribe, () => host.owner, () => null);
+  // React runs a child's effects before its parent's. So the islands inside come with an outer one that is drawn anew,
+  // in one step. HTML it adopts has to be adopted first. A render that React drops leaves \`first\` behind, and then
+  // the effect below decides.
+  if (host.anew) host.first ??= me;
+  const mine = owner === me || (owner === null && host.first === me);
+  useLayoutEffect(() => { if (!host.owner && host.first === me) { host.owner = me; for (const run of [...host.listeners]) run(); } }, [host, me]);
   useEffect(() => {
     if (!host.owner) { host.owner = me; for (const run of [...host.listeners]) run(); }
   }, [host, me, owner]);
   useEffect(() => () => { if (host.owner === me) { host.owner = null; for (const run of [...host.listeners]) run(); } }, [host, me]);
   return createElement(Fragment, null, createElement(SlotContent, { html, slot }),
-    owner === me ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree })) : null);
+    mine ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree, now: host.anew })) : null);
 }
 
 function SlotContent({ html, slot }) {
@@ -844,6 +853,7 @@ function render(el, state) {
   // What it draws changes with the clock or by chance, so it can't match: React starts over in its place.
   const adopt = !state.root && spSsr === "1" && !state.host && el.dataset.spRedraw !== "1" && (el.dataset.spComments !== "1" || hasComment(el));
   if (!incoming && state.root && state.props === spProps && state.children === spHasChildren) return;
+  state.anew ??= !adopt;
   const props = spProps ? JSON.parse(spProps) : {};
   if (spHasChildren === "1") {
     if (incoming) {

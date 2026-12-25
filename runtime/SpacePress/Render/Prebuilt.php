@@ -260,7 +260,7 @@ final class Prebuilt {
 			get_bloginfo( 'version' ),
 			get_option( 'stylesheet' ),
 			get_option( 'active_plugins' ),
-			get_site_option( 'active_sitewide_plugins' ),
+			is_multisite() ? get_site_option( 'active_sitewide_plugins' ) : false,
 			$mu_plugins,
 			false === $mu_stat ? false : array( (int) $mu_stat['mtime'], (int) $mu_stat['ctime'], (int) $mu_stat['ino'] ),
 		);
@@ -324,7 +324,7 @@ final class Prebuilt {
 		// WordPress, the theme and the active plugins write the document's head and assets.
 		hash_update( $hash, 'wp:' . get_bloginfo( 'version' ) . ':' . get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' ) . "\n" );
 		// Network-activated plugins, must-use plugins and drop-ins write page heads too.
-		$plugins = array( ...(array) get_option( 'active_plugins', array() ), ...array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
+		$plugins = array( ...(array) get_option( 'active_plugins', array() ), ...( is_multisite() ? array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) : array() ) );
 		$plugins = array_values( array_unique( $plugins ) );
 		sort( $plugins );
 		foreach ( $mu_plugins as $mu ) {

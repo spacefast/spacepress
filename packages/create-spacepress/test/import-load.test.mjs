@@ -94,6 +94,8 @@ test('a value whose code could be a check, or changes something else, stays refu
     'const f = () => { if (Math.random() > 2) throw new Error("no"); return 1; }; export const v = f();',
     // The request. The network and a package's code are left to the compiler, whose build has neither, and no variables.
     'import { headers } from "next/headers"; export const v = headers();',
+    'import { cookies as jar } from "next/headers"; const read = async () => (await jar()).get("id"); export const v = read();',
+    'import * as request from "next/headers"; const all = request.cookies(); export const v = () => all;',
     // These change a value that something else reads.
     'const rules: string[] = []; const hide = (id: string) => { rules.push(id); return id; }; export const v = hide("a") + rules.length;',
     'const o = { a: 1 }; const f = () => { o.a = 2; return 3; }; export const v = f();',

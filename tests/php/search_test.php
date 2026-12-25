@@ -813,6 +813,17 @@ $before = count( $jobs() );
 );
 $next = array_values( array_filter( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), static fn ( array $i ): bool => 'comments' === $i['kind'] && null !== $i['after'] ) );
 eq( 'a full batch queues the next run, after its last row', array( count( $jobs() ) - $before, count( $next ) ), array( 1, 1 ) );
+// The next run of an older runtime's rebuild, at the same row and still running: its key has no revision.
+$older = $bytes( substr( hash( 'sha256', $next[0]['generation'] . ':' . $next[0]['after'] ), 0, 40 ) );
+$wp->exec( "UPDATE `{$prefix}sp__jobs` SET `state` = 'running', `key` = ?, `dedupe` = ? WHERE `job` = ? AND `state` = 'pending' AND `input` LIKE '%\"comments\"%'", array( $older, $older, \SpacePress\Search\Index::JOB ) );
+$left = count( $jobs() );
+\SpacePress\Search\Index::rebuild(
+	array(
+		'kind'  => 'comments',
+		'after' => null,
+	)
+);
+eq( 'and queues it while an older runtime rebuilds from the same row', count( $jobs() ) - $left, 1 );
 $bulk = $list( 'comments', 'bulk', 'sub' );
 eq( 'the first run re-indexed the row whose entry was missing', $bulk !== array() && in_array( $many[0], $bulk, true ), true );
 check( 'rows not yet reached stay searchable: nothing was cleared first', in_array( 'body:Orphan tea', $index( 'comments' ), true ) && count( $bulk ) === count( $many ), count( $bulk ) );

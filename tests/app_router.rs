@@ -6034,10 +6034,12 @@ fn live_forms_draw_over_an_update() {
         drive_live_regions("sent", "live-rows.mjs", &["/sent"]),
         serde_json::json!({
             "errors": [],
-            "a component whose record a form renames": ["D 1", "D2 1", "E 1"],
+            "a component whose record a form renames": ["D 1", "D2 2", "E 1"],
             "the same, when the update before only changed a name": "C2 1",
             "a dialog opened with show, whose form is refused, then sent": [true, true, "A,B,C,D2"],
             "a dialog opened with showModal, whose form is refused, then sent": [true, true, "A,B,C,D2"],
+            "a text typed over another, when a form beside it is sent": ["A2,B,C,D,E", "mine"],
+            "what is beside a region whose rows come and go": [3, "tiles"],
             "fields named like something of their form": ["D,D,D", "E,E,E"],
         })
     );
@@ -6106,6 +6108,34 @@ export function Drawer({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(true);
   return <section className="drawer"><button type="button" onClick={() => setOpen(!open)}>{open ? "Close" : "Open"}</button>{open && <div>{children}</div>}</section>;
 }
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join("sp/app/latest/on")).unwrap();
+    std::fs::write(
+        project.join("sp/app/latest/layout.tsx"),
+        r#"import { db } from "spacepress/server";
+import { Live, type LayoutProps } from "spacepress/app";
+import { rename } from "../../actions";
+import { Counter } from "../../components/Counter";
+import { Reply } from "../../components/Reply";
+export default async function Latest({ children }: LayoutProps) {
+  const all = await db.signatures.list({ orderBy: { id: "asc" } });
+  return <main><Reply to="all" /><Live id="latest"><ul>{all.map((s) => <li>{s.name}</li>)}</ul>{all.slice(-3).map((s) => <div key={s.id} className="latest"><b>{s.name}</b><Counter /><form action={rename}><input type="hidden" name="id" value={s.id} /><input name="name" /><button type="submit">Save {s.name}</button></form></div>)}</Live>{children}</main>;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/latest/page.tsx"),
+        r#"import { Link } from "spacepress/app";
+export default function Page() { return <p><Link href="/latest/on" className="onward">On</Link></p>; }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/latest/on/page.tsx"),
+        r#"export default function Page() { return <p className="arrived">Arrived</p>; }
 "#,
     )
     .unwrap();
@@ -6250,6 +6280,7 @@ import {{ Target }} from "../../components/Target";
             "a closed drawer the server drew open": [1, 0, 0, 1],
             "rows matched by their place, then sent and updated": [["B clicked 2: mine", "C clicked 2: ", "D2 clicked 2: "], ["B2 clicked 3: mine", "C clicked 3: for C", "D2 clicked 3: "]],
             "a component's text, when a form in its region is sent": "mine",
+            "the latest three, then a link and Back": [3, ["B Save B", "C Save C", "D Save D"], true, true],
             "a component that names the record": ["A,B,C,D,for E", "A,B,C,D,for E"],
         })
     );

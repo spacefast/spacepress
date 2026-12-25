@@ -405,6 +405,8 @@ const submits = async () => {
   for (const how of ["show", "showModal"]) await scenario(`a dialog opened with ${how}, whose form is refused, then sent`, async (page) => {
     await write({ op: "add", name: "D" });
     await settled(page, "A,B,C,D");
+    await page.waitForFunction(() => [...document.querySelectorAll(".last")].every((el) => el.textContent === "D"));
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
     await page.evaluate((how) => document.querySelector("dialog")[how](), how);
     const seen = [];
     for (const name of ["much too long", "D2"]) {
@@ -412,6 +414,27 @@ const submits = async () => {
       seen.push(await page.isVisible(".asked"));
     }
     return [...seen, await page.textContent(".names")];
+  });
+  await scenario("a text typed over another, when a form beside it is sent", async (page) => {
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await page.fill(".filled textarea", "mine");
+    await write({ op: "add", name: "E" });
+    await send(page, ".other", "A2");
+    return [await page.textContent(".names"), await page.inputValue(".filled textarea")];
+  });
+  await scenario("what is beside a region whose rows come and go", async (page, [a]) => {
+    await page.goto(`${url}/beside`, { waitUntil: "networkidle" });
+    const add = page.locator(".basket button");
+    await add.click();
+    await add.click();
+    await page.evaluate(() => document.querySelector(".map").append("tiles"));
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await remove(a);
+    await settled(page, "B,C,D");
+    await add.click();
+    return page.evaluate(() => [document.querySelectorAll(".basket li").length, document.querySelector(".map").textContent]);
   });
   await scenario("fields named like something of their form", async (page, [a]) => {
     const last = () => page.$$eval(".last", (all) => all.map((el) => el.textContent).join());
@@ -541,6 +564,24 @@ const react = async () => {
     await page.waitForTimeout(100);
     return page.inputValue(".own textarea");
   });
+  await scenario("the latest three, then a link and Back", async (page) => {
+    await page.goto(`${url}/latest`, { waitUntil: "networkidle" });
+    const seen = async () => {
+      await page.waitForTimeout(400);
+      return page.$$eval(".latest", (all) => all.map((el) => `${el.querySelector("b").textContent} ${el.querySelector("button[type=submit]").textContent} ${el.querySelector("[name=id]").value}`));
+    };
+    const { length } = await write({ op: "list" });
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    const before = await seen();
+    await page.click(".onward");
+    await page.waitForSelector(".arrived");
+    const after = await seen();
+    await page.goBack();
+    await page.waitForSelector(".onward");
+    const back = await seen();
+    return [length, before.map((row) => row.replace(/ \d+$/, "")), String(after) === String(before), String(back) === String(before)];
+  });
   const named = {};
   for (const [form, at] of [[".target", path], [".named", "/named"]]) await scenario("a component that names the record", async (page) => {
     await page.goto(url + at, { waitUntil: "networkidle" });
@@ -577,7 +618,9 @@ try {
     const renamed = await fresh(page, false); // text inside a component follows when the router draws next
     await remove(a);
     await shows(page, "B2,C");
-    const removed = await fresh(page);
+    // The text inside a component is its own row's, as it was before the rename.
+    const inside = (await rows(page)).map((row) => row.split("|").at(-1)).join();
+    const removed = (await fresh(page, false)) && inside === (path === "/plain" ? "," : "About BB details,About CC details");
     await write({ op: "add", name: "D" });
     await shows(page, "B2,C,D");
     const added = await fresh(page);

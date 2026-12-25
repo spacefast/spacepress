@@ -26,6 +26,18 @@ export default async function Sent() {
           </form>
         </dialog>
       </Live>
+      <Live id="filled">
+        <form action={rename} className="filled">
+          <input type="hidden" name="id" value={last?.id ?? 0} />
+          <textarea name="name" defaultValue={last?.name} />
+          <button type="submit">Save</button>
+        </form>
+        <form action={rename} className="other">
+          <input type="hidden" name="id" value={all[0]?.id ?? 0} />
+          <input name="name" />
+          <button type="submit">Save</button>
+        </form>
+      </Live>
       <Live id="field-a">
         <b className="last">{last?.name}</b>
         <form action={rename}><input type="hidden" name="id" value={last?.id ?? 0} /><input name="contains" /></form>

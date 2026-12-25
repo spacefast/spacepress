@@ -478,11 +478,12 @@ var _x = require("spacepress/jsx-runtime")\`}{source}</pre>;
   await writeFile(path.join(root, 'sp/components/names.ts'), 'export function require(name: string) { return name; }\n');
   await writeFile(path.join(root, 'sp/components/Own.tsx'), '"use client"; function require(name: string) { return name; } const label = require("spacepress/jsx-runtime"); export function Own() { return <b>{label}</b>; }\n');
   await writeFile(path.join(root, 'sp/components/Imported.tsx'), '"use client"; import { require } from "./names"; const label = require("spacepress/jsx-runtime"); export function Imported() { return <b>{label}</b>; }\n');
+  await writeFile(path.join(root, 'sp/components/Taken.tsx'), '"use client"; const { require } = { require: (name: string) => name }; const label = require("spacepress/jsx-runtime"); export function Taken() { return <b>{label}</b>; }\n');
   const island = (name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] });
   const manifest = await buildReactIslands({
-    root, dir: 'sp', logLevel: 'silent', islands: ['Sample', 'Bare', 'Named', 'Own', 'Imported'].map(island),
+    root, dir: 'sp', logLevel: 'silent', islands: ['Sample', 'Bare', 'Named', 'Own', 'Imported', 'Taken'].map(island),
   });
-  for (const name of ['Own', 'Imported']) {
+  for (const name of ['Own', 'Imported', 'Taken']) {
     assert.equal(manifest[`demo/${name}`].ssr?.k, '<b>spacepress/jsx-runtime</b>', `${name}: a \`require\` of the file's own loads nothing`);
   }
   assert.equal(manifest['demo/Named'].ssr?.k, '<b>named<!-- -->1</b>', 'a name of the app that the JSX compiler also uses');

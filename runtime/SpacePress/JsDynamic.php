@@ -1720,7 +1720,7 @@ trait JsDynamic {
 		$part                              = static fn ( ?string $v ) => null === $v ? JsUndefined::Value : $regexp->text( $v );
 		$result                            = new JsArray( array( $part( substr( $subject, $start, $end - $start ) ), ...array_map( $part, $captures ) ) );
 		$result->p                         = array(
-			'index'  => $regexp->length( substr( $subject, 0, $start ) ),
+			'index'  => $regexp->position( $subject, $start ),
 			'input'  => $value,
 			'groups' => $regexp->hasNamedGroups() ? new JsObject( array_map( $part, $groups ), null, true ) : JsUndefined::Value,
 		);
@@ -1923,8 +1923,10 @@ trait JsDynamic {
 		if ( '==' === $operator || '!=' === $operator ) {
 			$equal = self::looseEq( $left, $right );
 			return '==' === $operator ? $equal : ! $equal; }
-		$left  = self::dynamicPrimitive( $left );
-		$right = self::dynamicPrimitive( $right );
+		// A date is text only beside `+`. Every other operator reads its number: `pass.expires < now`.
+		$hint  = '+' === $operator ? 'default' : 'number';
+		$left  = self::dynamicPrimitive( $left, $hint );
+		$right = self::dynamicPrimitive( $right, $hint );
 		if ( $left instanceof JsBigInt || $right instanceof JsBigInt ) {
 			return self::bigintBinary( $operator, $left, $right ); }
 		if ( in_array( $operator, array( '&', '|', '^', '<<', '>>', '>>>' ), true ) ) {

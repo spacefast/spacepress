@@ -602,7 +602,8 @@ test('an error beside a drawing never ends the build, and one that stops it name
     'sp/components/Note.tsx': '/** @jsxImportSource react */\n"use client"; export function Note() { return <b>note</b>; }',
     'sp/app/page.tsx': 'import { Note } from "../components/Note"; export default () => { process.kill(process.pid, "SIGKILL"); return <Note />; };',
   }, ['Note'], [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }]);
-  assert.deepEqual(gone.said, ['sp/app/page.tsx can\'t run during the build (its process ended), so its browser components may be missing from the page\'s first HTML.']);
+  assert.deepEqual(gone.said, ['sp/app/page.tsx can\'t run during the build (its process ended), so its browser components may be missing from the page\'s first HTML.',
+    'The pages after it: some browser components aren\'t in the first HTML, because the process that ran them all ended with it. The browser draws them.']);
 });
 
 /** One page per entry, with an import for each island its code shows. */

@@ -254,7 +254,7 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
       let running = 'package.json';
       const wait = () => { clearTimeout(timer); timer = setTimeout(() => runs.stop(new Error(`it took longer than ${SLOW / 1000} seconds`)), SLOW); };
       runs = startChild({ root, env, printed, answers: { module: async (...asked) => { clearTimeout(timer); try { return await answer(...asked); } finally { wait(); } }, runs: (file) => { running = file; wait(); } } });
-      const ask = async (...about) => { wait(); try { return await runs.call(...about); } catch (error) { say(running, undefined, plainError(error), 'page'); return undefined; } finally { clearTimeout(timer); } };
+      const ask = async (...about) => { wait(); try { return await runs.call(...about); } catch (error) { say(running, undefined, plainError(error), 'page'); why.set('The pages after it', 'the process that ran them all ended with it'); return undefined; } finally { clearTimeout(timer); } };
       await ask('pages', { islands: islands.map((island) => ({ source: island.source, name: island.isDefault ? 'default' : island.exportName })), pages, sitemaps, seconds: limit() });
       // Each page can link to more of them.
       for (let found = true; found;) {

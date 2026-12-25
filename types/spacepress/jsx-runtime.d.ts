@@ -40,7 +40,7 @@ export namespace JSX {
   }
   // React's own children too, for a component whose props use React's types. The compiler refuses the ones PHP
   // can't render, such as a promise.
-  type Child = Element | ReactChild | string | number | bigint | boolean | null | undefined;
+  type Child = Element | ReactChild /* children */ | string | number | bigint | boolean | null | undefined;
   type Children = Child | Children[];
   interface IntrinsicAttributes {
     key?: string | number;

@@ -1355,6 +1355,70 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
             "{body}: {stderr}"
         );
     }
+    // A directive that expected main's refusal of a PHP component is unused now. That alone is a warning. Any other
+    // unused directive is an error, and one with an error left to cover is no diagnostic at all.
+    write(
+        root,
+        "sp/components/Fine.tsx",
+        "export function Fine({ title }: { title?: string }) { return <p>{title}</p>; }\n",
+    );
+    write(
+        root,
+        "sp/components/Own.tsx",
+        "\"use client\";\nimport { useState } from \"react\";\nexport const islandRuntime = \"react\";\nexport function Own() { const [n] = useState(0); return <b>{n}</b>; }\n",
+    );
+    let expects = "{\n    // @ts-expect-error why\n    ";
+    for (name, body, found) in [
+        ("a PHP component", "<Fine />}", vec!["warning"]),
+        ("and text beside it", "<><Fine /> x</>}", vec!["warning"]),
+        ("a React component", "<Own />}", vec!["error"]),
+        ("another expression", "1 + 1}", vec!["error"]),
+        ("a wrong prop, which is still an error", "<Fine title={3} />}", vec![]),
+        ("a wrong prop beside it", "<><Fine /><Own no={1} /></>}", vec![]),
+        (
+            "one of each",
+            "<Fine />}{\n    // @ts-expect-error why\n    <Own />}",
+            vec!["warning", "error"],
+        ),
+    ] {
+        write(
+            root,
+            "sp/components/Wrong.tsx",
+            &format!(
+                "\"use client\";\nimport {{ Fine }} from \"./Fine\";\nimport {{ Own }} from \"./Own\";\nexport const islandRuntime = \"react\";\nexport const kept = [Fine, Own].length;\nexport function Wrong() {{ return <section>{expects}{body}</section>; }}\n"
+            ),
+        );
+        let out = cli(&["check", "--json", root.to_str().unwrap()]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let types = report["typeDiagnostics"].as_array().cloned().unwrap_or_default();
+        let severities: Vec<_> = types.iter().map(|d| d["severity"].as_str().unwrap()).collect();
+        assert_eq!(severities, found, "{name}: {types:?}");
+        assert!(types.iter().all(|d| d["code"] == "TS2578"), "{name}: {types:?}");
+        assert_eq!(out.status.success(), !found.contains(&"error"), "{name}");
+        assert_eq!(report["ok"], out.status.success(), "{name}");
+        if found.first() == Some(&"warning") {
+            assert_eq!(types[0]["line"], 7, "{name}: {types:?}");
+            assert!(
+                types[0]["message"].as_str().unwrap().contains("Delete this comment"),
+                "{name}: {types:?}"
+            );
+        }
+    }
+    let page = std::fs::read_to_string(root.join("sp/app/page.tsx")).unwrap();
+    write(root, "sp/components/Wrong.tsx", &name_only);
+    write(
+        root,
+        "sp/app/page.tsx",
+        &page.replace("<Card>", "{\n  // @ts-expect-error not in an island\n  <Card />}<Card>"),
+    );
+    let out = cli(&["check", root.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("sp/app/page.tsx(4,3): error TS2578"),
+        "{stderr}"
+    );
+    write(root, "sp/app/page.tsx", &page);
+
     // `@ts-nocheck` turns it off in that file, as `create-spacepress --import` does with an app's own code.
     let source = island("Later } from \"./Server\"; import { useState", "<Later />")
         .replace("useState }", "useState } from \"react\"");

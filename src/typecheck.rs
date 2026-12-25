@@ -111,7 +111,21 @@ pub fn check_with(
         .stack_size(512 << 20)
         .spawn(move || {
             // Nobody waits any more once the time is up.
-            let _ = done.send(run(project, overlay, &config, browser_files));
+            let earlier = overlay.with_earlier_types();
+            let mut report = run(project.clone(), overlay, &config, browser_files.clone());
+            let unused = |d: &TypeDiagnostic| d.code == "TS2578";
+            if browser_files.is_some() && report.diagnostics.iter().any(unused) {
+                let before = run(project, earlier, &config, browser_files).diagnostics;
+                let place = |d: &TypeDiagnostic| (d.file.clone(), d.line, d.column);
+                let before: BTreeSet<_> = before.iter().filter(|d| unused(d)).map(place).collect();
+                let new = |d: &&mut TypeDiagnostic| unused(d) && !before.contains(&place(d));
+                for d in report.diagnostics.iter_mut().filter(new) {
+                    d.severity = "warning";
+                    d.message += " Delete this comment: `check` accepts the code below it now. A later release reports this as an error.";
+                    report.errors -= 1;
+                }
+            }
+            let _ = done.send(report);
         })
         .expect("spawn the type checker");
     let late = std::sync::mpsc::RecvTimeoutError::Timeout;
@@ -478,6 +492,7 @@ impl ParseConfigHost for Host {
 /// The OS file system with files laid over it from memory: the embedded declarations under
 /// `<project>/.sp/` and the build's generated declarations under `<dir>/_generated/`. An
 /// overlaid file wins over one on disk at the same path. Writes are refused: the check emits nothing.
+#[derive(Clone)]
 struct Overlay {
     os: &'static dyn FS,
     case_sensitive: bool,
@@ -492,6 +507,26 @@ struct Overlay {
 }
 
 impl Overlay {
+    /// With our JSX types from before React's elements, children and styles were accepted. A `// @ts-expect-error`
+    /// that those need is unused only because of that change.
+    fn with_earlier_types(&self) -> Self {
+        let mut earlier = self.clone();
+        let types = earlier
+            .files
+            .iter_mut()
+            .filter(|(key, _)| key.ends_with("/.sp/types/spacepress/jsx-runtime.d.ts"));
+        for (_, text) in types {
+            for part in [
+                " extends ElementInReact",
+                " | ReactChild /* children */",
+                " | ReactStyle",
+            ] {
+                *text = text.replace(part, "").into();
+            }
+        }
+        earlier
+    }
+
     fn new(project: &str, built: &Built) -> Self {
         let os = tsrs_vfs::osvfs::fs();
         let layout = &built.layout;

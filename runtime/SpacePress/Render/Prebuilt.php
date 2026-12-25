@@ -405,11 +405,13 @@ final class Prebuilt {
 		if ( ! $chosen || ! self::prerendering() ) {
 			return $render();
 		}
+		// A render inside this one (a page's Markdown copy, asked for by a plugin) leaves the check on.
+		$outer                    = \SpacePress\Js::$varying;
 		\SpacePress\Js::$varying = self::refuse( ... );
 		try {
 			return $render();
 		} finally {
-			\SpacePress\Js::$varying = null;
+			\SpacePress\Js::$varying = $outer;
 		}
 	}
 

@@ -58,6 +58,8 @@ const BYPASS_HEADERS: &[&str] = &["authorization", "x-spacepress-prerender"];
 pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     let mut rules: Vec<Value> = Vec::new();
     let mut static_literal_routes: Vec<String> = Vec::new();
+    // Pages the compiler chose take the rules that pages asking for it leave.
+    let mut chosen_routes: BTreeSet<String> = BTreeSet::new();
     let mut private_prefixes: BTreeSet<String> = BTreeSet::new();
     let mut parameter_first_private_routes: Vec<String> = Vec::new();
     let mut bare_dir_redirects: BTreeSet<String> = BTreeSet::new();
@@ -72,6 +74,9 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
                 && !matches!(class, Some(CacheClass::RequestPrivate))
             {
                 static_literal_routes.push(route.pattern.clone());
+                if route.chosen {
+                    chosen_routes.insert(route.pattern.clone());
+                }
                 if route.pattern != "/" {
                     let trimmed = route.pattern.trim_end_matches('/');
                     if !trimmed.is_empty() {
@@ -162,7 +167,8 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     //    Reserve 2 slots for host/platform rules.
     let reserved_platform_slots = 2usize;
     let max_rewrite_budget = WP_CLOUD_MAX_RULES_PER_SITE.saturating_sub(reserved_platform_slots);
-    static_literal_routes.sort_by_cached_key(|p| (p != "/", p.matches('/').count(), p.clone()));
+    static_literal_routes
+        .sort_by_cached_key(|p| (chosen_routes.contains(p), p != "/", p.matches('/').count(), p.clone()));
     static_literal_routes.dedup();
     let mut covered_static_routes: Vec<String> = Vec::new();
     let mut omitted_static_routes: Vec<String> = Vec::new();
@@ -438,5 +444,37 @@ mod tests {
         assert!(nginx.contains("gzip_static on;"));
         assert!(nginx.contains("zi_session"));
         assert!(nginx.contains("sp-priv|spacepress-private"));
+    }
+
+    #[test]
+    fn pages_that_ask_for_it_get_the_rules_first() {
+        let page = |pattern: String, chosen: bool| AppRoute {
+            id: pattern.clone(),
+            explicit_id: None,
+            page: Some(format!("app{pattern}/page.tsx")),
+            pattern,
+            handler: None,
+            layouts: vec![],
+            error: None,
+            styles: vec![],
+            preloads: vec![],
+            prerender: true,
+            chosen,
+            plan: None,
+            kind: None,
+            editable_tsx: false,
+        };
+        let mut app = App::default();
+        app.routes.extend((0..30).map(|n| page(format!("/a{n:02}"), true)));
+        app.routes.push(page("/zzz".into(), false));
+        let schema = Schema {
+            name: "many".into(),
+            app: Some(app),
+            ..Default::default()
+        };
+        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema)).unwrap();
+        let covered = doc["coverage"]["coveredStaticRoutes"].as_array().unwrap();
+        assert_eq!(covered[0], "/zzz");
+        assert_eq!(covered[1], "/a00");
     }
 }

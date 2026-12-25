@@ -245,41 +245,40 @@ cases.backAtRouter = async (page) => {
   await settled(page);
   return at(page);
 };
-/** Does `act` in the page at the moment an island on /alone is started, before React has taken over its HTML. */
-const atStart = async (page, act) => {
+/** Goes to a page and does `act` in it at the moment the island with `selector` is started, before React has taken over its HTML. */
+const atStart = async (page, href, selector, act) => {
   await open(page, "/words/");
-  await page.evaluate((code) => new Promise((resolve) => {
+  await page.evaluate(([to, css, code]) => new Promise((resolve) => {
     new MutationObserver((_, observer) => {
-      window.button = document.querySelector("#count");
+      window.button = document.querySelector(css);
       window.island = window.button?.closest("[data-sp-react-island]");
       if (window.island?.dataset.spHydrated !== "1") return;
       observer.disconnect();
       queueMicrotask(() => { new Function(code)(); resolve(); });
     }).observe(document, { childList: true, subtree: true, attributes: true });
-    document.querySelector("#to-alone").click();
-  }), act);
+    document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: to } }));
+  }), [href, selector, act]);
 };
-// Its page is left again: the other page is whole, and its islands work.
+// Its page is left again while it waits for its data: it doesn't move the visitor later, and works when they return.
 cases.backAtStart = async (page) => {
-  await atStart(page, "history.back()");
+  await atStart(page, "/waits", "#waits", "history.back()");
   await heading(page, "Words");
+  await page.waitForTimeout(400);
   await settled(page);
-  await page.click("#to-alone");
-  await page.waitForFunction(() => document.querySelector("#count")?.closest("[data-sp-react-island]").dataset.spHydrated === "1");
-  await settledFrames(page);
-  await page.click("#count");
-  await page.waitForFunction(() => document.querySelector("#count").textContent === "first 1");
-  return page.evaluate(() => [location.pathname, window.mark]);
+  const stayed = await at(page);
+  await go(page, "/waits?stay=1");
+  await page.waitForFunction(() => { document.querySelector("#waits")?.click(); return /waits [1-9]/.test(document.querySelector("#waits")?.textContent); });
+  return [stayed, await page.evaluate(() => [location.pathname, window.mark, document.querySelectorAll("#waits").length])];
 };
 // It gets new props: they are shown in the server's own elements, which can hold what a visitor typed.
 cases.propsAtStart = async (page) => {
-  await atStart(page, 'island.dataset.spProps = JSON.stringify({ ...JSON.parse(island.dataset.spProps), name: "new" })');
+  await atStart(page, "/alone", "#count", 'island.dataset.spProps = JSON.stringify({ ...JSON.parse(island.dataset.spProps), name: "new" })');
   await page.waitForFunction(() => document.querySelector("#count").textContent === "new 0");
   return page.evaluate(() => window.button.isConnected);
 };
 // It is taken out of the page and put back.
 cases.movedAtStart = async (page) => {
-  await atStart(page, "const { parentNode, nextSibling } = island; island.remove(); queueMicrotask(() => parentNode.insertBefore(island, nextSibling))");
+  await atStart(page, "/alone", "#count", "const { parentNode, nextSibling } = island; island.remove(); queueMicrotask(() => parentNode.insertBefore(island, nextSibling))");
   await settledFrames(page);
   await page.click("#count");
   await page.waitForFunction(() => document.querySelector("#count").textContent === "first 1");

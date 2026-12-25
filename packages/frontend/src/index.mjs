@@ -778,15 +778,21 @@ function expected(at) {
   return Date.now() - since.get(at) < WAIT;
 }
 
-// React takes over the server's HTML after hydrateRoot() returns. Until this has run, new props or an unmount
-// would make it drop that HTML and report an error, so they wait.
+// React takes over the server's HTML after hydrateRoot() returns. New props before this has run would make it
+// drop that HTML and report an error, so they wait.
 function Started({ run, children }) {
   useEffect(() => { queueMicrotask(run); }, [run]);
   return children;
 }
 const leaving = new WeakMap();
 function stop(el, state) {
-  if (state.starting && !el.isConnected) { leaving.set(el, state); return; }
+  if (state.starting && !el.isConnected && !state.left) {
+    // It can be put back at once. If not, none of its effects may run: they could move the page the visitor is on now.
+    state.left = true;
+    leaving.set(el, state);
+    setTimeout(() => { if (leaving.get(el) === state) stop(el, state); });
+    return;
+  }
   leaving.delete(el);
   state.root?.unmount();
 }
@@ -829,13 +835,14 @@ function render(el, state) {
     state.run = () => {
       if (!state.starting) return;
       state.starting = false;
-      if (leaving.get(el) === state) stop(el, state);
-      else if (roots.get(el) === state) render(el, state);
+      if (roots.get(el) === state) render(el, state);
     };
     // One that throws never gets there, and one that waits for data may not for long.
     const onUncaughtError = (error) => { report(error); queueMicrotask(state.run); };
     setTimeout(state.run, WAIT);
-    state.root = hydrateRoot(el, createElement(Started, { run: state.run }, tree), { onUncaughtError });
+    // The visitor left it, so nobody misses the HTML that React drops.
+    const onRecoverableError = (error) => { if (!state.left) report(error); };
+    state.root = hydrateRoot(el, createElement(Started, { run: state.run }, tree), { onUncaughtError, onRecoverableError });
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
     state.root.render(state.run ? createElement(Started, { run: state.run }, tree) : tree);
@@ -907,6 +914,7 @@ function update(el) {
     // It is back in the page before React had started it.
     leaving.delete(el);
     if (before.island === island) {
+      before.left = false;
       roots.set(el, before);
       el.dataset.spScheduled = el.dataset.spHydrated = "1";
       return;

@@ -486,6 +486,11 @@ final class Hardening {
 				},
 				PHP_INT_MAX
 			);
+			if ( $always ) {
+				// The stored root is never used, so WordPress need not query it.
+				add_filter( "pre_option_{$option}_root", static fn (): string => $root, PHP_INT_MAX );
+				continue;
+			}
 			add_filter(
 				"option_{$option}_root",
 				static function ( mixed $value ) use ( &$resolving, $use_stub, $root ): mixed {

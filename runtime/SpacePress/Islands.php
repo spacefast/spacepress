@@ -813,7 +813,7 @@ final class Islands {
 			static $links_hooked = false;
 			if ( ! $links_hooked && function_exists( 'add_action' ) ) {
 				$links_hooked = true;
-				add_action( 'wp_head', array( self::class, 'printReactLinks' ), 5 );
+				add_action( Assets::module_preload_hook(), array( self::class, 'printReactLinks' ), 11 );
 			}
 		}
 	}

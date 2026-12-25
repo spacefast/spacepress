@@ -2831,7 +2831,7 @@ final class AppRouter {
 
 	/**
 	 * The head's Open Graph and Twitter card tags and its extra `<link>`s, from `metadata.openGraph`,
-	 * `metadata.twitter` and `metadata.links`. Open Graph's title and description default to the
+	 * `metadata.twitter` and `metadata.links` (without its module preloads). Open Graph's title and description default to the
 	 * page's own, and its URL is `openGraph.url`, else the canonical one; a path is made absolute,
 	 * as the protocol wants.
 	 *
@@ -2894,8 +2894,20 @@ final class AppRouter {
 			$attribute = isset( $tag['property'] ) ? 'property' : 'name';
 			$out      .= HeadFields::meta( $attribute, (string) ( $tag[ $attribute ] ?? '' ), $tag['content'] ?? null, $tag['media'] ?? null );
 		}
+		return $out . self::links( $head, false ) . self::json_ld( $head );
+	}
+
+	/**
+	 * The `<link>`s of `metadata.links`: only its module preloads, which go after the import map
+	 * ({@see \SpacePress\Assets::module_preload_hook()}), or all the others.
+	 *
+	 * @param array<string, mixed> $head
+	 */
+	private static function links( array $head, bool $modules ): string {
+		$out = '';
 		foreach ( is_array( $head['links'] ?? null ) ? $head['links'] : array() as $link ) {
-			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['rel'] || '' === $link['href'] ) {
+			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['rel'] || '' === $link['href']
+				|| ( 1 === preg_match( '/(?<!\S)modulepreload(?!\S)/i', $link['rel'] ) ) !== $modules ) {
 				continue;
 			}
 			$attributes = '';
@@ -2910,7 +2922,7 @@ final class AppRouter {
 			}
 			$out .= '<link rel="' . esc_attr( $link['rel'] ) . '" href="' . esc_url( self::public_asset_url( $link['href'] ) ) . '"' . $attributes . ">\n";
 		}
-		return $out . self::json_ld( $head );
+		return $out;
 	}
 
 	/**
@@ -3301,6 +3313,16 @@ final class AppRouter {
 			},
 			3
 		);
+		$modules = self::links( $head, true );
+		if ( '' !== $modules ) {
+			add_action(
+				\SpacePress\Assets::module_preload_hook(),
+				static function () use ( $modules ): void {
+					echo $modules;
+				},
+				11
+			);
+		}
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( $body_class ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();

@@ -318,7 +318,8 @@ test('files and pages behind a proxy open only for whom it lets in, and content 
     const address = `/wp-content${file.slice(join(project, 'sp/dist/wp-content').length)}`;
     for (const headers of [{}, pass]) assert.doesNotMatch((await ask(address, headers)).body, /garden-secret/, address);
   }
-  assert.equal(holds.length, 5);
+  assert.equal(holds.filter((file) => /\/sp\/app\/files\/[0-9a-f]+\.php$/.test(file)).length, 4);
+  assert.deepEqual(holds.filter((file) => !file.endsWith('.php')), []);
   for (const [path, text] of [['/robots.txt', /Disallow: \/members/], ['/.well-known/security.txt', /garden@example/], ['/logo.svg', /<svg/]]) assert.match((await ask(path)).body, text);
   assert.equal((await ask('/members')).status, 401);
   assert.match((await ask('/members', pass)).body, /beds kept/);

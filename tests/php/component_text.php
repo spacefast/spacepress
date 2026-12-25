@@ -379,7 +379,7 @@ try {
 }
 $export_old = static fn () => EditableTsx::changes( $known['next'], false, 50, false );
 eq( 'With what to do', $told( $export_old ), 'This site has pending edits to text in component files. Update the SpacePress CLI and run spacepress sync before pushing.' );
-eq( 'In the host\'s words', $as_host( 'host pull --pages', $export_old ), 'This site has pending edits to text in component files. Update your CLI and run host pull --pages before pushing.' );
+eq( 'In the host\'s words', $as_host( 'host pull --pages', $export_old ), 'This site has pending edits to text in component files. Update your CLI first, then run host pull --pages before pushing.' );
 wp_set_current_user( $editor );
 update_option( 'sp_words_tsx_' . hash( 'sha256', "file:$story" ), array( 'overrides' => array( 'heading_1' => 'Story kept' ) ) + get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$story" ) ), true );
 check( 'An editor exports what their pages show', isset( $changes()[ $words ], $changes()[ $story ] ) );
@@ -523,7 +523,7 @@ wp_set_current_user( $editor );
 $got[] = count( EditableTsx::changes( 0 )['records'] );
 $running->setValue( null, $editing );
 $export_pages = static fn () => \SpacePress\Wp\Facade::route( $site->plugin(), 'GET', '/sync/pages/export', array(), '' );
-eq( 'As a CLI that knows no edits to a page\'s code', $as_host( ' host pull --pages ', $export_pages ), 'This site has pending TSX page edits. Update your CLI and run host pull --pages before pushing.' );
+eq( 'As a CLI that knows no edits to a page\'s code', $as_host( ' host pull --pages ', $export_pages ), 'This site has pending TSX page edits. Update your CLI first, then run host pull --pages before pushing.' );
 update_option( 'sp_words_tsx_' . hash( 'sha256', (string) $story_id ), $own_edit, true );
 eq( 'Nor do they get the saved edits of a page that does not opt in, and an editor does', $got, array( 0, 1 ) );
 check( 'An editor finds the documents they can open', $found( 'sp-tsx' ) > 0 );

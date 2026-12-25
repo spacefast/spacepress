@@ -121,7 +121,7 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
     (
         "sp_sync_command",
         "filter",
-        "the command that pulls edits made on the site into the project, as SpacePress names it when pending edits stop a sync or a push. Defaults to `spacepress sync`; a host with a CLI of its own returns that CLI's command as plain text",
+        "the command that pulls edits made on the site into the project, as SpacePress names it in its messages. Defaults to `spacepress sync`; a host with a CLI of its own returns that CLI's command as plain text",
     ),
     (
         "sp_members_url",

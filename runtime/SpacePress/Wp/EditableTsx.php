@@ -1152,9 +1152,10 @@ final class EditableTsx {
 
 	public static function update_required( string $pending = 'edits to text in component files' ): HttpError {
 		$command = self::sync_command();
-		$cli     = self::SYNC_COMMAND === $command ? 'the SpacePress CLI' : 'your CLI';
+		// An older CLI of a host can have the same command, without knowing these edits.
+		$todo    = self::SYNC_COMMAND === $command ? "Update the SpacePress CLI and run $command" : "Update your CLI first, then run $command";
 
-		return new HttpError( 409, 'tsx_sync_required', "This site has pending $pending. Update $cli and run $command before pushing." );
+		return new HttpError( 409, 'tsx_sync_required', "This site has pending $pending. $todo before pushing." );
 	}
 
 	/** Remember the exact save incorporated by this build, even if nobody opens its editor

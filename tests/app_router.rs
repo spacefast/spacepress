@@ -7334,6 +7334,11 @@ fn a_page_that_never_changes_is_prebuilt() {
         ),
         ("asked", format!("export const prerender = false;\n{}", page("import { Card } from \"../../components/ui\";\n", "<Card title=\"No\" />"))),
         ("editor", format!("export const editable = true;\n{}", page("import { Card } from \"../../components/ui\";\n", "Text <Card title=\"No\" />"))),
+        (
+            "opens",
+            "import { Slogan } from \"../../components/slogan\";\nexport const editable = true;\nexport default function P() { return <div><p>Own text</p><Slogan /></div>; }\n".into(),
+        ),
+        ("slogan", page("import { Slogan } from \"../../components/slogan\";\n", "<Slogan />")),
         ("below/fixed", page("import { Card } from \"../../../components/ui\";\n", "<Card title=\"Below\" />")),
     ];
     let mut files: Vec<(String, String)> = vec![
@@ -7358,6 +7363,11 @@ fn a_page_that_never_changes_is_prebuilt() {
             "\"use client\";\nimport { useState } from \"react\";\nexport function Counter({ start }: { start: number }) { const [n, setN] = useState(start); return <button onClick={() => setN(n + 1)}>{n}</button>; }\n".into(),
         ),
         (
+            "sp/components/slogan.tsx".into(),
+            "export const editable = true;\nexport function Slogan() { return <b>Shared text</b>; }\n".into(),
+        ),
+        ("sp/app/written/page.md".into(), "# Written\n\nText.\n".into()),
+        (
             "sp/app/below/layout.tsx".into(),
             "import type { LayoutProps } from \"spacepress/app\";\nimport { Footer } from \"../../components/varies\";\nexport default function L({ children }: LayoutProps) { return <div>{children}<Footer /></div>; }\n".into(),
         ),
@@ -7381,6 +7391,7 @@ fn a_page_that_never_changes_is_prebuilt() {
         .iter()
         .map(|(name, _)| (*name, true))
         .chain(rendered.iter().map(|(name, _)| (*name, false)))
+        .chain([("written", false)])
         .filter(|(name, want)| prebuilt(name) != *want)
         .collect();
     assert!(wrong.is_empty(), "(page, should be prebuilt): {wrong:?}");

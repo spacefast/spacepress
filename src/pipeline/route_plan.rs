@@ -128,6 +128,7 @@ pub(super) fn build(
             && search.is_none()
             && route.is_literal()
             && !route.editable_tsx
+            && route.page.as_deref().is_some_and(|file| file.ends_with(".tsx")) // WordPress holds a page.md.
             && page.is_some_and(|page| {
                 page.component.is_some()
                     && page.prerender.is_none()
@@ -212,7 +213,8 @@ fn field_read_policies<'a>(fields: &'a indexmap::IndexMap<String, crate::schema:
     }
 }
 
-/// Whether nothing these functions run reads data or can answer differently the next time.
+/// Whether nothing these functions run reads data, shows text an editor can change on another page, or
+/// can answer differently the next time.
 fn is_settled(roots: &[&str], effects: &RouteEffects, calls: &HashMap<String, HashSet<String>>) -> bool {
     let mut pending = roots.to_vec();
     let mut seen = HashSet::new();
@@ -222,6 +224,7 @@ fn is_settled(roots: &[&str], effects: &RouteEffects, calls: &HashMap<String, Ha
         }
         if effects.varies.contains(name)
             || effects.private.contains(name)
+            || effects.texts.get(name).is_some_and(|found| !found.is_empty())
             || effects.dependencies.get(name).is_some_and(|found| !found.is_empty())
         {
             return false;

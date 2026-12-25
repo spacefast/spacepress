@@ -76,6 +76,11 @@ final class JsUrl implements \Stringable {
 			throw new JsError( 'Unsupported URL property ' . $name, 'TypeError' ); }
 		$url = $this->url;
 		if ( $url instanceof WhatwgUrl ) {
+			// A `blob:` address has the origin of the address after it. The bundled parser also reads one
+			// from the first folder of `blob:/https:a.b`, and throws on `blob://a.b`, which has no folder.
+			if ( 'origin' === $name && 'blob:' === $url->protocol && '/' === ( $url->pathname[0] ?? '/' ) ) {
+				return 'null';
+			}
 			return $url->$name;
 		}
 		return match ( $name ) {

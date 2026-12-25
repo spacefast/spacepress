@@ -813,6 +813,17 @@ $before = count( $jobs() );
 );
 $next = array_values( array_filter( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), static fn ( array $i ): bool => 'comments' === $i['kind'] && null !== $i['after'] ) );
 eq( 'a full batch queues the next run, after its last row', array( count( $jobs() ) - $before, count( $next ) ), array( 1, 1 ) );
+// The next run of an older runtime's rebuild, at the same row and still running: its key has no revision.
+$older = $bytes( substr( hash( 'sha256', $next[0]['generation'] . ':' . $next[0]['after'] ), 0, 40 ) );
+$wp->exec( "UPDATE `{$prefix}sp__jobs` SET `state` = 'running', `key` = ?, `dedupe` = ? WHERE `job` = ? AND `state` = 'pending' AND `input` LIKE '%\"comments\"%'", array( $older, $older, \SpacePress\Search\Index::JOB ) );
+$left = count( $jobs() );
+\SpacePress\Search\Index::rebuild(
+	array(
+		'kind'  => 'comments',
+		'after' => null,
+	)
+);
+eq( 'and queues it while an older runtime rebuilds from the same row', count( $jobs() ) - $left, 1 );
 $bulk = $list( 'comments', 'bulk', 'sub' );
 eq( 'the first run re-indexed the row whose entry was missing', $bulk !== array() && in_array( $many[0], $bulk, true ), true );
 check( 'rows not yet reached stay searchable: nothing was cleared first', in_array( 'body:Orphan tea', $index( 'comments' ), true ) && count( $bulk ) === count( $many ), count( $bulk ) );
@@ -871,10 +882,23 @@ check( 'once migrated, the check runs and records the shape', $plugin->migrated(
 $recorded = get_option( 'sp_search_shape' );
 update_option( 'sp_search_shape', array_map( static fn ( array $kind ): array => $kind['fields'], $recorded ), false );
 $wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
+// That runtime's own rebuild of posts may still be running: its key is the generation alone.
+$older = substr( hash( 'sha256', 'posts:' . implode( ',', $recorded['posts']['fields'] ) ), 0, 32 );
+\SpacePress\Jobs\Jobs::enqueue(
+	\SpacePress\Search\Index::JOB,
+	array(
+		'kind'       => 'posts',
+		'after'      => null,
+		'generation' => $older,
+	),
+	array( 'key' => $older )
+);
+$wp->exec( "UPDATE `{prefix}sp__jobs` SET `state` = 'running' WHERE `job` = ?", array( \SpacePress\Search\Index::JOB ) );
 \SpacePress\Search\Index::reindexChanged();
 $queued = array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'kind' );
 sort( $queued );
-check( 'an upgrade from a runtime that lost restored rows rebuilds the kinds that have rows', array( 'authors', 'comments', 'posts' ) === array_values( array_intersect( $queued, array( 'authors', 'comments', 'posts' ) ) ), $queued );
+check( 'an upgrade from a runtime that lost restored rows rebuilds the kinds that have rows, even while that runtime rebuilds one', array( 'authors', 'comments', 'posts' ) === array_values( array_intersect( $queued, array( 'authors', 'comments', 'posts' ) ) ), $queued );
+eq( 'and that runtime accepts the new job when it runs it', array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'generation', 'kind' )['posts'] ?? null, $older );
 $wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
 \SpacePress\Search\Index::reindexChanged();
 eq( 'and only once', $jobs(), array() );

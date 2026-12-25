@@ -82,17 +82,21 @@ export function layoutGuard(plan, file, runs, views) {
   }
 }
 
+/** `list` in `list.items[0]`. */
+const owner = (raw) => { const node = unwrap(raw); return /MemberExpression$/.test(node?.type ?? '') ? owner(node.object) : node?.name; };
 /** Whether a loop runs over a list that it doesn't make longer, or counts to a limit. */
 function ends(loop) {
   if (/^(While|DoWhile)/.test(loop.type)) return false;
-  const grows = (name) => { let found = false; walk(loop.body, (node) => { if (/CallExpression$/.test(node.type) && unwrap(node.callee.object)?.name === name && /^(push|unshift|splice|add|set)$/.test(node.callee.property?.name ?? '')) found = true; }); return found; };
+  // By a method of its own, or in a function that gets the whole list.
+  const grows = (name) => { let found = false; walk(loop.body, (node) => { if (/CallExpression$/.test(node.type) && ((owner(node.callee.object) === name && /^(push|unshift|splice|add|set)$/.test(node.callee.property?.name ?? '')) || (node.callee.type === 'Identifier' && node.arguments.some((item) => owner(item) === name)))) found = true; }); return found; };
   if (loop.type !== 'ForStatement') return ![...references(loop.right)].some(grows);
   const { test, update } = loop;
   const counter = update?.argument?.name ?? (update?.left?.name && update.right.type === 'NumericLiteral' && update.right.value > 0 ? update.left.name : undefined);
   if (!counter || !loop.init || !bound(loop.init.declarations?.[0]).has(counter) || test?.type !== 'BinaryExpression' || test.left.name !== counter) return false;
   if (!(/^(\+\+|\+=)$/.test(update.operator) ? /^<=?$/ : /^(--|-=)$/.test(update.operator) ? /^>=?$/ : /^$/).test(test.operator)) return false;
+  const fixed = new Set([counter, ...references(test.right)]);
   let kept = true;
-  walk(loop.body, (node) => { if ((node.type === 'AssignmentExpression' && bound(node.left).has(counter)) || (node.type === 'UpdateExpression' && node.argument.name === counter)) kept = false; });
+  walk(loop.body, (node) => { const to = node.type === 'AssignmentExpression' ? node.left : node.type === 'UpdateExpression' ? node.argument : undefined; if (to && [owner(to), ...bound(to)].some((name) => fixed.has(name))) kept = false; });
   return kept && ![...references(test.right)].some(grows);
 }
 

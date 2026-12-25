@@ -389,7 +389,7 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     }
     // The archive lies beside the folder, where a site that gets all of wp-content would serve it.
     let private = format!("{}/", crate::app_plugin::PRIVATE_DIR);
-    files.retain(|(rel, _)| !rel.starts_with(&private));
+    files.retain(|(rel, _)| !rel.starts_with(&private) && rel != crate::app_plugin::PRIVATE_MAP);
     let mut writer = zip::ZipWriter::new(std::fs::File::create(archive)?);
     for (rel, _) in files {
         writer
@@ -554,7 +554,7 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     if !built.schema.admin {
         remove_plugin(&plugins.join("spacepress-admin"))?;
     }
-    let (schema_php, app) = app_files(project, &migrations_dir(project, &built.layout), built)?;
+    let (schema_php, app) = app_files(project, &migrations_dir(project, &built.layout), built, Vec::new())?;
     let mut versions = serde_json::Map::new();
     for slug in generated {
         let directory = plugins.join(&slug);
@@ -1035,6 +1035,12 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     for h in built.hints.iter().chain(&agent_files) {
         eprintln!("hint: {h}");
+    }
+    if crate::app_plugin::guarded(&built.schema) {
+        let name = crate::app_plugin::app_slug(&built.schema.name);
+        eprintln!(
+            "hint: this app's rules run before its files, so PHP sends the files of public/ that pages don't load. When you deploy by hand, replace the folder {name}/ on the site and don't copy over it: old copies in its public/ would stay open. Its ZIP doesn't have these files"
+        );
     }
     let shown = out.strip_prefix(&project).unwrap_or(&out).display().to_string();
     let ledger = built.layout.migrations();

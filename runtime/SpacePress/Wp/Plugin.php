@@ -256,6 +256,7 @@ final class Plugin {
 		Facade::register( $this );
 		\SpacePress\Render\Cache::watch();
 		WordPressUrls::register( $this );
+		PublicFiles::close( $this );
 		AppRouter::register( $this );
 		ThemeStyles::register( $this );
 		SiteMeta::register( $this );

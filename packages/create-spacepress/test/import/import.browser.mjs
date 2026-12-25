@@ -297,6 +297,18 @@ test('files and pages behind a proxy open only for whom it lets in, and content 
     assert.equal((await ask(path, { cookie: 'pass=1; seed=broken' })).status, 500, path);
     for (const more of ['?a=1', '?rest_route=/', '?rest_route[]=1', '/', '.md']) assert.doesNotMatch((await ask(path + more)).body, /garden-secret/, path + more);
   }
+  // What a visitor sends never answers for the proxy: Next.js takes these names from the request first.
+  const spoofs = [{ 'x-middleware-next': '1' }, { 'x-middleware-rewrite': '/' }, { 'x-middleware-rewrite': `${url}/copies` }, { 'x-middleware-override-headers': 'cookie', 'x-middleware-request-cookie': 'pass=1' }, { 'x-middleware-set-cookie': 'pass=1; Path=/' }, { 'x-middleware-skip': '1' }, { 'x-matched-path': '/' }, { 'x-original-url': '/' }, { 'x-sp-navigate': '1' }, { 'set-cookie': 'pass=1' }, { location: '/' }, {}];
+  for (const headers of spoofs) for (const path of ['/copies', '/copies/plan.pdf']) {
+    const answer = await ask(path, headers);
+    assert.deepEqual([answer.status, answer.body, answer.headers.get('x-path')], [403, 'no copies', path], `${path} ${JSON.stringify(headers)}`);
+  }
+  for (const headers of spoofs) assert.doesNotMatch((await ask('/', headers)).body, /garden-secret/);
+  assert.match((await ask('/copies', pass)).body, /garden-secret page/);
+  assert.equal((await ask('/copies/plan.pdf', pass)).body, 'garden-secret copies');
+  // A file has one address. The matcher is about that one, and a folder's isn't its index.html's.
+  assert.deepEqual([(await ask('/docs/index.html')).status, (await ask('/docs/index.html', pass)).body], [401, '<p>garden-secret docs</p>']);
+  for (const path of ['/docs/', '/docs', '/docs/index.html/', '/docs//index.html', '/docs/%69ndex.html', '/index.php/docs/index.html', '/wp-content/uploads/c/docs/index.html', '/wp-content/uploads/sp/c/docs/index.html']) assert.doesNotMatch((await ask(path)).body, /garden-secret/, path);
   // Every file of the build, at the address a web server gives it.
   const built = (await readdir(join(project, 'sp/dist/wp-content'), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && /spacepress-app-/.test(entry.parentPath)).map((entry) => join(entry.parentPath, entry.name));
   const holds = [];
@@ -306,7 +318,7 @@ test('files and pages behind a proxy open only for whom it lets in, and content 
     const address = `/wp-content${file.slice(join(project, 'sp/dist/wp-content').length)}`;
     for (const headers of [{}, pass]) assert.doesNotMatch((await ask(address, headers)).body, /garden-secret/, address);
   }
-  assert.equal(holds.length, 2);
+  assert.equal(holds.length, 5);
   for (const [path, text] of [['/robots.txt', /Disallow: \/members/], ['/.well-known/security.txt', /garden@example/], ['/logo.svg', /<svg/]]) assert.match((await ask(path)).body, text);
   assert.equal((await ask('/members')).status, 401);
   assert.match((await ask('/members', pass)).body, /beds kept/);

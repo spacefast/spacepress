@@ -259,7 +259,7 @@ pub(crate) fn shippable_public_path(rel: &str) -> bool {
 
 /// Files browsers fetch for a page, by extension. An app whose rules can keep a visitor from an address
 /// (`crate::request_rules::guards`) still has these on the web server, and every other file is sent by PHP.
-const FOR_PAGES: &[&str] = &[
+pub(crate) const FOR_PAGES: &[&str] = &[
     "css",
     "js",
     "mjs",
@@ -279,6 +279,15 @@ const FOR_PAGES: &[&str] = &[
     "eot",
     "webmanifest",
 ];
+
+/// Added to [`PUBLIC_HTACCESS`] in a guarded app. Its `public/` has no other files, but one from an earlier build stays
+/// there when the plugin's folder is copied over the old one.
+pub(crate) fn guarded_htaccess() -> String {
+    format!(
+        "# app/proxy.ts and the config's rules run before any other file.\n<FilesMatch \"^(?!.*\\.(?i:{}|wasm)$)\">\n  Require all denied\n</FilesMatch>\n",
+        FOR_PAGES.join("|")
+    )
+}
 
 /// Whether a file by this name is one that pages load. `built` files came from the browser build, where WebAssembly
 /// is code like any script.

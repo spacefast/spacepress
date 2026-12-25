@@ -9670,6 +9670,9 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
         ("/members/My%20plan.pdf", ""),
         ("/%6dembers/My%20plan.pdf", ""),
         ("/members/index.html", ""),
+        ("/wp-content/uploads/c/members/plan.pdf", ""),
+        ("/wp-content/uploads/sp/c/members/plan.pdf", ""),
+        ("/members/plan.pdf", "X-Middleware-Next: 1"),
         ("/wp-content/plugins/spacepress-app-gate/public/members/plan.pdf", ""),
         ("/?pagename=members", ""),
         ("/?page_id={id}", ""),
@@ -9935,7 +9938,11 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
     for i in 0..archive.len() {
         let mut text = Vec::new();
         std::io::Read::read_to_end(&mut archive.by_index(i).unwrap(), &mut text).unwrap();
-        assert!(!text.windows(8).any(|part| part == b"on paper"), "entry {i} of the ZIP");
+        let name = archive.by_index(i).unwrap().name().unwrap().to_string();
+        assert!(
+            !text.windows(8).any(|part| part == b"on paper") && !name.ends_with("private-files.php"),
+            "{name} of the ZIP"
+        );
     }
 
     // An import would give such a file an address of its own.
@@ -9951,9 +9958,82 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
         !out.status.success() && errors.contains("sp/app/open/paper.pdf") && errors.contains("Put the file in public/"),
         "{errors}"
     );
+    std::fs::remove_file(project.join("sp/app/open/paper.pdf")).unwrap();
+    std::fs::copy(
+        root().join("tests/fixtures/proxy/sp/app/open/page.tsx"),
+        project.join("sp/app/open/page.tsx"),
+    )
+    .unwrap();
+    // A redirect or a rewrite before the files is enough, and a config without them leaves the web server its files.
     std::fs::remove_file(project.join("sp/app/proxy.ts")).unwrap();
+    let config = |rules: &str| {
+        std::fs::write(
+            project.join("spacepress.config.ts"),
+            format!(r#"import {{ defineConfig }} from "spacepress"; export default defineConfig({{ name: "gate", {rules} }});"#),
+        )
+        .unwrap();
+        build(&project);
+        let private = app.join("sp/app/files").exists();
+        assert_ne!(private, app.join("public/members/plan.pdf").is_file(), "{rules}");
+        private
+    };
+    assert!(config(
+        r#"redirects: [{ source: "/members/:path*", destination: "/open", permanent: false }]"#
+    ));
+    let seen = ask(
+        &project,
+        &serde_json::json!([["/members/plan.pdf", "", "GET"], ["/files/open.pdf", "", "GET"]]),
+    );
+    assert_eq!(seen["/members/plan.pdf"]["status"], 307);
+    assert_eq!(seen["/files/open.pdf"]["text"], "open paper");
+    assert!(config(
+        r#"rewrites: { beforeFiles: [{ source: "/m", destination: "/members" }] }"#
+    ));
+    assert!(!config(
+        r#"rewrites: { afterFiles: [{ source: "/m", destination: "/members" }] }, trailingSlash: false"#
+    ));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// The links to the last build's files go on the first request that reaches PHP, whoever answers it. What lies in a plugin folder that
+/// was copied over stays, as nobody can tell whose it is, so the build and the guide say to replace the folder.
+#[test]
+fn a_build_with_rules_closes_the_files_of_the_one_before() {
+    let project = fixture("proxy", "upgrade");
+    // Beside no page, so the web server gets a link to it while the app has no rules.
+    std::fs::create_dir(project.join("public/papers")).unwrap();
+    std::fs::write(project.join("public/papers/plan.pdf"), "a plan on paper").unwrap();
+    std::fs::write(project.join("public/papers/moved.pdf"), "a plan that moved").unwrap();
+    std::fs::write(
+        project.join("sp/lib/closed.ts"),
+        r"export const isClosed = (path: string) => /^\/(members|papers)(\/|$)/i.test(path);",
+    )
+    .unwrap();
     build(&project);
-    assert!(app.join("public/members/plan.pdf").is_file() && !app.join("sp/app/files").exists());
+    let after = project.join("after");
+    std::fs::rename(project.join("sp/dist"), &after).unwrap();
+    std::fs::remove_file(project.join("sp/app/proxy.ts")).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "gate" });"#,
+    )
+    .unwrap();
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/guarded_upgrade.php"))
+        .args([project.join("sp/dist/wp-content"), after.join("wp-content")])
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let seen: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}{}", String::from_utf8_lossy(&out.stderr)));
+    let look = |file: u16, link: bool, folder: u16| serde_json::json!({"file": file, "link": link, "folder": folder, "theirs": true, "logo": 200});
+    assert_eq!(seen["before"], look(200, true, 200));
+    assert_eq!(seen["first answer"], 418);
+    assert_eq!(seen["copied over"], look(307, false, 200));
+    assert_eq!(seen["replaced"], look(307, false, 404));
     let _ = std::fs::remove_dir_all(&project);
 }
 

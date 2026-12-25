@@ -567,6 +567,10 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     if let Some(rules) = &schema.requests {
         let _ = writeln!(out, "    'requests' => {},", php_json(rules));
     }
+    // The file types the web server still has by itself (`crate::app_plugin::stays_open`).
+    if crate::app_plugin::guarded(schema) {
+        let _ = writeln!(out, "    'guarded' => [{}],", php_strs(crate::assets::FOR_PAGES));
+    }
     if !schema.wordpress_urls {
         out.push_str("    'wordpressUrls' => false,\n");
     }

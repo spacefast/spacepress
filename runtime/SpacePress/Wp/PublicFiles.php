@@ -116,6 +116,80 @@ final class PublicFiles {
 		}
 	}
 
+	/**
+	 * Takes the document root's links to files that only PHP may send now, before a rule can answer the request: a
+	 * proxy that lets nobody in would keep `init` from ever running.
+	 */
+	public static function close( Plugin $plugin ): void {
+		if ( null !== $plugin->schema->guarded() && self::is_live_build() ) {
+			self::maybe_sync_symlinks( $plugin );
+			add_filter( 'site_status_tests', array( self::class, 'site_status_tests' ) );
+		}
+	}
+
+	/** @param array<string, array<string, mixed>> $tests */
+	public static function site_status_tests( array $tests ): array {
+		$tests['direct']['spacepress_public_files'] = array(
+			'label' => 'Files behind the app\'s rules',
+			'test'  => array( self::class, 'site_status' ),
+		);
+		return $tests;
+	}
+
+	/** Site Health: files that visitors reach past the app's rules, or that this copy of the plugin lacks. */
+	public static function site_status(): array {
+		$plugin  = Plugin::required();
+		$left    = self::left_behind( $plugin );
+		$lacking = ! is_file( $plugin->dir . '/' . self::PRIVATE_MAP );
+		$text    = match ( true ) {
+			array() !== $left => self::left_text( $plugin, $left ),
+			$lacking => self::ZIP_TEXT,
+			default => 'Files that pages don\'t load are sent only after the app\'s rules have run.',
+		};
+		return array(
+			'label'       => array() !== $left ? 'Old files are open to everyone' : ( $lacking ? 'Files of the app are missing' : 'The app\'s files are behind its rules' ),
+			'status'      => array() !== $left ? 'critical' : ( $lacking ? 'recommended' : 'good' ),
+			'badge'       => array(
+				'label' => 'SpacePress',
+				'color' => 'blue',
+			),
+			'description' => '<p>' . esc_html( $text ) . '</p>',
+			'actions'     => '',
+			'test'        => 'spacepress_public_files',
+		);
+	}
+
+	private const ZIP_TEXT = 'This copy of the app plugin lacks the files that only PHP sends, such as PDFs. Its ZIP leaves them out. Copy the plugin\'s folder from the build instead.';
+
+	/** @param list<string> $left */
+	private static function left_text( Plugin $plugin, array $left ): string {
+		return sprintf( '%d files in %s are from an earlier build, and the web server sends them without the app\'s rules: %s. Replace the plugin\'s folder with the one from the build instead of copying over it.', count( $left ), basename( $plugin->dir ) . '/public', implode( ', ', array_slice( $left, 0, 20 ) ) . ( count( $left ) > 20 ? ', …' : '' ) );
+	}
+
+	/**
+	 * Files in a loose plugin folder's `public/` that no build with rules puts there. They are the site owner's to
+	 * remove, since nothing tells ours from one they added.
+	 *
+	 * @return list<string>
+	 */
+	private static function left_behind( Plugin $plugin ): array {
+		$open = $plugin->schema->guarded();
+		$top  = $plugin->dir . '/public';
+		if ( null === $open || Runtime::managed() || ! is_dir( $top ) ) {
+			return array();
+		}
+		$left = array();
+		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $top, \FilesystemIterator::SKIP_DOTS ) ) as $file ) {
+			$rel  = strtr( substr( $file->getPathname(), strlen( $top ) + 1 ), '\\', '/' );
+			$type = strtolower( $file->getExtension() );
+			if ( '.htaccess' !== $file->getFilename() && ! in_array( $type, $open, true ) && ! ( 'wasm' === $type && self::is_generated_asset_path( $rel ) ) ) {
+				$left[] = $rel;
+			}
+		}
+		sort( $left );
+		return $left;
+	}
+
 	/** Whether the currently loaded build is live (not an inspect run or an unactivated managed candidate). */
 	private static function is_live_build(): bool {
 		if ( Runtime::inspecting() ) {
@@ -355,7 +429,7 @@ final class PublicFiles {
 		// No public files and no option recorded: nothing to link or clean up. The option is always
 		// written autoloaded, so its absence is known from the autoloaded options without a query
 		// (get_option() on a missing option costs a SELECT on every request without a persistent cache).
-		if ( self::manifest( $plugin ) === array() && ! array_key_exists( self::SYMLINKS_OPTION, wp_load_alloptions() ) ) {
+		if ( self::manifest( $plugin ) === array() && null === $plugin->schema->guarded() && ! array_key_exists( self::SYMLINKS_OPTION, wp_load_alloptions() ) ) {
 			return;
 		}
 		$root = self::document_root();
@@ -366,7 +440,7 @@ final class PublicFiles {
 		$source     = null !== $public_dir ? ( realpath( $public_dir ) ?: '' ) : ''; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$hash       = self::manifestHash( $plugin ) ?? '';
 		$routes     = self::routes_fingerprint( $plugin->schema );
-		$policy     = self::symlinks_policy();
+		$policy     = self::symlinks_policy( $plugin->schema );
 		$stored     = get_option( self::SYMLINKS_OPTION );
 		if ( is_array( $stored ) ) {
 			if ( ( $stored['root'] ?? null ) === $root
@@ -379,11 +453,18 @@ final class PublicFiles {
 			}
 		}
 		self::syncSymlinks( $plugin );
+		$left = self::left_behind( $plugin );
+		if ( array() !== $left ) {
+			error_log( 'SpacePress: ' . self::left_text( $plugin, $left ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads which files are open.
+		}
+		if ( null !== $plugin->schema->guarded() && ! is_file( $plugin->dir . '/' . self::PRIVATE_MAP ) ) {
+			error_log( 'SpacePress: ' . self::ZIP_TEXT ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads why files are missing.
+		}
 	}
 
-	/** Fingerprint of document-root symlink eligibility rules so runtime-only upgrades resync. */
-	private static function symlinks_policy(): string {
-		return 'v2:' . implode( ',', self::GENERATED_ASSET_DIRS );
+	/** Fingerprint of document-root symlink eligibility rules so runtime-only upgrades resync, and a changed rule or matcher. */
+	private static function symlinks_policy( \SpacePress\Schema $schema ): string {
+		return 'v3:' . implode( ',', self::GENERATED_ASSET_DIRS ) . ':' . ( array() === $schema->requests() ? '' : md5( (string) wp_json_encode( $schema->requests() ) ) );
 	}
 
 	/** Whether `$rel` lives under a generated frontend asset directory kept out of document-root symlinks. */
@@ -481,6 +562,7 @@ final class PublicFiles {
 		$prev_dirs     = is_array( $stored ) && is_array( $stored['dirs'] ?? null ) ? array_values( array_filter( $stored['dirs'], 'is_string' ) ) : array();
 		$prev_stale    = is_array( $stored ) && is_array( $stored['stale'] ?? null ) ? $stored['stale'] : array();
 		$prev_link_set = array_fill_keys( $prev_links, true );
+		$prev_source   = is_array( $stored ) && is_string( $stored['source'] ?? null ) ? strtr( $stored['source'], '\\', '/' ) : '';
 
 		$source_top = is_dir( $publicDir ) ? realpath( $publicDir ) : false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$manifest   = self::manifest_for_dir( $appDir ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -524,7 +606,11 @@ final class PublicFiles {
 		foreach ( $prev_links as $old ) {
 			if ( $prev_root !== $root || ! isset( $desired[ $old ] ) ) {
 				$path = $prev_root . '/' . $old;
-				if ( is_link( $path ) && ! @unlink( $path ) && is_link( $path ) ) {
+				$leads = strtr( (string) @readlink( $path ), '\\', '/' );
+				if ( '' === $leads || ! str_ends_with( $leads, "/public/$old" ) && ! ( '' !== $prev_source && str_starts_with( $leads, $prev_source . '/' ) ) ) {
+					continue; // Someone put another file or link there.
+				}
+				if ( ! @unlink( $path ) && is_link( $path ) ) {
 					error_log( "SpacePress: could not remove stale public symlink $path" );
 					if ( $prev_root === $root ) {
 						$pending_links[] = $old;
@@ -644,7 +730,7 @@ final class PublicFiles {
 					'source'  => $source_top ? $source_top : '',
 					'hash'    => $hash,
 					'routes'  => $routes,
-					'policy'  => self::symlinks_policy(),
+					'policy'  => self::symlinks_policy( $schema ),
 					'links'   => $recorded_links,
 					'dirs'    => $kept_dirs,
 					'stale'   => $stale,
@@ -811,7 +897,7 @@ final class PublicFiles {
 			$file          = self::private_path( $plugin, $hash );
 			clearstatcache( true, $file );
 			if ( ! is_file( $file ) || filesize( $file ) !== $size + strlen( self::PRIVATE_HEAD ) ) {
-				error_log( "SpacePress: public/$private isn't in this copy of the app plugin. Its ZIP leaves such files out: copy the plugin's folder instead" ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads why the file is missing.
+				error_log( "SpacePress: public/$private isn't whole in this copy of the app plugin. Copy the plugin's folder from the build again" ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads why the file is missing.
 				return null;
 			}
 			return array(
@@ -847,7 +933,8 @@ final class PublicFiles {
 	/** The private file at a path, by its path below `public/`, or null. */
 	private static function private_name( Plugin $plugin, string $path ): ?string {
 		$files = self::private_files( $plugin );
-		if ( array() === $files ) {
+		// A folder's address isn't its index.html's, as in Next.js: the rules are about the file's own name.
+		if ( array() === $files || str_ends_with( $path, '/' ) ) {
 			return null;
 		}
 		$rel = self::well_known_name( $path ) ?? self::relative_path( $path, $plugin->schema->reserved() );

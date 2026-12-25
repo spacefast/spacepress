@@ -2308,6 +2308,7 @@ fn register_proxy(
     };
     ext.schema.requests.get_or_insert_with(|| serde_json::json!({}))["proxy"] =
         serde_json::json!({ "run": "", "matcher": matcher });
+    ext.schema.guarded = true;
     ext.roots.push(Root {
         closure: run.clone(),
         slot: Slot::AppProxy,

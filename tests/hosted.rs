@@ -284,3 +284,139 @@ fn captured_ability_lock_types_hosted_calls() {
     assert!(refusal.message.contains("sp/abilities.json moved"), "{refusal:?}");
     assert!(!older.exists());
 }
+
+/// A host publishes each file in `publicFiles` by itself, before SpacePress runs. In an app with rules that run before
+/// its files those are only the ones pages load, and the others travel with the app's code, which a host keeps.
+#[test]
+fn files_behind_the_apps_rules_are_never_given_to_the_host_to_publish() {
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("app");
+    let config = |rules: &str| {
+        write(
+            &project,
+            "spacepress.config.ts",
+            &format!(
+                "import {{ defineConfig }} from 'spacepress'; export default defineConfig({{ name: 'gate', {rules} }});"
+            ),
+        )
+    };
+    config(
+        "redirects: [{ source: '/internal/:path*', missing: [{ type: 'host', value: 'intranet.example.com' }], destination: '/', permanent: false }]",
+    );
+    write(
+        &project,
+        "sp/app/page.tsx",
+        "export const access = 'anyone'; export default function Page() { return <p>front</p>; }",
+    );
+    for (path, text) in [
+        ("public/logo.svg", "<svg/>"),
+        ("public/internal/plan.pdf", "garden-secret paper"),
+        ("public/internal/My plan.PDF", "garden-secret paper two"),
+        ("public/docs/index.html", "garden-secret docs"),
+        ("public/.well-known/plan.json", "\"garden-secret known\""),
+        ("public/LICENSE", "garden-secret terms"),
+    ] {
+        write(&project, path, text);
+    }
+    let holds = |file: &Path| fs::read(file).unwrap().windows(13).any(|part| part == b"garden-secret");
+    let below = |root: &Path| -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path)
+                } else {
+                    found.push(path)
+                }
+            }
+        }
+        found
+    };
+    let capture = work.path().join("capture");
+    spacepress::bundle::sources(&project, &capture).unwrap();
+    let app: serde_json::Value =
+        serde_json::from_slice(&fs::read(capture.join(spacepress::bundle::APP_FILE)).unwrap()).unwrap();
+    assert_eq!(app["guarded"], true);
+    let private = [
+        "public/.well-known/plan.json",
+        "public/LICENSE",
+        "public/docs/index.html",
+        "public/internal/My plan.PDF",
+        "public/internal/plan.pdf",
+    ];
+    for file in private {
+        assert!(
+            app["binary"][file].is_string() && !capture.join(file).exists(),
+            "{file}"
+        );
+    }
+    assert!(capture.join("public/logo.svg").is_file());
+    assert!(!below(&capture.join("public")).iter().any(|file| holds(file)));
+
+    // The server builds the site from the capture alone, and names the addresses that PHP has to answer.
+    let built = work.path().join("built");
+    let manifest = spacepress::bundle::compile(&capture, &built, &capture, None).unwrap();
+    let plugin = built.join("plugins/spacepress-app-gate");
+    assert_eq!(
+        fs::read_dir(plugin.join("sp/app/files")).unwrap().count(),
+        private.len()
+    );
+    for file in below(&built) {
+        assert!(
+            !holds(&file) || file.starts_with(plugin.join("sp/app/files")),
+            "{file:?} holds a private file"
+        );
+    }
+    let paths: Vec<&str> = manifest["pagePaths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| path.as_str().unwrap())
+        .collect();
+    for file in private {
+        assert!(
+            paths.contains(&file.trim_start_matches("public")),
+            "{file} in {paths:?}"
+        );
+    }
+
+    // A file that lies beside the capture is one the host publishes.
+    let beside = work.path().join("beside");
+    fs::create_dir(&beside).unwrap();
+    for name in ["app.spacepress.json", "vendor.spacepress.json", "manifest.json"] {
+        fs::copy(capture.join(name), beside.join(name)).unwrap();
+    }
+    write(&beside, "public/internal/plan.pdf", "garden-secret paper");
+    let refusal = spacepress::bundle::compile(&beside, &work.path().join("no-1"), &beside, None).unwrap_err();
+    assert!(
+        refusal
+            .message
+            .contains("public/internal/plan.pdf is beside the capture"),
+        "{refusal:?}"
+    );
+
+    // A capture made before such rules were known doesn't say which files they are about.
+    let older = work.path().join("older");
+    fs::create_dir(&older).unwrap();
+    fs::copy(
+        capture.join("vendor.spacepress.json"),
+        older.join("vendor.spacepress.json"),
+    )
+    .unwrap();
+    reseal_app(&capture, &older, |app| {
+        app.as_object_mut().unwrap().remove("guarded");
+    });
+    let refusal = spacepress::bundle::compile(&older, &work.path().join("no-2"), &older, None).unwrap_err();
+    assert!(refusal.message.contains("Capture it again"), "{refusal:?}");
+
+    // Without such rules the host publishes them all, and the capture has no new field.
+    config("");
+    let open = work.path().join("open");
+    spacepress::bundle::sources(&project, &open).unwrap();
+    assert!(open.join("public/internal/plan.pdf").is_file());
+    let app: serde_json::Value =
+        serde_json::from_slice(&fs::read(open.join(spacepress::bundle::APP_FILE)).unwrap()).unwrap();
+    assert!(app.get("guarded").is_none());
+}

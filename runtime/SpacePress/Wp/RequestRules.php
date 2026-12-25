@@ -79,7 +79,7 @@ final class RequestRules {
 		// The web server's own copies of pages. A file has no address there.
 		$inner = NginxStatic::unwrapRewrittenPath( $path );
 		$path  = $inner ?? $path;
-		$path = self::plain( self::ascii( '' === $path ? '/' : $path ) );
+		$path  = self::plain( self::ascii( '' === $path ? '/' : $path ) );
 		if ( in_array( strtolower( rawurldecode( explode( '/', ltrim( $path, '/' ), 2 )[0] ) ), self::OWN, true ) ) {
 			return;
 		}

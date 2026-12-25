@@ -151,7 +151,7 @@ final class RegExp implements \Stringable {
 			self::$folded_bytes = 0;
 		}
 		self::$folded_bytes += $size;
-		self::$folded[ $s ] = array( $capitals, $here, $there );
+		self::$folded[ $s ]  = array( $capitals, $here, $there );
 		return self::$folded[ $s ];
 	}
 

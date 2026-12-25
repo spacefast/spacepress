@@ -192,7 +192,7 @@ final class Trees {
 	 * @param list<string> $open the file types that stay
 	 * @return int how many files
 	 */
-	public static function hide( string $root, string $public, string $name, array $open ): int {
+	public static function hide( string $root, string $public, string $name, array $open ): int { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.publicFound -- As in mirror().
 		$count = 0;
 		foreach ( glob( "$public/app/*", GLOB_ONLYDIR ) ?: array() as $tree ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- glob() can fail.
 			$id  = basename( $tree );

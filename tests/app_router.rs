@@ -7291,6 +7291,10 @@ fn a_page_that_never_changes_is_prebuilt() {
     let page =
         |imports: &str, body: &str| format!("{imports}export default function P() {{ return <p>{body}</p>; }}\n");
     let saved = [
+        (
+            "framed/note",
+            "export const editable = false;\nexport default function P() { return <p>Hello</p>; }\n".into(),
+        ),
         ("card", page("import { Card } from \"../../components/ui\";\n", "<Card title=\"One\" />")),
         ("list", page("import { plans } from \"../../components/ui\";\n", "{plans.map((plan) => <b>{plan.name}</b>)}")),
         ("shared", page("import { firstPlan } from \"../../components/ui\";\n", "{firstPlan()}")),
@@ -7339,6 +7343,21 @@ fn a_page_that_never_changes_is_prebuilt() {
             "import { Slogan } from \"../../components/slogan\";\nexport const editable = true;\nexport default function P() { return <div><p>Own text</p><Slogan /></div>; }\n".into(),
         ),
         ("slogan", page("import { Slogan } from \"../../components/slogan\";\n", "<Slogan />")),
+        (
+            "banner",
+            page("import { banner } from \"../../lib/settings\";\n", "{banner ?? \"Closed\"}"),
+        ),
+        (
+            "stock",
+            "import { connectors } from \"spacepress\";\nexport default async function P() { return <p>{JSON.stringify(await connectors.call(\"inventory\", \"availability\"))}</p>; }\n".into(),
+        ),
+        (
+            "alias",
+            "export default function P() { const make = Intl.DateTimeFormat; return <p>{String(make(\"en\", { second: \"numeric\" }).format())}</p>; }\n".into(),
+        ),
+        // The second page to use the object finds it already built for the first.
+        ("held", page("import { clock } from \"../../lib/clock\";\n", "{clock.read()}")),
+        ("heldtoo", page("import { clock } from \"../../lib/clock\";\n", "{clock.read()}")),
         ("below/fixed", page("import { Card } from \"../../../components/ui\";\n", "<Card title=\"Below\" />")),
     ];
     let mut files: Vec<(String, String)> = vec![
@@ -7363,10 +7382,22 @@ fn a_page_that_never_changes_is_prebuilt() {
             "\"use client\";\nimport { useState } from \"react\";\nexport function Counter({ start }: { start: number }) { const [n, setN] = useState(start); return <button onClick={() => setN(n + 1)}>{n}</button>; }\n".into(),
         ),
         (
+            "sp/lib/settings.ts".into(),
+            "import { env } from \"spacepress\";\nexport const banner = env(\"PROMO_BANNER\");\n".into(),
+        ),
+        (
+            "sp/lib/clock.ts".into(),
+            "import { year } from \"../components/varies\";\nexport const clock = { year, read() { return this.year(); } };\n".into(),
+        ),
+        (
             "sp/components/slogan.tsx".into(),
             "export const editable = true;\nexport function Slogan() { return <b>Shared text</b>; }\n".into(),
         ),
         ("sp/app/written/page.md".into(), "# Written\n\nText.\n".into()),
+        (
+            "sp/app/framed/layout.tsx".into(),
+            "import type { LayoutProps } from \"spacepress/app\";\nexport default function L(props: LayoutProps) { return <main>{props.children}</main>; }\n".into(),
+        ),
         (
             "sp/app/below/layout.tsx".into(),
             "import type { LayoutProps } from \"spacepress/app\";\nimport { Footer } from \"../../components/varies\";\nexport default function L({ children }: LayoutProps) { return <div>{children}<Footer /></div>; }\n".into(),
@@ -7567,7 +7598,14 @@ fn page_caches_drop_what_a_write_changed() {
     assert_eq!(seen["late cookie"]["cookie"], "fixture_footer=1", "{seen}");
     assert_eq!(seen["late cookie"]["line"], "About this shop", "{seen}");
     assert_eq!(seen["authorization"]["cache"], private, "{seen}");
-    assert_eq!(seen["literal prebuild"]["paths"], json!(["/about"]), "{seen}");
+    let mut paths = seen["literal prebuild"]["paths"].as_array().unwrap().clone();
+    paths.sort_by_key(|path| path.to_string());
+    assert_eq!(paths, [json!("/about"), json!("/label"), json!("/stamp")], "{seen}");
+    assert_eq!(seen["literal prebuild"]["label"]["prebuilt"], "1", "{seen}");
+    assert_eq!(seen["literal prebuild"]["label"]["line"], "A saved label", "{seen}");
+    // Its text comes from today's date, which the render reports, so it is never stored.
+    assert_eq!(seen["literal prebuild"]["stamp"]["status"], 200, "{seen}");
+    assert_eq!(seen["literal prebuild"]["stamp"]["prebuilt"], json!(null), "{seen}");
     assert_eq!(seen["literal prebuild"]["before"], json!(null), "{seen}");
     assert_eq!(seen["literal prebuild"]["after"]["prebuilt"], "1", "{seen}");
     assert_eq!(seen["literal prebuild"]["after"]["line"], "About this shop", "{seen}");

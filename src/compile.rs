@@ -2325,8 +2325,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 matches!(slot, Some(Slot::AppPage { file }) if file == "layout.tsx" || file.ends_with("/layout.tsx")),
             ) {
                 self.route_effects.literal_markup.insert(name.to_string());
-            }
-            if matches!(slot, Some(Slot::AppPage { .. } | Slot::AppMetadata { .. })) && reads_visitor(&f) {
+            } else if matches!(slot, Some(Slot::AppPage { .. } | Slot::AppMetadata { .. })) && reads_visitor(&f) {
                 self.route_varies();
             }
         }
@@ -6004,6 +6003,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if reserved_env_name(name) {
                     return reserved_env_error(span, name);
                 }
+                self.route_varies();
                 self.uses("env", name.to_string(), span);
                 Ok(Out::atom(
                     format!("\\SpacePress\\Env::get({})", php_str(name)),
@@ -8141,10 +8141,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ("Math", "LOG10E") => Ok(Out::atom("M_LOG10E", Ty::Num)),
                 ("Math", "SQRT1_2") => Ok(Out::atom("M_SQRT1_2", Ty::Num)),
                 ("Math", "SQRT2") => Ok(Out::atom("M_SQRT2", Ty::Num)),
-                ("Intl", name) if crate::types::IntlKind::from_name(name).is_some() => Ok(Out::atom(
-                    format!("\\SpacePress\\JsConstructor::of({})", php_str(&format!("Intl.{name}"))),
-                    Ty::Dynamic,
-                )),
+                ("Intl", name) if crate::types::IntlKind::from_name(name).is_some() => {
+                    if name == "DateTimeFormat" {
+                        self.route_varies(); // Whoever holds it can format the current time.
+                    }
+                    Ok(Out::atom(
+                        format!("\\SpacePress\\JsConstructor::of({})", php_str(&format!("Intl.{name}"))),
+                        Ty::Dynamic,
+                    ))
+                }
                 ("Number", "MAX_SAFE_INTEGER") => Ok(Out::atom("9007199254740991", Ty::Num)),
                 ("Number", "MIN_SAFE_INTEGER") => Ok(Out::atom("-9007199254740991", Ty::Num)),
                 ("Number", "isFinite") => Ok(number_is_finite_function()),
@@ -11072,6 +11077,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 v.php
             }
         };
+        self.route_varies();
         self.uses("connectors", &cap, span);
         if !queued {
             return Ok(self.sync_promise(

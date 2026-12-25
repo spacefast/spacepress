@@ -137,6 +137,7 @@ pub(super) fn build(
             })
         {
             route.prerender = true;
+            route.chosen = true;
         }
         if paged
             && search

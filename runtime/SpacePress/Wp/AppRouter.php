@@ -1306,7 +1306,7 @@ final class AppRouter {
 						}
 					}
 					return \SpacePress\Db::withReadMemo(
-						fn (): array => Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) )
+						fn (): array => Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => \SpacePress\Render\Prebuilt::choose( ! empty( $route['chosen'] ), fn (): array => $this->render( $page, $layouts, $props ) ), $props->p['search'] ?? null, $page['search'] ?? array() ) )
 					);
 				},
 				$reads,

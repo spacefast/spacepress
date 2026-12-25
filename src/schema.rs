@@ -1420,6 +1420,9 @@ pub struct AppRoute {
     pub preloads: Vec<crate::assets::FontPreload>,
     /// The page is prebuilt: its file says `prerender = true`, or the config says `output: "static"`.
     pub prerender: bool,
+    /// The compiler chose to prebuild it: its code doesn't ask. Such a page is stored only when its
+    /// render read nothing that can differ next time (`Prebuilt::choose()`).
+    pub chosen: bool,
     pub plan: Option<RoutePlan>,
     /// The kind whose `url` this page serves (spec §2.7), with each pattern placeholder's folder
     /// parameter: the page receives that kind's `item`, and a missing one is a 404.

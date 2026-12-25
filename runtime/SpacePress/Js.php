@@ -2789,6 +2789,14 @@ final class Js {
 
 	private static ?int $instant = null;
 
+	/** @var ?\Closure(string): void Told of each read whose answer can differ next time, while a page the compiler chose is prerendered. */
+	public static ?\Closure $varying = null;
+
+	/** This render reads $what, which can answer differently the next time. */
+	public static function vary( string $what ): void {
+		null === self::$varying || ( self::$varying )( $what );
+	}
+
 	/**
 	 * Run $fn with now() fixed to one instant (the current one, unless already inside an instant).
 	 * A write runs its defaults, onUpdate values and draft dates inside one, so every `now` of a
@@ -2865,6 +2873,7 @@ final class Js {
 	 * instants" deterministic. Inside atInstant() it is that one instant.
 	 */
 	public static function now(): int {
+		self::vary( 'the current time' );
 		if ( null !== self::$instant ) {
 			return self::$instant;
 		}
@@ -2963,6 +2972,7 @@ final class Js {
 	}
 
 	public static function random(): float {
+		self::vary( 'a random value' );
 		return random_int( 0, ( 1 << 53 ) - 1 ) / 9007199254740992.0;
 	}
 

@@ -1206,7 +1206,16 @@ password stay private, and so does a page whose plugin defines `DONOTCACHEPAGE`.
 
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 
-SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. It prebuilds a page by itself when the page has a fixed path and its output can't change until the next build. The page can use components, props, constants and client components. It stays rendered on request when the page, a layout or anything they call reads WordPress data, the visitor, the current time, a random value or an environment variable, or shows a form or text that the editor can change. A `page.md` stays a WordPress page. Apps with a WooCommerce store, locale routing, or compiled WordPress hooks prebuild only the pages that ask for it. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.
+SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. With `output: "server"`, it also prebuilds a page by itself when the page has a fixed path and every visitor gets the same output. The page can use components, props, constants and client components.
+
+A page stays rendered on request when the page, a layout or anything they call:
+
+- reads WordPress data, the visitor, the current time, a random value, an environment variable or an outside service
+- shows a form, or text that the editor can change
+
+A `page.md` stays a WordPress page. Apps with a WooCommerce store, locale routing, or compiled WordPress hooks prebuild only the pages that ask for it. Dates and numbers formatted without a time zone or locale use the server's settings, so name both on a prebuilt page.
+
+Set `export const prerender = false` to render a page on request. Set `export const prerender = true` to prebuild an eligible page explicitly.
 
 On WordPress, Action Scheduler runs `sp_prebuild` in the background. When
 a write invalidates a prebuilt page, WordPress renders it on request until

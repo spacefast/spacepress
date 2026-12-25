@@ -378,6 +378,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: true,
+            chosen: false,
             plan: Some(RoutePlan {
                 class: CacheClass::Immutable,
                 window: 300,
@@ -399,6 +400,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: false,
+            chosen: false,
             plan: Some(RoutePlan {
                 class: CacheClass::RequestPrivate,
                 window: 0,

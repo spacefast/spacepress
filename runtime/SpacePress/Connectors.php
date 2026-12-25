@@ -158,6 +158,7 @@ final class Connectors {
 
 	private static function invoke( string $role, string $tool, array $args, array $context ): mixed {
 		self::require_connected();
+		Js::vary( 'a connector' );
 
 		return apply_filters( 'sp_connectors_call', null, $role, $tool, $args, $context );
 	}

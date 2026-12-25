@@ -1426,6 +1426,7 @@ pub(super) fn register(
                 && files.get(&r.file).map_or(output == Output::Static, |f| {
                     f.prerender.unwrap_or(output == Output::Static)
                 }),
+            chosen: false,
             styles,
             preloads,
             id: ids.get(&r.file).map(|(id, _)| id.clone()).unwrap_or_else(|| r.id()),

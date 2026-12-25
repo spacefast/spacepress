@@ -155,8 +155,7 @@ final class Markup {
 			'in_extract'   => false,
 		);
 		try {
-			// The blocks inside this one are rendered already, so nobody could tell them what is around them.
-			$rendered = \SpacePress\Islands::around( null, static fn (): string => Html::child( Html::component( \Closure::fromCallable( $renderer ), $props ) ) );
+			$rendered = Html::child( Html::component( \Closure::fromCallable( $renderer ), $props ) );
 		} finally {
 			array_pop( self::$component_stack );
 		}

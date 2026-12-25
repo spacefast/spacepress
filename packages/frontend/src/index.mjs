@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
-import { drawIslands, pageModules, published, startChild } from './draw.mjs';
+import { drawPages, pageModules, published, startChild } from './draw.mjs';
 import { commonjsPackages, loadedFiles, projectAlias, projectNames, reactApp, reactTypes, sassFolders } from './project-names.mjs';
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
@@ -693,8 +693,9 @@ function quietFocus(el) {
 }
 
 // React draws a second time when a drawing fails, and also reports the first error. The boundary below has told that one.
+// It reports a part that the build left to the browser too, which is no error.
 const caught = new WeakSet();
-const options = { onRecoverableError(error) { if (!caught.has(error?.cause)) report(error); } };
+const options = { onRecoverableError(error) { if (!caught.has(error?.cause) && error?.digest !== "spacepress") report(error); } };
 function report(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
 
 // Each island used to be its own root. One that throws must still leave the others on the page, and
@@ -744,7 +745,9 @@ function writeFields(el, { shape, changed, active, range }) {
   }
 }
 
-const newGuest = (el) => ({ el, key: "sp-" + ++guestCount, drawn: el.dataset.spSsr === "1", taken: false, active: null, typed: null, focus: null });
+// The build drew this for a page that has just been opened. After a move, the components around it have gone on since.
+const stale = (el) => Boolean(hostOf(el)) && !original.has(el);
+const newGuest = (el) => ({ el, key: "sp-" + ++guestCount, drawn: el.dataset.spSsr === "1" && !stale(el), taken: false, active: null, typed: null, focus: null });
 
 function guestRoot(host, el) {
   const guest = newGuest(el);
@@ -1167,8 +1170,24 @@ function builtAssets(root, manifest, assets) {
   };
 }
 
+// `new URL('./file', import.meta.url)`: the bundle has such a file under a name of its own.
+function builtUrls(root, manifest) {
+  return {
+    name: 'spacepress:built-urls',
+    enforce: 'pre',
+    transform(code, id) {
+      if (id.includes('/node_modules/') || !/\bimport\.meta\.url\b/.test(code)) return null;
+      const out = code.replace(/(\bnew\s+URL\(\s*)(["'])([^"']+)\2(\s*,\s*import\.meta\.url)/g, (all, start, quote, name, end) => {
+        const file = manifest[normalizePath(path.relative(root, path.resolve(path.dirname(id.split('?')[0]), name)))]?.file;
+        return file ? `${start}${JSON.stringify(`./${file}`)}${end}` : all;
+      });
+      return out === code ? null : { code: out, map: null };
+    },
+  };
+}
+
 /** For a project written by hand: each island's fixed props, in this process. */
-async function renderStaticSsr(root, islands, { manifest, assets, shared, logLevel }) {
+async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
   const ssrByNamespace = new Map();
@@ -1194,7 +1213,7 @@ async function renderStaticSsr(root, islands, { manifest, assets, shared, logLev
     envPrefix: 'PUBLIC_',
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' } },
-    css: cssModules(root, shared),
+    css: cssModules(root),
     // The SSR plugin below resolves React to Node's instance in the project.
     resolve: frontendResolve(root, { react: false }),
     ssr: {
@@ -1273,18 +1292,17 @@ async function renderStaticSsr(root, islands, { manifest, assets, shared, logLev
   return ssrByNamespace;
 }
 
-/** For an imported app: what its own pages give each island, drawn in processes of their own. */
-async function renderPages(root, islands, { appDir, manifest, assets, shared, pages, sitemaps, logLevel }) {
-  const run = pages ?? [];
+/** For an imported app: what its own pages show, drawn in processes of their own. */
+async function drawApp(root, islands, options) {
   // A project's .env can ask for development. Visitors never get what React says to a developer.
   const mode = process.env.NODE_ENV;
   process.env.NODE_ENV = 'production';
-  try { return await drawPages(root, islands, run, { appDir, manifest, assets, shared, sitemaps, logLevel }); } finally { if (mode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = mode; }
+  try { return await drawAppPages(root, islands, options); } finally { if (mode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = mode; }
 }
 
-async function drawPages(root, islands, run, { appDir, manifest, assets, shared, sitemaps, logLevel }) {
-  const none = { html: new Map(), redraw: new Map(), query: new Map(), modules: new Set() };
-  if (!run.length && !islands.some((island) => island.ssrCases?.length)) return none;
+async function drawAppPages(root, islands, { appDir, manifest, assets, shared, pages, sitemaps, logLevel }) {
+  const none = { drawings: {}, modules: new Set() };
+  if (!pages?.length) return none;
   const req = projectRequire(root);
   try {
     for (const name of ['react', 'react-dom/server']) req.resolve(name);
@@ -1293,7 +1311,7 @@ async function drawPages(root, islands, run, { appDir, manifest, assets, shared,
   }
   const resolve = frontendResolve(root, { react: false });
   const ownApp = resolve.alias.find(({ find }) => find.test('spacepress/app'));
-  const linkModule = run.length ? ownApp?.replacement ?? req.resolve('spacepress/app') : undefined;
+  const linkModule = ownApp?.replacement ?? req.resolve('spacepress/app');
   const modules = new Set();
   const server = await createServer({
     root,
@@ -1308,7 +1326,7 @@ async function drawPages(root, islands, run, { appDir, manifest, assets, shared,
     oxc: { jsx: { runtime: 'automatic', development: false }, ...reactTypes() },
     css: cssModules(root, shared),
     // The SSR plugin below resolves React to Node's instance in the project.
-    resolve: run.length ? { ...resolve, alias: resolve.alias.filter((item) => item !== ownApp) } : resolve,
+    resolve: { ...resolve, alias: resolve.alias.filter((item) => item !== ownApp) },
     ssr: {
       external: ['react', 'react-dom'],
       // A linked spacepress package can live outside the project's React dependency tree.
@@ -1319,7 +1337,8 @@ async function drawPages(root, islands, run, { appDir, manifest, assets, shared,
       projectNames(root, appDir),
       reactJsx(),
       builtAssets(root, manifest, assets),
-      ...(run.length ? [pageModules(linkModule)] : []),
+      builtUrls(root, manifest),
+      pageModules(linkModule),
       // This server reads a file only to run it, so these are the parts whose HTML was drawn.
       { name: 'spacepress:drawn-modules', transform(_code, id) { modules.add(id); } },
       {
@@ -1341,7 +1360,7 @@ async function drawPages(root, islands, run, { appDir, manifest, assets, shared,
     server: { middlewareMode: true, hmr: false, watch: null },
   });
   try {
-    const drawn = await drawIslands({ server, root, env: drawingEnv(), islands, pages: run, sitemaps, unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
+    const drawn = await drawPages({ server, root, env: drawingEnv(), islands, pages, sitemaps, built: new Set(Object.values(manifest).flatMap(({ file, assets: more = [] }) => [file, ...more]).map((file) => `/${islandDirectory}/${file}`)), unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
     if (drawn.failed && process.env.SP_REQUIRE_HTML === '1') throw new Error('Some components are missing from the first HTML, and SP_REQUIRE_HTML=1 asks for all of them. The messages above name each one.');
     return { ...drawn, modules };
   } finally {
@@ -1553,14 +1572,18 @@ const frontendLeftovers = ['.frontend-'];
  * `<dir>/_generated/react-islands.json`.
  */
 export async function buildReactIslands({ root = process.cwd(), dir, islands = [], styles, pages, sitemaps, logLevel = 'warn' } = {}) {
-  const shared = styles ?? {};
+  // Only an imported app has its stylesheets in the order its framework gave them. A project written by hand gets Vite's.
+  const app = Boolean(reactApp());
+  const shared = app && styles || {};
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const header = '{"generatedBy":"spacepress-frontend","islands":';
+  // What was drawn for an imported app's pages.
+  let drawings;
   return withGeneratedLock(root, appDir, islandDirectory, ({ publicDir, generated }) => publishStaged({
     appDir, publicDir, generated, directory: islandDirectory, metadataName: 'react-islands.json',
     owns: (text) => text.startsWith(header),
-    serialize: (result) => `${header}${JSON.stringify(result)}}\n`,
+    serialize: (result) => `${header}${JSON.stringify(result)}${drawings ? `,"drawings":${JSON.stringify(drawings)}` : ''}}\n`,
     kind: 'React island', label: 'React islands build',
     async produce(output, staging) {
       const entryDir = path.join(staging, 'entries');
@@ -1597,9 +1620,9 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       // Drawing takes private variables out of process.env, which a bundle build may need. So the two
       // take turns, and so do builds that run at once.
       const turn = islandBuilds.then(async () => {
-        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets), order.plugin], appDir, shared, groups: order.name, logLevel });
-        return [built, reactApp() ? await renderPages(root, islands, { appDir, manifest: built, assets, shared, pages, sitemaps, logLevel })
-          : { html: await renderStaticSsr(root, islands, { manifest: built, assets, shared, logLevel }), redraw: new Map(), query: new Map(), modules: new Set() }];
+        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets), app && order.plugin], appDir, shared, groups: app ? order.name : undefined, logLevel });
+        return [built, app ? await drawApp(root, islands, { appDir, manifest: built, assets, shared, pages, sitemaps, logLevel })
+          : { html: await renderStaticSsr(root, islands, { manifest: built, assets, logLevel }) }];
       });
       islandBuilds = turn.catch(() => {});
       const [manifest, drawn] = await turn;
@@ -1615,28 +1638,24 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       for (const [index, island] of islands.entries()) {
         const [clientMeta, blockMeta] = metadata[index];
         launchers.push(clientMeta.launcher);
-        const linked = order.of(normalizePath(path.resolve(root, islandEntries.get(island.namespace).clientRel)), drawn.modules);
         const entry = {
           source: normalizePath(island.source),
           scripts: clientMeta.scripts,
-          // The page links the stylesheets, in its own order.
-          links: clientMeta.links.filter(({ rel }) => rel !== 'stylesheet'),
-          styles: linked,
+          // The page of an imported app links the stylesheets, in its own order.
+          links: app ? clientMeta.links.filter(({ rel }) => rel !== 'stylesheet') : clientMeta.links,
+          ...(app ? { styles: order.of(normalizePath(path.resolve(root, islandEntries.get(island.namespace).clientRel)), drawn.modules) } : {}),
         };
         if (blockMeta) {
           launchers.push(blockMeta.launcher);
           entry.blockScripts = blockMeta.scripts;
           entry.blockLinks = blockMeta.links;
         }
-        const ssr = drawn.html.get(island.namespace);
+        const ssr = drawn.html?.get(island.namespace);
         if (ssr) entry.ssr = ssr;
-        const redraw = drawn.redraw.get(island.namespace);
-        if (redraw) entry.redraw = redraw;
-        const query = drawn.query.get(island.namespace);
-        if (query) entry.query = query;
         if (island.loading) entry.loading = island.loading;
         result[island.namespace] = entry;
       }
+      ({ drawings } = drawn);
       return { result, immutableFiles: collectImmutableFiles(manifest, launchers) };
     },
   }));

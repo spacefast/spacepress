@@ -606,6 +606,7 @@ pub(crate) fn build_with_options(
         react_island_by_component.insert(component, namespace.clone());
         let mut entry = program
             .react_islands_manifest
+            .islands
             .get(&namespace)
             .cloned()
             .unwrap_or_default();
@@ -615,6 +616,7 @@ pub(crate) fn build_with_options(
         entry.router = router;
         schema.react_islands.insert(namespace, entry);
     }
+    schema.drawings.clone_from(&program.react_islands_manifest.drawings);
     // Components content may use as blocks, with their props as the block's attributes.
     let mut block_closures: std::collections::HashMap<(u32, u32, u32), String> = std::collections::HashMap::new();
     for BlockRoot {

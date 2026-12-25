@@ -855,6 +855,8 @@ pub struct Schema {
     pub islands: IndexMap<String, Island>,
     /// Tier 3 `"use client"` React 19 islands bundled via `@spacepress/frontend`: namespace → manifest.
     pub react_islands: IndexMap<String, ReactIsland>,
+    /// What the browser build drew for an imported app's pages, by the digest of a page's islands.
+    pub drawings: std::collections::BTreeMap<String, Drawing>,
     /// Components content may use as blocks (`export const blocks` in a component file).
     pub blocks: Vec<crate::content_blocks::Block>,
     /// Imported stylesheets and static assets (`crate::assets`), by output file name below
@@ -983,6 +985,7 @@ impl Default for Schema {
             app: None,
             islands: IndexMap::new(),
             react_islands: IndexMap::new(),
+            drawings: Default::default(),
             blocks: Vec::new(),
             assets: IndexMap::new(),
             assets_meta: IndexMap::new(),
@@ -1444,10 +1447,10 @@ pub struct AppRoute {
     pub editable_tsx: bool,
 }
 
-/// A drawing of an island (`ReactIsland::ssr`) longer than this is a file of the app plugin.
+/// HTML in a [`Drawing`] longer than this is a file of its own, as many pages have the same header.
 const INLINE_DRAWING: usize = 1024;
 
-/// How `schema.php` holds a drawing, and the file's name when it has one.
+/// How a drawing's file holds one island's HTML, and the name of the HTML's own file when it has one.
 pub fn drawing(html: &str) -> (String, Option<String>) {
     if html.len() <= INLINE_DRAWING {
         return (html.to_string(), None);
@@ -1675,6 +1678,16 @@ pub struct ReactIslandLink {
     pub href: String,
 }
 
+/// The first HTML of one page's React islands, in the page's order.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Drawing {
+    /// Nothing for one that waits for the browser.
+    pub html: Vec<Option<String>>,
+    /// The first one that the browser draws again, with all after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redraw: Option<usize>,
+}
+
 /// A bundled Tier 3 `"use client"` React 19 island (built through `@spacepress/frontend`).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1700,12 +1713,6 @@ pub struct ReactIsland {
     /// Build-time `renderToString` SSR HTML keyed by canonical props digest (`16 hex`).
     #[serde(default)]
     pub ssr: std::collections::BTreeMap<String, String>,
-    /// Keys of `ssr` whose HTML the browser draws again instead of adopting it.
-    #[serde(default)]
-    pub redraw: Vec<String>,
-    /// Keys of `ssr` whose HTML holds only for an address without a query.
-    #[serde(default)]
-    pub query: Vec<String>,
     /// Optional loading policy (`"eager"`, `"visible"`, `"idle"`, or `"media:<query>"`).
     #[serde(default)]
     pub loading: Option<String>,

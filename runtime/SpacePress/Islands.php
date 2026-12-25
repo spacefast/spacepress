@@ -25,28 +25,11 @@ final class Islands {
 	private static array $react_links = array();
 
 	/**
-	 * The islands around what is being rendered, from the outside in, each as its namespace and props. Null when nobody
-	 * can say: only a page's own render starts outside of every island ({@see around()}).
+	 * The React islands of the page being rendered, as {@see whole()} needs them. Null outside of an imported app's page.
 	 *
-	 * @var ?list<string>
+	 * @var ?array{nonce: string, met: int, islands: list<array{name: string, open: string, close: string, draw: \Closure(string, string, bool): ?string}>}
 	 */
-	private static ?array $around = null;
-
-	/**
-	 * Renders with these islands around it. Content that is rendered before its place on the page is known, such as a
-	 * block inside another block, says null.
-	 *
-	 * @param ?list<string> $around
-	 */
-	public static function around( ?array $around, \Closure $render ): mixed {
-		$was          = self::$around;
-		self::$around = $around;
-		try {
-			return $render();
-		} finally {
-			self::$around = $was;
-		}
-	}
+	private static ?array $page = null;
 
 	/** Resets per-request island tracking (used by tests). */
 	public static function reset(): void {
@@ -54,7 +37,7 @@ final class Islands {
 		self::$used_react  = array();
 		self::$react_links = array();
 		self::$client_used = false;
-		self::$around      = null;
+		self::$page        = null;
 	}
 
 	/**
@@ -73,6 +56,9 @@ final class Islands {
 	/** Records that this request needs a Tier 3 React 19 island's frontend hydration bundle. */
 	public static function useReactIsland( string $namespace ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches existing camelCase public API and context() parameter name.
 		self::$used_react[ $namespace ] = true;
+		if ( null !== self::$page ) {
+			++self::$page['met'];
+		}
 		// It moves between pages with the WordPress router (client/router.js), as `<Link>` does.
 		if ( true === ( Wp\Runtime::plugin()?->schema->reactIslands()[ $namespace ]['router'] ?? null ) ) {
 			Render\Navigation::used();
@@ -175,29 +161,132 @@ final class Islands {
 	}
 
 	/**
-	 * The build's HTML for these props. A project written by hand has it by {@see reactSsrKey()}. An imported app
-	 * has it by the props in their own order (`packages/frontend/src/draw.mjs`): for any place, for these islands
-	 * around it when it reads a context from them, and for any address or for this one.
-	 *
-	 * @param array<string, string> $drawings
-	 * @return array{0: string, 1: ?string} its key, and the HTML
+	 * Renders an app page and gives its React islands the HTML the build drew. One island can change what another shows
+	 * through a context, a variable or a package, so the build drew them together (`packages/frontend/src/draw.mjs`).
+	 * Only a page with the same islands, props, order and places gets that HTML, and otherwise none of them does. What
+	 * the page has is known at its end: until then each island stands between two marks.
 	 */
-	private static function drawn( array $drawings, array $props, string $json, bool $has_children ): array {
-		$digest = static fn ( string $text ): string => substr( hash( 'sha256', $text ), 0, 16 );
-		$own    = $digest( ( $has_children ? '1=' : '0=' ) . $json );
-		$places = null === self::$around ? array( $own ) : array( $own, $own . '~' . $digest( implode( '', self::$around ) ) );
-		$at     = '@' . ( Wp\AppRouter::current() ?? '' );
-		foreach ( array( self::reactSsrKey( $props, $has_children ), ...$places ) as $key ) {
-			foreach ( array( $key, $key . $at ) as $found ) {
-				if ( isset( $drawings[ $found ] ) ) {
-					return array( $found, self::drawing( $drawings[ $found ] ) );
-				}
-			}
+	public static function whole( \Closure $render ): string {
+		$drawings = Wp\Runtime::plugin()?->schema->drawings();
+		if ( null === $drawings ) {
+			return $render();
 		}
-		return array( '', null );
+		$was        = self::$page;
+		self::$page = array(
+			'nonce'   => bin2hex( random_bytes( 16 ) ),
+			'met'     => 0,
+			'islands' => array(),
+		);
+		try {
+			$html = $render();
+			$page = self::$page;
+		} finally {
+			self::$page = $was;
+		}
+		return self::settle( $html, $page ) ?? self::unmarked( $html, $page );
 	}
 
-	/** A long drawing is a file of its own, since schema.php is read for every request. */
+	private static function mark( string $nonce, int $n, string $end = '' ): string {
+		return '<!--' . $end . 'sp-island-' . $nonce . '-' . $n . '-->';
+	}
+
+	private static function unmarked( string $html, array $page ): string {
+		$marks = array();
+		foreach ( array_keys( $page['islands'] ) as $n ) {
+			$marks[ self::mark( $page['nonce'], $n ) ]      = '';
+			$marks[ self::mark( $page['nonce'], $n, '/' ) ] = '';
+		}
+		return array() === $marks ? $html : strtr( $html, $marks );
+	}
+
+	/** The page with the build's HTML in it. Null when the build drew no such page, or when a mark isn't as it was printed. */
+	private static function settle( string $html, array $page ): ?string {
+		$parts = preg_split( '#<!--(/?)sp-island-' . $page['nonce'] . '-(\d+)-->#', $html, -1, PREG_SPLIT_DELIM_CAPTURE );
+		if ( array() === $page['islands'] || ! is_array( $parts ) ) {
+			return null;
+		}
+		// Each open one has its number, its name so far, and the numbers it holds.
+		$name  = '';
+		$order = array();
+		$open  = array();
+		$last  = count( $parts ) - 1;
+		for ( $i = 1; $i < $last; $i += 3 ) {
+			$n = (int) $parts[ $i + 1 ];
+			if ( '' === $parts[ $i ] ) {
+				if ( isset( $order[ $n ] ) || ! isset( $page['islands'][ $n ] ) || ! str_starts_with( $parts[ $i + 2 ], $page['islands'][ $n ]['open'] ) ) {
+					return null;
+				}
+				$order[ $n ] = count( $order );
+				$open[]      = $n;
+				$name       .= $page['islands'][ $n ]['name'] . '(';
+			} else {
+				if ( array_pop( $open ) !== $n || ! str_ends_with( $parts[ $i - 1 ], $page['islands'][ $n ]['close'] ) ) {
+					return null;
+				}
+				$name .= ')';
+			}
+		}
+		// One that isn't here is somewhere else on the page, or came from content the build didn't see.
+		if ( array() !== $open || count( $order ) !== $page['met'] || substr_count( $html, ' data-sp-react-island="' ) !== $page['met'] ) {
+			return null;
+		}
+		$drawing = self::drawn( $name, count( $order ) );
+		if ( null === $drawing ) {
+			return null;
+		}
+		$out = array( $parts[0] );
+		for ( $i = 1; $i < $last; $i += 3 ) {
+			if ( '' === $parts[ $i ] ) {
+				$out[] = $parts[ $i + 2 ];
+				continue;
+			}
+			$n      = (int) $parts[ $i + 1 ];
+			$island = $page['islands'][ $n ];
+			$own    = array_pop( $out );
+			$at     = $order[ $n ];
+			$text   = $drawing['html'][ $at ];
+			$inside = substr( $own, strlen( $island['open'] ), strlen( $own ) - strlen( $island['open'] ) - strlen( $island['close'] ) );
+			$text   = is_string( $text ) ? self::drawing( $text ) : null;
+			if ( null !== $text ) {
+				$own = $island['draw']( $text, $inside, isset( $drawing['redraw'] ) && $at >= $drawing['redraw'] ) ?? $own;
+			}
+			$out[] = array_pop( $out ) . $own . $parts[ $i + 2 ];
+		}
+		return $out[0];
+	}
+
+	/**
+	 * What the build drew for a page with these islands, on any address or on this one.
+	 *
+	 * @return ?array{html: list<?string>, redraw?: int}
+	 */
+	private static function drawn( string $name, int $count ): ?array {
+		$dir = Wp\Runtime::plugin()?->dir . '/sp/app/drawn/page-';
+		$at  = self::address();
+		foreach ( null === $at ? array( $name ) : array( $name, $name . '@' . $at ) as $key ) {
+			$file = $dir . substr( hash( 'sha256', $key ), 0, 16 ) . '.php';
+			if ( is_file( $file ) ) {
+				$drawing = require $file;
+				return is_array( $drawing ) && $count === count( $drawing['html'] ) ? $drawing : null;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * This page's address as the visitor's browser shows it. Null when a rewrite shows the page at another one, or when
+	 * the server doesn't say what was sent: then a drawing made for one address isn't used.
+	 */
+	private static function address(): ?string {
+		$at = Wp\AppRouter::current();
+		if ( null === $at || array() === ( Wp\Runtime::plugin()?->schema->requests() ?? array() ) ) {
+			return $at;
+		}
+		$sent = filter_input( INPUT_SERVER, 'REQUEST_URI', FILTER_UNSAFE_RAW ); // phpcs:ignore WordPressVIPMinimum.Security.PHPFilterFunctions.RestrictedFilter -- Only compared. Rules change `$_SERVER`, and not this.
+		return is_string( $sent ) && trim( Wp\AppRouter::requestPath( $sent ), '/' ) === trim( $at, '/' ) ? $at : null;
+	}
+
+	/** A long drawing is a file of its own: many pages have the same header. */
 	private static function drawing( string $html ): ?string {
 		if ( 1 !== preg_match( '#^file:([0-9a-f]{16})$#D', $html, $file ) ) {
 			return $html;
@@ -216,8 +305,11 @@ final class Islands {
 	 * - Records the island so `Islands::enqueue()` loads its hashed Vite ES module + CSS.
 	 */
 	public static function react( string $namespace, mixed $props = null, ?string $loading = null, ?string $ssr_html = null ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
-		// Only once it is placed is it known which islands are around it.
-		return Html::syncComponent( static fn (): Html => self::placed( $namespace, $props, $loading, $ssr_html ), null );
+		if ( null === $ssr_html && null !== self::$page ) {
+			// It gets its number when it is placed, and another one each time.
+			return Html::syncComponent( static fn (): Html => self::placed( $namespace, $props, $loading, null ), null );
+		}
+		return self::placed( $namespace, $props, $loading, $ssr_html );
 	}
 
 	private static function placed( string $namespace, mixed $props, ?string $loading, ?string $ssr_html ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
@@ -234,6 +326,7 @@ final class Islands {
 		$raw_children    = $raw_props['children'] ?? null;
 		$scalar_children = is_string( $raw_children ) || is_int( $raw_children ) || is_float( $raw_children ) || is_bool( $raw_children );
 		$has_children    = array_key_exists( 'children', $raw_props ) && null !== $raw_children && JsUndefined::Value !== $raw_children && ! $scalar_children;
+		$children_html   = $has_children ? Html::child( $raw_children ) : '';
 		$data_props      = array();
 		foreach ( $raw_props as $key => $value ) {
 			if ( 'key' === $key || JsUndefined::Value === $value ) {
@@ -249,19 +342,10 @@ final class Islands {
 		$plugin     = Wp\Runtime::plugin();
 		$spec       = $plugin?->schema->reactIslands()[ $namespace ] ?? null;
 		if ( null === $ssr_html && is_array( $spec ) && is_array( $spec['ssr'] ?? null ) ) {
-			[$found, $ssr_html] = self::drawn( $spec['ssr'], $data_props, $props_json, $has_children );
-			$redraw             = in_array( $found, $spec['redraw'] ?? array(), true );
-			if ( in_array( $found, $spec['query'] ?? array(), true ) && Wp\AppRouter::queried() ) {
-				$ssr_html = null;
-			}
+			$key      = self::reactSsrKey( $data_props, $has_children );
+			$ssr_html = is_string( $spec['ssr'][ $key ] ?? null ) ? $spec['ssr'][ $key ] : null;
 		}
 		$effective_loading = $loading ?? ( is_string( $spec['loading'] ?? null ) ? $spec['loading'] : null );
-		$children_html     = '';
-		if ( $has_children ) {
-			// One that starts later leaves the islands inside it to themselves.
-			$inside        = null === self::$around || ! in_array( $effective_loading, array( null, '', 'eager' ), true ) ? null : array( ...self::$around, $namespace . "\n" . $props_json . "\n" );
-			$children_html = self::around( $inside, static fn (): string => Html::child( $raw_children ) );
-		}
 
 		// Pages with `islandRouter` islands show each other in place, so one with other props starts again, as
 		// on a page of its own: the router's edits to a list React drew could leave items in the wrong place.
@@ -281,47 +365,54 @@ final class Islands {
 			$attrs['data-sp-loading'] = $effective_loading;
 		}
 
+		$inner = $has_children
+			? '<sp-slot style="display:contents">' . $children_html . '</sp-slot>'
+			: null;
+		$plain = Html::element( 'div', $attrs, null === $inner ? null : Html::raw( $inner ) );
 		if ( null !== $ssr_html ) {
-			$body    = $ssr_html;
-			$use_ssr = true;
-			if ( $has_children ) {
-				$spliced = preg_replace(
-					'#<sp-slot\b[^>]*data-sp-slot[^>]*></sp-slot>#',
-					'<sp-slot style="display:contents">' . str_replace( array( '\\', '$' ), array( '\\\\', '\\$' ), $children_html ) . '</sp-slot>',
-					$body,
-					1,
-					$count
-				);
-				if ( is_string( $spliced ) && $count > 0 ) {
-					$body = $spliced;
-				} else {
-					// SSR output omitted the children slot (e.g. closed modal/disclosure); fall back
-					// to the non-SSR slot wrapper so server-rendered children are never dropped.
-					$use_ssr = false;
-				}
-			}
+			$drawn = self::with_drawing( $namespace, $attrs, $key, $has_children, $ssr_html, $children_html );
+			return null === $drawn ? $plain : Html::raw( $drawn );
+		}
+		// Without a mark, the page has one more island than it can account for, and none gets a drawing.
+		if ( null === self::$page || Render\Live::rendering() ) {
+			return $plain;
+		}
+		$n     = count( self::$page['islands'] );
+		$html  = $plain->html();
+		$close = $has_children ? '</sp-slot></div>' : '</div>';
+		self::$page['islands'][] = array(
+			'name'     => $namespace . "\n" . $props_json . "\n" . ( $has_children ? '1' : '0' ),
+			'open'     => substr( $html, 0, strlen( $html ) - strlen( $close ) - strlen( $children_html ) ),
+			'close'    => $close,
+			'draw'     => static fn ( string $drawing, string $inside, bool $redraw ): ?string => self::with_drawing( $namespace, $attrs + ( $redraw ? array( 'data-sp-redraw' => '1' ) : array() ), $key, $has_children, $drawing, $inside ),
+		);
+		return Html::raw( self::mark( self::$page['nonce'], $n ) . $html . self::mark( self::$page['nonce'], $n, '/' ) );
+	}
 
-			if ( $use_ssr ) {
-				$attrs['data-sp-ssr'] = '1';
-				if ( $redraw ?? false ) {
-					$attrs['data-sp-redraw'] = '1';
-				}
-				$attrs['data-wp-key'] = self::routerKey( $namespace, $ssr_html, $key );
-				// The WordPress router removes comments from the page. React finds its way without the ones
-				// between two texts, but not without the ones around a Suspense boundary.
-				if ( str_contains( str_replace( '<!-- -->', '', $ssr_html ), '<!--' ) ) {
-					$attrs['data-sp-comments'] = '1';
-				}
-
-				return Html::element( 'div', $attrs, Html::raw( $body ) );
+	/** The island with HTML of its own. Null when that leaves out its children, which must never be dropped. */
+	private static function with_drawing( string $namespace, array $attrs, mixed $key, bool $has_children, string $ssr_html, string $children_html ): ?string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
+		$body = $ssr_html;
+		if ( $has_children ) {
+			$body = preg_replace(
+				'#<sp-slot\b[^>]*data-sp-slot[^>]*></sp-slot>#',
+				'<sp-slot style="display:contents">' . str_replace( array( '\\', '$' ), array( '\\\\', '\\$' ), $children_html ) . '</sp-slot>',
+				$body,
+				1,
+				$count
+			);
+			// A closed modal, say.
+			if ( ! is_string( $body ) || 0 === $count ) {
+				return null;
 			}
 		}
-
-		$inner = $has_children
-			? Html::raw( '<sp-slot style="display:contents">' . $children_html . '</sp-slot>' )
-			: null;
-
-		return Html::element( 'div', $attrs, $inner );
+		$attrs['data-sp-ssr'] = '1';
+		$attrs['data-wp-key'] = self::routerKey( $namespace, $ssr_html, $key );
+		// The WordPress router removes comments from the page. React finds its way without the ones
+		// between two texts, but not without the ones around a Suspense boundary.
+		if ( str_contains( str_replace( '<!-- -->', '', $ssr_html ), '<!--' ) ) {
+			$attrs['data-sp-comments'] = '1';
+		}
+		return Html::element( 'div', $attrs, Html::raw( $body ) )->html();
 	}
 
 	/**
@@ -346,7 +437,7 @@ final class Islands {
 	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function eachChild( mixed $rendered, string $source ): Html {
-		$html = self::around( null, static fn (): string => Html::child( $rendered ) );
+		$html = Html::child( $rendered );
 		if ( '' === $html || ! class_exists( \WP_HTML_Tag_Processor::class ) ) {
 			return Html::raw( $html );
 		}
@@ -382,7 +473,7 @@ final class Islands {
 	public static function template( string $each, string $path, mixed $content, ?string $key = null ): Html {
 		$attributes = ' ' . $each . '="' . Html::escape( $path ) . '"' . ( null === $key ? '' : ' data-wp-each-key="' . Html::escape( $key ) . '"' );
 
-		return Html::raw( '<template' . $attributes . '>' . self::around( null, static fn (): string => Html::child( $content ) ) . '</template>' );
+		return Html::raw( '<template' . $attributes . '>' . Html::child( $content ) . '</template>' );
 	}
 
 	/** @return list<string> */
@@ -788,11 +879,6 @@ final class Islands {
 			array_push( $styles, ...array_filter( $island['styles'] ?? array(), is_string( ... ) ) );
 			foreach ( is_array( $island['links'] ?? null ) ? $island['links'] : array() as $link ) {
 				if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) ) {
-					continue;
-				}
-				// An app built before islands had `styles`.
-				if ( 'stylesheet' === $link['rel'] && str_starts_with( $link['href'], '/' ) ) {
-					$styles[] = $link['href'];
 					continue;
 				}
 				$href = str_starts_with( $link['href'], '/' )

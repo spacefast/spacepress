@@ -62,7 +62,7 @@ fn build_site_with(
             loader::read_react_islands(&program.project.scoped(&loader::Disk), &program.root, &built.layout)
                 .map_err(|d| vec![d])?;
         for (name, entry) in &mut built.schema.react_islands {
-            let Some(mut bundled) = manifest.remove(name) else {
+            let Some(mut bundled) = manifest.islands.remove(name) else {
                 return Err(vec![Diag::new(
                     Span::NONE,
                     format!("missing React island `{name}` in the frontend build"),
@@ -72,6 +72,7 @@ fn build_site_with(
             bundled.router = entry.router;
             *entry = bundled;
         }
+        built.schema.drawings = manifest.drawings;
     }
     Ok((built, frontend))
 }

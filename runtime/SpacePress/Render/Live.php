@@ -43,8 +43,7 @@ final class Live {
 		}
 		++self::$depth;
 		try {
-			// This runs before the region has its place on the page.
-			$html = \SpacePress\Islands::around( null, static fn (): string => Html::child( $render() ) );
+			$html = Html::child( $render() );
 		} finally {
 			--self::$depth;
 		}

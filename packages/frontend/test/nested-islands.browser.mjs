@@ -2,6 +2,7 @@
 // two can start. Needs Chromium's headless shell from tests/differential/client.
 import assert from 'node:assert/strict';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -28,18 +29,24 @@ test('an island inside another one\'s children reads its context and keeps its s
     'sp/components/Plain.tsx': '"use client"; import { useEffect } from "react"; export function Plain() { useEffect(() => { document.body.className += " inner"; }, []); return <i id="plain">plain</i>; }',
     'sp/components/Dialog.tsx': '"use client"; import { useLayoutEffect, useRef } from "react"; export function Dialog() { const at = useRef(null); useLayoutEffect(() => { at.current.focus(); }, []); return <button id="ok" ref={at}>ok</button>; }',
     'sp/components/Falls.tsx': '"use client"; export function Falls() { if (typeof document !== "undefined") throw new Error("falls"); return <i id="falls">up</i>; }',
-    'sp/app/page.tsx': 'import { Inner } from "../components/Inner"; export default () => <Inner name="a" />;',
     'sp/components/part.tsx': 'export default function Part() { return <i id="part">part</i>; }',
     'sp/components/Lazy.tsx': '"use client"; import { useEffect } from "react"; import dynamic from "../../src/spacepress/dynamic"; const Part = dynamic(() => import("./part")); const Own = dynamic(() => import("./part"), { ssr: false, loading: () => <u id="loading">wait</u> }); export function Lazy() { useEffect(() => { document.body.dataset.ready = "1"; }, []); return <main><Part /><p id="own"><Own /></p></main>; }',
     'sp/components/Inner.tsx': '"use client"; import { useContext, useState } from "react"; import { Store } from "./store"; export function Inner({ name }: any) { const { n, add } = useContext(Store); const [own, set] = useState(0); return <button id={name} onClick={() => { add(); set(own + 1); }}>{name} {n} {own}</button>; }',
   });
   await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files/dynamic.tsx', import.meta.url)), path.join(root, 'src/spacepress/dynamic.tsx'));
-  const island = (name, loading) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, loading, ssrCases: [{ key: 'k', props: name === 'Inner' ? { name: 'a' } : name === 'Outer' ? { label: 'x' } : {}, hasChildren: ['Outer', 'Theme'].includes(name) }] });
+  const island = (name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [] });
   // As an import makes it, which also draws the parts behind `lazy`.
   process.env.SP_FRONTEND_REACT_APP = 'next';
   t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; });
-  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', pages: [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }], islands: ['Outer', 'Inner', 'Bad', 'Field', 'Pick', 'Slow', 'Twice', 'Moody', 'Search', 'Dialog', 'Lazy', 'Theme', 'Plain', 'Falls'].map((name) => island(name)) });
-  const html = Object.fromEntries(Object.entries(manifest).map(([name, entry]) => [name, Object.values(entry.ssr)[0]]));
+  const names = ['Outer', 'Inner', 'Bad', 'Field', 'Pick', 'Slow', 'Twice', 'Moody', 'Search', 'Dialog', 'Lazy', 'Theme', 'Plain', 'Falls'];
+  // A page for each, which the build draws.
+  const given = (name) => name === 'Inner' ? { name: 'a' } : name === 'Outer' ? { label: 'x' } : {};
+  const holds = (name) => ['Outer', 'Theme'].includes(name);
+  await writeFiles(root, Object.fromEntries(names.map((name) => [`sp/app/${name}/page.tsx`, `import { ${name} } from "../../components/${name}"; export default () => <${name} {...${JSON.stringify(given(name))}}>{${holds(name) ? '<p />' : 'undefined'}}</${name}>;`])));
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', pages: names.map((name) => ({ file: `sp/app/${name}/page.tsx`, layouts: [], pattern: `/${name}` })), islands: names.map((name) => island(name)) });
+  const { drawings } = JSON.parse(await readFile(path.join(root, 'sp/_generated/react-islands.json'), 'utf8'));
+  const digest = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+  const html = Object.fromEntries(names.map((name) => [`demo/${name}`, drawings[digest(`demo/${name}\n${JSON.stringify(given(name))}\n${holds(name) ? 1 : 0}()`)].html[0]]));
   const inner = (name) => `<div data-sp-react-island="demo/Inner" data-sp-props='{"name":"${name}"}' ${name === 'a' ? `data-sp-ssr="1">${html['demo/Inner']}` : '>'}</div>`;
   const slot = `<p>server text</p>${inner('a')}${inner('c')}`;
   const outer = { rendered: `<div data-sp-react-island="demo/Outer" data-sp-props='{"label":"x"}' data-sp-has-children="1" data-sp-ssr="1">${html['demo/Outer'].replace(/<sp-slot[^>]*><\/sp-slot>/, `<sp-slot style="display:contents">${slot}</sp-slot>`)}</div>`,
@@ -249,6 +256,26 @@ test('an island inside another one\'s children reads its context and keeps its s
       await page.close();
     }
   });
+  await t.test('after a navigation, nobody sees what the build drew for one whose surroundings have changed since', async () => {
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}/?outer=rendered`);
+    await shows(page, 'a', 'a 0 0');
+    await page.click('#a');
+    await shows(page, 'a', 'a 1 1');
+    await page.evaluate((next) => {
+      window.seen = [];
+      const look = () => { const text = document.querySelector('#next #a')?.textContent ?? '-'; if (window.seen.at(-1) !== text) window.seen.push(text); requestAnimationFrame(look); };
+      look();
+      const at = document.createElement('div');
+      at.id = 'next';
+      at.innerHTML = next;
+      document.querySelector('[data-sp-react-island="demo/Outer"] p').after(at);
+    }, inner('a'));
+    await page.waitForFunction(() => document.querySelector('#next #a')?.textContent === 'a 1 0', null, { timeout: 5000 });
+    assert.ok(html['demo/Inner'].includes('-1'), 'the build drew it with nothing around it');
+    assert.deepEqual((await page.evaluate(() => window.seen)).filter((text) => text.includes('-1')), []);
+    await page.close();
+  });
   await t.test('after a navigation, one inside waits for the outer script', async () => {
     const page = await open('home');
     await shows(page, 'b', 'b -1 0');
@@ -274,11 +301,11 @@ test('an imported app\'s island that read the clock gets its attributes from the
   });
   process.env.SP_FRONTEND_REACT_APP = 'next';
   const { 'demo/Menu': made } = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', pages: [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }], islands: [{ id: 'island-menu', namespace: 'demo/Menu', source: 'sp/components/Menu.tsx', exportName: 'Menu', ssrCases: [] }] });
-  const [[key, html]] = Object.entries(made.ssr);
+  const [{ html: [html], redraw }] = Object.values(JSON.parse(await readFile(path.join(root, 'sp/_generated/react-islands.json'), 'utf8')).drawings);
   const server = createServer(async (request, response) => {
     if (request.url.startsWith('/spacepress-islands/')) { response.setHeader('content-type', 'text/javascript'); response.end(await readFile(path.join(root, 'public', request.url.split('?')[0]))); return; }
     response.setHeader('content-type', 'text/html');
-    response.end(`<!doctype html><body><div data-sp-react-island="demo/Menu" data-sp-props="{}" data-sp-ssr="1"${made.redraw?.includes(key) ? ' data-sp-redraw="1"' : ''}>${html}</div><script type="module" src="${made.scripts[0]}"></script>`);
+    response.end(`<!doctype html><body><div data-sp-react-island="demo/Menu" data-sp-props="{}" data-sp-ssr="1"${redraw === 0 ? ' data-sp-redraw="1"' : ''}>${html}</div><script type="module" src="${made.scripts[0]}"></script>`);
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   t.after(() => server.close());

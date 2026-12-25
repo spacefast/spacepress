@@ -347,6 +347,11 @@ final class Schema {
 		return $this->raw['reactIslands'] ?? array();
 	}
 
+	/** A digest of what the build drew for an imported app's pages (`sp/app/drawn/`), if anything. */
+	public function drawings(): ?string {
+		return $this->raw['drawings'] ?? null;
+	}
+
 	/**
 	 * Intrinsic dimensions and format for imported image assets, by filename under `sp/app/assets/`.
 	 *

@@ -6210,6 +6210,31 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
                 "sp/app/(plan)/fixed/page.tsx",
                 "import { Give } from \"../../../components/Plan\";\nimport { Door } from \"../../../components/Door\";\nexport default function Page() { return <Give plan=\"pro\"><p><Door>text</Door></p></Give>; }\n",
             ),
+            // Two that share a variable, and two that share a package's store. What they write can depend on a cookie.
+            (
+                "src/session.ts",
+                "export const session: { member: boolean } = { member: true };\n",
+            ),
+            (
+                "sp/components/Session.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nimport { session } from \"../../src/session\";\nimport { set } from \"keeper\";\nexport const islandRuntime = \"react\";\nexport function Session({ kind, member }: { kind: string; member: boolean }) { if (kind === \"file\") session.member = member; else set(member); return null; }\n",
+            ),
+            (
+                "sp/components/Report.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nimport { session } from \"../../src/session\";\nimport { get } from \"keeper\";\nexport const islandRuntime = \"react\";\nexport function Report({ kind }: { kind: string }) { return <h2>{(kind === \"file\" ? session.member : get()) ? \"OPEN THE REPORT\" : \"SIGN UP FIRST\"}</h2>; }\n",
+            ),
+            (
+                "sp/app/shares/file/page.tsx",
+                "import { Session } from \"../../../components/Session\";\nimport { Report } from \"../../../components/Report\";\nexport default function Page() { return <><Session kind=\"file\" member={false} /><Report kind=\"file\" /></>; }\n",
+            ),
+            (
+                "sp/app/shares/package/page.tsx",
+                "\"use javascript\";\nimport { cookies } from \"spacepress/server\";\nimport { Session } from \"../../../components/Session\";\nimport { Report } from \"../../../components/Report\";\nexport default function Page() { return <><Session kind=\"package\" member={cookies().get(\"in\") !== undefined} /><Report kind=\"package\" /></>; }\n",
+            ),
+            (
+                "sp/app/shares/none/page.tsx",
+                "import { Report } from \"../../../components/Report\";\nexport default function Page() { return <Report kind=\"file\" />; }\n",
+            ),
             (
                 "sp/app/(plan)/member/page.tsx",
                 "\"use javascript\";\nimport { cookies } from \"spacepress/server\";\nimport { Give } from \"../../../components/Plan\";\nimport { Door } from \"../../../components/Door\";\nexport default function Page() { return <Give plan={cookies().get(\"in\") ? \"free\" : \"pro\"}><Door>text</Door></Give>; }\n",
@@ -6254,6 +6279,20 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
         "{}",
         String::from_utf8_lossy(&installed.stderr)
     );
+    // `npm ci` would remove it.
+    write_files(
+        &project,
+        &[
+            (
+                "node_modules/keeper/package.json",
+                "{\"name\":\"keeper\",\"version\":\"1.0.0\",\"type\":\"module\",\"main\":\"index.js\"}\n",
+            ),
+            (
+                "node_modules/keeper/index.js",
+                "let member = true;\nexport const set = (next) => { member = next; };\nexport const get = () => member;\n",
+            ),
+        ],
+    );
     let out = first()
         .arg("build")
         .arg(&project)
@@ -6285,6 +6324,10 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
         ("/kept/file", ""),
         ("/kept/shared", ""),
         ("/kept/shared", "Cookie: plan=free"),
+        ("/shares/file", ""),
+        ("/shares/package", ""),
+        ("/shares/package", "Cookie: in=yes"),
+        ("/shares/none", ""),
         // From here on the prebuilt file answers.
         ("/kept/file", "X-Again: 1"),
     ];
@@ -6355,8 +6398,8 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
             shown(200, "BOARD-LAYOFFS"),
             shown(200, "before nothing"),
             shown(200, "public nothing"),
-            // This one reads no context, so the provider's value doesn't matter to it.
-            shown(200, "public nothing"),
+            // Another value around it could change what it shows.
+            shown(200, ""),
             shown(200, "Subscribe none text"),
             shown(200, ""),
             shown(200, "ARTICLE pro text"),
@@ -6366,6 +6409,10 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
             shown(200, "ARTICLE pro file"),
             shown(200, "Subscribe free shared"),
             shown(200, "Subscribe free shared"),
+            shown(200, "SIGN UP FIRST"),
+            shown(200, "SIGN UP FIRST"),
+            shown(200, ""),
+            shown(200, "OPEN THE REPORT"),
             shown(200, "ARTICLE pro file"),
         ]
     );

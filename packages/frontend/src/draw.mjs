@@ -1,21 +1,26 @@
-// The first HTML of React islands, drawn during the build. An island's props come from the code of the page
-// around it, so in an app imported from Next.js or Vite the build runs its pages too, one for each address it
-// knows. The site then uses a drawing only for the very props and address it was made for. The project's code runs in
-// processes of its own (draw-child.mjs), one for each drawing. This side answers their questions about files.
+// The first HTML of an imported app's React islands, drawn during the build. An island's props come from the code of the
+// page around it, so the build runs the app's pages, one for each address it knows. One island can change what another
+// shows in ways nobody can list: a context, a variable in a file or a package, `globalThis`. So the islands of a page are
+// drawn together, and the site uses a drawing only for a page with exactly these islands, props and places. The project's
+// code runs in processes of its own (draw-child.mjs), one for each page. This side answers their questions about files.
 import { fork, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { availableParallelism, homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 /** What the stand-ins for `usePathname()` and `useParams()` read while an island is drawn. */
 export const ADDRESS = Symbol.for('spacepress.address');
-/** A drawing that neither ends nor asks for a file this long is stopped. */
-const SLOW = 30_000;
-/** How many seconds all pages of an app may run together. The ones left over wait for the browser. */
-const limit = () => Number(process.env.SP_PAGES_SECONDS) || 180;
+/** Where the bundle's files are, for a drawing: `import.meta.url`. The site's own host isn't known yet. */
+export const HERE = 'https://spacepress.invalid/spacepress-islands/';
+/** How many seconds the pages of an app may run and be drawn, all together. The ones left over wait for the browser. */
+const limit = () => Number(process.env.SP_DRAW_SECONDS) || 300;
+/** A drawing that neither ends nor asks for a file for so many seconds is stopped. */
+const slowest = () => Math.min(30, limit() / 10);
+/** An island that was stopped this often isn't tried again. */
+const TRIES = 3;
 
 /** How Node finds packages, for a project that sets it. The project's code doesn't see these. */
 export const NODE = ['NODE_OPTIONS', 'NODE_PATH'];
@@ -62,11 +67,11 @@ export function connect(end, handlers) {
 /** What React says about a part that failed is for a developer: it can name files of this machine. */
 export const published = (html) => html.replace(/(?<=<!--\$!-->)<template\b[^>]*>/g, (tag) => tag.replace(/ data-(?:msg|stck|cstck)="[^"]*"/g, ''));
 
-// A process in an endless loop never learns that the build was killed. This one does, and ends the others.
-const GUARD = 'const all = new Set(); for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => {}); require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => { all[line[0] === "+" ? "add" : "delete"](Number(line.slice(1))); }).on("close", () => { for (const pid of all) try { process.kill(pid, "SIGKILL"); } catch {} process.exit(); });';
+// A process in an endless loop never learns that the build was killed. This one does, ends the others and removes their
+// files.
+const GUARD = 'const all = new Set(); const folders = new Set(); for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => {}); require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => { if (line[0] === "/") folders.add(line.slice(1)); else all[line[0] === "+" ? "add" : "delete"](Number(line.slice(1))); }).on("close", () => { for (const pid of all) try { process.kill(pid, "SIGKILL"); } catch {} for (const dir of folders) try { require("node:fs").rmSync(dir, { recursive: true, force: true }); } catch {} process.exit(); });';
 let guard;
-function guarded(child) {
-  if (!child.pid) return;
+function guarding() {
   if (!guard) {
     guard = spawn(process.execPath, ['-e', GUARD], { stdio: ['pipe', 'ignore', 'ignore'], env: { ...process.env, NODE_OPTIONS: '' } });
     const mine = guard;
@@ -78,17 +83,21 @@ function guarded(child) {
     guard.unref();
     guard.stdin.unref?.();
   }
-  const { stdin } = guard;
+  return guard.stdin;
+}
+function guarded(child) {
+  if (!child.pid) return;
+  const stdin = guarding();
   stdin.write(`+${child.pid}\n`);
   child.on('exit', () => { if (stdin.writable) stdin.write(`-${child.pid}\n`); });
 }
 
 /** A process for the project's code. It can't write a file or start a program, which could go around what it blocks. */
-export function startChild({ root, env, answers = {}, printed = new Set() }) {
+export function startChild({ root, env, answers = {}, printed = new Set(), mark, starts }) {
   const child = fork(fileURLToPath(new URL('./draw-child.mjs', import.meta.url)), [root], { cwd: root, env: { ...env, NODE_ENV: 'production', ...Object.fromEntries(NODE.filter((name) => process.env[name]).map((name) => [name, process.env[name]])) }, execArgv: ['--permission', '--allow-fs-read=*', '--allow-addons', '--no-warnings'], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   guarded(child);
   // Each process runs the same files again, so what they print is shown once.
-  for (const name of ['stdout', 'stderr']) createInterface({ input: child[name] }).on('line', (line) => { if (!printed.has(line)) { printed.add(line); process[name].write(`${line}\n`); } });
+  for (const name of ['stdout', 'stderr']) createInterface({ input: child[name] }).on('line', (line) => { if (mark && line.startsWith(mark)) starts(Number(line.slice(mark.length))); else if (!printed.has(line)) { printed.add(line); process[name].write(`${line}\n`); } });
   const { call, lost } = connect(child, answers);
   child.on('error', lost);
   child.on('exit', () => lost(new Error('its process ended')));
@@ -107,7 +116,7 @@ export const notFound = () => stop("notFound"), redirect = () => stop("redirect"
 export const perRequest = (make) => make();
 export const Image = "img", Html = "div", FileList = "ul";`],
     // A request without any. A visitor whose headers lead to other props gets no drawing made here.
-    ['spacepress/server', 'export const headers = () => new Headers(), cookies = () => ({ get: () => undefined, getAll: () => [], has: () => false });'],
+    ['spacepress/server', 'const ask = () => { globalThis[Symbol.for("spacepress.request")] = true; }; export const headers = () => { ask(); return new Headers(); }, cookies = () => { ask(); return cookie; }; const cookie = ({ get: () => undefined, getAll: () => [], has: () => false });'],
     ['spacepress', 'const field = new Proxy(() => field, { get: () => field, apply: () => field }); export const f = field;'],
     ['spacepress/jsx-runtime', runtime('jsx-runtime')],
     ['spacepress/jsx-dev-runtime', runtime('jsx-dev-runtime')],
@@ -131,20 +140,18 @@ function atMost(count) {
 }
 
 const digest = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
-/** An island's props as its component gets them, in their order: `Islands::react` in PHP. */
-const propsKey = (props, hasChildren) => digest(`${hasChildren ? '1' : '0'}=${JSON.stringify(props)}`);
-/** The islands around one, from the outside in. */
-const aroundKey = (within) => digest(within.map(({ island, props }) => `${island.namespace}\n${JSON.stringify(props)}\n`).join(''));
 
 /**
- * Draws each case. Answers by island: `html` has the HTML by the props' key, with `~` and the key of what is around it
- * when the island reads a context from there, and with `@` and the address when it reads that. `redraw` has the keys
- * whose HTML the browser draws again, and `query` the ones that hold only for an address without a query.
+ * Draws the pages. Answers `drawings` by name: the islands of a page with their props, in their order and places, and
+ * its address when one of them reads it (`Islands::settle` in PHP). `html` has one item for each island, or nothing for
+ * one that waits for the browser. From the island `redraw` on, the browser draws again. `built` has the bundle's files.
  */
-export async function drawIslands({ server, root, env, islands, pages = [], sitemaps = [], unreadable, warn }) {
+export async function drawPages({ server, root, env, islands, pages, sitemaps = [], built, unreadable, warn }) {
+  const end = Date.now() + limit() * 1000;
   const problems = new Map();
   const say = (name, at, error, note = '') => { const key = `${name}#${error.message.split('\n')[0]}`; const item = problems.get(key) ?? { name, error, note, at: [] }; if (at) item.at.push(at); problems.set(key, item); };
-  const unloaded = (island, error) => unreadable(error) ? say(island.source, undefined, error, 'file') : say(`${island.source}: ${island.exportName}`, undefined, error);
+  const why = new Map();
+  const tell = (page, reason) => { if (!why.has(page)) why.set(page, reason); };
 
   // Every process loads the same files, and the server makes each of them once.
   const files = new Map();
@@ -155,118 +162,150 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
   };
   const printed = new Set();
   const folder = mkdtempSync(path.join(tmpdir(), 'spacepress-draw-'));
-  /** The files of each island, saved for its next process. */
-  const known = new Map(islands.map((island, i) => [island, { i, keys: new Map(), saved: 0, modules: undefined }]));
-  const once = async (one, around, about, ready) => {
+  guarding().write(`/${folder}\n`);
+  const mark = `sp-draws-${randomBytes(6).toString('hex')}:`;
+
+  const flat = (roots) => roots.flatMap((one) => [one, ...flat(one.inside)]);
+  const nameOf = (roots) => roots.map(({ island, props, hasChildren, inside }) => `${islands[island].namespace}\n${JSON.stringify(props)}\n${hasChildren ? 1 : 0}(${nameOf(inside)})`).join('');
+  const view = ({ island, props, hasChildren, inside }) => { const { source, isDefault, exportName } = islands[island]; return { file: path.resolve(root, source), name: isDefault ? 'default' : exportName, props, hasChildren, inside: inside.map(view) }; };
+  /** The files each set of islands needs, saved for its next process. */
+  const known = new Map();
+  const once = async ({ roots, path: at }, all, ready, together) => {
+    const set = [...new Set(all.map(({ island }) => island))].sort((a, b) => a - b).join();
+    const about = known.get(set) ?? known.set(set, { keys: new Map(), saved: 0, modules: undefined }).get(set);
     let timer;
-    const child = startChild({ root, env, printed, answers: { module: async (...asked) => { clearTimeout(timer); try { const made = await answer(...asked); about.keys.set(JSON.stringify(asked), made); return made; } finally { wait(); } } } });
-    const wait = () => { clearTimeout(timer); timer = setTimeout(() => child.stop(new Error(`it took longer than ${SLOW / 1000} seconds`)), SLOW); };
+    let n = 0;
+    let slow = false;
+    const child = startChild({ root, env, printed, mark, starts: (now) => { n = now; }, answers: { module: async (...asked) => { clearTimeout(timer); try { const made = await answer(...asked); about.keys.set(JSON.stringify(asked), made); return made; } finally { wait(); } } } });
+    const wait = () => { clearTimeout(timer); timer = setTimeout(() => { slow = true; child.stop(new Error(`it took longer than ${slowest()} seconds`)); }, slowest() * 1000); };
     wait();
-    const view = ({ island: { source, isDefault, exportName }, props }) => ({ file: path.resolve(root, source), name: isDefault ? 'default' : exportName, props });
-    try { return await child.call('draw', { ...view(one), around: around.map(view), hasChildren: Boolean(one.hasChildren), path: one.path, ready, modules: about.modules }); } catch (error) { return { error: plainError(error), used: ready }; } finally {
+    try { return await child.call('draw', { roots: roots.map(view), path: at, ready, modules: about.modules, mark, together }); } catch (error) { return { n, slow, error: plainError(error), used: ready }; } finally {
       clearTimeout(timer);
       child.stop();
       if (about.keys.size > about.saved) {
         about.saved = about.keys.size;
-        const file = path.join(folder, `${about.i}-${about.saved}.json`);
-        writeFileSync(file, JSON.stringify([...about.keys]));
-        about.modules = file;
+        about.modules = path.join(folder, `${digest(set)}-${about.saved}.json`);
+        writeFileSync(about.modules, JSON.stringify([...about.keys]));
       }
     }
   };
-  const drawn = async (one, around) => {
-    const about = known.get(one.island);
-    // Which parts it loads shows only once it is drawn, and a part can load others. Another drawing's parts are no hint:
-    // loading one could change what this one shows.
+  const slow = new Map();
+  let left = 0;
+  const limited = atMost(Math.min(8, availableParallelism()));
+  const drawn = (page, all) => limited(async () => {
+    if (Date.now() >= end) { left += 1; return { skipped: true }; }
+    const stuck = all.find(({ island }) => (slow.get(island) ?? 0) >= TRIES);
+    if (stuck) return { stuck: islands[stuck.island] };
+    // Which parts they load shows only once they are drawn, and a part can load others. Another page's parts are no
+    // hint: loading one could change what these show.
     let ready = [];
     for (let turn = 0; turn < 10; turn += 1) {
-      const made = await once(one, around, about, ready);
-      if (made.used.join('\n') === ready.join('\n')) return made;
-      ready = made.used;
+      const made = await once(page, all, ready);
+      if (made.slow) slow.set(all[made.n].island, (slow.get(all[made.n].island) ?? 0) + 1);
+      if (made.used.join('\n') !== ready.join('\n')) { ready = made.used; continue; }
+      if (!made.waits) return made;
+      if (made.error) return { ...made, parts: undefined };
+      // Something showed its fallback before the ones after it were drawn. One tree would draw it last, so that has to
+      // give the same HTML. Only the names from `useId` differ there.
+      const { parts } = await once(page, all, ready, true);
+      const same = (list) => JSON.stringify(list?.map(({ html }) => html?.replace(/^(<link rel="preload"[^>]*>)+/, '').replace(/([:_]R_?|«R)[0-9a-zA-Z_]*[:_»]?/g, 'R')));
+      return same(parts) === same(made.parts) ? made : { n: 0, mixed: true, used: ready };
     }
-    return { error: { name: 'Error', message: 'the parts it loads never stay the same' }, used: [], known: true, read: true };
+    return { n: 0, error: { name: 'Error', message: 'the parts it loads never stay the same' }, read: true };
+  });
+
+  // Nothing about this machine is for visitors.
+  const own = [...new Set([root, homedir(), env.HOME, env.USERPROFILE])].filter((dir) => dir?.length > 1);
+  /** The HTML with the addresses the bundle gives its files, or nothing when it says where the build ran. */
+  const clean = (html) => {
+    // The browser runtime knows these parts by the digest: they are no error.
+    const out = html.replace(/<!--\$!--><template\b(?! data-dgst)/g, '$& data-dgst="spacepress"').replace(/https:\/\/spacepress\.invalid(\/spacepress-islands\/[^\s"'<>?#&)]+)/g, (all, file) => built.has(file) ? file : all);
+    let plain = out;
+    try { plain += decodeURIComponent(out); } catch { /* it has a lone % */ }
+    return /file:\/\/|spacepress\.invalid/i.test(plain) || own.some((dir) => plain.includes(dir) || plain.includes(dir.replaceAll('\\', '/'))) ? undefined : out;
   };
 
-  const html = new Map();
-  const redraw = new Map();
-  const query = new Map();
-  const put = (map, island, make) => { if (!map.has(island.namespace)) map.set(island.namespace, make()); return map.get(island.namespace); };
-  const limited = atMost(Math.min(8, availableParallelism()));
-  /** The first drawing for each island's props. One that never asked for its address is the same on every page. */
+  const drawings = {};
+  /** The first drawing of each page's islands. When none of them asked for the address, it is the same everywhere. */
   const firsts = new Map();
-  const drawAt = async (one, around, name) => {
-    const first = firsts.get(name);
-    if (first) { const before = await first; if (before.known && !before.read) return before; }
-    const work = limited(() => drawn(one, around));
-    if (!first) firsts.set(name, work);
-    return work;
-  };
-  const seen = new Set();
-  const why = new Map();
-  /** Islands the compiler found, which ask for a context. Only a page can say what is around them. */
-  const waiting = new Set();
-  /** Answers the links of these cases' HTML. */
-  const drawAll = async (cases) => {
-    const fresh = cases.filter((one) => {
-      // An outer island that starts later leaves the ones inside it to themselves, so nobody can say what they get.
-      if (one.within?.some(({ island }) => island.loading && island.loading !== 'eager')) one.within = undefined;
-      one.around = one.within && aroundKey(one.within);
-      const id = `${one.island.namespace}#${one.key}~${one.around}@${one.path}`;
-      return !seen.has(id) && seen.add(id);
-    });
-    const made = await Promise.all(fresh.map(async (one) => {
-      const name = `${one.island.namespace}#${one.key}`;
-      const alone = await drawAt(one, [], name);
-      if (!alone.asks) return { ...alone, key: one.key };
-      const key = `${one.key}~${one.around}`;
-      if (!one.within) return { untold: true };
-      return { ...one.within.length ? await drawAt(one, one.within, `${name}~${one.around}`) : alone, key };
+  /** Answers the links of these pages' HTML. */
+  const drawAll = async (found) => {
+    const made = await Promise.all(found.map(async (page) => {
+      if (!page.whole) return { partial: true };
+      const all = flat(page.roots);
+      // One that starts later leaves the islands inside it to themselves until then.
+      if (all.some(({ island, inside }) => inside.length && islands[island].loading && islands[island].loading !== 'eager')) return { later: true };
+      const name = nameOf(page.roots);
+      const first = firsts.get(name);
+      if (!first) { const work = drawn(page, all); firsts.set(name, work); return { ...await work, all, name }; }
+      const before = await first;
+      if (before.parts && !before.read) return { again: true };
+      const now = await drawn(page, all);
+      return { ...now, read: now.read || before.read, all, name };
     }));
     const links = [];
     // In the order of the pages, so the same project gives the same build.
-    for (const [i, one] of fresh.entries()) {
-      const { html: text, error, read, unloaded: broken, untold, hidden, redraw: again, query: asked } = made[i];
-      const tell = (reason) => { if (!why.has(one.page)) why.set(one.page, reason); };
-      if (untold) { if (one.page) tell('they read a React context, and the build can\'t tell what is around them'); else waiting.add(one.island); continue; }
-      if (hidden) { tell('they read a React context, and the component around them doesn\'t show them at first, or does so twice'); continue; }
-      // Drawn from a component alone, without a page to say where it is.
-      if (read && one.path === undefined) { if (one.page) tell('they read the address, which can be any'); continue; }
-      if (error) { if (broken) unloaded(one.island, error); else say(`${one.island.source}: ${one.island.exportName}`, one.path, error); }
-      if (text === undefined) continue;
-      const key = read ? `${made[i].key}@${one.path}` : made[i].key;
-      const all = put(html, one.island, () => ({}));
-      if (key in all) continue;
-      all[key] = text;
-      if (again) put(redraw, one.island, () => []).push(key);
-      if (asked) put(query, one.island, () => []).push(key);
-      if (pages.length) for (const [, href] of text.matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) links.push(href);
+    for (const [i, page] of found.entries()) {
+      const { partial, later, again, skipped, stuck, all, name, n, mixed, error, unloaded, parts, read } = made[i];
+      if (partial) tell(page.page, 'a part of the page couldn\'t run during the build, and what it has could change what the others show');
+      if (later) tell(page.page, 'one of them loads later and has others inside it');
+      if (stuck) tell(`Pages with ${stuck.exportName} from ${stuck.source}`, `drawing it took longer than ${slowest()} seconds ${TRIES} times`);
+      if (partial || later || again || skipped || stuck) continue;
+      const island = islands[all[n]?.island];
+      const more = all.length > 1 ? ', and neither are the ones around it and after it' : '';
+      if (error && unloaded && unreadable(error)) say(island.source, undefined, error, 'file');
+      else if (error) say(`${island.source}: ${island.exportName}`, page.path, error, unloaded ? 'all' : more);
+      if (mixed) tell(page.page, 'one of them waits for something, and the build can\'t tell whether that changes what another one shows');
+      if (!parts?.some(({ html }) => html !== undefined)) continue;
+      // Drawn without an address to say where it is.
+      if (read && page.path === undefined) { tell(page.page, 'they read the address, which can be any'); continue; }
+      const html = parts.map((part, at) => {
+        if (part.html === undefined) return null;
+        const shown = clean(part.html);
+        if (shown === undefined) say(`${islands[all[at].island].source}: ${islands[all[at].island].exportName}`, page.path, new Error('its HTML has an address that only the build machine or the finished site knows'));
+        return shown ?? null;
+      });
+      drawings[digest(read ? `${name}@${page.path}` : name)] = { html, ...parts.some((part) => part.redraw) ? { redraw: parts.findIndex((part) => part.redraw) } : {} };
+      if (page.asks) tell(page.page, 'it reads cookies or headers. A visitor for whom that changes what a component is given gets none of them, since one can change what the others show');
+      for (const text of html) for (const [, href] of (text ?? '').matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) links.push(href);
     }
     return links;
   };
 
   let runs;
-  let left = 0;
+  const skip = [];
   try {
-    let links = await drawAll(islands.flatMap((island) => (island.ssrCases ?? []).map((one) => ({ island, props: one.props ?? {}, hasChildren: one.hasChildren, key: propsKey(one.props ?? {}, one.hasChildren) }))));
-    if (pages.length) {
-      // One that never ends, or ends the process, is named, and the pages after it wait for the browser.
+    const seen = new Set();
+    const all = [];
+    // One that never ends, or ends the process, is named, and the others run without it.
+    for (let whole = false; !whole && skip.length < TRIES;) {
       let timer;
       let running = 'package.json';
-      const wait = () => { clearTimeout(timer); timer = setTimeout(() => runs.stop(new Error(`it took longer than ${SLOW / 1000} seconds`)), SLOW); };
+      const stop = (error) => runs.stop(error);
+      const wait = () => { clearTimeout(timer); timer = setTimeout(() => stop(new Error(`it took longer than ${slowest()} seconds`)), slowest() * 1000); };
       runs = startChild({ root, env, printed, answers: { module: async (...asked) => { clearTimeout(timer); try { return await answer(...asked); } finally { wait(); } }, runs: (file) => { running = file; wait(); } } });
-      const ask = async (...about) => { wait(); try { return await runs.call(...about); } catch (error) { say(running, undefined, plainError(error), 'page'); why.set('The pages after it', 'the process that ran them all ended with it'); return undefined; } finally { clearTimeout(timer); } };
-      await ask('pages', { islands: islands.map((island) => ({ source: island.source, name: island.isDefault ? 'default' : island.exportName })), pages, sitemaps, seconds: limit() });
+      const ask = async (...about) => { wait(); try { return await runs.call(...about); } catch (error) { say(running, undefined, plainError(error), 'page'); skip.push(running); return undefined; } finally { clearTimeout(timer); } };
+      const begun = await ask('pages', { islands: islands.map((island) => ({ source: island.source, name: island.isDefault ? 'default' : island.exportName })), pages, sitemaps, skip, end });
+      let links = all;
       // Each page can link to more of them.
-      for (let found = true; found;) {
-        const got = await ask('more', links);
-        if (!got) break;
-        for (const { island, file, at, error } of got.said) { if (file) say(file, at, error, 'page'); else unloaded(islands[island], error); }
+      for (whole = begun === true; whole;) {
+        const got = await ask('more', links, end);
+        if (!got) { whole = false; break; }
+        for (const { island, file, at, error } of got.said) {
+          if (file) say(file, at, error, 'page');
+          else if (unreadable(error)) say(islands[island].source, undefined, error, 'file');
+          else say(`${islands[island].source}: ${islands[island].exportName}`, undefined, error, 'all');
+        }
         for (const { name, reason, last } of got.why) if (last || !why.has(name)) why.set(name, reason);
         left += got.left;
-        links = await drawAll(got.found.map((one) => ({ ...one, island: islands[one.island], within: one.within?.map(({ island, props }) => ({ island: islands[island], props })), key: propsKey(one.props, one.hasChildren) })));
-        found = got.found.length > 0;
+        const fresh = got.found.filter((page) => { const id = `${page.whole}${nameOf(page.roots)}@${page.path}`; return !seen.has(id) && seen.add(id); });
+        links = await drawAll(fresh);
+        all.push(...links);
+        if (!got.found.length && !got.more) break;
       }
+      runs.stop();
     }
+    if (skip.length === TRIES) why.set('The pages after it', `${TRIES} of them ended the process that runs them`);
   } finally {
     runs?.stop();
     rmSync(folder, { recursive: true, force: true });
@@ -278,10 +317,11 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
     const on = where.length ? ` on ${where.slice(0, 3).join(', ')}${where.length > 3 ? ` and ${where.length - 3} more` : ''}` : '';
     warn(note === 'file' ? `${name} isn't in the HTML until its JavaScript runs, because Node.js can't load a file it imports: ${reason}`
       : note === 'page' ? `${name} can't run during the build${on} (${reason}), so its browser components may be missing from the page's first HTML.`
-      : `${name} isn't in the page's first HTML${on}, because it can't be drawn during the build (${reason}). The browser draws it.`, note === 'file');
+      : `${name} isn't in the page's first HTML${on}${note === 'all' ? ', and neither are the others there' : note}, because it can't be drawn during the build (${reason}). The browser draws it.`, note === 'file');
   }
-  for (const island of waiting) if (!html.has(island.namespace)) why.set(`${island.source}: ${island.exportName}`, 'it reads a React context, and no page the build ran shows what is around it');
-  if (left) why.set(`${left} page address${left === 1 ? '' : 'es'}`, `the pages before them ran for ${limit()} seconds, the limit for a build (SP_PAGES_SECONDS)`);
-  for (const [name, reason] of why) warn(`${name}: some browser components aren't in the first HTML, because ${reason}. The browser draws them.`, false);
-  return { html, redraw, query, failed: problems.size };
+  if (left) why.set(`${left} page address${left === 1 ? '' : 'es'}`, `the pages before them took ${limit()} seconds, the limit for a build (SP_DRAW_SECONDS)`);
+  const reasons = new Map();
+  for (const [name, reason] of why) reasons.set(reason, [...reasons.get(reason) ?? [], name]);
+  for (const [reason, names] of reasons) warn(`${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}: some browser components aren't in the first HTML, because ${reason}. The browser draws them.`, false);
+  return { drawings, failed: problems.size };
 }

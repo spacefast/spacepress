@@ -474,7 +474,7 @@ pub struct Program {
     browser: crate::layout::Browser,
     frontend_styles: HashMap<String, String>,
     /// Bundled Tier 3 React 19 island manifest read from `<dir>/_generated/react-islands.json`.
-    pub react_islands_manifest: HashMap<String, crate::schema::ReactIsland>,
+    pub react_islands_manifest: ReactIslandsManifest,
     /// `@spacepress/frontend` builds the authored plain stylesheets (Tailwind's `@import
     /// "tailwindcss"`), so the compiler never reads them as CSS it copies.
     frontend: bool,
@@ -558,9 +558,12 @@ struct StylesManifest {
     styles: HashMap<String, String>,
 }
 
-#[derive(serde::Deserialize)]
-struct ReactIslandsManifest {
-    islands: HashMap<String, crate::schema::ReactIsland>,
+/// `<dir>/_generated/react-islands.json`, which `@spacepress/frontend` writes.
+#[derive(Default, serde::Deserialize)]
+pub struct ReactIslandsManifest {
+    pub islands: HashMap<String, crate::schema::ReactIsland>,
+    #[serde(default)]
+    pub drawings: std::collections::BTreeMap<String, crate::schema::Drawing>,
 }
 
 /// Deterministic canonical digest for a React island's build-time `renderToString` SSR cache key.
@@ -1162,14 +1165,10 @@ pub(crate) fn read_react_islands(
     fs: &dyn Fs,
     root: &Path,
     layout: &crate::layout::Layout,
-) -> Result<HashMap<String, crate::schema::ReactIsland>> {
+) -> Result<ReactIslandsManifest> {
     let path = layout.react_islands();
     fs.read_to_string(&root.join(&path))
-        .and_then(|text| {
-            serde_json::from_str::<ReactIslandsManifest>(&text)
-                .map(|manifest| manifest.islands)
-                .map_err(std::io::Error::other)
-        })
+        .and_then(|text| serde_json::from_str::<ReactIslandsManifest>(&text).map_err(std::io::Error::other))
         .map_err(|error| Diag::new(Span::NONE, format!("can't read {path}: {error}")).code(diag::Code::Import))
 }
 
@@ -1229,7 +1228,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         if matches!(assets, Frontend::Built | Frontend::Check) && fs.is_file(&root.join(layout.react_islands())) {
             read_react_islands(&scoped, &root, &layout).map_err(|d| vec![d])?
         } else {
-            HashMap::new()
+            Default::default()
         };
     let mut program = Program {
         project: project.clone(),

@@ -943,7 +943,8 @@ fn visit_stylesheets(
             }
             return;
         }
-        if program.modules[id].react_island {
+        // Only an imported app has them in its own order (`styleOrder` in packages/frontend).
+        if program.modules[id].react_island && program.react_app.is_some() {
             on_sheet(Sheet::Island(crate::loader::slash_relative(
                 &program.root,
                 &program.modules[id].path,

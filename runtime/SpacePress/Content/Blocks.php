@@ -446,8 +446,7 @@ final class Blocks {
 			// The editor places the block's inner blocks where the component puts its children.
 			$props['children'] = Html::raw( $marked && ! empty( $spec['children'] ) ? '<div data-sp-children=""></div>' : $content );
 
-			// WordPress renders the blocks inside another one first, so nobody knows yet what is around them.
-			return \SpacePress\Islands::around( null, static fn (): string => Html::child( Html::component( $fn( ... ), new JsObject( $props ) ) ) );
+			return Html::child( Html::component( $fn( ... ), new JsObject( $props ) ) );
 		};
 		try {
 			$html = $call( self::$marking );

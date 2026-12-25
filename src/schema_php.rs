@@ -620,6 +620,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(out, "    'store' => {},", php_json(store));
     }
     let _ = writeln!(out, "    'media' => {},", php_json(&schema.media));
+    // Each drawing is a file (`app_plugin`). A cached page is as old as the digest that made it.
+    if !schema.drawings.is_empty() {
+        let all = serde_json::to_string(&schema.drawings).expect("drawings are JSON");
+        let _ = writeln!(out, "    'drawings' => {},", php_str(&crate::sha256_hex(all)[..16]));
+    }
     if let Some(uploads) = &schema.uploads {
         let _ = writeln!(out, "    'uploads' => {},", php_json(uploads));
     }
@@ -725,19 +730,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 let ssr_entries = island
                     .ssr
                     .iter()
-                    .map(|(k, html)| format!("{} => {}", php_str(k), php_str(&crate::schema::drawing(html).0)))
+                    .map(|(k, html)| format!("{} => {}", php_str(k), php_str(html)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 extra.push_str(&format!(", 'ssr' => [{ssr_entries}]"));
             }
             if let Some(loading) = &island.loading {
                 extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
-            }
-            if !island.redraw.is_empty() {
-                extra.push_str(&format!(", 'redraw' => [{}]", php_strs(&island.redraw)));
-            }
-            if !island.query.is_empty() {
-                extra.push_str(&format!(", 'query' => [{}]", php_strs(&island.query)));
             }
             if !island.styles.is_empty() {
                 extra.push_str(&format!(", 'styles' => [{}]", php_strs(&island.styles)));

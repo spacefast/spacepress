@@ -200,11 +200,6 @@ final class AppRouter {
 		return self::$here[1];
 	}
 
-	/** Whether the address has a query. {@see untag()} has taken a shared link's tags out by the time a page renders. */
-	public static function queried(): bool {
-		return str_contains( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '?' );
-	}
-
 	private function match_path( string $path ): ?array {
 		return self::match( $this->app['routes'], $path, $this->app['routeIndex'] );
 	}
@@ -2141,7 +2136,7 @@ final class AppRouter {
 			}
 			$html = $this->wrap_layouts( $html, $layouts, $props );
 			// Rendering runs every component now, so their reads happen inside the visitor binding.
-			$body = \SpacePress\Islands::around( array(), static fn (): string => Html::child( $html ) );
+			$body = \SpacePress\Islands::whole( static fn (): string => Html::child( $html ) );
 			if ( ! $wrap ) {
 				$body = explode( $mark, $body )[1] ?? throw Halt::notFoundSignal();
 			}

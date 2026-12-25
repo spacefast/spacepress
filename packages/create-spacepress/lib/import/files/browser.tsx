@@ -11,7 +11,7 @@ const listen = (change: () => void) => {
   return () => { for (const name of events) { window.removeEventListener(name, change); document.removeEventListener(name, change); } };
 };
 /** The build draws a component for the page it is on, and says here which one that is. */
-type Drawn = { path: string; read: boolean; query?: boolean; alone?: boolean };
+type Drawn = { path: string; read: boolean };
 const drawing = () => (globalThis as unknown as Record<symbol, Drawn | undefined>)[Symbol.for("spacepress.address")];
 const drawn = () => { const at = drawing(); if (at) at.read = true; return at?.path ?? "/"; };
 /** Without its query, which the build can't know. React asks again right after the first render. */
@@ -21,10 +21,8 @@ const trimmed = (path: string) => (path.length > 1 ? path.replace(/\/$/, "") : p
 
 export const usePathname = () => trimmed(useAddress().split("?")[0]);
 export function useSearchParams() {
-  // A visitor whose address has a query doesn't get what the build drew without one. `alone` asks what needs none.
-  const at = drawing();
-  if (at) at.query = true;
-  if (at?.alone) throw new Error("This depends on the address's query");
+  // The query is the visitor's own. As on a static page of Next.js, the Suspense boundary around this shows its fallback.
+  if (drawing()) throw new Error("it reads the address's query outside of a Suspense boundary");
   const search = useAddress().split("?")[1] ?? "";
   return useMemo(() => new URLSearchParams(search), [search]);
 }

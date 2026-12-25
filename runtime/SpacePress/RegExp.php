@@ -107,7 +107,7 @@ final class RegExp implements \Stringable {
 	 * neither `ſ` nor the Kelvin sign in JavaScript.
 	 */
 	private static function restricts(): bool {
-		static $can = null;
+		static $can   = null;
 		return $can ??= version_compare( explode( ' ', PCRE_VERSION )[0], '10.43', '>=' );
 	}
 
@@ -244,9 +244,18 @@ final class RegExp implements \Stringable {
 			return self::$place[3];
 		}
 		if ( $this->unicode ) {
-			return Js::byte_offset( $subject, $index );
+			$bytes = Js::byte_offset( $subject, $index );
+			if ( null === $bytes || $this->sticky || ! $this->one_pair() || ( $subject[ $bytes ] ?? '' ) < "\xF0" ) {
+				return $bytes;
+			}
+			return Js::length( substr( $subject, 0, $bytes ) ) < $index ? $bytes + 4 : $bytes;
 		}
 		return $index > mb_strlen( $subject, 'UTF-8' ) ? null : strlen( mb_substr( $subject, 0, (int) $index, 'UTF-8' ) );
+	}
+
+	/** Whether the pattern is one character outside the BMP. Node looks for that as plain text, so from inside a pair it finds the next one. */
+	private function one_pair(): bool {
+		return ! $this->ignore_case && 1 === preg_match( '/^(?:[\x{10000}-\x{10FFFF}]|\\\\u\{0*(?:10|[1-9a-f])[0-9a-f]{4}\}|\\\\ud[89ab][0-9a-f]{2}\\\\ud[c-f][0-9a-f]{2})$/Diu', $this->original );
 	}
 
 	public function hasNamedGroups(): bool {
@@ -290,19 +299,21 @@ final class RegExp implements \Stringable {
 	 * @return list<array{int, int, list<?string>, array<string, ?string>}>
 	 */
 	public function matchAll( string $subject ): array {
-		$out    = array();
-		$offset = 0;
+		return iterator_to_array( $this->matches( $subject ), false );
+	}
+
+	/** matchAll() one match at a time, from a UTF-16 position. */
+	public function matches( string $subject, int|float $index = 0 ): \Generator {
+		$offset = $index > 0 ? $this->offset( $subject, $index ) : 0;
 		$size   = strlen( $subject );
-		while ( $offset <= $size ) {
+		while ( null !== $offset && $offset <= $size ) {
 			$m = $this->matchAt( $subject, $offset, $this->sticky );
 			if ( null === $m ) {
 				break;
 			}
-			$out[]  = $m;
+			yield $m;
 			$offset = $m[1] === $m[0] ? $m[1] + Js::charLenAt( $subject, $m[1] ) : $m[1];
 		}
-
-		return $out;
 	}
 
 	private function check_capture_contract( string $source ): void {

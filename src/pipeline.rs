@@ -41,6 +41,8 @@ pub struct Built {
     pub warnings: Vec<String>,
     /// Declared WordPress plugins outside `wp_plugins/supported.json`; they still install.
     pub unsupported_plugins: Vec<String>,
+    /// Places in the app's code, or its packages, that can fail when PHP runs.
+    pub code_warnings: Vec<String>,
     pub hints: Vec<String>,
     /// Where `defineConfig({ style })` is written.
     pub(crate) style_span: Span,
@@ -253,6 +255,7 @@ pub(crate) fn build_with_options(
     let react_islands;
     let wordpress_uses;
     let compile_hints;
+    let compile_warnings;
     let queried;
     let route_effects;
     let route_calls;
@@ -336,6 +339,7 @@ pub(crate) fn build_with_options(
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
         compile_hints = std::mem::take(&mut c.hints);
+        compile_warnings = std::mem::take(&mut c.warnings);
         for ((slot, name), root) in slots.iter().zip(&roots) {
             if let Slot::Hook { table, kind } = slot {
                 hooks
@@ -458,10 +462,12 @@ pub(crate) fn build_with_options(
     ext.hints.extend(page_only_calls);
     drop(roots);
     drop(ev);
-    for (span, hint) in compile_hints {
+    let placed = |(span, text): (Span, String)| {
         let (file, line, column) = diag::position(span, root).unwrap_or_default();
-        ext.hints.push(format!("{file}:{line}:{column}: {hint}"));
-    }
+        format!("{file}:{line}:{column}: {text}")
+    };
+    ext.hints.extend(compile_hints.into_iter().map(placed));
+    let code_warnings = compile_warnings.into_iter().map(placed).collect();
     let mut schema = std::mem::take(&mut ext.schema);
     for ((table, kind), list) in hooks {
         let (_, name) = list.into_iter().next().expect("one hook per kind");
@@ -831,6 +837,7 @@ pub(crate) fn build_with_options(
         references,
         plugins: ext.plugins,
         unsupported_plugins,
+        code_warnings,
         client_files,
         api_js,
         api_d_ts,

@@ -2057,6 +2057,12 @@ final class JsIntl {
 		return $map;
 	}
 
+	/** The language subtag of the first locale asked for, or none. */
+	public static function requested_language( mixed $locales ): string {
+		self::require_intl();
+		return explode( '-', self::canonicalize_locale_list( $locales )[0] ?? '' )[0];
+	}
+
 	/** @return list<string> */
 	private static function canonicalize_locale_list( mixed $locales ): array {
 		if ( JsUndefined::Value === $locales ) {

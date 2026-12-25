@@ -14,6 +14,7 @@ final class Js {
 
 	use JsDynamic;
 	use JsAsync;
+	use JsMethods;
 
 	/** JS WhiteSpace + LineTerminator, as a PCRE class body. */
 	public const WS = '\x{9}-\x{D}\x{20}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}';
@@ -2223,7 +2224,7 @@ final class Js {
 		$i = self::toInteger( $index );
 		$i = $i < 0 ? count( $a->a ) + $i : $i;
 		if ( $i < 0 || $i >= count( $a->a ) ) {
-			throw new JsError( 'Invalid index: ' . self::numStr( $index ), 'RangeError' ); }
+			throw new JsError( 'Invalid index : ' . self::numStr( $index ), 'RangeError' ); }
 		$out                = new JsArray( $a->a );
 		$out->a[ (int) $i ] = $value;
 		return $out;

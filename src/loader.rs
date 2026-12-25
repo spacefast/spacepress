@@ -1678,7 +1678,7 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
 
 /// A module of an installed package: below a `node_modules` directory under the project root, or
 /// outside the root altogether (a package a workspace hoisted into a parent's `node_modules`).
-fn installed_source(root: &Path, path: &Path) -> bool {
+pub(crate) fn installed_source(root: &Path, path: &Path) -> bool {
     let in_node_modules = |p: &Path| p.components().any(|c| c.as_os_str() == "node_modules");
     path.strip_prefix(root)
         .map_or_else(|_| in_node_modules(path), in_node_modules)
@@ -1941,6 +1941,7 @@ fn load_module(
         body,
         commonjs,
         dynamic: use_javascript || crate::ir::dynamic_source(path),
+        use_javascript,
         type_names,
         jsx: path.extension().is_some_and(|e| e == "tsx"),
         use_client,
@@ -2267,6 +2268,7 @@ fn push_asset_module(program: &mut Program, file: u32, path: PathBuf, asset: cra
         body: Vec::new(),
         commonjs: None,
         dynamic: false,
+        use_javascript: false,
         type_names: Default::default(),
         jsx: false,
         use_client: false,

@@ -159,6 +159,8 @@ final class JsIter {
 		$this->done = true;
 		try {
 			if ( null !== $this->native ) {
+				// Ends the generator now, which closes an iterator helper it reads.
+				$this->native = null;
 				return; }
 			if ( $this->iterator instanceof JsGenerator || $this->iterator instanceof JsAsyncGenerator ) {
 				$result = $this->iterator->call( 'return', array() );

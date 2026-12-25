@@ -410,7 +410,8 @@ final class AppRouter {
 	}
 
 	private function file( ?string $path ): ?array {
-		return isset( $this->app['files'][ $path ] ) ? $this->app['files'][ $path ] + array( 'path' => $path ) : null;
+		$file = null === $path ? null : $this->app['files'][ $path ] ?? null;
+		return null === $file ? null : $file + array( 'path' => $path );
 	}
 
 	/** The app owns its /feed subtree and explicit pages at a collection's feed addresses. */

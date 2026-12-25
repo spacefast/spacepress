@@ -755,6 +755,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         let shape = statics.unwrap_or_else(|| receiver.ty.non_null());
         let Some((ty, _)) = shape.field(prop) else {
+            if is_static && prop == "length" && self.in_javascript() {
+                return Ok(Out::atom(
+                    format!("\\SpacePress\\Js::dynamicGet({}, 'length')", receiver.php),
+                    Ty::Dynamic,
+                ));
+            }
             return Err(self.no_field(&shape, prop, span));
         };
         let php = if is_static {
@@ -795,6 +801,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if is_static { "true" } else { "false" }
         );
         Ok(Out::atom(php, *ret))
+    }
+
+    pub(super) fn has_static_method(&self, class: usize, name: &str) -> bool {
+        self.classes[&class].methods.contains_key(&(true, name.to_string()))
     }
 
     pub(super) fn class_access_guard(&self, span: Span) -> Result<()> {

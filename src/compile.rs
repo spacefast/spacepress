@@ -19,6 +19,7 @@ mod html;
 mod inputs;
 pub use inputs::apply_inputs;
 mod javascript;
+mod native_methods;
 mod projection;
 pub(crate) mod sourcemaps;
 mod ui;
@@ -780,6 +781,12 @@ pub struct Compiler<'a, 'p> {
     pub wordpress_uses: Vec<WordPressUse>,
     /// Advice about working code, with its place (`Extracted::hints`).
     pub hints: Vec<(Span, String)>,
+    /// Calls that can fail when PHP runs, with their places ([`Built::code_warnings`](crate::pipeline::Built)).
+    pub warnings: Vec<(Span, String)>,
+    /// Installed packages that already have such a warning.
+    warned_packages: HashSet<String>,
+    /// Every name the program could give a function of its own ([`native_methods`]).
+    own_names: Option<HashSet<String>>,
     /// `(table, column)` pairs a compiled `where` or `orderBy` names: candidates for an index (spec §2.9).
     pub queried: std::collections::BTreeSet<(String, String)>,
     /// The plugin whose root is compiling, and its name; `None` for the app's own code.
@@ -1026,6 +1033,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             abilities: crate::wordpress::abilities::Catalog::default(),
             wordpress_uses: Vec::new(),
             hints: Vec::new(),
+            warnings: Vec::new(),
+            warned_packages: HashSet::new(),
+            own_names: None,
             queried: std::collections::BTreeSet::new(),
             client: None,
             form_scope: None,
@@ -2561,11 +2571,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             match &p.pat {
                 Pat::Id(_, _) => {
                     let php = self.declare_parameter(p, &t, &mut prologue, 1)?;
-                    let default = if self.javascript_module(f.module) {
-                        " = \\SpacePress\\JsUndefined::Value"
-                    } else {
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
-                    };
+                    let default =
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], self.javascript_module(f.module));
                     // A hidden receiver is whatever the call supplies, undefined for a detached
                     // call, so it takes no PHP type: reading through it throws as in JavaScript.
                     // Nor does a validator's value: it is the input it is there to check, and a
@@ -2613,7 +2620,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     params_php.push(format!(
                         "{}{tmp}{}",
                         php_hint(&t),
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], false)
                     ));
                     let (read, initialization) = self.initialize_parameter(p, &tmp, &t, 1)?;
                     prologue.push_str(&initialization);
@@ -6068,6 +6075,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         // A helper that reads `this` takes its receiver first: its value binds it.
                         let receives_this = c.func.receives_this;
                         let callable = format!("\\Closure::fromCallable('\\\\SpacePressApp\\\\{name}')");
+                        // The PHP function that starts an async or generator body takes any arguments.
+                        let callable = if self.suspends(&c.func) && self.javascript_module(c.func.module) {
+                            let params = c.func.params.iter().skip(usize::from(receives_this));
+                            let length = params.take_while(|p| p.default.is_none() && !p.rest).count();
+                            format!("\\SpacePress\\Js::with_length({callable}, {length})")
+                        } else {
+                            callable
+                        };
                         let callable = if receives_this {
                             format!("\\SpacePress\\Js::receiverFunction({callable})")
                         } else {
@@ -7191,18 +7206,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             match &p.pat {
                 Pat::Id(_, _) => {
                     let php = self.declare_parameter(p, &param_tys[i], &mut body, 2)?;
-                    let default = if self.javascript_module(f.module) {
-                        " = \\SpacePress\\JsUndefined::Value"
-                    } else {
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
-                    };
+                    let default =
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], self.javascript_module(f.module));
                     params.push(format!("{php}{default}"));
                 }
                 pat => {
                     let tmp = self.tmp_var();
                     params.push(format!(
                         "{tmp}{}",
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], false)
                     ));
                     let (read, initialization) = self.initialize_parameter(p, &tmp, &param_tys[i], 2)?;
                     body.push_str(&initialization);
@@ -8377,6 +8389,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && let Some(owner) = ["Array", "Object"].into_iter().find(|owner| self.is_global(obj, owner))
             && crate::builtins::contract(owner, prop).is_some_and(|c| c.runtime.is_some())
         {
+            if prop == "fromAsync" {
+                self.mark_job_suspends();
+            }
             return Ok(Out::atom(
                 format!(
                     "\\SpacePress\\Js::builtin_method_value('{owner}', {}, true)",
@@ -8571,6 +8586,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         if o.ty == Ty::Dynamic
             || (self.in_javascript() && o.ty.is_nullable())
+            || (self.in_javascript() && prop == "length" && matches!(o.ty, Ty::Fn(..)))
             || (self.in_javascript()
                 && matches!(o.ty, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Union(_))
                 && o.ty.field(prop).is_none())
@@ -10739,6 +10755,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 obj, prop, optional, ..
             } if !prop.starts_with('#') && !matches!(&obj.kind, ExprKind::Ident(n) if n == "super") => {
                 let recv = self.value(obj)?;
+                self.missing_method_call(prop, callee.span, true)?;
                 let name = php_str(prop);
                 if *optional {
                     let r = self.tmp_var();
@@ -12058,12 +12075,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Ok(());
         }
-        let phase = if self.in_javascript() {
-            crate::builtins::Phase::Runtime
-        } else {
-            crate::builtins::Phase::Emitter
-        };
-        crate::builtins::check(surface, name, args.len(), phase, span)
+        if !self.in_javascript() {
+            return crate::builtins::check(surface, name, args.len(), crate::builtins::Phase::Emitter, span);
+        }
+        if self.missing_in_package(surface, name, span) {
+            return Ok(());
+        }
+        crate::builtins::check(surface, name, args.len(), crate::builtins::Phase::Runtime, span)
     }
 
     /// `typeof Symbol`, `typeof globalThis.X`: decided at compile time for globals.
@@ -12739,6 +12757,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if g == "Symbol" {
             self.require_javascript_symbols(span)?;
         }
+        self.missing_static_call(g, m, span)?;
         self.builtin_args(g, m, args, span)?;
         if !self.in_javascript() && matches!(g, "URL" | "AbortSignal") {
             return self.typed_standard_static(g, m, args, span);
@@ -12798,11 +12817,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if (self.in_javascript() || args.iter().any(|a| matches!(a, ArrEl::Spread(_))))
             && matches!(
                 g,
-                "Math" | "Array" | "Object" | "Reflect" | "Number" | "JSON" | "URL" | "AbortSignal" | "Date"
+                "Math" | "Array" | "Object" | "Map" | "Reflect" | "Number" | "JSON" | "URL" | "AbortSignal" | "Date"
             )
         {
             if (g, m) == ("AbortSignal", "timeout") {
                 self.uses("timers", "AbortSignal.timeout", span);
+                self.mark_job_suspends();
+            }
+            if (g, m) == ("Array", "fromAsync") {
                 self.mark_job_suspends();
             }
             let argv = self.javascript_args(args)?;
@@ -13153,6 +13175,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
         args: &[ArrEl],
         span: Span,
     ) -> Result<Out> {
+        let binds_class =
+            self.in_javascript() && m == "bind" && matches!(&recv.ty, Ty::Class(id) if !self.has_static_method(*id, m));
+        if binds_class {
+            self.class_access_guard(span)?;
+            let argv = self.javascript_args(args)?;
+            return Ok(Out::atom(
+                format!(
+                    "(\\SpacePress\\Js::dynamicMethod({}, 'bind'))(...({argv})->a)",
+                    recv.php
+                ),
+                Ty::Dynamic,
+            ));
+        }
         if matches!(recv.ty.non_null(), Ty::Instance(..) | Ty::Class(_)) {
             if optional {
                 return err(span, "optional class calls are unsupported; check the receiver first");
@@ -13242,8 +13277,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 || matches!(recv.ty, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Union(_)) && recv.ty.field(m).is_none());
         // `f.call(thisArg, ...args)` / `f.apply(thisArg, args)` choose the receiver. A function that
         // reads `this` is a receiver function at run time, so the checked dispatcher binds it.
-        let function_receiver = matches!(recv.ty.non_null(), Ty::Fn(..)) && matches!(m, "call" | "apply");
+        let function_receiver = matches!(recv.ty.non_null(), Ty::Fn(..))
+            && (matches!(m, "call" | "apply") || m == "bind" && self.in_javascript());
         if recv.ty == Ty::Dynamic || javascript_instance || function_receiver {
+            if family.is_none() {
+                self.missing_method_call(m, m_span, false)?;
+            }
             if recv.ty == Ty::Dynamic || javascript_instance {
                 self.mark_job_suspends();
             } else {
@@ -13301,6 +13340,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let argv = self.plain_args(args)?;
                     let d = argv.first().map(|a| a.php.clone()).unwrap_or_else(|| "0".into());
                     Out::atom(format!("\\SpacePress\\Js::toFixed({}, {d})", recv.php), Ty::Str)
+                }
+                "toPrecision" | "toExponential" => {
+                    let argv = self.plain_args(args)?;
+                    let digits = arg_or_undefined(&argv, 0);
+                    Out::atom(
+                        format!(
+                            "\\SpacePress\\Js::dynamicCallMethod({}, {}, new \\SpacePress\\JsArray([{digits}]))",
+                            recv.php,
+                            php_str(m)
+                        ),
+                        Ty::Str,
+                    )
                 }
                 "toString" => Out::atom(format!("\\SpacePress\\Js::numStr({})", recv.php), Ty::Str),
                 "toLocaleString" => {
@@ -13671,6 +13722,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     ..js("strMatch", &[a(0)])
                 }
             }
+            "trimLeft" | "trimRight" | "toLocaleLowerCase" | "toLocaleUpperCase" => Out::atom(dispatch(), Ty::Str),
+            "codePointAt" => Out::atom(dispatch(), Ty::union([Ty::Num, Ty::Undefined])),
             "toString" => s.clone(),
             "length" => return err(m_span, "`length` is a property: write `s.length`"),
             _ => return err(m_span, format!("strings have no method `{m}` in SpacePress code")),
@@ -16203,15 +16256,18 @@ fn accepts_omission(ty: &Ty) -> bool {
     }
 }
 
-fn parameter_default_suffix(parameters: &[Param], types: &[Ty]) -> &'static str {
-    if parameters
-        .iter()
-        .zip(types)
-        .all(|(parameter, ty)| parameter.rest || accepts_omission(ty))
-    {
-        " = \\SpacePress\\JsUndefined::Value"
-    } else {
-        ""
+/// The PHP default of the first of `parameters`. One with a default in JavaScript is told apart, for `length`
+/// (Js::parameter_count).
+fn parameter_default_suffix(parameters: &[Param], types: &[Ty], always: bool) -> &'static str {
+    let omissible = always
+        || parameters
+            .iter()
+            .zip(types)
+            .all(|(parameter, ty)| parameter.rest || accepts_omission(ty));
+    match omissible {
+        true if parameters[0].default.is_some() => " = \\SpacePress\\JsUndefined::OMITTED",
+        true => " = \\SpacePress\\JsUndefined::Value",
+        false => "",
     }
 }
 

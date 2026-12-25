@@ -417,7 +417,7 @@ fn compile_request(request: Request) -> String {
                 gen_ts: built.gen_ts,
                 warnings: built.warnings,
                 unsupported_plugins: built.unsupported_plugins,
-                hints: built.hints,
+                hints: built.hints.into_iter().chain(built.code_warnings).collect(),
             };
             (Vec::new(), Some(output))
         }

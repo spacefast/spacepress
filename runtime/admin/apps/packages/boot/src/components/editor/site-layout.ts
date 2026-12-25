@@ -67,6 +67,9 @@ function copy( doc: Document, node: Node ): Node | null {
 			if ( value ) element.setAttribute( key, value );
 		}
 	}
+	// The canvas follows no link. A preview made from it does.
+	const href = tag === 'a' && source.getAttribute( 'href' );
+	if ( href ) element.dataset.spHref = href;
 	if ( tag === 'h1' && source.hasAttribute( 'data-sp-title' ) ) element.dataset.spTitle = '';
 	const field = source.getAttribute( 'data-sp-image-field' );
 	if ( field && ( tag === 'img' || ( tag === 'div' && source.hasAttribute( 'hidden' ) ) ) ) {
@@ -415,6 +418,8 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 			outline: 2px solid var(--wp-admin-theme-color, currentColor); outline-offset: -3px;
 		}
 		.is-root-container > :is(.sp-inline-block, .sp-react-island-block) { max-width: none }
+		/* Gutenberg centers blocks in a column of its own. Inside a component, its styles place them. */
+		html :where(:is(.sp-inline-block, .sp-react-island-block) .wp-block) { max-width: none; margin-inline: 0 }
 		/* Gutenberg breaks long words in every block. The site decides that for its components. */
 		.is-root-container :is(.sp-inline-block, .sp-react-island-block) { overflow-wrap: inherit }
 	`;

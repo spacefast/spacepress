@@ -12,6 +12,7 @@ use SpacePress\Wp\CoreAccess;
 use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\Editing;
 use SpacePress\Wp\FieldBindings;
+use SpacePress\Wp\Rev;
 use SpacePress\Wp\RevisionVersions;
 
 /** Translate a browser pathname to the local path expected by editing-describe. */
@@ -55,6 +56,34 @@ function sp_admin_inplace_request(): ?array {
 		'styles'   => AppRouter::instance()?->editing_styles( Address::of( $path ), $record['id'] ) ?? array(),
 		'history'  => post_type_supports( $record['postType'], 'revisions' ),
 	);
+}
+
+/**
+ * The page switcher keeps unsaved edits of a page while another one is open. WordPress frees that page's
+ * edit lock then, so a save names the copy its edits were made to, and an older one is refused.
+ */
+function sp_admin_check_base( $prepared, WP_REST_Request $request ) {
+	$base = $request->get_param( 'sp_base' );
+	$post = isset( $prepared->ID ) ? get_post( $prepared->ID ) : null;
+	if ( null !== $base && $post instanceof WP_Post && Rev::page( $post ) !== $base ) {
+		return new WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.', 'spacepress-admin' ), array( 'status' => 409 ) );
+	}
+	return $prepared;
+}
+
+/** The name of this copy, for the editor only. */
+function sp_admin_name_base( WP_REST_Response $response, WP_Post $post, WP_REST_Request $request ): WP_REST_Response {
+	if ( 'edit' === $request['context'] && isset( $response->data['content'] ) ) {
+		$response->data['sp_base'] = Rev::page( $post );
+	}
+	return $response;
+}
+
+// A site can have an older runtime than its admin.
+if ( is_callable( array( Rev::class, 'page' ) ) ) {
+	add_filter( 'rest_pre_insert_page', 'sp_admin_check_base', 10, 2 );
+	add_filter( 'rest_prepare_page', 'sp_admin_name_base', 10, 3 );
+	add_filter( 'rest_prepare_' . EditableTsx::POST_TYPE, 'sp_admin_name_base', 10, 3 );
 }
 
 /** Resolve each editor independently, including navigation within the admin app. */
@@ -148,6 +177,26 @@ add_action(
 						return new WP_Error( 'page_unavailable', __( 'This page could not be opened for editing.' ), array( 'status' => 409 ) );
 					}
 					return new WP_REST_Response( $record + array( 'edit' => sp_admin_url( sp_admin_record_route( $record ) ) ) );
+				},
+			)
+		);
+		// WordPress lists its own Pages. React pages have no post until someone opens them, and a
+		// visitor never sees the pages WordPress installs until they are edited.
+		register_rest_route(
+			'spacepress-admin/v1',
+			'/pages',
+			array(
+				'methods'             => WP_REST_Server::READABLE,
+				'permission_callback' => static fn (): bool => is_user_logged_in() && current_user_can( 'edit_pages' ) && null === \SpacePress\Wp\AgentScope::current(),
+				'callback'            => static function (): WP_REST_Response {
+					$response = new WP_REST_Response(
+						array(
+							'react'  => EditableTsx::editable_pages(),
+							'unused' => array_values( array_filter( array( 2, 3 ), static fn ( int $id ): bool => Editing::untouched_starter_page( get_post( $id ) ) ) ),
+						)
+					);
+					$response->header( 'Cache-Control', 'private, no-store' );
+					return $response;
 				},
 			)
 		);

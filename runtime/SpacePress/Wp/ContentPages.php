@@ -550,7 +550,7 @@ final class ContentPages {
 		if ( null === $post ) {
 			return '';
 		}
-		$parts     = array( $post->post_title, $post->post_excerpt, $post->post_content, $held && 'private' === $post->post_status ? 'publish' : $post->post_status );
+		$parts     = array( $post->post_title, $post->post_excerpt, NoteAnchors::without( $post->post_content ), $held && 'private' === $post->post_status ? 'publish' : $post->post_status );
 		$footnotes = (string) get_post_meta( $post->ID, 'footnotes', true );
 		if ( '' !== $footnotes ) {
 			$parts[] = $footnotes;
@@ -605,6 +605,7 @@ final class ContentPages {
 
 	/** Serialized blocks can contain Markdown too. Only use them if a rebuild preserves the document. */
 	private static function source_body( string $blocks, string $footnotes = '' ): string {
+		$blocks = NoteAnchors::without( $blocks );
 		try {
 			$body = Markdown::fromBlocks( $blocks, $footnotes );
 			// The page compiler consumes an opening H1 equal to the title.
@@ -714,7 +715,7 @@ final class ContentPages {
 			_set_preview( $post );
 		}
 
-		return $post;
+		return PageReviews::shown( $post );
 	}
 
 	/** Whether the render's viewer may edit the Page, so may see it in any status. */

@@ -39,6 +39,8 @@ final class EditableTsx {
 	private static bool $edited = false;
 	/** Set while {@see with_edits()} renders a page as its code has it. */
 	private static bool $from_code = false;
+	/** @var array<string, true> Routes and files whose lease {@see leased()} holds. */
+	private array $leases = array();
 	/** @var array<int, array<string, array>> Overrides by blog and route or component file. */
 	private array $values = array();
 
@@ -539,6 +541,144 @@ final class EditableTsx {
 		return is_string( $route ) && self::post_id( $route ) === $post_id ? self::$instance->pages[ $route ]['path'] : null;
 	}
 
+	/**
+	 * The React pages this viewer may edit, including those nobody has opened yet, which have no post
+	 * to list. Reading them creates nothing.
+	 *
+	 * @return list<array{path: string, title: string, id: ?int, link: string}>
+	 */
+	public static function editable_pages(): array {
+		$router = AppRouter::instance();
+		$found  = array();
+		if ( null === $router || null !== AgentScope::current() ) {
+			return $found;
+		}
+		foreach ( self::$instance?->pages ?? array() as $route => $page ) {
+			$route = (string) $route;
+			if ( self::has_route( $route ) && $router->can_edit_tsx( $route ) ) {
+				$found[] = array(
+					'path'  => $page['path'],
+					'title' => self::label( $page['path'] ),
+					'id'    => self::post_id( $route ),
+					'link'  => home_url( AppRouter::address( $page['path'] ) ),
+				);
+			}
+		}
+
+		return $found;
+	}
+
+	/** The checks of a save that is not made now. What its answer may hold is of no use to a later one. */
+	public static function checked( \WP_Post $post, object $prepared, \WP_REST_Request $request ): mixed {
+		try {
+			return apply_filters( 'rest_pre_insert_' . $post->post_type, $prepared, $request ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals -- Core's own filter.
+		} finally {
+			if ( null !== self::$instance ) {
+				self::$instance->answering = array();
+			}
+		}
+	}
+
+	/**
+	 * Runs $work with the leases of these documents. A save takes its lease before it opens its
+	 * transaction, so whoever saves several in one has to take theirs first too, or each waits for the other.
+	 *
+	 * @param list<int> $ids
+	 */
+	public static function leased( array $ids, callable $work ): mixed {
+		$self   = self::$instance;
+		$routes = array();
+		foreach ( null === $self ? array() : $ids as $id ) {
+			$file  = get_post_meta( $id, self::FILE_META, true );
+			$route = $self->is_record( $file, $id ) ? self::FILE . $file : get_post_meta( $id, self::ROUTE_META, true );
+			if ( is_string( $route ) && '' !== $route ) {
+				$routes[] = $route;
+			}
+		}
+		sort( $routes );
+		$run = array_reduce(
+			array_reverse( array_unique( $routes ) ),
+			static fn ( callable $next, string $route ): callable => static fn () => Migrator::locked(
+				$self->plugin->connection(),
+				$self->option( $route ),
+				static function () use ( $self, $route, $next ): mixed {
+					$self->leases[ $route ] = true;
+					try {
+						return $next();
+					} finally {
+						unset( $self->leases[ $route ] );
+					}
+				}
+			),
+			$work
+		);
+
+		return $run();
+	}
+
+	/**
+	 * A copy names who read it. Someone else who publishes the same change needs a name of their own for
+	 * the copy, and gets one only for text that they are shown too. The caller has checked that the
+	 * document is still the one the change was made to.
+	 */
+	public static function reissue( int $id, array $params ): array {
+		$self  = self::$instance;
+		$text  = self::TEXT_TYPE === get_post_type( $id );
+		$file  = $text ? get_post_meta( $id, self::FILE_META, true ) : null;
+		$route = get_post_meta( $text ? (int) ( $params['sp_page'] ?? 0 ) : $id, self::ROUTE_META, true );
+		$names = self::token_names( $params[ Rev::FIELD ] ?? null );
+		if ( null === $self || ! is_string( $route ) || null === self::post_id( $route ) || ( $text && ! $self->is_record( $file, $id ) ) ) {
+			throw new HttpError( 409, 'source_conflict', __( 'A page in this review has changed in code since. Open it and share the change again.' ) );
+		}
+		if ( array_diff( $names, $text ? $self->shown_of( $file, $route ) : array_keys( $self->visible( $route )['values'] ) ) ) {
+			throw new HttpError( 403, 'review_hidden_text', __( 'This review changes text that you are not shown. Ask an administrator to publish it.' ) );
+		}
+		$save = $text ? $self->entry( self::FILE . $file )['save'] : $self->save_id( $route );
+
+		return array( Rev::FIELD => self::token( get_post( $id ), $save, $names ) ) + $params;
+	}
+
+	/**
+	 * Shows a document that nobody saved in the rest of this request, on every page that has its text.
+	 * False when the code no longer has what it holds.
+	 *
+	 * @param array<string, string> $held Post fields, as {@see validate_save()} and {@see validate_text()} prepare them.
+	 */
+	public static function show_held( int $id, array $held ): bool {
+		$self = self::$instance;
+		$blog = get_current_blog_id();
+		$type = get_post_type( $id );
+		$file = get_post_meta( $id, self::FILE_META, true );
+		if ( null === $self ) {
+			return false;
+		}
+		if ( self::TEXT_TYPE === $type ) {
+			$texts = $self->is_record( $file, $id ) ? $self->stored_texts( $file, $held['post_content'] ?? '', $id ) : null;
+			if ( null !== $texts ) {
+				$self->values[ $blog ][ self::FILE . $file ] = $texts;
+			}
+			return null !== $texts;
+		}
+		$route = get_post_meta( $id, self::ROUTE_META, true );
+		if ( self::POST_TYPE !== $type || ! is_string( $route ) || self::post_id( $route ) !== $id ) {
+			return false;
+		}
+		$page  = $self->pages[ $route ];
+		$attrs = self::document( $page, $held['post_content'] ?? '' );
+		if ( null === $attrs ) {
+			return false;
+		}
+		$self->values[ $blog ][ $route ] = array_intersect_key( $attrs, $page['fields'] );
+		foreach ( $self->own_files( $page ) as $own ) {
+			$texts = $self->stored_texts( $own, $held['post_excerpt'] ?? '', $id );
+			if ( null !== $texts ) {
+				$self->values[ $blog ][ self::FILE . $own ] = $texts;
+			}
+		}
+
+		return true;
+	}
+
 	/** Discovery is read-only. Only a deliberate editor launch can provision or refresh a post. */
 	public static function post_id( string $route ): ?int {
 		$self = self::$instance;
@@ -824,7 +964,8 @@ final class EditableTsx {
 			$failed   = static function ( \Throwable $error ) use ( $id ): void {
 				error_log( '[spacepress] TSX page ' . $id . ' committed but a callback failed: ' . $error::class );
 			};
-			$response = Migrator::locked( $db, $this->option( $route ), static fn () => $db->isolatingAfterCommit( $failed, static fn () => $db->transaction( $save ) ) );
+			$commit   = static fn () => $db->isolatingAfterCommit( $failed, static fn () => $db->transaction( $save ) );
+			$response = isset( $this->leases[ $route ] ) ? $commit() : Migrator::locked( $db, $this->option( $route ), $commit );
 			if ( self::has_route( $route ) && $response instanceof \WP_REST_Response && isset( $response->data[ Rev::FIELD ] ) ) {
 				try {
 					// Renders the page, so not before everything is unlocked.

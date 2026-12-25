@@ -14,7 +14,11 @@ type Component = { fields: Record< string, unknown >; required: string[] };
 declare global {
 	interface Window {
 		spContentBlocks?: Record< string, Component >;
-		spInline?: { empty: ( field: { kind: 'object' } & Component ) => Record< string, unknown > };
+		spInline?: {
+			empty: ( field: { kind: 'object' } & Component ) => Record< string, unknown >;
+			/** The field with the description of the picture at a path. */
+			alt?: ( fields: Record< string, unknown >, path: string ) => string | null;
+		};
 	}
 }
 

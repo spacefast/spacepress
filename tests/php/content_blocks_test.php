@@ -477,4 +477,14 @@ check(
 		&& 'Pro' === $extracted_props['tiers']->a[0]->p['name']
 );
 
+// Looks: Gutenberg's own style attributes on the component's root element, and nothing without them.
+$note  = array( 'tag' => 'Note', 'attributes' => array( 'tone' => array( 'type' => 'string' ) ), 'fields' => array(), 'children' => true );
+$names = static fn ( array $extra = array(), array $props = array() ): array => $call( 'style_attributes', array( 'attributes' => $note['attributes'] + $props ) + $extra + $note );
+eq( 'A component takes a background, text color, corners and spacing', $names(), array( 'style', 'backgroundColor', 'textColor' ) );
+eq( 'Its own prop named style keeps the name', $names( array(), array( 'style' => array( 'type' => 'string' ) ) ), array() );
+eq( 'So do its own colors', $names( array(), array( 'backgroundColor' => array( 'type' => 'string' ) ) ), array( 'style' ) );
+eq( 'A React island and a page of code have none', array( $names( array( 'reactIsland' => 'app/x' ) ), $names( array( 'editableTsx' => true ) ) ), array( array(), array() ) );
+eq( 'Declared supports stay as they are', $call( 'supports', array( 'supports' => array( 'html' => false, 'color' => false ) ) + $note )['color'], false );
+eq( 'Without looks the markup is untouched', $call( 'styled', $note, array( 'tone' => 'reed' ), "<section class='a'>x</section>" ), "<section class='a'>x</section>" );
+
 finish( "content blocks" );

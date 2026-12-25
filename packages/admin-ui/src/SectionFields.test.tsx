@@ -34,6 +34,17 @@ it("lists sections by their own words, then shows one section's fields", () => {
   expect(screen.getByRole("button", { name: /Plans we offer/ })).toHaveFocus();
 });
 
+it("names a section by what it says and not by its picture", () => {
+  const people: Record<string, ContentField> = {
+    face: { kind: "media", label: "Image" }, face_alt: text("Image alt"), name: text("Heading"), job: text("Paragraph"), pier: { kind: "media", label: "Image" }, pier_alt: text("Image alt"),
+  };
+  render(<SectionFields {...props} fields={people} sections={[[["face", "face_alt"], ["name"], ["job"]], [["pier", "pier_alt"]]]}
+    values={{ face: "/a.svg", face_alt: "Ada Wu", name: "Ada Wu", job: "Growing a small team", pier: "/b.svg", pier_alt: "A pier at night" }} />);
+  const rows = within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button");
+  // A picture says what a section is only where nothing else does.
+  expect(rows.map((row) => row.textContent)).toEqual(["Ada WuGrowing a small team", "A pier at night"]);
+});
+
 it("edits one sentence in one box without merging its stored pieces", () => {
   const onChange = jest.fn();
   render(<SectionFields {...props} onChange={onChange} active={{ path: "text_2" }} />);

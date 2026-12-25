@@ -39,6 +39,10 @@ $name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash
 $route  = static fn ( string $path ): ?string => AppRouter::instance()->editable_tsx_route( \SpacePress\Wp\Address::of( $path ) );
 $open   = static fn ( string $path ): ?int => EditableTsx::ensure_post( $route( $path ) );
 $read   = static fn ( int $id ): array => $rest( 'GET', "sp-tsx-pages/$id", array( 'context' => 'edit' ) )->get_data();
+$saves  = static function ( string $path ): array {
+	$ability = wp_get_ability( SpacePress\Wp\Abilities\Register::kebab( $GLOBALS['site']->plugin()->schema->name() ) . '/editing-describe' );
+	return json_decode( wp_json_encode( $ability->execute( array( 'path' => $path ) ) ), true )['current']['saves'] ?? array();
+};
 $labels = static fn ( array $data ): array => array_column( $data['tsxFields'], 'label' );
 $record = static function ( array $data, string $title ): ?array {
 	foreach ( $data['tsxShared'] as $shared ) {
@@ -262,6 +266,13 @@ check( 'Text in a lib file changes on the page', str_contains( $visit( '/' ), '<
 $broken = $save( $record( $read( $home ), 'Closing banner' ), array( $name( $banner, 'badge__badge_label_1' ) => 'Moon' ), $home );
 eq( 'A prop that is only a key cannot be changed', $broken->get_status(), 422 );
 
+// What an agent learns about these saves, from the revisions they left.
+$latest = $saves( '/' );
+eq( 'Saves of shared text are told by the name of its file, newest first', array_slice( array_column( $latest, 'name' ), 0, 3 ), array( 'Words', 'Closing banner', 'Closing banner' ) );
+eq( 'With the text as the page shows it', $latest[1]['changes'], array( array( 'before' => 'Closing "edit" &', 'after' => 'Closing edit' ) ) );
+eq( 'Each is the revision of the shared record', array( get_post( $latest[1]['id'] )->post_type, get_post( $latest[1]['id'] )->post_parent ), array( 'revision', $closing['id'] ) );
+eq( 'A page that shows only one of the files learns of that one', array_values( array_unique( array_column( $saves( '/story/' ), 'name' ) ) ), array( 'Closing banner' ) );
+
 // A failure after the post is written rolls everything back.
 $before  = get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$banner" ) );
 $current = $record( $read( $home ), 'Closing banner' );
@@ -368,6 +379,16 @@ $site->actAs( 'admin' );
 eq( 'The administrator takes it back', $page_save( $tale, $read( $tale ), array( $name( $story, 'text_1' ) => 'Story staff note' ) )->get_status(), 200 );
 eq( 'A deliberate revert is exported too', (array) array_column( EditableTsx::changes()['records'], null, 'file' )[ $story ]['overrides'], array( 'heading_1' => 'Story kept', 'text_1' => 'Story staff note' ) );
 wp_set_current_user( $editor );
+
+// The administrator's edits above are in the history. An editor learns of none of them.
+$site->actAs( 'editor' );
+foreach ( array( '/', '/es/', '/story/' ) as $path ) {
+	$told = (string) wp_json_encode( $saves( $path ) );
+	foreach ( $private as $text ) {
+		check( "The saves of $path hold no text its editor does not receive: $text", ! str_contains( $told, $text ) );
+	}
+}
+$site->actAs( 'admin' );
 
 // Restoring a record.
 $history = array_values( wp_get_post_revisions( $current['id'], array( 'order' => 'ASC' ) ) );

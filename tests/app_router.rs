@@ -11386,13 +11386,14 @@ fn component_blocks_edit_in_the_block_editor() {
     );
     let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(seen["errors"], serde_json::json!([]), "{seen}");
-    // Every component block is the runtime's, its attributes the component's props.
+    // Every component block is the runtime's: its attributes are the component's props, and the colors
+    // that Gutenberg adds for a section people can restyle.
     assert_eq!(
         seen["types"],
         serde_json::json!({
-            "docskind/badge": ["count", "label"],
-            "docskind/callout": ["title", "type"],
-            "docskind/plans": ["ctaHref", "ctaLabel", "heading", "image", "tiers"]
+            "docskind/badge": ["backgroundColor", "count", "label", "textColor"],
+            "docskind/callout": ["backgroundColor", "textColor", "title", "type"],
+            "docskind/plans": ["backgroundColor", "ctaHref", "ctaLabel", "heading", "image", "textColor", "tiers"]
         }),
         "{seen}"
     );
@@ -14614,6 +14615,13 @@ export default function Page() { return <main>{String(get_option("journal_short"
 export const access = "admin";
 export default function Staff({ children }: LayoutProps) { return <article>{children}</article>; }"#,
         ),
+        (
+            "sp/components/notices.tsx",
+            r#"import type { ReactNode } from "spacepress/app";
+export const blocks = ["Notice", "Tinted"];
+export function Notice({ title, extra, children }: { title: string; extra?: { style: string }; children?: ReactNode }) { return <section><h2>{title}</h2><p>{extra?.style}</p>{children}</section>; }
+export function Tinted({ title, backgroundColor }: { title: string; backgroundColor: string }) { return <section><h2>{title}</h2><p>{backgroundColor}</p></section>; }"#,
+        ),
         ("sp/app/staff/contact/page.md", "# Contact\n"),
         (
             "sp/app/staff/manual/page.tsx",
@@ -14673,6 +14681,27 @@ fn component_text_is_edited_only_where_it_is_shown() {
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/component_text.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_page_review_is_published_whole_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    common::copy_tree(&root().join("tests/fixtures/component-text"), project, &[]);
+    build(project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/page_reviews.php"))
         .arg(project.join("sp/dist/wp-content"))
         .env("SP_WP_THEMES", "1")
         .output()

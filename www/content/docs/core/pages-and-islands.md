@@ -963,6 +963,71 @@ A Markdown page writes a list or object prop as JSON:
 <Pricing heading="Plans" tiers={[{"name":"Free","price":0},{"name":"Pro","price":9}]} />
 ```
 
+### Sections people can move and restyle
+
+A section written into `page.tsx` stays where the code puts it. To let people move, copy, restyle or remove
+a section, put the page in `page.md` and make each section a component. Use a union of text literals for a
+choice of style, and `children` for text that can grow:
+
+```tsx
+// sp/components/note.tsx
+import type { ReactNode } from "spacepress/app";
+
+export function Note({ tone = "marsh", children }: { tone?: "marsh" | "reed"; children: ReactNode }) {
+  return <section className={"note " + tone}>{children}</section>;
+}
+```
+
+```md
+<Note tone="marsh">
+
+### Getting to the island
+
+The ferry leaves on the hour.
+
+</Note>
+```
+
+The component owns the styles. Gutenberg owns the order and the blocks inside. `tone` is a choice in the
+toolbar and the sidebar, and the heading and paragraph are ordinary blocks.
+
+### Edit several pages together
+
+In SpacePress Admin, open a page to edit it on the canvas. **Pages and sections** lists the other pages and
+the sections of the open one. **Show all pages** puts every page side by side. Unsaved changes and Undo cover
+every page you opened, and **Preview** shows all of them with your unsaved text.
+
+**Save Version** keeps the text and layout changes to every page as one private, numbered version. Visitors
+still see the live pages, and the version is there when you open the editor again. **Review & publish** then
+lists every page and shared text that would change. Only **Publish** in that list makes them live, all of them
+or none. Nothing is published if someone has saved one of the pages since. A change to a page's settings, such
+as its address, is not part of a version. Make it under **Editing tools**, in the menu with the name of your
+site.
+
+Changes that you have not saved yet stay in the browser tab. After a reload or a crash the editor offers to put
+them back, unless the page or the code of the site has changed since. Signing out removes them.
+
+**Share for review**, in the same menu, moves the unsaved changes to a review that anyone who can edit all of
+its pages can preview and publish.
+
+#### Edit with other people
+
+With [collaborative editing](/docs/operations/admin#enable-experimental-collaborative-editing) on, people who
+can edit a page see each other's text, selections and pointers on it as they work. Their faces are in the
+toolbar and beside the page they have open. Choose one to go to that person or to follow them. Following ends
+when you click, scroll or type. Undo takes back only your own changes.
+
+- **Saving.** Everyone sees who saved the latest version. If the connection drops, you can keep typing.
+  **Save Version** comes back once the others have your changes.
+- **Publishing.** **Publish** makes the version you reviewed live. Changes made since then stay unsaved, and
+  the review says that they are there.
+- **Notes.** Select a block or some words and choose **Notes**. Only people who can edit the page see notes,
+  their replies and mentions. If the block is removed, the note asks for a new location. Open notes do not
+  stop you from publishing.
+
+Pages written in React, and shared text, are edited by one person at a time. If someone saves such a page while
+you have changes to it, the editor asks which one to keep. Notes work there too.
+
 ## Components from npm packages
 
 An installed package can ship `.tsx` components, both server components and

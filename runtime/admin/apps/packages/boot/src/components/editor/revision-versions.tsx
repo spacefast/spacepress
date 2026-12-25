@@ -14,7 +14,17 @@ type SharedRevision = Revision & { textGone?: boolean } & { [ text: `c_${ string
 
 declare global {
 	interface Window {
-		spComponentText?: { edit: ( record: number, texts: Record< string, unknown > ) => void };
+		spComponentText?: {
+			edit: ( record: number, texts: Record< string, unknown > ) => void;
+			/** The page on which a shared text was last changed. */
+			page?: ( record: number ) => number | undefined;
+			/** Names the copy that a save made elsewhere left of a record. */
+			became?: ( record: number, rev: string ) => void;
+			/** The copy that the edits of a record were made to, and the page they were made on. */
+			origin?: ( record: number ) => { rev?: string; page?: number };
+			/** Brings back edits that a tab lost, if the record is still the copy they were made to. */
+			restore?: ( record: number, page: number, rev: string | null, texts: Record< string, unknown >, options: object ) => Promise< boolean >;
+		};
 	}
 }
 

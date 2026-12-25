@@ -57,3 +57,10 @@ export async function toggleView(editor, name) {
   await editor.getByRole('menuitem', { name: 'Appearance', exact: true }).press('Escape');
   await expect(editor.getByRole('menu')).toHaveCount(0);
 }
+
+/** Opens Gutenberg's own toolbars and sidebar, from the menu under the site's name. */
+export async function editingTools(editor) {
+  await editor.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
+  await editor.getByRole('menuitem', { name: 'Editing tools', exact: true }).click();
+  await expect(editor.getByRole('navigation', { name: 'Page editing' })).toBeVisible();
+}

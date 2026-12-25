@@ -2156,7 +2156,7 @@ final class AppRouter {
 			if ( isset( $page['slot'] ) ) {
 				$html = $page['slot'];
 			} elseif ( isset( $page['native'] ) ) {
-				$html = ContentPages::native_html( $page['native'] );
+				$html = ContentPages::native_html( PageReviews::shown( $page['native'] ) );
 			} else {
 				\SpacePress\App::ensureFunction( (string) $page['component'] );
 				$fn   = '\\SpacePressApp\\' . $page['component'];

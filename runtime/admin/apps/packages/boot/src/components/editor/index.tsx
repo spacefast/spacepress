@@ -18,6 +18,10 @@ import './block-fields';
 import { LayoutImage } from './layout-images';
 import { PageNavigation, usePageCanvas } from './page-canvas';
 import { InteractExit, useCanvasMode } from './canvas-mode';
+import { inPages } from './pages/workspace';
+import { withStudio } from './studio';
+import { useStudio } from './studio/context';
+import { NotesSlot } from './together/notes-slot';
 import './style.scss';
 import { useNavigateToEntity } from './use-navigate-to-entity';
 import useIconLabelsPreference from './use-icon-labels-preference';
@@ -71,7 +75,7 @@ function EditorNavigation( { to }: { to: string } ) {
 	if ( ! host?.compact ) {
 		return (
 			<>
-				{ ! host && <SiteIconBackButton to={ to } /> }
+				{ ! host && <SiteIconBackButton to={ to } canRestore={ () => ! inPages() } /> }
 				{ showPublishedLink && <PublishedLink /> }
 			</>
 		);
@@ -135,6 +139,8 @@ function SiteEditor( {
 	);
 	const { page, site, pageStyles, images, body, setBody, deck, styleRef, focusRef, revisionsRef } = usePageCanvas( postType, postId, isPreview );
 	const canvas = useCanvasMode( body, postType, postId, isPreview );
+	const { report } = useStudio();
+	useEffect( () => report( { postType, postId, body: site ? body : null, layout: !! site?.layout, locked: canvas.mode === 'content', deck: !! page && deck } ), [ report, postType, postId, body, site, page, canvas.mode, deck ] );
 	const contentRef = useMergeRefs( [
 		styleRef,
 		focusRef,
@@ -216,6 +222,7 @@ function SiteEditor( {
 						slot={ slot } interact={ canvas.mode === 'interact' } />
 				) ) }
 				<PreferencesModal />
+				{ ! isPreview && <NotesSlot /> }
 			</Editor>
 			{ canvas.fixed && <RevisionTextNotice /> }
 			{ canvas.mode === 'interact' && <InteractExit body={ body } exit={ canvas.exit } /> }
@@ -247,4 +254,4 @@ const LazySiteEditor = lazy( async () => {
 	return { default: withStylesId( withEditor( BoundSiteEditor ) ) };
 } );
 
-export default LazySiteEditor;
+export default withStudio( LazySiteEditor );

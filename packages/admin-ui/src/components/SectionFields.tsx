@@ -61,12 +61,14 @@ function texts(value: unknown, field: ContentField | undefined): string[] {
 export function describeSection(lines: string[][], fields: Record<string, ContentField>, values: Values, index: number) {
   const content = lines.map((line) => ({
     title: line.some((key) => /^(heading|title|headline)\b|\b(heading|title|headline)$/i.test(fields[key]?.label ?? "")),
+    // What a picture shows is not what a section says, unless it says nothing else.
+    alt: line.every((key) => fields[key]?.kind === "media" || / alt$/i.test(fields[key]?.label ?? "")),
     text: line.flatMap((key) => texts(values[key], fields[key])).join(" "),
   })).filter(({ text }) => text);
-  const title = content.find((line) => line.title) ?? content[0];
+  const title = content.find((line) => line.title) ?? content.find((line) => !line.alt) ?? content[0];
   return {
     title: title?.text ?? `Section ${index + 1}`,
-    summary: content.find((line) => line !== title)?.text ?? "",
+    summary: content.find((line) => line !== title && !line.alt && line.text !== title?.text)?.text ?? "",
     search: content.map(({ text }) => text).join(" ").toLowerCase(),
   };
 }

@@ -476,6 +476,9 @@ importers:
       '@wordpress/a11y':
         specifier: 5.4.1
         version: 5.4.1
+      '@wordpress/api-fetch':
+        specifier: 8.4.1
+        version: 8.4.1
       '@wordpress/base-styles':
         specifier: 15.3.1
         version: 15.3.1
@@ -1768,6 +1771,24 @@ importers:
       '@wordpress/i18n':
         specifier: 7.4.1
         version: 7.4.1
+
+  routes/review:
+    dependencies:
+      '@spacepress-admin/admin-toolkit':
+        specifier: workspace:*
+        version: link:../../packages/admin-toolkit
+      '@wordpress/components':
+        specifier: 45.2.1
+        version: 45.2.1(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@wordpress/i18n':
+        specifier: 7.4.1
+        version: 7.4.1
+      '@wordpress/route':
+        specifier: 0.28.1
+        version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      react:
+        specifier: 18.3.1
+        version: 18.3.1
 
   routes/screen:
     dependencies:

@@ -456,6 +456,56 @@ test('the build runs an imported app\'s pages and draws each island as its page 
   await assert.rejects(buildReactIslands(options), /missing from the first HTML/);
 });
 
+test('an app from Next.js names Sass files from its own folder and its baseUrl', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.sass-', import.meta.url)));
+  t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; return rm(root, { recursive: true, force: true }); });
+  const file = async (name, content) => { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); };
+  await file('package.json', '{"name":"sass","private":true,"type":"module"}');
+  await file('tsconfig.json', '{"compilerOptions":{"baseUrl":"./web"}}');
+  await file('shared/_ink.scss', '$ink: #123456;');
+  await file('web/kit/_space.scss', '$gap: 7px;');
+  await file('web/Card.module.scss', '@use "shared/ink"; @use "kit/space";\n.card { color: ink.$ink; padding: space.$gap }');
+  await file('sp/components/Card.tsx', 'import styles from "../../web/Card.module.scss";\nexport function Card() { return <p className={styles.card}>x</p>; }');
+  const make = async (reactApp) => {
+    process.env.SP_FRONTEND_REACT_APP = reactApp;
+    const made = (await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-card', namespace: 'demo/Card', source: 'sp/components/Card.tsx', exportName: 'Card', ssrCases: [{ key: 'plain', props: {}, hasChildren: false }] }] }))['demo/Card'];
+    return { name: /class="([^"]+)"/.exec(made.ssr.plain)[1], css: (await Promise.all(made.styles.map((href) => readFile(path.join(root, 'public', href), 'utf8')))).join('') };
+  };
+  const first = await make('next');
+  assert.match(first.css, /#123456/);
+  assert.match(first.css, /7px/);
+  // The class name follows what those files say too.
+  await file('shared/_ink.scss', '$ink: #654321;');
+  assert.notEqual((await make('next')).name, first.name);
+  // Vite looks beside the stylesheet only.
+  await assert.rejects(make('vite'), /Can't find stylesheet to import/);
+});
+
+test('the first HTML is drawn with the exports a CommonJS package has in the bundle', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.commonjs-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = async (name, content) => { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); };
+  // Node can't read these names from the code, and the default export is one of them.
+  await file('node_modules/bell/package.json', '{"name":"bell","main":"index.js"}');
+  await file('node_modules/bell/index.js', 'const React = require("react"); const all = { default: () => React.createElement("b", null, "bell"), tone: "low" }; Object.defineProperty(exports, "__esModule", { value: true }); Object.keys(all).forEach((name) => { exports[name] = all[name]; });');
+  await file('node_modules/plain/package.json', '{"name":"plain","main":"index.js"}');
+  await file('node_modules/plain/index.js', 'module.exports = Object.assign(() => "called", { extra: "more" });');
+  await file('node_modules/shy/package.json', '{"name":"shy","main":"index.js"}');
+  await file('node_modules/shy/index.js', 'window.addEventListener("x", () => {}); exports.shy = 1;');
+  const island = (name, source) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] });
+  const make = async (type) => {
+    await file('package.json', JSON.stringify({ name: 'demo', private: true, ...(type ? { type } : {}) }));
+    await file('sp/components/Ring.tsx', 'import Bell, { tone } from "bell"; import plain, { extra } from "plain"; export function Ring() { const Tag = typeof Bell === "function" ? Bell : "u"; return <p><Tag />{tone} {plain()} {extra}</p>; }');
+    await file('sp/components/Shy.tsx', 'import { shy } from "shy"; export function Shy() { return <p>{shy}</p>; }');
+    return buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [island('Ring', 'sp/components/Ring.tsx'), island('Shy', 'sp/components/Shy.tsx')] });
+  };
+  const web = await make();
+  assert.equal(web['demo/Ring'].ssr.k.replaceAll('<!-- -->', ''), '<p><b>bell</b>low called more</p>');
+  assert.equal(web['demo/Shy'].ssr, undefined);
+  // In an ES module package both take the whole object as the default, as Node does.
+  assert.equal((await make('module'))['demo/Ring'].ssr.k.replaceAll('<!-- -->', ''), '<p><u></u>low called more</p>');
+});
+
 test('two CSS modules outside the app keep apart when only a file they import differs', async (t) => {
   const top = await mkdtemp(fileURLToPath(new URL('../test/.css-outside-', import.meta.url)));
   t.after(() => rm(top, { recursive: true, force: true }));

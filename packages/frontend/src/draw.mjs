@@ -22,6 +22,8 @@ export function pageModules(app) {
 export { Link } from ${JSON.stringify(app)};
 const stop = (kind) => { throw Object.assign(new Error(kind + "() ends this page"), { spStop: true }); };
 export const notFound = () => stop("notFound"), redirect = () => stop("redirect");
+// A value PHP would make otherwise leads to other props, and those get no drawing made here.
+export const perRequest = (make) => make();
 export const Image = "img", Html = "div", FileList = "ul";`],
     // A request without any. A visitor whose headers lead to other props gets no drawing made here.
     ['spacepress/server', 'export const headers = () => new Headers(), cookies = () => ({ get: () => undefined, getAll: () => [], has: () => false });'],

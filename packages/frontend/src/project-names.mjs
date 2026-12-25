@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { types } from 'node:util';
 import { normalizePath, parseSync } from 'vite';
 import { ResolverFactory, TsconfigCache, resolveTsconfig } from 'rolldown/experimental';
 
@@ -28,6 +31,13 @@ export function projectAlias(root) {
   return `${targets.length === 1 && path.resolve(root, targets[0]) === path.join(root, '*') ? root : path.join(root, 'src')}/`;
 }
 
+/** The folders where Next.js looks for a stylesheet that Sass names without `./`: the project's, and its `baseUrl`. */
+export function sassFolders(root) {
+  if (reactApp() !== 'next') return [];
+  const base = settings(root)?.options.baseUrl;
+  return [...new Set([...(base ? [path.resolve(root, base)] : []), path.resolve(root)])];
+}
+
 /** Finds the project file behind a name from its own `paths` and `baseUrl`, and nothing for a package or a type. */
 function projectFiles(root) {
   const configFile = settings(root)?.file;
@@ -45,6 +55,19 @@ function projectFiles(root) {
     const found = /^(\.|\/|[a-z]+:)/i.test(name) ? undefined : resolver.sync(dir, name).path;
     return found && !/[\\/]node_modules[\\/]|\.d\.[cm]?ts$/.test(found) ? normalizePath(found) : undefined;
   };
+}
+
+/** A module's code with each name it imports replaced by what `to` answers, if anything. */
+function renamed(code, id, to) {
+  const { staticImports, staticExports, dynamicImports } = parseSync(id, code, { lang: /\.[cm]?ts$/.test(id) ? 'ts' : 'tsx' }).module;
+  const names = [...staticImports, ...staticExports.flatMap(({ entries }) => entries), ...dynamicImports].flatMap(({ moduleRequest }) => moduleRequest ?? []);
+  let out = code;
+  for (const { start, end } of [...new Map(names.map((name) => [name.start, name])).values()].sort((x, y) => y.start - x.start)) {
+    const name = /^(["'])(.*)\1$/s.exec(code.slice(start, end))?.[2];
+    const found = name && to(name);
+    if (found) out = out.slice(0, start) + JSON.stringify(found) + out.slice(end);
+  }
+  return out === code ? null : { code: out, map: null };
 }
 
 // With `defineConfig({ reactApp })`, React code outside the app folder came with a tsconfig.json of its own. The names
@@ -77,15 +100,7 @@ export function projectNames(root, appDir) {
     // come from the `next/link` in node_modules, and the bundle from the project's own.
     transform(code, id) {
       if (this.environment?.config.consumer !== 'server' || !own(id) || !/\.[cm]?[jt]sx?$/.test(id)) return null;
-      const { staticImports, staticExports, dynamicImports } = parseSync(id, code, { lang: /\.[cm]?ts$/.test(id) ? 'ts' : 'tsx' }).module;
-      const names = [...staticImports, ...staticExports.flatMap(({ entries }) => entries), ...dynamicImports].flatMap(({ moduleRequest }) => moduleRequest ?? []);
-      let out = code;
-      for (const { start, end } of [...new Map(names.map((name) => [name.start, name])).values()].sort((x, y) => y.start - x.start)) {
-        const name = /^(["'])(.*)\1$/s.exec(code.slice(start, end))?.[2];
-        const file = name && !name.includes('?') && projectFile(name, path.dirname(id));
-        if (file) out = out.slice(0, start) + JSON.stringify(file) + out.slice(end);
-      }
-      return out === code ? null : { code: out, map: null };
+      return renamed(code, id, (name) => name.includes('?') ? undefined : projectFile(name, path.dirname(id)));
     },
     async load(id) {
       if (!id.startsWith(prefix)) return null;
@@ -94,6 +109,57 @@ export function projectNames(root, appDir) {
       const size = imageSize(await readFile(file));
       if (!size) this.error(`can't read the width and height of ${normalizePath(path.relative(root, file))}. Is it a valid image?`);
       return `import src from ${JSON.stringify(file)};\nexport default { src, width: ${size.width}, height: ${size.height} };`;
+    },
+  };
+}
+
+/** Whether Node and the bundler read a file as an ES module by its name and its package. */
+function isModule(file) {
+  if (/\.[cm][jt]s$/.test(file)) return /\.m[jt]s$/.test(file);
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    const own = path.join(dir, 'package.json');
+    if (existsSync(own)) return JSON.parse(readFileSync(own, 'utf8')).type === 'module';
+    if (dir === path.dirname(dir)) return false;
+  }
+}
+
+/**
+ * CommonJS packages, for the server that draws the HTML, with the exports the bundle gives them. Node finds only the
+ * names it can read from the code, and always takes the whole object as the default export.
+ */
+export function commonjsPackages() {
+  const mark = 'spacepress:commonjs:';
+  const require = createRequire(import.meta.url);
+  const resolver = new ResolverFactory({ mainFields: ['main'], extensions: ['.js', '.cjs', '.json'], conditionNames: ['node', 'import', 'module-sync', 'default'] });
+  return {
+    name: 'spacepress:commonjs-packages',
+    enforce: 'pre',
+    // Vite's server loads an installed package before it asks a plugin, so the importing file names the stand-in.
+    transform(code, id) {
+      const from = id.split('?')[0];
+      if (this.environment?.config.consumer !== 'server' || !path.isAbsolute(from) || !/\.[cm]?[jt]sx?$/.test(from)) return null;
+      return renamed(code, id, (name) => {
+        if (!/^(@[\w.-]+\/)?\w[\w./-]*$/.test(name) || /^react(-dom)?(\/|$)/.test(name)) return undefined;
+        const file = resolver.sync(path.dirname(from), name).path;
+        if (!file || !/[\\/]node_modules[\\/]/.test(file) || !/\.c?js$/.test(file) || isModule(file)) return undefined;
+        return `${mark}${isModule(from) ? 'node' : 'web'}:${pathToFileURL(file).href}`;
+      });
+    },
+    resolveId: (id) => id.startsWith(mark) ? `\0${id}` : null,
+    load(id) {
+      if (!id.startsWith(`\0${mark}`)) return null;
+      const [, kind, url] = /^(\w+):(.*)$/s.exec(id.slice(mark.length + 1));
+      let all;
+      // Importing it says what is wrong, as it would without this.
+      try { all = require(fileURLToPath(url)); } catch { return `import ${JSON.stringify(url)};`; }
+      const names = all && ['object', 'function'].includes(typeof all) ? Object.keys(all).filter((name) => /^[A-Za-z_$][\w$]*$/.test(name) && name !== 'default') : [];
+      const inside = types.isModuleNamespaceObject(all) || (kind === 'web' && all?.__esModule);
+      return [
+        'import { createRequire } from "node:module";',
+        `const all = createRequire(${JSON.stringify(url)})(${JSON.stringify(fileURLToPath(url))});`,
+        `export default ${inside ? 'all.default' : 'all'};`,
+        ...names.map((name, i) => `const value${i} = all[${JSON.stringify(name)}]; export { value${i} as ${name} };`),
+      ].join('\n');
     },
   };
 }

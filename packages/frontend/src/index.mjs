@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
 import { drawIslands, pageModules } from './draw.mjs';
-import { loadedFiles, projectAlias, projectNames, reactApp, reactTypes } from './project-names.mjs';
+import { commonjsPackages, loadedFiles, projectAlias, projectNames, reactApp, reactTypes, sassFolders } from './project-names.mjs';
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
 
@@ -100,13 +100,14 @@ function frontendResolve(root, { react = true } = {}) {
 // share a name only when they share the styles too.
 // `shared` has the stylesheets PHP pages use too, with the names and the file the compiler gave them.
 function cssModules(root, shared = {}) {
+  const folders = sassFolders(root);
   const read = (file) => { try { return readFileSync(file, 'utf8').replace(/\r\n/g, '\n'); } catch { return ''; } };
   // `@reference "../theme.css"` changes what `@apply` means, as an import or a Tailwind config does.
   const written = (file, seen = new Set()) => {
     if (seen.has(file)) return '';
     seen.add(file);
     const text = read(file);
-    const near = [...text.matchAll(/(?:(?:@(?:reference|import|config|plugin|use|forward)|\bfrom|\bimport)\s*(?:url\(\s*)?|\brequire\(\s*)["']?(\.[^"')\s]+)/g)].map(([, name]) => path.resolve(path.dirname(file), name));
+    const near = [...text.matchAll(/(?:(?:@(?:reference|import|config|plugin|use|forward)|\bfrom|\bimport)\s*(?:url\(\s*)?|\brequire\(\s*)["']?([^"')\s]+)/g)].flatMap(([, name]) => name.startsWith('.') ? path.resolve(path.dirname(file), name) : /\.s[ac]ss$/.test(file) ? [path.dirname(file), ...folders].map((folder) => path.resolve(folder, name)) : []);
     return [text, ...near.flatMap((name) => [...['', '.css', '.scss', '.js', '.cjs', '.mjs', '.ts', '/index.js', '/index.ts'].map((end) => name + end), path.join(path.dirname(name), `_${path.basename(name)}.scss`)]).filter((name) => existsSync(name)).map((name) => written(name, seen))].join('\n');
   };
   let project;
@@ -114,6 +115,7 @@ function cssModules(root, shared = {}) {
   // It names the app, and WordPress keeps each one in a folder of that name, so two on a site differ here.
   const config = read(path.join(root, 'spacepress.config.ts'));
   return {
+    ...(folders.length ? { preprocessorOptions: { scss: { loadPaths: folders }, sass: { loadPaths: folders } } } : {}),
     modules: {
       generateScopedName(name, id) {
         const [file, query = ''] = id.split('?');
@@ -1143,6 +1145,7 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared
           return null;
         },
       },
+      commonjsPackages(),
     ],
     server: { middlewareMode: true, hmr: false, watch: null },
   });

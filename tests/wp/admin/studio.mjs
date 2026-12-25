@@ -124,8 +124,8 @@ export async function openStudio(t, extra = '', config = null) {
     const session = await page.context().newCDPSession(page);
     const send = (type, points) => session.send('Input.dispatchTouchEvent', { type, touchPoints: points });
     return {
-      down: (x, y) => send('touchStart', [{ x, y }]),
-      move: (x, y) => send('touchMove', [{ x, y }]),
+      down: (x, y, second) => send('touchStart', second ? [{ x, y, id: 0 }, { ...second, id: 1 }] : [{ x, y }]),
+      move: (x, y, second) => send('touchMove', second ? [{ x, y, id: 0 }, { ...second, id: 1 }] : [{ x, y }]),
       up: () => send('touchEnd', []),
     };
   }

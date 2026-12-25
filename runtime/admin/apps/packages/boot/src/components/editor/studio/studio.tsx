@@ -99,7 +99,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	/** A page alone has moved aside for the settings of a block. */
 	const [ aside, setAside ] = useState( false );
 	const width = phone ? PHONE : DESKTOP;
-	const stage = useStage( { count: Math.max( 1, pages.length ), width, all, outline: outline && ! previewing, narrow, aside } );
+	const stage = useStage( { count: Math.max( 1, pages.length ), width, all, outline: outline && ! previewing, narrow, aside }, on && ! previewing, body );
 	const frame = useCanvasFrame( body, key, !! mounted?.layout, on );
 	const [ heights, setHeights ] = useState< Record< string, number > >( {} );
 	const onHeight = useCallback( ( page: string, height: number ) => setHeights( ( now ) => now[ page ] === height ? now : { ...now, [ page ]: height } ), [] );
@@ -178,23 +178,11 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	useEffect( () => on ? onSaveAll( save ) : undefined, [ on, save ] );
 
 	// Lines keep their width on the screen at every zoom.
-	const { zoom, stage: area, wheel, show, land } = stage;
+	const { zoom, stage: area, show, land } = stage;
 	useEffect( () => {
 		const root = body?.ownerDocument.documentElement;
 		root?.style.setProperty( '--studio-line', 1.5 / zoom + 'px' );
 	}, [ body, zoom ] );
-	useEffect( () => {
-		if ( ! on || ! area ) return;
-		const outside = ( event: WheelEvent ) => wheel( event );
-		const element = body?.ownerDocument.defaultView?.frameElement;
-		const inside = ( event: WheelEvent ) => wheel( event, element );
-		area.addEventListener( 'wheel', outside, { passive: false } );
-		body?.ownerDocument.addEventListener( 'wheel', inside, { passive: false } );
-		return () => {
-			area.removeEventListener( 'wheel', outside );
-			body?.ownerDocument.removeEventListener( 'wheel', inside );
-		};
-	}, [ on, area, body, wheel ] );
 
 	// Undo, Back and links can open another page too. Bring it into view as the outline does.
 	const shown = useRef( key );

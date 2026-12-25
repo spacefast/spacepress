@@ -59,7 +59,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 	const clientId = useSelect( ( select ) => select( blockStore ).getSelectedBlockClientId(), [] );
 	const latest = useRef( { clientId, narrow, makeRoom } );
 	latest.current = { clientId, narrow, makeRoom };
-	const now = useRef( { mode: 'block' as Mode, point: { x: 0, y: 0 }, pressed: -Infinity, down: false, follow: 0, quiet: 0, timer: 0 } );
+	const now = useRef( { mode: 'block' as Mode, point: { x: 0, y: 0 }, pressed: -Infinity, down: false, browsing: false, follow: 0, quiet: 0, timer: 0 } );
 
 	const reveal = useCallback( () => {
 		const state = now.current;
@@ -105,6 +105,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 	// Chosen beside the page: in the outline, by a new block or by moving one.
 	useEffect( () => {
 		const state = now.current;
+		state.browsing = false;
 		state.follow = performance.now() + 1500;
 		if ( ! on || ! clientId || state.down || performance.now() - state.pressed < PAUSE ) return;
 		ask( 'block', PAUSE );
@@ -114,8 +115,15 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		if ( ! on || ! body || ! stage ) return;
 		const doc = body.ownerDocument;
 		const state = now.current;
+		// A swipe cancels the tap. Subsequent sheet and viewport resizes must not chase the old caret.
+		const cancel = () => {
+			state.down = false;
+			state.browsing = true;
+			state.follow = 0;
+			clearTimeout( state.timer );
+		};
 		const press = ( event: PointerEvent ) => {
-			Object.assign( state, { down: true, pressed: performance.now(), point: { x: event.clientX, y: event.clientY }, follow: 0 } );
+			Object.assign( state, { down: true, browsing: false, pressed: performance.now(), point: { x: event.clientX, y: event.clientY }, follow: 0 } );
 			clearTimeout( state.timer );
 		};
 		const lift = () => {
@@ -123,36 +131,39 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 			state.down = false;
 			ask( 'pointer', PAUSE );
 		};
-		const type = () => { state.follow = performance.now() + 1500; state.pressed = -Infinity; };
+		const type = () => { state.browsing = false; state.follow = performance.now() + 1500; state.pressed = -Infinity; };
 		const follow = () => {
 			if ( state.down || performance.now() > state.follow || performance.now() - state.pressed < PAUSE ) return;
 			ask( 'caret', 0 );
 		};
 		const typed = () => { type(); follow(); };
-		const scroll = () => { state.follow = 0; clearTimeout( state.timer ); };
 		doc.addEventListener( 'pointerdown', press, true );
 		// The settings can come up under the pointer before it is lifted, and get the rest of the press.
 		for ( const target of [ doc, window ] ) {
 			target.addEventListener( 'pointerup', lift, true );
-			target.addEventListener( 'pointercancel', lift, true );
+			target.addEventListener( 'pointercancel', cancel, true );
 		}
 		doc.addEventListener( 'keydown', type, true );
 		doc.addEventListener( 'input', typed, true );
 		doc.addEventListener( 'selectionchange', follow );
-		doc.addEventListener( 'wheel', scroll, { passive: true } );
-		stage.addEventListener( 'wheel', scroll, { passive: true } );
+		doc.addEventListener( 'touchmove', cancel, { passive: true } );
+		stage.addEventListener( 'touchmove', cancel, { passive: true } );
+		doc.addEventListener( 'wheel', cancel, { passive: true } );
+		stage.addEventListener( 'wheel', cancel, { passive: true } );
 		return () => {
 			clearTimeout( state.timer );
 			doc.removeEventListener( 'pointerdown', press, true );
 			for ( const target of [ doc, window ] ) {
 				target.removeEventListener( 'pointerup', lift, true );
-				target.removeEventListener( 'pointercancel', lift, true );
+				target.removeEventListener( 'pointercancel', cancel, true );
 			}
 			doc.removeEventListener( 'keydown', type, true );
 			doc.removeEventListener( 'input', typed, true );
 			doc.removeEventListener( 'selectionchange', follow );
-			doc.removeEventListener( 'wheel', scroll );
-			stage.removeEventListener( 'wheel', scroll );
+			doc.removeEventListener( 'touchmove', cancel );
+			stage.removeEventListener( 'touchmove', cancel );
+			doc.removeEventListener( 'wheel', cancel );
+			stage.removeEventListener( 'wheel', cancel );
 		};
 	}, [ on, body, stage, ask ] );
 
@@ -170,7 +181,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 			root.toggleAttribute( 'data-keyboard', keyboard > 80 );
 			page.style.setProperty( '--studio-keyboard', keyboard + 'px' );
 			page.style.setProperty( '--studio-below', Math.round( keyboard + ( sheet?.height ?? ( small && pill ? pill.height + 10 : 0 ) ) ) + 'px' );
-			if ( state.down ) return;
+			if ( state.down || state.browsing ) return;
 			const clicked = performance.now() - state.pressed < 2 * PAUSE;
 			const typing = document.activeElement === body?.ownerDocument.defaultView?.frameElement;
 			// The sheet on a phone takes half the window. What it is about has to stay in sight above it.

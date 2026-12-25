@@ -49,6 +49,9 @@
 	.interface-interface-skeleton__content > :not( .editor-visual-editor ),
 	.block-editor-block-contextual-toolbar { display: none !important; }
 
+	// Gutenberg normally owns scrolling. In Studio a swipe over its frame belongs to the stage.
+	.interface-interface-skeleton__body { overscroll-behavior: auto; }
+
 	.interface-interface-skeleton,
 	.interface-interface-skeleton__editor,
 	.interface-interface-skeleton__body,
@@ -197,6 +200,7 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 	inset: 0;
 	overflow: auto;
 	overscroll-behavior: contain;
+	touch-action: pan-x pan-y;
 	scrollbar-width: none;
 	cursor: default;
 	&::-webkit-scrollbar { display: none; }

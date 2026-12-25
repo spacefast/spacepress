@@ -8,7 +8,7 @@ const expect = playwrightExpect.configure({ timeout: 20000 });
 
 test('work on pages in the visual editor', { concurrency: true }, async (t) => {
   // A test names another build with a header, as a deploy would.
-  const { pageWith, finger, url, browser, storageState } = await openStudio(t,
+  const { pageWith, finger, editor, url, browser, storageState } = await openStudio(t,
     "$GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = $_SERVER['HTTP_X_TEST_BUILD'] ?? 'build-A';");
 
   await Promise.all([
@@ -48,6 +48,59 @@ test('work on pages in the visual editor', { concurrency: true }, async (t) => {
       await expect(settings).toBeVisible();
       assert.deepEqual(await heading.boundingBox(), before);
       assert.equal(await heading.evaluate(() => document.getSelection().toString().trim()), 'First');
+      await close();
+    }),
+
+    t.test('a swipe over the editor scrolls the canvas and a pinch stays under the fingers', async () => {
+      const content = Array.from({ length: 20 }, (_, i) => section('Island ' + i, 'An afternoon on the marsh.')).join('');
+      const { page, canvas, close, dirty } = await pageWith(content, { ...PHONE, isMobile: true });
+      const stage = page.locator('.studio-stage');
+      const touch = await finger(page);
+      const heading = canvas.locator('h2.wp-block-heading').first();
+      await heading.tap();
+      await expect(page.getByRole('complementary', { name: 'Selected block' })).toBeVisible();
+      await touch.down(190, 450);
+      for (let i = 1; i <= 12; i++) await touch.move(190, 450 - i * 18);
+      await touch.up();
+      await expect.poll(() => stage.evaluate((s) => s.scrollTop)).toBeGreaterThan(150);
+      // Let native momentum finish before marking a spot on the page.
+      await expect.poll(() => stage.evaluate(async (s) => {
+        const y = s.scrollTop;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return y === s.scrollTop && y > 150;
+      })).toBe(true);
+      const sheet = page.locator('.studio-editor');
+      const before = await sheet.boundingBox();
+      const pinch = async (from, to) => {
+        await touch.down(195 - from, 320, { x: 195 + from, y: 320 });
+        for (let i = 1; i <= 10; i++) {
+          const d = from + (to - from) * i / 10;
+          await touch.move(195 - d, 320, { x: 195 + d, y: 320 });
+        }
+        await touch.up();
+      };
+      await pinch(50, 90);
+      await expect.poll(async () => (await sheet.boundingBox()).width / before.width).toBeGreaterThan(1.65);
+      const after = await sheet.boundingBox();
+      const ratio = after.width / before.width;
+      assert.ok(Math.abs(after.y + (320 - before.y) * ratio - 320) < 4);
+      assert.ok(Math.abs(after.x + (195 - before.x) * ratio - 195) < 4);
+      assert.equal(await page.evaluate(() => window.visualViewport.scale), 1);
+      await pinch(140, 22);
+      const edit = page.getByRole('button', { name: /^Edit Notes / });
+      await expect(edit).toBeVisible();
+      await edit.tap();
+      await expect(edit).toHaveCount(0);
+      assert.equal(await dirty(), 0);
+      await close();
+    }),
+
+    t.test('opening the outline on a portrait tablet leaves the page editable', async () => {
+      const { page, button, heading, close } = await editor({ viewport: { width: 820, height: 1180 }, hasTouch: true });
+      await button('Pages and sections').tap();
+      await expect(page.getByRole('navigation', { name: 'Pages and sections' })).toBeVisible();
+      await heading.tap();
+      await expect(page.getByRole('complementary', { name: 'Selected block' })).toBeVisible();
       await close();
     }),
 

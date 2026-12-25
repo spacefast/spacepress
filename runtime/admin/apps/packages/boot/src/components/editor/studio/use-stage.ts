@@ -34,7 +34,7 @@ export function zooms( { count, width, outline, narrow }: Omit< Layout, 'aside' 
 		inset, edge,
 		overview: Math.min( 0.5, bounded( ( room.width - inset - edge * 2 ) / row ) ),
 		focus: bounded( Math.min( 1, narrow ? ( room.width - edge * 2 ) / width : ( room.width * 0.604 ) / width ) ),
-		single: bounded( Math.min( 1, ( room.width - inset - edge - ( narrow ? edge : INSPECTOR ) ) / width ) ),
+		single: Math.max( EDITABLE, Math.min( 1, ( room.width - inset - edge - ( narrow ? edge : INSPECTOR ) ) / width ) ),
 	};
 }
 
@@ -42,7 +42,7 @@ export function zooms( { count, width, outline, narrow }: Omit< Layout, 'aside' 
  * Pages in one row on a native scroll area. Their places all follow from one CSS variable, so a zoom
  * changes that and the scroll position and never renders a page again.
  */
-export function useStage( layout: Layout ) {
+export function useStage( layout: Layout, active: boolean, body: HTMLElement | null ) {
 	const [ stage, setStage ] = useState< HTMLElement | null >( null );
 	const [ room, setRoom ] = useState< Room >( { width: 0, height: 0 } );
 	const [ chosen, setChosen ] = useState< number | null >( null );
@@ -51,8 +51,9 @@ export function useStage( layout: Layout ) {
 	const { inset, edge, overview, focus, single } = zooms( layout, room );
 	const zoom = chosen ?? ( all ? overview : single );
 	// One page alone stands in the middle of the room there is.
-	const spare = all ? 0 : room.width - inset - edge - ( layout.aside && ! layout.narrow ? INSPECTOR : edge ) - width * zoom;
-	const start = inset + edge + Math.max( 0, spare / 2 );
+	const space = all ? 0 : room.width - inset - edge - ( layout.aside && ! layout.narrow ? INSPECTOR : edge );
+	const startAt = useCallback( ( scale: number ) => inset + edge + Math.max( 0, ( space - width * scale ) / 2 ), [ inset, edge, space, width ] );
+	const start = startAt( zoom );
 	const now = useRef( { zoom: 0, start: 0 } );
 	const aim = useRef< Aim | null >( null );
 	const frame = useRef( 0 );
@@ -62,15 +63,7 @@ export function useStage( layout: Layout ) {
 		if ( ! stage ) return;
 		const observer = new ResizeObserver( () => setRoom( { width: stage.clientWidth, height: stage.clientHeight } ) );
 		observer.observe( stage );
-		// Whoever scrolls meanwhile decides where to look.
-		const take = () => {
-			if ( ! aim.current ) return;
-			cancelAnimationFrame( frame.current );
-			aim.current = null;
-			setAimed( ( count ) => count + 1 );
-		};
-		stage.addEventListener( 'wheel', take, { passive: true } );
-		return () => { observer.disconnect(); stage.removeEventListener( 'wheel', take ); };
+		return () => observer.disconnect();
 	}, [ stage ] );
 
 	const place = useCallback( ( zoom: number, start: number ) => {
@@ -125,19 +118,91 @@ export function useStage( layout: Layout ) {
 		setAimed( ( count ) => count + 1 );
 	}, [] );
 	const middle = { x: room.width / 2, y: room.height / 2 };
-	/** Zooms towards the pointer, as the wheel or a pinch asks. */
-	const wheel = useCallback( ( event: WheelEvent, frame?: Element | null ) => {
-		if ( ! stage || ( ! event.ctrlKey && ! event.metaKey ) ) return;
-		event.preventDefault();
-		const box = stage.getBoundingClientRect();
-		const inner = frame?.getBoundingClientRect();
-		const x = inner ? inner.left + event.clientX * now.current.zoom : event.clientX;
-		const y = inner ? inner.top + event.clientY * now.current.zoom : event.clientY;
-		move( bounded( now.current.zoom * Math.exp( -event.deltaY / 240 ) ), { point: { x: x - box.left, y: y - box.top }, now: true } );
-	}, [ stage, move ] );
+
+	useEffect( () => {
+		if ( ! active || ! stage ) return;
+		const root = body?.ownerDocument.documentElement;
+		const inner = body?.ownerDocument.defaultView?.frameElement;
+		const events = new AbortController();
+		const { signal } = events;
+		// Interrupt a trip to a page at its current position instead of fighting the next swipe.
+		const take = () => {
+			if ( ! aim.current ) return;
+			cancelAnimationFrame( frame.current );
+			aim.current = null;
+			setChosen( now.current.zoom );
+		};
+		const point = ( target: EventTarget | null, x: number, y: number ) => {
+			const box = stage.getBoundingClientRect();
+			const sheet = target === root ? inner?.getBoundingClientRect() : null;
+			const scale = sheet ? now.current.zoom : 1;
+			return { x: ( sheet?.left ?? 0 ) + x * scale - box.left, y: ( sheet?.top ?? 0 ) + y * scale - box.top };
+		};
+		const wheel = ( event: WheelEvent ) => {
+			if ( ! event.ctrlKey && ! event.metaKey ) return take();
+			event.preventDefault();
+			move( bounded( now.current.zoom * Math.exp( -event.deltaY / 240 ) ), { point: point( event.currentTarget, event.clientX, event.clientY ), now: true } );
+		};
+
+		// A single finger scrolls natively, including momentum. Only a second finger takes over.
+		// Screen coordinates stay independent of the frame moving and scaling below the fingers.
+		let pinch: ( ( a: Touch, b: Touch ) => void ) | undefined;
+		let pending = 0;
+		let paint: ( () => void ) | undefined;
+		const flush = () => {
+			pending = 0;
+			paint?.();
+			paint = undefined;
+		};
+		const begin = ( event: TouchEvent ) => {
+			take();
+			if ( event.touches.length !== 2 || ! now.current.zoom ) return;
+			const [ a, b ] = event.touches;
+			const distance = Math.hypot( a.screenX - b.screenX, a.screenY - b.screenY );
+			if ( ! distance ) return;
+			event.preventDefault();
+			const { zoom: initial, start: left } = now.current;
+			const center = point( event.currentTarget, ( a.clientX + b.clientX ) / 2, ( a.clientY + b.clientY ) / 2 );
+			const x = ( stage.scrollLeft + center.x - left ) / initial;
+			const y = ( stage.scrollTop + center.y - TOP ) / initial;
+			// Let the browser move the existing pages once per paint. Commit the zoom to React on release.
+			pinch = ( one, two ) => {
+				const z = bounded( initial * Math.hypot( one.screenX - two.screenX, one.screenY - two.screenY ) / distance );
+				const dx = ( one.screenX + two.screenX - a.screenX - b.screenX ) / 2;
+				const dy = ( one.screenY + two.screenY - a.screenY - b.screenY ) / 2;
+				const offset = startAt( z );
+				place( z, offset );
+				stage.scrollTo( x * z + offset - center.x - dx, y * z + TOP - center.y - dy );
+			};
+		};
+		const change = ( event: TouchEvent ) => {
+			if ( ! pinch || event.touches.length !== 2 ) return;
+			const [ a, b ] = event.touches;
+			paint = () => pinch?.( a, b );
+			pending ||= requestAnimationFrame( flush );
+		};
+		const end = () => {
+			if ( ! pinch ) return;
+			cancelAnimationFrame( pending );
+			flush();
+			pinch = undefined;
+			setChosen( now.current.zoom );
+		};
+		for ( const target of [ stage, root ] ) {
+			target?.addEventListener( 'wheel', wheel, { passive: false, signal } );
+			target?.addEventListener( 'touchstart', begin, { passive: false, signal } );
+			target?.addEventListener( 'touchmove', change, { passive: true, signal } );
+			target?.addEventListener( 'touchend', end, { signal } );
+			target?.addEventListener( 'touchcancel', end, { signal } );
+		}
+		return () => {
+			events.abort();
+			cancelAnimationFrame( pending );
+		};
+	}, [ stage, active, body, move, place, startAt ] );
 
 	return {
-		setStage, stage, room, zoom, wheel, narrow: layout.narrow,
+		setStage, stage, room, zoom, narrow: layout.narrow,
 		/** Room after the last page, so that it can stand at the left edge too. */
 		tail: all && zoom >= EDITABLE ? Math.max( edge, room.width - start - width * zoom ) : edge,
 		editable: zoom >= EDITABLE,
@@ -152,7 +217,7 @@ export function useStage( layout: Layout ) {
 		},
 		/** Brings a page to the left edge, large enough to edit. `at` is a place on it that should be in view. */
 		show( page: number, at?: number, top = false ) {
-			move( all ? ( zoom >= EDITABLE ? chosen : focus ) : chosen, { page: all ? page : 0, at, top } );
+			move( zoom >= EDITABLE ? chosen : all ? Math.max( EDITABLE, focus ) : null, { page: all ? page : 0, at, top } );
 		},
 		/** The same page after a change of the row, without the way there. */
 		land: ( page: number, at: number ) => move( chosen, { page: all ? page : 0, at, top: true, now: true } ),

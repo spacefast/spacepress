@@ -91,7 +91,7 @@ const LINE = 'var(--studio-line, 1.5px)';
 const STYLES = `
 	:root { --studio-blue: #2f62d6; --wp-admin-theme-color: #2f62d6; --wp-admin-theme-color--rgb: 47, 98, 214; }
 	/* The frame is as tall as the page. A body with a height of its own must not cut the rest off. */
-	html { overflow: hidden !important; }
+	html { overflow: hidden !important; touch-action: pan-x pan-y; }
 	body.editor-styles-wrapper { overflow: visible !important; }
 	/* Gutenberg's room to scroll past the last block. The page ends where a visitor sees it end. */
 	body.editor-styles-wrapper::after { content: none !important; }

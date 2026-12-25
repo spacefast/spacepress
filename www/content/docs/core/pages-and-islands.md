@@ -367,7 +367,6 @@ event. SpacePress cancels the event when it takes over, so load the address
 yourself when it doesn't:
 
 ```tsx
-/** @jsxImportSource react */
 "use client";
 export const islandRuntime = "react";
 export const islandRouter = true;
@@ -826,11 +825,10 @@ npm install react@19 react-dom@19
 npm install --save-dev @types/react@19 @types/react-dom@19
 ```
 
-You can also select the React runtime explicitly. Keep the JSX comment in the starter so Vite uses the React JSX runtime for this file.
+You can also select the React runtime explicitly.
 
 ```tsx
 // sp/components/Counter.tsx
-/** @jsxImportSource react */
 "use client";
 import { useState } from "react";
 
@@ -845,6 +843,11 @@ export function Counter({ start }: { start: number }) {
 
 Import `Counter` in a page and render `<Counter start={0} />`. SpacePress loads
 the bundle when the component enters the viewport.
+
+The build uses React's JSX for this file without a JSX comment. If the island renders a
+component from a file without `"use client"`, `spacepress check` can still refuse it as a
+JSX component. Put `/** @jsxImportSource react */` on the first line of that component's file.
+If the component takes `children`, `check` can still refuse it.
 
 SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
 keeps the island's DOM element, React receives the new props and keeps local

@@ -27,8 +27,8 @@
 //! `hints`,
 //! `appPlugin` (every file of the `spacepress-app-<name>` plugin `spacepress build` writes, by path below the
 //! plugins directory: the migration folders under `sp/_generated/migrations/` in `files` and this
-//! compile's new ones; its `sp/app/openapi.json` is what `spacepress build` also writes to
-//! `sp/_generated/openapi.json`), `spPlugins` (SpacePress's plugins in activation
+//! compile's new ones; its `sp/app/openapi.json` is the document `spacepress build` also writes,
+//! indented, to `sp/_generated/openapi.json`), `spPlugins` (SpacePress's plugins in activation
 //! order) and `wordpressPlugins` (`{slug, version}`, dependencies first).
 
 use crate::loader::{self, Fs};

@@ -101,11 +101,7 @@ final class JsText {
 		);
 	}
 
-	/**
-	 * The WHATWG UTF-8 decoder. Each maximal subpart of an ill-formed sequence becomes one U+FFFD;
-	 * mb_scrub and mb_convert_encoding replace different spans, so only valid input takes the
-	 * mbstring fast path.
-	 */
+	/** The WHATWG UTF-8 decoder. */
 	public static function decode( string $bytes, bool $fatal = false, bool $ignoreBOM = false ): string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! $ignoreBOM && str_starts_with( $bytes, "\xEF\xBB\xBF" ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$bytes = substr( $bytes, 3 ); }
@@ -113,35 +109,20 @@ final class JsText {
 			return $bytes; }
 		if ( $fatal ) {
 			throw new JsError( 'The encoded data was not valid for encoding utf-8', 'TypeError' ); }
-		$out    = '';
-		$length = strlen( $bytes );
-		$i      = 0;
-		while ( $i < $length ) {
-			$lead = ord( $bytes[ $i ] );
-			if ( $lead < 0x80 ) {
-				$out .= $bytes[ $i++ ];
-				continue; }
-			[$needed, $lower, $upper] = match ( true ) {
-				$lead >= 0xC2 && $lead <= 0xDF => array( 1, 0x80, 0xBF ),
-				0xE0 === $lead => array( 2, 0xA0, 0xBF ), 0xED === $lead => array( 2, 0x80, 0x9F ),
-				$lead >= 0xE1 && $lead <= 0xEF => array( 2, 0x80, 0xBF ),
-				0xF0 === $lead => array( 3, 0x90, 0xBF ), 0xF4 === $lead => array( 3, 0x80, 0x8F ),
-				$lead >= 0xF1 && $lead <= 0xF3 => array( 3, 0x80, 0xBF ),
-				default => array( 0, 0, 0 ),
-			};
-			$start = $i++;
-			$seen  = 0;
-			while ( $seen < $needed && $i < $length ) {
-				$byte = ord( $bytes[ $i ] );
-				if ( $byte < $lower || $byte > $upper ) {
-					break; }
-				$lower = 0x80;
-				$upper = 0xBF;
-				++$seen;
-				++$i;
-			}
-			$out .= $needed > 0 && $seen === $needed ? substr( $bytes, $start, $needed + 1 ) : "\u{FFFD}";
+		return self::scrub( $bytes );
+	}
+
+	/**
+	 * Text with one U+FFFD for each maximal subpart of an ill-formed UTF-8 sequence, as the WHATWG
+	 * decoder does. wp_scrub_utf8() is the same call, but this class also loads without WordPress.
+	 */
+	public static function scrub( string $bytes ): string {
+		$previous = mb_substitute_character();
+		mb_substitute_character( 0xFFFD );
+		try {
+			return mb_scrub( $bytes, 'UTF-8' );
+		} finally {
+			mb_substitute_character( $previous );
 		}
-		return $out;
 	}
 }

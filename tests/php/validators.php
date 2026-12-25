@@ -224,25 +224,36 @@ $out['openapi validators'] = $validated( '/wp-json/spacepress/v1/openapi.json', 
 update_option( 'blogname', 'Renamed' );
 $renamed                         = fetch( "$url/wp-json/spacepress/v1/openapi.json" );
 $out['openapi follows the site'] = array( $renamed['etag'] !== $doc['etag'], json_decode( $renamed['body'], true )['servers'][0]['description'] ?? null );
-// The bytes as before: the built file, its `servers` replaced, re-encoded (empty schemas stay objects).
-$file                 = json_decode( (string) file_get_contents( $site->plugin()->dir . '/sp/app/openapi.json' ), false );
-$file->servers        = array(
+// The built file with its `servers` replaced: the same text around it, and the same document as when an
+// older build's indented file is decoded and encoded again (empty schemas stay objects).
+$built                = $site->plugin()->dir . '/sp/app/openapi.json';
+$bytes                = (string) file_get_contents( $built );
+$server               = json_encode(
 	array(
 		'url'         => \SpacePress\Wp\Facade::url(),
 		'description' => 'Renamed',
 	),
+	JSON_UNESCAPED_SLASHES
 );
-$out['openapi bytes'] = $renamed['body'] === json_encode( $file, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR );
+$out['openapi bytes'] = $renamed['body'] === str_replace( \SpacePress\OpenApi::SERVERS, '"servers":[' . $server . ']', $bytes, $servers ) && 1 === $servers;
+file_put_contents( $built, json_encode( json_decode( $bytes, false ), JSON_PRETTY_PRINT ) );
+clearstatcache();
+$indented                    = fetch( "$url/wp-json/spacepress/v1/openapi.json" );
+$out['openapi older build'] = array( $indented['status'], json_encode( json_decode( $indented['body'], false ) ) === json_encode( json_decode( $renamed['body'], false ) ) );
+// A copy that stopped halfway is no document, though its `servers` are there. Only a cut right after a
+// brace isn't noticed, so the half never ends with one here.
+file_put_contents( $built, rtrim( substr( $bytes, 0, intdiv( strlen( $bytes ), 2 ) ), '}' ) );
+clearstatcache();
+$out['openapi cut short'] = array( str_contains( (string) file_get_contents( $built ), \SpacePress\OpenApi::SERVERS ), fetch( "$url/wp-json/spacepress/v1/openapi.json" )['status'] );
+file_put_contents( $built, $bytes );
 // The same document bytes with another modification time keep their tag; other bytes of the same
 // length and time get another (review 1, B5).
-$built = $site->plugin()->dir . '/sp/app/openapi.json';
 touch( $built, filemtime( $built ) + 3600 );
 clearstatcache();
 $touched = fetch( "$url/wp-json/spacepress/v1/openapi.json" );
-$bytes   = (string) file_get_contents( $built );
 clearstatcache();
 $builtTime = filemtime( $built );
-file_put_contents( $built, str_replace( '"openapi": "3.1.0"', '"openapi": "3.1.1"', $bytes ) );
+file_put_contents( $built, str_replace( '"openapi":"3.1.0"', '"openapi":"3.1.1"', $bytes ) );
 touch( $built, $builtTime );
 clearstatcache();
 $edited = fetch( "$url/wp-json/spacepress/v1/openapi.json", array( 'If-None-Match: ' . $touched['etag'] ) );

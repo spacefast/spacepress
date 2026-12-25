@@ -23,7 +23,8 @@ namespace SpacePress\Wp;
  * is none): one `sp_purge_urls` call and one `Prebuilt::stale` with the same list. On a network, what
  * a write needs looked up is found and announced on the site it was made on. More than PURGE_LIMIT
  * paths become `/*`, a whole-host purge, before which Batcache, which has none, clears the first
- * PURGE_LIMIT of them. A rolled-back transaction announces nothing.
+ * PURGE_LIMIT of them. Prebuilt files and their Nginx copies still go by name then: the limit is the
+ * host's, and a page the write didn't change keeps its file. A rolled-back transaction announces nothing.
  */
 final class Purges {
 
@@ -31,11 +32,13 @@ final class Purges {
 	public const LISTING_PAGES = 1;
 	/** Above this many paths, one announcement purges the whole host. */
 	public const PURGE_LIMIT = 200;
+	/** Recorded URLs one announcement looks up past that, so that only the prebuilt pages among them go. */
+	public const PREBUILT_LIMIT = 5000;
 
 	/** @var array<string, array<int, true>> path this request's writes changed (`/*` when one changed every page) → the queue() calls that named it */
 	private static array $paths = array();
 	private static int $queued  = 0;
-	/** @var array<int, array<int, \Closure(): list<string>>> blog id → read-index lookups of its writes, waiting for commit */
+	/** @var array<int, array<int, \Closure(int): list<string>>> blog id → read-index lookups of its writes, waiting for commit; each gets how many URLs it may read */
 	private static array $lookups = array();
 	/** @var array<int, list<string>> post id → its URLs before this write */
 	private static array $before = array();
@@ -253,13 +256,17 @@ final class Purges {
 	 * Root-relative paths for a set of URLs, each with its `.md` twin, deduplicated: what
 	 * `sp_purge_urls` receives. Feeds, `/llms.txt` and sitemap files have no twin.
 	 *
-	 * @param list<string> $urls absolute URLs or root-relative paths
+	 * @param list<string> $urls absolute URLs or root-relative paths, or `/*` for every page
 	 * @return list<string>
 	 */
 	public static function paths( array $urls ): array {
 		$paths = array();
 		$home  = (string) ( wp_parse_url( home_url( '/' ), PHP_URL_HOST ) ?? '' );
 		foreach ( $urls as $url ) {
+			if ( '/*' === $url ) {
+				$paths[ $url ] = true;
+				continue;
+			}
 			$parts = wp_parse_url( $url );
 			if ( ! is_array( $parts ) || ( isset( $parts['host'] ) && strcasecmp( $parts['host'], $home ) !== 0 ) ) {
 				continue;
@@ -339,7 +346,7 @@ final class Purges {
 	 * `sp/app/` pages whose recorded reads a write changed (Render\Cache, inside the write's
 	 * transaction): announced with the rest. `/llms.txt` lists content, not pages, and isn't added.
 	 *
-	 * @param list<string>|\Closure(): list<string> $urls
+	 * @param list<string>|\Closure(int): list<string> $urls
 	 */
 	public static function recorded( array|\Closure $urls ): void {
 		$plugin = Plugin::instance();
@@ -364,7 +371,7 @@ final class Purges {
 	 * a path stays while any other call that named it stands.
 	 *
 	 * @param array<string, true>       $paths
-	 * @param ?\Closure(): list<string> $lookup
+	 * @param ?\Closure(int): list<string> $lookup
 	 */
 	private static function queue( Plugin $plugin, array $paths, ?\Closure $lookup = null ): void {
 		$connection = $plugin->connection();
@@ -445,7 +452,7 @@ final class Purges {
 	}
 
 	/**
-	 * @param array<int, \Closure(): list<string>> $lookups
+	 * @param array<int, \Closure(int): list<string>> $lookups
 	 * @return array<string, true> the paths they find on $blog, and `/*` when one fails
 	 */
 	private static function look_up( int $blog, array $lookups ): array {
@@ -460,8 +467,11 @@ final class Purges {
 					if ( false !== has_action( 'sp_purge_urls', array( \SpacePress\Render\ImageCache::class, 'purge' ) ) ) {
 						\SpacePress\Render\ImageCache::purge( array() );
 					}
+					$left = \SpacePress\Render\Prebuilt::active() ? self::PREBUILT_LIMIT : 0;
 					foreach ( $lookups as $lookup ) {
-						$paths += array_fill_keys( self::paths( $lookup() ), true );
+						$urls   = $lookup( max( $left, self::PURGE_LIMIT ) );
+						$left  -= count( $urls );
+						$paths += array_fill_keys( self::paths( $urls ), true );
 					}
 				}
 			);
@@ -486,10 +496,11 @@ final class Purges {
 		$everything = isset( $paths['/*'] );
 		unset( $paths['/*'] );
 		$named = array_keys( $paths );
+		$whole = $everything || count( $named ) > self::PURGE_LIMIT;
 		\SpacePress\Render\Prebuilt::stale(
-			$everything || count( $named ) > self::PURGE_LIMIT ? array( '/*' ) : $named,
-			static function ( array $urls ) use ( $named ): void {
-				if ( array( '/*' ) === $urls ) {
+			$everything ? array( '/*' ) : $named,
+			static function ( array $changed ) use ( $named, $whole ): void {
+				if ( $whole ) {
 					try {
 						PageCaches::purge_named( $named );
 					} catch ( \Throwable $error ) {
@@ -497,7 +508,8 @@ final class Purges {
 					}
 				}
 				if ( has_action( 'sp_purge_urls' ) !== false ) {
-					do_action( 'sp_purge_urls', $urls );
+					// PageCaches takes the second list for the Nginx copies, which have no limit.
+					do_action( 'sp_purge_urls', $whole ? array( '/*' ) : $named, $changed );
 				}
 			}
 		);

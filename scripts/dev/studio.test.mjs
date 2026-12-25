@@ -1449,3 +1449,87 @@ test('development setup preserves starter posts and edited content across restar
     true,
   ]);
 });
+
+test('a site created by watching dev restarts with --no-watch, and watches again', { timeout: 60000 }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sp-dev-modes-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [bin, project, output, studio] = ['bin', 'app', 'output', 'wp-studio/dist/cli'].map((name) => join(root, name));
+  await Promise.all([bin, project, studio, join(output, 'plugins')].map((path) => mkdir(path, { recursive: true })));
+  const { state, marker, owner } = await ownedState(project, true);
+  // Studio's own server, and the port the watcher's proxy listens on.
+  const direct = createServer((_request, response) => response.end('{}'));
+  direct.listen(0, '127.0.0.1');
+  const reserved = createServer();
+  reserved.listen(0, '127.0.0.1');
+  await Promise.all([once(direct, 'listening'), once(reserved, 'listening')]);
+  t.after(() => direct.close());
+  const proxyPort = reserved.address().port;
+  await new Promise((done) => reserved.close(done));
+  const studioPort = direct.address().port;
+  await writeFile(marker, JSON.stringify({ ...owner, created: true, proxyPort }));
+  await mkdir(join(owner.site, 'wp-content/plugins'), { recursive: true });
+  await mkdir(join(owner.site, 'wp-content/mu-plugins'), { recursive: true });
+  await writeFile(join(owner.site, 'wp-config.php'), "<?php /* sp-dev-address.php */\n");
+  await writeFile(join(root, 'wp-studio/package.json'), '{"name":"wp-studio","version":"2.7.0"}');
+  const applications = join(root, 'applications.json');
+  await writeFile(applications, '{}');
+  // SpacePress Identity's rule: an application ID keeps the address it was registered with.
+  await writeFile(join(studio, 'main.mjs'), `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    const option = (name) => args.find((arg) => arg.startsWith(name + '='))?.slice(name.length + 1);
+    if (args[0] === 'status') console.log(JSON.stringify({ isOnline: false, wpVersion: '7.2', siteUrl: 'http://127.0.0.1:${studioPort}' }));
+    if (args[0] === 'wp' && args.includes('list')) console.log('[{"name":"spacepress-runtime"},{"name":"spacepress-app-test"}]');
+    if (args[0] === 'wp' && args.includes('identity')) {
+      const known = JSON.parse(readFileSync(${JSON.stringify(applications)}, 'utf8'));
+      const id = option('--id');
+      const values = [option('--name'), option('--redirect'), option('--origin')];
+      if (known[id] && JSON.stringify(known[id]) !== JSON.stringify(values)) { console.error('idempotency_conflict'); process.exit(1); }
+      writeFileSync(${JSON.stringify(applications)}, JSON.stringify({ ...known, [id]: values }));
+    }
+  `);
+  // Node stands in for the compiler: each of its commands is a script here.
+  await writeFile(join(root, 'build'), '');
+  await writeFile(join(root, 'sync'), '');
+  await writeFile(join(root, 'dev-proxy'), `
+    const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+    const server = require('node:http').createServer((_request, response) => response.end('{}'));
+    server.listen(port, 'localhost', () => console.log(JSON.stringify({ port })));
+    process.stdin.resume().on('end', () => process.exit());
+  `);
+  await writeFile(join(project, 'spacepress.config.ts'), '');
+  await writeFile(join(output, 'spacepress-manifest.json'), '{"app":"test","plugins":{},"dependencies":[]}');
+  await writeFile(join(output, 'spacepress-deployment.json'), '{}');
+  await mkdir(join(output, 'plugins/spacepress-app-test/sp/app'), { recursive: true });
+  await writeFile(join(output, 'plugins/spacepress-app-test/sp/app/schema.php'), '<?php');
+  await writeFile(join(output, 'plugins/spacepress-app-test.zip'), '');
+
+  const runner = fileURLToPath(new URL('./studio.mjs', import.meta.url));
+  const start = (...flags) => {
+    const child = spawn(process.execPath, [runner, 'start', project, process.execPath, output, String(proxyPort), ...flags],
+      { cwd: root, env: { ...process.env, PATH: bin + delimiter + process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => child.kill('SIGKILL'));
+    let text = '';
+    const exited = once(child, 'close').then(([code]) => code);
+    const watching = new Promise((done) => {
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => { text += data; if (text.includes('Watching config')) done('watching'); });
+    });
+    return { child, exited, watching, text: () => text };
+  };
+  const watched = async () => {
+    const session = start();
+    assert.equal(await Promise.race([session.watching, session.exited]), 'watching', session.text());
+    // As `spacepress dev stop` asks: a signal would end the process on Windows without its handlers.
+    await writeFile(join(state, 'stop'), String(session.child.pid));
+    assert.equal(await session.exited, 0, session.text());
+    assert.match(session.text(), new RegExp(`Website:   http://localhost:${proxyPort}/`));
+  };
+  await watched();
+  const unwatched = start('--no-watch');
+  assert.equal(await unwatched.exited, 0, unwatched.text());
+  assert.match(unwatched.text(), new RegExp(`Website:   http://127\\.0\\.0\\.1:${studioPort}/`));
+  await watched();
+  // Each address signs in through an application registered for exactly it.
+  const origins = Object.values(JSON.parse(await readFile(applications, 'utf8'))).map(([, , origin]) => origin);
+  assert.deepEqual(origins, [`http://localhost:${proxyPort}`, `http://127.0.0.1:${studioPort}`]);
+});

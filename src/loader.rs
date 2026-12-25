@@ -3250,7 +3250,8 @@ fn declares_lexical_arguments(statement: &Stmt) -> bool {
 }
 
 /// Sloppy CommonJS `arguments` can alias parameters. Until strictness is represented in IR, only
-/// explicit lexical/parameter bindings named `arguments` are accepted in static CommonJS sources.
+/// explicit lexical/parameter bindings named `arguments`, and the `arguments` of a function with no
+/// parameters to alias, are accepted in static CommonJS sources.
 #[derive(Clone, Copy)]
 struct CommonJsScope<'a> {
     arguments_bound: bool,
@@ -3317,7 +3318,8 @@ impl CommonJsScope<'_> {
         }
         let scope = Self {
             arguments_bound: (function.is_arrow && self.arguments_bound)
-                || function.params.iter().any(|parameter| binds_arguments(&parameter.pat)),
+                || function.params.iter().any(|parameter| binds_arguments(&parameter.pat))
+                || (!function.is_arrow && function.params.len() == usize::from(function.receives_this)),
             in_function: true,
             shadowed: self.shadowed.with_parameters(function),
             ..self
@@ -4660,7 +4662,7 @@ mod tests {
                 "implicit arguments",
             ),
             (
-                "module.exports = function(arguments) { return function() { return arguments[0]; }; };",
+                "module.exports = function(arguments) { return function(value) { return arguments[0]; }; };",
                 "source.js",
                 r#"{"main":"./source.js"}"#,
                 "implicit arguments",

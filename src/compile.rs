@@ -7031,6 +7031,35 @@ impl<'a, 'p> Compiler<'a, 'p> {
         format!("function ({params}){use_clause} {{\n{marker}{body}{}}}", pad(1))
     }
 
+    /// The type of the elements a `filter` or `find` callback keeps: those its test holds for, so
+    /// `(item) => item !== null` leaves no null.
+    fn kept_elements(&mut self, args: &[ArrEl], element: &Ty) -> Ty {
+        let Some(ArrEl::Item(Expr {
+            kind: ExprKind::Func(f),
+            ..
+        })) = args.first()
+        else {
+            return element.clone();
+        };
+        let (FnBody::Expr(test), Some(param)) = (&f.body, f.params.first()) else {
+            return element.clone();
+        };
+        let Pat::Id(name, span) = &param.pat else {
+            return element.clone();
+        };
+        if f.is_async || f.receives_this || param.ann.is_some() || param.rest || param.default.is_some() {
+            return element.clone();
+        }
+        let facts = self.closure_scope(f.span, f.module, |this| {
+            this.declare_local(name, element.clone(), true, *span);
+            Ok(this.narrowing(test))
+        });
+        facts
+            .ok()
+            .and_then(|(facts, _)| facts.into_iter().rfind(|fact| fact.path == *name)?.yes)
+            .unwrap_or_else(|| element.clone())
+    }
+
     fn closure_with_types(&mut self, f: &Rc<Func>, params: Option<&[Ty]>) -> Result<Out> {
         let implicit_this = self.implicit_this.take();
         if !f.type_params.is_empty() {
@@ -13225,7 +13254,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         };
                         (**target).clone()
                     }
-                    _ => el,
+                    _ => self.kept_elements(args, &el),
                 };
                 Out::atom(
                     format!("\\SpacePress\\Js::filter({}, {})", a.php, f.php),
@@ -13241,7 +13270,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         };
                         (**target).clone()
                     }
-                    _ => el,
+                    _ => self.kept_elements(args, &el),
                 };
                 Out::atom(
                     format!("\\SpacePress\\Js::{m}({}, {})", a.php, f.php),

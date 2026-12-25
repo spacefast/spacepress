@@ -189,7 +189,7 @@ function mentions(state, file) {
   const found = [];
   if (!isScript(file)) {
     // A .cjs script, a shell script or a config can load a file by its own relative path.
-    if (isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map)$/.test(file)) return found;
+    if (isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$/.test(file)) return found;
     const text = project.read(file);
     if (text.length < 1_000_000 && !text.includes('\0')) for (const [, path] of text.matchAll(/["'`\s](\.{1,2}\/[^"'`\s)]+)/g)) { const target = project.locate(file, path); if (target) found.push(target); }
     return found;
@@ -230,7 +230,7 @@ function removable(state) {
 const READS_ALL = /^(\.|tsconfig|jsconfig|eslint|tailwind|postcss|prettier|biome|components\.json|(vitest|jest|playwright|cypress|next|vite|app|tsr)\.|package-lock|npm-shrinkwrap|CODEOWNERS|knip|turbo)/;
 /** Paths and globs to converted files, written in any other text file: a config, a shell script. */
 function named({ project }, file, candidates) {
-  if (!candidates.size || isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map)$|(^|\/)(pnpm-lock\.yaml|package\.json)$/.test(file) || READS_ALL.test(basename(file))) return [];
+  if (!candidates.size || isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$|(^|\/)(pnpm-lock\.yaml|package\.json)$/.test(file) || READS_ALL.test(basename(file))) return [];
   const text = project.read(file);
   if (text.length > 1_000_000 || text.includes('\0')) return [];
   const words = [...new Set(text.match(/[\w@.*{},[\]()$-]*\/[\w@./*{},[\]()$-]+/g) ?? [])].map((word) => word.replace(/^(\.{1,2}\/)+/, '').replace(/[,)\].]+$/, ''));

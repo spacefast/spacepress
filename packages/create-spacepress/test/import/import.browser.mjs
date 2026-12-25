@@ -5,6 +5,7 @@
 //   node --test packages/create-spacepress/test/import/import.browser.mjs
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { createRequire } from 'node:module';
@@ -14,6 +15,7 @@ import { createInterface } from 'node:readline';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { inflateSync } from 'node:zlib';
 
 const exec = promisify(execFile);
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -43,6 +45,7 @@ async function imported(name, more = {}) {
   await cp(join(here, name), project, { recursive: true });
   await exec('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', '--no-package-lock', '--legacy-peer-deps', '--prefer-offline'], { cwd: project });
   await exec(process.execPath, [join(here, '../../bin/create-spacepress.mjs'), '--import', project, '--allow-dirty', '--no-install'], { env });
+  if (existsSync(join(project, 'data/content.mjs'))) await exec(process.execPath, ['data/content.mjs'], { cwd: project, env });
   if (more.CMS_URL) await exec(process.execPath, ['data/build.mjs'], { cwd: project, env: { ...env, ...more, CMS_URL: more.CMS_BUILD } });
   await exec(bin, ['build', project, '--quiet'], { env, maxBuffer: 16 * 1024 * 1024 });
   const server = spawn('php', ['-d', 'memory_limit=512M', join(repo, 'tests/php/serve_built.php'), join(project, 'sp/dist/wp-content')], { env: { ...env, ...more, SP_WP_THEMES: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -98,6 +101,35 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   const manifest = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
   assert.ok(!manifest.dependencies.next && manifest.devDependencies.spacepress);
   assert.equal(manifest.scripts.dev, 'spacepress dev');
+});
+
+test('an app that reads content files and makes values when it loads answers as Next.js does', async () => {
+  const { project, url, page, errors, open } = await imported('content', { GARDEN_ORIGIN: 'https://live.garden.example' });
+  await open('/');
+  assert.deepEqual(await page.$$eval('#entries li', (items) => items.map((item) => item.textContent)), ['Seed swap', 'First frost']);
+  assert.equal(await page.textContent('#gardeners'), 'Ada 4, Grace 7');
+  assert.equal(await page.textContent('#beds'), 'north: bean pea; south: pea artichoke');
+  assert.equal(await page.textContent('#labels'), 'Bean at 3 a packet, Pea at 2 a packet, Artichoke at 9 a packet');
+  assert.equal(await page.textContent('#sorted'), 'Artichoke Bean Pea');
+  // The site's own variable, and not the one the build ran with.
+  assert.equal(await page.textContent('#origin'), 'https://live.garden.example https://live.garden.example/feed.json');
+  assert.equal(await page.textContent('#visits'), '42');
+  await open('/entries/first-frost');
+  assert.equal(await page.title(), 'First frost');
+  assert.equal(await page.textContent('#tags'), 'Cold, Soil');
+  assert.equal(await page.textContent('#body'), 'The beans are done. Cover the beds \u{1F331} before Friday.');
+  assert.equal(await page.textContent('#plain'), 'The beans are done Cover the beds  before Friday');
+  for (const path of ['/entries/nope', '/entries/constructor', '/label/rose', '/label/constructor']) assert.equal((await fetch(url + path)).status, 404, path);
+  assert.deepEqual(await (await fetch(`${url}/feed.json`)).json(), [{ title: 'Seed swap', url: 'https://live.garden.example/entries/seed-swap' }, { title: 'First frost', url: 'https://live.garden.example/entries/first-frost' }]);
+  const label = await fetch(`${url}/label/pea`);
+  assert.equal(label.status, 200);
+  assert.equal(label.headers.get('content-type'), 'image/x-label');
+  assert.match(label.headers.get('cache-control'), /max-age=86400/);
+  assert.equal(inflateSync(Buffer.from(await label.arrayBuffer())).toString(), 'Pea label');
+  assert.deepEqual(errors, []);
+  // The content folder stays out of what is deployed, and its parser out of the server code.
+  const built = await readdir(join(project, 'sp/dist/wp-content'), { recursive: true });
+  assert.ok(!built.some((file) => /first-frost\.md$|gardeners\.yml$/.test(file)));
 });
 
 test('an imported TanStack Start app serves its layouts, loaders, islands and server routes', async () => {

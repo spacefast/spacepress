@@ -139,6 +139,13 @@ test('a handler that also answers visitors isn\'t run in the build', async (t) =
   }
 });
 
+test('TypeScript\'s cache file doesn\'t count as a user of the files it names', async (t) => {
+  const files = { 'lib/names.ts': 'export const names = ["Ada"];', 'app/page.tsx': 'import { names } from "../lib/names"; export default function Page() { return <p>{names[0]}</p>; }' };
+  const list = '{"program":{"fileNames":["./lib/names.ts"]}}';
+  assert.ok(plan(await app(t, { ...files, 'tsconfig.tsbuildinfo': list })).remove.includes('lib/names.ts'));
+  assert.ok(!plan(await app(t, { ...files, 'tools/files.txt.in': './lib/names.ts' })).remove.includes('lib/names.ts'), 'any other file that names it still keeps it');
+});
+
 test('a hook file gives server code its types and plain values, and nothing else', async (t) => {
   const hook = { 'lib/use-count.ts': 'import { useEffect, useState } from "react"; export interface Count { n: number } export const START = 3; const secret = () => START + 1; export const next = () => secret(); export default function useCount(c: Count) { const [n, set] = useState(c.n); useEffect(() => { set(n + 1); }, []); return n; }' };
   const page = (code) => app(t, { ...hook, 'app/page.tsx': code });

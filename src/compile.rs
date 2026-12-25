@@ -690,7 +690,8 @@ pub struct Compiler<'a, 'p> {
     /// A folded element or fragment (`fold_element` / `fold_parts`), by the PHP it compiled to:
     /// its parts, so an enclosing folded element can splice them inline.
     folded_parts: HashMap<String, Vec<FoldPart>>,
-    used_names: HashSet<String>,
+    /// Every name taken, in lower case, with the number to try first for the next one like it.
+    used_names: HashMap<String, usize>,
     pending: Vec<(Rc<Closure>, String, Option<Vec<Ty>>)>,
     /// Compiling what a page's `kept` runs ([`Slot::AppKept`]), whose answer every visitor gets.
     keeping: bool,
@@ -957,7 +958,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             data_helpers: HashMap::new(),
             effects: effects::Effects::default(),
             folded_parts: HashMap::new(),
-            used_names: HashSet::new(),
+            used_names: HashMap::new(),
             pending: Vec::new(),
             keeping: false,
             output: String::new(),
@@ -1392,14 +1393,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
         {
             name = format!("sp_{name}");
         }
-        if self.used_names.contains(&name.to_ascii_lowercase()) {
-            let mut i = 2;
-            while self.used_names.contains(&format!("{name}_{i}").to_ascii_lowercase()) {
+        let mut key = name.to_ascii_lowercase();
+        if let Some(&next) = self.used_names.get(&key) {
+            let mut i = next;
+            while self.used_names.contains_key(&format!("{key}_{i}")) {
                 i += 1;
             }
+            self.used_names.insert(key, i + 1);
             name = format!("{name}_{i}");
+            key = name.to_ascii_lowercase();
         }
-        self.used_names.insert(name.to_ascii_lowercase());
+        self.used_names.insert(key, 2);
         name
     }
 

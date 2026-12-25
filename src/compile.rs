@@ -17023,6 +17023,7 @@ fn builtin_instance_class(name: &str) -> Option<&'static str> {
         "AbortController" => "JsAbortController",
         "AbortSignal" => "JsAbortSignal",
         "FormData" => "JsFormData",
+        "Headers" => "FetchHeaders",
         _ => return None,
     })
 }

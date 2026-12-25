@@ -61,7 +61,9 @@ const SAMPLES = [(name) => `Zq${name.length}x81kd`, (name) => `w-${name.length}_
 async function islandsOfPages({ server, root, pages, components, say }) {
   const { fetch } = globalThis;
   // What a page gets from the network can be another answer tomorrow, and a build must not need it.
-  globalThis.fetch = async () => { throw Object.assign(new Error('the build draws pages without the network'), { spStop: true }); };
+  // An app that catches this often prints it, so it says what happened and not where.
+  const offline = 'the build draws pages without the network';
+  globalThis.fetch = async () => { throw Object.defineProperty(Object.assign(new Error(offline), { stack: `Error: ${offline}` }), 'spStop', { value: true }); };
   const found = [];
   const load = (file) => server.ssrLoadModule(path.resolve(root, file));
   const run = async (page, props, address) => {

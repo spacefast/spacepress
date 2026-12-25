@@ -434,7 +434,7 @@ test('the build runs an imported app\'s pages and draws each island as its page 
   await file('sp/app/a/[slug]/addresses.ts', 'export default async () => [{ slug: "one" }, { slug: "two" }];');
   await file('sp/app/hi/[name]/page.tsx', 'import { Note } from "../../../components/Note"; export default function P({ params }) { return <Note text={"Hi " + params.name} />; }');
   await file('sp/app/page.tsx', 'import { Bad } from "../components/Bad"; import { Clock } from "../components/Clock"; export default function P() { return <><Bad /><Clock /></>; }');
-  await file('sp/app/live/page.tsx', 'import { Note } from "../../components/Note"; export default async function P() { const text = await (await fetch("https://visitor.example")).text(); return <Note text={text} />; }');
+  await file('sp/app/live/page.tsx', 'import { Note } from "../../components/Note"; export default async function P() { const text = await fetch("https://visitor.example").then((r) => r.text(), (error) => { globalThis.caught = String(error.stack); throw error; }); return <Note text={text} />; }');
   const page = (name, pattern, more) => ({ file: `sp/app/${name}page.tsx`, layouts: ['sp/app/layout.tsx'], pattern, ...more });
   const islands = ['Note', 'Path', 'Menu', 'Clock', 'Bad'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `draw/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [] }));
   const pages = [page('a/[slug]/', '/a/:slug', { addresses: 'sp/app/a/[slug]/addresses.ts' }), page('hi/[name]/', '/hi/:name'), page('', '/'), page('live/', '/live')];
@@ -448,6 +448,8 @@ test('the build runs an imported app\'s pages and draws each island as its page 
   assert.deepEqual(paths.sort(), [['/', '<nav title="/"></nav>'], ['/a/:slug', '<nav title="/a/%%sp-param:slug%%"></nav>'], ['/a/one', '<nav title="/a/one"></nav>'], ['/a/two', '<nav title="/a/two"></nav>'], ['/hi/:name', '<nav title="/hi/%%sp-param:name%%"></nav>'], ['/live', '<nav title="/live"></nav>']]);
   assert.deepEqual(html('Menu').sort(), ['<i>3</i>', '<i>one</i>']);
   assert.equal(html('Clock').length, 1);
+  assert.equal(globalThis.caught, 'Error: the build draws pages without the network', 'an app prints what it catches');
+  delete globalThis.caught;
   assert.deepEqual(made['draw/Clock'].redraw, Object.keys(made['draw/Clock'].ssr));
   assert.equal(made['draw/Bad'].ssr, undefined);
   assert.deepEqual(said, ['sp/components/Bad.tsx: Bad isn\'t in the page\'s first HTML on /, because it can\'t be drawn during the build (The shed is locked). The browser draws it.']);

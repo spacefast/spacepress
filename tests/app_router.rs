@@ -6272,6 +6272,8 @@ fn react_islands_survive_navigation() {
                 "missing": [1, 1, true], "page": [1, 1, true],
                 "unknown": [1, 1, false], "taken": [1, 1, false]
             },
+            // The import map comes before the module preloads of an island and of `metadata.links`.
+            "importMap": { "/styled/": ["importmap", "modulepreload"], "/preloaded/": ["importmap", "modulepreload"] },
             "oneReact": [true, true], "errors": []
         })
     );

@@ -258,6 +258,16 @@ cases.acts = async (page) => {
   }
   return seen;
 };
+// Firefox, and Chromium before 133, ignore an import map after a module preload, so nothing of WordPress's would run.
+cases.importMap = async (page) => {
+  const seen = {};
+  for (const path of ["/styled/", "/preloaded/"]) {
+    await page.goto(url + path);
+    // WordPress's own preloads have an id.
+    seen[path] = await page.$$eval('script[type="importmap"], link[rel="modulepreload"]:not([id])', (all) => [...new Set(all.map((el) => el.type || el.rel))]);
+  }
+  return seen;
+};
 cases.oneReact = async (page) => {
   const files = new Map();
   page.on("request", (request) => {

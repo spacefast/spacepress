@@ -392,15 +392,15 @@ final class PublicFiles {
 		);
 	}
 
-	/** Whether the app's `public/` folder serves a file at `$path` (below the home URL). */
-	public static function serves( Plugin $plugin, string $path ): bool {
-		$rel = self::relative_path( $path, $plugin->schema->reserved() );
-		if ( null !== $rel && isset( self::manifest( $plugin )[ $rel ] ) || null !== self::private_name( $plugin, $path ) ) {
+	/** Whether the app's `public/` folder serves a file at an address. */
+	public static function serves( Plugin $plugin, Address $address ): bool {
+		$rel = self::relative_path( $address->path, $plugin->schema->reserved() );
+		if ( null !== $rel && isset( self::manifest( $plugin )[ $rel ] ) || null !== self::private_name( $plugin, $address ) ) {
 			return true;
 		}
 
 		return is_dir( $plugin->dir . '/public/.well-known' )
-			&& self::well_known_file( $plugin->dir . '/public', $path ) !== null;
+			&& self::well_known_file( $plugin->dir . '/public', $address->path ) !== null;
 	}
 
 	/**
@@ -587,7 +587,7 @@ final class PublicFiles {
 					continue;
 				}
 				$page_path = '/' . ( str_ends_with( $lower, '/index.html' ) ? substr( $rel, 0, -strlen( '/index.html' ) ) : $rel );
-				if ( self::route_owns_path( $schema, $page_path ) || self::parent_shadows_route( $schema, $rel ) || RequestRules::touches( $schema, '/' . $rel ) ) {
+				if ( self::route_owns_path( $schema, Address::of( $page_path ) ) || self::parent_shadows_route( $schema, $rel ) || RequestRules::touches( $schema, Address::file( $rel ) ) ) {
 					continue;
 				}
 				$real = self::file_inside( $source_top, $source_top . '/' . $rel );
@@ -887,11 +887,11 @@ final class PublicFiles {
 			return null;
 		}
 		// With rules, only the address they let through: another reading of the request could name another file.
-		$req_path = array() === $plugin->schema->requests() || null === $plugin->schema->app() ? self::request_path() : RequestRules::passed();
-		if ( null === $req_path || self::route_owns_path( $plugin->schema, $req_path ) ) {
+		$address = array() === $plugin->schema->requests() || null === $plugin->schema->app() ? Address::here() : RequestRules::passed();
+		if ( null === $address || self::route_owns_path( $plugin->schema, $address ) ) {
 			return null;
 		}
-		$private = self::private_name( $plugin, $req_path );
+		$private = self::private_name( $plugin, $address );
 		if ( null !== $private ) {
 			[$hash, $size] = self::private_files( $plugin )[ $private ];
 			$file          = self::private_path( $plugin, $hash );
@@ -907,7 +907,7 @@ final class PublicFiles {
 				'hash'      => $hash,
 			);
 		}
-		$well_known = self::well_known_file( $plugin->dir . '/public', $req_path );
+		$well_known = self::well_known_file( $plugin->dir . '/public', $address->path );
 		if ( null !== $well_known ) {
 			return array(
 				'file'      => $well_known,
@@ -915,7 +915,7 @@ final class PublicFiles {
 			);
 		}
 
-		return self::unlinked_public_target( $plugin, $req_path );
+		return self::unlinked_public_target( $plugin, $address );
 	}
 
 	private static function type( string $extension ): string {
@@ -930,14 +930,14 @@ final class PublicFiles {
 		return 'application/octet-stream';
 	}
 
-	/** The private file at a path, by its path below `public/`, or null. */
-	private static function private_name( Plugin $plugin, string $path ): ?string {
+	/** The private file at an address, by its path below `public/`, or null. */
+	private static function private_name( Plugin $plugin, Address $address ): ?string {
 		$files = self::private_files( $plugin );
 		// A folder's address isn't its index.html's, as in Next.js: the rules are about the file's own name.
-		if ( array() === $files || str_ends_with( $path, '/' ) ) {
+		if ( array() === $files || str_ends_with( $address->path, '/' ) ) {
 			return null;
 		}
-		$rel = self::well_known_name( $path ) ?? self::relative_path( $path, $plugin->schema->reserved() );
+		$rel = self::well_known_name( $address->path ) ?? self::relative_path( $address->path, $plugin->schema->reserved() );
 
 		return null !== $rel && isset( $files[ $rel ] ) ? $rel : null;
 	}
@@ -999,8 +999,9 @@ final class PublicFiles {
 	 *
 	 * @return ?array{file: string, immutable: bool}
 	 */
-	private static function unlinked_public_target( Plugin $plugin, string $path ): ?array {
-		$rel = self::relative_path( $path, $plugin->schema->reserved() );
+	private static function unlinked_public_target( Plugin $plugin, Address $address ): ?array {
+		$path = $address->path;
+		$rel  = self::relative_path( $path, $plugin->schema->reserved() );
 		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
 			return null;
 		}
@@ -1008,7 +1009,7 @@ final class PublicFiles {
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
-		if ( self::can_link() && ! self::sent_by_php( $rel ) && ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! RequestRules::touches( $plugin->schema, '/' . $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
+		if ( self::can_link() && ! self::sent_by_php( $rel ) && ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! RequestRules::touches( $plugin->schema, Address::file( $rel ) ) && ! is_link( self::document_root() . '/' . $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );
@@ -1039,7 +1040,7 @@ final class PublicFiles {
 		$cur = '';
 		foreach ( $segments as $seg ) {
 			$cur = '' === $cur ? $seg : $cur . '/' . $seg;
-			if ( self::route_owns_path( $schema, '/' . $cur ) ) {
+			if ( self::route_owns_path( $schema, Address::of( '/' . $cur ) ) ) {
 				return true;
 			}
 		}
@@ -1121,20 +1122,6 @@ final class PublicFiles {
 		return substr_count( $b, '/' ) <=> substr_count( $a, '/' ) ?: strlen( $b ) <=> strlen( $a ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 	}
 
-	/** Request path below `home_url('/')`, or null if outside the site's base path. */
-	private static function request_path(): ?string {
-		$path = (string) ( wp_parse_url( wp_unslash( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ), PHP_URL_PATH ) ?? '/' );
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
-		if ( '' !== $base ) {
-			if ( $path !== $base && ! str_starts_with( $path, $base . '/' ) ) {
-				return null;
-			}
-			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
-
-		return $path;
-	}
-
 	/**
 	 * Normalized relative path below `public/` for a non-well-known URL path, or null when invalid,
 	 * reserved, dotfile, or refused.
@@ -1185,9 +1172,9 @@ final class PublicFiles {
 	}
 
 	/** Literal app routes and managed card patterns take precedence over public files. */
-	private static function route_owns_path( \SpacePress\Schema $schema, ?string $path ): bool {
+	private static function route_owns_path( \SpacePress\Schema $schema, Address $address ): bool {
 		$app = $schema->app();
-		if ( ! is_array( $app ) || null === $path ) {
+		if ( ! is_array( $app ) ) {
 			return false;
 		}
 		$literal_only = array(
@@ -1195,7 +1182,7 @@ final class PublicFiles {
 			'dynamic' => array(),
 		);
 
-		return AppRouter::match( $app['routes'], $path, $literal_only ) !== null;
+		return AppRouter::match( $app['routes'], $address, $literal_only ) !== null;
 	}
 
 	/**

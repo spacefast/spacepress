@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { createRequire } from 'node:module';
+import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -41,6 +42,9 @@ after(async () => {
 });
 
 /** `more` is for the environment of the build and the site. */
+/** Sends bytes as they are, for requests fetch() refuses to make. */
+const raw = (url, text) => new Promise((done, fail) => { let answer = ''; const { hostname, port } = new URL(url); const socket = connect(Number(port), hostname, () => socket.write(text)); socket.setEncoding('utf8').on('data', (part) => { answer += part; }).on('end', () => done(answer)).on('error', fail); });
+
 async function imported(name, more = {}) {
   const project = join(work, name);
   await cp(join(here, name), project, { recursive: true });
@@ -241,8 +245,8 @@ test('an imported app answers its rules, proxy and own files as Next.js does', a
   const different = {
     // Next.js compares this address with the proxy's text as it stands, then finds no page. SpacePress decodes it first, so the check runs.
     '/%6Dembers': () => moved('/open?next=%2Fmembers'),
-    // Next.js fails on text that isn't UTF-8.
-    '/beds/%FF': () => ({ ...ours['/nothing'] }),
+    // Next.js fails on text that isn't UTF-8. Here no address with rules is read that has no clear meaning.
+    '/beds/%FF': () => ({ status: 400, type: 'text/plain', body: 'Bad Request' }),
     // A redirect() in a page: Next.js sends the layout's HTML with it, and here nothing is sent.
     '/plots/old': (answer) => ({ status: 307, type: ours['/plots/old'].type, location: answer.location, frame: 'DENY', cookies: answer.cookies, links: [] }),
     // The proxy throws. Next.js's error page lacks the config's headers.
@@ -304,6 +308,12 @@ test('files and pages behind a proxy open only for whom it lets in, and content 
     assert.deepEqual([answer.status, answer.body, answer.headers.get('x-path')], [403, 'no copies', path], `${path} ${JSON.stringify(headers)}`);
   }
   for (const headers of spoofs) assert.doesNotMatch((await ask('/', headers)).body, /garden-secret/);
+  // The address a proxy reads is the one that is shown, whatever the visitor calls the host.
+  for (const host of ['x?', 'x#', 'x/', 'x\\y', 'garden.test:80?', 'garden.test']) for (const path of ['/copies', '/copies/plan.pdf', '/members', '/members/My%20plan.pdf']) {
+    const answer = await raw(url, `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+    assert.match(answer, host === 'garden.test' ? /^HTTP\/1\.1 40[13] / : /^HTTP\/1\.1 400 /, `${host} ${path}`);
+    assert.doesNotMatch(answer, /garden-secret/);
+  }
   assert.match((await ask('/copies', pass)).body, /garden-secret page/);
   assert.equal((await ask('/copies/plan.pdf', pass)).body, 'garden-secret copies');
   // A file has one address. The matcher is about that one, and a folder's isn't its index.html's.

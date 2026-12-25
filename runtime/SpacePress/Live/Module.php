@@ -814,7 +814,7 @@ final class Module {
 			// One `<Live>` region of the page, rendered as the visitor, with the reads it made.
 			$router = \SpacePress\Wp\AppRouter::instance() ?? throw new HttpError( 404, 'not_found', 'This app has no pages' );
 
-			return $db->transaction( static fn (): array => $router->liveRegion( $plan['args']['url'], $plan['args']['region'], $viewer ) );
+			return $db->transaction( static fn (): array => $router->liveRegion( \SpacePress\Wp\Address::from( $plan['args']['url'] ) ?? throw HttpError::notFound( 'No page at ' . $plan['args']['url'] ), $plan['args']['region'], $viewer ) );
 		}
 		$collection = $plan['collection'];
 		$args       = $plan['args'];

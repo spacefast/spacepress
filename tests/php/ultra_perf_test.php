@@ -471,21 +471,21 @@ $route_index = array(
 	),
 	'dynamicWildcard' => array( 5 ),
 );
-$m_home = AppRouter::match( $routes, '/', $route_index );
+$m_home = AppRouter::match( $routes, \SpacePress\Wp\Address::of( '/' ), $route_index );
 eq( 'O(1) static match /', $m_home['route']['page'] ?? null, 'p_home' );
-$m_art = AppRouter::match( $routes, '/articles/edge-caching', $route_index );
+$m_art = AppRouter::match( $routes, \SpacePress\Wp\Address::of( '/articles/edge-caching' ), $route_index );
 eq( 'O(1) prefix-bucket match /articles/:slug', $m_art['route']['page'] ?? null, 'p_article' );
 eq( 'O(1) prefix-bucket param slug', $m_art['params']['slug'] ?? null, 'edge-caching' );
-$m_doc = AppRouter::match( $routes, '/docs/runtime/batcache', $route_index );
+$m_doc = AppRouter::match( $routes, \SpacePress\Wp\Address::of( '/docs/runtime/batcache' ), $route_index );
 eq( 'O(1) nested prefix-bucket match /docs/:section/:slug', $m_doc['route']['page'] ?? null, 'p_doc' );
 eq( 'O(1) nested params', $m_doc['params'] ?? null, array( 'section' => 'runtime', 'slug' => 'batcache' ) );
-$m_files = AppRouter::match( $routes, '/files/a/b/c.pdf', $route_index );
+$m_files = AppRouter::match( $routes, \SpacePress\Wp\Address::of( '/files/a/b/c.pdf' ), $route_index );
 eq( 'O(1) catch-all match /files/*path', $m_files['route']['page'] ?? null, 'p_files' );
 eq( 'O(1) catch-all param', $m_files['params']['path'] ?? null, array( 'a', 'b', 'c.pdf' ) );
-$m_wild = AppRouter::match( $routes, '/acme/settings', $route_index );
+$m_wild = AppRouter::match( $routes, \SpacePress\Wp\Address::of( '/acme/settings' ), $route_index );
 eq( 'wildcard dynamic match /:tenant/settings', $m_wild['route']['page'] ?? null, 'p_tenant' );
 eq( 'wildcard param tenant', $m_wild['params']['tenant'] ?? null, 'acme' );
-eq( 'unknown route returns null', AppRouter::match( $routes, '/nonexistent/path/here', $route_index ), null );
+eq( 'unknown route returns null', AppRouter::match( $routes, \SpacePress\Wp\Address::of( '/nonexistent/path/here' ), $route_index ), null );
 
 // ---------------------------------------------------------------------------
 // 6. JsJobs::sync() and zero-allocation JsJobs::await()

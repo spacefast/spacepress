@@ -36,7 +36,7 @@ final class MarkdownTwins {
 	private const LLMS_BATCHES = 3;
 
 	/** The `.md` URI this request asked for, while WordPress parses it as its HTML URL. */
-	private static ?string $twin = null;
+	private static ?Address $twin = null;
 	/** false outside negotiate(); null while it runs; then the answer `wp` built for it. */
 	private static array|false|null $negotiated = false;
 
@@ -127,16 +127,16 @@ final class MarkdownTwins {
 		if ( function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel();
 		}
-		$uri   = RequestRules::rewritten( $uri );
-		$path  = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
-		$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
-		$html  = ( self::html_path( $path ) ?? $path ) . ( '' !== $query ? '?' . $query : '' );
+		$asked = RequestRules::rewritten( $uri );
+		if ( null === $asked ) {
+			return null;
+		}
+		$html = self::html( $asked ) ?? $asked;
 		self::rewrite( $html );
-		$_SERVER['QUERY_STRING'] = $query;
-		parse_str( $query, $get );
+		parse_str( $html->query, $get );
 		// After bootstrap WordPress reads $_GET slashed (wp_magic_quotes).
 		$_GET    = wp_slash( $get );
-		$twin    = self::twin( home_url( self::relative( $html ) ) );
+		$twin    = self::twin( self::url( $html ) );
 		$private = array(
 			'Cache-Control'    => 'private, no-store',
 			'Vary'             => 'Accept',
@@ -149,7 +149,7 @@ final class MarkdownTwins {
 			}
 		}
 		self::anonymous();
-		self::$twin       = $twin;
+		self::$twin       = $asked;
 		self::$negotiated = null;
 		// WordPress's own headers are for the HTML page; the returned headers are the whole answer.
 		$none = static fn (): array => array();
@@ -182,7 +182,7 @@ final class MarkdownTwins {
 		if ( '' !== $tagline ) {
 			array_push( $lines, '> ' . $tagline, '' );
 		}
-		$intro = self::guarded( home_url( '/' ) ) ? 'Public pages have a Markdown version at their URL plus `.md`.'
+		$intro = self::guarded( Address::of( '/' ) ) ? 'Public pages have a Markdown version at their URL plus `.md`.'
 			: 'Every page has a Markdown version at its URL plus `.md`; the home page is ' . self::link( '/index.md', self::twin( home_url( '/' ) ) ) . '.';
 		array_push( $lines, $intro, '' );
 		foreach ( get_post_types( array( 'public' => true ), 'objects' ) as $type ) {
@@ -222,7 +222,7 @@ final class MarkdownTwins {
 				}
 			}
 			$archive = 'post' === $type->name ? self::posts_page() : get_post_type_archive_link( $type->name );
-			if ( is_string( $archive ) && '' !== $archive && array() !== $entries && ! self::guarded( $archive ) ) {
+			if ( is_string( $archive ) && '' !== $archive && array() !== $entries && ! self::guarded( Address::from( $archive ) ) ) {
 				$entries[] = '- ' . self::link( 'All ' . self::plain( (string) $type->labels->name ), self::twin( $archive ) );
 			}
 			self::section( $lines, (string) $type->labels->name, (string) $type->description, $entries );
@@ -256,7 +256,7 @@ final class MarkdownTwins {
 			$entries = array();
 			foreach ( is_array( $terms ) ? $terms : array() as $term ) {
 				$url = get_term_link( $term );
-				if ( is_string( $url ) && ! self::guarded( $url ) ) {
+				if ( is_string( $url ) && ! self::guarded( Address::from( $url ) ) ) {
 					$about     = self::plain( $term->description );
 					$entries[] = '- ' . self::link( self::plain( $term->name ), self::twin( $url ) ) . ( '' !== $about ? ': ' . $about : '' );
 				}
@@ -300,7 +300,7 @@ final class MarkdownTwins {
 		$pages   = array();
 		foreach ( $slice as $post ) {
 			$url = (string) get_permalink( $post );
-			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post ) ) {
+			if ( ! self::has_twin( $post, $visible ) || self::guarded( Address::from( $url ), $post ) ) {
 				continue;
 			}
 			$markdown = '' === $post->post_password ? self::post( $post ) : '# ' . self::plain( $post->post_title ) . "\n\nThis content is password protected.\n";
@@ -345,21 +345,22 @@ final class MarkdownTwins {
 		if ( ! $parse || false !== self::$negotiated || is_admin() || ! in_array( self::method(), array( 'GET', 'HEAD' ), true ) ) {
 			return $parse;
 		}
-		$uri  = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-		$path = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
-		if ( $path === AppRouter::homePath() . '/llms.txt' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		$address = Address::here();
+		if ( null === $address ) {
+			return $parse;
+		}
+		if ( '/llms.txt' === $address->sent ) {
 			self::emit( 200, array( 'Content-Type' => 'text/plain; charset=UTF-8' ) + self::headers(), self::llms() );
 		}
-		if ( $path === AppRouter::homePath() . '/markdown-export.json' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( '/markdown-export.json' === $address->sent ) {
 			$after = isset( $_GET['after'] ) && is_string( $_GET['after'] ) && ctype_digit( $_GET['after'] ) ? (int) $_GET['after'] : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- A public, read-only listing.
 			$json  = (string) wp_json_encode( self::export( $after ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 			self::emit( 200, array( 'Content-Type' => 'application/json; charset=UTF-8' ) + self::headers(), $json . "\n" );
 		}
-		$html = self::html_path( $path );
-		if ( null !== $html && ! str_starts_with( $path . '/', AppRouter::homePath() . '/' . rest_get_url_prefix() . '/' ) ) {
-			self::$twin = $uri;
-			$query      = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
-			self::rewrite( $html . ( '' !== $query ? '?' . $query : '' ) );
+		$html = self::html( $address );
+		if ( null !== $html && ! str_starts_with( $address->path . '/', '/' . rest_get_url_prefix() . '/' ) ) {
+			self::$twin = $address;
+			self::rewrite( $html );
 			self::anonymous();
 		}
 
@@ -391,7 +392,7 @@ final class MarkdownTwins {
 		}
 		if ( null !== self::$twin ) {
 			// A `sp/app/` page renders its own twin, from its compiled output (rendering.md §5).
-			$app             = AppRouter::instance()?->twin( self::html_url(), $reads, $also, $search, true );
+			$app = AppRouter::instance()?->twin( Address::here() ?? Address::of( '/' ), $reads, $also, $search, true );
 			if ( null === $app ) {
 				// What its blocks list ({@see Listings}): a write to those rows changes this copy too.
 				[$status, $body] = \SpacePress\Render\Reads::during(
@@ -441,10 +442,11 @@ final class MarkdownTwins {
 		// asks whether its item has a twin, which reads the kind's rule for a signed-out visitor.
 		// A feed has no twin: `/whats-new/feed/` is the kind's feed, not a page of `/whats-new/[slug]`.
 		$feed = is_feed() && true !== AppRouter::instance()?->feed_page();
-		if ( ! $feed && ( AppRouter::instance()?->serves( self::html_url() ) || self::kind() !== null ) ) {
+		if ( ! $feed && ( AppRouter::instance()?->serves( Address::here() ) || self::kind() !== null ) ) {
 			// Sent before the router untags the request (AppRouter::untag): a tagged link's page is
 			// shared as the untagged one, so this header must not carry one visitor's tags either.
-			$url = AppRouter::instance()?->untagged( self::html_url() ) ?? self::html_url();
+			$here = Address::here() ?? Address::of( '/' );
+			$url  = self::url( AppRouter::instance()?->untagged( $here ) ?? $here );
 			header( 'Link: <' . self::twin( $url ) . '>; rel="alternate"; type="text/markdown"', false );
 		}
 		$signal = self::contentSignal();
@@ -541,10 +543,10 @@ final class MarkdownTwins {
 
 	/** wp_head: the `<link rel="alternate" type="text/markdown">` matching the `Link` header. */
 	public static function linkTag(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! AppRouter::instance()?->serves( self::html_url() ) && self::kind() === null ) {
+		if ( ! AppRouter::instance()?->serves( Address::here() ) && self::kind() === null ) {
 			return;
 		}
-		printf( '<link rel="alternate" type="text/markdown" href="%s" />' . "\n", esc_url( self::twin( self::html_url() ) ) );
+		printf( '<link rel="alternate" type="text/markdown" href="%s" />' . "\n", esc_url( self::twin( self::url( Address::here() ?? Address::of( '/' ) ) ) ) );
 	}
 
 	/** @return array{int, string} the status and twin of the main query */
@@ -552,7 +554,7 @@ final class MarkdownTwins {
 		$kind = self::kind();
 		$post = get_queried_object();
 		// A post also answers at the home page's address (`/index.md?p=1`): its own decides.
-		if ( null === $kind || ( 'singular' === $kind ? self::guarded( (string) get_permalink( $post ), $post ) : self::guarded( self::html_url() ) ) ) {
+		if ( null === $kind || ( 'singular' === $kind ? self::guarded( Address::from( (string) get_permalink( $post ) ), $post ) : self::guarded( Address::here() ) ) ) {
 			return array( 404, "# Not found\n\nNothing is published at this address.\n" );
 		}
 		if ( 'singular' === $kind ) {
@@ -572,9 +574,9 @@ final class MarkdownTwins {
 		$post   = is_singular() ? get_queried_object() : null;
 		$router = AppRouter::instance();
 		if ( null !== $router ) {
-			$path = self::relative( (string) wp_parse_url( self::request_uri(), PHP_URL_PATH ) );
+			$here = Address::here() ?? Address::of( '/' );
 			// The home route owns the front page. WordPress still owns queries such as /?p=123 or /?s=term.
-			if ( ( '/' !== $path || is_home() || is_front_page() ) && $router->guarded( $path, $post instanceof \WP_Post ? $post->post_type : '' ) ) {
+			if ( ( '/' !== $here->path || is_home() || is_front_page() ) && $router->guarded( $here, $post instanceof \WP_Post ? $post->post_type : '' ) ) {
 				return null;
 			}
 		}
@@ -640,7 +642,7 @@ final class MarkdownTwins {
 			return null;
 		}
 		$url = (string) get_permalink( $post );
-		if ( self::guarded( $url, $post ) ) {
+		if ( self::guarded( Address::from( $url ), $post ) ) {
 			return null;
 		}
 		$line = '- ' . self::link( self::plain( $post->post_title ) ?: '(untitled)', self::twin( $url ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -727,16 +729,15 @@ final class MarkdownTwins {
 		return $headers;
 	}
 
-	/** Whether an app guard or layout keeps a signed-out visitor from this URL, or from `$post` at it. */
-	public static function guarded( string $url, ?\WP_Post $post = null ): bool {
+	/** Whether an app guard or layout keeps a signed-out visitor from this address, or from `$post` at it. */
+	public static function guarded( ?Address $address, ?\WP_Post $post = null ): bool {
 		$router = AppRouter::instance();
-		$path   = self::relative( (string) wp_parse_url( $url, PHP_URL_PATH ) );
 		if ( null === $router ) {
 			return false;
 		}
 		// `/?p=1` is WordPress's, whatever page the app has at `/`.
-		$own = '/' !== $path || ! AppRouter::wordPressHomeQuery( $url );
-		return ( $own && $router->guarded( $path, $post?->post_type ?? '' ) ) || false !== $router->withheld( $own ? $path : null, $post );
+		$own = null !== $address && ( '/' !== $address->path || ! AppRouter::wordPressHomeQuery( $address ) );
+		return ( $own && $router->guarded( $address, $post?->post_type ?? '' ) ) || false !== $router->withheld( $own ? $address : null, $post );
 	}
 
 	/**
@@ -850,32 +851,27 @@ final class MarkdownTwins {
 	}
 
 	/** REQUEST_URI and, when the server sets it, PATH_INFO for the HTML URI WordPress should parse. */
-	private static function rewrite( string $uri ): void {
-		$_SERVER['REQUEST_URI'] = $uri;
-		$info                   = $_SERVER['PATH_INFO'] ?? null;
+	private static function rewrite( Address $address ): void {
+		Address::enter( $address );
+		$info = $_SERVER['PATH_INFO'] ?? null;
 		if ( is_string( $info ) && str_ends_with( $info, '.md' ) ) {
 			$stem                 = substr( $info, 0, -3 );
 			$_SERVER['PATH_INFO'] = '/index' === $stem || '' === $stem ? '/' : $stem;
 		}
 	}
 
-	/** The HTML path a twin path stands for (`/x.md` → `/x`, `/index.md` → `/`), or null for any other path. */
-	private static function html_path( string $path ): ?string {
-		$base = AppRouter::homePath();
-		if ( ! str_ends_with( $path, '.md' ) || ( '' !== $base && ! str_starts_with( $path, $base . '/' ) ) ) {
+	/** The HTML page's address that a twin's stands for (`/x.md` → `/x`, `/index.md` → `/`), or null for any other. */
+	private static function html( Address $address ): ?Address {
+		$stem = str_ends_with( $address->sent, '.md' ) ? substr( $address->sent, 0, -3 ) : '';
+		if ( '' === $stem || str_ends_with( $stem, '/' ) ) {
 			return null;
 		}
-		$stem = substr( $path, strlen( $base ), -3 );
-		if ( '/' === $stem || '' === $stem || str_ends_with( $stem, '/' ) ) {
-			return null;
-		}
-
-		return $base . ( '/index' === $stem ? '/' : $stem );
+		return $address->at( '/index' === $stem ? '/' : $stem );
 	}
 
-	/** The URL WordPress parsed, absolute: for a twin request, the HTML URL it stands for. */
-	private static function html_url(): string {
-		return home_url( self::relative( self::request_uri() ) );
+	/** An address as a whole URL. */
+	private static function url( Address $address ): string {
+		return home_url( $address->sent . ( '' !== $address->query ? '?' . $address->query : '' ) );
 	}
 
 	/** The HTML page a twin stands for, as WordPress spells it (permalink, trailing slash). */
@@ -883,16 +879,9 @@ final class MarkdownTwins {
 		if ( is_singular() && ( $object = get_queried_object() ) instanceof \WP_Post ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return (string) get_permalink( $object );
 		}
-		$uri   = self::relative( self::request_uri() );
-		$path  = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
-		$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
+		$here = Address::here() ?? Address::of( '/' );
 
-		return home_url( '/' === $path ? '/' : user_trailingslashit( $path ) ) . ( '' !== $query ? '?' . $query : '' );
-	}
-
-	/** The URI WordPress parsed: for a twin request, its HTML URI. */
-	private static function request_uri(): string {
-		return (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		return self::url( $here->at( '/' === $here->sent ? '/' : user_trailingslashit( $here->sent ) ) );
 	}
 
 	/** A request URI below the home path, for home_url() (unchanged when it isn't under it). */

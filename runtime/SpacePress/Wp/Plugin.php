@@ -257,7 +257,7 @@ final class Plugin {
 		\SpacePress\Render\Cache::watch();
 		WordPressUrls::register( $this );
 		PublicFiles::close( $this );
-		\SpacePress\Islands::arrived( $_SERVER['REQUEST_URI'] ?? null ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only compared. The router's rules can change it.
+		\SpacePress\Islands::arrived( Address::here() );
 		AppRouter::register( $this );
 		ThemeStyles::register( $this );
 		SiteMeta::register( $this );

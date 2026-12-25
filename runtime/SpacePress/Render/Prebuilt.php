@@ -7,6 +7,7 @@ namespace SpacePress\Render;
 use SpacePress\HttpError;
 use SpacePress\Seam;
 use SpacePress\Viewer;
+use SpacePress\Wp\Address;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\KindUrls;
 use SpacePress\Wp\MarkdownTwins;
@@ -371,8 +372,7 @@ final class Prebuilt {
 		if ( $expires < time() || $expires > time() + self::TOKEN_TTL + 60 ) {
 			return $answer = false; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		}
-		$path          = (string) ( parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) ?? '/' );
-		return $answer = hash_equals( self::token( $path, $expires ), $given ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		return $answer = hash_equals( self::token( explode( '?', Address::here()?->uri() ?? '', 2 )[0], $expires ), $given ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
 	/** A viewer function ran while prerendering: the page can't be one file for everyone. */
@@ -466,7 +466,7 @@ final class Prebuilt {
 			array_filter(
 				$urls,
 				static function ( array $u ) use ( &$seen, $plugin ): bool {
-					if ( isset( $seen[ $u['path'] ] ) || \SpacePress\Commerce\Module::privatePath( $plugin, $u['path'] ) ) {
+					if ( isset( $seen[ $u['path'] ] ) || \SpacePress\Commerce\Module::privatePath( $plugin, Address::of( $u['path'] ) ) ) {
 						return false;
 					}
 					return $seen[ $u['path'] ] = true; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
@@ -691,8 +691,9 @@ final class Prebuilt {
 	public static function serve(): void {
 		// A prebuilt page declares no parameters: a query string of tracking tags alone
 		// (Cache::untracked) is the untagged page.
-		$request = Cache::untracked( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), array() );
-		if ( ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) || str_contains( $request, '?' ) || is_admin() ) {
+		$request = Address::here();
+		$request = null === $request ? null : Cache::untracked( $request, array() );
+		if ( null === $request || ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) || str_contains( $request->uri(), '?' ) || is_admin() ) {
 			return;
 		}
 		// `Accept: text/markdown` on an HTML URL is the Markdown negotiation's (MarkdownTwins::negotiate,
@@ -703,12 +704,7 @@ final class Prebuilt {
 		if ( Cache::viewerCookie() || ! Cache::shareable( $request, array() ) ) {
 			return;
 		}
-		$uri  = (string) ( wp_parse_url( $request, PHP_URL_PATH ) ?? '/' );
-		$base = self::base();
-		if ( '' !== $base && $uri !== $base && ! str_starts_with( $uri, $base . '/' ) ) {
-			return;
-		}
-		$path = substr( $uri, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		$path = $request->sent;
 		// `/index` is not the home page's URL; only its twin `/index.md` is.
 		if ( '/index' === $path || '/index/' === $path ) {
 			return;
@@ -719,7 +715,7 @@ final class Prebuilt {
 		}
 		$markdown = str_ends_with( $path, '.md' );
 		$html     = $markdown ? ( substr( $path, 0, -3 ) === '/index' ? '/' : substr( $path, 0, -3 ) ) : $path;
-		if ( null !== self::$plugin && \SpacePress\Commerce\Module::privatePath( self::$plugin, $html ) ) {
+		if ( null !== self::$plugin && \SpacePress\Commerce\Module::privatePath( self::$plugin, Address::of( $html ) ) ) {
 			return;
 		}
 		// A page only at its one address (`/about/`, AppRouter::address): the other spelling reaches
@@ -1121,7 +1117,7 @@ final class Prebuilt {
 				$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			}
 			$path  = '/' === $path ? '/' : rtrim( $path, '/' );
-			$match = AppRouter::match( $app['routes'], $path, $app['routeIndex'] );
+			$match = AppRouter::match( $app['routes'], Address::of( $path ), $app['routeIndex'] );
 			if ( null !== $match && ( $match['route']['prerender'] ?? false ) ) {
 				$hit[ $path ] = true;
 			}

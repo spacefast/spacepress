@@ -5,7 +5,7 @@
 // The app has a made-up place here, the same on every machine: its files, its packages and this one are below ROOT for
 // all code that runs, in process.cwd(), import.meta, __dirname and errors too.
 // data/content.mjs starts this twice, with other values for what is left to chance inside Node and for Node's version,
-// and compares the answers.
+// and twice more when a package has asked for the time or a random value, and compares the answers.
 import nodeFs from "node:fs";
 import { Module, createRequire, registerHooks } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -19,7 +19,7 @@ const real = { process, Error, Proxy, Date, JSON, nextTick: process.nextTick, bu
 // Next.js builds on a server, whose clock has no time zone of its own.
 process.env.TZ = "UTC";
 const windows = process.platform === "win32";
-/** `list`: the scripts and their getters. `set`: names of variables this machine or the app's .env files give a value. `names`: source files by script. `pass`: 1 or 2. */
+/** `list`: the scripts and their getters. `set`: names of variables this machine or the app's .env files give a value. `names`: source files by script. `pass`: 1 to 4. */
 const { list, set, names, pass } = JSON.parse(nodeFs.readFileSync(0, "utf8"));
 const given = new Set(set);
 /** Where an imported image has its address on the site, which isn't known here. */
@@ -259,15 +259,17 @@ const takers = new Set();
 function unused(why, value) {
   if (own()) stop(why);
   takers.add(packaged(places()[0].file));
-  if (pass === 2) return value;
+  if (pass > 1) return value;
   // The message names who asked for it.
   const from = places();
   const no = () => stop(why, from);
   return new real.Proxy(Object.create(Object(value) === value ? Object.getPrototypeOf(value) : Object.prototype), { get: no, set: no, has: no, ownKeys: no, getOwnPropertyDescriptor: no, defineProperty: no, deleteProperty: no });
 }
-const MOMENT = 1e12;
+/** A package can look at the kind of a value without using it, and take another way in the first run. So the others are far in the past, far ahead, and now: an answer that holds between two dates differs in one of them. */
+const MOMENT = [1e12, 1e12, Date.UTC(9999, 0), real.Date.now()][pass - 1];
+const LUCK = [1 / 3, 1 / 3, 0.95, 0.02][pass - 1];
 const time = () => (harmless("clock") ? NaN : unused(CLOCK, MOMENT));
-const chance = () => (harmless("chance") ? pass / 3 : unused(CHANCE, 1 / 3));
+const chance = () => (harmless("chance") ? pass / 5 : unused(CHANCE, LUCK));
 real.Date.now = time;
 const FixedDate = new real.Proxy(real.Date, {
   construct: (target, args, type) => (args.length ? Reflect.construct(target, args, type === FixedDate ? target : type) : unused(CLOCK, Reflect.construct(target, [MOMENT], type === FixedDate ? target : type))),
@@ -329,8 +331,8 @@ const TERMINAL = /^(CI|TERM|COLORTERM|TERM_PROGRAM|TERM_PROGRAM_VERSION|FORCE_CO
 const packageEnv = env((target, name, only) => (Object.hasOwn(target, name) || TERMINAL.test(String(name)) || typeof name === "symbol" ? target[name] : own() || given.has(windows ? name.toUpperCase() : name) ? stop(variable(name)) : only ? undefined : target[name]));
 const output = { isTTY: false, writable: true, write: (text) => { real.process.stderr.write(text); return true; }, on: () => output, once: () => output };
 const shared = { cwd: () => ROOT };
-/** Another version of Node in the second run, so none gets into an answer. */
-const version = (text) => (pass === 2 ? text.replace(/\d+(?=\D*$)/, (last) => Number(last) + 1) : text);
+/** Another version of Node after the first run, so none gets into an answer. */
+const version = (text) => (pass > 1 ? text.replace(/\d+(?=\D*$)/, (last) => Number(last) + 1) : text);
 const ownProcess = new real.Proxy({}, {
   get: (_, name) => (name === "env" ? ownEnv : name === "cwd" ? shared.cwd : typeof name === "symbol" ? undefined : stop(machine(`process.${name}`))),
   has: (_, name) => stop(machine(`process.${String(name)}`)), ownKeys: () => stop(machine("process")), set: (_, name) => stop(machine(`process.${String(name)}`)),
@@ -342,7 +344,7 @@ const parts = Object.assign(Object.create(null), {
   stdout: output, stderr: output, nextTick: (...args) => real.nextTick.apply(real.process, args), emitWarning: () => {}, getBuiltinModule: (name) => builtin(name, false),
   ...Object.fromEntries(["on", "once", "off", "addListener", "removeListener", "removeAllListeners", "prependListener", "setMaxListeners"].map((name) => [name, quiet])), listeners: () => [], listenerCount: () => 0,
 });
-parts.hrtime = Object.assign(() => unused(CLOCK, [MOMENT / 1000, 0]), { bigint: () => unused(CLOCK, 10n ** 18n) });
+parts.hrtime = Object.assign(() => unused(CLOCK, [MOMENT / 1000, 0]), { bigint: () => unused(CLOCK, BigInt(MOMENT) * 1_000_000n) });
 parts.uptime = time;
 /** What a package may ask of its process. */
 const packageProcess = new real.Proxy(parts, {
@@ -366,7 +368,7 @@ const LISTED = {
   zlib: ["constants", "codes", "crc32", ...["deflate", "inflate", "gzip", "gunzip", "deflateRaw", "inflateRaw", "unzip", "brotliCompress", "brotliDecompress"].map((name) => `${name}Sync`)],
   http: ["STATUS_CODES", "METHODS"], http2: ["constants"], readline: ["createInterface"], module: ["createRequire", "builtinModules", "isBuiltin"],
 };
-/** Later in the second run, so what counts these gets another answer there. */
+/** Later after the first run, so what counts these gets another answer there. */
 function soon(run, ...args) {
   if (own()) stop(TURN);
   if (pass === 1) return real.setImmediate(run, ...args);

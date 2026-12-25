@@ -700,7 +700,7 @@ PHP
 	 */
 	public function route( string $method, string $path ): array {
 		$app   = $this->plugin()->schema->app();
-		$match = \SpacePress\Wp\AppRouter::match( $app['routes'], $path, $app['routeIndex'] ) ?? throw new \RuntimeException( "no route takes $path" );
+		$match = \SpacePress\Wp\AppRouter::match( $app['routes'], \SpacePress\Wp\Address::of( $path ), $app['routeIndex'] ) ?? throw new \RuntimeException( "no route takes $path" );
 		$file  = $app['files'][ $match['route']['handler'] ?? $match['route']['page'] ];
 		return array(
 			'name'   => (string) $match['route']['id'],

@@ -89,7 +89,7 @@ final class Editing {
 			return null;
 		}
 		$router = AppRouter::instance();
-		if ( null !== $router && $router->editing_record( $path, $viewer ) !== array( $id, $name ) ) {
+		if ( null !== $router && $router->editing_record( Address::of( $path ), $viewer ) !== array( $id, $name ) ) {
 			return null;
 		}
 
@@ -114,7 +114,7 @@ final class Editing {
 		);
 		if ( null !== $path && self::valid_path( $path ) && AgentScope::may( 'write' ) && null === $plugin->schema->frontend() ) {
 			$result['current'] = self::current( $plugin, $viewer, $path, $destinations );
-			if ( null !== AppRouter::instance()?->editable_tsx_route( $path ) ) {
+			if ( null !== AppRouter::instance()?->editable_tsx_route( Address::of( $path ) ) ) {
 				$result['editableTsx'] = true;
 			}
 		}
@@ -127,7 +127,7 @@ final class Editing {
 		}
 		$router = AppRouter::instance();
 		if ( null !== $router ) {
-			$record = $router->editing_record( $path, $viewer );
+			$record = $router->editing_record( Address::of( $path ), $viewer );
 			if ( null === $record ) {
 				return null;
 			}

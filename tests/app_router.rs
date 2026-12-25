@@ -10211,6 +10211,258 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
+/// What a proxy checks is what is shown. `Host: x?` used to turn the path into a part of the query for the proxy alone,
+/// `/members//notes` was another page to it than to the router, and `?token=` reached it without its value.
+#[test]
+fn a_proxy_decides_about_the_address_that_is_shown() {
+    use std::io::Write;
+    let project = std::env::temp_dir().join(format!("spacepress-proxy-address-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&project);
+    write_files(
+        &project,
+        &[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "gate" });"#,
+            ),
+            (
+                "sp/app/proxy.ts",
+                r#"import type { ProxyResult, RouteRequest } from "spacepress/app";
+export default async function proxy(request: RouteRequest): Promise<ProxyResult> {
+  const url = new URL(request.url);
+  if (url.pathname === "/lang") return { status: 307, headers: { location: "/open/" + url.search } };
+  if (url.pathname === "/moved") return { rewrite: "/open/" + url.search };
+  if (url.pathname === "/share") return { rewrite: "/open/?a=" + (url.searchParams.has("__") || request.url.includes("sfl_") || request.query.has("__")) };
+  if (url.pathname === "/astray") return { rewrite: "/x/../members/" };
+  const closed = url.pathname.startsWith("/members") || url.pathname.startsWith("/plan") || /^\/inner\/notes\/?$/.test(url.pathname);
+  if (closed && request.headers["x-vip"] !== "1" && url.searchParams.get("token") !== "s3cret") return new Response("no", { status: 403 });
+  return null;
+}
+"#,
+            ),
+            (
+                "sp/app/page.tsx",
+                "export default function Page() { return <p>front</p>; }",
+            ),
+            (
+                "sp/app/open/page.tsx",
+                r#"import { f } from "spacepress";
+export const search = { token: f.text().optional(), a: f.text().optional() };
+export default function Page({ search }: { search: { token: string | null; a: string | null } }) { return <p>{`token=${search.token} a=${search.a}`}</p>; }
+"#,
+            ),
+            (
+                "sp/app/members/page.tsx",
+                "export default function Page() { return <p>hushed members</p>; }",
+            ),
+            (
+                "sp/app/inner/notes/page.tsx",
+                r#"import { Live } from "spacepress/app"; export default function Page() { return <Live id="list"><b>hushed notes</b></Live>; }"#,
+            ),
+            (
+                "sp/app/members/notes/page.tsx",
+                r#"import { Live } from "spacepress/app"; export default function Page() { return <Live id="list"><b>hushed notes</b></Live>; }"#,
+            ),
+            ("public/members/plan.pdf", "hushed paper"),
+        ],
+    );
+    build(&project);
+    let get = |target: &str, host: &str, more: &str| {
+        format!("GET {target} HTTP/1.1\r\n{host}{more}Connection: close\r\n\r\n")
+    };
+    let mut requests: Vec<(String, u16, &str, bool, &str)> = Vec::new();
+    let mut expect = |request: String, status: u16, location: &'static str, secret: bool, text: &'static str| {
+        requests.push((request, status, location, secret, text));
+    };
+    let ours = "Host: @host\r\n";
+    for path in ["/members/", "/members/plan.pdf"] {
+        // Only a host with an optional port has one clear meaning.
+        for host in [
+            "x?",
+            "x#",
+            "x/",
+            "x\\y",
+            "site.test:80?",
+            "site.test:99999",
+            "a, b",
+            "me@site.test",
+            "",
+        ] {
+            expect(get(path, &format!("Host: {host}\r\n"), ""), 400, "", false, "");
+        }
+        expect(get(path, "Host: @host\r\nHost: x?\r\n", ""), 400, "", false, "");
+        for host in ["site.test", "SITE.test.:80", "[::1]:8080"] {
+            expect(get(path, &format!("Host: {host}\r\n"), ""), 403, "", false, "");
+        }
+        expect(
+            get(path, ours, "X-Vip: 1\r\n"),
+            200,
+            "",
+            true,
+            if path.ends_with('/') { "hushed members" } else { "" },
+        );
+        // nginx drops a header with an underscore, and PHP gives both one name.
+        expect(get(path, ours, "x_vip: 1\r\n"), 403, "", false, "");
+        expect(
+            get(&format!("{path}?token=s3cret"), ours, ""),
+            200,
+            "",
+            true,
+            if path.ends_with('/') { "hushed members" } else { "" },
+        );
+        for target in [
+            path.replace("/members", "/%%36Dembers"),
+            path.replace("/members", "/x/../members"),
+            path.replace("/members", "/x/%2e%2E/members"),
+            format!("{path}#x"),
+            format!("{path}%00"),
+            format!("http://@host{path}"),
+        ] {
+            expect(get(&target, ours, ""), 400, "", false, "");
+        }
+        expect(get(&path.replace('m', "%6D"), ours, ""), 403, "", false, "");
+    }
+    // A region is as open as its page, however the page's address is written.
+    for door in [
+        "/wp-json/spacepress/v1/_live/region?",
+        "/?rest_route=/spacepress/v1/_live/region&",
+    ] {
+        for page in [
+            "/members/notes",
+            "/members//notes",
+            "/members///notes",
+            "/%256Dembers/notes",
+            "/x/../members/notes",
+            "/members/%252e/notes",
+            "/members%5Cnotes",
+            "/members/notes%3Fa=1",
+            "/inner/notes",
+            "/inner//notes",
+            "/inner///notes",
+            "/inner/./notes",
+            "/inner/%256Eotes",
+        ] {
+            expect(
+                get(&format!("{door}region=list&url={page}"), ours, ""),
+                404,
+                "",
+                false,
+                "",
+            );
+        }
+        expect(
+            get(&format!("{door}region=list&url=/members/notes"), ours, "X-Vip: 1\r\n"),
+            200,
+            "",
+            true,
+            "",
+        );
+        expect(
+            get(
+                &format!("{door}region=list&url=/members/notes%3Ftoken=s3cret"),
+                ours,
+                "",
+            ),
+            200,
+            "",
+            true,
+            "",
+        );
+    }
+    // The proxy gets the query as it is, but for the host's share link, which goes on with the visitor.
+    expect(
+        get("/lang?token=abc&a=1&__=sfl_x", ours, ""),
+        307,
+        "/open/?token=abc&a=1&__=sfl_x",
+        false,
+        "",
+    );
+    expect(
+        get("/moved?token=abc&a=1&__=sfl_x", ours, ""),
+        200,
+        "",
+        false,
+        "token=abc a=1",
+    );
+    expect(get("/share?__=sfl_x", ours, ""), 200, "", false, "token=null a=false");
+    expect(
+        get("/share?%5F%5f=sfl_x", ours, ""),
+        200,
+        "",
+        false,
+        "token=null a=false",
+    );
+    expect(get("/astray", ours, ""), 400, "", false, "");
+    // WordPress finds what is written there by other addresses than its own, which the proxy never saw.
+    for target in [
+        "/plan/",
+        "/PLAN/",
+        "/pl%61n/",
+        "/?pagename=plan",
+        "/?p={id}",
+        "/?page_id={id}",
+        "/?p={id}&feed=rss2",
+        "/?s=words",
+        "/?p={id}&embed=1",
+        "/index.php/plan/",
+        "/plan.md",
+        "/wp-json/wp/v2/pages",
+        "/wp-json/wp/v2/pages/{id}",
+        "/wp-json/wp/v2/pages/{id}?_fields=title",
+        "/?rest_route=/wp/v2/pages/{id}",
+        "/wp-json/wp/v2/search?search=plan",
+        "/wp-json/oembed/1.0/embed?url=http%3A%2F%2F@host%2Fplan%2F",
+    ] {
+        expect(get(target, ours, ""), 0, "", false, "");
+    }
+    for method in ["PUT", "PATCH", "DELETE", "PURGE"] {
+        for target in ["/open/?pagename=plan", "/open/?page_id={id}", "/?p={id}", "/plan/"] {
+            expect(get(target, ours, "").replacen("GET", method, 1), 0, "", false, "");
+        }
+    }
+    expect(get("/plan/", ours, "X-Vip: 1\r\n"), 200, "", true, "hushed words");
+    expect(get("/?pagename=plan", ours, "X-Vip: 1\r\n"), 0, "", true, "");
+    expect(
+        get("/wp-json/wp/v2/pages/{id}", ours, "X-Vip: 1\r\n"),
+        200,
+        "",
+        true,
+        "",
+    );
+
+    let mut child = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/raw_requests.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let sent = serde_json::json!(requests.iter().map(|one| &one.0).collect::<Vec<_>>()).to_string();
+    child.stdin.take().unwrap().write_all(sent.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let seen: Vec<(u16, String, bool, String)> =
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}{}", String::from_utf8_lossy(&out.stderr)));
+    let mut wrong = Vec::new();
+    for ((request, status, location, secret, text), got) in requests.iter().zip(&seen) {
+        let same = (*status == 0 || got.0 == *status)
+            && (location.is_empty() || got.1 == *location)
+            && got.2 == *secret
+            && (text.is_empty() || got.3.contains(text));
+        if !same {
+            wrong.push(format!(
+                "{request:?}\n  {got:?}, and not {status} {location} {secret} {text}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(seen.len(), requests.len());
+    let _ = std::fs::remove_dir_all(&project);
+}
+
 /// A page that the proxy leads somewhere else gets no file: its address would answer everyone with that. Nor does
 /// a visitor with the cookie get what others see.
 #[test]

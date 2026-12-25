@@ -98,7 +98,7 @@ $studio = $describe( '/studio/' );
 eq( 'Discovering static TSX needs no backing post', array( $studio['editableTsx'] ?? false, $studio['current'] ), array( true, null ) );
 eq( 'Guarded TSX never creates editable fields', isset( $describe( '/staff/manual/' )['editableTsx'] ), false );
 eq( 'Opted-out TSX stays in code', isset( $describe( '/internal/' )['editableTsx'] ), false );
-$in_code = static fn ( string $path ) => \SpacePress\Wp\AppRouter::instance()->edited_in_code( $path, \SpacePress\Wp\CoreAccess::viewer() );
+$in_code = static fn ( string $path ) => \SpacePress\Wp\AppRouter::instance()->edited_in_code( \SpacePress\Wp\Address::of( $path ), \SpacePress\Wp\CoreAccess::viewer() );
 eq( 'A page only its code can change says so', $in_code( '/internal/' ), true );
 eq( 'A page with an editor or a parameter, a missing item or a missing page does not', array_map( $in_code, array( '/studio/', '/notes/first/', '/notes/missing/', '/memos/x/new/', '/about/', '/missing/' ) ), array_fill( 0, 6, false ) );
 eq( 'A guarded page is not named to a viewer who cannot open it', $in_code( '/staff/manual/' ), false );

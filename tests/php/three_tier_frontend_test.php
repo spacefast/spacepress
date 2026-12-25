@@ -288,8 +288,19 @@ $plugin_with = static function ( array $more ) use ( $dir, $plugin_property ): v
 	$plugin_property->setValue( null, $plugin );
 };
 $plugin_with( array( 'drawings' => 'x' ) );
-$here   = new ReflectionProperty( \SpacePress\Wp\AppRouter::class, 'here' );
-$at     = static fn ( ?string $path ) => $here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $path ) );
+function home_url( string $path = '' ): string {
+	return "https://garden.example$path";
+}
+function wp_parse_url( string $url, int $part = -1 ): mixed {
+	return parse_url( $url, $part );
+}
+// Without a router there is no address.
+$router = new ReflectionProperty( \SpacePress\Wp\AppRouter::class, 'instance' );
+$asked  = $_SERVER['REQUEST_URI'] ?? null;
+$at     = static function ( ?string $path ) use ( $router ): void {
+	$_SERVER['REQUEST_URI'] = $path ?? '/';
+	$router->setValue( null, null === $path ? null : ( new ReflectionClass( \SpacePress\Wp\AppRouter::class ) )->newInstanceWithoutConstructor() );
+};
 // As the compiler writes `<Name {...props} />`: it runs once it is placed.
 $island = static fn ( string $name, array $props = array() ): Html => Html::component( static fn ( mixed $given ): Html => Islands::react( "demo/$name", $given ), new JsObject( $props ) );
 $render = static fn ( mixed ...$views ): string => Islands::whole( static fn (): string => Html::child( Html::children( ...$views ) ) );
@@ -328,14 +339,9 @@ $at( '/a/two' );
 check( 'another address of the route gets nothing made for the first', 0 === $drawn( $render( $island( 'Menu' ) ) ) );
 $at( '/a/one' );
 $plugin_with( array( 'drawings' => 'x', 'requests' => array( 'rewrites' => array() ) ) );
-if ( ! function_exists( 'wp_parse_url' ) ) {
-	function wp_parse_url( string $url, int $part = -1 ): mixed {
-		return parse_url( $url, $part );
-	}
-}
-Islands::arrived( '/a/other' );
+Islands::arrived( \SpacePress\Wp\Address::of( '/a/other' ) );
 check( 'nor does a page that a rule shows at another address', 0 === $drawn( $render( $island( 'Menu' ) ) ) && 1 === $drawn( $render( $island( 'Door' ) ) ) );
-Islands::arrived( '/a/one/?utm_source=x' );
+Islands::arrived( \SpacePress\Wp\Address::of( '/a/one/?utm_source=x' ) );
 check( 'and it does at its own', 1 === $drawn( $render( $island( 'Menu' ) ) ) );
 $plugin_with( array( 'drawings' => 'x' ) );
 check( 'outside of a page nobody gets any', 0 === $drawn( Html::child( $island( 'Door' ) ) ) );
@@ -355,7 +361,9 @@ $html  = $render( $island( 'Set', $free ), Html::component( static function () u
 	return '';
 }, new JsObject( array() ) ), $island( 'Door' ) );
 check( 'a page rendered inside another has islands of its own', str_contains( $inner, '<b>open</b>' ) && str_contains( $html, '<b>sign up</b>' ) );
-$here->setValue( null, null );
+Islands::arrived( null );
+$at( null );
+$_SERVER['REQUEST_URI'] = $asked;
 array_map( 'unlink', glob( $dir . '/sp/app/drawn/*.php' ) );
 $plugin_property->setValue( null, null );
 

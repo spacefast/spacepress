@@ -32,10 +32,10 @@ final class Islands {
 	private static ?array $page = null;
 
 	/** The address this request came with, before a rule could give it another one. */
-	private static ?string $arrived = null;
+	private static ?Wp\Address $arrived = null;
 
-	public static function arrived( mixed $uri ): void {
-		self::$arrived = is_string( $uri ) ? $uri : null;
+	public static function arrived( ?Wp\Address $address ): void {
+		self::$arrived = $address;
 	}
 
 	/** Resets per-request island tracking (used by tests). */
@@ -289,7 +289,7 @@ final class Islands {
 		if ( null === $at || array() === ( Wp\Runtime::plugin()?->schema->requests() ?? array() ) ) {
 			return $at;
 		}
-		return null !== self::$arrived && trim( Wp\AppRouter::requestPath( self::$arrived ), '/' ) === trim( $at, '/' ) ? $at : null;
+		return null !== self::$arrived && trim( self::$arrived->sent, '/' ) === trim( $at, '/' ) ? $at : null;
 	}
 
 	/** A long drawing is a file of its own: many pages have the same header. */

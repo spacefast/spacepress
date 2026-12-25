@@ -6,6 +6,7 @@
  * @package SpacePress_Admin
  */
 
+use SpacePress\Wp\Address;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\CoreAccess;
 use SpacePress\Wp\EditableTsx;
@@ -51,7 +52,7 @@ function sp_admin_inplace_request(): ?array {
 		'postId'   => (string) $record['id'],
 		'postType' => $record['postType'],
 		'block'    => is_string( $index ) && preg_match( '/^(0|[1-9][0-9]{0,5})$/D', $index ) ? (int) $index : null,
-		'styles'   => AppRouter::instance()?->editing_styles( $path, $record['id'] ) ?? array(),
+		'styles'   => AppRouter::instance()?->editing_styles( Address::of( $path ), $record['id'] ) ?? array(),
 		'history'  => post_type_supports( $record['postType'], 'revisions' ),
 	);
 }
@@ -91,8 +92,8 @@ function sp_admin_page_canvas( WP_REST_Request $request ): WP_REST_Response {
 				$styles = $canvas['styles'] ?? array();
 				$layout = $canvas['layout'] ?? null;
 			} elseif ( null !== $path ) {
-				$styles = $router->editing_styles( $path, $id );
-				$layout = $router->editing_layout( $path );
+				$styles = $router->editing_styles( Address::of( $path ), $id );
+				$layout = $router->editing_layout( Address::of( $path ) );
 			}
 		} catch ( Throwable ) {
 			// A layout can depend on a front-end request. The document is still editable.
@@ -135,7 +136,7 @@ add_action(
 				},
 				'callback'            => static function ( WP_REST_Request $request ) {
 					$path   = $request['path'];
-					$route  = AppRouter::instance()?->editable_tsx_route( $path );
+					$route  = AppRouter::instance()?->editable_tsx_route( Address::of( $path ) );
 					try {
 						$id = null === $route ? null : EditableTsx::ensure_post( $route );
 					} catch ( \SpacePress\HttpError $error ) {
@@ -209,8 +210,8 @@ function sp_admin_dev_bar() {
 	} elseif ( null !== $record ) {
 		$links['edit']    = sp_admin_url( sp_admin_record_route( $record ) );
 		$links['inplace'] = ! empty( $record['inplace'] );
-	} elseif ( current_user_can( 'edit_pages' ) && null !== $viewer && AppRouter::instance()?->edited_in_code( $path, $viewer ) ) {
-		$links['note'] = EditableTsx::could_open( (string) AppRouter::instance()->route_id( $path ) )
+	} elseif ( current_user_can( 'edit_pages' ) && null !== $viewer && AppRouter::instance()?->edited_in_code( Address::of( $path ), $viewer ) ) {
+		$links['note'] = EditableTsx::could_open( (string) AppRouter::instance()->route_id( Address::of( $path ) ) )
 			? __( 'This page is edited in code. To edit its text here, add “export const editable = true” to its page.tsx.' )
 			: __( 'This page is edited in code' );
 	}

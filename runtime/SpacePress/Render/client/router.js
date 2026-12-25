@@ -29,8 +29,14 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 // - `living`, `live`: whether a `<Live>` swap is in progress, and a promise for its end, which a
 //   submit waits for before rendering;
 // - `navigations`: how many `<Link>` navigations started, so a submit's answer that arrives after
-//   one is dropped (the router changes the URL only once the next page has loaded).
-const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0 });
+//   one is dropped (the router changes the URL only once the next page has loaded);
+// - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
+//   for, or null;
+// - `patched`, `typing`, `drawing`, `drawn`: set by client/live-region.js: how often an update has patched the page,
+//   whether someone is typing in a `<Live>` region, what the router should draw for a page's HTML, and what to call
+//   once it has;
+// - `refresh`: from there too, brings the patched regions of a page Back or Forward goes to up to date.
+const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
 let idleNow = () => {};
 const begin = () => {
@@ -263,6 +269,16 @@ const show = async (actions, href, options) => {
     loading--;
   }
 };
+// The page at `href`, or null if it isn't one the router would show.
+const pageAt = async (href) => {
+  try {
+    const response = await fetch(href, { signal: AbortSignal.timeout(10_000) });
+    const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    return response.status === 200 && type === "text/html" && new URL(response.url).origin === window.location.origin ? await response.text() : null;
+  } catch {
+    return null;
+  }
+};
 // The address of the page WordPress's router shows. It has no page for an address an island added with
 // `pushState({ ...history.state, spShown })` for the page it is on, and would reload on Back to it.
 let shown = pagePath(window.location.href);
@@ -281,13 +297,21 @@ window.navigation?.addEventListener("currententrychange", (event) => {
 // Without the Navigation API its entry has no state at first. WordPress's own marks it, so Back to it has one.
 const { wpInteractivityId } = window.history.state ?? {};
 let pops = 0;
+// Whether the visitor has gone nowhere, and sent nothing, since this was called.
+const staying = () => {
+  const [left, navigations, ticket, { href }] = [pops, forms.navigations, forms.ticket, window.location];
+  return () => pops === left && forms.navigations === navigations && forms.ticket === ticket && window.location.href === href;
+};
 window.addEventListener("popstate", (event) => {
   // The router may draw again without a new `navigating`. What a script changed since it last did stays.
   if (was) was = states();
   if (!window.navigation && event.state === null) window.history.replaceState({ wpInteractivityId }, "");
   if (window.navigation ? entry !== "traverse" : event.state === null) return;
   pops++;
-  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;
+  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) {
+    void forms.refresh?.(staying());
+    return;
+  }
   event.stopImmediatePropagation();
   document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href, back: true } }));
 }, { capture: true });
@@ -326,11 +350,12 @@ const visit = async ({ href, replace = false, scroll = true }) => {
     const next = new URL(response.url);
     next.hash = new URL(href).hash;
     try {
-      await show(actions, next.href, { html, force: true, replace });
+      await show(actions, next.href, { html: forms.drawing?.(html) ?? html, force: true, replace });
     } catch {
       // As in `navigate` below: the page is in, and its fragment isn't a valid selector.
     }
     if (pops !== left || shown !== pagePath(next.href)) return;
+    forms.drawn?.();
     document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: next.href, asked: href } }));
     if (scroll && latest()) settleScroll(next.href);
   } catch {
@@ -368,13 +393,32 @@ store("sp/router", {
       // Counted before anything waits: a submit whose answer comes in after this click drops it.
       const navigation = ++forms.navigations;
       const ticket = forms.ticket;
-      const { actions } = yield import("@wordpress/interactivity-router");
       const href = ref.href;
+      let arrived;
+      const going = (forms.going = new Promise((resolve) => { arrived = resolve; }));
       try {
-        yield show(actions, href);
-      } catch {
-        // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
-        // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
+        const { actions } = yield import("@wordpress/interactivity-router");
+        // Once an update has patched the page, client/live-region.js needs the next one too.
+        const left = pops;
+        const patched = forms.patched?.();
+        const asks = patched || forms.typing?.();
+        const html = asks ? yield pageAt(href) : null;
+        if (asks) yield forms.live;
+        if (forms.navigations !== navigation || pops !== left) return;
+        if (asks && !html) return window.location.assign(href);
+        try {
+          yield show(actions, href, html ? { html: forms.drawing(html), force: true } : undefined);
+        } catch {
+          // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
+          // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
+        }
+        if (html && forms.navigations === navigation && shown === pagePath(href)) {
+          forms.drawn();
+          if (forms.patched() !== patched) void forms.refresh(staying());
+        }
+      } finally {
+        if (forms.going === going) forms.going = null;
+        arrived();
       }
       document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
       if (forms.navigations === navigation && forms.ticket === ticket && window.location.href === href) settleScroll(href);
@@ -514,11 +558,12 @@ store("sp/router", {
         // to it shows what the visitor last saw, and nothing fetches the page again. Coming back to
         // the page the form is on replaces its history entry instead of adding one.
         yield show(actions, href, {
-          html,
+          html: forms.drawing?.(html) ?? html,
           force: true,
           replace: pagePath(href) === from,
           screenReaderAnnouncement: false,
         });
+        forms.drawn?.();
         document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
         // A form whose action succeeded starts over, as it does when the browser loads the page
         // without this script (Forms::outcome marks the form).

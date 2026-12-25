@@ -5921,16 +5921,17 @@ export default function Ask({ children }: LayoutProps) {
     );
 }
 
-/// `<Live>` regions in Chromium (tests/differential/client/live-regions.mjs): after load exactly
-/// one request to the subscription endpoint, carrying the page's region and answered unchanged; another
-/// visitor's write shows on the next poll with no reload, and a client component's state, its node and
-/// an input's text inside the region survive the update. With a realtime transport live, a comment
-/// approved on the server shows at once on the `wp:comments` notice, not after the safety poll.
-#[test]
-fn live_regions_update_in_the_browser() {
+/// Builds the `live-regions` fixture, serves it, and runs a Chromium script from
+/// tests/differential/client against it: the JSON the script prints.
+fn drive_live_regions(tag: &str, script: &str, args: &[&str]) -> serde_json::Value {
     require_playwright();
-    let project = fixture("live-regions", "browser");
+    let project = fixture("live-regions", tag);
     build(&project);
+    serve_live_regions(project, script, args)
+}
+
+/// Serves a built copy of the live-regions fixture to `script`, and what the script printed.
+fn serve_live_regions(project: PathBuf, script: &str, args: &[&str]) -> serde_json::Value {
     let mut server = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/serve_built.php"))
@@ -5951,8 +5952,9 @@ fn live_regions_update_in_the_browser() {
         .unwrap()
         .to_string();
     let out = Command::new("node")
-        .arg(root().join("tests/differential/client/live-regions.mjs"))
+        .arg(root().join("tests/differential/client").join(script))
         .arg(&url)
+        .args(args)
         .output()
         .unwrap();
     let _ = Command::new("kill").arg(server.id().to_string()).output();
@@ -5964,7 +5966,17 @@ fn live_regions_update_in_the_browser() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// `<Live>` regions in Chromium (tests/differential/client/live-regions.mjs): after load exactly
+/// one request to the subscription endpoint, carrying the page's region and answered unchanged; another
+/// visitor's write shows on the next poll with no reload, and a client component's state, its node and
+/// an input's text inside the region survive the update. With a realtime transport live, a comment
+/// approved on the server shows at once on the `wp:comments` notice, not after the safety poll.
+#[test]
+fn live_regions_update_in_the_browser() {
+    let seen = drive_live_regions("browser", "live-regions.mjs", &[]);
     assert_eq!(seen["errors"], serde_json::json!([]), "{seen}");
     // The GET supplies the HTML. Its first subscription request checks the seed by hash once.
     assert_eq!(
@@ -6034,6 +6046,277 @@ fn live_regions_update_in_the_browser() {
     assert!(
         transport["ms"].as_u64().unwrap() < 10_000,
         "on the notice, not the 60 s safety poll: {seen}"
+    );
+}
+
+/// What every kind of row leaves on the page in tests/differential/client/live-rows.mjs, plus `more`.
+/// Rows of records inside `<Live>`, each with a `<Link>` and two forms, after another visitor renames,
+/// removes and adds records: every row is about one record, as on a fresh load. Typed text, focus and
+/// a failed submit's message stay with their record and go when it goes. An update neither cancels a
+/// clicked link nor scrolls the page.
+#[test]
+fn live_rows_follow_their_records() {
+    assert_eq!(
+        drive_live_regions("plain", "live-rows.mjs", &["/plain"]),
+        serde_json::json!({
+            "errors": [],
+            "rows": { "named": true, "renamed": true, "removed": true, "added": true, "left": "C,D" },
+            "a form sent after rows came and went": true,
+            "typed text and caret follow the record": ["for B", "for C", "B2 note"],
+            "a record added above": [true, "", "for A", "for C", "A note"],
+            "a focused link": "B B",
+            "typed text goes with its record": ["", "BODY"],
+            "a field left after typing, and one nobody edited": ["A2", "mine"],
+            "a field outside the forms": "typed",
+            "a focused button": ["B Remove B", "BODY"],
+            "a form that failed to send": ["B", "B"],
+            "a link clicked during an update": true,
+            "the scroll position at a fragment": 0,
+            "a record whose text looks like a component": "for B",
+            "a record named by the button": "for C",
+        })
+    );
+}
+
+/// Rows in a region a layout keeps while its page changes. What the visitor types is saved to the record
+/// they typed it for; a form that names no record keeps its text when its hidden field changes; an update
+/// waits for the page of the last link clicked, still shows on it, and never takes the focus back.
+#[test]
+fn live_rows_keep_what_a_visitor_is_doing() {
+    assert_eq!(
+        drive_live_regions("panels", "live-rows.mjs", &["/panels"]),
+        serde_json::json!({
+            "errors": [],
+            "typing in a row's form": [[true, false], "mine, still,C"],
+            "a form whose hidden field follows the list": ["half a message", "note"],
+            "two links clicked in turn": ["/panels/2/", "A,B,C,D"],
+            "a record that goes while a link loads": "B2,C",
+            "focus moved on during an update": "hello",
+        })
+    );
+}
+
+/// Rows keyed by their place, rows with no key, and a form about the newest record: what a visitor
+/// typed for one record is saved to that record after others come and go, also when the button or a select
+/// names it, or the action refused it first. Ticks stay on their records. A form nothing waits in any more
+/// is about the newest record again.
+#[test]
+fn live_forms_save_to_the_record_they_were_typed_for() {
+    assert_eq!(
+        drive_live_regions("turns", "live-rows.mjs", &["/turns"]),
+        serde_json::json!({
+            "errors": [],
+            "typed for B in .placed, A removed": "mine,C",
+            "typed for B in .shown, A removed": "mine,C",
+            "a reply to the newest, and a newer one arrives": ["A,B,mine,D", "A,B,mine,next"],
+            "a form nobody filled in follows the newest": "A,B,C,for D",
+            "a reply whose button names the record": "A,B,mine,D",
+            "a reply to a chosen record that goes": "A,B",
+            "a refused reply, corrected after a newer record": ["A,B,C", "A,B,mine,D"],
+            "refused text after another record's change, then cleared": ["much too long", "A2,B,C,for D"],
+            "records ticked in a list": true,
+            "a field outside its form": "A,B,mine,D",
+            "typed in a region of its own, two records arrive": "A,B,mine,D,E",
+            "a kept form and a click on a fragment": "A,B,mine,D",
+            "a reply, a newer record and Back from a fragment": "A,B,mine,D",
+            "a name typed over another, a rename and Back from a fragment": "mine,B,C",
+            "a refused reply after a link and Back": ["much too long", "error"],
+            "a kept form after a link and Back": "A,B,C,for D",
+            "a kept form after two quick clicks and Back": "A,B,C,for D",
+            "a kept form that is emptied": "A,B,C,for D",
+            "a kept form that is cleared": "A,B,C,for D",
+            "three messages in turn": ["", "", ""],
+            "a sent form that changes nothing": ["Report C", "Report D"],
+            "the cursor in a name, and the row above goes": "Bx,C",
+            "a switch another visitor turned on, turned off": ["Turn off, off", "off,B,C", "Turn on, on"],
+            "a field beside its form, and the row above goes": "mine,C",
+            "rows told apart by their id": ["Save B: for B", "Save C: for C"],
+            "a form with a field named elements": true,
+        })
+    );
+}
+
+/// A submit after an update: a component about the record it changed still works, an open dialog stays open,
+/// refused or not. A region updates whatever the fields of its forms are named, and a component
+/// in a row still starts, opens and goes.
+#[test]
+fn live_forms_draw_over_an_update() {
+    assert_eq!(
+        drive_live_regions("sent", "live-rows.mjs", &["/sent"]),
+        serde_json::json!({
+            "errors": [],
+            "a component whose record a form renames": ["D 1", "D2 1", "E 1"],
+            "the same, when the update before only changed a name": "C2 1",
+            "a dialog opened with show, whose form is refused, then sent": [true, true, "A,B,C,D2"],
+            "a dialog opened with showModal, whose form is refused, then sent": [true, true, "A,B,C,D2"],
+            "a text typed over another, when a form beside it is sent": ["A2,B,C,D,E", "mine"],
+            "what is beside a region whose rows come and go": [3, "tiles"],
+            "what is beside rows with a component the server numbers": [4, "tiles", "false true,true true"],
+            "rows that get a component and lose it": [["A,B,C,D", "A,xB+,C,D", "A,B,C,D", "B,C,D"], true],
+            "a text in another row, when a submit brings the first component": ["mine", "xA,B,mine"],
+            "a text in another row, when a submit takes the last component": ["mine", "A,B,mine"],
+            "the rows after a component went and two submits": ["B|Save B,C3|Save C3", "B,C3"],
+            "a text in a row with a key of the page's own, and a record above": "A,mine,C,D",
+            "a text in a region inside one with a component": "A2:,B:mine,C:",
+            "the forms after a kept one, a first component and a submit": "xB2|Save xB2,C|Save C",
+            "a text whose record goes to another list": ["", "", "for B"],
+            "another page's content after Back, Forward and a failed poll": ["Room 2", "2"],
+            "typing in a row whose place changes": [["hello you", true]],
+            "a text whose form goes while a record with the same forms comes": "",
+            "fields named like something of their form": ["D,D,D", "E,E,E"],
+        })
+    );
+}
+
+/// A region inside a React component keeps what is typed in it, and so do components beside a region that
+/// updates or sends a form.
+#[test]
+fn live_regions_beside_react_components() {
+    require_playwright();
+    let project = fixture("live-regions", "react");
+    for file in ["package.json", "package-lock.json"] {
+        std::fs::copy(
+            root().join("tests/fixtures/react-islands").join(file),
+            project.join(file),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        project.join("sp/components/Box.tsx"),
+        r#""use client";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+export const islandRuntime = "react";
+export function Box({ children }: { children: ReactNode }) {
+  const [count, setCount] = useState(0);
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  return <section className="box" data-ready={ready || undefined}><button type="button" className="count" onClick={() => setCount(count + 1)}>{`used ${count}`}</button>{children}</section>;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/components/Target.tsx"),
+        r#""use client";
+export const islandRuntime = "react";
+export function Target({ to }: { to: number }) {
+  return <input type="hidden" name="id" value={to} />;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/components/Dialog.tsx"),
+        r#""use client";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
+export const islandRuntime = "react";
+export function Dialog({ children }: { children: ReactNode }) {
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  useEffect(() => setAt(document.body), []);
+  return at && createPortal(<div role="dialog">{children}</div>, at);
+}
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join("sp/app/react")).unwrap();
+    std::fs::write(
+        project.join("sp/app/react/page.tsx"),
+        r#"import { db } from "spacepress/server";
+import { Link, Live } from "spacepress/app";
+import { rename } from "../../actions";
+import { Box } from "../../components/Box";
+export default async function Page() {
+  const all = await db.signatures.list({ orderBy: { id: "asc" } });
+  return (
+    <main>
+      <Live id="react"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul></Live>
+      <p>{all.slice(0, 1).map((s) => <Link href={`/panels/${s.id}`}>{s.name}</Link>)}</p>
+      <Box>
+        <Live id="inside">
+          <form action={rename} className="inside">
+            <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+            <textarea name="name" />
+            <button type="submit">Reply</button>
+          </form>
+        </Live>
+      </Box>
+    </main>
+  );
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/components/Reply.tsx"),
+        r#""use client";
+import { useState } from "react";
+export const islandRuntime = "react";
+export function Reply({ to }: { to: string }) {
+  const [text, setText] = useState("");
+  return <div className="own"><textarea value={text} onChange={(event) => setText(event.target.value)} /><button type="button">{`Reply to ${to}`}</button></div>;
+}
+"#,
+    )
+    .unwrap();
+    for (name, imports, body) in [
+        (
+            "two",
+            r#"import { Link, Live } from "spacepress/app";
+import { Reply } from "../../components/Reply";"#,
+            r#"<Live id="one"><ul>{all.map((s) => <li key={s.id}><Link href={`/panels/${s.id}`}>{s.name}</Link></li>)}</ul></Live><Live id="two"><p>{all.length}</p><Reply to="all" /><form action={rename} className="two"><input type="hidden" name="id" value={all[2]?.id ?? 0} /><input name="name" /><button type="submit">Save {all[2]?.name}</button></form></Live>"#,
+        ),
+        (
+            "still",
+            r#"import { Live } from "spacepress/app";
+import { Dialog } from "../../components/Dialog";
+import { Target } from "../../components/Target";"#,
+            r#"<Live id="still"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul></Live><section className="still"><Target to={7} /></section><Dialog><form action={rename} className="dialog"><input type="hidden" name="id" value={1} /><textarea name="name" /></form></Dialog>"#,
+        ),
+    ] {
+        std::fs::create_dir_all(project.join("sp/app").join(name)).unwrap();
+        std::fs::write(
+            project.join("sp/app").join(name).join("page.tsx"),
+            format!(
+                r#"import {{ db }} from "spacepress/server";
+import {{ rename }} from "../../actions";
+{imports}
+export default async function Page() {{
+  const all = await db.signatures.list({{ orderBy: {{ id: "asc" }} }});
+  return <main>{body}</main>;
+}}
+"#
+            ),
+        )
+        .unwrap();
+    }
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", root().join("target/sp-frontend"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        serve_live_regions(project, "live-rows.mjs", &["/react"]),
+        serde_json::json!({
+            "errors": [],
+            "a region in a component": ["mine, still", "A,B,mine, still,D"],
+            "components outside the region": ["mine", 1],
+            "a component's text, when a form in its region is sent": "mine",
+        })
     );
 }
 

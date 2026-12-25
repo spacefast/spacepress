@@ -387,6 +387,9 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(&archive).is_ok() {
         std::fs::remove_file(&archive)?;
     }
+    // The archive lies beside the folder, where a site that gets all of wp-content would serve it.
+    let private = format!("{}/", crate::app_plugin::PRIVATE_DIR);
+    files.retain(|(rel, _)| !rel.starts_with(&private));
     let mut writer = zip::ZipWriter::new(std::fs::File::create(archive)?);
     for (rel, _) in files {
         writer
@@ -561,7 +564,14 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
             // own plugins are the same bytes for every app (embedded from runtime/);
             // tests/php/runtime_lint.php lints those once, so a build doesn't run `php -l` on
             // hundreds of unchanged files.
-            php_lint(&changed).map_err(std::io::Error::other)?;
+            // A file of public/ that PHP sends is no code, and can be larger than PHP's memory.
+            let data = directory.join(crate::app_plugin::PRIVATE_DIR);
+            let code: Vec<PathBuf> = changed
+                .iter()
+                .filter(|path| !path.starts_with(&data))
+                .cloned()
+                .collect();
+            php_lint(&code).map_err(std::io::Error::other)?;
             if !changed.is_empty() || !directory.with_extension("zip").is_file() {
                 zip_plugin(&directory)?;
             }
@@ -796,6 +806,9 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
     }
     let mut envelope = serde_json::to_value(envelope).expect("diagnostic envelope serializes");
     if let Ok(built) = &built {
+        if !built.code_warnings.is_empty() {
+            envelope["warnings"] = serde_json::json!(built.code_warnings);
+        }
         // Each plugin's package, source integrity, locked and inferred grant, and read→send flows.
         if built.plugin_report.as_array().is_some_and(|p| !p.is_empty()) {
             envelope["plugins"] = built.plugin_report.clone();
@@ -1109,8 +1122,8 @@ mod tests {
                 super::build(project, false).unwrap_or_else(|ds| panic!("{}", crate::diag::render(&ds[0], project)));
             assert_eq!(built.client_files, replay.client_files);
             assert_eq!(
-                crate::app_plugin::package(&built, [], Vec::new()),
-                crate::app_plugin::package(&replay, [], Vec::new())
+                crate::app_plugin::package(&built, [], Vec::new()).unwrap(),
+                crate::app_plugin::package(&replay, [], Vec::new()).unwrap()
             );
             assert!(crate::frontend::prepare_build(project).is_err(), "lock released early");
         }

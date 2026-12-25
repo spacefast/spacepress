@@ -523,6 +523,9 @@ async function check(root, bin, scratch, version) {
     catch (error) { try { result = JSON.parse(error.stdout); } catch { throw new ImportError(`the SpacePress compiler failed: ${error.stderr || error.message}`); } }
     const problems = [...(result.diagnostics ?? []).filter((item) => item.severity !== 'warning').map((item) => ({ file: item.location?.file, line: item.location?.line, message: item.message, help: item.help })),
       ...(result.typeDiagnostics ?? []).filter((item) => item.severity === 'error').map((item) => ({ file: item.file, line: item.line, message: item.message, typed: true }))];
+    // Calls that throw if a page gets to them, by the compiler's own line. A check may stand before each.
+    const calls = (result.warnings ?? []).flatMap((text) => { const [, file, at, reason] = /^(.*?):(\d+):\d+: ([^]*)$/.exec(text) ?? []; return file && !file.includes('node_modules/') ? [{ at: `${file}:${at}`, reason }] : []; });
+    for (const note of calls) if (!state.notes.some((one) => one.at === note.at && one.reason === note.reason)) state.notes.push(note);
     // A package's own type declarations can be wrong or missing. That doesn't stop a build.
     const foreign = problems.filter((item) => item.typed && (/(^|\/)(node_modules|\.sp\/types)\//.test(item.file ?? '') || (state.project.has(item.file) && !state.files.has(item.file))));
     for (const item of foreign) problems.splice(problems.indexOf(item), 1);

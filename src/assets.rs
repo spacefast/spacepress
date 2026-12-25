@@ -257,6 +257,38 @@ pub(crate) fn shippable_public_path(rel: &str) -> bool {
     !name.split('.').any(|part| REFUSED_PUBLIC.contains(&part)) && !REFUSED_PUBLIC.contains(&name.as_str())
 }
 
+/// Files browsers fetch for a page, by extension. An app whose rules can keep a visitor from an address
+/// (`crate::request_rules::guards`) still has these on the web server, and every other file is sent by PHP.
+const FOR_PAGES: &[&str] = &[
+    "css",
+    "js",
+    "mjs",
+    "map",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "svg",
+    "ico",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "eot",
+    "webmanifest",
+];
+
+/// Whether a file by this name is one that pages load. `built` files came from the browser build, where WebAssembly
+/// is code like any script.
+pub(crate) fn for_pages(name: &str, built: bool) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        let ext = ext.to_ascii_lowercase();
+        FOR_PAGES.contains(&ext.as_str()) || (built && ext == "wasm")
+    })
+}
+
 /// Whether a path below `public/` belongs in `public-files.json` (symlinked into the document root
 /// from `wp-content/`): safe, not under `.well-known/`, and not under a reserved WordPress/SpacePress segment.
 pub(crate) fn root_public_path(rel: &str, wordpress_urls: bool) -> bool {

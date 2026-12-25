@@ -230,3 +230,40 @@ test('an answer worked out before the build can\'t depend on this machine or on 
   await build(root);
   assert.match(await readFile(join(root, 'sp/components/data/content/lib/content.ts'), 'utf8'), /draft 2020/);
 });
+
+test('a getter can see nothing of this machine or this moment, however it asks', async (t) => {
+  const PACKAGES = {
+    whole: 'exports.parse = (from) => from.SHOW_DRAFTS; exports.own = () => process.env.SHOW_DRAFTS; exports.keys = () => Object.keys(process.env).length; exports.copy = () => ({ ...process.env }).SHOW_DRAFTS; exports.has = () => "SHOW_DRAFTS" in process.env; exports.path = () => process.env.PATH; exports.unset = () => process.env.TINY_DEBUG ?? "unset";',
+    early: 'const at = Date.now(); exports.past = () => at > 0;',
+  };
+  // [what the file has before its getter, the getter's answer, what the build says or the answer]
+  const cases = {
+    parsed: ['import { parse } from "whole";', 'parse(process.env)', /goes through|reads SHOW_DRAFTS/], schema: ['const all = { ...process.env };', 'all.SHOW_DRAFTS', /goes through all of process\.env/], handed: ['const { env } = process; const read = (from: any) => from["SHOW_" + "DRAFTS"];', 'read(env)', /reads SHOW_DRAFTS/],
+    package: ['import { own } from "whole";', 'own()', /reads SHOW_DRAFTS.*the package whole/], keys: ['import { keys } from "whole";', 'keys()', /goes through all/], copy: ['import { copy } from "whole";', 'copy()', /goes through all/], has: ['import { has } from "whole";', 'has()', /reads SHOW_DRAFTS/], path: ['import { path as folders } from "whole";', 'folders()', /reads PATH/], file: ['import { own } from "whole";', 'own()', /reads SHOW_DRAFTS/],
+    unset: ['import { unset } from "whole";', 'unset()', 'unset'], node: ['', 'process.env.NODE_ENV', 'production'],
+    ctor: ['', '+new (new Date(0).constructor as any)()', /reads the clock/], intl: ['', 'new Intl.DateTimeFormat("en").format()', /reads the clock/], perf: ['', 'performance.now()', /reads the clock/], hrtime: ['', '(process as any).hrtime()[0]', /uses process\.hrtime/], made: ['', 'new Function("return +new Date()")()', /reads the clock/], early: ['import { past } from "early";', 'past()', /reads the clock.*the package early/], timer: ['', 'await new Promise((done) => setTimeout(done, 1, "x"))', /reads the clock/],
+    mtime: ['', 'fs.statSync("content/a.md").mtimeMs', /reads the clock/], inode: ['', 'fs.lstatSync("content/a.md").ino', /a file's `ino`/], size: ['', 'fs.statSync("content/a.md").size', 5],
+    uuid: ['', 'crypto.randomUUID()', /uses a random value/], bytes: ['import { randomBytes } from "node:crypto";', 'randomBytes(4).toString("hex")', /uses a random value/], hash: ['import { createHash } from "node:crypto";', 'createHash("md5").update("a").digest("hex")', '0cc175b9c0f1b6a831c399e269772661'],
+    host: ['import os from "node:os";', 'os.hostname()', /uses os\.hostname/], child: ['import { execSync } from "node:child_process";', 'String(execSync("id"))', /uses execSync from node:child_process/], worker: ['import { Worker } from "node:worker_threads";', 'typeof new Worker("1", { eval: true })', /uses Worker from node:worker_threads/], loaded: ['import module from "node:module";', 'module.createRequire(process.cwd() + "/x.js")("os").hostname()', /uses os\.hostname/], outside: ['', 'fs.readFileSync(".env.local", "utf8")', /isn't a content file/],
+  };
+  const one = async (name) => {
+    const [before, value, expected] = cases[name];
+    const root = await app(t, {
+      ...Object.fromEntries(Object.entries(PACKAGES).flatMap(([id, code]) => [[`node_modules/${id}/package.json`, `{"name":"${id}","main":"i.js"}`], [`node_modules/${id}/i.js`, code]])),
+      'content/a.md': 'hello', ...(name === 'file' ? { '.env.local': 'SHOW_DRAFTS=1' } : {}), 'app/page.tsx': 'import { get } from "../lib/content"; export default async function Page() { return <p>{String(await get())}</p>; }',
+      // The value stands in another file, where the importer doesn't look for it.
+      'lib/value.ts': `import fs from "fs";\n${before}\nexport const value = async (): Promise<any> => ${value};`,
+      'lib/content.ts': 'import fs from "fs"; import { value } from "./value"; export async function get(): Promise<any> { fs.readFileSync("content/a.md", "utf8"); return value(); }',
+    });
+    const state = plan(root);
+    if (reasons(state)) { assert.ok(expected instanceof RegExp, `${name}: ${reasons(state)}`); return; }
+    await write(root, state.files);
+    const env = { TMPDIR: tmpdir(), ...(name === 'file' ? { SHOW_DRAFTS: undefined } : { SHOW_DRAFTS: '1' }) };
+    const { stderr } = await build(root, env).catch((error) => error);
+    if (expected instanceof RegExp) { assert.match(stderr, expected, name); return; }
+    assert.equal(stderr, '', name);
+    assert.deepEqual(JSON.parse((await import(join(root, 'sp/components/data/content/lib/content.ts'))).getText()), expected, name);
+  };
+  const names = Object.keys(cases);
+  for (let i = 0; i < names.length; i += 4) await Promise.all(names.slice(i, i + 4).map(one));
+});

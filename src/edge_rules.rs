@@ -55,7 +55,8 @@ const BYPASS_HEADERS: &[&str] = &["authorization", "x-spacepress-prerender"];
 
 /// Emit `sp/app/edge-rules.json`: validator-compliant WP Cloud `managed.*` edge rule set
 /// and Atomic Nginx static-serving inventory derived statically from the compiled `Schema`.
-pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
+/// `private` are the public files that PHP sends after the app's rules ran, by path below `public/`.
+pub(crate) fn render_edge_rules_json(schema: &Schema, private: &[(String, Vec<u8>)]) -> String {
     let mut rules: Vec<Value> = Vec::new();
     let mut static_literal_routes: Vec<String> = Vec::new();
     let mut private_prefixes: BTreeSet<String> = BTreeSet::new();
@@ -111,6 +112,20 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
             json!({ "field": "http.path", "op": "starts_with", "value": "/identity/" }),
         ])
         .collect();
+    // The edge goes by the extension in the address, and would keep one visitor's answer for the next.
+    let extensions: BTreeSet<&str> = private
+        .iter()
+        .filter_map(|(path, _)| path.rsplit_once('.').map(|(_, ext)| ext))
+        .filter_map(|ext| {
+            PROVIDER_ASSET_EXTENSIONS
+                .iter()
+                .copied()
+                .find(|one| one.eq_ignore_ascii_case(ext))
+        })
+        .collect();
+    if !extensions.is_empty() {
+        bypass_conditions.push(json!({ "field": "http.path.extension", "op": "in", "values": extensions }));
+    }
     // Deduplicate redundant child prefixes (e.g. `/portal/` already covers `/portal/tickets/`)
     // to conserve WP Cloud's 50-condition rule budget.
     let mut minimal_private_prefixes: Vec<String> = Vec::new();
@@ -359,10 +374,30 @@ mod tests {
             }),
             ..Default::default()
         };
-        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema)).unwrap();
+        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema, &[])).unwrap();
         let conditions = doc["rules"][0]["definition"]["input"]["conditions"].as_array().unwrap();
         assert_eq!(doc["coverage"]["coveredPrivatePrefixes"], json!(["/__sp/og/"]));
         assert!(conditions.contains(&json!({"field": "http.path", "op": "starts_with", "value": "/__sp/og/"})));
+    }
+
+    #[test]
+    fn the_edge_keeps_no_copy_of_a_file_that_php_sends() {
+        let private = ["a/plan.PDF", "film.mp4", "notes.txt", "LICENSE"].map(|path| (path.to_string(), Vec::new()));
+        let rules = |files: &[(String, Vec<u8>)]| -> Value {
+            serde_json::from_str(&render_edge_rules_json(&Schema::default(), files)).unwrap()
+        };
+        let asks = |doc: &Value| -> Vec<Value> {
+            let all = doc["rules"][0]["definition"]["input"]["conditions"].as_array().unwrap();
+            all.iter()
+                .filter(|one| one["field"] == "http.path.extension")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            asks(&rules(&private)),
+            [json!({ "field": "http.path.extension", "op": "in", "values": ["mp4", "pdf"] })]
+        );
+        assert!(asks(&rules(&[])).is_empty());
     }
 
     #[test]
@@ -416,7 +451,7 @@ mod tests {
         });
         schema.app = Some(app);
 
-        let raw = render_edge_rules_json(&schema);
+        let raw = render_edge_rules_json(&schema, &[]);
         let doc: Value = serde_json::from_str(&raw).expect("valid json");
         let rules = doc["rules"].as_array().unwrap();
         assert!(rules.len() <= WP_CLOUD_MAX_RULES_PER_SITE);

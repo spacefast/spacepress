@@ -2,7 +2,7 @@
 // calls through SpacePress's dispatch. Every action runs under Node and as compiled PHP; the JSON results must
 // be byte-identical, errors included.
 import { defineConfig, mutation } from "spacepress";
-import { arrays, asyncLists, casing, functions, iterators, json, matches, numbers, objects, positions, radixes, searches, sets, setLikes, text } from "./native-methods-helpers.mjs";
+import { arrays, asyncLists, casing, changes, functions, iterators, json, matches, numbers, objects, positions, radixes, searches, sets, setLikes, text } from "./native-methods-helpers.mjs";
 
 export const matchesAll = mutation({}, () => matches());
 export const searchesText = mutation({}, () => searches());
@@ -19,6 +19,7 @@ export const readsObjects = mutation({}, () => objects());
 export const readsFunctions = mutation({}, () => functions());
 export const writesJson = mutation({}, () => json());
 export const waitsForLists = mutation({}, () => asyncLists());
+export const changesWhatItReads = mutation({}, () => changes());
 export const typed = mutation({}, () => {
   const word = "  a🌱İ ";
   return [word.trimLeft(), word.trimRight(), "TITLE".toLocaleLowerCase("tr"), "title".toLocaleUpperCase(), word.codePointAt(3) ?? -1, word.codePointAt(99) ?? -1, (1.255).toPrecision(3), (0).toExponential(), (12345.678).toExponential(2)];

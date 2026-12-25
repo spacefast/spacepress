@@ -7,9 +7,10 @@ final class JsIterator {
 
 	private bool $started = false;
 	private bool $closed  = false;
+	private bool $running = false;
 
 	/** `$under` is the iterator a helper such as `map()` reads: closing the helper closes it too. */
-	public function __construct( private readonly \Generator $source, public readonly string $tag, private readonly ?self $under = null ) {}
+	public function __construct( private \Generator $source, public readonly string $tag, private readonly ?self $under = null ) {}
 
 	/** Remaining values; the iterator is consumed, as in JavaScript. */
 	public function rest(): \Generator {
@@ -40,11 +41,22 @@ final class JsIterator {
 	private function step(): ?array {
 		if ( $this->closed ) {
 			return null; }
-		if ( $this->started ) {
-			$this->source->next();
-		} else {
-			$this->started = true; }
-		return $this->source->valid() ? array( $this->source->current() ) : null;
+		if ( $this->running ) {
+			throw new JsError( 'Generator is already running', 'TypeError' ); }
+		$this->running = true;
+		try {
+			if ( $this->started ) {
+				$this->source->next();
+			}
+			$this->started = true;
+			return $this->source->valid() ? array( $this->source->current() ) : null;
+		} finally {
+			$this->running = false; }
+	}
+
+	/** Only helpers can be stopped: the collections' own iterators have no `return`. */
+	public function has_return(): bool {
+		return null !== $this->under;
 	}
 
 	public function next(): JsObject {
@@ -58,6 +70,18 @@ final class JsIterator {
 		switch ( $name ) {
 			case 'next':
 				return $this->next();
+			case 'return':
+				if ( null === $this->under ) {
+					break; }
+				if ( $this->running ) {
+					throw new JsError( 'Generator is already running', 'TypeError' ); }
+				// What the helper was reading stops first, such as the list `flatMap` is in the middle of.
+				$open = ! $this->closed && ( ! $this->started || $this->source->valid() );
+				if ( $open ) {
+					$this->source = self::nothing();
+					$this->close();
+				}
+				return JsGenerator::result( JsUndefined::Value, true );
 			case 'toArray':
 				return new JsArray( iterator_to_array( $this->rest(), false ) );
 			case 'take':
@@ -95,9 +119,12 @@ final class JsIterator {
 						return 'find' === $name ? $value : 'some' === $name; }
 				}
 				return 'some' === $name || 'every' === $name ? 'every' === $name : JsUndefined::Value;
-			default:
-				throw new JsError( $name . ' is not a function', 'TypeError' );
 		}
+		throw new JsError( $name . ' is not a function', 'TypeError' );
+	}
+
+	private static function nothing(): \Generator {
+		yield from array();
 	}
 
 	private function limited( int|float $limit, bool $take ): \Generator {

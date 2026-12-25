@@ -32,6 +32,19 @@ fn fixture(name: &str, test: &str) -> PathBuf {
     tmp
 }
 
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_below(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
 fn build(project: &Path) {
     let out = first().arg("build").arg(project).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -9650,6 +9663,14 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
         ("/members/notes", ""),
         ("/members/notes.md", ""),
         ("/members/list.txt", ""),
+        ("/members/list.txt?rest_route=/", ""),
+        ("/members/list.txt?rest_route[]=x", ""),
+        ("/members/plan.pdf", ""),
+        ("/members/plan.pdf", "Range: bytes=0-20"),
+        ("/members/My%20plan.pdf", ""),
+        ("/%6dembers/My%20plan.pdf", ""),
+        ("/members/index.html", ""),
+        ("/wp-content/plugins/spacepress-app-gate/public/members/plan.pdf", ""),
         ("/?pagename=members", ""),
         ("/?page_id={id}", ""),
         ("/?p={id}", ""),
@@ -9703,6 +9724,73 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
             "secret file",
             ("cache-control", "private, no-store, max-age=0"),
         ),
+        // A file as the web server sends one, with a visitor's cookie.
+        (
+            "/members/plan.pdf",
+            "Cookie: pass=yes",
+            "GET",
+            200,
+            "secret plan, on paper: 0123456789",
+            ("content-type", "application/pdf"),
+        ),
+        (
+            "/members/My%20plan.pdf",
+            "Cookie: pass=yes",
+            "GET",
+            200,
+            "secret plan with a space",
+            ("content-length", "24"),
+        ),
+        (
+            "/files/open.pdf",
+            "",
+            "GET",
+            200,
+            "open paper",
+            ("accept-ranges", "bytes"),
+        ),
+        (
+            "/files/open.pdf",
+            "Range: bytes=5-7",
+            "GET",
+            206,
+            "pap",
+            ("content-range", "bytes 5-7/10"),
+        ),
+        (
+            "/files/open.pdf",
+            "Range: bytes=-4",
+            "GET",
+            206,
+            "aper",
+            ("content-length", "4"),
+        ),
+        (
+            "/files/open.pdf",
+            "Range: bytes=99-",
+            "GET",
+            416,
+            "",
+            ("content-range", "bytes */10"),
+        ),
+        (
+            "/files/open.pdf",
+            "X-Head: 1",
+            "HEAD",
+            200,
+            "",
+            ("content-length", "10"),
+        ),
+        ("/files/film.mp4", "", "GET", 200, "film", ("content-type", "video/mp4")),
+        (
+            "/.well-known/security.txt",
+            "",
+            "GET",
+            200,
+            "contact us",
+            ("content-type", "text/plain; charset=utf-8"),
+        ),
+        ("/logo.svg", "", "GET", 200, "", ("content-type", "image/svg+xml")),
         ("/", "", "GET", 200, "front", ("x-both", "proxy")),
         // The proxy runs before the config's rewrites, as in Next.js, so it decides for /m here.
         ("/m", "", "GET", 200, "secret plan", ("x-both", "proxy")),
@@ -9790,6 +9878,82 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
             .is_some_and(|cache| cache.starts_with("public"));
         assert!(!shared || path == "/open.txt", "{path}: {got}");
     }
+    let found = &seen["/files/open.pdf"]["headers"];
+    let known = |header: &str, value: &str| serde_json::json!(["/files/open.pdf", format!("{header}: {value}"), "GET"]);
+    let etag = found["etag"].as_str().unwrap();
+    assert!(found["last-modified"].is_string());
+    // Each `ask` copies the site, so its files are newer than the ones before.
+    let conditions = [
+        ("If-None-Match", etag, 304),
+        ("If-Modified-Since", "Fri, 01 Jan 2038 00:00:00 GMT", 304),
+        ("If-Modified-Since", "Thu, 01 Jan 1998 00:00:00 GMT", 200),
+        ("If-None-Match", "\"other\"", 200),
+    ];
+    let again = ask(
+        &project,
+        &conditions
+            .iter()
+            .map(|(header, value, _)| known(header, value))
+            .collect(),
+    );
+    for (header, value, status) in conditions {
+        assert_eq!(
+            again[format!("/files/open.pdf {header}: {value}")]["status"],
+            status,
+            "{header}: {value}"
+        );
+    }
+
+    // Nothing the web server can hand out holds a file the proxy could keep from someone, or names it.
+    let content = project.join("sp/dist/wp-content");
+    let app = content.join("plugins/spacepress-app-gate");
+    let mut private = 0;
+    for file in files_below(&content) {
+        let bytes = std::fs::read(&file).unwrap();
+        let holds = |text: &str| bytes.windows(text.len()).any(|part| part == text.as_bytes());
+        if file.starts_with(app.join("sp/app/files")) {
+            private += 1;
+            assert!(
+                file.extension().is_some_and(|e| e == "php") && bytes.starts_with(b"<?php __halt_compiler();"),
+                "{file:?}"
+            );
+            let shown = Command::new("php").arg(&file).output().unwrap();
+            assert_eq!(
+                (shown.stdout.as_slice(), shown.status.success()),
+                (&b""[..], true),
+                "{file:?}"
+            );
+        } else if file.extension().is_none_or(|e| e != "php") {
+            assert!(
+                !holds("on paper") && !holds("plan.pdf") && !holds("secret file"),
+                "{file:?}"
+            );
+        }
+    }
+    assert_eq!(private, 8);
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(app.with_extension("zip")).unwrap()).unwrap();
+    for i in 0..archive.len() {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut archive.by_index(i).unwrap(), &mut text).unwrap();
+        assert!(!text.windows(8).any(|part| part == b"on paper"), "entry {i} of the ZIP");
+    }
+
+    // An import would give such a file an address of its own.
+    std::fs::write(project.join("sp/app/open/paper.pdf"), "a paper").unwrap();
+    std::fs::write(
+        project.join("sp/app/open/page.tsx"),
+        r#"import paper from "./paper.pdf?url"; export default function Page() { return <a href={paper}>paper</a>; }"#,
+    )
+    .unwrap();
+    let out = first().arg("build").arg(&project).output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && errors.contains("sp/app/open/paper.pdf") && errors.contains("Put the file in public/"),
+        "{errors}"
+    );
+    std::fs::remove_file(project.join("sp/app/proxy.ts")).unwrap();
+    build(&project);
+    assert!(app.join("public/members/plan.pdf").is_file() && !app.join("sp/app/files").exists());
     let _ = std::fs::remove_dir_all(&project);
 }
 

@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
@@ -277,5 +277,52 @@ test('an imported app answers its rules, proxy and own files as Next.js does', a
   await page.click('button');
   assert.match(await page.textContent('main p'), /bed north at \/beds\/north secret-north open/);
   assert.deepEqual(errors, []);
+});
+
+test('files and pages behind a proxy open only for whom it lets in, and content never depends on the build machine', async () => {
+  const { project, url } = await imported('closed');
+  const ask = async (path, headers = {}, method = 'GET') => { const answer = await fetch(url + path, { headers, method, redirect: 'manual' }); return { status: answer.status, headers: answer.headers, body: await answer.text() }; };
+  const files = { '/members/My%20plan.pdf': ['application/pdf', 'garden-secret on paper'], '/bearbeitung-%C3%BC/plan.csv': ['text/csv; charset=utf-8', 'garden-secret auf Papier'] };
+  const pass = { cookie: 'pass=1' };
+  for (const [path, [type, text]] of Object.entries(files)) {
+    const open = await ask(path, pass);
+    assert.deepEqual([open.status, open.headers.get('content-type'), open.body], [200, type, text], path);
+    assert.match(open.headers.get('cache-control'), /private/);
+    const part = await ask(path, { ...pass, range: 'bytes=0-5' });
+    assert.deepEqual([part.status, part.body, part.headers.get('content-range')], [206, 'garden', `bytes 0-5/${text.length}`]);
+    assert.equal((await ask(path, { ...pass, 'if-none-match': open.headers.get('etag') })).status, 304);
+    const head = await ask(path, pass, 'HEAD');
+    assert.deepEqual([head.status, head.body, head.headers.get('content-length')], [200, '', String(text.length)]);
+    assert.deepEqual([(await ask(path)).status, (await ask(path)).body], [401, 'members only'], path);
+    assert.equal((await ask(path, { cookie: 'pass=1; seed=broken' })).status, 500, path);
+    for (const more of ['?a=1', '?rest_route=/', '?rest_route[]=1', '/', '.md']) assert.doesNotMatch((await ask(path + more)).body, /garden-secret/, path + more);
+  }
+  // Every file of the build, at the address a web server gives it.
+  const built = (await readdir(join(project, 'sp/dist/wp-content'), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && /spacepress-app-/.test(entry.parentPath)).map((entry) => join(entry.parentPath, entry.name));
+  const holds = [];
+  for (const file of built) {
+    if (!(await readFile(file)).includes('garden-secret')) continue;
+    holds.push(file);
+    const address = `/wp-content${file.slice(join(project, 'sp/dist/wp-content').length)}`;
+    for (const headers of [{}, pass]) assert.doesNotMatch((await ask(address, headers)).body, /garden-secret/, address);
+  }
+  assert.equal(holds.length, 2);
+  for (const [path, text] of [['/robots.txt', /Disallow: \/members/], ['/.well-known/security.txt', /garden@example/], ['/logo.svg', /<svg/]]) assert.match((await ask(path)).body, text);
+  assert.equal((await ask('/members')).status, 401);
+  assert.match((await ask('/members', pass)).body, /beds kept/);
+  const out = await ask('/logout', { cookie: 'session=x' });
+  assert.deepEqual([out.status, out.headers.get('location'), out.headers.getSetCookie()], [307, '/', ['session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT']]);
+
+  // zod reads all of process.env, and this machine shows drafts.
+  const drafts = join(work, 'drafts');
+  await cp(join(here, 'closed'), drafts, { recursive: true });
+  await cp(join(project, 'node_modules'), join(drafts, 'node_modules'), { recursive: true });
+  for (const [file, text] of Object.entries({
+    'content/plan.md': 'draft garden-secret', '.env.local': 'SHOW_DRAFTS=1\n', 'lib/env.ts': 'import { z } from "zod";\nexport const env = z.object({ SHOW_DRAFTS: z.string().optional() }).parse(process.env);\n',
+    'lib/content.ts': 'import fs from "node:fs";\nimport path from "node:path";\nimport { env } from "./env";\nexport function read(name: string): string | null {\n  const file = path.join(process.cwd(), "content", name + ".md");\n  if (!fs.existsSync(file)) return null;\n  const text = fs.readFileSync(file, "utf8");\n  return text.startsWith("draft") && env.SHOW_DRAFTS !== "1" ? null : text;\n}\n',
+    'app/page.tsx': 'import { read } from "../lib/content";\nexport default function Page() { return <p>{read("plan") ?? "hidden"}</p>; }\n',
+  })) { await mkdir(join(drafts, file, '..'), { recursive: true }); await writeFile(join(drafts, file), text); }
+  const refused = await exec(process.execPath, [join(here, '../../bin/create-spacepress.mjs'), '--import', drafts, '--allow-dirty', '--no-install'], { env }).then(() => assert.fail('it was imported'), (error) => error);
+  assert.match(`${refused.stdout}${refused.stderr}`, /lib\/content\.ts[^]*reads SHOW_DRAFTS, whose value here isn't the site's/);
 });
 });

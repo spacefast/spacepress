@@ -282,7 +282,8 @@ pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std
         migrations
     };
     let (schema_php, mut files) =
-        crate::app_plugin::package(built, read_migrations(bound, migrations)?, public_files(project)?);
+        crate::app_plugin::package(built, read_migrations(bound, migrations)?, public_files(project)?)
+            .map_err(std::io::Error::other)?;
     let slug = crate::app_plugin::app_slug(&built.schema.name);
     if built
         .schema

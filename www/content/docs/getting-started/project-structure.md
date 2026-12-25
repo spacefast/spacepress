@@ -74,7 +74,7 @@ The [starter](/docs/getting-started/installation) defines its collections in `sp
 | `sp/dist/wp-content/` | The compiled WordPress plugins. The starter excludes this directory from Git. |
 | `content/` | [Markdown and JSON content](/docs/integrations/markdown-sync) that syncs with WordPress. |
 | `emails/` | [React Email templates](/docs/integrations/react-email). |
-| `public/` | Static files served from the site root. |
+| `public/` | Static files served from the site root. With `sp/app/proxy.ts`, files that pages don't load, such as PDFs, are sent after it has run. |
 
 ## A folder of Markdown files
 

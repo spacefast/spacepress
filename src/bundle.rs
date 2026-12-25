@@ -1038,6 +1038,10 @@ fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {
     if flags.contains('m') && text.chars().any(|c| matches!(c, '\r' | '\u{2028}' | '\u{2029}')) {
         return None;
     }
+    // `i` there also ties `ſ` to `s` and the Kelvin sign to `k`, which JavaScript doesn't without `u`.
+    if flags.contains('i') && (!source.is_ascii() || source.contains("\\u") || source.contains("\\x")) {
+        return None;
+    }
     if !text.is_ascii()
         && (flags.contains('i')
             || ["\\w", "\\W", "\\d", "\\D", "\\b", "\\B", "\\s", "\\S"]
@@ -3178,6 +3182,8 @@ export default defineConfig({ name: "dated", seed: true });
         assert_eq!(super::matches_js_pattern(r"^bar$", "m", "foo\rbar"), None);
         assert_eq!(super::matches_js_pattern(r"^\A$", "", "A"), None);
         assert_eq!(super::matches_js_pattern(r"^\w+$", "", "café"), None);
+        assert_eq!(super::matches_js_pattern("^ſ$", "i", "s"), None);
+        assert_eq!(super::matches_js_pattern(r"^\u212a$", "i", "k"), None);
         // Plain ASCII regexes still validate deterministically.
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "ok-1"), Some(true));
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "BAD!"), Some(false));

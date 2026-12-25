@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
+use SpacePress\Media\VerifiedDownload;
 use SpacePress\Validator;
 
 /**
@@ -21,17 +22,24 @@ use SpacePress\Validator;
  *   home page under the web server's DirectoryIndex), and shipped files under generated frontend
  *   asset directories (`spacepress-assets/`, `spacepress-styles/`, `typedpress-styles/`) kept out
  *   of document-root symlinks so cached HTML or saved links to older root URLs still resolve.
+ * - An app whose rules can keep a visitor from a file (`app/proxy.ts`, say) has only what pages load in
+ *   `public/`. Every other file is in `sp/app/files/` as PHP that prints nothing, and is sent from here alone,
+ *   at its own address, once the rules have let the request through ({@see private_files()}).
  */
 final class PublicFiles {
 
 	public const MANIFEST        = 'sp/app/public-files.json';
 	public const IMMUTABLE_MAP   = 'sp/app/public-immutable.php';
+	public const PRIVATE_MAP     = 'sp/app/private-files.php';
 	public const SYMLINKS_OPTION = 'sp_public_symlinks';
+
+	/** What a private file starts with (src/app_plugin.rs `PRIVATE_HEAD`). PHP reads nothing after it. */
+	private const PRIVATE_HEAD = '<?php __halt_compiler();';
 
 	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
 	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'spacepress-islands/', 'typedpress-styles/' );
 
-	/** By extension; anything else is `application/octet-stream`. */
+	/** By extension, before WordPress's own list; anything else is `application/octet-stream`. */
 	private const TYPES = array(
 		'html'        => 'text/html; charset=utf-8',
 		'htm'         => 'text/html; charset=utf-8',
@@ -61,6 +69,11 @@ final class PublicFiles {
 		'pdf'         => 'application/pdf',
 		'zip'         => 'application/zip',
 		'gz'          => 'application/gzip',
+		'm4a'         => 'audio/mp4',
+		'opus'        => 'audio/ogg',
+		'glb'         => 'model/gltf-binary',
+		'gltf'        => 'model/gltf+json',
+		'epub'        => 'application/epub+zip',
 	);
 
 	/** `/.well-known/` names WordPress plugins and hosts answer: SpacePress Identity's discovery, the host's. */
@@ -72,7 +85,7 @@ final class PublicFiles {
 	public static function register( Plugin $plugin ): void {
 		$php_bundle     = self::php_bundle( $plugin->dir );
 		$has_well_known = null !== $php_bundle ? (bool) ( $php_bundle['hasWellKnown'] ?? false ) : is_dir( $plugin->dir . '/public/.well-known' );
-		if ( $has_well_known || self::manifest( $plugin ) !== array() ) {
+		if ( $has_well_known || self::manifest( $plugin ) !== array() || self::private_files( $plugin ) !== array() ) {
 			// After the facade (0) and the app router's handlers (0), before the Markdown twins (1):
 			// serves `/.well-known/*`, `/index.html`, legacy root generated asset URLs, and any
 			// `public/` child whose parent directory would shadow a literal app route.
@@ -158,6 +171,36 @@ final class PublicFiles {
 		}
 
 		return $parsed[ $dir ];
+	}
+
+	/**
+	 * The `public/` files a rule may keep from a visitor: the path below `public/` => the SHA-256 that names the
+	 * file in `sp/app/files/`, and its size. Never listed in anything a web server sends.
+	 *
+	 * @return array<string, array{string, int}>
+	 */
+	private static function private_files( Plugin $plugin ): array {
+		static $maps = array();
+		$dir         = $plugin->dir;
+		if ( ! isset( $maps[ $dir ] ) ) {
+			$file         = $dir . '/' . self::PRIVATE_MAP;
+			$maps[ $dir ] = is_file( $file ) ? require $file : array();
+		}
+
+		return $maps[ $dir ];
+	}
+
+	/** The text of a file in `public/`, for code that reads it on the server. */
+	public static function read( Plugin $plugin, string $rel ): ?string {
+		$private = self::private_files( $plugin )[ $rel ] ?? null;
+		$file    = null === $private ? $plugin->dir . '/public/' . $rel : self::private_path( $plugin, $private[0] );
+		$text    = is_file( $file ) ? file_get_contents( $file, false, null, null === $private ? 0 : strlen( self::PRIVATE_HEAD ) ) : false;
+
+		return false === $text ? null : $text;
+	}
+
+	private static function private_path( Plugin $plugin, string $name ): string {
+		return $plugin->dir . "/sp/app/files/$name.php";
 	}
 
 	public static function manifestHash( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -278,7 +321,7 @@ final class PublicFiles {
 	/** Whether the app's `public/` folder serves a file at `$path` (below the home URL). */
 	public static function serves( Plugin $plugin, string $path ): bool {
 		$rel = self::relative_path( $path, $plugin->schema->reserved() );
-		if ( null !== $rel && isset( self::manifest( $plugin )[ $rel ] ) ) {
+		if ( null !== $rel && isset( self::manifest( $plugin )[ $rel ] ) || null !== self::private_name( $plugin, $path ) ) {
 			return true;
 		}
 
@@ -742,23 +785,41 @@ final class PublicFiles {
 	public static function fallbackFile( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$target = self::fallback_target( $plugin );
 
-		return null === $target ? null : $target['file'];
+		return null === $target ? null : $target['name'] ?? $target['file'];
 	}
 
 	/**
 	 * Resolves the fallback file together with whether it sits under a content-hashed generated
-	 * frontend asset directory (safe for 1-year immutable caching).
+	 * frontend asset directory (safe for 1-year immutable caching). A private file has its path below
+	 * `public/` as `name` and its digest as `hash`.
 	 *
-	 * @return ?array{file: string, immutable: bool}
+	 * @return ?array{file: string, immutable: bool, name?: string, hash?: string}
 	 */
 	private static function fallback_target( Plugin $plugin ): ?array {
 		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 		if ( 'GET' !== $method && 'HEAD' !== $method || MarkdownTwins::negotiating() ) {
 			return null;
 		}
-		$req_path = self::request_path();
+		// With rules, only the address they let through: another reading of the request could name another file.
+		$req_path = array() === $plugin->schema->requests() || null === $plugin->schema->app() ? self::request_path() : RequestRules::passed();
 		if ( null === $req_path || self::route_owns_path( $plugin->schema, $req_path ) ) {
 			return null;
+		}
+		$private = self::private_name( $plugin, $req_path );
+		if ( null !== $private ) {
+			[$hash, $size] = self::private_files( $plugin )[ $private ];
+			$file          = self::private_path( $plugin, $hash );
+			clearstatcache( true, $file );
+			if ( ! is_file( $file ) || filesize( $file ) !== $size + strlen( self::PRIVATE_HEAD ) ) {
+				error_log( "SpacePress: public/$private isn't in this copy of the app plugin. Its ZIP leaves such files out: copy the plugin's folder instead" ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads why the file is missing.
+				return null;
+			}
+			return array(
+				'file'      => $file,
+				'immutable' => false,
+				'name'      => $private,
+				'hash'      => $hash,
+			);
 		}
 		$well_known = self::well_known_file( $plugin->dir . '/public', $req_path );
 		if ( null !== $well_known ) {
@@ -771,32 +832,75 @@ final class PublicFiles {
 		return self::unlinked_public_target( $plugin, $req_path );
 	}
 
-	/** Serve `/.well-known/*`, route-shadowed `public/` children, `/index.html`, and legacy root generated asset URLs via PHP. */
+	private static function type( string $extension ): string {
+		if ( isset( self::TYPES[ $extension ] ) ) {
+			return self::TYPES[ $extension ];
+		}
+		foreach ( wp_get_mime_types() as $names => $type ) {
+			if ( in_array( $extension, explode( '|', $names ), true ) ) {
+				return $type;
+			}
+		}
+		return 'application/octet-stream';
+	}
+
+	/** The private file at a path, by its path below `public/`, or null. */
+	private static function private_name( Plugin $plugin, string $path ): ?string {
+		$files = self::private_files( $plugin );
+		if ( array() === $files ) {
+			return null;
+		}
+		$rel = self::well_known_name( $path ) ?? self::relative_path( $path, $plugin->schema->reserved() );
+
+		return null !== $rel && isset( $files[ $rel ] ) ? $rel : null;
+	}
+
+	/** Sends the file PHP has for this request, if any, as a web server sends one from disk. */
 	private static function serve_fallback( Plugin $plugin ): void {
 		$target = self::fallback_target( $plugin );
 		if ( null === $target ) {
 			return;
 		}
 		$file      = $target['file'];
-		$method    = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-		$extension = strtolower( pathinfo( $file, PATHINFO_EXTENSION ) );
-		$size      = (int) filesize( $file );
-		$etag      = '"' . dechex( $size ) . '-' . dechex( (int) filemtime( $file ) ) . '"';
+		$offset    = isset( $target['hash'] ) ? strlen( self::PRIVATE_HEAD ) : 0;
+		$extension = strtolower( pathinfo( $target['name'] ?? $file, PATHINFO_EXTENSION ) );
+		$size      = (int) filesize( $file ) - $offset;
+		$changed   = (int) filemtime( $file );
+		$etag      = '"' . ( isset( $target['hash'] ) ? substr( $target['hash'], 0, 32 ) : dechex( $size ) . '-' . dechex( $changed ) ) . '"';
+		$asked     = \SpacePress\Render\Cache::asked();
 		$headers   = array(
-			'Content-Type'                => self::TYPES[ $extension ] ?? 'application/octet-stream',
-			'Cache-Control'               => \SpacePress\Render\Cache::asked() ? \SpacePress\Render\Cache::PRIVATE : ( $target['immutable'] ? 'public, max-age=31536000, immutable' : 'public, max-age=300' ),
-			'ETag'                        => $etag,
-			'X-Content-Type-Options'      => 'nosniff',
-			'Access-Control-Allow-Origin' => '*',
+			'Content-Type'           => self::type( $extension ),
+			'Cache-Control'          => $asked ? \SpacePress\Render\Cache::PRIVATE : ( $target['immutable'] ? 'public, max-age=31536000, immutable' : 'public, max-age=300' ),
+			'ETag'                   => $etag,
+			'Last-Modified'          => gmdate( 'D, d M Y H:i:s', $changed ) . ' GMT',
+			'Accept-Ranges'          => 'bytes',
+			'X-Content-Type-Options' => 'nosniff',
 		);
+		// Another site's page may read what everyone gets, and not what this visitor was let through to.
+		if ( ! $asked || ! isset( $target['hash'] ) ) {
+			$headers['Access-Control-Allow-Origin'] = '*';
+		}
 		if ( 'svg' === $extension || 'xml' === $extension ) {
 			$headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
 		}
-		if ( Validator::matches( $etag ) ) {
-			self::emit( 304, $headers, null );
+		$sent = static fn ( string $name ): ?string => isset( $_SERVER[ $name ] ) ? trim( (string) wp_unslash( $_SERVER[ $name ] ) ) : null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Compared only.
+		$date = static fn ( ?string $value ): int|false => null === $value ? false : strtotime( $value );
+		if ( null !== $sent( 'HTTP_IF_NONE_MATCH' ) ? Validator::matches( $etag ) : ( $date( $sent( 'HTTP_IF_MODIFIED_SINCE' ) ) >= $changed && false !== $date( $sent( 'HTTP_IF_MODIFIED_SINCE' ) ) ) ) {
+			self::emit( 304, $headers );
 		}
-		$headers['Content-Length'] = (string) $size;
-		self::emit( 200, $headers, 'HEAD' === $method ? null : $file );
+		$head  = 'HEAD' === strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Compared only.
+		$only  = $sent( 'HTTP_IF_RANGE' );
+		$whole = $head || ( null !== $only && $only !== $etag && $only !== $headers['Last-Modified'] );
+		$range = $whole ? null : VerifiedDownload::range( $sent( 'HTTP_RANGE' ) ?? '', $size );
+		if ( false === $range ) {
+			self::emit( 416, array( 'Content-Range' => "bytes */$size" ) + $headers );
+		}
+		[$start, $end] = $range ?? array( 0, $size - 1 );
+		if ( null !== $range ) {
+			$headers['Content-Range'] = "bytes $start-$end/$size";
+		}
+		$headers['Content-Length'] = (string) ( $end - $start + 1 );
+		self::emit( null === $range ? 200 : 206, $headers, $head ? null : $file, $offset + $start, $end - $start + 1 );
 	}
 
 	/**
@@ -876,9 +980,16 @@ final class PublicFiles {
 	 * null for any other path, reserved `.well-known` name, dotfile, refused extension, or symlink
 	 * escaping `$root/.well-known`.
 	 */
-	private static function well_known_file( string $root, ?string $relative = null ): ?string {
-		$path = $relative ?? self::request_path();
-		if ( null === $path || ! str_starts_with( $path, '/.well-known/' ) ) {
+	private static function well_known_file( string $root, string $relative ): ?string {
+		$name = self::well_known_name( $relative );
+		$top  = null === $name ? false : realpath( $root . '/.well-known' );
+
+		return false === $top ? null : self::file_inside( $top, $root . '/' . $name );
+	}
+
+	/** The path below `public/` that a `/.well-known/*` path names, or null for a name that isn't the app's to answer. */
+	private static function well_known_name( string $path ): ?string {
+		if ( ! str_starts_with( $path, '/.well-known/' ) ) {
 			return null;
 		}
 		$index    = str_ends_with( $path, '/' );
@@ -896,9 +1007,8 @@ final class PublicFiles {
 		if ( self::is_refused_name( $name ) ) {
 			return null;
 		}
-		$top = realpath( $root . '/.well-known' );
 
-		return false === $top ? null : self::file_inside( $top, $root . '/' . implode( '/', $segments ) );
+		return implode( '/', $segments );
 	}
 
 	/**
@@ -1001,8 +1111,16 @@ final class PublicFiles {
 		return AppRouter::match( $app['routes'], $path, $literal_only ) !== null;
 	}
 
-	/** @param array<string, string> $headers */
-	private static function emit( int $status, array $headers, ?string $file ): never {
+	/**
+	 * Sends the headers and `$length` bytes of `$file` from `$offset`, a piece at a time.
+	 *
+	 * @param array<string, string> $headers
+	 */
+	private static function emit( int $status, array $headers, ?string $file = null, int $offset = 0, int $length = 0 ): never {
+		$handle = null === $file ? null : fopen( $file, 'rb' );
+		if ( false === $handle || ( null !== $handle && 0 !== fseek( $handle, $offset ) ) ) {
+			throw new \RuntimeException( 'a public file can\'t be read' );
+		}
 		if ( function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel();
 		}
@@ -1013,8 +1131,8 @@ final class PublicFiles {
 		foreach ( $headers as $name => $value ) {
 			header( "$name: $value" );
 		}
-		if ( null !== $file ) {
-			readfile( $file );
+		if ( null !== $handle ) {
+			VerifiedDownload::stream( $handle )( $offset, $length );
 		}
 		exit;
 	}

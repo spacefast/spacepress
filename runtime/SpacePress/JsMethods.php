@@ -193,9 +193,22 @@ trait JsMethods {
 			1 => $length - $start,
 			default => self::clampIndex( self::toNumber( $args[1] ), $length - $start ),
 		};
-		$items = $source->a;
+		// Turning an argument into a number can change the list. What it lost is undefined in the copy.
+		$items = self::first_items( $source, $length );
 		array_splice( $items, $start, $count, array_slice( $args, 2 ) );
 		return new JsArray( $items );
+	}
+
+	/** The items a list has now at its first `$length` places. */
+	private static function first_items( JsArray $source, int $length ): array {
+		return array_pad( array_slice( $source->a, 0, $length ), $length, JsUndefined::Value );
+	}
+
+	/** `list.with( index, value )`, whose index can change the list as it becomes a number. */
+	private static function with_item( JsArray $source, mixed $index, mixed $value ): JsArray {
+		$length = count( $source->a );
+		$index  = self::toNumber( $index );
+		return self::with( new JsArray( self::first_items( $source, $length ) ), $index, $value );
 	}
 
 	private static function copy_within( JsArray $source, mixed $target, mixed $start, mixed $end ): JsArray {
@@ -511,21 +524,50 @@ trait JsMethods {
 		return $start . "\n" . $inner . implode( ",\n" . $inner, $parts ) . "\n" . $indent . $end;
 	}
 
-	/** `JSON.parse( text, reviver )`: the reviver sees the innermost values first. */
+	/**
+	 * `JSON.parse( text, reviver )`: the reviver sees the innermost values first, and can change what holds them, so
+	 * each value is read when its turn comes. An item it answers `undefined` for would leave a hole in its list.
+	 */
 	private static function json_revived( JsObject|JsArray $holder, string $key, \Closure $reviver ): mixed {
-		$value = $holder instanceof JsArray ? $holder->a[ (int) $key ] ?? JsUndefined::Value : $holder->p[ $key ] ?? null;
-		if ( $value instanceof JsArray ) {
-			for ( $at = 0, $length = count( $value->a ); $at < $length; $at++ ) {
-				$value->a[ $at ] = self::json_revived( $value, (string) $at, $reviver ); }
-		} elseif ( $value instanceof JsObject ) {
-			foreach ( self::ownKeys( $value->p ) as $name ) {
-				$made = self::json_revived( $value, (string) $name, $reviver );
-				if ( JsUndefined::Value === $made ) {
-					unset( $value->p[ $name ] );
-				} else {
-					$value->p[ $name ] = $made; }
+		$value = self::dynamicGet( $holder, $key );
+		if ( $value instanceof JsArray || $value instanceof JsObject ) {
+			$names = $value instanceof JsArray ? array_keys( $value->a ) : self::ownKeys( $value->p );
+			foreach ( $names as $name ) {
+				self::revive_into( $value, $name, self::json_revived( $value, (string) $name, $reviver ) );
 			}
+		} elseif ( self::is_object_value( $value ) && array() !== self::dynamicKeys( $value )->a ) {
+			throw new JsError( 'A JSON.parse reviver put a value in place that SpacePress can\'t go through', 'TypeError' );
 		}
 		return self::dynamicInvoke( $reviver, $holder, new JsArray( array( $key, $value ) ) );
+	}
+
+	/** Refuses a reviver that asks for the source text, JavaScript's third argument, which isn't kept here. */
+	private static function takes_two( \Closure $reviver ): bool {
+		if ( isset( self::$bound[ $reviver ] ) || self::function_length( $reviver ) < 3 ) {
+			return true;
+		}
+		throw new JsError( 'A JSON.parse reviver gets a name and a value here, and not the source text', 'TypeError' );
+	}
+
+	/** Puts what the reviver answered in place. JavaScript leaves what is frozen or has a getter as it is, and says nothing. */
+	private static function revive_into( JsObject|JsArray $holder, int|string $name, mixed $made ): void {
+		if ( $holder instanceof JsArray ) {
+			if ( $holder->frozen ) {
+				return; }
+			$length = count( $holder->a );
+			if ( JsUndefined::Value === $made ? $name < $length : $name > $length ) {
+				throw new JsError( 'This JSON.parse reviver leaves a hole in a list, and SpacePress lists have none. Answer null, or filter the list afterwards', 'RangeError' );
+			}
+			if ( JsUndefined::Value !== $made ) {
+				$holder->a[ $name ] = $made; }
+			return;
+		}
+		if ( $holder->is_frozen() || is_array( $holder->hidden[ $name ] ?? null ) ) {
+			return; }
+		unset( $holder->hidden[ $name ] );
+		if ( JsUndefined::Value === $made ) {
+			unset( $holder->p[ $name ] );
+		} else {
+			$holder->p[ $name ] = $made; }
 	}
 }

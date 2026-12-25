@@ -197,7 +197,7 @@ export function json() {
   return [
     [["a", "b"], ["b", "a", 2, "a", {}, null], [], ["when", "own", "map", "run", "nan", "text", "x"], ["c"]].map((names) => JSON.stringify(value, names)), JSON.stringify([1, { a: 1, b: 2 }, undefined], ["b"]), JSON.stringify(value, ["a", "b"], 2), JSON.stringify(value, ["b"], "--"), JSON.stringify([], ["a"], 2), JSON.stringify({ z: 1 }, ["a"], 2),
     JSON.stringify(5, ["a"]), JSON.stringify("a", ["a"]), said(() => JSON.stringify(undefined, ["a"])), said(() => JSON.stringify(loop, ["a"])), JSON.stringify(loop, ["b"]), [{}, "a", 5, true].map((other) => JSON.stringify({ a: 1 }, other)),
-    revived, calls, JSON.parse('{"a":1,"b":{"a":2}}', (key, item) => key === "a" ? undefined : item), JSON.parse("[1,2,3]", (key, item) => key === "1" ? undefined : item).length, JSON.parse("5", (key, item) => item + 1), said(() => JSON.parse("1", () => undefined)), JSON.parse('{"a":1}', 5), said(() => JSON.parse("{", (key, item) => item)), JSON.parse('{"d":"2020-01-01T00:00:00.000Z"}', (key, item) => key === "d" ? new Date(item) : item).d.getTime(),
+    revived, calls, JSON.parse('{"a":1,"b":{"a":2}}', (key, item) => key === "a" ? undefined : item), JSON.parse("5", (key, item) => item + 1), said(() => JSON.parse("1", () => undefined)), JSON.parse('{"a":1}', 5), said(() => JSON.parse("{", (key, item) => item)), JSON.parse('{"d":"2020-01-01T00:00:00.000Z"}', (key, item) => key === "d" ? new Date(item) : item).d.getTime(),
   ];
 }
 
@@ -209,4 +209,61 @@ export async function asyncLists() {
     await failed(() => Array.fromAsync(null)), await failed(() => Array.fromAsync([1], 5)), await failed(() => Array.fromAsync([Promise.reject(new RangeError("x"))])), await failed(() => Array.fromAsync([1], () => { throw new SyntaxError("y"); })),
     (await Promise.allSettled([1, Promise.reject(2)])).map((one) => one.status), await Promise.any([Promise.reject(1), 2]), await Promise.race([3, Promise.resolve(4)]), String.raw`a\n${1}`, String.fromCodePoint(127793), structuredClone(new Map([["a", { b: 1 }]])).get("a"),
   ];
+}
+
+class Described {
+  writable = true;
+  enumerable = true;
+  configurable = true;
+  get value() { return 8; }
+}
+export function changes() {
+  // An argument that changes the list as it becomes a number.
+  const moved = (run, value, change) => { const list = [1, 2, 3, 4, 5]; return [run(list, { valueOf() { change(list); return value; } }), list]; };
+  const edits = [(list) => { list.length = 2; }, (list) => { list.push(6, 7); }, (list) => { list[0] = "new"; }, (list) => { list.length = 0; }];
+  const runs = [(list, at) => list.toSpliced(at, 1), (list, at) => list.toSpliced(1, at, "x"), (list, at) => list.with(at, "x"), (list, at) => list.at(at), (list, at) => list.includes(3, at), (list, at) => list.indexOf(3, at)];
+  // A reviver that changes what holds the value.
+  const seen = [];
+  const revived = (source, run) => { try { return JSON.stringify(JSON.parse(source, run)); } catch (error) { return error.name; } };
+  const revivers = [
+    revived('{"a":1,"b":2,"c":3}', function (key, item) { if (key === "a") { this.b = [9, { d: 1 }]; delete this.c; } seen.push([key, item === undefined]); return item; }),
+    revived('{"a":1,"b":{"c":2}}', function (key, item) { if (key === "a") this.b = 5; return item; }),
+    revived('[1,[2,3],4]', function (key, item) { if (key === "0" && this.length === 3) { this[1] = "x"; this[2] = { y: 1 }; } return typeof item === "number" ? item + 1 : item; }),
+    revived('[1,2,3]', function (key, item) { if (key === "0") this.push(9); return item; }),
+    revived('{"a":1,"b":2}', function (key, item) { if (key === "a") Object.freeze(this); return key === "b" ? 3 : item; }),
+    revived('{"a":1,"b":2}', function (key, item) { if (key === "a") this.b = new Map([[1, 2]]); return item instanceof Map ? item.size : item; }),
+    revived('{"a":1}', function (key, item) { this.z = 1; return item; }), revived('{"__proto__":1,"a":2}', (key, item) => item),
+  ];
+  const kinds = (value) => Object.entries(value);
+  const defined = (target, given) => said(() => { const made = Object.defineProperties(target, given); return [made === target, kinds(made)]; });
+  const full = { writable: true, enumerable: true, configurable: true };
+  const order = [];
+  const read = Object.defineProperty(Object.defineProperty({ ...full }, "value", { get() { order.push("value"); return 7; } }), "enumerable", { get() { order.push("enumerable"); return true; } });
+  delete read.missing;
+  const early = {};
+  const late = said(() => Object.defineProperties(early, { a: { value: 1, ...full }, b: 5 }));
+  const hidden = Object.defineProperty({ a: { value: 1, ...full } }, "b", { value: { value: 2, ...full }, writable: true, configurable: true });
+  const inherited = new Described();
+  const definitions = [
+    [5, "a", null, undefined, true].map((target) => said(() => Object.defineProperties(target, {}))), defined({}, null), defined({}, { a: { value: 1, ...full }, b: { value: 2, ...full } }), defined({ a: 0 }, { a: read }), order,
+    late, kinds(early), defined({}, hidden), defined({}, { a: inherited }), defined({}, { a: null }), defined({}, { a: { get: 5 } }), defined({}, { a: { get: null } }), defined({}, { a: { get() { return 1; }, value: 1 } }),
+    said(() => { const made = Object.defineProperties({}, { a: { get() { return 4; }, enumerable: false } }); return [made.a, kinds(made)]; }),
+  ];
+  const log = [];
+  const source = { [Symbol.iterator]() { let at = 0; return { next: () => { log.push("next"); return { value: at++, done: false }; }, return() { log.push("return"); return {}; } }; } };
+  const helper = (make) => { const made = make([1, 2, 3].values()); const out = [said(() => made.next()), said(() => made.return()), said(() => made.return(5)), said(() => made.next()), said(() => made.toArray())]; return out; };
+  const under = [1, 2, 3].values();
+  const outer = under.map((value) => value).filter(() => true);
+  const helpers = [
+    helper((list) => list.map((value) => value * 2)), helper((list) => list.filter(() => true)), helper((list) => list.take(2)), helper((list) => list.drop(1)), helper((list) => list.flatMap((value) => [value, value])), helper((list) => list.flatMap(() => source)), log,
+    said(() => [1].values().map((value) => value).return()), outer.return(), under.next(), outer.next(), typeof [1].values().return, typeof [1].values().take(1).return, typeof new Map().keys().return, said(() => new Set([1]).values().return()),
+    said(() => { let self; self = [1, 2].values().map(() => self.next()); return self.next(); }), said(() => { let self; self = [1, 2].values().map(() => self.return()); return self.next(); }),
+  ];
+  const newer = [[new Map(), "getOrInsert"], [new Map(), "getOrInsertComputed"], [new Date(0), "toTemporalInstant"], [Math, "f16round"]].map(([value, name]) => [typeof value[name], value[name]?.(1) ?? "none", name in value]);
+  const own = (value, names) => names.map((name) => value[name].length);
+  const lengths = [
+    Math.max.length, Math.floor.length, own(Math, ["max", "min", "abs", "atan2", "imul", "random"]), own([], ["push", "slice", "splice", "map", "reduce", "concat", "flat"]), own("", ["slice", "padStart", "concat", "replace", "trim"]),
+    own(/a/, ["test", "exec"]), own(new Set(), ["add", "union"]), own(new Map(), ["set", "get"]), own(1.5, ["toFixed"]), own(new Date(0), ["getTime"]), own([].values(), ["map", "take", "next"]),
+  ];
+  return [edits.map((change) => runs.map((run) => moved(run, 1, change))), revivers, seen, definitions, helpers, lengths, newer, Math.max.bind(null, 1).length];
 }

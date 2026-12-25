@@ -451,6 +451,7 @@ final class Builtins {
 		'iterator.some'                    => array( 0, PHP_INT_MAX ),
 		'iterator.every'                   => array( 0, PHP_INT_MAX ),
 		'iterator.find'                    => array( 0, PHP_INT_MAX ),
+		'iterator.return'                  => array( 0, PHP_INT_MAX ),
 		'Object.groupBy'                   => array( 2, PHP_INT_MAX ),
 		'Map.groupBy'                      => array( 2, PHP_INT_MAX ),
 		'Object.getOwnPropertyNames'       => array( 1, PHP_INT_MAX ),

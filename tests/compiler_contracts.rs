@@ -4300,7 +4300,8 @@ fn unsupported_native_properties_are_not_fabricated_as_undefined() {
     assert_eq!(
         result,
         json!([
-            ["TypeError", "Unsupported built-in map.getOrInsert"],
+            // Node 22 has no such method, so a page that asks first takes its other way. A call still throws.
+            ["accepted", "undefined"],
             ["TypeError", "Unsupported built-in regex.compile"],
             ["TypeError", "Unsupported built-in map.getOrInsert"],
             ["TypeError", "Unsupported built-in string.bold"],
@@ -5034,8 +5035,47 @@ fn javascript_files_never_pass_unchecked_values_to_typed_code() {
     }
 }
 
-/// A built-in method SpacePress doesn't have throws when a visitor opens the page, so the build finds the call: it
-/// refuses one in a `"use javascript"` file, unless the value may be the app's own object, and warns about the rest.
+/// The importer's stand-in for next/server gives in PHP what it gives in Node, where
+/// packages/create-spacepress/test/import-same.test.mjs compares it with Next.js's own.
+#[test]
+fn a_proxys_response_cookies_answer_in_php_as_in_node() {
+    let project = tempfile::tempdir().unwrap();
+    let import = root().join("packages/create-spacepress");
+    let lib = project.path().join("sp/lib");
+    copy_app(import.join("lib/import/files/next-proxy.js"), lib.join("next-proxy.js")).unwrap();
+    copy_app(import.join("test/import/cookie-orders.mjs"), lib.join("orders.mjs")).unwrap();
+    write_app(
+        lib.join("probe.mjs"),
+        "import { NextResponse } from \"./next-proxy.js\";\nimport { orders, run } from \"./orders.mjs\";\nexport const probe = () => orders(900).map((order) => run(NextResponse, order));\n",
+    )
+    .unwrap();
+    write_app(
+        project.path().join("spacepress.config.ts"),
+        "import { defineConfig, mutation } from \"spacepress\";\nimport { probe as run } from \"./sp/lib/probe.mjs\";\nexport const probe = mutation({}, () => run());\nexport default defineConfig({ name: \"jar\" });\n",
+    )
+    .unwrap();
+    let out = first().arg("build").arg(project.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let node = Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(format!(
+            "import {{ probe }} from {:?}; process.stdout.write(JSON.stringify(probe()));",
+            lib.join("probe.mjs")
+        ))
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    let got = run_probe(&project.path().join("sp/dist/wp-content"), "jar", ANONYMOUS);
+    let (got, expected) = (got.as_array().unwrap(), expected.as_array().unwrap());
+    assert_eq!((got.len(), expected.len()), (900, 900));
+    for (i, (got, expected)) in got.iter().zip(expected).enumerate() {
+        assert_eq!(got, expected, "order {i}");
+    }
+}
+
+/// A built-in method SpacePress doesn't have throws when a visitor opens the page, so the build finds the call. In a
+/// `"use javascript"` file it refuses one that surely runs on a value of JavaScript's own, and warns about the rest.
 #[test]
 fn calls_of_missing_native_methods_are_found_by_the_build() {
     let app = |helper: (&str, &str), read: &str, more: &[(&str, &str)]| {
@@ -5064,27 +5104,17 @@ fn calls_of_missing_native_methods_are_found_by_the_build() {
     };
     for (body, message, help) in [
         (
-            "value.bold()",
-            "`string.bold` isn't supported",
-            "render the text with JSX",
-        ),
-        (
-            "value.list.map((one: any) => one.sup())",
-            "`string.sup` isn't supported",
-            "render the text with JSX",
-        ),
-        (
-            "new Intl.DateTimeFormat(\"en\").formatRange(value, value)",
-            "`intl.formatRange` isn't supported",
-            "supported methods",
-        ),
-        (
             "Reflect.construct(value, [])",
             "`Reflect.construct` isn't supported",
             "supported methods",
         ),
         (
             "\"a\".bold()",
+            "`string.bold` isn't supported",
+            "render the text with JSX",
+        ),
+        (
+            "helper(`${value}`); function helper(text: any) { const all = [1, text.length]; return \"a\".bold() + all; }",
             "`string.bold` isn't supported",
             "render the text with JSX",
         ),
@@ -5098,6 +5128,61 @@ fn calls_of_missing_native_methods_are_found_by_the_build() {
         assert!(d["help"].as_str().unwrap_or("").contains(help), "{body}: {report}");
         assert_eq!(d["location"]["file"], "sp/shout.ts", "{report}");
         assert_eq!(d["location"]["line"], 3, "{report}");
+    }
+    // A check of any kind may stand before a call, and an unknown value may be the app's own object.
+    // Each case is an action of its own, so nothing before it makes its call less sure.
+    let guarded = [
+        (
+            "typeof value.bold === \"function\" ? value.bold() : \"no\"",
+            json!("<b>"),
+        ),
+        ("\"bold\" in Object(value) ? value.bold() : \"no\"", json!("<b>")),
+        ("value.bold?.() ?? \"no\"", json!("<b>")),
+        ("value.bold && value.bold()", json!("<b>")),
+        ("value.big?.() ?? \"no\"", json!("no")),
+        ("new Intl.DateTimeFormat(\"en\").formatRange(value, value)", json!(null)),
+        (
+            "(() => { try { return \"a\".big(); } catch { return \"caught\"; } })()",
+            json!("caught"),
+        ),
+        ("value ? \"kept\" : \"a\".big()", json!("kept")),
+        (
+            "(() => { if (value) return \"kept\"; return Reflect.construct(value, []); })()",
+            json!("kept"),
+        ),
+        ("[1].map((n: any) => n > 1 ? \"a\".big() : \"kept\")[0]", json!("kept")),
+        (
+            "(() => { for (const n of [] as any[]) \"a\".big(n); return \"kept\"; })()",
+            json!("kept"),
+        ),
+        ("value[[\"bo\", \"ld\"].join(\"\")]()", json!("<b>")),
+        (
+            "(() => { const ask = async () => \"a\".big(); return ask().then(() => \"no\", () => \"kept\"); })()",
+            json!("kept"),
+        ),
+        ("stop(value) + \"a\".big()", json!(null)),
+    ];
+    let mut lines = "\"use javascript\";\nconst stop = (value: any) => { if (value) throw new Error(\"stop\"); return \"\"; };\nconst own = (): any => ({ [[\"bo\", \"ld\"].join(\"\")]: () => \"<b>\" });\n".to_string();
+    let mut config = "import { defineConfig, mutation } from \"spacepress\";\nimport * as cases from \"./sp/guarded\";\nexport default defineConfig({ name: \"guarded\" });\n".to_string();
+    for (i, (body, _)) in guarded.iter().enumerate() {
+        lines += &format!("export const case{i} = () => {{ const value: any = own(); return ({body}); }};\n");
+        config += &format!("export const run{i} = mutation({{}}, () => cases.case{i}());\n");
+    }
+    let project = tempfile::tempdir().unwrap();
+    write_app(project.path().join("spacepress.config.ts"), config).unwrap();
+    write_app(project.path().join("sp/guarded.ts"), lines).unwrap();
+    let said = warnings(project.path());
+    let got = run_all_actions(&project.path().join("sp/dist/wp-content"), "guarded", ANONYMOUS);
+    for (i, (body, answer)) in guarded.iter().enumerate() {
+        let at = format!("warning: sp/guarded.ts:{}:", i + 4);
+        assert_eq!(
+            said.iter().any(|line| line.starts_with(&at)),
+            !body.starts_with("value[["),
+            "{body}: {said:?}"
+        );
+        if !answer.is_null() {
+            assert_eq!(&got[format!("run{i}")]["data"], answer, "{body}: {got}");
+        }
     }
     // The app's own methods run. One that shares its name with a missing method is worth a look; `search` isn't missing.
     let own = "\"use javascript\";\nconst index = { search: (word: any) => `own ${word}`, link(word: any) { return `link ${word}`; } };\nconst find = (where: any, word: any) => where.search(word);\nconst open = (where: any, word: any) =>\n  where.link(word);\nexport const probe = (word: any) => [find(index, word), find(\"xab\", word), open(index, word)];\n";

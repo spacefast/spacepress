@@ -82,7 +82,7 @@ final class VerifiedDownload {
 	}
 
 	/** Same single-range semantics as Spacefast. Ignore malformed or multipart ranges. */
-	private static function range( string $value, int $size ): array|false|null {
+	public static function range( string $value, int $size ): array|false|null {
 		if ( ! preg_match( '/^bytes=([0-9]*)-([0-9]*)$/iD', trim( $value ), $parts ) || ( '' === $parts[1] && '' === $parts[2] ) ) {
 			return null;
 		}

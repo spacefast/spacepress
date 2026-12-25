@@ -1411,6 +1411,14 @@ export const posts = collection({ title: f.text(), sku: f.text().max(40).unique(
         let request = serde_json::json!({"project":"/example", "files":mixed, "planFrontend":true});
         let plan: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
         assert_eq!(plan["pageImports"]["configured"], true);
+        let mut islands = files.clone();
+        islands["sp/components/Bar.tsx"] =
+            "\"use client\"; export const islandRuntime = \"react\"; export function Bar() { return <p>Bar</p>; }"
+                .into();
+        islands["sp/app/layout.tsx"] = r#"import type { ReactNode } from "spacepress/app"; import { Bar } from "../components/Bar"; export default function Layout({ children }: { children: ReactNode }) { return <div><Bar />{children}</div>; }"#.into();
+        let request = serde_json::json!({"project":"/example", "files":islands, "planFrontend":true});
+        let layout: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
+        assert_eq!(layout["pageImports"]["islands"][0]["usedBy"], "layouts", "{layout}");
         assert_eq!(
             plan["pageImports"]["entries"],
             serde_json::json!({"main":"browser/index.ts", (name):source})

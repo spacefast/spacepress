@@ -600,6 +600,9 @@ pub struct ReactIslandInput {
     pub is_block: bool,
     pub block_name: Option<String>,
     pub ssr_cases: Vec<ReactIslandSsrCase>,
+    /// Whether `pages` (or their blocks), `layouts` or `both` render it. When a link shows another page, the
+    /// browser keeps a layout's island and starts a page's one again.
+    pub used_by: &'static str,
 }
 
 fn json_number(n: f64) -> Option<serde_json::Value> {
@@ -847,6 +850,24 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     })
 }
 
+/// The React islands these server modules import, also through other server modules. What an island's own
+/// file imports is part of that island.
+fn islands_from(program: &Program, from: impl Iterator<Item = usize>) -> std::collections::HashSet<usize> {
+    let mut imports: HashMap<usize, Vec<usize>> = HashMap::new();
+    for ((module, _), target) in &program.resolved {
+        imports.entry(*module).or_default().push(*target);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut next: Vec<usize> = from.collect();
+    while let Some(id) = next.pop() {
+        if seen.insert(id) && !program.modules[id].react_island {
+            next.extend(imports.get(&id).into_iter().flatten());
+        }
+    }
+    seen.retain(|id| program.modules[*id].react_island);
+    seen
+}
+
 fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
     let has_react_islands = program.modules.iter().any(|m| m.react_island);
     if !has_react_islands {
@@ -863,6 +884,10 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
     let app_name = extract_app_name(program, &default_name);
     let tags = crate::content_blocks::page_tags(program);
     let components: std::collections::HashSet<usize> = program.components.iter().map(|(_, id)| *id).collect();
+    let is_layout = |file: &str| Path::new(file).file_name().is_some_and(|name| name == "layout.tsx");
+    let (layouts, pages): (Vec<_>, Vec<_>) = program.app_files.iter().partition(|(file, _)| is_layout(file));
+    let in_layouts = islands_from(program, layouts.into_iter().map(|(_, id)| *id));
+    let in_pages = islands_from(program, pages.into_iter().map(|(_, id)| *id));
     let mut inputs = Vec::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
@@ -991,6 +1016,14 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
                 is_block,
                 block_name,
                 ssr_cases: Vec::new(),
+                used_by: match (
+                    in_layouts.contains(&module.id),
+                    is_block || in_pages.contains(&module.id),
+                ) {
+                    (true, true) => "both",
+                    (true, false) => "layouts",
+                    _ => "pages",
+                },
             });
         }
     }

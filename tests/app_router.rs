@@ -6307,6 +6307,25 @@ fn react_islands_survive_navigation() {
         serde_json::json!({
             "kept": "total 1", "pushed": "#label", "document": "first document", "api": { "hello": "file" },
             "alone": "kept", "items": ["two", "three", "four"], "colors": ["rgb(1, 2, 3)", "rgb(1, 2, 3)"], "drawn": ["kept", 1], "slow": "/words/", "gets": [204, 200],
+            "start": [
+                [
+                    "shared 1, bar 3, kept 1, own 3, item 3, same 5, mine 3, Words 3, inner 3",
+                    "shared 3, bar 5, kept 3, own 5, item 5, same 7, mine 5, Words 3, inner 5"
+                ],
+                [
+                    "shared 3, bar 5, kept 3, own 10, item 10, same 5, mine 10, Words 10, inner 10",
+                    "shared 5, bar 7, kept 5, own 12, item 12, same 7, mine 12, Words 10, inner 12"
+                ],
+                [
+                    "shared 5, bar 7, kept 5, own 3, item 3, same 5, mine 3, Words 3, inner 3",
+                    "shared 7, bar 9, kept 7, own 5, item 5, same 7, mine 5, Words 3, inner 5"
+                ],
+                [
+                    "shared 7, bar 9, kept 7, own 10, item 10, same 5, mine 10, Words 10, inner 10",
+                    "shared 9, bar 11, kept 9, own 12, item 12, same 7, mine 12, Words 10, inner 12"
+                ]
+            ],
+            "startKept": ["kept", 9, 0],
             "/about/": [200, false], "/home/about/": [200, true], "errors": []
         })
     );

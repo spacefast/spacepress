@@ -587,14 +587,14 @@ const componentImport = (island, specifier) => island.isDefault
 function reactIslandHydratorSource(island, importSpecifier) {
   return `import { register } from "./${reactRootsFile}";
 ${componentImport(island, importSpecifier)}
-register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island.loading ?? 'eager')});
+register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island.loading ?? 'eager')}, ${JSON.stringify(island.usedBy ?? 'both')});
 `;
 }
 
 // Every entry in a build shares one observer, including when a router region reuses
 // the same element for a different island.
 const reactRootsSource = `import { Component, createElement, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
 const components = new Map();
@@ -602,6 +602,8 @@ const roots = new WeakMap();
 const waiting = new Set();
 // Islands that came with a navigation rather than with the document.
 const arrived = new WeakSet();
+// Elements React has drawn in before.
+const drawn = new WeakSet();
 const selector = "[data-sp-react-island]";
 
 const none = [];
@@ -776,20 +778,70 @@ function expected(at) {
   return Date.now() - since.get(at) < WAIT;
 }
 
+// How many times WordPress's router has shown a page at another path. Its own state says so, for a link and for
+// Back alike. An address that an island adds itself, or a \`<Live>\` swap, isn't another page.
+let page = 0;
+let shown;
+async function watchRouter() {
+  if (!document.getElementById("spacepress-router-js-module")) return;
+  const name = "@wordpress/interactivity";
+  const { store, watch } = await import(/* @vite-ignore */ name);
+  const { state } = store("core/router");
+  watch(() => {
+    if (!state.url) return;
+    const path = new URL(state.url, location.href).pathname.replace(/(.)\\/$/, "$1");
+    const moved = shown !== undefined && shown !== path && !globalThis[Symbol.for("sp/forms")]?.living;
+    shown = path;
+    if (!moved) return;
+    page++;
+    // The router draws in a moment. An island with the same props has no change to observe then.
+    setTimeout(() => { for (const el of document.querySelectorAll(selector)) if (roots.get(el)?.root) update(el); });
+  });
+}
+
+// The router keeps an island's element for the same component on the next page. There it starts again, as it
+// would after a load. One that only layouts use goes on, and one that both use goes on with the same props.
+// The router also writes the next page's text into HTML that came from the server. React, which knows only
+// what it drew itself, would leave that text and act on its own state, so other props always start that again.
+function startsAgain(el, state) {
+  const { spProps, spSsr } = el.dataset;
+  const changed = state.props !== spProps;
+  if (changed && (spSsr === "1" || state.ssr === "1")) return true;
+  const { usedBy } = state.island;
+  return usedBy !== "layouts" && (changed || usedBy === "pages") && state.page !== page;
+}
+
+// Takes React out of an element the router keeps. The server's children stay for what comes next. React has
+// drawn here, so what is left isn't the server's HTML for it to adopt.
+function leave(el, state) {
+  const slot = el.querySelector(":scope > sp-slot") ?? findOwnSlot(el);
+  // The router may have removed what React is about to remove.
+  el.removeChild = (node) => node.parentNode === el ? Node.prototype.removeChild.call(el, node) : node;
+  state.root.unmount();
+  delete el.removeChild;
+  state.root = undefined;
+  drawn.add(el);
+  // An island in another one is a portal, which React empties itself, a moment later.
+  if (!state.host) el.replaceChildren(...(slot ? [slot] : []));
+}
+
 function render(el, state) {
+  const { spProps, spHasChildren, spSsr } = el.dataset;
+  const again = Boolean(state.root) && startsAgain(el, state);
+  if (again) leave(el, state);
   if (!state.root) {
     if (!readable(el)) { waiting.add(el); return; }
     const host = findHost(el);
     if (host === undefined) { waiting.add(el); return; }
     waiting.delete(el);
     state.host = host;
+    state.page = page;
   }
-  const { spProps, spHasChildren, spSsr } = el.dataset;
   // The router can add new server children beside a retained React root,
   // even when the props are unchanged. Only React decides where they appear.
   const incoming = spHasChildren === "1" && spSsr !== "1" && el.querySelector(":scope > sp-slot");
   // The router removed the comments, and React can't adopt a Suspense boundary's HTML without them.
-  const adopt = !state.root && spSsr === "1" && !state.host && (el.dataset.spComments !== "1" || hasComment(el));
+  const adopt = !state.root && spSsr === "1" && !state.host && !drawn.has(el) && (el.dataset.spComments !== "1" || hasComment(el));
   if (!incoming && state.root && state.props === spProps && state.children === spHasChildren) return;
   const props = spProps ? JSON.parse(spProps) : {};
   if (spHasChildren === "1") {
@@ -812,8 +864,10 @@ function render(el, state) {
     state.root = hydrateRoot(el, tree);
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
-    state.root.render(tree);
+    // At once, so an emptied island is never shown.
+    if (again && !state.host) flushSync(() => state.root.render(tree)); else state.root.render(tree);
   }
+  state.ssr = spSsr;
   state.props = spProps;
   state.children = spHasChildren;
   el.dataset.spHydrated = "1";
@@ -871,7 +925,7 @@ function update(el) {
     }
     roots.delete(el);
     current.cancel?.();
-    current.root?.unmount();
+    if (current.root) leave(el, current);
     delete el.dataset.spScheduled;
     delete el.dataset.spHydrated;
   }
@@ -918,14 +972,14 @@ function observe() {
   });
 }
 
-export function register(namespace, component, loading) {
+export function register(namespace, component, loading, usedBy) {
   if (typeof document === "undefined") return;
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => register(namespace, component, loading), { once: true });
+    document.addEventListener("DOMContentLoaded", () => register(namespace, component, loading, usedBy), { once: true });
     return;
   }
-  if (components.size === 0) { observe(); whenRead(); }
-  components.set(namespace, { component, loading });
+  if (components.size === 0) { observe(); whenRead(); watchRouter().catch(() => {}); }
+  components.set(namespace, { component, loading, usedBy });
   for (const el of document.querySelectorAll(selector)) {
     if (el.dataset.spReactIsland === namespace) update(el);
   }

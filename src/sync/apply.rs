@@ -3088,7 +3088,7 @@ mod tests {
         }
         let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
         assert_eq!(read("app/page.tsx"), page);
-        assert_eq!(read("app/b/page.tsx"), page.replace("/a", "/b"));
+        assert_eq!(read("app/b/page.tsx"), page.replace("\"/a\"", "\"/b\""));
         assert_eq!(std::fs::read_dir(project.join(".sp/conflicts")).unwrap().count(), 1);
     }
 

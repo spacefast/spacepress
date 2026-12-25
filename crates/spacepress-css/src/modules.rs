@@ -139,6 +139,11 @@ impl<F: FnMut(Name, &str) -> Option<String>> Walk<F> {
                         *name = renamed.into();
                     }
                 }
+                TokenOrValue::DashedIdent(name) => {
+                    if let Some(renamed) = (self.rename)(Name::Animation, &name.0) {
+                        *token = TokenOrValue::Token(Token::Ident(renamed.into()));
+                    }
+                }
                 // `end` in it is no name.
                 TokenOrValue::Function(function) if function.name.0.eq_ignore_ascii_case("steps") => {}
                 TokenOrValue::Function(function) => self.tokens(&mut function.arguments, shorthand),
@@ -253,18 +258,17 @@ pub(crate) fn locals(sheet: &mut StyleSheet<'static>, module: bool) -> Locals {
     let mut printed: HashMap<&str, (usize, String)> = HashMap::new();
     for rule in &sheet.rules.0 {
         let CssRule::Keyframes(rule) = rule else { continue };
-        let name = match &rule.name {
-            KeyframesName::Ident(ident) => &*ident.0,
-            KeyframesName::Custom(string) => string,
-        };
-        let (count, css) = printed.entry(name).or_default();
+        let (count, css) = printed.entry(keyframes_name(&rule.name)).or_default();
         *count += 1;
         *css += &rule.to_css_string(PrinterOptions::default()).unwrap_or_default();
     }
+    let mut always = HashSet::new();
+    unconditional_keyframes(&sheet.rules.0, &mut always);
     let keyframes = keyframes.into_iter().map(|(name, count)| {
         let css = printed.remove(&*name).filter(|(top, _)| *top == count);
         Keyframes {
             css: css.map(|(_, css)| css),
+            always: always.contains(&*name),
             name,
         }
     });
@@ -272,6 +276,26 @@ pub(crate) fn locals(sheet: &mut StyleSheet<'static>, module: bool) -> Locals {
         keyframes: keyframes.collect(),
         classes,
         animations,
+    }
+}
+
+fn keyframes_name<'a>(name: &'a KeyframesName<'_>) -> &'a str {
+    match name {
+        KeyframesName::Ident(ident) => &ident.0,
+        KeyframesName::Custom(string) => string,
+    }
+}
+
+/// The names with a rule outside every condition. A layer is no condition.
+fn unconditional_keyframes<'a>(rules: &'a [CssRule<'static>], names: &mut HashSet<&'a str>) {
+    for rule in rules {
+        match rule {
+            CssRule::Keyframes(rule) => {
+                names.insert(keyframes_name(&rule.name));
+            }
+            CssRule::LayerBlock(layer) => unconditional_keyframes(&layer.rules.0, names),
+            _ => {}
+        }
     }
 }
 

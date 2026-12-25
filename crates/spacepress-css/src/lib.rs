@@ -83,6 +83,8 @@ pub struct Keyframes {
     /// The rules as printed, to tell whether two stylesheets define the same animation. None when a
     /// condition around one decides if it applies.
     pub css: Option<String>,
+    /// Whether one of them stands outside every condition.
+    pub always: bool,
 }
 
 /// A bundled stylesheet.
@@ -97,7 +99,8 @@ pub struct Stylesheet {
     /// Names a custom property uses, like `fade` in `--enter: fade 1s`. Whoever reads the property
     /// may mean an animation, so a `@keyframes` rule with such a name should keep it.
     pub pinned: Vec<String>,
-    /// Names it may use for an animation, in a declaration or a custom property, and doesn't define.
+    /// Names it may use for an animation, in a declaration or a custom property, and doesn't define outside
+    /// every condition.
     pub borrowed: HashSet<String>,
     /// A CSS module's `composes` declarations.
     pub composes: Vec<Composition>,

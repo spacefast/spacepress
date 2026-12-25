@@ -114,13 +114,16 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
     } else {
         Vec::new()
     };
-    let (pinned, defined): (Vec<_>, Vec<_>) = keyframes
+    let pinned = keyframes
         .iter()
         .map(|keyframes| keyframes.name.clone())
-        .partition(|name| mentioned.contains(name));
+        .filter(|name| mentioned.contains(name))
+        .collect();
     let mut borrowed = mentioned;
     borrowed.extend(animations);
-    borrowed.retain(|name| !pinned.contains(name) && !defined.contains(name));
+    for keyframes in keyframes.iter().filter(|keyframes| keyframes.always) {
+        borrowed.remove(&keyframes.name);
+    }
     for composition in composes.iter().filter(|composition| composition.from == From::Module) {
         if let Some(name) = composition.names.iter().find(|name| !classes.contains(*name)) {
             return Err(H::refuse(Refusal {

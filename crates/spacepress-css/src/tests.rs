@@ -667,6 +667,10 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
     assert!(out.contains("x_reverse)"), "{out}");
     let (_, out) = scoped("@keyframes end { to { top: 0 } } .a { animation: fade var(--time) steps(4, end) }");
     assert!(out.contains("@keyframes x_end{") && !out.contains("x_end)"), "{out}");
+    let (_, out) = scoped(
+        "@keyframes --fade { to { top: 0 } } .a { animation: --fade var(--time) } .b { animation-name: var(--name, --fade) }",
+    );
+    assert_eq!(out.matches("x_--fade").count(), 3, "{out}");
     let (_, sheet) = read(
         &[(
             "a.css",

@@ -951,6 +951,8 @@ function render(el, state) {
     }
     props.children = state.slot;
   } else {
+    // The server has cleared them, so they don't come back later.
+    slots.delete(el);
     state.slot = undefined;
   }
   const tree = createElement(state.island.component, props);

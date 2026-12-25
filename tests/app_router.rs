@@ -10187,7 +10187,7 @@ export default async function proxy(request: RouteRequest): Promise<ProxyResult>
   if (url.pathname === "/moved") return { rewrite: "/open/" + url.search };
   if (url.pathname === "/share") return { rewrite: "/open/?a=" + (url.searchParams.has("__") || request.url.includes("sfl_") || request.query.has("__")) };
   if (url.pathname === "/astray") return { rewrite: "/x/../members/" };
-  const closed = url.pathname.startsWith("/members") || url.pathname.startsWith("/plan");
+  const closed = url.pathname.startsWith("/members") || url.pathname.startsWith("/plan") || /^\/inner\/notes\/?$/.test(url.pathname);
   if (closed && request.headers["x-vip"] !== "1" && url.searchParams.get("token") !== "s3cret") return new Response("no", { status: 403 });
   return null;
 }
@@ -10207,6 +10207,10 @@ export default function Page({ search }: { search: { token: string | null; a: st
             (
                 "sp/app/members/page.tsx",
                 "export default function Page() { return <p>hushed members</p>; }",
+            ),
+            (
+                "sp/app/inner/notes/page.tsx",
+                r#"import { Live } from "spacepress/app"; export default function Page() { return <Live id="list"><b>hushed notes</b></Live>; }"#,
             ),
             (
                 "sp/app/members/notes/page.tsx",
@@ -10285,6 +10289,11 @@ export default function Page({ search }: { search: { token: string | null; a: st
             "/members/%252e/notes",
             "/members%5Cnotes",
             "/members/notes%3Fa=1",
+            "/inner/notes",
+            "/inner//notes",
+            "/inner///notes",
+            "/inner/./notes",
+            "/inner/%256Eotes",
         ] {
             expect(
                 get(&format!("{door}region=list&url={page}"), ours, ""),

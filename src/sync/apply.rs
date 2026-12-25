@@ -1225,6 +1225,13 @@ impl Types {
         if same && self.since.is_some_and(|since| since.elapsed() < self.kept) {
             // An edit that the earlier pass didn't get to has the whole time.
             (self.started, self.checks) = (None, 0);
+            // It is judged without the refused ones, because those are not written.
+            self.planned.retain(|(file, text)| {
+                !self
+                    .refused
+                    .iter()
+                    .any(|(path, source, _)| path == file && source == text)
+            });
             return;
         }
         *self = Types {
@@ -1288,7 +1295,7 @@ impl Types {
                 );
                 self.refused
                     .extend(edits.into_iter().map(|(path, text)| (path, text, reason.clone())));
-                self.refused.extend(suspects);
+                self.judge_each(project, suspects);
                 return;
             };
             let Some((_, first)) = errors.first() else { break None };
@@ -1332,13 +1339,15 @@ impl Types {
         self.accepted.extend(edits);
     }
 
-    /// The edit of another file can have caused the error in one of these. One that there is no time to
-    /// check again is refused with that error.
+    /// The edit of another file can have caused the error in one of these. One that can't be
+    /// checked again within the limits is refused with that error, and told so.
     fn judge_each(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
         for (path, text, error) in suspects {
             let edits = vec![(path.clone(), text.clone())];
             let error = match self.added(project, &edits) {
-                Err(Late) => error,
+                Err(Late) => {
+                    format!("{error}\nThis edit was not checked alone, so another edit can be the cause.")
+                }
                 Ok(errors) => {
                     let own = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
                     let Some((_, error)) = own.or(errors.first()) else {
@@ -2926,7 +2935,25 @@ mod tests {
         for (path, text) in [&edits[3], &edits[2]] {
             let error = types.error(project, path, text).unwrap();
             assert!(error.contains(path.file_name().unwrap().to_str().unwrap()), "{error}");
+            assert!(error.contains("not checked alone"), "{error}");
         }
+        // Here none is left to check the edit that causes the error in the other one's file.
+        let mut types = Types {
+            checks: CHECKS - 2,
+            ..Types::default()
+        };
+        let both = [edit(&word, "New", "Sale"), edit(&same, "SAME:", "/* more */ SAME:")];
+        for (path, text) in &both {
+            types.plan(path, text);
+        }
+        let [cause, suspect] = both
+            .each_ref()
+            .map(|(path, text)| types.error(project, path, text).unwrap());
+        assert!(cause.contains("could not be type-checked"), "{cause}");
+        assert!(
+            suspect.contains("same.ts") && suspect.contains("not checked alone"),
+            "{suspect}"
+        );
         // Once the time is up, nothing more is accepted. What was checked before stays.
         let mut types = Types::default();
         assert_eq!(types.error(project, &free, &edits[0].1), None);
@@ -3018,9 +3045,25 @@ mod tests {
         assert!(first.0);
         // Sync writes to `.sp` on every pass.
         write(".sp/conflicts/page-1.json", "{}");
-        types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);
+        (types.started, types.checks) = (Instant::now().checked_sub(CHECK_LIMIT * 2), CHECKS);
         assert_eq!(pass(types, &[&bad]), first, "nothing changed");
-        assert!(types.started.is_none(), "another edit has the whole time");
+        assert_eq!(
+            (types.started, types.checks),
+            (None, 0),
+            "another edit has the whole time"
+        );
+        // Only an edit that the earlier pass didn't get to is judged again.
+        let mut unfinished = Types::default();
+        for _ in 0..2 {
+            unfinished.planned.clear();
+            unfinished.plan(&file, &bad);
+            unfinished.plan(&file, &good);
+            unfinished.begin(project, &project.join("sp"));
+            if unfinished.refused.is_empty() {
+                assert!(unfinished.error(project, &file, &bad).is_some());
+            }
+        }
+        assert_eq!(unfinished.planned, [(file.clone(), good.clone())]);
 
         // A second record of the same file is another edit, with a time limit of its own.
         types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);

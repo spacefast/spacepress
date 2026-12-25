@@ -230,7 +230,7 @@ async function pages({ islands, pages: list, sitemaps }) {
       if (island !== undefined) {
         const { children, ...given } = it.props;
         const plain = ['string', 'number', 'boolean'].includes(typeof children);
-        out.found.push({ island, props: JSON.parse(JSON.stringify(plain ? { ...given, children } : given)), hasChildren: !plain && children !== undefined && children !== null, path: at });
+        out.found.push({ island, props: JSON.parse(JSON.stringify(plain ? { ...given, children } : given)), hasChildren: !plain && children !== undefined && children !== null, path: at, page: at === undefined ? nameOf(page) : undefined });
         await show(children);
       } else if (typeof it.type === 'function') await show(it.type(it.props));
       else await show(it.props.children);

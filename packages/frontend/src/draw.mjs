@@ -163,6 +163,7 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
   /** The first drawing for each island's props. One that never asked for its address is the same on every page. */
   const firsts = new Map();
   const seen = new Set();
+  const why = new Map();
   /** Answers the links of these cases' HTML. */
   const drawAll = async (cases) => {
     const fresh = cases.filter(({ island, key, path: at }) => { const id = `${island.namespace}#${key}@${at}`; return !seen.has(id) && seen.add(id); });
@@ -179,7 +180,7 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
     for (const [i, one] of fresh.entries()) {
       const { html: text, error, read, unloaded: broken } = made[i];
       // Drawn from a component alone, without a page to say where it is.
-      if (read && one.path === undefined) continue;
+      if (read && one.path === undefined) { if (one.page) why.set(one.page, 'they read the address, which can be any'); continue; }
       if (error) { if (broken) unloaded(one.island, error); else say(`${one.island.source}: ${one.island.exportName}`, one.path, error); }
       if (text === undefined) continue;
       const key = read ? `${one.key}@${one.path}` : one.key;
@@ -191,7 +192,6 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
     return links;
   };
 
-  const why = new Map();
   let runs;
   try {
     let links = await drawAll(islands.flatMap((island) => (island.ssrCases ?? []).map((one) => ({ island, props: one.props ?? {}, hasChildren: one.hasChildren, key: one.key }))));

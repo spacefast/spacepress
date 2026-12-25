@@ -587,7 +587,8 @@ test('an address the build doesn\'t know, or can\'t draw, gets nothing made for 
   const drawn = (name) => Object.entries(made[`live/${name}`].ssr).map(([key, html]) => [key.split('@')[1], html]).sort();
   assert.deepEqual(drawn('Lock'), [['/docs/one', '<b>Free</b>'], ['/docs/two', '<b>Free</b>']]);
   assert.deepEqual(drawn('Fails'), [['/docs/two', '<b>Shown</b>']]);
-  assert.deepEqual(said, ['sp/components/Fails.tsx: Fails isn\'t in the page\'s first HTML on /docs/one, because it can\'t be drawn during the build (not here). The browser draws it.']);
+  assert.deepEqual(said, ['sp/components/Fails.tsx: Fails isn\'t in the page\'s first HTML on /docs/one, because it can\'t be drawn during the build (not here). The browser draws it.',
+    'The page for a missing address: some browser components aren\'t in the first HTML, because they read the address, which can be any. The browser draws them.']);
 });
 
 test('an error beside a drawing never ends the build, and one that stops it names the file', async (t) => {

@@ -35,6 +35,8 @@ export interface ReactIslandInput {
   loading?: string | null;
   isBlock: boolean;
   blockName?: string | null;
+  /** What renders it. The next page keeps a layout's island and starts a page's again. */
+  usedBy?: "pages" | "layouts" | "both";
   ssrCases?: ReactIslandSsrCase[];
 }
 

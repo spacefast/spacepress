@@ -3,7 +3,8 @@
 
 use crate::diag::{self, Diag, Result, Span};
 use crate::ir::{
-    ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt, StmtChild,
+    ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, ImportName, Module, Pat, Prop, PropKey, Stmt,
+    StmtChild,
 };
 use crate::lower::Lowerer;
 use oxc_allocator::Allocator;
@@ -596,6 +597,9 @@ pub struct ReactIslandInput {
     pub is_block: bool,
     pub block_name: Option<String>,
     pub ssr_cases: Vec<ReactIslandSsrCase>,
+    /// Whether `pages` (or their blocks), `layouts` or `both` render it. When a link shows another page, the
+    /// browser keeps a layout's island and starts a page's one again.
+    pub used_by: &'static str,
 }
 
 fn json_number(n: f64) -> Option<serde_json::Value> {
@@ -794,9 +798,9 @@ fn collect_static_island_calls(
                         continue;
                     }
                     let export_key = match &spec.imported {
-                        crate::ir::ImportName::Named(n) => n.clone(),
-                        crate::ir::ImportName::Default => "default".to_string(),
-                        crate::ir::ImportName::Namespace => continue,
+                        ImportName::Named(n) => n.clone(),
+                        ImportName::Default => "default".to_string(),
+                        ImportName::Namespace => continue,
                     };
                     if let Some(ns) = targets.get(&(target_id, export_key)) {
                         local_to_ns.insert(spec.local.clone(), ns.clone());
@@ -843,6 +847,183 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     })
 }
 
+/// The React islands that modules of the server render, each as its module and export. What an island's own
+/// file imports is part of that island.
+struct RenderedIslands<'a> {
+    program: &'a Program,
+    /// The modules whose own code was read, and those whose every export was.
+    read: std::collections::HashSet<(usize, bool)>,
+    /// The exports that were followed, and whether the module has them.
+    names: HashMap<(usize, String), bool>,
+    islands: std::collections::HashSet<(usize, String)>,
+}
+
+impl<'a> RenderedIslands<'a> {
+    fn of(program: &'a Program, files: impl Iterator<Item = usize>) -> std::collections::HashSet<(usize, String)> {
+        let mut found = Self {
+            program,
+            read: Default::default(),
+            names: HashMap::new(),
+            islands: Default::default(),
+        };
+        for id in files {
+            found.code(id);
+            found.every_export(id);
+        }
+        found.islands
+    }
+
+    fn target(&self, id: usize, source: &str) -> Option<usize> {
+        self.program.resolved.get(&(id, source.to_string())).copied()
+    }
+
+    /// The names a module's own code imports.
+    fn code(&mut self, id: usize) {
+        if !self.read.insert((id, false)) {
+            return;
+        }
+        for stmt in &self.program.modules[id].body {
+            if let Stmt::Import {
+                source,
+                specs,
+                type_only: false,
+                ..
+            } = stmt
+            {
+                for spec in specs.iter().filter(|spec| !spec.type_only) {
+                    self.import(id, source, &spec.imported);
+                }
+            }
+        }
+    }
+
+    fn import(&mut self, id: usize, source: &str, name: &ImportName) {
+        let Some(target) = self.target(id, source) else { return };
+        match name {
+            ImportName::Named(name) => _ = self.export(target, name),
+            ImportName::Default => _ = self.export(target, "default"),
+            ImportName::Namespace => self.every_export(target),
+        }
+    }
+
+    fn every_export(&mut self, id: usize) {
+        if !self.read.insert((id, true)) {
+            return;
+        }
+        for name in self.export_names(id, &mut Default::default()) {
+            self.export(id, &name);
+        }
+    }
+
+    /// What a namespace import of the module has. `export *` passes on no default export.
+    fn export_names(
+        &self,
+        id: usize,
+        seen: &mut std::collections::HashSet<usize>,
+    ) -> std::collections::HashSet<String> {
+        if !seen.insert(id) {
+            return Default::default();
+        }
+        let body = &self.program.modules[id].body;
+        let mut names: std::collections::HashSet<String> = crate::eval::own_exports(body).into_iter().collect();
+        for stmt in body {
+            if let Stmt::ExportAll {
+                from, exported: None, ..
+            } = stmt
+                && let Some(target) = self.target(id, from)
+            {
+                names.extend(
+                    self.export_names(target, seen)
+                        .into_iter()
+                        .filter(|name| name != "default"),
+                );
+            }
+        }
+        names
+    }
+
+    /// Follows one export to the module that declares it, so a file that only passes components on doesn't
+    /// make each of them part of every page that imports one.
+    fn export(&mut self, id: usize, name: &str) -> bool {
+        let key = (id, name.to_string());
+        if let Some(&known) = self.names.get(&key) {
+            return known;
+        }
+        self.names.insert(key.clone(), false);
+        let module = &self.program.modules[id];
+        let found = if module.react_island {
+            let own = crate::eval::own_exports(&module.body).contains(name);
+            if own {
+                self.islands.insert(key.clone());
+            }
+            own
+        } else {
+            self.passed_on(id, &module.body, name)
+        };
+        self.names.insert(key, found);
+        found
+    }
+
+    /// What a name in the module stands for: an import, or code of the module itself.
+    fn local(&mut self, id: usize, body: &[Stmt], name: &str) {
+        let imported = body.iter().find_map(|stmt| match stmt {
+            Stmt::Import { source, specs, .. } => {
+                let spec = specs.iter().find(|spec| spec.local == name)?;
+                Some((source, &spec.imported))
+            }
+            _ => None,
+        });
+        match imported {
+            Some((source, imported)) => self.import(id, source, imported),
+            None => self.code(id),
+        }
+    }
+
+    fn passed_on(&mut self, id: usize, body: &[Stmt], name: &str) -> bool {
+        for stmt in body {
+            match stmt {
+                Stmt::Exported(inner) if crate::eval::exported_bindings(inner).iter().any(|(n, _)| *n == name) => {
+                    self.code(id);
+                    return true;
+                }
+                Stmt::ExportDefault(value) if name == "default" => {
+                    match &value.kind {
+                        ExprKind::Ident(local) => self.local(id, body, local),
+                        _ => self.code(id),
+                    }
+                    return true;
+                }
+                Stmt::ExportNames { names, from, .. } => {
+                    let Some((local, _)) = names.iter().find(|(_, exported)| exported == name) else {
+                        continue;
+                    };
+                    match from {
+                        Some(source) => self.import(id, source, &ImportName::Named(local.clone())),
+                        None => self.local(id, body, local),
+                    }
+                    return true;
+                }
+                Stmt::ExportAll {
+                    from,
+                    exported: Some(exported),
+                    ..
+                } if exported == name => {
+                    self.import(id, from, &ImportName::Namespace);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        name != "default"
+            && body.iter().any(|stmt| match stmt {
+                Stmt::ExportAll {
+                    from, exported: None, ..
+                } => self.target(id, from).is_some_and(|target| self.export(target, name)),
+                _ => false,
+            })
+    }
+}
+
 fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
     let has_react_islands = program.modules.iter().any(|m| m.react_island);
     if !has_react_islands {
@@ -859,7 +1040,14 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
     let app_name = extract_app_name(program, &default_name);
     let tags = crate::content_blocks::page_tags(program);
     let components: std::collections::HashSet<usize> = program.components.iter().map(|(_, id)| *id).collect();
+    let is_layout = |file: &str| Path::new(file).file_name().is_some_and(|name| name == "layout.tsx");
+    let (layouts, pages): (Vec<_>, Vec<_>) = program.app_files.iter().partition(|(file, _)| is_layout(file));
+    let in_layouts = RenderedIslands::of(program, layouts.into_iter().map(|(_, id)| *id));
+    let in_pages = RenderedIslands::of(program, pages.into_iter().map(|(_, id)| *id));
     let mut inputs = Vec::new();
+    // Whether layouts and pages render a namespace. The browser has one component for each, also when a file
+    // exports it by name and as its default.
+    let mut users: HashMap<String, (bool, bool)> = HashMap::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
 
@@ -977,6 +1165,10 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
             if ssr_enabled {
                 targets.insert((module.id, export_key.clone()), namespace.clone());
             }
+            let export = (module.id, export_key.clone());
+            let (layouts, pages) = users.entry(namespace.clone()).or_default();
+            *layouts |= in_layouts.contains(&export);
+            *pages |= is_block || in_pages.contains(&export);
             inputs.push(ReactIslandInput {
                 id,
                 namespace,
@@ -987,6 +1179,7 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
                 is_block,
                 block_name,
                 ssr_cases: Vec::new(),
+                used_by: "pages",
             });
         }
     }
@@ -997,6 +1190,11 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
         if let Some(cases) = static_calls.remove(&input.namespace) {
             input.ssr_cases = cases;
         }
+        input.used_by = match users[&input.namespace] {
+            (true, true) => "both",
+            (true, false) => "layouts",
+            _ => "pages",
+        };
     }
 
     Ok(inputs)
@@ -2635,7 +2833,7 @@ fn import_source_with_kind(s: &Stmt, react_island: bool) -> Option<(String, Span
                 && !specs.is_empty()
                 && specs
                     .iter()
-                    .all(|s| s.type_only || matches!(&s.imported, crate::ir::ImportName::Named(name) if name == "Link"))
+                    .all(|s| s.type_only || matches!(&s.imported, ImportName::Named(name) if name == "Link"))
             {
                 return None;
             }

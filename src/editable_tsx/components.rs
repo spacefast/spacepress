@@ -408,7 +408,7 @@ impl Walk {
     fn data(&mut self, prefix: &str, name: &str, expr: &a::Expression<'_>) {
         match expr.get_inner_expression() {
             a::Expression::ArrayExpression(array) => {
-                if let Some(mut list) = extract_literal_array(name, expr)
+                if let Some(mut list) = extract_literal_array(name, expr, |key| data_kind(key).is_some())
                     && list.assign_data_kinds()
                 {
                     let key = self.fields.alloc_key(prefix);

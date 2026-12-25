@@ -207,9 +207,9 @@ test('work on pages in the visual editor', { concurrency: true }, async (t) => {
       await expect(outline.locator('ul ul').getByRole('button')).toHaveText(['Header', 'First', 'A marsh', 'Only text here', 'Footer']);
       await outline.getByRole('button', { name: 'Crew' }).click();
       await page.waitForURL(/sp_tsx_page/);
-      await expect(outline.locator('ul ul').getByRole('button')).toHaveText(['Header', 'The crew', 'Ida Holm', 'Piet Vos', 'Noor Bakker', 'Footer'], { timeout: 40000 });
+      await expect(outline.locator('ul ul').getByRole('button')).toHaveText(['Header', 'The crew', 'Ida Holm', 'Piet Vos', 'Noor Bakker', 'The boat home', 'Footer'], { timeout: 40000 });
       // The list beside the page names them once and tells them apart.
-      await expect(settings.getByRole('list', { name: 'Page sections' }).getByRole('button')).toHaveText(['The crewThey live on the island all summer.', 'Ida HolmCounts the nests', 'Piet VosRuns the ferry', 'Noor BakkerCooks the supper']);
+      await expect(settings.getByRole('list', { name: 'Page sections' }).getByRole('button')).toHaveText(['The crewThey live on the island all summer.', 'Ida HolmCounts the nests', 'Piet VosRuns the ferry', 'Noor BakkerCooks the supper', 'The boat homeThe last boat leaves at ten.']);
       await canvas.locator('h3').nth(1).click();
       await expect(settings.locator('.studio-trail li')).toHaveText(['Crew', 'Piet Vos', 'Heading']);
       await settings.getByRole('button', { name: 'Piet Vos' }).click();

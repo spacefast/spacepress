@@ -61,11 +61,13 @@ export function useEarly( { on, live, page, stage, body }: { on: boolean; live: 
 			return !! element?.isContentEditable && document.activeElement === view.frameElement;
 		};
 		let placed = false;
+		let tries = 0;
 		/** The browser finds nothing in a frame until it has drawn it without `inert`. */
 		const place = () => {
 			const target = doc.elementFromPoint( now.x, now.y );
 			const field = target?.closest( '[data-sp-edit]' );
 			if ( ! target || target === doc.documentElement ) return;
+			tries++;
 			view.focus();
 			if ( field ) {
 				// A component's text can be typed in once it was clicked.
@@ -80,7 +82,7 @@ export function useEarly( { on, live, page, stage, body }: { on: boolean; live: 
 			if ( early.current !== now ) return;
 			if ( ! placed ) {
 				if ( editable() ) placed = true;
-				else if ( performance.now() < until ) place();
+				else if ( tries < 6 && performance.now() < until ) place();
 				else {
 					// Not a text. What was pressed is chosen, and there is nowhere to type.
 					early.current = null;

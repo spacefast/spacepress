@@ -151,7 +151,11 @@ export function DragHandle( { body, index, clientId, label }: { body: HTMLElemen
 			const y = ( now.y - outer.top ) / scale;
 			const next = nearest( overNeighbor( blocks, body, clientId, y ) ? places.filter( ( { to } ) => to ) : places, ( now.x - outer.left ) / scale, y );
 			if ( next?.beside !== landing.current?.beside || next?.position !== landing.current?.position || next?.line.y !== landing.current?.line.y || next?.line.x !== landing.current?.line.x ) show( next );
-			if ( chip.current ) chip.current.style.transform = `translate(${ now.x }px, ${ now.y }px)`;
+			if ( chip.current ) {
+				// Its label stays inside the window, also beside a finger at the edge.
+				const { offsetWidth, offsetHeight } = chip.current;
+				chip.current.style.transform = `translate(${ Math.max( 0, Math.min( now.x, window.innerWidth - offsetWidth - 28 ) ) }px, ${ Math.min( now.y, window.innerHeight - offsetHeight - 28 ) }px)`;
+			}
 			const { top, bottom } = clearRoom( stage, { left: now.x, right: now.x }, narrow );
 			const edge = Math.min( 90, ( bottom - top ) / 6 );
 			const over = now.y < top + edge ? now.y - top - edge : now.y > bottom - edge ? now.y - bottom + edge : 0;

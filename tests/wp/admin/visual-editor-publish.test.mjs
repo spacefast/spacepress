@@ -149,4 +149,75 @@ test('publish pages from the visual editor', async (t) => {
     assert.equal(await page.evaluate(() => JSON.stringify(sessionStorage).includes('Private words')), false);
     await close();
   });
+
+  await t.test('words typed in the same text during a save and after it are still unsaved', async () => {
+    const { page, canvas, button, write, dirty, go, visitor, close } = await pageWith(section('Log', 'One.'));
+    const text = canvas.locator('p.wp-block-paragraph');
+    await write(text, ' Two.');
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route('**/reviews/*/seal**', async (route) => { await held; await route.continue(); });
+    await button('Save Version').click();
+    await expect(button('Saving')).toBeVisible();
+    await write(text, ' Three.');
+    release();
+    await expect(button('Save Version')).toBeEnabled();
+    assert.equal(await dirty(), 1);
+    await button('Save Version').click();
+    await expect(button('Review & publish')).toBeEnabled();
+    assert.equal(await dirty(), 0);
+    await write(text, ' Four.');
+    await expect(button('Save Version')).toBeEnabled();
+    assert.equal(await dirty(), 1);
+    await button('Save Version').click();
+    await expect(button('Review & publish')).toBeEnabled();
+    await go();
+    await expect(text).toHaveText('One. Two. Three. Four.');
+    assert.doesNotMatch(await visitor(), /Two/);
+    await close();
+  });
+
+  await t.test('shared content and changes on top of a private version come back, and are published by name', async () => {
+    const { page, canvas, button, outline, toggle, write, live, notice, go, visitor, title, close } = await pageWith(section('Lamp', 'Lit.'));
+    page.on('dialog', (dialog) => dialog.accept());
+    const text = canvas.locator('p.wp-block-paragraph');
+    await write(text, ' At dusk.');
+    await button('Save Version').click();
+    await expect(button('Review & publish')).toBeEnabled();
+    // Goes on from the private text, and changes what two other pages share.
+    await write(text, ' Until dawn.');
+    await toggle();
+    await outline.getByRole('button', { name: 'Crew' }).click();
+    await page.waitForURL(/sp_tsx_page/);
+    const boat = canvas.locator('aside h2');
+    await expect(boat).toHaveText('The boat home', { timeout: 40000 });
+    await live();
+    await boat.click();
+    await boat.fill('The night boat');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith('wp-autosave-spacepress-pages')).map(([, value]) => JSON.parse(value).records.length))).toEqual([2]);
+    await page.reload();
+    await live();
+    await expect(boat).toHaveText('The boat home');
+    await button('Put them back').click();
+    await expect(notice).toHaveCount(0);
+    await expect(boat).toHaveText('The night boat');
+    await go();
+    // Leaving the page by its address is a crash as well.
+    await button('Put them back').click();
+    await expect(text).toHaveText('Lit. At dusk. Until dawn.');
+    await button('Save Version').click();
+    await button('Review & publish').click();
+    const dialog = page.getByRole('dialog', { name: /^Publish Version/ });
+    // The pages that the cases before this one left private are in the version too.
+    await expect(dialog.getByRole('listitem').filter({ hasText: title }).locator('ins')).toHaveText('Lit. At dusk. Until dawn.');
+    const shared = dialog.getByRole('listitem').filter({ hasText: 'Shared content.' });
+    await expect(shared).toContainText('Also on /getting-here/.');
+    await expect(shared.locator('ins')).toHaveText('The night boat');
+    await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(page.locator('.studio-live')).toBeVisible();
+    assert.match(await visitor(url + '/getting-here/'), /The night boat/);
+    assert.match(await visitor(), /Until dawn/);
+    await close();
+  });
 });

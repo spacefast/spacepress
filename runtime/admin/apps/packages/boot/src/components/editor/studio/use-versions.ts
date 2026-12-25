@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import apiFetch from '@wordpress/api-fetch';
+import { store as blockStore } from '@wordpress/block-editor';
 import { store as coreStore } from '@wordpress/core-data';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { __, sprintf } from '@wordpress/i18n';
@@ -101,6 +102,9 @@ export function useVersions( active: boolean ) {
 	/** Keeps every page that differs from the live one. Edits stay unsaved until all of them are there. */
 	const keep = useCallback( async (): Promise< Draft > => {
 		const core = registry.select( coreStore );
+		// Gutenberg takes more typing in the same text for the same change, which this save has. Without an
+		// end to that change, words typed during the save or after it would never count as unsaved.
+		void registry.dispatch( blockStore ).__unstableMarkLastChangeAsPersistent();
 		const changed = collect();
 		const known = new Set( changed.map( ( { name, id } ) => heldKey( name, id ) ) );
 		const earlier = heldItems();

@@ -301,7 +301,7 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 	background: var( --studio-paper );
 	box-shadow: var( --studio-shadow );
 	// Beside the block, or over its edge where the page has no room.
-	transform: translateX( max( calc( -100% - 8px ), calc( var( --bx ) * var( --z, 1 ) * -1px - 14px ) ) );
+	transform: translateX( max( calc( -100% - 8px ), calc( var( --bx ) * var( --z, 1 ) * -1px - clamp( 14px, var( --x, 0px ) - 4px, 44px ) ) ) );
 
 	button { @include quiet-button; width: 20px; height: 21px; border-radius: 7px; svg { fill: currentColor; } &:hover { background: var( --studio-quiet ); } }
 	> .components-dropdown button { color: var( --studio-blue ); }
@@ -416,7 +416,7 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 	display: flex;
 	ol { display: flex; margin: 0; padding: 0; list-style: none; overflow: hidden; }
 	nav { flex: 1; min-width: 0; }
-	li { display: flex; min-width: 0; margin: 0; white-space: nowrap; &:not( :last-child ) button { overflow: hidden; text-overflow: ellipsis; } &:last-child { font-weight: 500; overflow: hidden; text-overflow: ellipsis; display: block; } }
+	li { display: flex; min-width: 0; margin: 0; white-space: nowrap; &:not( :last-child ) button { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: start; } &:last-child { flex: none; max-width: 60%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; display: block; } }
 	li + li::before { content: "›"; margin-inline: 7px; color: var( --studio-soft ); font-weight: 400; }
 	button { @include quiet-button; color: var( --studio-soft ); &:hover { color: var( --sp-fg ); } }
 }

@@ -27,8 +27,10 @@ delete_option( 'sp_' . $app . '_seed_refused' );
 delete_option( 'sp_' . $app . '_seed_collections' );
 delete_option( 'sp_rewrite_rules' );
 // Answers pages kept from their loaders (SpacePress\Render\Revalidate). A build brings its own.
+// Matched whole: the options of an app named `static` start the same way.
 global $wpdb;
-foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM $wpdb->options WHERE option_name LIKE %s", $wpdb->esc_like( 'sp_static_' ) . '%' ) ) as $option ) {
+$kept = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM $wpdb->options WHERE option_name LIKE %s", $wpdb->esc_like( 'sp_static_' ) . '%' ) );
+foreach ( preg_grep( '/^sp_static_(?:[0-9a-f]{32}|[un][0-9]+)$/D', $kept ) as $option ) {
 	delete_option( $option );
 }
 

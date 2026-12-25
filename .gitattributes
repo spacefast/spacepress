@@ -1,3 +1,5 @@
+# The compiler embeds these as they are, so every platform ships the same bytes.
+src/app_plugin/*.php text eol=lf
 # Keep upstream formatting in the generated, prefixed dependency bundle.
 runtime/SpacePress/vendor-prefixed/** -whitespace linguist-vendored
 # The upstream merge guide intentionally shows seven-character conflict markers.

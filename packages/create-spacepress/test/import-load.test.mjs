@@ -55,6 +55,20 @@ test('a value that depends on the site or the moment is made once per request', 
   assert.doesNotMatch(await converted(t, 'const key = () => process.env.KEY!.split(","); export const v = "x"; export const parts = () => key().length;'), /perRequest/);
 });
 
+test('a constant from a variable serves browser and server code, and a private one never reaches the browser', async (t) => {
+  const state = await planned(t, 'export const v = process.env.BACKEND_URL || "https://backend.example"; export const shown = process.env.NEXT_PUBLIC_NAME || "Demo";', {
+    'app/show.tsx': '"use client"; import { useState } from "react"; import { shown, v } from "../lib/v"; export function Show() { const [n, set] = useState(0); return <b onClick={() => set(n + 1)}>{v}{shown}{n}</b>; }',
+    'app/page.tsx': 'import { v } from "../lib/v"; import { Show } from "./show"; export default function Page() { return <p>{v}<Show /></p>; }',
+  });
+  assert.equal(reasons(state), '');
+  assert.match(state.files.get('sp/components/lib/v.ts'), /perRequest\(\(\) => \(process\.env\.BACKEND_URL \|\| "https:\/\/backend\.example"\)\)/);
+  // Next.js gave the browser the default too, because the variable isn't NEXT_PUBLIC_.
+  const browser = state.browser.get('lib/v.ts');
+  assert.doesNotMatch(browser, /BACKEND_URL|perRequest/);
+  assert.match(browser, /https:\/\/backend\.example/);
+  assert.match(browser, /PUBLIC_NAME/);
+});
+
 test('a value whose code could be a check, or changes something else, stays refused', async (t) => {
   for (const code of [
     // These stop the site when a variable isn't set, or after a date.

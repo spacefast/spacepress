@@ -5,7 +5,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_span::{SourceType, Span};
+use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// One thing React can't render: the file as written, the byte offset in it, and why.
@@ -19,6 +20,8 @@ pub(super) struct Refusal {
 #[derive(Default)]
 struct Part {
     is_async: bool,
+    /// It has JSX, so it is a component and not a helper.
+    jsx: bool,
     /// The components it renders as an element.
     tags: Vec<(String, u32)>,
     /// Elements with `requireAuth`.
@@ -27,6 +30,23 @@ struct Part {
     alias: Option<String>,
     /// Names it declares itself: a parameter or variable that hides the file's own.
     own: HashSet<String>,
+    /// The functions declared inside it, and where it uses which name.
+    inner: Vec<(String, Span)>,
+    uses: Vec<(String, u32)>,
+}
+
+impl Part {
+    /// Without what a function inside it renders that nothing else in it names.
+    fn rendered(mut self) -> Part {
+        let uses = std::mem::take(&mut self.uses);
+        let mut dead = std::mem::take(&mut self.inner);
+        let inside = |span: &Span, at: u32| span.start <= at && at < span.end;
+        dead.retain(|(name, span)| !uses.iter().any(|(used, at)| used == name && !inside(span, *at)));
+        let live = |(_, at): &(String, u32)| !dead.iter().any(|(_, span)| inside(span, *at));
+        self.tags.retain(live);
+        self.auth.retain(live);
+        self
+    }
 }
 
 #[derive(Default)]
@@ -34,8 +54,8 @@ struct File {
     /// Local name → specifier and the name there (`default`, or `*` for a namespace).
     imports: HashMap<String, (String, String)>,
     parts: HashMap<String, Part>,
-    /// Exported name → local name.
-    exports: HashMap<String, String>,
+    /// Exported name → local name, and where the file exports it.
+    exports: HashMap<String, (String, u32)>,
     /// Exported name → specifier and the name there.
     passed: HashMap<String, (String, String)>,
     stars: Vec<String>,
@@ -47,7 +67,30 @@ impl<'a> Visit<'a> for Part {
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
         self.own.insert(it.name.to_string());
     }
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.uses.push((it.name.to_string(), it.span.start));
+    }
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = it.id.as_ref().filter(|_| it.is_declaration()) {
+            self.inner.push((id.name.to_string(), it.span));
+        }
+        walk::walk_function(self, it, flags);
+    }
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        let value = it.init.as_ref().map(Expression::get_inner_expression);
+        if let (Some(name), Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))) =
+            (it.id.get_identifier_name(), value)
+        {
+            self.inner.push((name.to_string(), it.span));
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+    fn visit_jsx_fragment(&mut self, it: &JSXFragment<'a>) {
+        self.jsx = true;
+        walk::walk_jsx_fragment(self, it);
+    }
     fn visit_jsx_opening_element(&mut self, it: &JSXOpeningElement<'a>) {
+        self.jsx = true;
         if let JSXElementName::IdentifierReference(name) = &it.name {
             self.tags.push((name.name.to_string(), it.span.start));
             let auth = it.attributes.iter().any(|item| {
@@ -76,11 +119,11 @@ fn function(func: &Function) -> Part {
         is_async: func.r#async,
         ..Part::default()
     };
-    walk::walk_function(&mut part, func, oxc_syntax::scope::ScopeFlags::empty());
+    walk::walk_function(&mut part, func, ScopeFlags::empty());
     if let Some(id) = &func.id {
         part.own.remove(id.name.as_str());
     }
-    part
+    part.rendered()
 }
 
 /// Whether JSX can render this name: `<card />` is an HTML element.
@@ -107,14 +150,16 @@ fn expression(value: &Expression) -> Part {
                 _ => "",
             };
             let first = call.arguments.first().and_then(|first| first.as_expression());
-            first.filter(|_| matches!(name, "memo" | "forwardRef"))
+            first
+                .filter(|_| matches!(name, "memo" | "forwardRef"))
+                .map(Expression::get_inner_expression)
         }
         value => Some(value),
     };
     if let Some(Expression::Identifier(of)) = wrapped {
         part.alias = Some(of.name.to_string());
     }
-    part
+    part.rendered()
 }
 
 impl File {
@@ -139,7 +184,7 @@ impl File {
                 let mut part = Part::default();
                 part.visit_class(class);
                 part.own.remove(id.name.as_str());
-                self.parts.insert(id.name.to_string(), part);
+                self.parts.insert(id.name.to_string(), part.rendered());
                 vec![id.name.to_string()]
             }
             _ => Vec::new(),
@@ -173,13 +218,13 @@ impl File {
                 }
                 Statement::ExportDeclaration(export) => {
                     for name in file.declare(&export.declaration) {
-                        file.exports.insert(name.clone(), name);
+                        file.exports.insert(name.clone(), (name, export.span.start));
                     }
                 }
                 Statement::ExportNamedDeclaration(export) => {
                     for item in &export.specifiers {
-                        file.exports
-                            .insert(item.exported.name().to_string(), item.local.name().to_string());
+                        let local = (item.local.name().to_string(), item.span.start);
+                        file.exports.insert(item.exported.name().to_string(), local);
                     }
                 }
                 Statement::ExportFromDeclaration(export) => {
@@ -206,7 +251,7 @@ impl File {
                     if let Some(part) = part {
                         file.parts.insert(name.clone(), part);
                     }
-                    file.exports.insert("default".into(), name);
+                    file.exports.insert("default".into(), (name, export.span.start));
                 }
                 Statement::ExportAllDeclaration(export) if export.exported.is_none() => {
                     file.stars.extend(export.source.value.as_str().map(str::to_string));
@@ -259,8 +304,8 @@ impl<Resolve: Fn(&str, &str) -> Option<String>, Read: Fn(&str) -> Option<(String
                 open.extend(self.exported(&place.0, &from, &name));
             } else if let Some(part) = file.parts.get(&place.1) {
                 match &part.alias {
-                    Some(of) => open.push((place.0, of.clone())),
-                    None => {
+                    Some(of) if !file.unchecked => open.push((place.0, of.clone())),
+                    _ => {
                         answer = Some(place);
                         break;
                     }
@@ -283,7 +328,7 @@ impl<Resolve: Fn(&str, &str) -> Option<String>, Read: Fn(&str) -> Option<(String
                 continue;
             };
             let Some(file) = self.file(&next) else { continue };
-            if let Some(local) = file.exports.get(&step.2) {
+            if let Some((local, _)) = file.exports.get(&step.2) {
                 return vec![(next.clone(), local.clone())];
             }
             let more: Vec<_> = match file.passed.get(&step.2) {
@@ -316,14 +361,36 @@ pub(super) fn refusals(
         found: HashMap::new(),
     };
     let mut pending = Vec::new();
-    for island in islands {
-        let Some(file) = tree.file(&island) else { continue };
-        let exports = file.exports.iter().filter(|(name, _)| component(name));
-        let exports: Vec<_> = exports.map(|(_, local)| local.clone()).collect();
-        pending.extend(exports.iter().filter_map(|local| tree.declared(&island, local)));
-    }
     let mut seen = BTreeSet::new();
     let mut out = BTreeSet::new();
+    for island in islands {
+        let Some(file) = tree.file(&island).filter(|file| !file.unchecked) else {
+            continue;
+        };
+        let exports = file.exports.iter().filter(|(name, _)| component(name));
+        let exports: Vec<_> = exports
+            .map(|(name, (local, at))| (name.clone(), local.clone(), *at))
+            .collect();
+        for (name, local, at) in exports {
+            // A page can't mount what the file only imports.
+            let Some(target) = tree.declared(&island, &local).filter(|target| target.0 == island) else {
+                continue;
+            };
+            let part = tree.file(&target.0).and_then(|file| file.parts.get(&target.1));
+            // Without JSX it can be a helper that only has a component's name.
+            if part.is_some_and(|part| part.is_async && part.jsx) {
+                let name = if name == "default" { &local } else { &name };
+                out.insert(Refusal {
+                    file: island.clone(),
+                    at,
+                    message: format!(
+                        "the React island `{name}` is async, and React doesn't support async components in the browser, so the island can stay empty. Load the data in the page and pass it as a prop"
+                    ),
+                });
+            }
+            pending.push(target);
+        }
+    }
     while let Some((path, name)) = pending.pop() {
         if !seen.insert((path.clone(), name.clone())) {
             continue;
@@ -331,7 +398,7 @@ pub(super) fn refusals(
         let Some(file) = tree.file(&path).filter(|file| !file.unchecked) else {
             continue;
         };
-        // An async export can be a helper. An async component is refused where an element renders it.
+        // An async component is refused where an element renders it or an island exports it.
         let Some(part) = file.parts.get(&name).filter(|part| !part.is_async) else {
             continue;
         };

@@ -1244,9 +1244,12 @@ function reactJsx() {
       // Only the module's own imports, or `require` in a file without imports. Text a visitor reads stays as written.
       // JSX with a key after a spread takes createElement from the package itself.
       handler(code) {
-        const sources = this.parse(code).body.flatMap((item) => item.type === 'ImportDeclaration'
+        const { body } = this.parse(code);
+        // A `require` of the file's own loads nothing.
+        const own = body.map((item) => item.declaration ?? item).some((item) => [item, ...item.declarations ?? [], ...item.specifiers ?? []].some(({ id, local }) => (id ?? local)?.name === 'require'));
+        const sources = body.flatMap((item) => item.type === 'ImportDeclaration'
           ? /^spacepress\/jsx-(?:dev-)?runtime$/.test(item.source.value) || item.source.value === 'spacepress' && item.specifiers.some((part) => part.imported?.name === 'createElement') ? [item.source] : []
-          : item.type === 'VariableDeclaration'
+          : item.type === 'VariableDeclaration' && !own
             ? item.declarations.filter(({ init }) => init?.type === 'CallExpression' && init.callee.name === 'require' && /^spacepress(?:\/jsx-(?:dev-)?runtime)?$/.test(init.arguments[0]?.value)).map(({ init }) => init.arguments[0])
             : []);
         for (const { start, end, value } of sources.reverse()) code = code.slice(0, start) + JSON.stringify(value.replace('spacepress', 'react')) + code.slice(end);

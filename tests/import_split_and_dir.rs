@@ -1339,6 +1339,12 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
             "sp/components/Wrong.tsx(",
             "`Again` is async",
         ),
+        (
+            "Later } from \"./Server\"; import { useState",
+            "{(() => { const row = () => <Later />; return row(); })()}",
+            "sp/components/Wrong.tsx(",
+            "`Later` is async",
+        ),
     ] {
         let source = island(import, body).replace("useState }", "useState } from \"react\"");
         write(root, "sp/components/Wrong.tsx", &source);
@@ -1354,6 +1360,36 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         .replace("useState }", "useState } from \"react\"");
     write(root, "sp/components/Wrong.tsx", &format!("// @ts-nocheck\n{source}"));
     cli_ok(&["check", root.to_str().unwrap()]);
+
+    // It covers what the file renders also where a component only wraps another one.
+    let wrapped = "import { memo } from \"react\";\nimport { Outer } from \"../components/Outer\";\nexport const Wrapped = memo(Outer as never);\n";
+    let source = island("Wrapped } from \"../lib/wrapped\"; import { useState", "<Wrapped />")
+        .replace("useState }", "useState } from \"react\"");
+    write(root, "sp/components/Wrong.tsx", &source);
+    for (first, allowed) in [("", false), ("// @ts-nocheck\n", true)] {
+        write(root, "sp/lib/wrapped.tsx", &format!("{first}{wrapped}"));
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), allowed, "{first}: {stderr}");
+        assert_eq!(stderr.contains("`Inner` is async"), !allowed, "{first}: {stderr}");
+    }
+
+    // An island that is async itself is refused where the file exports it.
+    for exported in [
+        "export async function Wrong() { return <p>x</p>; }",
+        "export const Wrong = async () => <>x</>;",
+        "async function Wrong() { return <p>x</p>; }\nexport { Wrong };",
+    ] {
+        let source =
+            format!("\"use client\";\nimport \"react\";\nexport const islandRuntime = \"react\";\n{exported}\n");
+        write(root, "sp/components/Wrong.tsx", &source);
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("the React island `Wrong` is async"),
+            "{exported}: {stderr}"
+        );
+    }
 
     // `@ts-ignore` covers the element below it, also over another comment. In a text it is no comment.
     for (above, allowed) in [
@@ -1372,7 +1408,7 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     }
 
     // Working code that only looks like it: a parameter with the name of an async component, one that is
-    // mentioned but not rendered, and a file whose types an island also imports.
+    // mentioned but not rendered, one in a function nobody calls, and a file whose types an island also imports.
     write(
         root,
         "sp/app/_parts/Named.tsx",
@@ -1381,7 +1417,7 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     write(
         root,
         "sp/components/Wrong.tsx",
-        "\"use client\";\nimport type { ComponentType } from \"react\";\nimport { Later } from \"./Server\";\nimport { Named } from \"../app/_parts/Named\";\nimport type { NamedProps } from \"../app/_parts/Named\";\nexport const islandRuntime = \"react\";\nconst names = new Map([[Later as unknown, \"later\"]]);\nconst props: NamedProps = { label: \"x\" };\nconst save = async () => { await fetch(\"/x\"); };\nexport const onSave = save;\nexport const SAVE = save;\nfunction Row({ Later }: { Later: ComponentType }) { return <Later />; }\nfunction Plain() { return <i>{names.size}</i>; }\nexport function Wrong() { return <section><Row Later={Plain} /><Named {...props} /></section>; }\n",
+        "\"use client\";\nimport type { ComponentType } from \"react\";\nimport { Later } from \"./Server\";\nimport { Named } from \"../app/_parts/Named\";\nimport type { NamedProps } from \"../app/_parts/Named\";\nexport const islandRuntime = \"react\";\nconst names = new Map([[Later as unknown, \"later\"]]);\nconst props: NamedProps = { label: \"x\" };\nconst save = async () => { await fetch(\"/x\"); };\nexport const onSave = save;\nexport const SAVE = save;\nexport async function LOAD() { return 1; }\nexport { Later };\nfunction Row({ Later }: { Later: ComponentType }) { return <Later />; }\nfunction Plain() { return <i>{names.size}</i>; }\nexport function Wrong() { function unused() { return <Later />; } return <section><Row Later={Plain} /><Named {...props} /></section>; }\n",
     );
     cli_ok(&["check", root.to_str().unwrap()]);
 

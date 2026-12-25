@@ -475,10 +475,16 @@ var _x = require("spacepress/jsx-runtime")\`}{source}</pre>;
   await writeFile(path.join(root, 'sp/components/raw-file.tsx'), 'import { jsx as _raw } from "spacepress/jsx-runtime";\n');
   await writeFile(path.join(root, 'sp/components/Named.tsx'), '"use client"; const _jsx = 1; export function Named() { return <b>named{_jsx}</b>; }\n');
   await writeFile(path.join(root, 'sp/components/Bare.tsx'), '"use client"; import "./bare-file"; export function Bare() { return <b>bare</b>; }\n');
+  await writeFile(path.join(root, 'sp/components/names.ts'), 'export function require(name: string) { return name; }\n');
+  await writeFile(path.join(root, 'sp/components/Own.tsx'), '"use client"; function require(name: string) { return name; } const label = require("spacepress/jsx-runtime"); export function Own() { return <b>{label}</b>; }\n');
+  await writeFile(path.join(root, 'sp/components/Imported.tsx'), '"use client"; import { require } from "./names"; const label = require("spacepress/jsx-runtime"); export function Imported() { return <b>{label}</b>; }\n');
   const island = (name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] });
   const manifest = await buildReactIslands({
-    root, dir: 'sp', logLevel: 'silent', islands: [island('Sample'), island('Bare'), island('Named')],
+    root, dir: 'sp', logLevel: 'silent', islands: ['Sample', 'Bare', 'Named', 'Own', 'Imported'].map(island),
   });
+  for (const name of ['Own', 'Imported']) {
+    assert.equal(manifest[`demo/${name}`].ssr?.k, '<b>spacepress/jsx-runtime</b>', `${name}: a \`require\` of the file's own loads nothing`);
+  }
   assert.equal(manifest['demo/Named'].ssr?.k, '<b>named<!-- -->1</b>', 'a name of the app that the JSX compiler also uses');
   assert.match(manifest['demo/Sample'].ssr?.k ?? '', /spacepress\/jsx-runtime/);
   const built = (await readdir(path.join(root, 'public/spacepress-islands'), { recursive: true })).filter((file) => file.endsWith('.js'));

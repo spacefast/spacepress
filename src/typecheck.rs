@@ -521,6 +521,8 @@ impl Overlay {
                 " | ReactChild /* children */",
                 " | ReactStyle",
             ] {
+                // Without it, the directives would be errors again.
+                debug_assert!(text.contains(part), "jsx-runtime.d.ts has no `{part}`");
                 *text = text.replace(part, "").into();
             }
         }

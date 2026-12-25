@@ -1404,8 +1404,27 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
             );
         }
     }
-    let page = std::fs::read_to_string(root.join("sp/app/page.tsx")).unwrap();
     write(root, "sp/components/Wrong.tsx", &name_only);
+    // The same for React's `style` and `children` types in a file with PHP's JSX.
+    for (name, code) in [
+        (
+            "style",
+            "import type { CSSProperties } from \"react\";\nexport function Typed({ look }: { look: CSSProperties }) { return <p\n// @ts-expect-error why\nstyle={look}>x</p>; }\n",
+        ),
+        (
+            "children",
+            "import type { ReactNode } from \"react\";\nexport function Typed({ kids }: { kids: ReactNode }) { return (\n// @ts-expect-error why\n<p>{kids}</p>); }\n",
+        ),
+    ] {
+        write(root, "sp/lib/Typed.tsx", code);
+        let stderr = warned();
+        assert!(
+            stderr.contains("sp/lib/Typed.tsx(3,1): warning TS2578"),
+            "{name}: {stderr}"
+        );
+    }
+    fs::remove_file(root.join("sp/lib/Typed.tsx")).unwrap();
+    let page = std::fs::read_to_string(root.join("sp/app/page.tsx")).unwrap();
     write(
         root,
         "sp/app/page.tsx",

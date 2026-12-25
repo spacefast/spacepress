@@ -93,6 +93,14 @@ fn a_text_that_a_type_names_stays_in_code() {
         ),
         ("export const kind = f.select(['New', 'Sale']);", "New"),
         ("export type A = `${number}-${number}`;", "12-24"),
+        (
+            "export type A = `${number}-${number}`;",
+            "123456789012345678901234567890123-24",
+        ),
+        (
+            "export type A = `${number}-${number}`;",
+            "12-123456789012345678901234567890123",
+        ),
         ("export type A = `${string}x${number}`;", "Box x4"),
     ] {
         assert!(!offered(types, text), "{types}");
@@ -103,6 +111,7 @@ fn a_text_that_a_type_names_stays_in_code() {
         "export type A = `${string}`;",
         "export type A = `${number}-${number}-${number}`;",
         "export type A = `${number}x${number}`;",
+        "export type A = `${number}`;",
         "export type A = `${string}-${string}`;",
         "export const a = { New: 'New' };",
     ] {
@@ -306,6 +315,7 @@ fn text_a_component_takes_is_checked_and_never_a_field_of_the_page() {
     let source = r#"export default () => <>
       <Hero id="hero" title={<>{"Publish from the AI "}<Accent>{"you already use"}</Accent>{" "}</>}
         lede="Connect once." subtitle="Own" tone={{ name: "dark" }} beneath={ok && <p>Private</p>} />
+      <Notes items={[{ intro: "First", tagline: "One" }, { intro: "Second", tagline: "Two" }]} />
       <Steps steps={[{ title: "Connect", body: "It takes a minute." }, { title: 'Publish', body: "Done." }]} />
       <Tiles entries={[...marks.map((mark) => <b>Mark</b>), { id: "one", title: "Two", footer: <a href="/a">Guide</a> }]} />
       <h1>Last</h1>{ok ? <p>One</p> : null}
@@ -326,6 +336,7 @@ fn text_a_component_takes_is_checked_and_never_a_field_of_the_page() {
         pair("text_2", "Heading"),
         pair("hero__lede_1", "Introduction"),
         pair("text_3", "Paragraph"),
+        pair("notes__items_1", "Items"),
         pair("steps__steps_1", "Steps"),
         pair("text_4", "Text"),
         pair("link_url_1", "Link address"),

@@ -2421,7 +2421,10 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     // The URLs: the literal route, each published note (the draft is not one), each staticParams entry.
     assert_eq!(
         seen["list"],
-        json!([200, ["/notes/hello", "/tags/field", "/tags/lab%20notes", "/about"]])
+        json!([
+            200,
+            ["/notes/hello", "/tags/field", "/tags/lab%20notes", "/about", "/paper"]
+        ])
     );
     assert_eq!(
         (&seen["list anonymous"], &seen["list subscriber"]),
@@ -2460,6 +2463,12 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     );
     assert_eq!(seen["note"], json!([true, "<h1>Hello"]));
     assert_eq!(seen["tag"], json!([true, "lab notes"]));
+    // A page with a private file's link, its twin, and WordPress's own page with one.
+    let signed = json!([200, false, "A private paper.", true, "no-cache"]);
+    assert_eq!(seen["signed links"], json!(vec![signed.clone(); 6]));
+    // WordPress's feeds with one, and a feed without one.
+    assert_eq!(seen["signed feeds"], json!(vec![signed; 2]));
+    assert_eq!(seen["plain feed"], json!([200, true, null, null]));
     // Pages that don't say prerender render per request; a draft stays a 404.
     assert_eq!((&seen["home"], &seen["live"]), (&json!(false), &json!(false)));
     assert_eq!(seen["draft"], json!([404, false]));
@@ -6268,7 +6277,10 @@ fn react_islands_survive_navigation() {
             // Stylesheets that scripts added keep the state the scripts gave them.
             "sameByIsland": ["rgb(1, 2, 3)", true], "sameByLink": ["rgb(1, 2, 3)", true], "form": ["rgb(1, 2, 3)", true],
             "theme": ["dark", "dark", "dark"], "themeAfterSlow": ["light", "/styled Styled"], "themeBeforeSlow": ["dark", "/styled Styled"],
-            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "themeBackAtOnce": ["dark", "/styled Styled"], "released": true,
+            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "themeBackAtOnce": ["dark", "/styled Styled"],
+            "themeSwitchedAtOnce": ["light", "/styled Styled"],
+            "themeFragmentAtOnce": ["dark", "/styled#part Styled"], "themeFragmentLoading": ["dark", "/words Words"],
+            "themeLiveAtOnce": ["dark", true, "/live Live"], "released": true,
             // Back wins until the page is shown, and a new fragment or address isn't Back.
             "fragment": "/words Words", "fragmentBack": "/styled#a Styled", "address": "/words Words", "addressByLink": "/words Words",
             "backByLink": "/styled?t=1 Styled", "backByIsland": ["/styled?t=1 Styled", 1],
@@ -6280,6 +6292,8 @@ fn react_islands_survive_navigation() {
                 "missing": [1, 1, true], "page": [1, 1, true],
                 "unknown": [1, 1, false], "taken": [1, 1, false]
             },
+            // The import map comes before the module preloads of an island and of `metadata.links`.
+            "importMap": { "/styled/": ["importmap", "modulepreload"], "/preloaded/": ["importmap", "modulepreload"] },
             "oneReact": [true, true], "errors": []
         })
     );

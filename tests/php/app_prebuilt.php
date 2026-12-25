@@ -27,6 +27,8 @@ if ( isset( $_SERVER['HTTP_X_TEST_FAILED_PREBUILD'] ) ) {
 	add_filter( 'pre_http_request', static fn () => new WP_Error( 'offline', 'Loopback unavailable' ) );
 	add_action( 'wp_loaded', static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' ) );
 }
+add_filter( 'sp_private_dir', static fn (): string => dirname( WP_CONTENT_DIR ) . '/private' );
+add_shortcode( 'paper', static fn (): string => '<a href="' . esc_url( \SpacePress\Media\Files::getOrNull( 'papers', 1 )->p['url'] ) . '">Paper</a>' );
 PHP,
 		),
 	)
@@ -49,9 +51,16 @@ $hello = \SpacePress\db()->insert(
 		'status' => 'draft',
 	)
 );
-$site->actAs( null );
+$post = get_permalink( wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Letter', 'post_name' => 'a-letter', 'post_content' => '[paper]' ) ) );
+foreach ( array( 'letters' => '[paper]', 'plain' => 'Nothing private.' ) as $tag => $content ) {
+	wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => $tag, 'post_content' => $content, 'tags_input' => array( $tag ) ) );
+}
 $site->startServer();
-$url = $site->url();
+$url  = $site->url();
+$file = tempnam( sys_get_temp_dir(), 'paper' );
+file_put_contents( $file, 'A private paper.' );
+\SpacePress\Media\Files::upload( 'papers', $file, 'paper.txt', new \SpacePress\Viewer( array( 'id' => 1, 'role' => 'admin' ) ) );
+$site->actAs( null );
 
 // The end of the request that wrote: WordPress post writes outside a transaction announce what they
 // changed at shutdown (SpacePress\Wp\Purges), which this long-running test process never reaches.
@@ -111,6 +120,19 @@ $twin            = fetch( "$url/about.md" );
 $out['about.md'] = array( $twin['status'], $twin['prebuilt'], $twin['type'], $twin['body'] );
 $out['note']     = array( fetch( "$url/notes/hello/" )['prebuilt'], $text( fetch( "$url/notes/hello/" ), 'note' ) );
 $out['tag']      = array( fetch( "$url/tags/lab%20notes/" )['prebuilt'], $text( fetch( "$url/tags/lab%20notes/" ), 'tag' ) );
+// A private file's link works for five minutes: no file holds one, and shared copies go well before that.
+$signed = static function ( string $address ): array {
+	$r = wpHttp( $address );
+	preg_match( '#https?://[^\s"()<>]+/files/papers/1/download[^\s"()<>]+#', $r['body'], $link );
+	// The time left counts from when the link was signed, so a slow render has less of it.
+	$short = preg_match( '/^public, max-age=0, s-maxage=(\d+), must-revalidate$/', $r['headers']['cache-control'][0] ?? '', $window ) === 1 && $window[1] <= 60;
+	return array( $r['status'], isset( $r['headers']['x-spacepress-prebuilt'] ), wpHttp( html_entity_decode( $link[0] ?? $address ) )['body'], $short, $r['headers']['a8c-edge-cache'][0] ?? null );
+};
+$out['signed links'] = array_map( $signed, array( "$url/paper/", "$url/paper.md", "$url/letter/", "$url/letter.md", $post, rtrim( $post, '/' ) . '.md' ) );
+// So does a WordPress feed with such a link. One without it keeps WordPress's own headers.
+$out['signed feeds'] = array_map( $signed, array( "$url/feed/", "$url/tag/letters/feed/" ) );
+$plain               = wpHttp( "$url/tag/plain/feed/" );
+$out['plain feed']   = array( $plain['status'], str_contains( $plain['body'], 'Nothing private.' ), $plain['headers']['cache-control'] ?? null, $plain['headers']['a8c-edge-cache'] ?? null );
 // Not prebuilt: per request, as before.
 $out['home'] = fetch( "$url/" )['prebuilt'];
 $out['live'] = fetch( "$url/live/" )['prebuilt'];

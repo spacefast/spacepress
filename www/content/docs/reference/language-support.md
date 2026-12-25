@@ -378,7 +378,7 @@ Defaults may reference earlier parameters. Closure defaults require a function b
 
 ### php-ts-source-maps
 
-Builds emit a compact PHP-to-TypeScript line map (sp/app/functions.map.php) alongside sp/app/functions.php. JsError and Error subclass .stack properties rewrite compiled PHP frames into original sp/.../*.ts:line frames while omitting internal runtime frames.
+Builds emit a compact PHP-to-TypeScript line map (sp/app/functions.map.php) alongside sp/app/functions.php, or one beside each chunk (sp/app/chunks/*.map.php) when a large app's functions.php is split. JsError and Error subclass .stack properties rewrite compiled PHP frames into original sp/.../*.ts:line frames while omitting internal runtime frames.
 
 [Test `js_primitives_width_subtyping_and_sourcemaps_work`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 

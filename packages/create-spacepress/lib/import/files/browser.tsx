@@ -3,7 +3,7 @@
 // what the layout's components hold stays. An address with a query loads in full, unless a page declares
 // each of its names in `search`: a plugin may act on it. Yours to edit or replace.
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
-import type { AnchorHTMLAttributes, ComponentType, MouseEvent } from "react";
+import type { AnchorHTMLAttributes, ComponentType, MouseEvent, ReactNode } from "react";
 
 const listen = (change: () => void) => {
   const events = ["popstate", "hashchange", "sp:navigated"] as const;

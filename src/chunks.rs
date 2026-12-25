@@ -1892,15 +1892,14 @@ fn parse_top_items(src: &str, mut line: usize) -> Option<Vec<TopItem>> {
         if depth != 0 {
             return None;
         }
-        let code = src[item_start..i].to_string();
-        let first_line = line;
-        line += line_breaks(&code);
+        let code = &src[item_start..i];
         items.push(TopItem {
             name: decl_name,
-            code,
-            line: first_line,
+            code: code.to_string(),
+            line,
             part_requires: Vec::new(),
         });
+        line += line_breaks(code);
     }
     Some(items)
 }

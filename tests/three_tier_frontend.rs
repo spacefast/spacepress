@@ -1857,7 +1857,7 @@ fn a_react_component_the_server_renders_as_nothing_gets_a_hint() {
 
     // No hint for one the server renders, or one only a React component's bundle needs, though the
     // file between them compiles for the server too.
-    let apple = "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
+    let apple = "import Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
     let stage = |import: &str, child: &str| {
         format!(
             "\"use client\";\nimport React from \"react\";\n{import}\nexport function Stage() {{ return <section>{child}</section>; }}\n"

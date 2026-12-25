@@ -507,7 +507,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
         // build still refuses a page that uses one.
         rolldownOptions: { shimMissingExports: true },
       },
-      plugins: [tailwind(), projectNames(root, await resolveAppDir(root, dir)), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }),
+      plugins: [tailwind(), projectNames(root, await resolveAppDir(root, dir)), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }), reactJsx(),
         ...await frameworkPlugins(root, frameworks), {
           name: 'spacepress:dev-launchers',
           resolveId(id) { if (modules.has(id)) return `\0${id}`; },
@@ -1201,6 +1201,7 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared
     plugins: [
       tailwind(),
       projectNames(root, appDir),
+      reactJsx(),
       builtAssets(root, manifest, assets),
       ...(run.length ? [pageModules(linkModule)] : []),
       // This server reads a file only to run it, so these are the parts whose HTML was drawn.
@@ -1322,6 +1323,42 @@ async function publishStaged({ appDir, publicDir, generated, directory, metadata
   }
 }
 
+// A project's tsconfig.json names `spacepress` as its JSX source, for the pages PHP renders. Vite reads it for
+// React files too, where that runtime is only types, so there it becomes React's. A project that names another
+// source, such as Emotion's, keeps it.
+function reactJsx() {
+  return {
+    name: 'spacepress:react-jsx',
+    // The dev server looks for packages to prepare before it transforms anything.
+    resolveId: {
+      order: 'pre',
+      filter: { id: /^spacepress(?:\/jsx-(?:dev-)?runtime)?$/ },
+      handler(id, importer, options) {
+        // The package itself is only named here by JSX with a key after a spread.
+        if (id === 'spacepress' && !options.scan) return;
+        return this.resolve(id.replace('spacepress', 'react'), importer, options);
+      },
+    },
+    transform: {
+      filter: { id: /\.[jt]sx(?:$|\?)/, code: /["']spacepress(?:\/jsx-(?:dev-)?runtime)?["']/ },
+      // Only the module's own imports, or `require` in a file without imports. Text a visitor reads stays as written.
+      // JSX with a key after a spread takes createElement from the package itself.
+      handler(code) {
+        const { body } = this.parse(code);
+        // A `require` of the file's own loads nothing.
+        const own = body.map((item) => item.declaration ?? item).some((item) => [item, ...item.declarations ?? [], ...item.specifiers ?? []].some(({ id, local }) => (id ?? local)?.name === 'require'));
+        const sources = body.flatMap((item) => item.type === 'ImportDeclaration'
+          ? /^spacepress\/jsx-(?:dev-)?runtime$/.test(item.source.value) || item.source.value === 'spacepress' && item.specifiers.some((part) => part.imported?.name === 'createElement') ? [item.source] : []
+          : item.type === 'VariableDeclaration' && !own
+            ? item.declarations.filter(({ init }) => init?.type === 'CallExpression' && init.callee.name === 'require' && /^spacepress(?:\/jsx-(?:dev-)?runtime)?$/.test(init.arguments[0]?.value)).map(({ init }) => init.arguments[0])
+            : []);
+        for (const { start, end, value } of sources.reverse()) code = code.slice(0, start) + JSON.stringify(value.replace('spacepress', 'react')) + code.slice(end);
+        return { code, map: null };
+      },
+    },
+  };
+}
+
 // Page code always finds `window`, so a branch for when there is none is server code: the build leaves it
 // out of what visitors download. It runs after JSX and types are gone. A worker has no window, and
 // viteBuild leaves this out of its plugins.
@@ -1346,9 +1383,9 @@ async function viteBuild({ root, output, inputs, plugins, appDir, shared, groups
     base: './',
     publicDir: false,
     envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins, browserOnly(), loaded?.plugin],
+    plugins: [tailwind(), ...plugins, reactJsx(), browserOnly(), loaded?.plugin],
     // Vite builds a worker on its own, without the plugins above.
-    worker: { plugins: () => [projectNames(root, appDir), loaded?.plugin] },
+    worker: { plugins: () => [projectNames(root, appDir), reactJsx(), loaded?.plugin] },
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
     css: cssModules(root, shared),
     resolve: frontendResolve(root),

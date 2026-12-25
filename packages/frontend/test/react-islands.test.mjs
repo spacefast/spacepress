@@ -807,3 +807,71 @@ test('image sizes are the ones Next.js reads', () => {
   assert.deepEqual(imageSize(Buffer.concat([Buffer.from([0xff, 0xd8]), frame])), { width: 20, height: 10 });
   assert.deepEqual(imageSize(Buffer.concat([Buffer.from([0xff, 0xd8]), exif, frame])), { width: 10, height: 20 });
 });
+
+test("a React island needs no JSX comment beside the starter's tsconfig.json", async (t) => {
+  const starter = await readFile(new URL('../../create-spacepress/template/tsconfig.json', import.meta.url), 'utf8');
+  assert.equal(JSON.parse(starter).compilerOptions.jsxImportSource, 'spacepress');
+  for (const installed of [false, true]) {
+    const root = await mkdtemp(fileURLToPath(new URL('../test/.jsx-source-', import.meta.url)));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await mkdir(path.join(root, 'sp/components'), { recursive: true });
+    await writeFile(path.join(root, 'tsconfig.json'), starter);
+    if (installed) await cp(fileURLToPath(new URL('../../../types/spacepress', import.meta.url)), path.join(root, 'node_modules/spacepress'), { recursive: true });
+    await writeFile(path.join(root, 'sp/components/Name.tsx'), 'export function Name({ children }: { children: string }) { return <><b>{children}</b></>; }\n');
+    await writeFile(path.join(root, 'sp/components/Hello.tsx'), `
+      "use client";
+      import { useState } from "react";
+      import { Name } from "./Name";
+      export const islandRuntime = "react";
+      export function Hello() { const [name] = useState("Ada"); const rest = { id: "x" }; return <p {...rest} key="p"><Name>{name}</Name></p>; }
+    `);
+    const manifest = await buildReactIslands({
+      root, dir: 'sp', logLevel: 'silent',
+      islands: [{
+        id: 'island-hello', namespace: 'demo/Hello', source: 'sp/components/Hello.tsx', exportName: 'Hello',
+        ssrCases: [{ key: 'k', props: {}, hasChildren: false }],
+      }],
+    });
+    assert.equal(manifest['demo/Hello'].ssr?.k, '<p id="x"><b>Ada</b></p>', `spacepress installed: ${installed}`);
+  }
+});
+
+test("workers, files without imports and code samples keep their meaning beside the starter's tsconfig.json", async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.jsx-source-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  await cp(fileURLToPath(new URL('../../create-spacepress/template/tsconfig.json', import.meta.url)), path.join(root, 'tsconfig.json'));
+  await writeFile(path.join(root, 'sp/components/worker.tsx'), 'export {}; const rest = {}; const _createElement = 1; self.postMessage(_createElement + [<b>one</b>, <i {...rest} key="k">two</i>].length);\n');
+  await writeFile(path.join(root, 'sp/components/bare-file.tsx'), 'const rest = {}; (globalThis as any).bare = [<b>one</b>, <i {...rest} key="k">two</i>].length;\n');
+  await writeFile(path.join(root, 'sp/components/Sample.tsx'), `
+    "use client";
+    import source from "./raw-file.tsx?raw";
+    export function Sample() {
+      const start = () => new Worker(new URL("./worker.tsx", import.meta.url), { type: "module" });
+      return <pre onClick={start}>{\`é😀
+import { jsx as _jsx } from "spacepress/jsx-runtime";
+var _x = require("spacepress/jsx-runtime")\`}{source}</pre>;
+    }
+  `);
+  await writeFile(path.join(root, 'sp/components/raw-file.tsx'), 'import { jsx as _raw } from "spacepress/jsx-runtime";\n');
+  await writeFile(path.join(root, 'sp/components/Named.tsx'), '"use client"; const _jsx = 1; export function Named() { return <b>named{_jsx}</b>; }\n');
+  await writeFile(path.join(root, 'sp/components/Bare.tsx'), '"use client"; import "./bare-file"; export function Bare() { return <b>bare</b>; }\n');
+  await writeFile(path.join(root, 'sp/components/names.ts'), 'export function require(name: string) { return name; }\n');
+  await writeFile(path.join(root, 'sp/components/Own.tsx'), '"use client"; function require(name: string) { return name; } const label = require("spacepress/jsx-runtime"); export function Own() { return <b>{label}</b>; }\n');
+  await writeFile(path.join(root, 'sp/components/Imported.tsx'), '"use client"; import { require } from "./names"; const label = require("spacepress/jsx-runtime"); export function Imported() { return <b>{label}</b>; }\n');
+  const island = (name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] });
+  const manifest = await buildReactIslands({
+    root, dir: 'sp', logLevel: 'silent', islands: ['Sample', 'Bare', 'Named', 'Own', 'Imported'].map(island),
+  });
+  for (const name of ['Own', 'Imported']) {
+    assert.equal(manifest[`demo/${name}`].ssr?.k, '<b>spacepress/jsx-runtime</b>', `${name}: a \`require\` of the file's own loads nothing`);
+  }
+  assert.equal(manifest['demo/Named'].ssr?.k, '<b>named<!-- -->1</b>', 'a name of the app that the JSX compiler also uses');
+  assert.match(manifest['demo/Sample'].ssr?.k ?? '', /spacepress\/jsx-runtime/);
+  const built = (await readdir(path.join(root, 'public/spacepress-islands'), { recursive: true })).filter((file) => file.endsWith('.js'));
+  const text = (await Promise.all(built.map((file) => readFile(path.join(root, 'public/spacepress-islands', file), 'utf8')))).join('\n');
+  const html = (manifest['demo/Sample'].ssr?.k ?? '').replaceAll('&quot;', '"');
+  for (const text of ['import { jsx as _jsx } from "spacepress/jsx-runtime";', 'var _x = require("spacepress/jsx-runtime")', 'import { jsx as _raw } from "spacepress/jsx-runtime";']) {
+    assert.ok(html.includes(text), `a visitor reads \`${text}\` as written: ${html}`);
+  }
+});

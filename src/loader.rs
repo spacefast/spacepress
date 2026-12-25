@@ -1012,7 +1012,10 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
                 is_block,
                 block_name,
                 ssr_cases: Vec::new(),
-                used_by: match (in_layouts.contains(&module.id), is_block || in_pages.contains(&module.id)) {
+                used_by: match (
+                    in_layouts.contains(&module.id),
+                    is_block || in_pages.contains(&module.id),
+                ) {
                     (true, true) => "both",
                     (true, false) => "layouts",
                     _ => "pages",

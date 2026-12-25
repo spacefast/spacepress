@@ -9914,7 +9914,7 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
     let out = first().arg("build").arg(&project).output().unwrap();
     let errors = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && errors.contains("paper-") && errors.contains("Put the file in public/"),
+        !out.status.success() && errors.contains("sp/app/open/paper.pdf") && errors.contains("Put the file in public/"),
         "{errors}"
     );
     std::fs::remove_file(project.join("sp/app/proxy.ts")).unwrap();

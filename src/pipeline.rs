@@ -290,6 +290,19 @@ pub(crate) fn build_with_options(
     if let Err(d) = resolve_meta(program, root, &mut ext, options.emit) {
         diagnostics.push(d);
     }
+    if crate::app_plugin::guarded(&ext.schema) {
+        for asset in program.assets.values() {
+            if asset.emits_file()
+                && ext.schema.assets.contains_key(&asset.file)
+                && !crate::assets::for_pages(&asset.file, false)
+            {
+                diagnostics.push(
+                    Diag::new(Span::NONE, crate::app_plugin::outside_the_rules(&asset.source))
+                        .phase(diag::Code::Import),
+                );
+            }
+        }
+    }
     // The loader collects imports in a hash map. Their order in generated PHP affects
     // the app hash in every public asset URL, even when the files are unchanged.
     ext.schema.assets.sort_unstable_keys();

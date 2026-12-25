@@ -179,13 +179,10 @@ pub(crate) fn is_gpl2_license(license: &str) -> bool {
 pub(crate) fn package(
     built: &Built,
     migrations: impl IntoIterator<Item = (String, Vec<u8>)>,
-    public: Vec<(String, Vec<u8>)>,
-) -> Result<(String, Vec<(String, Vec<u8>)>), String> {
-    // Without pages or handlers nothing runs the rules.
-    let guarded =
-        built.schema.app.is_some() && built.schema.requests.as_ref().is_some_and(crate::request_rules::guards);
-    let (private, public) = if guarded {
-        split_public(built, public)?
+    public: Files,
+) -> Result<(String, Files), String> {
+    let (private, public) = if guarded(&built.schema) {
+        split_public(public)?
     } else {
         (Vec::new(), public)
     };
@@ -237,30 +234,29 @@ pub(crate) fn package(
     Ok((schema_php, files))
 }
 
-type PublicFiles = Vec<(String, Vec<u8>)>;
+type Files = Vec<(String, Vec<u8>)>;
+
+/// Whether the app has rules that can keep a visitor from an address. Without pages or handlers nothing runs them.
+pub(crate) fn guarded(schema: &schema::Schema) -> bool {
+    schema.app.is_some() && schema.requests.as_ref().is_some_and(crate::request_rules::guards)
+}
+
+/// Why an app with such rules can't import `file` for its address.
+pub(crate) fn outside_the_rules(file: &str) -> String {
+    format!(
+        "the build gives {file} an address of its own, where app/proxy.ts and the config's rules don't run. Put the file in public/ and write its address there instead of importing it"
+    )
+}
 
 /// The files PHP sends and those the web server has, for an app with rules that guard addresses.
-fn split_public(built: &Built, public: PublicFiles) -> Result<(PublicFiles, PublicFiles), String> {
-    let refuse = |file: &str| {
-        format!(
-            "the build gives {file} an address of its own, where app/proxy.ts and the config's rules don't run. Put the file in public/ and write its address there instead of importing it"
-        )
-    };
-    if let Some((file, _)) = built
-        .schema
-        .assets
-        .iter()
-        .find(|(file, _)| !crate::assets::for_pages(file, false))
-    {
-        return Err(refuse(file));
-    }
-    let (open, private): (PublicFiles, PublicFiles) = public.into_iter().partition(|(path, _)| {
+fn split_public(public: Files) -> Result<(Files, Files), String> {
+    let (open, private): (Files, Files) = public.into_iter().partition(|(path, _)| {
         let made = path
             .split_once('/')
             .is_some_and(|(dir, _)| crate::assets::GENERATED_PUBLIC_DIRS.contains(&dir));
         crate::assets::for_pages(path, made) || (made && path.ends_with(crate::assets::IMMUTABLE_RECORD))
     });
-    let shipped: PublicFiles = private
+    let shipped: Files = private
         .into_iter()
         .filter(|(path, _)| crate::assets::shippable_public_path(path))
         .collect();
@@ -268,7 +264,7 @@ fn split_public(built: &Built, public: PublicFiles) -> Result<(PublicFiles, Publ
         path.split_once('/')
             .is_some_and(|(dir, _)| crate::assets::GENERATED_PUBLIC_DIRS.contains(&dir))
     }) {
-        return Err(refuse(&format!("public/{path}")));
+        return Err(outside_the_rules(&format!("public/{path}")));
     }
     Ok((shipped, open))
 }

@@ -779,8 +779,9 @@ trait ComponentTexts {
 			return;
 		}
 		$wpdb = $this->plugin->connection()->wpdb();
-		$used = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$wpdb->posts} WHERE ( ID = %d OR post_parent = %d ) AND $part LIKE %s LIMIT 1", $parent, $parent, '%' . $wpdb->esc_like( $name ) . '%' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- One of two column names.
-		if ( null === $used ) {
+		// A count always answers, so no answer means that the query failed.
+		$used = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE ( ID = %d OR post_parent = %d ) AND $part LIKE %s", $parent, $parent, '%' . $wpdb->esc_like( $name ) . '%' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- One of two column names.
+		if ( null !== $used && 0 === (int) $used ) {
 			$this->plugin->connection()->touchPost( $parent );
 			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s AND meta_value LIKE %s", $parent, self::COPIES, $wpdb->esc_like( '["' . $name . '",' ) . '%' ) ) as $row ) {
 				delete_metadata_by_mid( 'post', (int) $row );

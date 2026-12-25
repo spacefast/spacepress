@@ -267,7 +267,7 @@ final class Islands {
 			$file = $dir . substr( hash( 'sha256', $key ), 0, 16 ) . '.php';
 			if ( is_file( $file ) ) {
 				$drawing = require $file;
-				return is_array( $drawing ) && $count === count( $drawing['html'] ) ? $drawing : null;
+				return is_array( $drawing ) && count( $drawing['html'] ) === $count ? $drawing : null;
 			}
 		}
 		return null;
@@ -377,14 +377,14 @@ final class Islands {
 		if ( null === self::$page || Render\Live::rendering() ) {
 			return $plain;
 		}
-		$n     = count( self::$page['islands'] );
-		$html  = $plain->html();
-		$close = $has_children ? '</sp-slot></div>' : '</div>';
+		$n                       = count( self::$page['islands'] );
+		$html                    = $plain->html();
+		$close                   = $has_children ? '</sp-slot></div>' : '</div>';
 		self::$page['islands'][] = array(
-			'name'     => $namespace . "\n" . $props_json . "\n" . ( $has_children ? '1' : '0' ),
-			'open'     => substr( $html, 0, strlen( $html ) - strlen( $close ) - strlen( $children_html ) ),
-			'close'    => $close,
-			'draw'     => static fn ( string $drawing, string $inside, bool $redraw ): ?string => self::with_drawing( $namespace, $attrs + ( $redraw ? array( 'data-sp-redraw' => '1' ) : array() ), $key, $has_children, $drawing, $inside ),
+			'name'  => $namespace . "\n" . $props_json . "\n" . ( $has_children ? '1' : '0' ),
+			'open'  => substr( $html, 0, strlen( $html ) - strlen( $close ) - strlen( $children_html ) ),
+			'close' => $close,
+			'draw'  => static fn ( string $drawing, string $inside, bool $redraw ): ?string => self::with_drawing( $namespace, $attrs + ( $redraw ? array( 'data-sp-redraw' => '1' ) : array() ), $key, $has_children, $drawing, $inside ),
 		);
 		return Html::raw( self::mark( self::$page['nonce'], $n ) . $html . self::mark( self::$page['nonce'], $n, '/' ) );
 	}

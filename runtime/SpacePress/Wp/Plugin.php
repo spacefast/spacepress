@@ -972,6 +972,9 @@ final class Plugin {
 			throw new SchemaRefused( array_map( static fn ( array $r ): array => $r + array( 'rows' => 0 ), $runtime['refusals'] ) );
 		}
 		$applied = $this->migrator()->migrate();
+		if ( false === get_option( $this->schema_option() ) ) {
+			NativePosts::start( $this );
+		}
 		NativePosts::adopt( $this );
 		if ( ( $compiled = \SpacePress\RuntimeSchema\Loader::compiled() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			// `runtimeSchema`: runtime changes are checked against the fields of every build that ran here.

@@ -893,6 +893,7 @@ type NativePostOptions<T extends AnyCollection> = PostOptions<T> & { feed?: Feed
 /**
  * Extend a built-in WordPress kind (`"posts"`, `"pages"`, or `"users"`) with custom fields,
  * sync or seed patterns, hooks, or access rules. All three are already available on `db` without calling `extend()`.
+ * A new site has posts only when the app extends them or reads `db.posts`.
  */
 export declare function extend<
   TCols extends PostFields = {},

@@ -76,7 +76,7 @@ final class WpSite {
 	// ================================================================ building the site
 
 	/**
-	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, objectCache?: bool, network?: bool, akismet?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
+	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, objectCache?: bool, network?: bool, akismet?: bool, fresh?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
 	 *   schema: the app's schema.php array (name, collections, ...); functions: PHP after `namespace SpacePressApp;`;
 	 *   migration: MySQL DDL for the app's `editor: false` tables ({prefix} replaced);
 	 *   identity: install spacepress-identity too; users: extra WordPress users (name => role);
@@ -85,6 +85,7 @@ final class WpSite {
 	 *   network: make the site the first one of a WordPress network (add others with wp_insert_site());
 	 *   akismet: activate the Akismet core ships (Jetpack's), with no key unless the suite sets one;
 	 *   plugins: extra pinned WordPress.org plugins, activated before the runtime;
+	 *   fresh: the app's first deploy here; every other site is one the app ran on before;
 	 *   base: a path such as `/blog` the site lives under (WordPress in a subdirectory); the web
 	 *   server answers only below it.
 	 */
@@ -159,6 +160,10 @@ add_filter('sp_private_probe_url', static function (string \$url): string {
 });
 PHP
 		);
+		if ( ! ( $fixture['fresh'] ?? false ) ) {
+			$option = 'sp_' . ( $fixture['schema']['name'] ?? 'app' ) . '_schema';
+			file_put_contents( "$dir/content/mu-plugins/ran-before.php", "<?php\nadd_filter( 'default_option_$option', static fn (): string => 'earlier build' );\n" );
+		}
 		// A suite's own must-use plugins (name => PHP source), loaded before anything else boots.
 		foreach ( $fixture['muPlugins'] ?? array() as $file => $code ) {
 			file_put_contents( "$dir/content/mu-plugins/$file.php", $code );

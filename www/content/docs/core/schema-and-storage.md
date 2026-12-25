@@ -20,6 +20,22 @@ use on `db`. For example, `export const tasks = table(...)` gives you
 | `extend("users", ...)` | `wp_users` + `wp_usermeta`  | Typed user profiles without duplicating WordPress accounts                                                     |
 | `taxonomy()`        | WordPress term tables       | Flat or hierarchical vocabularies attached via `on: [...]` or `f.terms()`                                      |
 
+## Turn on WordPress posts
+
+A new site has no blog until the app uses posts. Export `extend("posts")` from
+`sp/schema.ts`, or read `db.posts` in a page or server function.
+
+```ts
+import { extend } from "spacepress";
+
+export const posts = extend("posts");
+```
+
+This turns on the **Posts** screen, post URLs, the feed and the REST route.
+WordPress's "Hello world!" waits there as a draft. Remove the line and posts are
+hidden again, with nothing deleted. Sites that ran the app before this version, or
+already had posts of their own, keep posts either way.
+
 ## Link WordPress content to a SQL table
 
 An editor can publish a guide with the WordPress block editor. Each reader

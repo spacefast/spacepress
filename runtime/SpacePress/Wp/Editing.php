@@ -343,7 +343,7 @@ final class Editing {
 	}
 
 	/** A single untouched installer post should not turn a React app into a blog in Admin. */
-	private static function has_authored_posts(): bool {
+	public static function has_authored_posts(): bool {
 		global $wpdb;
 		$ignore = self::untouched_starter_post( get_post( 1 ) ) ? 1 : 0;
 		return null !== $wpdb->get_var(

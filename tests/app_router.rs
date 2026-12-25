@@ -2626,6 +2626,50 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     );
 }
 
+/// tests/php/posts_opt_in.php: on a new site the installer's post is a draft. An app that never mentions
+/// posts shows none, also when a plugin writes one, and one that reads `db.posts` shows it.
+#[test]
+fn posts_are_opt_in() {
+    for (page, on) in [
+        ("export default function Home() { return <h1>Home</h1>; }", false),
+        (
+            "import { db } from \"spacepress/server\";\nexport default async function Home() { return <h1>{await db.posts.count()}</h1>; }",
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        write_files(
+            project,
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"optin\" });\n",
+                ),
+                ("sp/app/page.tsx", page),
+            ],
+        );
+        build(project);
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/posts_opt_in.php"))
+            .arg(project.join("sp/dist/wp-content"))
+            .env("SP_WP_THEMES", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        let seen = json_after_notices(&text);
+        assert_eq!(seen["sample"], "draft");
+        for (path, status) in seen["status"].as_object().unwrap() {
+            assert_eq!(status, if on { 200 } else { 404 }, "{path}: {seen}");
+        }
+        for (path, shown) in seen["shows"].as_object().unwrap() {
+            assert_eq!(shown, on, "{path}: {seen}");
+        }
+    }
+}
+
 /// One variant of tests/fixtures/frontend-modes, built and served: what each URL answers.
 fn modes(variant: &str, frontend: Option<&str>, app: bool) -> serde_json::Value {
     let project = fixture("frontend-modes", variant);

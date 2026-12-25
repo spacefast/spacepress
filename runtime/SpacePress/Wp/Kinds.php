@@ -105,12 +105,12 @@ final class Kinds {
 			}
 			$route = match ( $builtin['type'] ) {
 				'comments' => '/wp/v2/comments',
-				'wp-post' => self::post_route( $builtin['postType'] ),
+				'wp-post' => rest_get_route_for_post_type_items( $builtin['postType'] ),
 				'media' => '/wp/v2/media',
-				'term' => self::term_route( $builtin['taxonomy'] ),
+				'term' => rest_get_route_for_taxonomy_items( $builtin['taxonomy'] ),
 				'menus' => '/wp/v2/menu-locations',
 			};
-			if ( null !== $route ) {
+			if ( '' !== $route ) {
 				$out[ $name ] = array(
 					'name'  => $name,
 					'route' => $route,
@@ -132,15 +132,6 @@ final class Kinds {
 		$object = get_post_type_object( $type );
 
 		return '/' . ( $object?->rest_namespace ?: 'wp/v2' ) . '/' . ( $object?->rest_base ?: $type ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-	}
-
-	private static function term_route( string $taxonomy ): ?string {
-		$object = get_taxonomy( $taxonomy );
-		if ( ! $object instanceof \WP_Taxonomy || ! $object->show_in_rest ) {
-			return null;
-		}
-
-		return '/' . ( $object->rest_namespace ?: 'wp/v2' ) . '/' . ( $object->rest_base ?: $taxonomy ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 	}
 
 	/** Whether the kind is one SpacePress's own pipeline answers (its rules, `where`, `with`), not core alone. */

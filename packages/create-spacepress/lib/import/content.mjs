@@ -11,10 +11,11 @@ import { serverScript, writeScripts } from './serverjs.mjs';
 
 export const CONTENT = 'data/content.mjs';
 const LIST = 'data/content-list.mjs';
+const GETTERS = 'data/getters.mjs';
 const FILES = /^(node:)?fs(\/promises)?$/;
 /** Node's own modules PHP has too. */
 const SHARED = /^(node:)?(path|url|util|buffer|crypto|querystring|events|string_decoder)$/;
-const template = readFileSync(new URL('./files/content.mjs', import.meta.url), 'utf8');
+const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
 
 /** The app as written, for code that Node runs. The rest of the import sees getters that look their answer up. */
 function original(plan) {
@@ -146,9 +147,13 @@ export function builtHandler(plan, file, route, out) {
 export function writeContent(plan) {
   if (plan.source) writeScripts(plan.source);
   if (!plan.content && !plan.built) return;
-  const load = (script) => `() => import(${JSON.stringify(`./${posix.relative('data', script)}`)})`;
-  plan.files.set(CONTENT, template);
-  plan.files.set(LIST, `// What ${CONTENT} runs: the functions that read content files, and the handlers that answer from the build.\nexport const files = [\n${(plan.content ?? []).map(({ from, out, script, getters }) => `  { from: ${source(from)}, out: ${source(out)}, load: ${load(script)}, getters: ${JSON.stringify(getters)} },\n`).join('')}];\nexport const routes = [\n${(plan.built ?? []).map(({ from, out, script, params, path }) => `  { from: ${source(from)}, out: ${source(out)}, path: ${source(path)}, params: ${JSON.stringify(params)}, load: ${load(script)} },\n`).join('')}];\n`);
+  const path = (script) => `./${posix.relative('data', script)}`;
+  const load = (script) => `() => import(${JSON.stringify(path(script))})`;
+  // A message names the file the author knows.
+  const names = Object.fromEntries([...plan.source?.scripts.values() ?? []].filter(({ target }) => target === 'node').map((entry) => [entry.out, entry.file]));
+  plan.files.set(CONTENT, template('content.mjs'));
+  if (plan.content) plan.files.set(GETTERS, template('getters.mjs'));
+  plan.files.set(LIST, `// What ${CONTENT} runs: the functions that read content files, and the handlers that answer from the build.\nexport const files = [\n${(plan.content ?? []).map(({ from, out, script, getters }) => `  { from: ${source(from)}, out: ${source(out)}, load: ${JSON.stringify(path(script))}, getters: ${JSON.stringify(getters)} },\n`).join('')}];\nexport const routes = [\n${(plan.built ?? []).map(({ from, out, script, params, path }) => `  { from: ${source(from)}, out: ${source(out)}, path: ${source(path)}, params: ${JSON.stringify(params)}, load: ${load(script)} },\n`).join('')}];\n/** The app's own file behind each script here. */\nexport const names = ${JSON.stringify(names, null, 2)};\n`);
   if (plan.content) plan.note(CONTENT, `reads the content files behind ${plan.content.flatMap((item) => item.getters.map(({ name }) => `${name}()`)).slice(0, 4).join(', ')}${plan.content.flatMap((item) => item.getters).length > 4 ? ', …' : ''} before each build, and in "dev" when one changes. The site carries the answers in its PHP code, which visitors can't open`);
   for (const { from } of plan.built ?? []) plan.note(from, 'still runs in Node before each build, as `force-static` asked. The site sends the answers it gave, and 404 for any other address. Variables it reads count as they are where the build runs');
 }

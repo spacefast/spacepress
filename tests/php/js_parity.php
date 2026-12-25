@@ -2107,8 +2107,8 @@ $deviations = array_merge(
 		array( 'nullable optional noncapturing groups are refused', fn () => Js::replace( 'b', Js::re( '(?:a*|b)?', '' ), 'X' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'ownership of unsupported namespace constants is refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'unsupported namespace constants are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ), array( '$err' => 'TypeError' ) ),
-		array( 'a method that Node 22 lacks too reads as undefined', fn () => array( JsUndefined::Value === Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'f16round' ), JsUndefined::Value === Js::dynamicGet( new JsMap(), 'getOrInsert' ) ), array( true, true ) ),
-		array( 'calls of methods that Node 22 lacks are refused', fn () => Js::dynamicCallMethod( new JsMap(), 'getOrInsert', new JsArray( array( 1, 2 ) ) ), array( '$err' => 'TypeError' ) ),
+		array( 'a method that Node 22 lacks too reads as undefined', fn () => array( \SpacePress\JsUndefined::Value === Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'f16round' ), \SpacePress\JsUndefined::Value === Js::dynamicGet( new \SpacePress\JsMap(), 'getOrInsert' ) ), array( true, true ) ),
+		array( 'calls of methods that Node 22 lacks are refused', fn () => Js::dynamicCallMethod( new \SpacePress\JsMap(), 'getOrInsert', new JsArray( array( 1, 2 ) ) ), array( '$err' => 'TypeError' ) ),
 		array(
 			'Error options are checked after message conversion',
 			function () {

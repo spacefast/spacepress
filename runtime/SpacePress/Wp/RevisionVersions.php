@@ -20,10 +20,15 @@ final class RevisionVersions {
 			return;
 		}
 		$type = get_post_type( $post_id );
-		if ( 'page' === $type || EditableTsx::POST_TYPE === $type || ( $type && null !== CoreAccess::collection( $type ) ) ) {
+		if ( 'page' === $type || EditableTsx::POST_TYPE === $type || EditableTsx::TEXT_TYPE === $type || ( $type && null !== CoreAccess::collection( $type ) ) ) {
 			// update_post_meta redirects writes on revisions to their parent.
 			add_metadata( 'post', $revision, self::KEY, $version, true );
 		}
+	}
+
+	/** The build that served the site when this revision was saved. */
+	public static function of( int $revision ): ?string {
+		return get_metadata( 'post', $revision, self::KEY, true ) ?: null; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Missing metadata is an empty string.
 	}
 
 	/** The newest revision of $post_id (0 when it has none or revisions aren't loaded). */

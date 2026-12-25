@@ -5,16 +5,62 @@ import { DropdownMenu, MenuGroup, MenuItem, Spinner } from '@wordpress/component
 import { useDispatch, useSelect } from '@wordpress/data';
 import { store as editorStore } from '@wordpress/editor';
 import { __, sprintf } from '@wordpress/i18n';
-import { cloud } from '@wordpress/icons';
+import { backup, cloud } from '@wordpress/icons';
+import { store as noticesStore } from '@wordpress/notices';
 
-type Revision = { id: number; date: string; versionId?: string };
+type Revision = { id: number; date: string; versionId?: string | null };
+/** A revision of shared content, with the texts this page shows. One from other code has none. */
+type SharedRevision = Revision & { [ text: `c_${ string }` ]: unknown };
+
+declare global {
+	interface Window {
+		spComponentText?: { edit: ( record: number, texts: Record< string, unknown > ) => void };
+	}
+}
+
+const buildOf = ( { versionId }: Revision ) =>
+	versionId ? sprintf( __( 'Build %s', 'spacepress-admin' ), versionId ) : __( 'Build unknown', 'spacepress-admin' );
+const pathOfPage = ( id: string ) => '/spacepress-admin/v1/page-canvas/' + id + '?history=1';
+const pathOfShared = ( id: number ) => '/wp/v2/sp-tsx-text/' + id + '/revisions?context=edit&per_page=10';
+const textsOf = ( revision: SharedRevision ) => Object.entries( revision ).filter( ( [ key ] ) => key.startsWith( 'c_' ) );
 
 export function RevisionVersions( { postId, current }: { postId: string; current: string } ) {
+	const disabled = useSelect( ( select ) => {
+		const settings = select( editorStore ).getEditorSettings();
+		return 'disableVisualRevisions' in settings && !! settings.disableVisualRevisions;
+	}, [] );
+	const { setCurrentRevisionId } = unlock( useDispatch( editorStore ) );
 	return (
 		<DropdownMenu icon={ cloud } label={ __( 'Spacefast version history', 'spacepress-admin' ) }>
 			{ ( { onClose } ) => (
 				<MenuGroup label={ sprintf( __( 'Current build %s', 'spacepress-admin' ), current ) }>
-					<RecentRevisions postId={ postId } onClose={ onClose } />
+					<RecentRevisions< Revision > path={ pathOfPage( postId ) } infoOf={ buildOf } isDisabled={ () => disabled }
+						onChoose={ ( { id } ) => { onClose(); setCurrentRevisionId( id ); } } />
+				</MenuGroup>
+			) }
+		</DropdownMenu>
+	);
+}
+
+/** Shared content has its own revisions. Choosing one shows its text on the page as an edit that can be undone or saved. */
+export function SharedVersions( { id, name }: { id: number; name: string } ) {
+	const { createInfoNotice } = useDispatch( noticesStore );
+	const isEarlierCode = ( revision: SharedRevision ) => ! textsOf( revision ).length;
+	function choose( revision: SharedRevision ) {
+		window.spComponentText!.edit( id, Object.fromEntries( textsOf( revision ) ) );
+		void createInfoNotice(
+			/* translators: 1: Name of shared content, 2: Date. */
+			sprintf( __( '%1$s now has its text from %2$s. Save to keep it.', 'spacepress-admin' ), name, new Date( revision.date ).toLocaleString() ),
+			{ id: 'sp-shared-version', type: 'snackbar' }
+		);
+	}
+	return (
+		<DropdownMenu icon={ backup } label={ sprintf( __( 'History of %s', 'spacepress-admin' ), name ) } toggleProps={ { size: 'small' } }>
+			{ ( { onClose } ) => (
+				<MenuGroup label={ __( 'Bring back text from', 'spacepress-admin' ) }>
+					<RecentRevisions< SharedRevision > path={ pathOfShared( id ) } isDisabled={ isEarlierCode }
+						infoOf={ ( revision ) => isEarlierCode( revision ) ? __( 'Made for earlier code', 'spacepress-admin' ) : revision.versionId ? buildOf( revision ) : undefined }
+						onChoose={ ( revision ) => { onClose(); choose( revision ); } } />
 				</MenuGroup>
 			) }
 		</DropdownMenu>
@@ -22,20 +68,17 @@ export function RevisionVersions( { postId, current }: { postId: string; current
 }
 
 // Load on open so a save in this session immediately shows its serving build.
-function RecentRevisions( { postId, onClose }: { postId: string; onClose: () => void } ) {
-	const [ revisions, setRevisions ] = useState< Revision[] | null >( null );
+function RecentRevisions< Item extends Revision >( { path, infoOf, isDisabled, onChoose }: {
+	path: string;
+	infoOf: ( revision: Item ) => string | undefined;
+	isDisabled: ( revision: Item ) => boolean;
+	onChoose: ( revision: Item ) => void;
+} ) {
+	const [ revisions, setRevisions ] = useState< Item[] | null >( null );
 	const [ failed, setFailed ] = useState( false );
-	const disabled = useSelect( ( select ) => {
-		const settings = select( editorStore ).getEditorSettings();
-		return 'disableVisualRevisions' in settings && !! settings.disableVisualRevisions;
-	}, [] );
-	const { setCurrentRevisionId } = unlock( useDispatch( editorStore ) );
 	useEffect( () => {
 		const controller = new AbortController();
-		void apiFetch< Revision[] >( {
-			path: '/spacepress-admin/v1/page-canvas/' + postId + '?history=1',
-			signal: controller.signal,
-		} ).then( ( rows ) => {
+		void apiFetch< Item[] >( { path, signal: controller.signal } ).then( ( rows ) => {
 			if ( controller.signal.aborted ) return;
 			if ( Array.isArray( rows ) ) setRevisions( rows );
 			else setFailed( true );
@@ -43,14 +86,12 @@ function RecentRevisions( { postId, onClose }: { postId: string; onClose: () => 
 			if ( ! controller.signal.aborted ) setFailed( true );
 		} );
 		return () => controller.abort();
-	}, [ postId ] );
+	}, [ path ] );
 	if ( failed ) return <MenuItem disabled>{ __( 'Could not load revisions.', 'spacepress-admin' ) }</MenuItem>;
 	if ( ! revisions ) return <Spinner />;
 	if ( ! revisions.length ) return <MenuItem disabled>{ __( 'No saved revisions yet.', 'spacepress-admin' ) }</MenuItem>;
 	return <>{ revisions.map( ( revision ) => (
-		<MenuItem key={ revision.id } disabled={ disabled }
-			info={ revision.versionId ? sprintf( __( 'Build %s', 'spacepress-admin' ), revision.versionId ) : __( 'Build unknown', 'spacepress-admin' ) }
-			onClick={ () => { onClose(); setCurrentRevisionId( revision.id ); } }>
+		<MenuItem key={ revision.id } disabled={ isDisabled( revision ) } info={ infoOf( revision ) } onClick={ () => onChoose( revision ) }>
 			{ new Date( revision.date ).toLocaleString() }
 		</MenuItem>
 	) ) }</>;

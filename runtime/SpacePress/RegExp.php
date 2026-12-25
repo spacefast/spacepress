@@ -74,7 +74,7 @@ final class RegExp implements \Stringable {
 		$this->src             = $this->subject( $source );
 		$this->pos             = 0;
 		$body                  = $this->translate();
-		$this->pattern         = '/' . $body . '/u' . ( in_array( 'i', $chars, true ) ? 'i' : '' );
+		$this->pattern         = '/' . $body . '/u' . ( ! $this->ignore_case ? '' : ( $this->unicode || ! self::restricts() ? 'i' : 'ir' ) );
 		$this->anchoredPattern = $this->pattern . 'A'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 		set_error_handler( static fn () => true );
@@ -100,6 +100,15 @@ final class RegExp implements \Stringable {
 	public function __unserialize( array $data ): void {
 		$this->__construct( $data['source'], $data['flags'] );
 		$this->lastIndex = $data['lastIndex']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	}
+
+	/**
+	 * Whether PCRE can keep ASCII letters apart from others (`r`, PCRE2 10.43). Without the u flag, `/[a-z]/i` fits
+	 * neither `ſ` nor the Kelvin sign in JavaScript.
+	 */
+	private static function restricts(): bool {
+		static $can = null;
+		return $can ??= version_compare( explode( ' ', PCRE_VERSION )[0], '10.43', '>=' );
 	}
 
 	private static function escape_source( string $source ): string {
@@ -139,9 +148,22 @@ final class RegExp implements \Stringable {
 		return $this->execMatch( $this->subject( $s ) ) !== null;
 	}
 
+	/** The last text and its subject(). @var ?array{string, string} */
+	private static ?array $last = null;
+
+	/** The last subject, with a place in it as UTF-16 units and as bytes. @var ?array{string, bool, int, int} */
+	private static ?array $place = null;
+
 	/** The text this pattern is matched against. */
 	public function subject( string $s ): string {
-		return $this->unicode ? $s : self::halves( $s, false );
+		if ( $this->unicode ) {
+			return $s;
+		}
+		// A loop asks for the same text at every step.
+		if ( null === self::$last || self::$last[0] !== $s ) {
+			self::$last = array( $s, self::halves( $s, false ) );
+		}
+		return self::$last[1];
 	}
 
 	/** A part of subject() as a string. Half an emoji has no UTF-8 form and prints as U+FFFD, as in a browser. */
@@ -152,6 +174,15 @@ final class RegExp implements \Stringable {
 	/** The number of UTF-16 units in a part of subject(). */
 	public function length( string $part ): int {
 		return $this->unicode ? Js::length( $part ) : mb_strlen( $part, 'UTF-8' );
+	}
+
+	/** The UTF-16 position of a byte offset in subject(). It counts on from the last one asked for. */
+	public function position( string $subject, int $bytes ): int {
+		$near            = null !== self::$place && self::$place[1] === $this->unicode && self::$place[3] <= $bytes && self::$place[0] === $subject;
+		[$units, $start] = $near ? array( self::$place[2], self::$place[3] ) : array( 0, 0 );
+		$units          += $this->length( substr( $subject, $start, $bytes - $start ) );
+		self::$place     = array( $subject, $this->unicode, $units, $bytes );
+		return $units;
 	}
 
 	/** Splits each character outside the BMP into its two units. `$kept` leaves units a callback was given alone. */
@@ -202,13 +233,16 @@ final class RegExp implements \Stringable {
 		}
 		$match = $this->matchAt( $subject, $offset, $this->sticky );
 		if ( $stateful ) {
-			$this->lastIndex = null === $match ? 0 : $this->length( substr( $subject, 0, $match[1] ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->lastIndex = null === $match ? 0 : $this->position( $subject, $match[1] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		return $match;
 	}
 
 	/** The byte offset of a UTF-16 position, or null past the end. With the u flag, one inside a pair is the pair's start. */
 	private function offset( string $subject, int|float $index ): ?int {
+		if ( null !== self::$place && self::$place[2] === $index && self::$place[1] === $this->unicode && self::$place[0] === $subject ) {
+			return self::$place[3];
+		}
 		if ( $this->unicode ) {
 			return Js::byte_offset( $subject, $index );
 		}

@@ -1015,9 +1015,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join(", ");
+        // A parameter may hold a slash written as `%2F`.
+        let slashes = if schema.wordpress_urls {
+            ""
+        } else {
+            ", 'slashes' => true"
+        };
         let _ = writeln!(
             out,
-            "        'routeIndex' => ['literal' => [{}], 'dynamic' => [{}], 'dynamicSpecs' => [{}], 'dynamicByPrefix' => [{}], 'dynamicWildcard' => [{wildcard_php}]],",
+            "        'routeIndex' => ['literal' => [{}], 'dynamic' => [{}], 'dynamicSpecs' => [{}], 'dynamicByPrefix' => [{}], 'dynamicWildcard' => [{wildcard_php}]{slashes}],",
             literal.join(", "),
             dynamic.join(", "),
             dynamic_specs.join(", "),

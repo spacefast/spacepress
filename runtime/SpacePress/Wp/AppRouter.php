@@ -249,8 +249,12 @@ final class AppRouter {
 			}
 			$segments[] = $decoded;
 		}
-		// `/a%2Fb` is one segment, which holds a slash: a value for a parameter, and never the page at /a/b.
-		$slash   = str_contains( implode( '', $segments ), '/' );
+		// `/a%2Fb` is one segment, which holds a slash: a value for a parameter in an app that owns its addresses
+		// (`wordpressUrls: false`), as in Next.js, and never the page at /a/b. Another app doesn't expect one.
+		$slash = str_contains( implode( '', $segments ), '/' );
+		if ( $slash && true !== ( $index['slashes'] ?? null ) ) {
+			return null;
+		}
 		$literal = $slash ? null : ( $index['literal'][ '/' . implode( '/', $segments ) ] ?? null );
 		if ( null !== $literal ) {
 			return array(
@@ -1878,10 +1882,23 @@ final class AppRouter {
 			error_log( 'SpacePress page twin ' . ( $route['id'] ?? '?' ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
 			return array( 500, "# Something went wrong\n" );
 		}
-		$markdown = trim( \SpacePress\Sync\Markdown::fromRenderedHtml( $body ) );
+		$markdown = trim( \SpacePress\Sync\Markdown::fromRenderedHtml( self::whole_links( $body ) ) );
 		$title    = trim( (string) $head['title'] );
 		$doc      = ( '' !== $title && ! str_starts_with( $markdown, '# ' ) ? '# ' . $title . "\n\n" : '' ) . $markdown;
 		return array( 200, rtrim( $doc ) . "\n" );
+	}
+
+	/** Links with the site's address in them: a copy is read away from the page, where a path leads nowhere. */
+	private static function whole_links( string $html ): string {
+		$tags   = new \WP_HTML_Tag_Processor( $html );
+		$origin = (string) preg_replace( '~\A(https?://[^/]+).*~s', '$1', home_url( '/' ) );
+		while ( $tags->next_tag( 'A' ) ) {
+			$href = $tags->get_attribute( 'href' );
+			if ( is_string( $href ) && 1 === preg_match( '~\A/(?![/\\\\])~', $href ) ) {
+				$tags->set_attribute( 'href', $origin . $href );
+			}
+		}
+		return $tags->get_updated_html();
 	}
 
 	/**

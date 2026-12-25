@@ -9296,6 +9296,16 @@ fn request_rules_answer_as_nextjs_does() {
         ("/fixed", "X-Gate: 1", 303, "/", "", ""),
         ("/fixed.md", "", 200, "", "", "docs markdown|fixed"),
         ("/fixed", "Accept: text/markdown", 200, "", "", "docs markdown|fixed"),
+        // An app that keeps WordPress's addresses gets no slash inside one part of an address.
+        ("/blog/a%2Fb", "", 404, "", "is-a%2Fb", "Page not found"),
+        (
+            "/blog/..%2F..%2Fadmin",
+            "",
+            404,
+            "",
+            "is-..%2F..%2Fadmin",
+            "Page not found",
+        ),
         ("/blog/x.md", "", 200, "", "is-x.md", "docs markdown|blog|x"),
         ("/nothing", "", 200, "", "", "blog fallback any=nothing"),
         // Next.js never shows this page, so no copy of it may show here.
@@ -9316,7 +9326,12 @@ fn request_rules_answer_as_nextjs_does() {
         "/wp-json/wp/v2/pages?per_page=100",
     ];
     let asked = cases.iter().map(|case| serde_json::json!([case.0, case.1, "GET"]));
-    let asked = asked.chain(lists.iter().map(|path| serde_json::json!([path, "", "GET"])));
+    let asked = asked.chain(
+        lists
+            .iter()
+            .chain(&["/index.md"])
+            .map(|path| serde_json::json!([path, "", "GET"])),
+    );
     let seen = ask(&project, &asked.collect());
     for (path, header, status, location, slug, text) in cases {
         let got = &seen[format!("{path} {header}").trim()];
@@ -9332,6 +9347,12 @@ fn request_rules_answer_as_nextjs_does() {
         let framed = if location.is_empty() { "DENY" } else { "" };
         assert_eq!(sent("x-frame-options"), framed, "{path} {header}: {got}");
     }
+    // A copy is read away from the page, so its links say which site they lead to.
+    let home = seen["/index.md"]["body"].as_str().unwrap();
+    assert!(
+        home.contains("](http://127.0.0.1:") && home.contains("/fixed)"),
+        "{home}"
+    );
     // A page whose rules read a header or a cookie is one visitor's. Others stay shared.
     let cache = |path: &str| {
         seen[path]["headers"]["cache-control"]

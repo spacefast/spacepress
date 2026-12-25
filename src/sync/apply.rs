@@ -3049,6 +3049,9 @@ mod tests {
             std::os::unix::fs::symlink(root.join("archive"), project.join("archive")).unwrap();
             std::os::unix::fs::symlink(root.join("archive"), project.join("sp/dist")).unwrap();
             assert!(!changed("archive/a.ts"));
+            // A folder named `public` below the source root is code like any other.
+            std::os::unix::fs::symlink(root.join("kept"), project.join("sp/public")).unwrap();
+            assert!(changed("kept/a.ts"));
             // With `dir: "."`, the public files are below the source root.
             std::fs::create_dir_all(project.join("public")).unwrap();
             std::os::unix::fs::symlink(root.join("media"), project.join("public/media")).unwrap();

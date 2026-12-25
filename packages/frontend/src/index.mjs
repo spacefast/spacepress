@@ -1302,7 +1302,7 @@ async function drawApp(root, islands, options) {
 
 async function drawAppPages(root, islands, { appDir, manifest, assets, shared, pages, sitemaps, logLevel }) {
   const none = { drawings: {}, modules: new Set() };
-  if (!pages?.length) return none;
+  if (!pages?.length && !islands.some((island) => island.ssrCases?.length)) return none;
   const req = projectRequire(root);
   try {
     for (const name of ['react', 'react-dom/server']) req.resolve(name);
@@ -1360,7 +1360,7 @@ async function drawAppPages(root, islands, { appDir, manifest, assets, shared, p
     server: { middlewareMode: true, hmr: false, watch: null },
   });
   try {
-    const drawn = await drawPages({ server, root, env: drawingEnv(), islands, pages, sitemaps, built: new Set(Object.values(manifest).flatMap(({ file, assets: more = [] }) => [file, ...more]).map((file) => `/${islandDirectory}/${file}`)), unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
+    const drawn = await drawPages({ server, root, env: drawingEnv(), islands, pages: pages ?? [], sitemaps, built: new Set(Object.values(manifest).flatMap(({ file, assets: more = [] }) => [file, ...more]).map((file) => `/${islandDirectory}/${file}`)), unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
     if (drawn.failed && process.env.SP_REQUIRE_HTML === '1') throw new Error('Some components are missing from the first HTML, and SP_REQUIRE_HTML=1 asks for all of them. The messages above name each one.');
     return { ...drawn, modules };
   } finally {

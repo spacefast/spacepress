@@ -151,7 +151,7 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
   const problems = new Map();
   const say = (name, at, error, note = '') => { const key = `${name}#${error.message.split('\n')[0]}`; const item = problems.get(key) ?? { name, error, note, at: [] }; if (at) item.at.push(at); problems.set(key, item); };
   const why = new Map();
-  const tell = (page, reason) => { if (!why.has(page)) why.set(page, reason); };
+  const tell = (page, reason) => { if (page && !why.has(page)) why.set(page, reason); };
 
   // Every process loads the same files, and the server makes each of them once.
   const files = new Map();
@@ -276,7 +276,11 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
   const skip = [];
   try {
     const seen = new Set();
-    const all = [];
+    const fresh = (found) => found.filter((page) => { const id = `${page.whole}${nameOf(page.roots)}@${page.path}`; return !seen.has(id) && seen.add(id); });
+    // Props written in the source, which the build's run of a page may not reach. A page from the Pages Router is one
+    // such island and nothing else, and only a page like that gets this HTML.
+    const written = islands.flatMap(({ ssrCases = [] }, island) => ssrCases.filter((one) => !one.hasChildren).map((one) => ({ roots: [{ island, props: one.props ?? {}, hasChildren: false, inside: [] }], whole: true })));
+    const first = await drawAll(fresh(written));
     // One that never ends, or ends the process, is named, and the others run without it.
     for (let whole = false; !whole && skip.length < TRIES;) {
       let timer;
@@ -286,7 +290,7 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
       runs = startChild({ root, env, printed, answers: { module: async (...asked) => { clearTimeout(timer); try { return await answer(...asked); } finally { wait(); } }, runs: (file) => { running = file; wait(); } } });
       const ask = async (...about) => { wait(); try { return await runs.call(...about); } catch (error) { say(running, undefined, plainError(error), 'page'); skip.push(running); return undefined; } finally { clearTimeout(timer); } };
       const begun = await ask('pages', { islands: islands.map((island) => ({ source: island.source, name: island.isDefault ? 'default' : island.exportName })), pages, sitemaps, skip, end });
-      let links = all;
+      let links = first;
       // Each page can link to more of them.
       for (whole = begun === true; whole;) {
         const got = await ask('more', links, end);
@@ -298,9 +302,8 @@ export async function drawPages({ server, root, env, islands, pages, sitemaps = 
         }
         for (const { name, reason, last } of got.why) if (last || !why.has(name)) why.set(name, reason);
         left += got.left;
-        const fresh = got.found.filter((page) => { const id = `${page.whole}${nameOf(page.roots)}@${page.path}`; return !seen.has(id) && seen.add(id); });
-        links = await drawAll(fresh);
-        all.push(...links);
+        links = await drawAll(fresh(got.found));
+        first.push(...links);
         if (!got.found.length && !got.more) break;
       }
       runs.stop();

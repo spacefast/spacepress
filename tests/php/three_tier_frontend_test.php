@@ -328,7 +328,15 @@ $at( '/a/two' );
 check( 'another address of the route gets nothing made for the first', 0 === $drawn( $render( $island( 'Menu' ) ) ) );
 $at( '/a/one' );
 $plugin_with( array( 'drawings' => 'x', 'requests' => array( 'rewrites' => array() ) ) );
-check( 'nor does a page whose address a rule may have changed', 0 === $drawn( $render( $island( 'Menu' ) ) ) && 1 === $drawn( $render( $island( 'Door' ) ) ) );
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( string $url, int $part = -1 ): mixed {
+		return parse_url( $url, $part );
+	}
+}
+Islands::arrived( '/a/other' );
+check( 'nor does a page that a rule shows at another address', 0 === $drawn( $render( $island( 'Menu' ) ) ) && 1 === $drawn( $render( $island( 'Door' ) ) ) );
+Islands::arrived( '/a/one/?utm_source=x' );
+check( 'and it does at its own', 1 === $drawn( $render( $island( 'Menu' ) ) ) );
 $plugin_with( array( 'drawings' => 'x' ) );
 check( 'outside of a page nobody gets any', 0 === $drawn( Html::child( $island( 'Door' ) ) ) );
 $stopped = '';

@@ -31,6 +31,13 @@ final class Islands {
 	 */
 	private static ?array $page = null;
 
+	/** The address this request came with, before a rule could give it another one. */
+	private static ?string $arrived = null;
+
+	public static function arrived( mixed $uri ): void {
+		self::$arrived = is_string( $uri ) ? $uri : null;
+	}
+
 	/** Resets per-request island tracking (used by tests). */
 	public static function reset(): void {
 		self::$used        = array();
@@ -274,16 +281,15 @@ final class Islands {
 	}
 
 	/**
-	 * This page's address as the visitor's browser shows it. Null when a rewrite shows the page at another one, or when
-	 * the server doesn't say what was sent: then a drawing made for one address isn't used.
+	 * This page's address as the visitor's browser shows it. Null when a rewrite shows the page at another one: then a
+	 * drawing made for one address isn't used.
 	 */
 	private static function address(): ?string {
 		$at = Wp\AppRouter::current();
 		if ( null === $at || array() === ( Wp\Runtime::plugin()?->schema->requests() ?? array() ) ) {
 			return $at;
 		}
-		$sent = filter_input( INPUT_SERVER, 'REQUEST_URI', FILTER_UNSAFE_RAW ); // phpcs:ignore WordPressVIPMinimum.Security.PHPFilterFunctions.RestrictedFilter -- Only compared. Rules change `$_SERVER`, and not this.
-		return is_string( $sent ) && trim( Wp\AppRouter::requestPath( $sent ), '/' ) === trim( $at, '/' ) ? $at : null;
+		return null !== self::$arrived && trim( Wp\AppRouter::requestPath( self::$arrived ), '/' ) === trim( $at, '/' ) ? $at : null;
 	}
 
 	/** A long drawing is a file of its own: many pages have the same header. */

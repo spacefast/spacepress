@@ -638,6 +638,17 @@ test('an address the build doesn\'t know, or can\'t draw, gets nothing made for 
     waits('The page for a missing address', 'they read the address, which can be any')]);
 });
 
+test('an island whose props are written in the source is drawn for a page that is nothing else', async (t) => {
+  // The run of the page takes the other branch, as a page does whose answer comes from `getStaticProps`.
+  const { drawings, said } = await imported(t, {
+    'sp/components/Post.tsx': '"use client"; export function Post({ json }) { return <h1>{JSON.parse(json).title}</h1>; }',
+    'sp/components/Spot.tsx': `"use client"; ${readAddress} export function Spot() { return <b>{at()}</b>; }`,
+    'sp/app/a/page.tsx': 'import { Post } from "../../components/Post"; export default ({ kept }) => kept ? <Post json=\'{"title":"First"}\' /> : null;',
+  }, [{ name: 'Post', ssrCases: [{ key: 'k', props: { json: '{"title":"First"}' }, hasChildren: false }, { key: 'c', props: {}, hasChildren: true }] }, { name: 'Spot', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }], pageList({ a: 1 }));
+  assert.deepEqual(drawings, { [digest(one('Post', { json: '{"title":"First"}' }))]: { html: ['<h1>First</h1>'] } });
+  assert.deepEqual(said, []);
+});
+
 test('an error beside a drawing never ends the build, and one that stops it names the file', async (t) => {
   const { drawings, said } = await imported(t, {
     'sp/components/Loose.tsx': '"use client"; import { useState } from "react"; Promise.reject(new Error("at load")); export function Loose({ json }) { const { data } = JSON.parse(json); useState(() => { setTimeout(() => { throw new Error("later"); }); return (async () => data.rows)(); }); return <h1>Orders</h1>; }',

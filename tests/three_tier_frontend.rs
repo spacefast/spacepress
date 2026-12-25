@@ -1986,7 +1986,16 @@ fn a_page_reports_its_own_error_beside_a_refused_component() {
 fn a_routes_stylesheets_keep_import_order_through_islands() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write_config(root, "order");
+    let config = |more: &str| {
+        write(
+            root,
+            "spacepress.config.ts",
+            &format!(
+                "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"order\"{more} }});\n"
+            ),
+        )
+    };
+    config(", reactApp: \"next\"");
     write(
         root,
         "node_modules/react/package.json",
@@ -2042,4 +2051,14 @@ fn a_routes_stylesheets_keep_import_order_through_islands() {
     assert_eq!(linked("/other"), ["site"]);
     let php = spacepress::schema_php::render(&built.schema);
     assert!(!php.contains("island:"), "{php}");
+    // A project written by hand links what its pages import, as before imports existed.
+    config("");
+    let built = compile_ok(root);
+    let route = &built.schema.app.as_ref().unwrap().routes;
+    let page = route.iter().find(|route| route.pattern == "/").unwrap();
+    assert!(
+        page.styles.iter().all(|style| !style.starts_with("island:")),
+        "{:?}",
+        page.styles
+    );
 }
